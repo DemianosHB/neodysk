@@ -781,12 +781,85 @@ impl Connection {
                 }
             }
         }
+        let part_size = Some(data.len() as u64);
         Ok(Body {
             data: data.into(),
             offset,
             file_size,
             part,
             total,
+            part_size,
+        })
+    }
+
+    /// Reads one article's yEnc header only (`=ybegin`, `=ypart`): the rest of the body is
+    /// drained undecoded, so no article bytes are buffered or checked. The returned
+    /// [`Body`] has an empty `data`; `part_size` carries the part length from `=ypart`
+    /// (`file_size` for a single-part article), or `None` when a multipart article's
+    /// header does not say, so the caller must fetch the body. With `begin`, an article
+    /// for another part fails as [`Error::Yenc`], like
+    /// [`read_body_with`](Self::read_body_with).
+    pub async fn read_head_with(
+        &mut self,
+        begin: Option<u64>,
+        replied: impl FnOnce(),
+    ) -> Result<Body, Error> {
+        self.take_pending()?;
+        self.timing = Timing::default();
+        let code = self.read_status().await?;
+        replied();
+        let link = self.link();
+        if link.phase() == Phase::Reply {
+            link.set(Phase::Transfer);
+        }
+        match code {
+            222 => {}
+            // 451 is a provider-specific "article unavailable".
+            423 | 430 | 451 => return Err(Error::NotFound),
+            code => return Err(self.unexpected(code)),
+        }
+        let (file_size, part, total) = loop {
+            self.read_line().await?;
+            if is_terminator(&self.line) {
+                return Err(Error::Yenc("missing =ybegin"));
+            }
+            if self.line.starts_with(b"=ybegin ") {
+                break (
+                    field::<u64>(&self.line, b"size"),
+                    field::<u32>(&self.line, b"part"),
+                    field::<u32>(&self.line, b"total"),
+                );
+            }
+        };
+        let Some(file_size) = file_size else {
+            return self.fail_drained(Error::Yenc("missing =ybegin size")).await;
+        };
+        let mut offset = 0u64;
+        let mut part_size = None;
+        if self.fill().await?.starts_with(b"=ypart ") {
+            self.read_line().await?;
+            match parse_ypart(&self.line) {
+                Some((at, len)) => {
+                    offset = at;
+                    part_size = Some(len as u64);
+                    if begin.is_some_and(|expected| expected != at) {
+                        return self.fail_drained(OTHER_PART).await;
+                    }
+                }
+                None => return self.fail_drained(Error::Yenc("invalid =ypart")).await,
+            }
+        } else if part.is_none() {
+            part_size = Some(file_size);
+        }
+        // Drain the rest undecoded: only the header was asked for.
+        self.drain().await?;
+        Ok(Body {
+            data: Vec::new().into(),
+            offset,
+            file_size,
+            part,
+            total,
+            part_size,
         })
     }
 

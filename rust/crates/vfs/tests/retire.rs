@@ -43,6 +43,7 @@ async fn retirement_replaces_buffered_bytes_at_the_open_cursor() {
                     file_size: 8192,
                     part: None,
                     total: None,
+                    part_size: None,
                 }))
             }))
         }
@@ -205,6 +206,7 @@ async fn linked_file(publisher: bool) -> (Vfs, Item, BlobId, Vec<u8>) {
                     file_size: 4096,
                     part: None,
                     total: None,
+                    part_size: None,
                 }))
             }))
         }

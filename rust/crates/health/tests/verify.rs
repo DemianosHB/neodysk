@@ -464,6 +464,7 @@ async fn verifies_existing_content_with_a_scoped_omitted_article() {
         file_size: key.file_length,
         part: Some(2),
         total: Some(15),
+        part_size: None,
     };
     let corrupt = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fault = Arc::clone(&corrupt);

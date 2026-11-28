@@ -51,9 +51,19 @@ async fn exercise(db: &Db) {
         .map(|i| i.name)
         .collect();
     assert_eq!(names, ["a.mkv", "b.mkv"]);
-    let mut names = db.child_names(dir.id).await.expect("query");
+    let mut names = db
+        .taken_child_names(
+            dir.id,
+            &["A.MKV".to_owned(), "b.mkv".to_owned(), "c.mkv".to_owned()],
+        )
+        .await
+        .expect("query");
     names.sort();
-    assert_eq!(names, ["a.mkv", "b.mkv"]);
+    assert_eq!(
+        names,
+        ["a.mkv", "b.mkv"],
+        "candidates match case-insensitively"
+    );
     let ids = |items: Vec<Item>| items.into_iter().map(|i| i.id).collect::<Vec<_>>();
     assert_eq!(
         ids(db.files_in_id_range(dir.id, None).await.expect("query")),

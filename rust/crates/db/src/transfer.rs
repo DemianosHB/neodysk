@@ -87,6 +87,10 @@ const PARENTS: &[&str] = &["blobs", "items", "rejected_releases", "repair_jobs"]
 const CHANGES: &str = "pg_sync_changes";
 const BATCH_ROWS: usize = 1000;
 const BATCH_BYTES: usize = 16 * 1024 * 1024;
+/// Rows and bytes per read snapshot during a copy. The WAL is checkpointed between
+/// chunks, so it grows with the writes during one chunk, not with the library size.
+const COPY_CHUNK_ROWS: i64 = 10_000;
+const COPY_CHUNK_BYTES: usize = 64 * 1024 * 1024;
 /// PostgreSQL's limit on bind parameters per statement.
 const MAX_BINDS: usize = 65_535;
 const KEY_BATCH: usize = 500;
@@ -341,7 +345,9 @@ impl Db {
         Ok(u64::try_from(rows).unwrap_or(0))
     }
 
-    /// Empties `target`'s tables, then copies every table from one SQLite snapshot.
+    /// Empties `target`'s tables, then copies every table in row chunks. Each chunk runs
+    /// in its own short SQLite snapshot and the WAL is checkpointed between chunks, so
+    /// the WAL grows with the writes during one chunk, not with the library size.
     /// `target` must be migrated to this build's schema.
     pub async fn copy_all(
         &self,
@@ -349,22 +355,25 @@ impl Db {
         progress: impl Fn(Progress) + Sync,
     ) -> Result<(), Error> {
         let pool = self.sqlite()?;
-        let mut snap = pool.begin().await?;
-        if !has_changes(&mut snap).await? {
-            return Err(Error::NotCapturing);
-        }
         let tables = load_tables(target).await?;
         truncate_all(target).await?;
-        // The first read starts the snapshot; later changes have a higher `seq`.
-        let hw: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM pg_sync_changes")
-            .fetch_one(&mut *snap)
-            .await?;
-        let mut totals = Vec::with_capacity(tables.len());
-        for table in &tables {
-            totals.push(count(&mut snap, table).await?);
-        }
-        // ponytail: one snapshot holds the WAL back for the whole copy, fine below a few GB;
-        // a larger install wants `COPY` (`copy_in_raw`) and a resumable copy.
+        // One short snapshot reads the high-water mark and the totals. Every change
+        // logged after it stays in the change table and is applied by the next sync.
+        let (hw, totals) = {
+            let mut snap = pool.begin().await?;
+            if !has_changes(&mut snap).await? {
+                return Err(Error::NotCapturing);
+            }
+            let hw: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM pg_sync_changes")
+                .fetch_one(&mut *snap)
+                .await?;
+            let mut totals = Vec::with_capacity(tables.len());
+            for table in &tables {
+                totals.push(count(&mut snap, table).await?);
+            }
+            snap.commit().await?;
+            (hw, totals)
+        };
         for (table, total) in tables.iter().zip(totals) {
             let report = |done| {
                 progress(Progress {
@@ -377,18 +386,59 @@ impl Db {
             report(0);
             let mut batch = Batch::new(table, false);
             let mut done = 0;
-            let mut rows = dynamic_sqlite(table.select("")).fetch(&mut *snap);
-            while let Some(row) = rows.try_next().await? {
-                if batch.push(table.sqlite_row(&row)?) {
+            // `items` copies parents (shorter paths) before children, one path length at
+            // a time, so the self-referencing key is satisfied chunk by chunk.
+            let strata: Vec<Option<i64>> = if table.name == "items" {
+                let mut snap = pool.begin().await?;
+                let lengths: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+                    "SELECT DISTINCT length(path) FROM {} ORDER BY 1",
+                    quote("items")
+                )))
+                .fetch_all(&mut *snap)
+                .await?;
+                snap.commit().await?;
+                lengths.into_iter().map(Some).collect()
+            } else {
+                vec![None]
+            };
+            for stratum in strata {
+                let mut cursor = 0i64;
+                loop {
+                    let mut snap = pool.begin().await?;
+                    let mut query = dynamic_sqlite(table.chunk_select(stratum));
+                    if let Some(len) = stratum {
+                        query = query.bind(len);
+                    }
+                    let mut rows = query.bind(cursor).bind(COPY_CHUNK_ROWS).fetch(&mut *snap);
+                    let mut chunk_rows = 0u64;
+                    let mut chunk_bytes = 0usize;
+                    let mut stopped_early = false;
+                    while let Some(row) = rows.try_next().await? {
+                        cursor = row.try_get(0)?;
+                        let values = table.sqlite_row_at(&row, 1)?;
+                        chunk_bytes += values.iter().map(Val::size).sum::<usize>();
+                        chunk_rows += 1;
+                        if batch.push(values) {
+                            done += batch.flush(target).await?;
+                            report(done);
+                        }
+                        if chunk_rows >= COPY_CHUNK_ROWS as u64 || chunk_bytes >= COPY_CHUNK_BYTES {
+                            stopped_early = true;
+                            break;
+                        }
+                    }
+                    drop(rows);
+                    snap.commit().await?;
                     done += batch.flush(target).await?;
                     report(done);
+                    // No long reader pins the WAL now: fold it back between chunks.
+                    self.checkpoint().await?;
+                    if !stopped_early {
+                        break;
+                    }
                 }
             }
-            drop(rows);
-            done += batch.flush(target).await?;
-            report(done);
         }
-        snap.commit().await?;
         sqlx::query("DELETE FROM pg_sync_changes WHERE seq <= $1")
             .bind(hw)
             .execute(pool)
@@ -650,6 +700,27 @@ struct Table {
 }
 
 impl Table {
+    /// One chunk's rows: `SELECT rowid, <columns> ...`, keyset-paginated on `rowid` so
+    /// each chunk runs in its own short snapshot. `stratum` is the `items` path-length
+    /// slice being copied.
+    fn chunk_select(&self, stratum: Option<i64>) -> String {
+        let mut sql = format!("SELECT rowid, {} FROM {}", self.list, quote(self.name));
+        let mut filters = Vec::new();
+        let mut next = 1;
+        if stratum.is_some() {
+            filters.push(format!("length(path) = ${next}"));
+            next += 1;
+        }
+        filters.push(format!("rowid > ${next}"));
+        next += 1;
+        let _ = write!(
+            sql,
+            " WHERE {} ORDER BY rowid LIMIT ${next}",
+            filters.join(" AND ")
+        );
+        sql
+    }
+
     /// `SELECT <columns> FROM <table><filter>`, parents first for `items`.
     fn select(&self, filter: &str) -> String {
         let order = if self.name == "items" {
@@ -744,10 +815,15 @@ impl Table {
     }
 
     fn sqlite_row(&self, row: &SqliteRow) -> Result<Vec<Val>, Error> {
+        self.sqlite_row_at(row, 0)
+    }
+
+    /// [`Self::sqlite_row`] with `at` leading columns (the chunk query's `rowid`).
+    fn sqlite_row_at(&self, row: &SqliteRow, at: usize) -> Result<Vec<Val>, Error> {
         self.kinds
             .iter()
             .enumerate()
-            .map(|(i, &kind)| Val::sqlite(row, i, kind))
+            .map(|(i, &kind)| Val::sqlite(row, i + at, kind))
             .collect()
     }
 
@@ -1045,11 +1121,123 @@ impl Sum {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Item, ItemKind};
 
     fn listed() -> Vec<String> {
         let mut names: Vec<String> = TABLES.iter().map(|(n, _)| (*n).to_owned()).collect();
         names.sort_unstable();
         names
+    }
+
+    /// The chunk queries must cover every row exactly once, per table and per `items`
+    /// path-length stratum.
+    #[tokio::test]
+    async fn chunk_queries_cover_every_row_once() {
+        let path = std::env::temp_dir().join(format!("infinidysk-db-{}.sqlite", ItemId::new()));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .expect("connect");
+        let pool = db.sqlite().expect("sqlite");
+        let content = db
+            .item(ItemId::CONTENT)
+            .await
+            .expect("content")
+            .expect("root");
+        let mut items = Vec::new();
+        for n in 0..25 {
+            let dir =
+                Item::child(&content, &format!("dir{n:02}"), ItemKind::Directory).expect("dir");
+            let file = Item::child(&dir, "f.mkv", ItemKind::NzbFile).expect("file");
+            items.push(dir);
+            items.push(file);
+        }
+        db.insert(&items, &[]).await.expect("insert");
+
+        for &(name, key) in TABLES {
+            let table = Table {
+                name,
+                key,
+                kinds: (0..1).map(|_| Kind::I64).collect(),
+                list: "*".to_owned(),
+                key_at: Vec::new(),
+                conflict: String::new(),
+            };
+            let all: Vec<i64> =
+                sqlx::query_scalar(AssertSqlSafe(format!("SELECT rowid FROM {}", quote(name))))
+                    .fetch_all(pool)
+                    .await
+                    .expect("all rows");
+            let mut seen = Vec::new();
+            let mut cursor = 0i64;
+            loop {
+                let mut rows = dynamic_sqlite(table.chunk_select(None))
+                    .bind(cursor)
+                    .bind(COPY_CHUNK_ROWS)
+                    .fetch(pool);
+                let mut n = 0i64;
+                while let Some(row) = rows.try_next().await.expect("chunk") {
+                    cursor = row.try_get(0).expect("rowid");
+                    seen.push(cursor);
+                    n += 1;
+                }
+                if n < COPY_CHUNK_ROWS {
+                    break;
+                }
+            }
+            seen.sort_unstable();
+            let mut all = all;
+            all.sort_unstable();
+            assert_eq!(seen, all, "{name}");
+        }
+
+        // `items` strata: every path length, paginated by rowid within it.
+        let table = Table {
+            name: "items",
+            key: Key::One("id"),
+            kinds: (0..1).map(|_| Kind::I64).collect(),
+            list: "*".to_owned(),
+            key_at: Vec::new(),
+            conflict: String::new(),
+        };
+        let lengths: Vec<i64> =
+            sqlx::query_scalar("SELECT DISTINCT length(path) FROM items ORDER BY 1")
+                .fetch_all(pool)
+                .await
+                .expect("lengths");
+        assert!(lengths.len() >= 2, "root, /content and the seeded tree");
+        let mut seen = Vec::new();
+        for len in &lengths {
+            let mut cursor = 0i64;
+            loop {
+                let mut rows = dynamic_sqlite(table.chunk_select(Some(*len)))
+                    .bind(*len)
+                    .bind(cursor)
+                    .bind(COPY_CHUNK_ROWS)
+                    .fetch(pool);
+                let mut n = 0i64;
+                while let Some(row) = rows.try_next().await.expect("chunk") {
+                    cursor = row.try_get(0).expect("rowid");
+                    seen.push(cursor);
+                    n += 1;
+                }
+                if n < COPY_CHUNK_ROWS {
+                    break;
+                }
+            }
+        }
+        let all: Vec<i64> = sqlx::query_scalar("SELECT rowid FROM items")
+            .fetch_all(pool)
+            .await
+            .expect("all items");
+        seen.sort_unstable();
+        let mut all = all;
+        all.sort_unstable();
+        assert_eq!(seen, all, "items strata");
+
+        db.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     /// Fails when a migration adds a table the copy does not know.

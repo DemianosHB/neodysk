@@ -44,6 +44,7 @@ async fn an_omitted_repair_must_match_its_exact_posted_range_and_file_length() {
                     file_size,
                     part: Some(2),
                     total: Some(3),
+                    part_size: None,
                 }))
             }))
         }));
@@ -97,6 +98,7 @@ async fn repaired_bodies_and_effective_stat_use_no_provider_or_download_permit()
                     file_size: 200,
                     part: Some(2),
                     total: Some(3),
+                    part_size: None,
                 }))
             }) as infinidysk_nntp::ArticleFuture<'_, Option<infinidysk_nntp::Body>>
         })

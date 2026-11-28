@@ -122,15 +122,134 @@ async fn fetch_json(
     .ok()
 }
 
-async fn fetch_json_stream(
+/// One element of the dataset's top-level array, or the signals to read on / stop.
+enum Step {
+    Element(Value),
+    Closed,
+    NeedMore,
+}
+
+/// Incremental parser for the dataset's top-level JSON array: elements are pulled one at
+/// a time from the buffered chunks, so the file (up to [`DATASET_MAX_BYTES`]) is never
+/// held whole.
+struct ArrayStream {
+    buf: Vec<u8>,
+    pos: usize,
+    total: u64,
+    max: u64,
+    seen_open: bool,
+    after_element: bool,
+    done: bool,
+}
+
+impl ArrayStream {
+    fn new(max: u64) -> Self {
+        Self {
+            buf: Vec::new(),
+            pos: 0,
+            total: 0,
+            max,
+            seen_open: false,
+            after_element: false,
+            done: false,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) -> Result<(), Error> {
+        self.total += chunk.len() as u64;
+        if self.total > self.max {
+            return Err(Error::TooLarge {
+                max_bytes: self.max,
+                declared_bytes: None,
+            });
+        }
+        self.buf.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    fn step(&mut self) -> Result<Step, Error> {
+        loop {
+            if self.pos > 1024 * 1024 {
+                self.buf.drain(..self.pos);
+                self.pos = 0;
+            }
+            while matches!(self.buf.get(self.pos), Some(b) if b.is_ascii_whitespace()) {
+                self.pos += 1;
+            }
+            let Some(&b) = self.buf.get(self.pos) else {
+                return Ok(if self.done {
+                    Step::Closed
+                } else {
+                    Step::NeedMore
+                });
+            };
+            match b {
+                b'[' if !self.seen_open => {
+                    self.seen_open = true;
+                    self.pos += 1;
+                }
+                b']' if self.seen_open && !self.done => {
+                    self.done = true;
+                    self.pos += 1;
+                    return Ok(Step::Closed);
+                }
+                b',' if self.seen_open && !self.done && self.after_element => {
+                    self.after_element = false;
+                    self.pos += 1;
+                }
+                _ if self.seen_open && !self.done && !self.after_element => {
+                    let mut stream = serde_json::Deserializer::from_slice(&self.buf[self.pos..])
+                        .into_iter::<Value>();
+                    match stream.next() {
+                        Some(Ok(value)) => {
+                            self.pos += stream.byte_offset();
+                            self.after_element = true;
+                            return Ok(Step::Element(value));
+                        }
+                        Some(Err(e)) if e.is_eof() => return Ok(Step::NeedMore),
+                        Some(Err(_)) => {
+                            return Err(Error::format(
+                                0,
+                                "application/json",
+                                usize::try_from(self.total).unwrap_or(usize::MAX),
+                                self.pos as u64,
+                            ));
+                        }
+                        None => return Ok(Step::NeedMore),
+                    }
+                }
+                _ => {
+                    return Err(Error::format(
+                        0,
+                        "application/json",
+                        usize::try_from(self.total).unwrap_or(usize::MAX),
+                        self.pos as u64,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// The dataset indexed by kitsu/mal/anilist id, built element by element while streaming.
+#[derive(Default)]
+struct DatasetIndex {
+    kitsu: HashMap<i64, AnimeMapping>,
+    mal: HashMap<i64, AnimeMapping>,
+    anilist: HashMap<i64, AnimeMapping>,
+}
+
+/// Downloads the dataset and indexes it as the chunks arrive, so the whole file (up to
+/// [`DATASET_MAX_BYTES`]) is never held in memory.
+async fn load_dataset_index(
     url: &str,
     timeout: Duration,
     ct: &CancellationToken,
-) -> Option<Vec<Value>> {
+) -> Option<DatasetIndex> {
     let host = Url::parse(url).ok()?.host_str()?.to_owned();
     http::with_timeout(timeout, ct, async {
         let client = http::build_client(false, &host)?;
-        let resp = client
+        let mut resp = client
             .get(url)
             .header(reqwest::header::USER_AGENT, RESOLVER_UA)
             .send()
@@ -142,11 +261,27 @@ async fn fetch_json_stream(
         if !resp.status().is_success() {
             return Err(Error::Status(resp.status()));
         }
-        let status_code = resp.status().as_u16();
-        let content_type = http::safe_media_type(resp.headers());
-        let body = http::read_bounded(resp, DATASET_MAX_BYTES).await?;
-        serde_json::from_slice(&body)
-            .map_err(|_| Error::format(status_code, &content_type, body.len(), 0))
+        if let Some(declared) = resp.content_length()
+            && declared > DATASET_MAX_BYTES
+        {
+            return Err(Error::TooLarge {
+                max_bytes: DATASET_MAX_BYTES,
+                declared_bytes: Some(declared),
+            });
+        }
+        let mut parser = ArrayStream::new(DATASET_MAX_BYTES);
+        let mut index = DatasetIndex::default();
+        loop {
+            match parser.step()? {
+                Step::Element(element) => index.add(&element),
+                Step::Closed => return Ok(index),
+                Step::NeedMore => match resp.chunk().await {
+                    Ok(Some(chunk)) => parser.push(&chunk)?,
+                    // EOF or a body error before the array closed: truncated response.
+                    Ok(None) | Err(_) => return Err(Error::Transport),
+                },
+            }
+        }
     })
     .await
     .ok()
@@ -731,18 +866,17 @@ impl AnimeListResolver {
             return;
         }
         let attempt_at = Timestamp::now();
-        if let Some(elements) = fetch_json_stream(&self.url, DATASET_TIMEOUT, ct).await {
-            let (by_kitsu, by_mal, by_anilist) = index_dataset(&elements);
+        if let Some(dataset) = load_dataset_index(&self.url, DATASET_TIMEOUT, ct).await {
             tracing::info!(
                 "Anime-list mapping loaded ({} kitsu / {} mal / {} anilist ids)",
-                by_kitsu.len(),
-                by_mal.len(),
-                by_anilist.len()
+                dataset.kitsu.len(),
+                dataset.mal.len(),
+                dataset.anilist.len()
             );
             let new_index = Index {
-                by_kitsu,
-                by_mal,
-                by_anilist,
+                by_kitsu: dataset.kitsu,
+                by_mal: dataset.mal,
+                by_anilist: dataset.anilist,
                 loaded_at: Some(Timestamp::now()),
                 last_attempt: Some(attempt_at),
             };
@@ -798,24 +932,16 @@ fn get_imdb(el: &Value, name: &str) -> Option<String> {
         .then(|| first.to_owned())
 }
 
-fn index_dataset(
-    elements: &[Value],
-) -> (
-    HashMap<i64, AnimeMapping>,
-    HashMap<i64, AnimeMapping>,
-    HashMap<i64, AnimeMapping>,
-) {
-    let mut by_kitsu = HashMap::new();
-    let mut by_mal = HashMap::new();
-    let mut by_anilist = HashMap::new();
-    for el in elements {
+impl DatasetIndex {
+    /// Indexes one dataset element.
+    fn add(&mut self, el: &Value) {
         if !el.is_object() {
-            continue;
+            return;
         }
         let tvdb = get_positive_int(el, "tvdb_id");
         let imdb = get_imdb(el, "imdb_id");
         if tvdb.is_none() && imdb.is_none() {
-            continue;
+            return;
         }
         let is_movie = el
             .get("type")
@@ -828,16 +954,15 @@ fn index_dataset(
             tvdb_season: get_tvdb_season(el),
         };
         if let Some(k) = get_long(el, "kitsu_id") {
-            by_kitsu.insert(k, mapping.clone());
+            self.kitsu.insert(k, mapping.clone());
         }
         if let Some(m) = get_long(el, "mal_id") {
-            by_mal.insert(m, mapping.clone());
+            self.mal.insert(m, mapping.clone());
         }
         if let Some(a) = get_long(el, "anilist_id") {
-            by_anilist.insert(a, mapping);
+            self.anilist.insert(a, mapping);
         }
     }
-    (by_kitsu, by_mal, by_anilist)
 }
 
 /// Ported from `backend/Services/ExternalIdResolver.cs`: kitsu/mal/anilist id →
@@ -1074,6 +1199,71 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn feed_all(parser: &mut ArrayStream, data: &[u8], chunk: usize) -> Vec<Value> {
+        let mut out = Vec::new();
+        for piece in data.chunks(chunk) {
+            parser.push(piece).expect("push");
+            loop {
+                match parser.step().expect("step") {
+                    Step::Element(v) => out.push(v),
+                    Step::Closed => return out,
+                    Step::NeedMore => break,
+                }
+            }
+        }
+        panic!("array never closed");
+    }
+
+    #[test]
+    fn array_stream_parses_elements_incrementally() {
+        let data = br#"[{"kitsu_id":1,"tvdb_id":10},{"mal_id":2,"imdb_id":"tt1234567"},{"anilist_id":3,"tvdb_id":30,"type":"MOVIE"},{}]"#;
+        for chunk in [1, 3, 7, 64, data.len()] {
+            let mut parser = ArrayStream::new(4096);
+            let out = feed_all(&mut parser, data, chunk);
+            assert_eq!(out.len(), 4, "chunk {chunk}");
+            assert_eq!(out[0]["kitsu_id"], 1);
+            assert_eq!(out[2]["anilist_id"], 3);
+        }
+        // Empty array closes at once.
+        let mut parser = ArrayStream::new(16);
+        parser.push(b" [ ] ").expect("push");
+        assert!(matches!(parser.step().expect("step"), Step::Closed));
+    }
+
+    #[test]
+    fn array_stream_rejects_malformed_and_oversized_input() {
+        let mut parser = ArrayStream::new(8);
+        parser.push(br#"{"a":1}"#).expect("push");
+        assert!(parser.step().is_err(), "not an array");
+
+        let mut parser = ArrayStream::new(8);
+        assert!(parser.push(b"[12345678]").is_err(), "over the byte limit");
+
+        let mut parser = ArrayStream::new(64);
+        parser.push(br#"[{"a":"#).expect("push");
+        assert!(matches!(parser.step().expect("step"), Step::NeedMore));
+        parser.push(b"x}]").expect("push");
+        assert!(parser.step().is_err(), "invalid element");
+    }
+
+    #[test]
+    fn dataset_index_extracts_cross_ids_per_element() {
+        let mut index = DatasetIndex::default();
+        index.add(&json!({"kitsu_id": 1, "mal_id": "2", "tvdb_id": 10, "imdb_id": "tt1234567,tt7654321", "type": "movie", "season": {"tvdb": 0}}));
+        index.add(&json!({"anilist_id": 3})); // no cross id: skipped
+        assert_eq!(
+            index.kitsu.get(&1),
+            Some(&AnimeMapping {
+                tvdb_id: Some(10),
+                imdb_id: Some("tt1234567".to_owned()),
+                is_movie: true,
+                tvdb_season: Some(0),
+            })
+        );
+        assert_eq!(index.mal.get(&2).map(|m| m.tvdb_id), Some(Some(10)));
+        assert!(index.anilist.is_empty());
+    }
+
     // Ported from tests/NzbWebDAV.Tests/Services/ImdbTitleResolverTests.cs.
 
     #[test]
@@ -1171,7 +1361,11 @@ mod tests {
             json!({"imdb_id": "tt0000001", "type": "MOVIE", "mal_id": 8}),
             json!({"tvdb_id": "not-a-number"}),
         ];
-        let (by_kitsu, by_mal, by_anilist) = index_dataset(&elements);
+        let mut index = DatasetIndex::default();
+        for el in &elements {
+            index.add(el);
+        }
+        let (by_kitsu, by_mal, by_anilist) = (&index.kitsu, &index.mal, &index.anilist);
         let m = by_kitsu.get(&7).expect("kitsu");
         assert_eq!(m.tvdb_id, Some(123));
         assert_eq!(m.imdb_id.as_deref(), Some("tt0123456"));

@@ -317,6 +317,14 @@ impl Client {
             .map(|e| e.provider.pool.free_permits())
     }
 
+    /// All global download permits, held and free; `None` without providers.
+    #[must_use]
+    pub fn total_permits(&self) -> Option<usize> {
+        self.snapshot()
+            .first()
+            .map(|e| e.provider.pool.total_permits())
+    }
+
     /// Open connections across providers, and how many have no request on them.
     #[must_use]
     pub fn connections(&self) -> (usize, usize) {
@@ -480,6 +488,28 @@ impl Client {
             ..Tag::UNTRACKED
         };
         self.provider_body_tagged(message_id, tag).await
+    }
+
+    /// [`body_with`](Self::body_with) reading only the article's yEnc header: `data` is
+    /// empty and `part_size` carries the announced part length. For measuring multi-part
+    /// files without downloading every body. A provider's miss is not remembered.
+    pub async fn body_head(
+        &self,
+        message_id: &str,
+        workload: Workload,
+        probe: Option<&Probe>,
+        begin: Option<u64>,
+    ) -> Result<Body, Error> {
+        let tag = Tag {
+            workload,
+            probe: probe.cloned(),
+            begin,
+            remember: false,
+            ..Tag::UNTRACKED
+        };
+        self.request(Command::Head, message_id, tag)
+            .await?
+            .ok_or(Error::Protocol)
     }
 
     /// [`body_with`](Self::body_with) for a dry run: a provider's miss is not remembered,

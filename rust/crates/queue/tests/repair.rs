@@ -947,6 +947,7 @@ async fn legacy_candidates_become_patches_only_after_complete_par2_verification(
                 file_size: 100_000,
                 part: Some(4),
                 total: Some(15),
+                part_size: None,
             }))
         }))
     }));

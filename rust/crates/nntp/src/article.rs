@@ -17,6 +17,9 @@ pub struct Body {
     pub part: Option<u32>,
     /// Number of parts the file was posted in, from `=ybegin total=`.
     pub total: Option<u32>,
+    /// Decoded length of this part from `=ypart` (or the whole file when single-part).
+    /// Set even when only the header was read, where `data` stays empty.
+    pub part_size: Option<u64>,
 }
 
 /// Value of `key=` in a `=y…` header line. Stops at `name=`, which is always last and
