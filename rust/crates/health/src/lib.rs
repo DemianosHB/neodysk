@@ -145,9 +145,6 @@ pub struct Health {
     arr_wait: Duration,
     counters: [AtomicU64; 4],
     inconclusive: Mutex<HashMap<ItemId, u32>>,
-    /// Repairs whose release is blocklisted but not yet replaced: the Arr's id and the
-    /// newest grab id read before the blocklist.
-    searching: Mutex<HashMap<ItemId, (uuid::Uuid, i64)>>,
     wake: Notify,
     par2: bool,
 }
@@ -211,7 +208,6 @@ impl Health {
             arr_wait: ARR_WAIT,
             counters: Default::default(),
             inconclusive: Mutex::default(),
-            searching: Mutex::default(),
             wake: Notify::new(),
             par2: false,
         })
@@ -315,23 +311,17 @@ impl Health {
         }
     }
 
-    /// Drops the inconclusive streaks and resumable searches of items deleted since they
-    /// were recorded. Item ids are never reused, so a missing item is gone for good.
+    /// Drops the inconclusive streaks of items deleted since they were recorded. Item ids
+    /// are never reused, so a missing item is gone for good. (The blocklist marker is a
+    /// column on the item row, so deleting the item drops it with the row.)
     async fn forget_deleted(&self) {
-        let mut ids: HashSet<ItemId> = self
+        let ids: HashSet<ItemId> = self
             .inconclusive
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .keys()
             .copied()
             .collect();
-        ids.extend(
-            self.searching
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .keys()
-                .copied(),
-        );
         let mut gone = Vec::new();
         for id in ids {
             match self.db.item(id).await {
@@ -352,14 +342,6 @@ impl Health {
             .unwrap_or_else(PoisonError::into_inner);
         for id in &gone {
             inconclusive.remove(id);
-        }
-        drop(inconclusive);
-        let mut searching = self
-            .searching
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        for id in &gone {
-            searching.remove(id);
         }
     }
 
@@ -966,11 +948,12 @@ impl Health {
             return Ok(());
         }
         let job_id = job.map(|j| j.to_string());
+        // A previous attempt already blocklisted: resume from its grab id instead of
+        // blocklisting again. The marker is a column on the item, so a restart keeps it.
         let mut resume = self
-            .searching
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&item.id)
+            .db
+            .search_marker(item.id)
+            .await?
             .and_then(|(id, since)| (id == arr.id).then_some(since));
         let replaced = arr::replace(
             &self.http,
@@ -982,11 +965,9 @@ impl Health {
         );
         let replaced = self.released(writing, replaced).await;
         if let Some(since) = resume {
-            // ponytail: memory only, so a restart re-blocklists; a health column would keep it.
-            self.searching
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(item.id, (arr.id, since));
+            self.db
+                .set_search_marker(item.id, Some((arr.id, since)))
+                .await?;
         }
         match replaced {
             Ok(()) => {
@@ -1009,10 +990,7 @@ impl Health {
                     ..status
                 };
                 self.db.set_health(item.id, &next, status.recheck).await?;
-                self.searching
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&item.id);
+                self.db.set_search_marker(item.id, None).await?;
                 Ok(())
             }
             Err(error) => {
@@ -1072,10 +1050,7 @@ impl Health {
             ..status
         };
         self.db.set_health(item.id, &next, status.recheck).await?;
-        self.searching
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&item.id);
+        self.db.set_search_marker(item.id, None).await?;
         Ok(())
     }
 
@@ -1548,10 +1523,10 @@ mod tests {
         for id in [kept.id, gone.id] {
             health.inconclusive.lock().unwrap().insert(id, 1);
             health
-                .searching
-                .lock()
-                .unwrap()
-                .insert(id, (uuid::Uuid::nil(), 0));
+                .db
+                .set_search_marker(id, Some((uuid::Uuid::nil(), 0)))
+                .await
+                .unwrap();
         }
 
         health.forget_deleted().await;
@@ -1563,9 +1538,17 @@ mod tests {
             .keys()
             .copied()
             .collect();
-        let searching: Vec<ItemId> = health.searching.lock().unwrap().keys().copied().collect();
         assert_eq!(inconclusive, [kept.id]);
-        assert_eq!(searching, [kept.id], "a live repair marker stays");
+        assert_eq!(
+            health.db.search_marker(kept.id).await.unwrap(),
+            Some((uuid::Uuid::nil(), 0)),
+            "a live repair marker stays"
+        );
+        assert_eq!(
+            health.db.search_marker(gone.id).await.unwrap(),
+            None,
+            "deleting the item drops its marker"
+        );
         assert!(!health.request_analysis(gone.id).await.unwrap());
         assert!(health.request_analysis(kept.id).await.unwrap());
     }

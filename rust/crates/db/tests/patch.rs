@@ -1303,6 +1303,9 @@ async fn additive_migration_keeps_existing_files_and_starts_their_generation_at_
             DROP INDEX IF EXISTS history_indexer;
             ALTER TABLE queue DROP COLUMN indexer_name;
             ALTER TABLE history DROP COLUMN indexer_name;
+            DROP INDEX IF EXISTS items_parent_folded;
+            ALTER TABLE items DROP COLUMN search_arr;
+            ALTER TABLE items DROP COLUMN search_since;
             DELETE FROM _sqlx_migrations WHERE version >= 10;";
         fixture.execute(old_schema, old_schema).await;
         fixture.db = Db::connect(&fixture.url).await.unwrap();

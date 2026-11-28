@@ -987,9 +987,8 @@ impl Queue {
     }
 
     /// Returns once `progress` stood still for the stall timeout. Time with every download
-    /// slot taken (playback or other imports first) does not count; that wait is not a stall.
-    // ponytail: a job whose own stuck requests hold every slot is never caught; with the
-    // per-job cap of 16 that needs a provider budget below 17 connections.
+    /// slot taken by others (playback or other imports first) does not count; that wait is
+    /// not a stall. A job whose own stuck requests hold every slot is a stall.
     async fn stalled(&self, progress: &Progress) {
         let tick = (self.stall / 10).min(Duration::from_secs(5));
         let mut last = progress.answered();
@@ -1000,13 +999,22 @@ impl Queue {
             if now != last {
                 last = now;
                 idle = Duration::ZERO;
-            } else if self.client.free_permits() != Some(0) {
+            } else if self.client.free_permits() != Some(0) || self.holds_every_slot(progress) {
                 idle += tick;
                 if idle >= self.stall {
                     return;
                 }
             }
         }
+    }
+
+    /// Whether this job's own in-flight requests hold every download slot: with none free,
+    /// the stuck detector must fire even though the wait looks like a full queue.
+    fn holds_every_slot(&self, progress: &Progress) -> bool {
+        self.client.free_permits() == Some(0)
+            && self.client.total_permits().is_some_and(|total| {
+                u64::try_from(total).unwrap_or(u64::MAX) <= progress.in_flight()
+            })
     }
 
     /// Creates the missing `/content/<category>` folders, so apps checking the folders SAB
@@ -1047,35 +1055,38 @@ impl Queue {
     // A WARN span so slow-query warnings name the caller even when logs are filtered to warnings.
     #[tracing::instrument(level = "warn", skip_all)]
     async fn free_dir(&self, parent: &Item, name: &str) -> Result<Option<Item>, Error> {
-        // ponytail: reads every sibling name for each import, so the cost grows with the
-        // category's folder count. Upgrade: store a case-folded name and look up only the
-        // candidates.
+        // Candidates match case-insensitively (ASCII-only, like the search paths:
+        // identical on SQLite and PostgreSQL). The probe hits `items_parent_folded`, so
+        // it costs the candidate count, not the category's folder count.
+        let candidates: Vec<String> = (1..=MAX_DUPLICATES)
+            .map(|n| {
+                if n == 1 {
+                    name.to_owned()
+                } else {
+                    format!("{name} ({n})")
+                }
+            })
+            .collect();
         let taken: HashSet<String> = self
             .db
-            .child_names(parent.id)
+            .taken_child_names(parent.id, &candidates)
             .await?
             .into_iter()
-            .map(|n| n.to_lowercase())
             .collect();
         let handoff = self.handoff.get();
-        for n in 1..=MAX_DUPLICATES {
-            let name = if n == 1 {
-                name.to_owned()
-            } else {
-                format!("{name} ({n})")
-            };
-            if taken.contains(&name.to_lowercase()) {
+        for display in &candidates {
+            if taken.contains(&display.to_ascii_lowercase()) {
                 continue;
             }
             if let Some(handoff) = handoff
                 && handoff
-                    .taken(&parent.name, &name)
+                    .taken(&parent.name, display)
                     .await
                     .map_err(Error::Handoff)?
             {
                 continue;
             }
-            return Ok(Some(Item::child(parent, &name, ItemKind::Directory)?));
+            return Ok(Some(Item::child(parent, display, ItemKind::Directory)?));
         }
         Ok(None)
     }

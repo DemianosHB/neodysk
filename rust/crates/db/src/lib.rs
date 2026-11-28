@@ -681,16 +681,16 @@ pub struct HealthFilter<'a> {
 
 /// `FROM … WHERE …` of [`Db::history_page`], then `$extra`; binds `$1`-`$4`.
 macro_rules! history_filter {
-    ($extra:literal) => {
-        concat!(
+    ($extra:literal, $lower_job:expr, $lower_file:expr) => {
+        format!(
             "FROM history h LEFT JOIN items i ON i.id = h.download_dir \
              WHERE ($1 IS NULL OR h.category = $1) \
-             AND ($2 IS NULL OR LOWER(h.job_name) LIKE $2 ESCAPE '\\' \
-                  OR LOWER(h.file_name) LIKE $2 ESCAPE '\\') \
+             AND ($2 IS NULL OR {} LIKE $2 ESCAPE '\\' \
+                  OR {} LIKE $2 ESCAPE '\\') \
              AND ($3 IS NULL \
                   OR (CASE WHEN h.status = 1 AND i.id IS NOT NULL THEN 1 ELSE 2 END) = $3) \
-             AND ($4 IS NULL OR h.created_at >= $4 OR h.status <> 2)",
-            $extra
+             AND ($4 IS NULL OR h.created_at >= $4 OR h.status <> 2){}",
+            $lower_job, $lower_file, $extra
         )
     };
 }
@@ -1379,10 +1379,76 @@ impl Db {
         rows.into_iter().map(Item::try_from).collect()
     }
 
-    /// Names of the children of `parent`, in no particular order.
-    pub async fn child_names(&self, parent: ItemId) -> Result<Vec<String>, Error> {
-        let sql = "SELECT name FROM items WHERE parent_id = $1";
-        Ok(on!(self, pool => sqlx::query_scalar(sql).bind(parent.0).fetch_all(pool).await?))
+    /// The folded names of `parent`'s children that match one of `candidates`
+    /// case-insensitively (ASCII-only, like the search paths): the taken candidates,
+    /// looked up through `items_parent_folded` instead of reading every sibling.
+    pub async fn taken_child_names(
+        &self,
+        parent: ItemId,
+        candidates: &[String],
+    ) -> Result<Vec<String>, Error> {
+        use std::fmt::Write as _;
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let folded: Vec<String> = candidates
+            .iter()
+            .map(|candidate| candidate.to_ascii_lowercase())
+            .collect();
+        let lower = self.lower_ascii("i.name");
+        let mut sql = format!("SELECT i.name FROM items i WHERE i.parent_id = $1 AND {lower} IN (");
+        for n in 0..folded.len() {
+            if n > 0 {
+                sql.push_str(", ");
+            }
+            let _ = write!(sql, "${}", n + 2);
+        }
+        sql.push(')');
+        let rows: Vec<String> = on!(self, pool => {
+            let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(parent.0);
+            for candidate in &folded {
+                query = query.bind(candidate);
+            }
+            query.fetch_all(pool).await?
+        });
+        Ok(rows
+            .into_iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect())
+    }
+
+    /// The Arr whose blocklist request is in flight for `id`, with the newest grab id read
+    /// before it; `None` when no replacement search is running.
+    pub async fn search_marker(&self, id: ItemId) -> Result<Option<(Uuid, i64)>, Error> {
+        let row: Option<(Option<Uuid>, Option<i64>)> = on!(self, pool => sqlx::query_as(
+            "SELECT search_arr, search_since FROM items WHERE id = $1",
+        )
+        .bind(id.0)
+        .fetch_optional(pool)
+        .await?);
+        Ok(match row {
+            Some((Some(arr), Some(since))) => Some((arr, since)),
+            _ => None,
+        })
+    }
+
+    /// Records (or clears, with `None`) the in-flight blocklist marker of `id`, so a
+    /// restart does not blocklist the same release again.
+    pub async fn set_search_marker(
+        &self,
+        id: ItemId,
+        marker: Option<(Uuid, i64)>,
+    ) -> Result<(), Error> {
+        on!(self, pool => sqlx::query(
+            "UPDATE items SET search_arr = $2, search_since = $3 WHERE id = $1",
+        )
+        .bind(id.0)
+        .bind(marker.map(|(arr, _)| arr))
+        .bind(marker.map(|(_, since)| since))
+        .execute(pool)
+        .await?
+        .rows_affected());
+        Ok(())
     }
 
     /// Files (not directories) with ids in `start..end`, ordered by id.
@@ -2004,6 +2070,17 @@ impl Db {
         Ok(self.history_page(&HistoryQuery::default()).await?.0)
     }
 
+    /// `LOWER(<expr>)` pinned to ASCII-only folding on both backends. SQLite's `LOWER`
+    /// folds ASCII only; PostgreSQL's follows the database locale, so the `C` collation
+    /// is pinned there. Search patterns fold the same way in Rust (`to_ascii_lowercase`),
+    /// which makes case-insensitive matching identical on SQLite and PostgreSQL.
+    fn lower_ascii(&self, expr: &str) -> String {
+        match &self.pool {
+            Pool::Sqlite(_) => format!("LOWER({expr})"),
+            Pool::Postgres(_) => format!("LOWER({expr} COLLATE \"C\")"),
+        }
+    }
+
     /// One page of finished jobs matching `q`, newest first, with the path of each
     /// download directory while it exists, and how many match in total.
     pub async fn history_page(
@@ -2011,19 +2088,22 @@ impl Db {
         q: &HistoryQuery<'_>,
     ) -> Result<(Vec<(HistoryEntry, Option<String>)>, u64), Error> {
         macro_rules! select {
-            ($extra:literal) => {
-                concat!(
+            ($extra:literal, $lower_job:expr, $lower_file:expr) => {
+                format!(
                     "SELECT h.id, h.created_at, h.file_name, h.job_name, h.category, h.status, \
                      h.total_bytes, h.download_seconds, h.fail_message, h.download_dir, \
-                     h.nzb_blob, h.storage, h.indexer_name, i.path AS dir_path ",
-                    history_filter!($extra)
+                     h.nzb_blob, h.storage, h.indexer_name, i.path AS dir_path {}",
+                    history_filter!($extra, $lower_job, $lower_file)
                 )
             };
         }
-        // ponytail: `LOWER` folds ASCII only on SQLite; release names are ASCII.
+        let lower_job = self.lower_ascii("h.job_name");
+        let lower_file = self.lower_ascii("h.file_name");
+        // Case-insensitive search folds ASCII only, on both backends: the columns fold
+        // through `lower_ascii`, the pattern here.
         let search = q
             .search
-            .map(|s| format!("%{}%", like_escape(&s.to_lowercase())));
+            .map(|s| format!("%{}%", like_escape(&s.to_ascii_lowercase())));
         let status = q.status.map(|s| s as i16);
         let limit = q.limit.unwrap_or(usize::MAX);
         let (rows, total) = if let Some(ids) = q.ids {
@@ -2031,7 +2111,11 @@ impl Db {
             let mut rows: Vec<HistoryListRow> = Vec::with_capacity(ids.len());
             on!(self, pool => for id in ids {
                 rows.extend(
-                    sqlx::query_as(select!(" AND h.id = $5"))
+                    sqlx::query_as(sqlx::AssertSqlSafe(select!(
+                        " AND h.id = $5",
+                        &lower_job,
+                        &lower_file
+                    )))
                         .bind(q.category)
                         .bind(search.as_deref())
                         .bind(status)
@@ -2048,10 +2132,17 @@ impl Db {
             let rows = rows.into_iter().skip(q.offset).take(limit).collect();
             (rows, total)
         } else {
-            let page = select!(" ORDER BY h.created_at DESC, h.id LIMIT $5 OFFSET $6");
-            let count = concat!("SELECT COUNT(*) ", history_filter!(""));
+            let page = select!(
+                " ORDER BY h.created_at DESC, h.id LIMIT $5 OFFSET $6",
+                &lower_job,
+                &lower_file
+            );
+            let count = format!(
+                "SELECT COUNT(*) {}",
+                history_filter!("", &lower_job, &lower_file)
+            );
             let (rows, total): (Vec<HistoryListRow>, i64) = on!(self, pool => {
-                let rows = sqlx::query_as(page)
+                let rows = sqlx::query_as(sqlx::AssertSqlSafe(page))
                     .bind(q.category)
                     .bind(search.as_deref())
                     .bind(status)
@@ -2060,7 +2151,7 @@ impl Db {
                     .bind(i64::try_from(q.offset).unwrap_or(i64::MAX))
                     .fetch_all(pool)
                     .await?;
-                let total = sqlx::query_scalar(count)
+                let total = sqlx::query_scalar(sqlx::AssertSqlSafe(count))
                     .bind(q.category)
                     .bind(search.as_deref())
                     .bind(status)
@@ -2862,17 +2953,20 @@ impl Db {
         limit: i64,
     ) -> Result<Vec<(HealthCheck, bool)>, Error> {
         type Row = (i64, Uuid, String, i16, i16, Option<String>, bool);
-        let sql = "SELECT c.created_at, c.item_id, c.path, c.result, c.repair, c.message, \
-                   i.id IS NOT NULL FROM health_checks c LEFT JOIN items i ON i.id = c.item_id \
-                   WHERE ($1 IS NULL OR LOWER(c.path) LIKE $1 ESCAPE '\\') \
-                   AND ($2 IS NULL OR c.result = $2) \
-                   ORDER BY c.created_at DESC, c.id DESC LIMIT $3";
-        // ponytail: `LOWER` folds ASCII only on SQLite; release names are ASCII.
+        let sql = format!(
+            "SELECT c.created_at, c.item_id, c.path, c.result, c.repair, c.message, \
+             i.id IS NOT NULL FROM health_checks c LEFT JOIN items i ON i.id = c.item_id \
+             WHERE ($1 IS NULL OR {} LIKE $1 ESCAPE '\\') \
+             AND ($2 IS NULL OR c.result = $2) \
+             ORDER BY c.created_at DESC, c.id DESC LIMIT $3",
+            self.lower_ascii("c.path")
+        );
+        // Case-insensitive search folds ASCII only, on both backends (see `lower_ascii`).
         let search = filter
             .search
-            .map(|s| format!("%{}%", like_escape(&s.to_lowercase())));
+            .map(|s| format!("%{}%", like_escape(&s.to_ascii_lowercase())));
         let result = filter.result.map(|r| r as i16);
-        let rows: Vec<Row> = on!(self, pool => sqlx::query_as(sql)
+        let rows: Vec<Row> = on!(self, pool => sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(search.as_deref())
             .bind(result)
             .bind(limit)

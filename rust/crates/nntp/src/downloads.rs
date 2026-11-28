@@ -52,6 +52,12 @@ impl Downloads {
         self.lock().free
     }
 
+    /// All slots, held and free.
+    #[must_use]
+    pub fn total_permits(&self) -> usize {
+        self.lock().total
+    }
+
     /// Whether [`Self::acquire`] would admit this request right now. A snapshot, not a
     /// reservation.
     pub(crate) fn can_acquire(&self, urgent: bool, weight: usize) -> bool {
