@@ -63,6 +63,46 @@ async fn pipelined_fetch(server: &LoopbackServer, tls: TlsMode, corpus: &Corpus)
 }
 
 #[tokio::test]
+async fn head_reads_return_only_the_yenc_header() {
+    let corpus = Corpus::generate(1025, 3, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let credentials = Credentials {
+        username: "user".into(),
+        password: "pass".into(),
+    };
+    let endpoint = Endpoint::new(
+        "localhost",
+        server.addr().port(),
+        TlsMode::Plain,
+        Some(credentials),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let mut conn = Connection::connect(&endpoint).await.unwrap();
+
+    conn.send_body(&corpus.articles[0].message_id).unwrap();
+    conn.send_body("missing@loopback").unwrap();
+    conn.send_body(&corpus.articles[1].message_id).unwrap();
+    conn.flush().await.unwrap();
+
+    let head = conn.read_head_with(None, || {}).await.unwrap();
+    assert!(head.data.is_empty(), "no body is decoded or kept");
+    assert_eq!(head.offset, 0);
+    assert_eq!(head.file_size, corpus.data.len() as u64);
+    assert_eq!(head.part_size, Some(ARTICLE_SIZE as u64));
+    let missing = conn.read_head_with(None, || {}).await.unwrap_err();
+    assert!(matches!(missing, Error::NotFound), "{missing:?}");
+    // The connection stays reusable: a full read after the head reads still works.
+    let body = conn.read_body().await.unwrap();
+    assert_eq!(body.data, corpus.data[ARTICLE_SIZE..2 * ARTICLE_SIZE]);
+    assert_eq!(body.offset, ARTICLE_SIZE as u64);
+    assert_eq!(body.part_size, Some(ARTICLE_SIZE as u64));
+    assert_eq!(conn.pending(), 0);
+}
+
+#[tokio::test]
 async fn rejected_login_explains_itself() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();

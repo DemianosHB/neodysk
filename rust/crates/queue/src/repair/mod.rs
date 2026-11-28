@@ -976,6 +976,7 @@ mod tests {
                         file_size: 1,
                         part: None,
                         total: None,
+                        part_size: None,
                     }))
                 }) as _
             })

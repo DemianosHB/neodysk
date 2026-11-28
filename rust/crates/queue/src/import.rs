@@ -146,6 +146,13 @@ impl Progress {
         self.answered.load(Ordering::Relaxed)
     }
 
+    /// Provider requests issued but not answered yet.
+    pub fn in_flight(&self) -> u64 {
+        self.issued
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.answered.load(Ordering::Relaxed))
+    }
+
     fn request(&self) {
         let issued = self.issued.fetch_add(1, Ordering::Relaxed) + 1;
         self.expected.fetch_max(issued, Ordering::Relaxed);
@@ -922,6 +929,32 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
     }
 }
 
+/// A segment's yEnc header only: no body is decoded or kept, just its `=ybegin`/`=ypart`
+/// range (`part_size`). `None` when every provider lacks it or holds it corrupt. With
+/// `begin`, an article for another part of the posted file counts as corrupt.
+async fn fetch_head(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, Error> {
+    use infinidysk_nntp::Error as E;
+    let (_slot, probe) = job.slot().await;
+    // After the slot: only the requests in flight can pass the budget.
+    job.charge()?;
+    job.progress.request();
+    let body = job
+        .client
+        .body_head(id, Workload::Queue, Some(&probe), begin)
+        .await;
+    job.progress.answer();
+    job.done(&probe);
+    match body {
+        Ok(body) => Ok(Some(body)),
+        Err(E::NotFound) => {
+            job.missed(id);
+            Ok(None)
+        }
+        Err(E::CrcMismatch { .. } | E::Yenc(_) | E::TooLarge | E::InvalidArgument(_)) => Ok(None),
+        Err(error) => Err(Error::Retry(error)),
+    }
+}
+
 /// Whether any provider has the article; inconclusive answers are retried.
 async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
     use infinidysk_nntp::Error as E;
@@ -1172,8 +1205,6 @@ async fn layout(
 /// Sizes of unevenly split files, read from every segment's yEnc header. Entries whose
 /// bytes earlier ones already hold (reposts, extra entries), found or missing, are
 /// dropped: SABnzbd writes articles by offset and ignores them too.
-// ponytail: downloads every body of an unevenly split file once at import; read only the
-// yEnc headers (or probe lazily while streaming) if such posts turn out to be common.
 // ponytail: a surplus entry listed before the part it repeats still fails; sort by offset
 // if such NZBs show up.
 async fn measure(
@@ -1186,21 +1217,34 @@ async fn measure(
     if short {
         return Err(lacks(name));
     }
-    let bodies = join_all(ids.iter().map(|id| {
+    // Only the headers are needed: a multipart article's size is its `=ypart` range, so
+    // no body is downloaded here.
+    let heads = join_all(ids.iter().map(|id| {
         let (job, id) = (Arc::clone(job), id.clone());
         async move {
-            fetch(&job, &id, None)
+            fetch_head(&job, &id, None)
                 .await
-                .map(|b| b.map(|b| (b.offset, b.data.len() as u64)))
+                .map(|b| b.map(|b| (b.offset, b.part_size)))
         }
     }))
     .await;
+    // A multipart article without `=ypart` announces no size; only its body tells.
+    let mut bodies = Vec::with_capacity(ids.len());
+    for (id, head) in ids.iter().zip(heads) {
+        bodies.push(match head? {
+            Some((offset, Some(len))) => Some((offset, len)),
+            Some((_, None)) => fetch(job, id, None)
+                .await?
+                .map(|b| (b.offset, b.data.len() as u64)),
+            None => None,
+        });
+    }
     let mut sizes = Vec::with_capacity(ids.len());
     let mut end = 0;
     let mut lost = false;
     let fail = |lost| if lost { missing(name) } else { lacks(name) };
     for (id, body) in ids.iter().zip(bodies) {
-        let Some((mut offset, mut len)) = body? else {
+        let Some((mut offset, mut len)) = body else {
             lost = true;
             continue;
         };
@@ -2398,6 +2442,7 @@ mod tests {
                     file_size,
                     part: None,
                     total: None,
+                    part_size: None,
                 }))
             }))
         }));

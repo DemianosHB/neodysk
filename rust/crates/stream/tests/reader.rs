@@ -146,6 +146,7 @@ async fn omitted_articles_keep_separate_source_keys_and_never_use_an_empty_id_ca
                 file_size: 200,
                 part: Some(2),
                 total: Some(3),
+                part_size: None,
             }))
         }))
     }));
@@ -197,6 +198,7 @@ async fn a_repaired_article_is_never_padded_to_fit_stale_layout_sizes() {
                 file_size: 3,
                 part: None,
                 total: None,
+                part_size: None,
             }))
         }))
     }));
@@ -241,6 +243,7 @@ async fn repaired_articles_beat_cached_bytes_and_known_holes_in_order() {
             file_size: corpus.data.len() as u64,
             part: Some(6),
             total: Some(12),
+            part_size: None,
         };
         let repaired_id = id.clone();
         client.set_repairs(Box::new(move |id| {

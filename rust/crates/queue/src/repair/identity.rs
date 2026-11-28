@@ -249,6 +249,7 @@ mod tests {
             file_size: data.len() as u64,
             part: None,
             total: None,
+            part_size: None,
         }
     }
 

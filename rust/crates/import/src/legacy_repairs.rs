@@ -58,6 +58,7 @@ fn body(header: &[u8], bytes: Vec<u8>) -> io::Result<Body> {
         file_size: header.file_size,
         part: (header.part_number > 0).then_some(header.part_number),
         total: (header.total_parts > 0).then_some(header.total_parts),
+        part_size: None,
     })
 }
 

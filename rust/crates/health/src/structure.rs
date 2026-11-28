@@ -437,6 +437,7 @@ mod tests {
                     file_size: 200,
                     part: Some(2),
                     total: Some(3),
+                    part_size: None,
                 }))
             }))
         }));

@@ -167,6 +167,8 @@ struct Worker {
 pub(crate) enum Command {
     Body,
     Stat,
+    /// A BODY read for its yEnc header only; see `Connection::read_head_with`.
+    Head,
 }
 
 /// Who a request is for, so its completion lands in the right counters and trace.
@@ -480,6 +482,11 @@ impl Pool {
     /// Download permits not in use, across every pool sharing them.
     pub(crate) fn free_permits(&self) -> usize {
         self.downloads.available_permits()
+    }
+
+    /// All download permits, held and free, across every pool sharing them.
+    pub(crate) fn total_permits(&self) -> usize {
+        self.downloads.total_permits()
     }
 
     /// In-flight requests per mille of capacity.
@@ -1081,11 +1088,17 @@ async fn run(
                 })
                 .await
                 .map(Some),
+            Command::Head => conn
+                .read_head_with(request.tag.begin, || {
+                    request.tag.step(Step::Receiving { provider });
+                })
+                .await
+                .map(Some),
             Command::Stat => conn.read_stat().await.map(|()| None),
         };
         let timing = match request.command {
             Command::Body => conn.timing(),
-            Command::Stat => Timing::default(),
+            Command::Head | Command::Stat => Timing::default(),
         };
         let reusable = result
             .as_ref()
@@ -1119,7 +1132,7 @@ fn enqueue(conn: &mut Connection, in_flight: &mut VecDeque<Request>, request: Re
         return;
     }
     let sent = match request.command {
-        Command::Body => conn.send_body(&request.message_id),
+        Command::Body | Command::Head => conn.send_body(&request.message_id),
         Command::Stat => conn.send_stat(&request.message_id),
     };
     match sent {

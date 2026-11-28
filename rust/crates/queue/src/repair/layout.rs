@@ -251,6 +251,7 @@ mod tests {
             file_size,
             part: Some(part),
             total,
+            part_size: None,
         }
     }
 
