@@ -77,6 +77,128 @@ async fn capacity_bounds(db: &Db) {
 }
 
 #[tokio::test]
+async fn streaming_repairs_jump_the_repair_queue_once_then_health_checks_catch_up() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    streaming_jump_contract(&db).await;
+}
+
+/// Issue #62: a playback-triggered repair claims ahead of pending health-check repair
+/// jobs when the claim allows the jump, but not twice in a row, and FIFO holds within
+/// each group.
+async fn streaming_jump_contract(db: &Db) {
+    for job in db.par2_jobs().await.unwrap() {
+        db.cancel_par2(job.id, 0).await.unwrap();
+    }
+    let root = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let mut items = Vec::new();
+    let mut nzbs = Vec::new();
+    for n in 0..6 {
+        let mut item =
+            Item::child(&root, &format!("stream-jump-{n}.bin"), ItemKind::NzbFile).unwrap();
+        let meta = BlobId::new();
+        let nzb = BlobId::new();
+        item.meta_blob = Some(meta);
+        item.nzb_blob = Some(nzb);
+        db.insert(&[item.clone()], &[(meta, b"meta"), (nzb, b"nzb")])
+            .await
+            .unwrap();
+        items.push(item.id);
+        nzbs.push(nzb);
+    }
+    // Repair jobs are keyed by their NZB blob, so the assertions match on that.
+    // Two health-check repairs first, then two streaming ones with later next_at.
+    db.request_par2(Owner::Item(items[0]), false, 10)
+        .await
+        .unwrap();
+    db.request_par2(Owner::Item(items[1]), false, 11)
+        .await
+        .unwrap();
+    let s1 = db
+        .request_par2_streaming(Owner::Item(items[2]), 20)
+        .await
+        .unwrap()
+        .unwrap();
+    db.request_par2_streaming(Owner::Item(items[3]), 21)
+        .await
+        .unwrap();
+    db.request_par2(Owner::Item(items[4]), false, 12)
+        .await
+        .unwrap();
+
+    // Jump allowed: the streaming job claims first despite its later next_at.
+    let first = db
+        .claim_par2_lane(30, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.id, s1);
+    assert_eq!(first.nzb_blob, Some(nzbs[2].0));
+    assert!(first.from_streaming);
+    // Bounded: a claim without the jump takes the oldest health-check job.
+    let second = db
+        .claim_par2_lane(30, false, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.nzb_blob, Some(nzbs[0].0));
+    assert!(!second.from_streaming);
+    // FIFO inside the streaming group, then the remaining health-check jobs.
+    let third = db
+        .claim_par2_lane(30, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.nzb_blob, Some(nzbs[3].0));
+    assert!(third.from_streaming);
+    let fourth = db
+        .claim_par2_lane(30, false, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fourth.nzb_blob, Some(nzbs[1].0));
+    let fifth = db
+        .claim_par2_lane(30, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fifth.nzb_blob, Some(nzbs[4].0));
+    assert!(
+        db.claim_par2_lane(30, false, false, true)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // A streaming re-request turns an already pending health-check job into a
+    // streaming one instead of queuing a duplicate.
+    let h = db
+        .request_par2(Owner::Item(items[5]), false, 40)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        db.request_par2_streaming(Owner::Item(items[5]), 41)
+            .await
+            .unwrap(),
+        Some(h)
+    );
+    let marked = db
+        .par2_jobs()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|job| job.id == h)
+        .unwrap();
+    assert!(marked.from_streaming);
+    let jumped = db
+        .claim_par2_lane(50, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(jumped.nzb_blob, Some(nzbs[5].0));
+}
+
+#[tokio::test]
 async fn repair_history_counts_only_final_repairs_inside_the_window() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     history_contract(&db).await;
@@ -113,7 +235,7 @@ async fn history_contract(db: &Db) {
             .unwrap()
             .unwrap();
         let claim = db
-            .claim_par2_lane(100, check, false)
+            .claim_par2_lane(100, check, false, true)
             .await
             .unwrap()
             .unwrap();
@@ -161,14 +283,26 @@ async fn handoff_at_capacity(db: &Db) {
         db.request_par2_scan(item.id, 10, 1, true).await.unwrap();
     }
     assert_eq!(db.par2_pending().await.unwrap(), QUEUE_CAPACITY);
-    let check = db.claim_par2_lane(11, true, true).await.unwrap().unwrap();
+    let check = db
+        .claim_par2_lane(11, true, true, true)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(db.escalate_par2(check.claim(), 12).await.unwrap());
     assert_eq!(db.par2_pending().await.unwrap(), QUEUE_CAPACITY);
-    let repair = db.claim_par2_lane(13, false, false).await.unwrap().unwrap();
+    let repair = db
+        .claim_par2_lane(13, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(repair.nzb_blob, Some(nzb.0));
     assert_eq!(repair.scan_at, Some(1));
     assert!(!db.escalate_par2(check.claim(), 14).await.unwrap());
-    let next = db.claim_par2_lane(14, true, true).await.unwrap().unwrap();
+    let next = db
+        .claim_par2_lane(14, true, true, true)
+        .await
+        .unwrap()
+        .unwrap();
     db.cancel_par2(next.id, 15).await.unwrap();
     assert!(!db.escalate_par2(next.claim(), 16).await.unwrap());
 }
@@ -202,7 +336,7 @@ async fn lane_contract(db: &Db) {
         ids.push(id);
     }
     let repair = db
-        .claim_par2_lane(1000, false, false)
+        .claim_par2_lane(1000, false, false, true)
         .await
         .unwrap()
         .unwrap();
@@ -210,7 +344,7 @@ async fn lane_contract(db: &Db) {
     let mut manual_claims = Vec::new();
     for expected in &ids[2..5] {
         let claimed = db
-            .claim_par2_lane(1000, true, false)
+            .claim_par2_lane(1000, true, false, true)
             .await
             .unwrap()
             .unwrap();
@@ -220,7 +354,11 @@ async fn lane_contract(db: &Db) {
         );
         manual_claims.push(claimed.claim());
     }
-    let scan = db.claim_par2_lane(1000, true, true).await.unwrap().unwrap();
+    let scan = db
+        .claim_par2_lane(1000, true, true, true)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(scan.id, ids[0]);
     assert_eq!(scan.scan_at, Some(1));
     assert_eq!(
@@ -241,7 +379,7 @@ async fn lane_contract(db: &Db) {
         .unwrap();
     db.restart_par2(scan.id, 1002).await.unwrap();
     let manual = db
-        .claim_par2_lane(1003, true, false)
+        .claim_par2_lane(1003, true, false, true)
         .await
         .unwrap()
         .unwrap();
@@ -270,7 +408,7 @@ async fn lane_contract(db: &Db) {
         "the refund and the deferral are saved together"
     );
     let manual = db
-        .claim_par2_lane(1003, true, false)
+        .claim_par2_lane(1003, true, false, true)
         .await
         .unwrap()
         .unwrap();
@@ -574,7 +712,11 @@ async fn stale_retries(db: &Db) {
         let db = db.clone();
         async move { db.par2_result(owner, false).await.unwrap().unwrap() }
     };
-    let claimed = db.claim_par2_lane(10, false, false).await.unwrap().unwrap();
+    let claimed = db
+        .claim_par2_lane(10, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     db.finish_par2(claimed.claim(), 3, "repaired", 0, 0, 11, None, 0)
         .await
         .unwrap();
@@ -585,13 +727,21 @@ async fn stale_retries(db: &Db) {
     assert_eq!(job(db).await.state, 6, "the cancellation stands");
 
     db.restart_par2(id, 15).await.unwrap();
-    let claimed = db.claim_par2_lane(15, false, false).await.unwrap().unwrap();
+    let claimed = db
+        .claim_par2_lane(15, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     db.finish_par2(claimed.claim(), 3, "repaired", 0, 0, 16, None, 0)
         .await
         .unwrap();
     let observed = job(db).await;
     db.restart_par2(id, 17).await.unwrap();
-    let claimed = db.claim_par2_lane(17, false, false).await.unwrap().unwrap();
+    let claimed = db
+        .claim_par2_lane(17, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     db.finish_par2(claimed.claim(), 4, "busy", 0, 0, 18, Some(1_000), 0)
         .await
         .unwrap();
@@ -605,7 +755,11 @@ async fn stale_retries(db: &Db) {
 
     db.cancel_par2(id, 20).await.unwrap();
     db.restart_par2(id, 21).await.unwrap();
-    let claimed = db.claim_par2_lane(21, false, false).await.unwrap().unwrap();
+    let claimed = db
+        .claim_par2_lane(21, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     db.finish_par2(claimed.claim(), 2, "verified", 0, 0, 22, None, 0)
         .await
         .unwrap();
@@ -638,7 +792,11 @@ async fn verification_restoration(db: &Db) {
         .await
         .unwrap()
         .unwrap();
-    let claimed = db.claim_par2_lane(10, true, false).await.unwrap().unwrap();
+    let claimed = db
+        .claim_par2_lane(10, true, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(claimed.id, old);
     let old_claim = claimed.claim();
     let nzb = BlobId::new();
@@ -653,7 +811,11 @@ async fn verification_restoration(db: &Db) {
         .unwrap()
         .unwrap();
     assert_ne!(old, current);
-    let claimed = db.claim_par2_lane(11, true, false).await.unwrap().unwrap();
+    let claimed = db
+        .claim_par2_lane(11, true, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(claimed.id, current);
     let source = db
         .repair_source(Owner::Item(item.id))
@@ -723,11 +885,19 @@ async fn escalation_fencing(db: &Db) {
         .await
         .unwrap()
         .unwrap();
-    let old = db.claim_par2_lane(10, true, false).await.unwrap().unwrap();
+    let old = db
+        .claim_par2_lane(10, true, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(old.id, id);
     db.cancel_par2(id, 11).await.unwrap();
     db.restart_par2(id, 12).await.unwrap();
-    let current = db.claim_par2_lane(12, true, false).await.unwrap().unwrap();
+    let current = db
+        .claim_par2_lane(12, true, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(current.id, id);
     assert!(!db.escalate_par2(old.claim(), 13).await.unwrap());
     let source = db
@@ -764,7 +934,11 @@ async fn stale_claims(db: &Db) {
     let old = db.claim_par2(10).await.unwrap().unwrap();
     db.cancel_par2(id, 11).await.unwrap();
     db.restart_par2(id, 12).await.unwrap();
-    let current = db.claim_par2_lane(12, false, false).await.unwrap().unwrap();
+    let current = db
+        .claim_par2_lane(12, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(old.attempts, current.attempts);
     assert!(current.claim_generation > old.claim_generation);
     db.yield_par2(old.claim(), old.attempts, "stale", 999, 99, 13)
@@ -857,6 +1031,7 @@ async fn postgres_requests_obey_the_same_claim_resume_and_cancellation_contract(
     let mut db = Db::connect(&format!("{base}/{name}")).await.unwrap();
     durable_requests(&mut db, &format!("{base}/{name}")).await;
     lane_contract(&db).await;
+    streaming_jump_contract(&db).await;
     history_contract(&db).await;
     handoff_at_capacity(&db).await;
     capacity_bounds(&db).await;

@@ -273,6 +273,7 @@ mod tests {
                 generation: 0,
                 claim_generation: 0,
                 verify_only,
+                from_streaming: false,
                 state: 5,
                 attempts: 3,
                 reason: reason.into(),

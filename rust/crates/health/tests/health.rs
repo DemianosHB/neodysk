@@ -234,13 +234,47 @@ async fn a_degraded_item_queues_par2_without_asking_arr_to_replace_it() {
     let (_, status) = db.health(item.id).await.unwrap().unwrap();
     assert_eq!(status.state, HealthState::Degraded);
     assert!(calls.0.lock().unwrap().is_empty());
-    assert_eq!(
-        db.par2_result(infinidysk_db::repair::Owner::Item(item.id), false)
-            .await
-            .unwrap()
-            .unwrap()
-            .state,
-        0
+    let job = db
+        .par2_result(infinidysk_db::repair::Owner::Item(item.id), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.state, 0);
+    assert!(
+        job.from_streaming,
+        "playback damage queues the repair as streaming-triggered (#62)"
+    );
+}
+
+#[tokio::test]
+async fn a_user_recheck_queues_the_repair_without_the_streaming_flag() {
+    let (mut articles, len) = mkv("user-flag");
+    let full = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (db, item, _) = import(&full, &articles, len).await;
+    articles.pop().unwrap();
+    let missing = articles.len();
+    let partial = LoopbackServer::start(articles).await.unwrap();
+    let (_calls, arr) = fake_sonarr().await;
+    let (_settings_tx, settings) = watch::channel(Settings::default());
+    let health = Health::new(db.clone(), client(&partial), arr, settings)
+        .unwrap()
+        .with_par2();
+
+    health.report(item.id, &[missing], &[]).await.unwrap();
+    // Downgrade the pending reason to a plain user request before the check runs.
+    let (_, status) = db.health(item.id).await.unwrap().unwrap();
+    db.set_health_recheck(item.id, &status, Recheck::Playback, Recheck::User)
+        .await
+        .unwrap();
+    assert!(health.step().await.unwrap());
+    let job = db
+        .par2_result(infinidysk_db::repair::Owner::Item(item.id), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !job.from_streaming,
+        "a user recheck is not a streaming repair"
     );
 }
 
@@ -1717,4 +1751,120 @@ async fn an_inconclusive_requested_check_keeps_its_request() {
         "routine checks are off, so only the request brings the retry back"
     );
     assert!(result.next_check.unwrap() > result.last_check.unwrap());
+}
+
+/// Issue #62 end to end on the loopback server: a pending health-check repair job exists,
+/// playback then reports damage on another file, and the streaming-triggered repair claims
+/// ahead of the health-check job exactly once (bounded), FIFO inside each group.
+fn sub(name: &str) -> Submission<'_> {
+    Submission {
+        file_name: name,
+        category: "tv",
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    }
+}
+
+#[tokio::test]
+async fn a_streaming_trigger_jumps_a_pending_health_check_repair_in_claim_order() {
+    let (arts1, len1) = mkv("jump-stream");
+    let (arts2, len2) = mkv("jump-health");
+    let full = LoopbackServer::start(arts1.clone().into_iter().chain(arts2.clone()))
+        .await
+        .unwrap();
+    let path = std::env::temp_dir().join(format!("infinidysk-health-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let queue = Queue::new(db.clone(), client(&full));
+    queue.set_verifier(Arc::new(FirstCheck));
+    queue.update_rules(|r| r.check_percent = 100);
+    queue
+        .enqueue(&sub("one.nzb"), &nzb(&arts1, len1, "a.mkv"))
+        .await
+        .unwrap();
+    queue
+        .enqueue(&sub("two.nzb"), &nzb(&arts2, len2, "b.mkv"))
+        .await
+        .unwrap();
+    assert!(queue.process_next().await);
+    assert!(queue.process_next().await);
+    let streamed = db
+        .item_by_path("/content/tv/one/one.mkv")
+        .await
+        .unwrap()
+        .unwrap();
+    let healthy = db
+        .item_by_path("/content/tv/two/two.mkv")
+        .await
+        .unwrap()
+        .unwrap();
+
+    // A pending health-check repair job for the other file, enqueued first.
+    db.request_par2(infinidysk_db::repair::Owner::Item(healthy.id), false, 10)
+        .await
+        .unwrap();
+
+    // Playback damage on the streamed file: drop its last article and report it.
+    let mut arts1 = arts1;
+    arts1.pop().unwrap();
+    let missing = arts1.len();
+    let partial = LoopbackServer::start(arts1).await.unwrap();
+    let (_calls, arr) = fake_sonarr().await;
+    let (_settings_tx, settings) = watch::channel(Settings::default());
+    let health = Health::new(db.clone(), client(&partial), arr, settings)
+        .unwrap()
+        .with_par2();
+    health.report(streamed.id, &[missing], &[]).await.unwrap();
+    assert!(health.step().await.unwrap());
+
+    let stream_job = db
+        .par2_result(infinidysk_db::repair::Owner::Item(streamed.id), false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        stream_job.from_streaming,
+        "playback damage marks the repair as streaming"
+    );
+
+    // The streaming job claims first despite its later enqueue; the next claim does not
+    // jump, so the health-check job follows — health checks are not starved. The claim
+    // time must cover the streaming job's real-time next_at.
+    let now = infinidysk_db::now_ms() + 60_000;
+    let first = db
+        .claim_par2_lane(now, false, false, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first.id, stream_job.id,
+        "the streaming repair jumps the queue"
+    );
+    let second = db
+        .claim_par2_lane(now, false, false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let healthy_nzb = db
+        .item(healthy.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .nzb_blob
+        .unwrap();
+    assert_eq!(
+        second.nzb_blob,
+        Some(healthy_nzb.0),
+        "the bound: the next claim takes the pending health-check job"
+    );
+    assert!(!second.from_streaming);
+    assert!(
+        db.claim_par2_lane(now, false, false, true)
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing else is pending"
+    );
 }
