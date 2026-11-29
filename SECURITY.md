@@ -39,3 +39,15 @@ illegally obtained content, are out of scope — see the legal and
 responsible-use notice in the README. Denial-of-service issues are only
 treated as security issues when they are remotely triggerable without
 authentication; this is a self-hosted, single-admin application.
+
+## Accepted risks
+
+These are known, deliberate trade-offs on the 2.x (`rust`) line. They are off
+by default and documented here so they can be audited:
+
+- **Per-indexer `skip_tls_verification`** (`indexers.instances[].skip_tls_verification`,
+  ported from 1.x `IndexerConfig.SkipTlsVerification`, default off). When enabled for an
+  indexer, its HTTPS traffic skips certificate validation, so the indexer API key and
+  NZB download URLs can be intercepted by a network man-in-the-middle. Legitimate use:
+  indexers with self-signed certificates on a trusted LAN. Keep it off for any indexer
+  reachable over an untrusted network.
