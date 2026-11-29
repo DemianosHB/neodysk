@@ -327,7 +327,9 @@ async fn a_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_strea
         build(db.clone(), client(&server), format!("http://{indexer}")).await;
 
     // Seed release A as if play had committed it: queue row with content group, completed
-    // history, and the file item linked to the job.
+    // history, and the file item linked to the job. The seeded job stays paused so the
+    // background queue driver never claims it; finish_job only writes the items while
+    // the queue row still exists.
     let file_a = search::to_nzb_file_name("Release A 2026 1080p");
     let file_b = search::to_nzb_file_name("Release B 2026 1080p");
     let job_a = QueueEntry {
@@ -341,7 +343,7 @@ async fn a_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_strea
         nzb_blob: BlobId::new(),
         nzb_size: nzb_a.len() as u64,
         total_bytes: data_a.len() as u64,
-        paused: false,
+        paused: true,
         retry_at: None,
         attempts: 0,
         stuck_count: 0,
@@ -382,15 +384,17 @@ async fn a_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_strea
         storage: None,
         indexer_name: Some("a".into()),
     };
-    db.finish_job(
-        &history,
-        &[cat.clone(), dir.clone(), file_item.clone()],
-        &[(meta_blob, encoded.as_slice())],
-        &[],
-        &[],
-    )
-    .await
-    .unwrap();
+    assert!(
+        db.finish_job(
+            &history,
+            &[cat.clone(), dir.clone(), file_item.clone()],
+            &[(meta_blob, encoded.as_slice())],
+            &[],
+            &[],
+        )
+        .await
+        .unwrap()
+    );
 
     // The play entry with both candidates, keyed by content group.
     let cand_a = candidate(
