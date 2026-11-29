@@ -24,6 +24,7 @@ use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob};
 use infinidysk_db::{Db, HealthState, Item, ListingChange, QueueEntry};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Budget, Cache, Fault, Gaps};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 pub use fence::{
@@ -267,6 +268,8 @@ pub struct Vfs {
     gap_tolerance: AtomicBool,
     /// Holes of recently read files, shared by all their readers.
     gaps: GapEntries,
+    /// Mid-stream release failover (#61): per open item, the inbox a swap target arrives on.
+    failovers: Mutex<HashMap<ItemId, watch::Sender<Option<ItemId>>>>,
     /// Where the tree is mounted for the apps that follow links; link targets start here.
     mount_dir: String,
     sessions: Arc<Sessions>,
@@ -325,6 +328,7 @@ impl Vfs {
             read_ahead_repair: AtomicU32::new(0),
             gap_tolerance: AtomicBool::new(true),
             gaps: Arc::default(),
+            failovers: Mutex::new(HashMap::new()),
             mount_dir: mount_dir.trim_end_matches('/').to_owned(),
             sessions: Arc::default(),
             metas: Metas::with_options(
@@ -405,6 +409,42 @@ impl Vfs {
     /// Sets the hook [`Sessions`] fires when an external read is worth persisting again.
     pub fn set_read_hook(&self, hook: ReadHook) {
         self.sessions.set_read_hook(hook);
+    }
+
+    /// The inbox an open item's reader listens on for a mid-stream release swap (#61).
+    /// Dead inboxes (their reader closed) are dropped here.
+    pub fn failover_inbox(&self, item: ItemId) -> watch::Receiver<Option<ItemId>> {
+        let mut failovers = self
+            .failovers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        failovers.retain(|_, tx| tx.receiver_count() > 0);
+        failovers
+            .entry(item)
+            .or_insert_with(|| watch::channel(None).0)
+            .subscribe()
+    }
+
+    /// Swaps the open readers of `from` to `to` mid-stream; `false` when nobody reads `from`.
+    pub fn failover_to(&self, from: ItemId, to: ItemId) -> bool {
+        let tx = {
+            let failovers = self
+                .failovers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            failovers.get(&from).cloned()
+        };
+        let Some(tx) = tx else {
+            return false;
+        };
+        if tx.send(Some(to)).is_err() {
+            self.failovers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&from);
+            return false;
+        }
+        true
     }
 
     /// Read-ahead PAR2 repair window in seconds for files opened from now on (v1 fork
@@ -740,6 +780,8 @@ impl Vfs {
                         self.gap_tolerance.load(Ordering::Relaxed),
                     )),
                     watch: Some(session.watch()),
+                    fences: self.fences.clone(),
+                    failover: Some(self.failover_inbox(item.id)),
                 }
                 .reader(&meta, source, version)?;
                 Ok(Some(Handle::new(reader, Some(session))))
@@ -770,6 +812,8 @@ impl Vfs {
             report: None,
             gaps: None,
             watch: None,
+            fences: self.fences.clone(),
+            failover: None,
         }
         .reader(&meta, source, version)?;
         if let Reader::Live(live) = &mut reader {
@@ -779,108 +823,14 @@ impl Vfs {
     }
 
     async fn opening(&self, item: &Item) -> Result<Opening, Error> {
-        if !self.coordinates_repairs() {
-            let (_, meta) = self.meta(item).await?;
-            return Ok(Opening {
-                item: item.clone(),
-                meta,
-                source: None,
-                version: None,
-                _lease: None,
-            });
-        }
-        // A retained node may predate a restored NZB link; without it the repair
-        // context below could not find committed repairs.
-        let current;
-        let item = if item.nzb_blob.is_none() {
-            current = self.db.item(item.id).await?;
-            current.as_ref().unwrap_or(item)
-        } else {
-            item
-        };
-        // A health write can advance the metadata generation mid-open; reload a few times.
-        let mut stale = 0;
-        loop {
-            let stamp = self.fences.stamp();
-            let (generation, meta) = self.meta(item).await?;
-            match self
-                .fences
-                .admit(stamp, item.id, scope::Scope::new(item.nzb_blob, &meta))
-            {
-                fence::Admission::Retry => {}
-                fence::Admission::Wait(mut done) => {
-                    let _ = done.changed().await;
-                }
-                fence::Admission::Ready(fence) => {
-                    let lease = fence.read().await?;
-                    if stamp != self.fences.stamp() {
-                        continue;
-                    }
-                    let Some(source) = self.repair_context(item, generation, &meta).await? else {
-                        stale += 1;
-                        if stale >= 3 {
-                            return Err(Error::Corrupt(
-                                "repair metadata changed while opening file",
-                            ));
-                        }
-                        continue;
-                    };
-                    return Ok(Opening {
-                        item: item.clone(),
-                        meta,
-                        source,
-                        version: Some(fence.version()),
-                        _lease: Some(lease),
-                    });
-                }
-            }
-        }
-    }
-
-    async fn repair_context(
-        &self,
-        item: &Item,
-        meta_generation: i64,
-        meta: &FileMeta,
-    ) -> Result<Option<Option<(BlobId, i64)>>, Error> {
-        let Some((metadata, nzb)) = item.meta_blob.zip(item.nzb_blob) else {
-            return Ok(Some(None));
-        };
-        let Some((generation, current)) =
-            self.db.repair_generations(item.id, metadata, nzb).await?
-        else {
-            return if self.db.may_have_repairs() && meta.has_placeholders() {
-                Err(Error::Corrupt("repair source changed while opening file"))
-            } else {
-                Ok(Some(None))
-            };
-        };
-        // Cached metadata can straddle a blob update; never pair it with newer NZB bytes.
-        // `None` asks the caller to reload the metadata and admit again.
-        if current != meta_generation {
-            return Ok(None);
-        }
-        Ok(Some(Some((nzb, generation))))
-    }
-
-    /// The file's decoded metadata and its blob generation; concurrent first opens
-    /// fetch it once.
-    async fn meta(&self, item: &Item) -> Result<(i64, Arc<FileMeta>), Error> {
-        let id = item
-            .meta_blob
-            .ok_or(Error::Corrupt("file has no metadata"))?;
-        // Read before the blob, so an update racing this load lands under a newer epoch.
-        let key = (id, self.db.blob_epoch());
-        self.metas
-            .get_or_insert_async(&key, async {
-                let (generation, raw) = self
-                    .db
-                    .blob_with_generation(id)
-                    .await?
-                    .ok_or(Error::Corrupt("metadata blob is missing"))?;
-                Ok((generation, Arc::new(blob::decode_meta(&raw)?)))
-            })
-            .await
+        open_item(
+            &self.db,
+            &self.fences,
+            Some(&self.metas),
+            self.coordinates_repairs(),
+            item,
+        )
+        .await
     }
 
     /// Like [`open_analysis`](Self::open_analysis), but uncached, for a file not stored yet.
@@ -903,6 +853,125 @@ impl Vfs {
 /// Hidden files wait for their replacement and are not served.
 fn visible(item: &Item) -> bool {
     item.health_state != HealthState::Hidden
+}
+
+/// Admits an item for reading: with `coordinated`, through its repair fence and with a
+/// repair source; without, a plain reader. Shared by [`Vfs::opening`] and the failover
+/// swap, which reopens another item under the same rules (`metas` may be `None` there).
+pub(crate) async fn open_item(
+    db: &Db,
+    fences: &fence::Fences,
+    metas: Option<&Metas>,
+    coordinated: bool,
+    item: &Item,
+) -> Result<Opening, Error> {
+    if !coordinated {
+        let (_, meta) = meta_of(db, metas, item).await?;
+        return Ok(Opening {
+            item: item.clone(),
+            meta,
+            source: None,
+            version: None,
+            _lease: None,
+        });
+    }
+    // A retained node may predate a restored NZB link; without it the repair
+    // context below could not find committed repairs.
+    let current;
+    let item = if item.nzb_blob.is_none() {
+        current = db.item(item.id).await?;
+        current.as_ref().unwrap_or(item)
+    } else {
+        item
+    };
+    // A health write can advance the metadata generation mid-open; reload a few times.
+    let mut stale = 0;
+    loop {
+        let stamp = fences.stamp();
+        let (generation, meta) = meta_of(db, metas, item).await?;
+        match fences.admit(stamp, item.id, scope::Scope::new(item.nzb_blob, &meta)) {
+            fence::Admission::Retry => {}
+            fence::Admission::Wait(mut done) => {
+                let _ = done.changed().await;
+            }
+            fence::Admission::Ready(fence) => {
+                let lease = fence.read().await?;
+                if stamp != fences.stamp() {
+                    continue;
+                }
+                let Some(source) = repair_context(db, item, generation, &meta).await? else {
+                    stale += 1;
+                    if stale >= 3 {
+                        return Err(Error::Corrupt("repair metadata changed while opening file"));
+                    }
+                    continue;
+                };
+                return Ok(Opening {
+                    item: item.clone(),
+                    meta,
+                    source,
+                    version: Some(fence.version()),
+                    _lease: Some(lease),
+                });
+            }
+        }
+    }
+}
+
+/// The repair source of an admitted item, or `None` to reload metadata and admit again.
+async fn repair_context(
+    db: &Db,
+    item: &Item,
+    meta_generation: i64,
+    meta: &FileMeta,
+) -> Result<Option<Option<(BlobId, i64)>>, Error> {
+    let Some((metadata, nzb)) = item.meta_blob.zip(item.nzb_blob) else {
+        return Ok(Some(None));
+    };
+    let Some((generation, current)) = db.repair_generations(item.id, metadata, nzb).await? else {
+        return if db.may_have_repairs() && meta.has_placeholders() {
+            Err(Error::Corrupt("repair source changed while opening file"))
+        } else {
+            Ok(Some(None))
+        };
+    };
+    // Cached metadata can straddle a blob update; never pair it with newer NZB bytes.
+    // `None` asks the caller to reload the metadata and admit again.
+    if current != meta_generation {
+        return Ok(None);
+    }
+    Ok(Some(Some((nzb, generation))))
+}
+
+/// The file's decoded metadata and its blob generation; with `metas`, concurrent first
+/// opens fetch it once.
+pub(crate) async fn meta_of(
+    db: &Db,
+    metas: Option<&Metas>,
+    item: &Item,
+) -> Result<(i64, Arc<FileMeta>), Error> {
+    let id = item
+        .meta_blob
+        .ok_or(Error::Corrupt("file has no metadata"))?;
+    // Read before the blob, so an update racing this load lands under a newer epoch.
+    let key = (id, db.blob_epoch());
+    if let Some(cache) = metas {
+        cache
+            .get_or_insert_async(&key, async {
+                let (generation, raw) = db
+                    .blob_with_generation(id)
+                    .await?
+                    .ok_or(Error::Corrupt("metadata blob is missing"))?;
+                Ok((generation, Arc::new(blob::decode_meta(&raw)?)))
+            })
+            .await
+    } else {
+        let (generation, raw) = db
+            .blob_with_generation(id)
+            .await?
+            .ok_or(Error::Corrupt("metadata blob is missing"))?;
+        Ok((generation, Arc::new(blob::decode_meta(&raw)?)))
+    }
 }
 
 /// `/content/<rest…>` for path components `rest`.

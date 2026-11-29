@@ -28,6 +28,8 @@ pub struct Job {
     pub generation: i64,
     pub claim_generation: i64,
     pub verify_only: bool,
+    /// Playback asked for this repair; it may jump pending health-check jobs once.
+    pub from_streaming: bool,
     pub state: i16,
     pub attempts: i32,
     pub reason: String,
@@ -72,7 +74,7 @@ impl Job {
 }
 
 macro_rules! columns {
-    () => { "id, nzb_blob, item_id, meta_blob, meta_generation, generation, claim_generation, verify_only, state, attempts, reason, transferred_bytes, stored_bytes, updated_at, duration_ms, verified_bytes, started_at, next_at, scan_at, repair_on_failure, checked_articles, total_articles, completed_requests, missing_requests, outcome" };
+    () => { "id, nzb_blob, item_id, meta_blob, meta_generation, generation, claim_generation, verify_only, from_streaming, state, attempts, reason, transferred_bytes, stored_bytes, updated_at, duration_ms, verified_bytes, started_at, next_at, scan_at, repair_on_failure, checked_articles, total_articles, completed_requests, missing_requests, outcome" };
 }
 
 macro_rules! stale_coverage {
@@ -167,13 +169,18 @@ impl Db {
     }
 
     /// Independent availability/repair lanes; every fourth claim can prefer scan work.
+    /// `allow_jump` lets playback-triggered repairs (`from_streaming`) claim ahead of
+    /// pending health-check jobs; the worker clears it after a jump so health checks
+    /// cannot starve (issue #62).
     pub async fn claim_par2_lane(
         &self,
         now: i64,
         verify: bool,
         prefer_scan: bool,
+        allow_jump: bool,
     ) -> Result<Option<Job>, Error> {
-        self.claim_lane(now, Some(verify), prefer_scan).await
+        self.claim_lane(now, Some(verify), prefer_scan, allow_jump)
+            .await
     }
 
     async fn claim_lane(
@@ -181,15 +188,17 @@ impl Db {
         now: i64,
         lane: Option<bool>,
         prefer_scan: bool,
+        allow_jump: bool,
     ) -> Result<Option<Job>, Error> {
         Ok(on!(self, pool => {
             let mut tx = pool.begin_with(self.begin_write()).await?;
             let job: Option<Job> = sqlx::query_as(concat!(
             "UPDATE repair_jobs SET state = 1, claim_generation = claim_generation + 1, attempts = attempts + 1, updated_at = $1, started_at = $1 WHERE id = ",
             "(SELECT id FROM repair_jobs WHERE state IN (0, 4) AND next_at <= $1 AND (verify_only = $2 OR $4) ",
-            "ORDER BY CASE WHEN $4 OR (scan_at IS NOT NULL) = $3 THEN 0 ELSE 1 END, next_at, id LIMIT 1) ",
+            "ORDER BY CASE WHEN $5 AND from_streaming THEN 0 ELSE 1 END, ",
+            "CASE WHEN $4 OR (scan_at IS NOT NULL) = $3 THEN 0 ELSE 1 END, next_at, id LIMIT 1) ",
             "AND state IN (0, 4) AND next_at <= $1 RETURNING ", columns!()))
-            .bind(now).bind(lane.unwrap_or(false)).bind(prefer_scan).bind(lane.is_none()).fetch_optional(&mut *tx).await?;
+            .bind(now).bind(lane.unwrap_or(false)).bind(prefer_scan).bind(lane.is_none()).bind(allow_jump).fetch_optional(&mut *tx).await?;
             if let Some(job) = &job && !job.verify_only {
                 sqlx::query("DELETE FROM repair_coverage WHERE job_id = $1").bind(job.id).execute(&mut *tx).await?;
                 sqlx::query("INSERT INTO repair_coverage(job_id, item_id, meta_blob, generation) SELECT $1, i.id, i.meta_blob, m.generation FROM items i JOIN blobs m ON m.id = i.meta_blob WHERE i.nzb_blob = $2 AND i.kind <> 1")
@@ -401,6 +410,26 @@ impl Db {
         verify: bool,
         now: i64,
     ) -> Result<Option<Uuid>, Error> {
+        self.request_par2_as(owner, verify, false, now).await
+    }
+
+    /// A repair an active stream triggered: it may jump pending health-check repair
+    /// jobs once when claimed (issue #62).
+    pub async fn request_par2_streaming(
+        &self,
+        owner: Owner,
+        now: i64,
+    ) -> Result<Option<Uuid>, Error> {
+        self.request_par2_as(owner, false, true, now).await
+    }
+
+    async fn request_par2_as(
+        &self,
+        owner: Owner,
+        verify: bool,
+        from_streaming: bool,
+        now: i64,
+    ) -> Result<Option<Uuid>, Error> {
         if verify {
             let Owner::Item(item) = owner else {
                 return Ok(None);
@@ -436,7 +465,19 @@ impl Db {
             if let Some(id) = existing {
                 let stale: bool = sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM repair_jobs WHERE id = $1 AND ", stale_coverage!(), ")"))
                     .bind(id).fetch_one(&mut *tx).await?;
-                if !stale { tx.rollback().await?; return Ok(Some(id)); }
+                if !stale {
+                    // A pending health-check repair becomes a streaming one when playback
+                    // reports damage for the same release.
+                    if from_streaming {
+                        sqlx::query("UPDATE repair_jobs SET from_streaming = TRUE WHERE id = $1 AND state IN (0, 1, 4)")
+                            .bind(id).execute(&mut *tx).await?;
+                        tx.commit().await?;
+                        self.notify(crate::Change::Health);
+                    } else {
+                        tx.rollback().await?;
+                    }
+                    return Ok(Some(id));
+                }
                 if count >= QUEUE_CAPACITY { return Err(Error::RepairQueueFull); }
                 sqlx::query("UPDATE repair_jobs SET state = 0, attempts = 0, updated_at = $2, next_at = $2, reason = '', outcome = 0, duration_ms = 0, transferred_bytes = 0, stored_bytes = 0, verified_bytes = 0, completed_requests = 0, missing_requests = 0 WHERE id = $1")
                     .bind(id).bind(now).execute(&mut *tx).await?;
@@ -446,8 +487,8 @@ impl Db {
             }
             if count >= QUEUE_CAPACITY { tx.rollback().await?; return Err(Error::RepairQueueFull); }
             let id = Uuid::new_v4();
-            sqlx::query("INSERT INTO repair_jobs (id, nzb_blob, generation, verify_only, next_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5)")
-                .bind(id).bind(source.nzb().0).bind(source.generation()).bind(verify).bind(now)
+            sqlx::query("INSERT INTO repair_jobs (id, nzb_blob, generation, verify_only, from_streaming, next_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $6)")
+                .bind(id).bind(source.nzb().0).bind(source.generation()).bind(verify).bind(from_streaming).bind(now)
                 .execute(&mut *tx).await?;
             tx.commit().await?;
             self.notify(crate::Change::Health);
@@ -456,7 +497,7 @@ impl Db {
     }
 
     pub async fn claim_par2(&self, now: i64) -> Result<Option<Job>, Error> {
-        self.claim_lane(now, None, false).await
+        self.claim_lane(now, None, false, true).await
     }
 
     /// Call only at application startup, before launching the single worker.

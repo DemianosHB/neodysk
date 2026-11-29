@@ -916,6 +916,7 @@ async fn queued_sources_publish_before_import_and_stop_when_the_job_disappears()
             last_error: None,
             content_hash: Some("wrapper".into()),
             indexer_name: None,
+            content_group_key: None,
         };
         fixture.db.enqueue(&job, b"nzb").await.unwrap();
         let source = fixture
@@ -1306,6 +1307,10 @@ async fn additive_migration_keeps_existing_files_and_starts_their_generation_at_
             DROP INDEX IF EXISTS items_parent_folded;
             ALTER TABLE items DROP COLUMN search_arr;
             ALTER TABLE items DROP COLUMN search_since;
+            DROP INDEX IF EXISTS queue_content_group;
+            ALTER TABLE queue DROP COLUMN content_group_key;
+            DROP INDEX IF EXISTS history_content_group;
+            ALTER TABLE history DROP COLUMN content_group_key;
             DELETE FROM _sqlx_migrations WHERE version >= 10;";
         fixture.execute(old_schema, old_schema).await;
         fixture.db = Db::connect(&fixture.url).await.unwrap();

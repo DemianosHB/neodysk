@@ -235,6 +235,7 @@ async fn serves_content_links_ids_and_queued_nzbs() {
         last_error: None,
         content_hash: None,
         indexer_name: None,
+        content_group_key: None,
     };
     db.enqueue(&queued, &blob::encode_nzb(&xml).unwrap())
         .await
@@ -648,4 +649,103 @@ async fn deleted_completed_links_hide_without_changing_what_is_stored() {
             .unwrap(),
         None
     );
+}
+
+/// Two releases of one logical file: release A's later articles are missing from the
+/// server, release B carries the full bytes. A running read of A swaps to B mid-stream
+/// at its cursor and the player sees a continuous file (#61).
+#[tokio::test]
+async fn a_running_stream_swaps_to_another_release_mid_stream() {
+    let data_a = vec![b'A'; 3 * ARTICLE];
+    let data_b = vec![b'B'; 3 * ARTICLE];
+    let arts_a = post("a", "rel-a", &data_a, ARTICLE);
+    let arts_b = post("b", "rel-b", &data_b, ARTICLE);
+    // The server has A's first article only; the rest of A is gone (430).
+    let server = LoopbackServer::start([arts_a[0].clone()].into_iter().chain(arts_b.clone()))
+        .await
+        .unwrap();
+
+    let path = std::env::temp_dir().join(format!("infinidysk-vfs-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let tv = Item::child(&content, "tv", ItemKind::Directory).unwrap();
+    let job = Item::child(&tv, "job", ItemKind::Directory).unwrap();
+    let meta_a = FileMeta::Nzb(NzbFile {
+        segments: segments(&arts_a, data_a.len()),
+        proof: None,
+    });
+    let meta_b = FileMeta::Nzb(NzbFile {
+        segments: segments(&arts_b, data_b.len()),
+        proof: None,
+    });
+    let mut blobs = Vec::new();
+    let a = file(&job, "a.mkv", &meta_a, &mut blobs);
+    let b = file(&job, "b.mkv", &meta_b, &mut blobs);
+    let blobs: Vec<(BlobId, &[u8])> = blobs
+        .iter()
+        .map(|(id, data)| (*id, data.as_slice()))
+        .collect();
+    db.insert(&[tv, job, a.clone(), b.clone()], &blobs)
+        .await
+        .unwrap();
+
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let pool = Pool::new(
+        endpoint,
+        PoolConfig {
+            max_connections: 4,
+            pipeline_depth: 4,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        },
+        Downloads::new(32),
+    )
+    .unwrap();
+    let client = Client::new([Provider {
+        pool,
+        key: String::new(),
+        name: String::new(),
+        priority: 0,
+        backbone: None,
+    }]);
+    let vfs = Vfs::new(
+        db.clone(),
+        Arc::new(client),
+        Budget::new(1 << 20),
+        1 << 20,
+        "/mnt/dysk/",
+    )
+    .with_repair_publisher();
+
+    let node_a = vfs.lookup("/content/tv/job/a.mkv").await.unwrap().unwrap();
+    let mut handle = vfs.open(&node_a, origin()).await.unwrap().unwrap();
+    let mut head = vec![0; ARTICLE];
+    handle.read_exact(&mut head).await.unwrap();
+    assert_eq!(head, data_a[..ARTICLE], "served release A before the swap");
+
+    assert!(vfs.failover_to(a.id, b.id), "the open stream has an inbox");
+    let mut rest = Vec::new();
+    handle.read_to_end(&mut rest).await.unwrap();
+    assert_eq!(
+        rest,
+        data_b[ARTICLE..],
+        "after the swap the same handle continues with release B at its cursor"
+    );
+    assert_eq!(
+        handle.stream_position().await.unwrap(),
+        (3 * ARTICLE) as u64
+    );
+
+    // Nobody reads the old item anymore: no inbox, no swap.
+    drop(handle);
+    assert!(!vfs.failover_to(a.id, b.id));
 }

@@ -486,6 +486,8 @@ impl Queue {
             last_error: None,
             content_hash: Some(content_hash),
             indexer_name: job.indexer_name.map(str::to_owned),
+            // Set by the play commit after enqueue (#61 failover linkage).
+            content_group_key: None,
         };
         let encoded = blocking({
             let xml = Arc::clone(&xml);

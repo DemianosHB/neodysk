@@ -673,6 +673,9 @@ impl Health {
                     HealthState::Suspect if !probe.structural_hold => {
                         next.state = HealthState::Repairing;
                         next.next_check = Some(now);
+                        // Keep the playback reason pending so the repair it triggers is
+                        // queued as streaming-triggered (issue #62).
+                        pending = status.recheck;
                         Some(format!("{message}; confirmed, repairing"))
                     }
                     _ => {
@@ -739,6 +742,9 @@ impl Health {
                             self.db.retry_par2(job.claim(), now).await.map(drop)
                         }
                         Some(_) => Ok(()),
+                        None if status.recheck == Recheck::Playback => {
+                            self.db.request_par2_streaming(owner, now).await.map(drop)
+                        }
                         None => self.db.request_par2(owner, false, now).await.map(drop),
                     };
                     match requested {
@@ -893,11 +899,18 @@ impl Health {
                     }
                 }
                 Some(_) => false,
-                None => match self.db.request_par2(owner, false, now).await {
-                    Ok(job) => job.is_some(),
-                    Err(infinidysk_db::Error::RepairQueueFull) => true,
-                    Err(error) => return Err(error.into()),
-                },
+                None => {
+                    let request = if status.recheck == Recheck::Playback {
+                        self.db.request_par2_streaming(owner, now).await
+                    } else {
+                        self.db.request_par2(owner, false, now).await
+                    };
+                    match request {
+                        Ok(job) => job.is_some(),
+                        Err(infinidysk_db::Error::RepairQueueFull) => true,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
             };
             if pending {
                 let next = HealthStatus {

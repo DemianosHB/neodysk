@@ -42,7 +42,7 @@ pub(crate) enum Admission {
     Ready(ReadFence),
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Fences {
     entries: Arc<Entries>,
 }

@@ -4,13 +4,14 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::io::{self, SeekFrom};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::PoisonError;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 
 use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
+use tokio::sync::watch;
 
-use infinidysk_core::{BlobId, FileMeta, blob, media, trace::Trace, wait::Watch};
+use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob, media, trace::Trace, wait::Watch};
 use infinidysk_db::{Db, Item};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Access, Budget, Cache, Gaps, Report};
@@ -19,9 +20,27 @@ use crate::{Error, FaultReport, GapEntries, ReadVersion, Reader};
 
 type Loading = Pin<Box<dyn Future<Output = io::Result<Reader>> + Send>>;
 pub(crate) type Reload = Arc<dyn Fn(ReadVersion) -> Loading + Send + Sync>;
+/// Rebuilds the reader for another item mid-stream (release failover, #61).
+pub(crate) type ReloadItem =
+    Arc<dyn Fn(ItemId) -> Pin<Box<dyn Future<Output = io::Result<Swap>> + Send>> + Send + Sync>;
 type Changed = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// The existing open options, reused when an item revision changes.
+/// What a failover swap installs: a reader for the new item, its fence version and size.
+pub(crate) struct Swap {
+    pub reader: Reader,
+    pub version: ReadVersion,
+    pub size: u64,
+}
+
+/// The inbox a failover swap target arrives on, with the reloader for the new item.
+pub(crate) struct FailoverInbox {
+    pub rx: watch::Receiver<Option<ItemId>>,
+    pub reload: ReloadItem,
+}
+
+/// The existing open options, reused when an item revision changes or the failover
+/// swaps to another release (#61).
+#[derive(Clone)]
 pub(crate) struct Opened {
     pub db: Db,
     pub item: Item,
@@ -34,6 +53,8 @@ pub(crate) struct Opened {
     pub report: Option<FaultReport>,
     pub gaps: Option<(GapEntries, bool)>,
     pub watch: Option<Arc<Watch>>,
+    pub fences: crate::fence::Fences,
+    pub failover: Option<watch::Receiver<Option<ItemId>>>,
 }
 
 impl Opened {
@@ -85,7 +106,8 @@ impl Opened {
         })
     }
 
-    /// A plain reader without `version`; with it, one that follows repair publications.
+    /// A plain reader without `version`; with it, one that follows repair publications
+    /// and, when a failover inbox is set, swaps to another release mid-stream (#61).
     pub(crate) fn reader(
         self,
         meta: &Arc<FileMeta>,
@@ -98,67 +120,133 @@ impl Opened {
         };
         let size = meta.size();
         let opened = Arc::new(self);
-        let reload: Reload = Arc::new(move |version| {
+        // The item the open reader currently serves; a failover swap replaces it, and
+        // revision reloads then follow the new item.
+        let current = Arc::new(Mutex::new((opened.item.id, opened.item.clone())));
+        let reload: Reload = {
             let opened = Arc::clone(&opened);
-            Box::pin(async move {
-                let result = async {
-                    loop {
-                        let item = opened
-                            .db
-                            .item(opened.item.id)
-                            .await?
-                            .ok_or(Error::Corrupt("open file was removed"))?;
-                        if item.size != opened.item.size
-                            || item.kind != opened.item.kind
-                            || item.nzb_blob != opened.item.nzb_blob
-                        {
-                            return Err(Error::Corrupt("open file identity changed"));
-                        }
-                        let metadata = item
-                            .meta_blob
-                            .ok_or(Error::Corrupt("file has no metadata"))?;
-                        let (fresh_source, raw) = if let Some(nzb) = item.nzb_blob {
-                            let (generation, raw) = opened
+            let current = Arc::clone(&current);
+            Arc::new(move |version| {
+                let opened = Arc::clone(&opened);
+                let current = Arc::clone(&current);
+                Box::pin(async move {
+                    let result = async {
+                        loop {
+                            let (item_id, snapshot) = current
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .clone();
+                            let item = opened
                                 .db
-                                .repair_metadata(item.id, metadata, nzb)
+                                .item(item_id)
                                 .await?
-                                .ok_or(Error::Corrupt(
-                                    "repair source changed while refreshing file",
-                                ))?;
-                            if source.is_some_and(|expected| expected != (nzb, generation)) {
-                                return Err(Error::Corrupt("open file source changed"));
+                                .ok_or(Error::Corrupt("open file was removed"))?;
+                            if item.size != snapshot.size
+                                || item.kind != snapshot.kind
+                                || item.nzb_blob != snapshot.nzb_blob
+                            {
+                                return Err(Error::Corrupt("open file identity changed"));
                             }
-                            (Some((nzb, generation)), raw)
-                        } else {
-                            (
-                                None,
-                                opened
+                            let mut current_opened = (*opened).clone();
+                            current_opened.item = item.clone();
+                            current_opened.failover = None;
+                            let metadata = item
+                                .meta_blob
+                                .ok_or(Error::Corrupt("file has no metadata"))?;
+                            let (fresh_source, raw) = if let Some(nzb) = item.nzb_blob {
+                                let (generation, raw) = opened
                                     .db
-                                    .blob(metadata)
+                                    .repair_metadata(item.id, metadata, nzb)
                                     .await?
-                                    .ok_or(Error::Corrupt("metadata blob is missing"))?,
-                            )
-                        };
-                        let meta = Arc::new(blob::decode_meta(&raw)?);
-                        if meta.size() != size {
-                            return Err(Error::Corrupt("open file size changed"));
-                        }
-                        if !version.track(item.nzb_blob, &meta).await {
-                            if !version.is_current() {
-                                return Err(Error::Corrupt("file revision changed during reload"));
+                                    .ok_or(Error::Corrupt(
+                                        "repair source changed while refreshing file",
+                                    ))?;
+                                if source.is_some_and(|expected| expected != (nzb, generation)) {
+                                    return Err(Error::Corrupt("open file source changed"));
+                                }
+                                (Some((nzb, generation)), raw)
+                            } else {
+                                (
+                                    None,
+                                    opened
+                                        .db
+                                        .blob(metadata)
+                                        .await?
+                                        .ok_or(Error::Corrupt("metadata blob is missing"))?,
+                                )
+                            };
+                            let meta = Arc::new(blob::decode_meta(&raw)?);
+                            if meta.size() != snapshot.size.unwrap_or(0) {
+                                return Err(Error::Corrupt("open file size changed"));
                             }
-                            continue;
+                            if !version.track(item.nzb_blob, &meta).await {
+                                if !version.is_current() {
+                                    return Err(Error::Corrupt(
+                                        "file revision changed during reload",
+                                    ));
+                                }
+                                continue;
+                            }
+                            return current_opened.build(&meta, fresh_source, Some(&version));
                         }
-                        return opened.build(&meta, fresh_source, Some(&version));
                     }
-                }
-                .await;
-                result.map_err(io::Error::other)
+                    .await;
+                    result.map_err(io::Error::other)
+                })
             })
+        };
+        let failover = opened.failover.clone().map(|rx| {
+            let reload: ReloadItem = {
+                let opened = Arc::clone(&opened);
+                let current = Arc::clone(&current);
+                Arc::new(move |next: ItemId| {
+                    let opened = Arc::clone(&opened);
+                    let current = Arc::clone(&current);
+                    Box::pin(async move {
+                        let result = async {
+                            let item = opened
+                                .db
+                                .item(next)
+                                .await?
+                                .ok_or(Error::Corrupt("failover target is gone"))?;
+                            if item.kind == ItemKind::Directory {
+                                return Err(Error::Corrupt("failover target is a directory"));
+                            }
+                            let (reader, version, size, swapped_item) = {
+                                let opening =
+                                    crate::open_item(&opened.db, &opened.fences, None, true, &item)
+                                        .await?;
+                                let size = opening.meta.size();
+                                let version = opening
+                                    .version
+                                    .clone()
+                                    .ok_or(Error::Corrupt("failover target is not coordinated"))?;
+                                // The swapped-in reader reports faults under the new item.
+                                let mut swapped = (*opened).clone();
+                                swapped.item = opening.item.clone();
+                                swapped.failover = None;
+                                let reader =
+                                    swapped.build(&opening.meta, opening.source, Some(&version))?;
+                                (reader, version, size, opening.item)
+                            };
+                            *current.lock().unwrap_or_else(PoisonError::into_inner) =
+                                (next, swapped_item);
+                            Ok(Swap {
+                                reader,
+                                version,
+                                size,
+                            })
+                        }
+                        .await;
+                        result.map_err(io::Error::other)
+                    })
+                })
+            };
+            FailoverInbox { rx, reload }
         });
-        Ok(Reader::Live(Box::new(LiveReader::new(
-            reader, version, size, reload,
-        ))))
+        Ok(Reader::Live(Box::new(
+            LiveReader::new(reader, version, size, reload).with_failover(failover),
+        )))
     }
 }
 
@@ -215,6 +303,8 @@ pub struct LiveReader {
     changed: Changed,
     reload: Reload,
     loading: Option<Loading>,
+    failover: Option<FailoverInbox>,
+    swapping: Option<Pin<Box<dyn Future<Output = io::Result<Swap>> + Send>>>,
     pos: u64,
     size: u64,
     positioned: bool,
@@ -232,6 +322,8 @@ impl LiveReader {
             version,
             reload,
             loading: None,
+            failover: None,
+            swapping: None,
             pos: 0,
             size,
             positioned: true,
@@ -239,6 +331,12 @@ impl LiveReader {
             settle: false,
             settling: None,
         }
+    }
+
+    /// Listens for a mid-stream release failover swap (#61).
+    pub(crate) fn with_failover(mut self, failover: Option<FailoverInbox>) -> Self {
+        self.failover = failover;
+        self
     }
 
     /// For readers that hold no read lease between reads: a blocked revision waits
@@ -305,6 +403,41 @@ impl LiveReader {
             return Poll::Ready(Err(io::Error::other(
                 "repair publication needs reconciliation",
             )));
+        }
+        // A mid-stream release failover (#61) swaps the whole source at the current
+        // cursor; the player keeps a continuous file.
+        if let Some(inbox) = &mut self.failover {
+            loop {
+                if !inbox.rx.has_changed().unwrap_or(false) {
+                    break;
+                }
+                if let Some(next) = *inbox.rx.borrow_and_update() {
+                    self.loading = None;
+                    self.swapping = Some((inbox.reload)(next));
+                }
+            }
+        }
+        if let Some(swapping) = &mut self.swapping {
+            match swapping.as_mut().poll(cx) {
+                Poll::Ready(Ok(swap)) => {
+                    self.swapping = None;
+                    self.inner = Some(swap.reader);
+                    self.version = swap.version;
+                    self.changed = Box::pin(self.version.clone().changed());
+                    self.size = swap.size;
+                    self.positioned = false;
+                    if let Some(end) = self.end {
+                        self.reader()?.set_end(end);
+                    }
+                }
+                // The swap target could not be opened; the current release keeps serving.
+                Poll::Ready(Err(_)) => {
+                    self.swapping = None;
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                Poll::Pending => return Poll::Pending,
+            }
         }
         // Register even when the underlying fetch is pending, so retirement wakes it.
         // A completed notification is replaced, never polled again.

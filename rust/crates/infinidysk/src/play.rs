@@ -1867,6 +1867,14 @@ async fn commit(
                     Ok(id) => {
                         nzo = id;
                         newly = Some(id);
+                        // Link the job to its play content group so a running stream can
+                        // fail over to another candidate mid-stream (#61).
+                        let cgk = content_group_key(&entry.r#type, &entry.id);
+                        if let Err(error) =
+                            state.db.set_queue_content_group(nzo, cgk.as_deref()).await
+                        {
+                            debug!(job = %nzo, error = %error, "could not record the content group");
+                        }
                         state.touch(id);
                     }
                     Err(e) => {
@@ -1967,6 +1975,22 @@ async fn build_redirect_for_history(
     settings: &Settings,
     prefix: &str,
 ) -> Option<Response> {
+    let best = best_video_of_history(state, history_id, entry).await?;
+    let ext = best
+        .name
+        .rsplit('.')
+        .next()
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    Some(redirect_response(&best, &ext, prefix, settings))
+}
+
+/// The best video file of a completed download, as [`build_redirect_for_history`] picks it.
+async fn best_video_of_history(
+    state: &Arc<Play>,
+    history_id: JobId,
+    entry: Option<&Entry>,
+) -> Option<Item> {
     let items = state.db.history_file_items(history_id).await.ok()?;
     let videos: Vec<&Item> = items.iter().filter(|i| is_video_file(&i.name)).collect();
     if videos.is_empty() {
@@ -1977,14 +2001,79 @@ async fn build_redirect_for_history(
         None => (None, None),
     };
     let primary_title = entry.map(|e| e.primary().title.as_str());
-    let best = select_best_video(&videos, season, episode, primary_title)?;
-    let ext = best
-        .name
-        .rsplit('.')
-        .next()
-        .map(str::to_lowercase)
-        .unwrap_or_default();
-    Some(redirect_response(best, &ext, prefix, settings))
+    select_best_video(&videos, season, episode, primary_title).cloned()
+}
+
+/// Commits the first not-yet-tried, not negative-marked fallback candidate of `entry`
+/// after `current_nzb_url` and returns its job and best video item. Used by the
+/// mid-stream release failover (#61); the response redirect is discarded.
+pub(crate) async fn commit_fallback(
+    state: &Arc<Play>,
+    entry: &Entry,
+    current_nzb_url: &str,
+    tried: &HashSet<String>,
+    settings: &Settings,
+    deadline: Instant,
+    ct: &CancellationToken,
+) -> Option<(JobId, Item)> {
+    let play = &settings.play;
+    let preferred_order =
+        state
+            .search
+            .preferred_order
+            .get_order(&entry.profile_token, &entry.r#type, &entry.id);
+    let profile = state.search.service.get_profile(&entry.profile_token).await;
+    let preferred_audio = audio::normalize_preferred(
+        profile
+            .as_ref()
+            .and_then(|p| p.preferred_audio_languages.as_deref()),
+    );
+    let quality_sort = profile.map(|p| p.quality_sort).unwrap_or_default();
+    let fallback_queue = build_fallback_queue(
+        entry,
+        preferred_order.as_deref(),
+        play.prefer_subtitles,
+        &preferred_audio,
+        quality_sort,
+    );
+    let neg_ttl = negative_ttl(settings);
+    let stall_ttl = stall_ttl(settings);
+    for c in fallback_queue {
+        let file_name = search::to_nzb_file_name(&c.title);
+        if c.nzb_url == current_nzb_url
+            || tried.contains(&c.nzb_url)
+            || state.preflight.negative.is_failed(&c.nzb_url, neg_ttl)
+            || state.preflight.negative.is_stalled(&c.nzb_url, stall_ttl)
+            || state
+                .preflight
+                .negative
+                .is_file_name_broken(&file_name, neg_ttl)
+        {
+            continue;
+        }
+        let pv = pre_verify(
+            state,
+            &c,
+            play.verify_mode(),
+            play.verify_sample_count(),
+            play.prefer_subtitles,
+            settings,
+            ct,
+        )
+        .await;
+        if pv.verdict != Verdict::Available || pv.nzb_bytes.is_none() {
+            continue;
+        }
+        let (_response, reason, new_nzo) =
+            commit(state, "", &pv, entry, settings, "", deadline, ct).await;
+        if reason == CommitReason::Completed
+            && let Some(nzo) = new_nzo
+            && let Some(item) = best_video_of_history(state, nzo, Some(entry)).await
+        {
+            return Some((nzo, item));
+        }
+    }
+    None
 }
 
 /// v1 `BuildRedirectAsync` → 302 to `/view/.ids/…?downloadKey=…&extension=…`.

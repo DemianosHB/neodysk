@@ -477,6 +477,9 @@ pub struct QueueEntry {
     pub content_hash: Option<String>,
     /// The indexer the NZB came from, when known (v1 `QueueItem.IndexerName`).
     pub indexer_name: Option<String>,
+    /// The play content group (`{type}:{id}`) the NZB was committed for, when known;
+    /// links a running stream to its entry's fallback candidates (#61).
+    pub content_group_key: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -498,6 +501,7 @@ struct QueueRow {
     last_error: Option<String>,
     content_hash: Option<String>,
     indexer_name: Option<String>,
+    content_group_key: Option<String>,
 }
 
 impl From<QueueRow> for QueueEntry {
@@ -520,6 +524,7 @@ impl From<QueueRow> for QueueEntry {
             last_error: r.last_error,
             content_hash: r.content_hash,
             indexer_name: r.indexer_name,
+            content_group_key: r.content_group_key,
         }
     }
 }
@@ -700,7 +705,7 @@ macro_rules! select_queue {
         concat!(
             "SELECT id, created_at, file_name, job_name, category, priority, post_processing, \
              nzb_blob, nzb_size, total_bytes, paused, retry_at, attempts, stuck_count, \
-             last_error, content_hash, indexer_name FROM queue ",
+             last_error, content_hash, indexer_name, content_group_key FROM queue ",
             $filter
         )
     };
@@ -859,8 +864,9 @@ macro_rules! insert_history_row {
         sqlx::query(
             "INSERT INTO history (id, created_at, file_name, job_name, category, status, \
              total_bytes, download_seconds, fail_message, download_dir, nzb_blob, storage, \
-             indexer_name) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+             indexer_name, content_group_key) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
+             (SELECT content_group_key FROM queue WHERE id = $1))",
         )
         .bind($h.id.0)
         .bind($h.created_at)
@@ -1730,8 +1736,8 @@ impl Db {
             sqlx::query(
                 "INSERT INTO queue (id, created_at, sort_order, file_name, job_name, category, \
                  priority, post_processing, nzb_blob, nzb_size, total_bytes, paused, retry_at, \
-                 attempts, stuck_count, last_error, content_hash, indexer_name) \
-                 VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+                 attempts, stuck_count, last_error, content_hash, indexer_name, content_group_key) \
+                 VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
             )
             .bind(job.id.0)
             .bind(job.created_at)
@@ -1750,6 +1756,7 @@ impl Db {
             .bind(&job.last_error)
             .bind(&job.content_hash)
             .bind(&job.indexer_name)
+            .bind(&job.content_group_key)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -1908,12 +1915,24 @@ impl Db {
         let _announcing = self.announcing.read().await;
         let finished = on!(self, pool => {
             let mut tx = pool.begin().await?;
-            let queued: Option<Uuid> = sqlx::query_scalar("DELETE FROM queue WHERE id = $1 RETURNING nzb_blob")
+            let queued: Option<(Uuid, Option<String>)> = sqlx::query_as(
+                "DELETE FROM queue WHERE id = $1 RETURNING nzb_blob, content_group_key"
+            )
                 .bind(history.id.0)
                 .fetch_optional(&mut *tx)
                 .await?;
-            if let Some(blob) = queued {
+            let was_queued = queued.is_some();
+            if let Some((blob, cgk)) = queued {
                 insert_history!(tx, history, items, blobs);
+                // The queue row is gone with the delete above; keep its play link on the
+                // history row (#61 failover linkage).
+                if let Some(cgk) = cgk {
+                    sqlx::query("UPDATE history SET content_group_key = $2 WHERE id = $1")
+                        .bind(history.id.0)
+                        .bind(cgk)
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 for (id, check) in checks {
                     let at = check.status.last_check.unwrap_or(history.created_at);
                     sqlx::query(
@@ -1966,7 +1985,7 @@ impl Db {
                 release_nzb!(self, tx, blob);
                 tx.commit().await?;
             }
-            queued.is_some()
+            was_queued
         });
         if finished {
             self.listing_changed(|| ListingChange::Nzbs);

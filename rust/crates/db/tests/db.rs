@@ -434,6 +434,7 @@ async fn exercise(db: &Db) {
         last_error: None,
         content_hash: None,
         indexer_name: None,
+        content_group_key: None,
     };
     db.enqueue(&job, b"nzb").await.expect("enqueue");
     assert_eq!(
@@ -912,6 +913,7 @@ async fn listing_changes_follow_committed_writes(db: &Db) {
         last_error: None,
         content_hash: None,
         indexer_name: None,
+        content_group_key: None,
     };
     db.enqueue(&job, b"nzb").await.expect("enqueue");
     assert!(matches!(listings.try_recv(), Ok(ListingChange::Nzbs)));
@@ -1074,6 +1076,7 @@ async fn first_checks(db: &Db) {
         last_error: None,
         content_hash: None,
         indexer_name: None,
+        content_group_key: None,
     };
     db.enqueue(&job, b"nzb").await.expect("enqueue");
     let dir = Item::child(&content, "first", ItemKind::Directory).expect("valid");
@@ -2319,4 +2322,72 @@ async fn indexer_scores_aggregates_history_by_indexer_since_a_cutoff() {
 
     let scores = db.indexer_scores(0).await.expect("scores");
     assert_eq!(scores[0].completed, 3, "the cutoff includes the old row");
+}
+
+#[tokio::test]
+async fn queue_play_link_roundtrips_the_content_group_and_item_job() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let job = QueueEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "release.nzb".into(),
+        job_name: "release".into(),
+        category: "tv".into(),
+        priority: 0,
+        post_processing: 0,
+        nzb_blob: BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 1,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    };
+    db.enqueue(&job, b"nzb").await.unwrap();
+    assert_eq!(db.queue_content_group(job.id).await.unwrap(), None);
+    assert!(db.queue_play_link(job.id).await.unwrap().is_none());
+    db.set_queue_content_group(job.id, Some("movie:tt0000001"))
+        .await
+        .unwrap();
+    assert_eq!(
+        db.queue_content_group(job.id).await.unwrap().as_deref(),
+        Some("movie:tt0000001")
+    );
+    let link = db.queue_play_link(job.id).await.unwrap().unwrap();
+    assert_eq!(link.file_name, "release.nzb");
+    assert_eq!(link.content_group_key, "movie:tt0000001");
+
+    // An item imported with the job links back to it (#61 failover linkage).
+    let mut dir = Item::child(&content, "release", ItemKind::Directory).unwrap();
+    dir.nzb_blob = Some(job.nzb_blob);
+    let mut file = Item::child(&dir, "a.mkv", ItemKind::NzbFile).unwrap();
+    file.nzb_blob = Some(job.nzb_blob);
+    file.size = Some(1);
+    let meta = BlobId::new();
+    file.meta_blob = Some(meta);
+    let history = HistoryEntry {
+        id: job.id,
+        created_at: 2,
+        file_name: job.file_name.clone(),
+        job_name: job.job_name.clone(),
+        category: job.category.clone(),
+        status: JobStatus::Completed,
+        total_bytes: 1,
+        download_seconds: 1,
+        fail_message: None,
+        download_dir: Some(dir.id),
+        nzb_blob: Some(job.nzb_blob),
+        storage: None,
+        indexer_name: None,
+    };
+    db.finish_job(&history, &[dir, file.clone()], &[(meta, b"meta")], &[], &[])
+        .await
+        .unwrap();
+    assert_eq!(db.item_job(file.id).await.unwrap(), Some(job.id));
+    assert_eq!(db.item_job(ItemId::new()).await.unwrap(), None);
 }

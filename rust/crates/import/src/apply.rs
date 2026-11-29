@@ -386,6 +386,7 @@ pub async fn apply_with_progress(
             last_error: None,
             content_hash: None,
             indexer_name: q.indexer_name.filter(|s| !s.trim().is_empty()),
+            content_group_key: None,
         };
         db.enqueue(&job, &nzb).await?;
         done.queued += 1;

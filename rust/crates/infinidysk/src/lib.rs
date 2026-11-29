@@ -9,6 +9,7 @@ mod cleanup;
 pub mod config;
 mod confined;
 pub mod database;
+pub mod failover;
 mod fetch;
 mod files;
 mod handoff;

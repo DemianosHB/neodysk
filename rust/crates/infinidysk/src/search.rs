@@ -919,7 +919,7 @@ pub(crate) fn sanitize_file_name(title: &str) -> String {
 }
 
 /// v1 `ProfileReleaseName.ToNzbFileName`: `SanitizeFileName` plus `.nzb`.
-pub(crate) fn to_nzb_file_name(title: &str) -> String {
+pub fn to_nzb_file_name(title: &str) -> String {
     format!("{}.nzb", sanitize_file_name(title))
 }
 

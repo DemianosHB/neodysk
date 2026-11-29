@@ -255,6 +255,9 @@ impl Repairs {
         verify: bool,
     ) {
         let mut cleaned = None;
+        // A playback-triggered repair may jump the queue once; the next claim does not
+        // jump, so a due health-check repair is never starved (issue #62).
+        let mut allow_jump = true;
         loop {
             if cancel.is_cancelled() {
                 return;
@@ -263,8 +266,14 @@ impl Repairs {
                 tokio::select! { () = cancel.cancelled() => return, () = tokio::time::sleep(Duration::from_millis(250)) => {} }
                 continue;
             }
-            match self.db.claim_par2_lane(now_ms(), verify, false).await {
+            let claimed = self
+                .db
+                .claim_par2_lane(now_ms(), verify, false, allow_jump)
+                .await;
+            allow_jump = true;
+            match claimed {
                 Ok(Some(job)) => {
+                    allow_jump = !job.from_streaming;
                     self.attempt(client, publisher, health, &job, cancel).await;
                     continue;
                 }
