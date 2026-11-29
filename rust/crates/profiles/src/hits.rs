@@ -2,21 +2,33 @@
 //! (v1 fork) with NZBHydra2-style windows: a fixed daily reset hour (UTC) or a rolling
 //! 24-hour window when no reset hour is set.
 //!
-//! Deviation from v1: v1 persists hits in the `IndexerApiHits` table (EF/SQLite) and
-//! prunes with 5% probability per record. This port keeps the counters in memory (the
-//! V2 `crates/db` wiring is a follow-up) and prunes deterministically every 20th record;
-//! history is retained for 48h, the same safety buffer as v1.
+//! Persistence (#63): with a database installed ([`HitTracker::set_db`]), every record is
+//! also written to `indexer_api_hits` (migration 0020, v1 `IndexerApiHits`) and
+//! [`HitTracker::hydrate`] reloads the last 48 h after a restart. Pruning stays
+//! deterministic every 20th record (v1 prunes with 5% probability per record) and covers
+//! the stored rows too; history is retained for 48h, the same safety buffer as v1.
 
 use std::collections::HashMap;
+use std::sync::{PoisonError, RwLock};
 
+use infinidysk_db::Db;
 use jiff::{SignedDuration, Span, Timestamp};
 use tokio::sync::Mutex;
 
-/// v1 `IndexerApiHit.HitType`.
+/// v1 `IndexerApiHit.HitType` (Search = 0, Download = 1 in the persisted table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(i16)]
 pub enum HitType {
-    Search,
-    Download,
+    Search = 0,
+    Download = 1,
+}
+
+/// Decodes a persisted `hit_type` column value.
+fn hit_type_from(v: i16) -> HitType {
+    match v {
+        0 => HitType::Search,
+        _ => HitType::Download,
+    }
 }
 
 /// v1 `HitCheckResult`.
@@ -62,12 +74,56 @@ struct Inner {
 #[derive(Debug, Default)]
 pub struct HitTracker {
     inner: Mutex<Inner>,
+    /// Persisted store for the hits (#63); `None` keeps them in memory only (tests).
+    db: RwLock<Option<Db>>,
 }
 
 impl HitTracker {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Installs the database handle: `record` then also persists each hit and `hydrate`
+    /// reloads them after a restart (#63).
+    pub fn set_db(&self, db: Db) {
+        *self.db.write().unwrap_or_else(PoisonError::into_inner) = Some(db);
+    }
+
+    fn db(&self) -> Option<Db> {
+        self.db
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Loads the hits persisted within the retention window into memory (v1 restart
+    /// hydration, #63). Returns how many rows were loaded, 0 without a database; a failed
+    /// load is logged and yields 0, the tracker still works in memory.
+    pub async fn hydrate(&self) -> usize {
+        let Some(db) = self.db() else { return 0 };
+        let since = (Timestamp::now() - RETAIN_FOR).as_millisecond();
+        let rows = match db.api_hits_since(since).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(reason = %e, "could not load persisted indexer API hits");
+                return 0;
+            }
+        };
+        let loaded = rows.len();
+        let mut inner = self.inner.lock().await;
+        for row in rows {
+            inner
+                .hits
+                .entry((row.indexer_name, hit_type_from(row.hit_type)))
+                .or_default()
+                .push(
+                    Timestamp::from_millisecond(row.accessed_at)
+                        .unwrap_or_else(|_| Timestamp::now()),
+                );
+        }
+        inner.records = u64::try_from(loaded).unwrap_or(u64::MAX);
+        loaded
     }
 
     /// v1 `ComputeWindow`: fixed daily reset hour (UTC) when given, else rolling 24h.
@@ -122,21 +178,45 @@ impl HitTracker {
         })
     }
 
-    /// v1 `RecordAsync` (best-effort in-memory variant, with periodic prune).
+    /// v1 `RecordAsync`: in-memory always; with a database installed (#63) also persisted
+    /// to `indexer_api_hits`, best-effort — a failed write is logged and only loses the
+    /// count across a restart. Prunes memory and, every 20th record, the stored rows.
     pub async fn record(&self, indexer_name: &str, hit_type: HitType, now: Timestamp) {
-        let mut inner = self.inner.lock().await;
-        inner
-            .hits
-            .entry((indexer_name.to_owned(), hit_type))
-            .or_default()
-            .push(now);
-        inner.records += 1;
-        if inner.records % PRUNE_EVERY == 0 {
-            let cutoff = now - RETAIN_FOR;
-            for v in inner.hits.values_mut() {
-                v.retain(|t| *t >= cutoff);
+        let prune = {
+            let mut inner = self.inner.lock().await;
+            inner
+                .hits
+                .entry((indexer_name.to_owned(), hit_type))
+                .or_default()
+                .push(now);
+            inner.records += 1;
+            let prune = inner.records % PRUNE_EVERY == 0;
+            if prune {
+                let cutoff = now - RETAIN_FOR;
+                for v in inner.hits.values_mut() {
+                    v.retain(|t| *t >= cutoff);
+                }
+                inner.hits.retain(|_, v| !v.is_empty());
             }
-            inner.hits.retain(|_, v| !v.is_empty());
+            prune
+        };
+        if let Some(db) = self.db() {
+            if let Err(e) = db
+                .record_api_hit(indexer_name, hit_type as i16, now.as_millisecond())
+                .await
+            {
+                tracing::warn!(
+                    reason = %e,
+                    "could not persist the indexer API hit; its count resets on restart"
+                );
+            }
+            if prune
+                && let Err(e) = db
+                    .prune_api_hits_before((now - RETAIN_FOR).as_millisecond())
+                    .await
+            {
+                tracing::warn!(reason = %e, "could not prune persisted indexer API hits");
+            }
         }
     }
 
@@ -344,5 +424,45 @@ mod tests {
             HitTracker::format_skip_reason(&check, HitType::Download, now),
             "download limit reached (1/1, resets in 10m)"
         );
+    }
+
+    #[tokio::test]
+    async fn hits_survive_a_restart_through_the_database() {
+        let path =
+            std::env::temp_dir().join(format!("infinidysk-hits-{}.sqlite", uuid::Uuid::new_v4()));
+        let url = format!("sqlite:{}", path.display());
+        let now = Timestamp::now();
+        let db = infinidysk_db::Db::connect(&url).await.expect("connect");
+        let tracker = HitTracker::new();
+        tracker.set_db(db.clone());
+        tracker.record("a", HitType::Search, now).await;
+        tracker.record("a", HitType::Download, now).await;
+        drop(tracker);
+        drop(db);
+        // "Restart": a fresh tracker over the same database file hydrates the hits (#63).
+        let db = infinidysk_db::Db::connect(&url).await.expect("reconnect");
+        let tracker = HitTracker::new();
+        tracker.set_db(db);
+        assert_eq!(tracker.hydrate().await, 2);
+        let usage = tracker
+            .get_usage(
+                &[UsageQuery {
+                    name: "a".to_owned(),
+                    hit_limit: Some(10),
+                    download_limit: Some(5),
+                    reset_hour_utc: None,
+                }],
+                Timestamp::now(),
+            )
+            .await;
+        assert_eq!(usage[0].api_hits, 1);
+        assert_eq!(usage[0].download_hits, 1);
+        // The limit check sees the hydrated count, so enforcement survives too.
+        let c = tracker
+            .check("a", HitType::Search, Some(1), None, Timestamp::now())
+            .await
+            .expect("check");
+        assert!(!c.allowed);
+        assert_eq!(c.current_count, 1);
     }
 }

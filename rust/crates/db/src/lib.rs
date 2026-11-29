@@ -20,11 +20,13 @@ use tokio::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, br
 use uuid::Uuid;
 
 mod backup;
+pub mod hits;
 pub mod legacy_repairs;
 pub mod metrics;
 pub mod play;
 pub mod repair;
 pub mod repair_jobs;
+pub mod resolution;
 pub mod transfer;
 pub mod warden;
 pub mod watchdog;

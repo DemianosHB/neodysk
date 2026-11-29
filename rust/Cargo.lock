@@ -1695,6 +1695,7 @@ version = "0.0.0"
 dependencies = [
  "fancy-regex",
  "futures-util",
+ "infinidysk-db",
  "infinidysk-indexer",
  "infinidysk-search",
  "jiff 1.0.2",

@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 fancy-regex.workspace = true
 futures-util.workspace = true
+infinidysk-db = { path = "../db" }
 infinidysk-indexer = { path = "../indexer" }
 infinidysk-search = { path = "../search" }
 jiff.workspace = true
