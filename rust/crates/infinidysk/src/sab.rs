@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::arr::{Probe, Probes};
 use crate::config::{ConfigStore, ImportStrategy, Sab as SabSettings, Settings};
-use crate::fetch::Fetcher;
+use crate::fetch::{Fetcher, Policy};
 
 /// The SABnzbd version we answer as.
 const VERSION: &str = "4.5.1";
@@ -468,7 +468,19 @@ async fn add_url(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
     };
     let (priority, post_processing, category) = options(ctx, p)?;
     let given = p.get("nzbname").filter(|n| !n.trim().is_empty());
-    let fetched = state.fetcher.fetch(url).await;
+    let (policy, indexers) = {
+        let store = state.config.read().await;
+        let settings = store.settings();
+        let out = (
+            Policy {
+                allow_private: settings.network.fetch_allow_private,
+            },
+            settings.indexers.clone(),
+        );
+        drop(store);
+        out
+    };
+    let fetched = state.fetcher.fetch(url, policy).await;
     // ponytail: with no name anywhere the job is named by time; reading the NZB's own
     // `<meta type="name">` would do better if unnamed URLs turn up.
     let fallback = format!("Unnamed NZB {}", now_ms());
@@ -479,10 +491,7 @@ async fn add_url(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
     let file_name = nzb_file_name(&name).map_err(bad)?;
     // v1 `AddUrlRequest`: an NZB URL served by a configured indexer attributes the grab
     // to it (and counts a download hit), like the search-page "queue" action.
-    let indexer_name = {
-        let indexers = state.config.read().await.settings().indexers.clone();
-        indexers.match_enabled_by_host(url).map(|x| x.name.clone())
-    };
+    let indexer_name = indexers.match_enabled_by_host(url).map(|x| x.name.clone());
     if let Some(name) = &indexer_name {
         state
             .search

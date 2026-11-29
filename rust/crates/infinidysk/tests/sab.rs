@@ -35,14 +35,24 @@ fn get(query: &str) -> Request<Body> {
 
 /// A SAB API over a fresh database whose queue worker never runs.
 async fn setup() -> (Router, Db) {
+    setup_with(&[]).await
+}
+
+/// [`setup`] with extra `INFINIDYSK__…` environment overrides.
+async fn setup_with(extra_env: &[(&str, &str)]) -> (Router, Db) {
     let path = std::env::temp_dir().join(format!("infinidysk-sab-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
         .unwrap();
-    let env = [
+    let mut env = vec![
         ("INFINIDYSK__SAB__API_KEY".to_owned(), "key".to_owned()),
         ("INFINIDYSK__MOUNT__DIR".to_owned(), "/mnt/x/".to_owned()),
     ];
+    env.extend(
+        extra_env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+    );
     let config = ConfigStore::load(db.clone(), env).await.unwrap();
     // Never contacted: the queue worker is not running.
     let endpoint =
@@ -237,7 +247,8 @@ async fn addurl_follows_redirects_and_records_failures() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, indexer).await });
-    let (app, db) = setup().await;
+    // The test indexer runs on loopback, which needs the explicit opt-in.
+    let (app, db) = setup_with(&[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")]).await;
 
     let (code, body) = send(&app, get(&format!("mode=addurl&name={base}/r&apikey=key"))).await;
     assert_eq!(code, StatusCode::OK, "{body}");
@@ -274,4 +285,55 @@ async fn addurl_follows_redirects_and_records_failures() {
             (JobStatus::Failed, Some(reason))
         );
     }
+}
+
+/// The failure reason an `addurl` job lands in history with.
+async fn addurl_failure(app: &Router, db: &Db, url: &str) -> String {
+    let (code, body) = send(app, get(&format!("mode=addurl&name={url}&apikey=key"))).await;
+    assert_eq!(
+        (code, &body["status"]),
+        (StatusCode::OK, &Value::Bool(true))
+    );
+    let id = body["nzo_ids"][0].as_str().unwrap();
+    let history = db.history().await.unwrap();
+    let (failed, _) = history
+        .iter()
+        .find(|(h, _)| h.id.to_string() == id)
+        .unwrap();
+    assert_eq!(failed.status, JobStatus::Failed);
+    failed.fail_message.clone().unwrap()
+}
+
+#[tokio::test]
+async fn addurl_refuses_local_addresses_until_opted_in() {
+    use axum::routing::get as route;
+
+    const PRIVATE_REFUSED: &str =
+        "The URL points to a local or private address; network.fetch_allow_private is off.";
+    let indexer = Router::new().route("/job.nzb", route(|| async { NZB }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, indexer).await });
+    let (app, db) = setup().await;
+    // A literal loopback address is refused before any DNS lookup or connection.
+    assert_eq!(
+        addurl_failure(&app, &db, &format!("http://{addr}/job.nzb")).await,
+        PRIVATE_REFUSED
+    );
+    // A name resolving to loopback is refused in the resolver, before connecting.
+    assert_eq!(
+        addurl_failure(
+            &app,
+            &db,
+            &format!("http://localhost:{}/job.nzb", addr.port())
+        )
+        .await,
+        PRIVATE_REFUSED
+    );
+    // Link-local stays refused even with the opt-in.
+    let (app, db) = setup_with(&[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")]).await;
+    assert_eq!(
+        addurl_failure(&app, &db, "http://169.254.169.254/latest").await,
+        "The URL points to a link-local or cloud-metadata address."
+    );
 }
