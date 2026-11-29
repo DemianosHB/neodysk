@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob};
-use infinidysk_db::{Db, HealthState, Item, ListingChange, QueueEntry};
+use infinidysk_db::{Db, HealthState, Item, ListingChange, QueueEntry, now_ms};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Budget, Cache, Fault, Gaps};
 use tokio::sync::watch;
@@ -344,6 +344,11 @@ impl Vfs {
             ),
             deleted: Arc::default(),
         }
+    }
+
+    /// The NNTP client every reader fetches through.
+    pub fn client(&self) -> &Arc<Client> {
+        &self.client
     }
 
     /// Lets [`Self::begin_publication`] replace bytes under open readers.
@@ -847,6 +852,57 @@ impl Vfs {
             None,
         )?
         .into_strict())
+    }
+
+    /// Opens a file that is not in the tree — e.g. a play candidate streamed straight from
+    /// its NZB — with the full playback options: shared budget and cache, read-ahead, and
+    /// a session so live read tracking sees it. `name` only labels traces and gap reports.
+    pub fn open_adhoc(&self, meta: &FileMeta, name: &str, origin: Origin) -> Result<Handle, Error> {
+        let kind = match meta {
+            FileMeta::Nzb(_) => ItemKind::NzbFile,
+            FileMeta::Multipart(_) => ItemKind::Multipart,
+        };
+        let item = Item {
+            id: ItemId::new(),
+            parent: None,
+            name: name.to_owned(),
+            path: format!("/adhoc/{name}"),
+            kind,
+            size: Some(meta.size()),
+            meta_blob: None,
+            nzb_blob: None,
+            created_at: now_ms(),
+            release_date: None,
+            health_state: HealthState::Unchecked,
+            encrypted: meta.encrypted(),
+        };
+        let session =
+            self.sessions
+                .start(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
+        let reader = live::Opened {
+            db: self.db.clone(),
+            item,
+            client: Arc::clone(&self.client),
+            budget: self.budget.clone(),
+            cache: self.cache.clone(),
+            read_ahead: self.read_ahead.load(Ordering::Relaxed),
+            read_ahead_repair: {
+                let window = self.read_ahead_repair.load(Ordering::Relaxed);
+                (window > 0).then_some(window)
+            },
+            trace: session.trace(),
+            report: self.report.clone(),
+            gaps: Some((
+                Arc::clone(&self.gaps),
+                self.gap_tolerance.load(Ordering::Relaxed),
+            )),
+            watch: Some(session.watch()),
+            fences: self.fences.clone(),
+            // No failover target: the adhoc file is not in the tree, so nothing can swap to it.
+            failover: None,
+        }
+        .reader(&Arc::new(meta.clone()), None, None)?;
+        Ok(Handle::new(reader, Some(session)))
     }
 }
 

@@ -207,6 +207,19 @@ export function PlaySettings({ title, description }: SectionProps) {
   return (
     <PanelFrame title={title} description={description} settings={settings}>
       <Field
+        id="play-stream-mode"
+        label={<>Stream mode <Locked locked={locked("play.streamMode")} /></>}
+        hint="On demand streams the chosen release directly from Usenet over the play URL, so playback starts after the first segments. Download first queues the release completely and plays the library file after the download, which large releases delay by minutes."
+      >
+        <Select value={p.streamMode} onValueChange={(v) => patch({ streamMode: v })} disabled={locked("play.streamMode")}>
+          <SelectTrigger id="play-stream-mode"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="direct">On demand (default)</SelectItem>
+            <SelectItem value="queue">Download first, then play</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
+      <Field
         id="play-verify-mode"
         label={<>Verification mode <Locked locked={locked("play.verifyMode")} /></>}
         hint="How candidates are checked before playback: none, stat (NNTP STAT only), body (STAT plus article body spot checks)."

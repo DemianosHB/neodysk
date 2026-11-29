@@ -373,6 +373,7 @@ export type ForkDoc = {
     indexerMaxWaitSeconds: number;
   };
   play: {
+    streamMode: string;
     verifyMode: string;
     verifySampleCount: number;
     totalBudgetSeconds: number;

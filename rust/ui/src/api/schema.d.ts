@@ -3834,6 +3834,13 @@ export interface components {
              */
             stallNegativeMarkingMinutes: number;
             /**
+             * @description `direct` | `queue` — `direct` streams the winning candidate on demand from the
+             *     play URL without queueing a download first (default); `queue` downloads the
+             *     release completely and redirects to the library file (v1 behavior).
+             * @default direct
+             */
+            streamMode: string;
+            /**
              * Format: int32
              * @description v1 default 30, clamp 3..=180.
              * @default 30
@@ -5085,6 +5092,7 @@ export interface components {
              *       "resolutionCacheTtlHours": 168,
              *       "stallNegativeMarkingEnabled": false,
              *       "stallNegativeMarkingMinutes": 15,
+             *       "streamMode": "direct",
              *       "totalBudgetSeconds": 30,
              *       "verifyMode": "none",
              *       "verifySampleCount": 3,

@@ -274,6 +274,10 @@ impl Preflight {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Play {
+    /// `direct` | `queue` — `direct` streams the winning candidate on demand from the
+    /// play URL without queueing a download first (default); `queue` downloads the
+    /// release completely and redirects to the library file (v1 behavior).
+    pub stream_mode: String,
     /// `stat` | `body` | `none` (v1 `GetPlayVerifyMode`, default none).
     pub verify_mode: String,
     /// v1 default 3, clamp 1..=10.
@@ -305,6 +309,7 @@ pub struct Play {
 impl Default for Play {
     fn default() -> Self {
         Self {
+            stream_mode: "direct".to_owned(),
             verify_mode: "none".to_owned(),
             verify_sample_count: 3,
             total_budget_seconds: 30,
@@ -323,6 +328,13 @@ impl Default for Play {
 }
 
 impl Play {
+    #[must_use]
+    pub fn stream_mode(&self) -> &str {
+        match self.stream_mode.as_str() {
+            "queue" => "queue",
+            _ => "direct",
+        }
+    }
     #[must_use]
     pub fn verify_mode(&self) -> &str {
         match self.verify_mode.as_str() {

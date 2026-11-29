@@ -18,6 +18,8 @@ pub enum WatchdogOutcome {
     QueueCompleted = 6,
     BudgetTimeout = 7,
     ExcludedByPattern = 8,
+    /// Fork `play.stream-mode = direct`: the winner was streamed on demand, not queued.
+    Streamed = 9,
 }
 
 impl WatchdogOutcome {
@@ -37,6 +39,7 @@ impl WatchdogOutcome {
             6 => Self::QueueCompleted,
             7 => Self::BudgetTimeout,
             8 => Self::ExcludedByPattern,
+            9 => Self::Streamed,
             _ => Self::PreVerifyAvailable,
         }
     }
@@ -53,6 +56,7 @@ impl WatchdogOutcome {
             Self::QueueCompleted => "QueueCompleted",
             Self::BudgetTimeout => "BudgetTimeout",
             Self::ExcludedByPattern => "ExcludedByPattern",
+            Self::Streamed => "Streamed",
         }
     }
 }
