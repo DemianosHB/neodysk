@@ -493,58 +493,6 @@ pub async fn serve(
         settings.clone(),
         cancel.clone(),
     ));
-    // Playback damage, batched per file so a broken stretch costs one blob rewrite.
-    tokio::spawn({
-        let health = Arc::clone(&health);
-        let db = db.clone();
-        async move {
-            while let Some(first) = fault_rx.recv().await {
-                let current =
-                    |v: &Option<ReadVersion>| v.as_ref().is_none_or(ReadVersion::is_current);
-                let mut files = HashMap::new();
-                let mut next = Some(first);
-                while let Some((id, version, index, fault)) = next {
-                    if current(&version) {
-                        let entry = files
-                            .entry(id)
-                            .or_insert_with(|| (version.clone(), Vec::new(), Vec::new()));
-                        if !current(&entry.0) {
-                            *entry = (version, Vec::new(), Vec::new());
-                        }
-                        match fault {
-                            Fault::Missing => entry.1.push(index),
-                            Fault::Corrupt => entry.2.push(index),
-                        }
-                    }
-                    next = fault_rx.try_recv().ok();
-                }
-                for (id, (version, missing, corrupt)) in files {
-                    // Publication pauses background work before taking item writers, so
-                    // the lease is awaited without the permit and taken under it without
-                    // waiting; a waiting pause never sits behind an item writer.
-                    let admitted = match &version {
-                        None => Some(None),
-                        Some(version) => loop {
-                            let Some(waited) = version.read().await else {
-                                break None;
-                            };
-                            drop(waited);
-                            let writing = db.write_permit().await;
-                            if let Some(lease) = version.try_read() {
-                                break Some(Some((writing, lease)));
-                            }
-                        },
-                    };
-                    let Some(_admitted) = admitted else {
-                        continue;
-                    };
-                    if let Err(error) = health.report(id, &missing, &corrupt).await {
-                        warn!(item = %id, reason = %error, "could not record playback damage");
-                    }
-                }
-            }
-        }
-    });
     if !infinidysk_core::experiments().is_empty() {
         tracing::warn!(experiments = ?infinidysk_core::experiments(), "experiments on");
     }
@@ -719,6 +667,62 @@ pub async fn serve(
         Arc::clone(&preflight),
         Some(Arc::clone(&watchtower)),
     );
+    // Mid-stream release failover (#61): watches playback damage for open streams.
+    let failover = crate::failover::build(Arc::clone(&play), Arc::clone(&vfs), db.clone());
+    // Playback damage, batched per file so a broken stretch costs one blob rewrite.
+    tokio::spawn({
+        let health = Arc::clone(&health);
+        let db = db.clone();
+        let failover = Arc::clone(&failover);
+        async move {
+            while let Some(first) = fault_rx.recv().await {
+                let current =
+                    |v: &Option<ReadVersion>| v.as_ref().is_none_or(ReadVersion::is_current);
+                let mut files = HashMap::new();
+                let mut next = Some(first);
+                while let Some((id, version, index, fault)) = next {
+                    if current(&version) {
+                        let entry = files
+                            .entry(id)
+                            .or_insert_with(|| (version.clone(), Vec::new(), Vec::new()));
+                        if !current(&entry.0) {
+                            *entry = (version, Vec::new(), Vec::new());
+                        }
+                        match fault {
+                            Fault::Missing => entry.1.push(index),
+                            Fault::Corrupt => entry.2.push(index),
+                        }
+                    }
+                    next = fault_rx.try_recv().ok();
+                }
+                for (id, (version, missing, corrupt)) in files {
+                    failover.observe(id, &missing, &corrupt);
+                    // Publication pauses background work before taking item writers, so
+                    // the lease is awaited without the permit and taken under it without
+                    // waiting; a waiting pause never sits behind an item writer.
+                    let admitted = match &version {
+                        None => Some(None),
+                        Some(version) => loop {
+                            let Some(waited) = version.read().await else {
+                                break None;
+                            };
+                            drop(waited);
+                            let writing = db.write_permit().await;
+                            if let Some(lease) = version.try_read() {
+                                break Some(Some((writing, lease)));
+                            }
+                        },
+                    };
+                    let Some(_admitted) = admitted else {
+                        continue;
+                    };
+                    if let Err(error) = health.report(id, &missing, &corrupt).await {
+                        warn!(item = %id, reason = %error, "could not record playback damage");
+                    }
+                }
+            }
+        }
+    });
     let prowlarr_sync =
         crate::prowlarr_sync::build(Arc::clone(&config), Arc::clone(&search), Arc::clone(&auth));
     let prowlarr_sync_task = tokio::spawn({

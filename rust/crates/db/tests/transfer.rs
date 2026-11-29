@@ -206,6 +206,7 @@ async fn seed(s: &Sqlite) -> Seeded {
             last_error: Some("busy".into()),
             content_hash: None,
             indexer_name: None,
+            content_group_key: None,
         },
         b"queued nzb",
     )

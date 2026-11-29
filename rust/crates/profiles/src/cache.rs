@@ -97,6 +97,18 @@ impl ResolutionCache {
         self.entries.read().expect("lock").get(token).cloned()
     }
 
+    /// The live entry of a play content group (`{type}:{id}`), for a mid-stream release
+    /// failover that must find the group's fallback candidates (#61).
+    #[must_use]
+    pub fn get_by_content_group(&self, content_group_key: &str) -> Option<Entry> {
+        self.entries
+            .read()
+            .expect("lock")
+            .values()
+            .find(|e| format!("{}:{}", e.r#type, e.id) == content_group_key)
+            .cloned()
+    }
+
     /// Evicts expired in-memory entries (v1 `PurgeExpiredAsync` memory half).
     pub fn purge_expired(&self, ttl: Span, now: Timestamp) {
         let cutoff = now - ttl;

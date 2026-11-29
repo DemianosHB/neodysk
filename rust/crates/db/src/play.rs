@@ -5,7 +5,14 @@
 use std::collections::BTreeSet;
 
 use crate::{Db, Error, HistoryEntry, HistoryRow, Item, ItemRow, Pool, on};
-use infinidysk_core::{ItemKind, JobId};
+use infinidysk_core::{ItemId, ItemKind, JobId};
+
+/// A queue job's play linkage: its file name and content group (`{type}:{id}`, #61).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayLink {
+    pub file_name: String,
+    pub content_group_key: String,
+}
 
 /// `SELECT … FROM history …` column list shared with `HistoryRow`.
 const HISTORY_COLUMNS: &str = "id, created_at, file_name, job_name, category, status, \
@@ -132,6 +139,85 @@ impl Db {
             ready
         });
         Ok(ready)
+    }
+
+    /// The queue job an item belongs to, walking up to the download directory that
+    /// carries the job stamp (#61 failover linkage).
+    pub async fn item_job(&self, mut id: ItemId) -> Result<Option<JobId>, Error> {
+        loop {
+            let row = on!(self, pool => sqlx::query_as::<_, (Option<uuid::Uuid>, Option<uuid::Uuid>)>(
+                "SELECT parent_id, job_id FROM items WHERE id = $1"
+            )
+            .bind(id.0)
+            .fetch_optional(pool)
+            .await?);
+            let Some((parent, job)) = row else {
+                return Ok(None);
+            };
+            if let Some(job) = job {
+                return Ok(Some(JobId(job)));
+            }
+            match parent {
+                Some(parent) => id = ItemId(parent),
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// The play content group a queue job was committed for, when it has one (#61).
+    pub async fn queue_content_group(&self, job: JobId) -> Result<Option<String>, Error> {
+        let cgk = on!(self, pool => sqlx::query_scalar::<_, Option<String>>(
+            "SELECT content_group_key FROM queue WHERE id = $1"
+        )
+        .bind(job.0)
+        .fetch_optional(pool)
+        .await?);
+        Ok(cgk.flatten())
+    }
+
+    /// The file name and play content group of a job, for the failover linkage (#61).
+    /// The queue row is gone once the job finished, so the completed history row keeps it.
+    pub async fn queue_play_link(&self, job: JobId) -> Result<Option<PlayLink>, Error> {
+        let link = on!(self, pool => {
+            let queued = sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT file_name, content_group_key FROM queue WHERE id = $1"
+            )
+            .bind(job.0)
+            .fetch_optional(pool)
+            .await?;
+            match queued {
+                Some(row) => Some(row),
+                None => sqlx::query_as::<_, (String, Option<String>)>(
+                    "SELECT file_name, content_group_key FROM history WHERE id = $1"
+                )
+                .bind(job.0)
+                .fetch_optional(pool)
+                .await?,
+            }
+        });
+        Ok(link.and_then(|(file_name, cgk)| {
+            cgk.map(|content_group_key| PlayLink {
+                file_name,
+                content_group_key,
+            })
+        }))
+    }
+
+    /// Records the play content group a newly enqueued job was committed for (#61).
+    pub async fn set_queue_content_group(
+        &self,
+        job: JobId,
+        content_group_key: Option<&str>,
+    ) -> Result<(), Error> {
+        on!(self, pool => sqlx::query(
+            "UPDATE queue SET content_group_key = $2 WHERE id = $1"
+        )
+        .bind(job.0)
+        .bind(content_group_key)
+        .execute(pool)
+        .await?
+        .rows_affected());
+        Ok(())
     }
 
     /// v1 `FindBestVideoAsync`'s items query: all file items below a completed job's

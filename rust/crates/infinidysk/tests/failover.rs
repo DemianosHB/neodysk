@@ -1,0 +1,485 @@
+//! Mid-stream release failover (#61) on the loopback NNTP server: a running stream whose
+//! release fails at every provider is switched to the next candidate of the same play
+//! content group, and the open handle keeps serving a continuous file.
+#![allow(clippy::unwrap_used)] // Test helpers outside `#[test]` fns; panics are the assertions.
+
+use std::fmt::Write as _;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use infinidysk::auth::Auth;
+use infinidysk::config::ConfigStore;
+use infinidysk::failover;
+use infinidysk::play::{self, Play};
+use infinidysk::preflight::{
+    CandidateNegativeCache, FastVerifier, Orchestrator, PreflightCache, SessionRegistry,
+};
+use infinidysk::search::{self, Search};
+use infinidysk::warden;
+use infinidysk_core::{
+    BlobId, FileMeta, ItemId, ItemKind, JobId, NzbFile, Segment, Segments, blob,
+};
+use infinidysk_db::{Db, HistoryEntry, Item, JobStatus, QueueEntry};
+use infinidysk_nntp::{Articles, Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
+use infinidysk_profiles::cache::Candidate;
+use infinidysk_queue::Queue;
+use infinidysk_queue::import::{self, Output, Verifier};
+use infinidysk_stream::{Budget, Fault};
+use infinidysk_testkit::{Article, LoopbackServer, post};
+use infinidysk_vfs::{Delivery, Origin, Vfs};
+use jiff::Timestamp;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::RwLock;
+
+const ARTICLE: usize = 16 << 10;
+
+fn nzb_xml(articles: &[Article], len: usize, name: &str) -> Vec<u8> {
+    let mut xml = format!(
+        "<?xml version=\"1.0\"?><nzb><file poster=\"p\" date=\"0\" subject=\"{name}\">\
+         <groups><group>a.b</group></groups><segments>",
+    );
+    for (i, a) in articles.iter().enumerate() {
+        let payload = ARTICLE.min(len - i * ARTICLE);
+        let bytes = payload + payload / 50 + 1;
+        write!(
+            xml,
+            "<segment bytes=\"{bytes}\" number=\"{}\">{}</segment>",
+            i + 1,
+            a.message_id
+        )
+        .unwrap();
+    }
+    xml.push_str("</segments></file></nzb>");
+    xml.into_bytes()
+}
+
+fn segments(articles: &[Article], len: usize) -> Segments {
+    Segments {
+        items: articles
+            .iter()
+            .enumerate()
+            .map(|(i, a)| Segment {
+                id: a.message_id.clone(),
+                size: u32::try_from(ARTICLE.min(len - i * ARTICLE)).unwrap(),
+                fallbacks: Vec::new(),
+            })
+            .collect(),
+        sizes_trusted: true,
+        ..Segments::default()
+    }
+}
+
+fn client(server: &LoopbackServer) -> Arc<Client> {
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let pool = Pool::new(
+        endpoint,
+        PoolConfig {
+            max_connections: 4,
+            pipeline_depth: 4,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        },
+        Downloads::new(32),
+    )
+    .unwrap();
+    Arc::new(Client::new([Provider {
+        pool,
+        key: String::new(),
+        name: String::new(),
+        priority: 0,
+        backbone: None,
+    }]))
+}
+
+/// Serves each path with its NZB body.
+async fn nzb_server(bodies: &[(&str, Vec<u8>)]) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bodies: Vec<(String, Vec<u8>)> = bodies
+        .iter()
+        .map(|(p, b)| (p.to_string(), b.clone()))
+        .collect();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let bodies = bodies.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let Ok(n) = sock.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let target = String::from_utf8_lossy(&buf)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_owned();
+                let body = bodies
+                    .iter()
+                    .find(|(p, _)| *p == target)
+                    .map(|(_, b)| b.clone())
+                    .unwrap_or_default();
+                let status = if body.is_empty() { 404 } else { 200 };
+                let reason = if status == 200 { "OK" } else { "Not Found" };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\ncontent-length: {}\r\ncontent-type: application/x-nzb\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.write_all(&body).await;
+            });
+        }
+    });
+    addr
+}
+
+type Checked<'a> = Pin<
+    Box<dyn Future<Output = Result<Option<infinidysk_db::FirstCheck>, import::Error>> + Send + 'a>,
+>;
+
+struct NoVerify;
+
+impl Verifier for NoVerify {
+    fn verify<'a>(
+        &'a self,
+        _articles: &'a dyn Articles,
+        _output: &'a Output,
+        _posted: Option<i64>,
+    ) -> Checked<'a> {
+        Box::pin(async move { Ok(None) })
+    }
+}
+
+fn candidate(title: &str, nzb_url: &str, size: i64) -> Candidate {
+    Candidate {
+        indexer_name: "a".into(),
+        indexer_user_agent: "ua".into(),
+        nzb_url: nzb_url.into(),
+        title: title.into(),
+        size,
+        posted: None,
+        usenet_date: None,
+        poster: None,
+        grabs: None,
+        password: None,
+        proxy_url: None,
+        source_indexer_name: None,
+        language: None,
+        subs: None,
+        info_hash: None,
+        verified_available: false,
+    }
+}
+
+async fn build(
+    db: Db,
+    client: Arc<Client>,
+    indexer_url: String,
+) -> (Arc<Play>, Arc<Vfs>, Arc<failover::Failover>, Arc<Queue>) {
+    let mut env: Vec<(String, String)> = [
+        (
+            "INFINIDYSK__AUTH__API_KEY".to_owned(),
+            "adminkey".to_owned(),
+        ),
+        (
+            "INFINIDYSK__AUTH__SESSION_KEY".to_owned(),
+            "signing".to_owned(),
+        ),
+        ("INFINIDYSK__SAB__API_KEY".to_owned(), "sabkey".to_owned()),
+        (
+            "INFINIDYSK__SEARCH__RESOLVERS_ENABLED".to_owned(),
+            "false".to_owned(),
+        ),
+        (
+            "INFINIDYSK__INDEXERS__INDEXERS".to_owned(),
+            format!(r#"[{{"name":"a","url":"{indexer_url}","apiKey":"k","enabled":true}}]"#),
+        ),
+        (
+            "INFINIDYSK__PROFILES__PROFILES".to_owned(),
+            r#"[{"token":"tok","name":"My Profile"}]"#.to_owned(),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    env.push((
+        "INFINIDYSK__IMPORTS__STRM_KEY".to_owned(),
+        ["strm", "secret"].concat(),
+    ));
+    let config = Arc::new(RwLock::new(
+        ConfigStore::load(db.clone(), env).await.unwrap(),
+    ));
+    let auth = Arc::new(Auth::load(db.clone(), Arc::clone(&config)).await.unwrap());
+    let settings = config.read().await.settings().clone();
+    let service = Arc::new(search::service_from_settings(&settings));
+    let search_state: Arc<Search> =
+        search::build_with_service(Arc::clone(&config), Arc::clone(&auth), Arc::clone(&service));
+    let warden = warden::build(db.clone(), Arc::clone(&config), Arc::clone(&auth));
+    let preflight = Orchestrator::new(infinidysk::preflight::Parts {
+        config: Arc::clone(&config),
+        cache: Arc::new(PreflightCache::new()),
+        sessions: Arc::new(SessionRegistry::new()),
+        verifier: Arc::new(FastVerifier::new(Arc::clone(&client))),
+        coalescer: Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
+        warden,
+        negative: Arc::new(CandidateNegativeCache::new()),
+        search: service,
+    });
+    let queue = Arc::new(Queue::new(db.clone(), Arc::clone(&client)));
+    queue.set_verifier(Arc::new(NoVerify));
+    let play = play::build(
+        Arc::clone(&config),
+        search_state,
+        Arc::clone(&queue),
+        db.clone(),
+        Arc::clone(&preflight),
+        None,
+    );
+    let (fault_tx, mut fault_rx) = tokio::sync::mpsc::unbounded_channel::<(ItemId, usize, Fault)>();
+    let vfs = Arc::new(
+        Vfs::new(
+            db.clone(),
+            client,
+            Budget::new(4 << 20),
+            1 << 20,
+            "/mnt/dysk/",
+        )
+        .with_repair_publisher()
+        .with_report(Arc::new(move |id, _version, index, fault| {
+            let _ = fault_tx.send((id, index, fault));
+        })),
+    );
+    let failover = failover::build(Arc::clone(&play), Arc::clone(&vfs), db.clone());
+    tokio::spawn({
+        let failover = Arc::clone(&failover);
+        async move {
+            while let Some((id, index, fault)) = fault_rx.recv().await {
+                match fault {
+                    Fault::Missing => failover.observe(id, &[index], &[]),
+                    Fault::Corrupt => failover.observe(id, &[], &[index]),
+                }
+            }
+        }
+    });
+    // Drive the queue like the app does.
+    tokio::spawn({
+        let queue = Arc::clone(&queue);
+        async move {
+            loop {
+                if !queue.process_next().await {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }
+        }
+    });
+    (play, vfs, failover, queue)
+}
+
+/// Release A has its first article only; the rest 430 at every provider. Release B is
+/// complete. Streaming A fails over to B mid-stream and the handle stays continuous.
+#[tokio::test]
+async fn a_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_stream() {
+    let mut data_a: Vec<u8> = (0..5 * ARTICLE)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    // No zero bytes, so a zero-fill of A is distinguishable from B's payload.
+    let mut data_b: Vec<u8> = (0..5 * ARTICLE)
+        .map(|i| u8::try_from(i % 250 + 1).unwrap())
+        .collect();
+    // Valid mkv container signature, so the queue's readiness check accepts the file.
+    data_a[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+    data_b[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+    let arts_a = post("a", "rel-a", &data_a, ARTICLE);
+    let arts_b = post("b", "rel-b", &data_b, ARTICLE);
+    let server = LoopbackServer::start([arts_a[0].clone()].into_iter().chain(arts_b.clone()))
+        .await
+        .unwrap();
+    let nzb_a = nzb_xml(&arts_a, data_a.len(), "a.mkv");
+    let nzb_b = nzb_xml(&arts_b, data_b.len(), "b.mkv");
+    let indexer = nzb_server(&[("/a.nzb", nzb_a.clone()), ("/b.nzb", nzb_b.clone())]).await;
+
+    let path = std::env::temp_dir().join(format!("infinidysk-failover-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let (play, vfs, failover, _queue) =
+        build(db.clone(), client(&server), format!("http://{indexer}")).await;
+
+    // Seed release A as if play had committed it: queue row with content group, completed
+    // history, and the file item linked to the job.
+    let file_a = search::to_nzb_file_name("Release A 2026 1080p");
+    let file_b = search::to_nzb_file_name("Release B 2026 1080p");
+    let job_a = QueueEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: file_a.clone(),
+        job_name: "job".into(),
+        category: "movie".into(),
+        priority: 0,
+        post_processing: 0,
+        nzb_blob: BlobId::new(),
+        nzb_size: nzb_a.len() as u64,
+        total_bytes: data_a.len() as u64,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: Some("a".into()),
+        content_group_key: None,
+    };
+    db.enqueue(&job_a, &nzb_a).await.unwrap();
+    db.set_queue_content_group(job_a.id, Some("movie:tt0000001"))
+        .await
+        .unwrap();
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let cat = Item::child(&content, "movie", ItemKind::Directory).unwrap();
+    let dir = Item::child(&cat, "job", ItemKind::Directory).unwrap();
+    let meta_blob = BlobId::new();
+    let mut file_item = Item::child(&dir, "a.mkv", ItemKind::NzbFile).unwrap();
+    file_item.nzb_blob = Some(job_a.nzb_blob);
+    file_item.meta_blob = Some(meta_blob);
+    file_item.size = Some(data_a.len() as u64);
+    let meta_a = FileMeta::Nzb(NzbFile {
+        segments: segments(&arts_a, data_a.len()),
+        proof: None,
+    });
+    let encoded = blob::encode_meta(&meta_a).unwrap();
+    let history = HistoryEntry {
+        id: job_a.id,
+        created_at: 2,
+        file_name: file_a.clone(),
+        job_name: "job".into(),
+        category: "movie".into(),
+        status: JobStatus::Completed,
+        total_bytes: data_a.len() as u64,
+        download_seconds: 1,
+        fail_message: None,
+        download_dir: Some(dir.id),
+        nzb_blob: Some(job_a.nzb_blob),
+        storage: None,
+        indexer_name: Some("a".into()),
+    };
+    db.finish_job(
+        &history,
+        &[cat.clone(), dir.clone(), file_item.clone()],
+        &[(meta_blob, encoded.as_slice())],
+        &[],
+        &[],
+    )
+    .await
+    .unwrap();
+
+    // The play entry with both candidates, keyed by content group.
+    let cand_a = candidate(
+        "Release A 2026 1080p",
+        &format!("http://{indexer}/a.nzb"),
+        i64::try_from(data_a.len()).unwrap(),
+    );
+    let cand_b = candidate(
+        "Release B 2026 1080p",
+        &format!("http://{indexer}/b.nzb"),
+        i64::try_from(data_b.len()).unwrap(),
+    );
+    play.search.service.cache().add_group(
+        vec![cand_a, cand_b],
+        "movie",
+        "tok",
+        "tt0000001",
+        Timestamp::now(),
+    );
+
+    // Open the stream of A and read its one good article.
+    let node = vfs
+        .lookup("/content/movie/job/a.mkv")
+        .await
+        .unwrap()
+        .unwrap();
+    let mut handle = vfs
+        .open(
+            &node,
+            Origin {
+                delivery: Delivery::WebDav,
+                client: "test".into(),
+                player: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let mut head = vec![0; ARTICLE];
+    handle.read_exact(&mut head).await.unwrap();
+    assert_eq!(head, data_a[..ARTICLE]);
+
+    // Playback hits the missing articles; the coordinator should swap to B mid-stream.
+    failover.observe(file_item.id, &[1, 2, 3, 4], &[]);
+
+    // Wait until the swap is actually delivered to the open handle (B committed by then),
+    // then read on: the handle swaps to B at its cursor and serves B's payload from there.
+    let swapped = vfs.failover_inbox(file_item.id);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let b_job = loop {
+        if swapped.has_changed().unwrap_or(false) {
+            let found = db
+                .history()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|(h, _)| h.file_name == file_b && h.status == JobStatus::Completed);
+            assert!(found.is_some(), "the swap target was not committed in time");
+            break found.unwrap().0.id;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the fallback release was not committed in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    // The swap is delivered on the next read of the open handle.
+    let mut all = head.clone();
+    handle.read_to_end(&mut all).await.unwrap();
+    assert_eq!(
+        all.len(),
+        data_a.len(),
+        "the file size is unchanged by the swap"
+    );
+    assert_eq!(
+        &all[ARTICLE..],
+        &data_b[ARTICLE..],
+        "from the cursor on, the handle serves release B mid-stream"
+    );
+
+    // B was committed for the same content group, and A is marked broken for the next click.
+    assert_eq!(
+        db.queue_play_link(b_job)
+            .await
+            .unwrap()
+            .map(|l| l.content_group_key)
+            .as_deref(),
+        Some("movie:tt0000001")
+    );
+    let ttl = Duration::from_hours(24);
+    assert!(play.preflight.negative.is_file_name_broken(&file_a, ttl));
+}
