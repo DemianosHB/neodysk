@@ -665,6 +665,7 @@ pub async fn serve(
         Arc::clone(&queue),
         db.clone(),
         Arc::clone(&preflight),
+        Arc::clone(&vfs),
         Some(Arc::clone(&watchtower)),
     );
     // Mid-stream release failover (#61): watches playback damage for open streams.

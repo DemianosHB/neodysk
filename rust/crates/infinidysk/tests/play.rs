@@ -20,9 +20,12 @@ use infinidysk::search::{self, Search};
 use infinidysk::warden;
 use infinidysk_core::{ItemId, ItemKind, JobId};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus};
-use infinidysk_nntp::Client;
+use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_queue::Queue;
+use infinidysk_stream::Budget;
+use infinidysk_testkit::{Article, Corpus, LoopbackServer, post};
+use infinidysk_vfs::Vfs;
 use jiff::Timestamp;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -120,6 +123,21 @@ async fn build_app(
     profiles_json: &str,
     extra_env: &[(&str, &str)],
 ) -> (Router, Arc<Play>, Db) {
+    build_app_with_client(
+        indexer_url,
+        profiles_json,
+        extra_env,
+        Arc::new(Client::new([])),
+    )
+    .await
+}
+
+async fn build_app_with_client(
+    indexer_url: &str,
+    profiles_json: &str,
+    extra_env: &[(&str, &str)],
+    nntp: Arc<Client>,
+) -> (Router, Arc<Play>, Db) {
     let path = std::env::temp_dir().join(format!("infinidysk-play-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -175,12 +193,20 @@ async fn build_app(
         search: service,
     });
     let queue = Arc::new(Queue::new(db.clone(), Arc::new(Client::new([]))));
+    let vfs = Arc::new(Vfs::new(
+        db.clone(),
+        nntp,
+        Budget::new(1 << 20),
+        1 << 20,
+        "/mnt/dysk/",
+    ));
     let play = play::build(
         Arc::clone(&config),
         search_state,
         queue,
         db.clone(),
         preflight,
+        vfs,
         None,
     );
     (play::router(Arc::clone(&play)), play, db)
@@ -654,4 +680,200 @@ async fn play_503_when_all_candidates_dead() {
     );
     assert_eq!(r.headers.get(header::RETRY_AFTER).unwrap(), "5");
     let _ = Duration::from_secs(0);
+}
+
+#[test]
+fn play_stream_mode_defaults_to_direct() {
+    use infinidysk::config::Play;
+    assert_eq!(Play::default().stream_mode(), "direct");
+    let mut p = Play::default();
+    p.stream_mode = "queue".to_owned();
+    assert_eq!(p.stream_mode(), "queue");
+    p.stream_mode = "bogus".to_owned();
+    assert_eq!(p.stream_mode(), "direct");
+}
+
+/// One NZB `<file>` whose segments are the posted articles, with exact decoded sizes.
+fn nzb_xml(subject: &str, articles: &[Article], article_size: usize, len: usize) -> String {
+    use std::fmt::Write as _;
+    let mut xml = String::from("<?xml version=\"1.0\"?>\n<nzb>\n");
+    write!(
+        xml,
+        "<file poster=\"p\" date=\"0\" subject=\"{subject}\"><groups><group>a.b</group></groups><segments>"
+    )
+    .unwrap();
+    for (i, a) in articles.iter().enumerate() {
+        let payload = article_size.min(len - i * article_size);
+        write!(
+            xml,
+            "<segment bytes=\"{payload}\" number=\"{}\">{}</segment>",
+            i + 1,
+            a.message_id
+        )
+        .unwrap();
+    }
+    xml.push_str("</segments></file>\n</nzb>\n");
+    xml
+}
+
+fn loopback_client(server: &LoopbackServer) -> Arc<Client> {
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let pool = Pool::new(
+        endpoint,
+        PoolConfig {
+            max_connections: 4,
+            pipeline_depth: 4,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        },
+        Downloads::new(32),
+    )
+    .unwrap();
+    Arc::new(Client::new([Provider {
+        pool,
+        key: String::new(),
+        name: String::new(),
+        priority: 0,
+        backbone: None,
+    }]))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_streams_on_demand_by_default() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(42, 4, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            data.len() as i64,
+        )],
+        "movie",
+        "tok",
+        "tt555",
+        Timestamp::now(),
+    );
+
+    // Default `play.stream-mode = direct`: the play URL serves the video on demand.
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        r.headers.get(header::CONTENT_TYPE).unwrap(),
+        "video/x-matroska"
+    );
+    assert_eq!(
+        r.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &data.len().to_string()
+    );
+    assert_eq!(r.headers.get(header::ACCEPT_RANGES).unwrap(), "bytes");
+    assert_eq!(r.body, data, "streamed bytes differ");
+
+    // A range request serves a 206 slice of the same on-demand stream.
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[("range", "bytes=10-19")],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::PARTIAL_CONTENT, "{}", r.text());
+    assert_eq!(
+        r.headers.get(header::CONTENT_RANGE).unwrap(),
+        &format!("bytes 10-19/{}", data.len())
+    );
+    assert_eq!(r.body, data[10..20].to_vec());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_queue_mode_enqueues_instead_of_streaming() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(43, 2, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel2", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__STREAM_MODE", "queue"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "3"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            data.len() as i64,
+        )],
+        "movie",
+        "tok",
+        "tt556",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    // Queue mode: the NZB is enqueued and the request waits for completion, so with no
+    // queue worker running it ends in the 503 retry instead of streaming bytes.
+    // Queue mode never streams bytes from the play URL: no video content type, empty
+    // body (the budget expiry answers 503 or an empty 200, depending on the race) —
+    // and the NZB was enqueued into the queue instead.
+    assert_ne!(r.code, StatusCode::FOUND, "must not redirect to /view");
+    let content_type = r
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(!content_type.starts_with("video/"), "{content_type}");
+    assert!(r.body.is_empty(), "queue mode must not stream a body");
+    let queued = db.queue().await.unwrap();
+    assert!(!queued.is_empty(), "queue mode must enqueue the NZB");
+}
+
+#[tokio::test]
+async fn env_overlay_sets_play_stream_mode() {
+    let path = std::env::temp_dir().join(format!("infinidysk-env-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let env = vec![(
+        "INFINIDYSK__PLAY__STREAM_MODE".to_owned(),
+        "queue".to_owned(),
+    )];
+    let store = ConfigStore::load(db, env).await.unwrap();
+    assert_eq!(store.settings().play.stream_mode(), "queue");
 }

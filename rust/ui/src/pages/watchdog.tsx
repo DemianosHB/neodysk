@@ -15,6 +15,7 @@ const POLL_MS = 5000;
 const outcomeTone: Record<string, Tone> = {
   PreVerifyAvailable: "success",
   QueueCompleted: "success",
+  Streamed: "success",
   PreVerifyDead: "destructive",
   QueueFailed: "destructive",
   EnqueueFailed: "destructive",

@@ -870,7 +870,8 @@ async fn delete(vfs: &Vfs, path: &str) -> Result<Response, infinidysk_vfs::Error
 }
 
 /// By extension; unknown types are `application/octet-stream`.
-fn content_type(name: &str) -> &'static str {
+/// The served `Content-Type` for a file name's extension.
+pub fn content_type(name: &str) -> &'static str {
     let ext = name
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())

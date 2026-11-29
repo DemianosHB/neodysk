@@ -13,23 +13,33 @@
 //! content-group column); the play coalescer is a simpler leader/follower map; the play
 //! verifier shares the preflight verifier (no separate High-priority gate); the request is not
 //! tied to client disconnect via `RequestAborted` but to the total budget token.
+//!
+//! Fork addition `play.stream-mode` (default `direct`, #123): instead of enqueue-and-wait,
+//! the play URL itself serves the winning candidate's video file as an on-demand Usenet
+//! stream (`stream_direct` + `Vfs::open_adhoc`), so playback starts after the first segments.
+//! `queue` keeps the v1 behavior; candidates whose NZB has no video-named file (archive
+//! packs) fall back to it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::SeekFrom;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use futures_util::StreamExt as _;
 use jiff::Timestamp;
 use serde::Serialize;
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
-use infinidysk_core::JobId;
+use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments};
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
 use infinidysk_db::{Db, Item, JobStatus};
 use infinidysk_profiles::cache::{Candidate, Entry};
@@ -39,6 +49,7 @@ use infinidysk_queue::nzb;
 use infinidysk_queue::{Queue, Submission};
 use infinidysk_search::sorter::QualitySortMode;
 use infinidysk_search::{audio, language, quality};
+use infinidysk_vfs::{Delivery, Origin, Vfs};
 
 use crate::config::{ConfigStore, Settings};
 use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES};
@@ -66,6 +77,8 @@ pub struct Play {
     pub queue: Arc<Queue>,
     pub db: Db,
     pub preflight: Arc<Orchestrator>,
+    /// Serves on-demand streams for `play.stream-mode = direct`.
+    pub vfs: Arc<Vfs>,
     /// Watchtower service for `TryWarmCacheAsync`; `None` in tests without one.
     pub watchtower: Option<Arc<Watchtower>>,
     /// Play-owned queue items and when a click last touched them (orphan cleanup).
@@ -82,6 +95,7 @@ pub fn build(
     queue: Arc<Queue>,
     db: Db,
     preflight: Arc<Orchestrator>,
+    vfs: Arc<Vfs>,
     watchtower: Option<Arc<Watchtower>>,
 ) -> Arc<Play> {
     Arc::new(Play {
@@ -90,6 +104,7 @@ pub fn build(
         queue,
         db,
         preflight,
+        vfs,
         watchtower,
         last_seen: Mutex::new(HashMap::new()),
         coalescer: Mutex::new(HashMap::new()),
@@ -426,6 +441,7 @@ async fn play(
     Path((token, file)): Path<(String, String)>,
     headers: HeaderMap,
     uri: Uri,
+    method: Method,
 ) -> Response {
     let Some(nzb_token) = file.strip_suffix(".mkv") else {
         return StatusCode::NOT_FOUND.into_response();
@@ -434,7 +450,11 @@ async fn play(
         let settings = state.config.read().await.settings().clone();
         public_path_prefix(&headers, &settings.network.public_url, &uri)
     };
-    let mut response = handle(&state, &token, nzb_token, &prefix).await;
+    let req = DirectReq {
+        headers: &headers,
+        head: method == Method::HEAD,
+    };
+    let mut response = handle(&state, &token, nzb_token, &prefix, &req).await;
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, must-revalidate"),
@@ -442,8 +462,20 @@ async fn play(
     response
 }
 
+/// What the on-demand stream path needs from the request: the Range header and HEAD flag.
+struct DirectReq<'a> {
+    headers: &'a HeaderMap,
+    head: bool,
+}
+
 /// v1 `ProfilePlayController.HandleAsync`.
-async fn handle(state: &Arc<Play>, token: &str, nzb_token: &str, prefix: &str) -> Response {
+async fn handle(
+    state: &Arc<Play>,
+    token: &str,
+    nzb_token: &str,
+    prefix: &str,
+    req: &DirectReq<'_>,
+) -> Response {
     state.search.sync_settings().await;
     if state.search.service.get_profile(token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
@@ -480,7 +512,7 @@ async fn handle(state: &Arc<Play>, token: &str, nzb_token: &str, prefix: &str) -
     {
         return redirect;
     }
-    resolve_and_commit(state, nzb_token, entry, &settings, prefix).await
+    resolve_and_commit(state, nzb_token, entry, &settings, prefix, req).await
 }
 
 fn entry_file_names(entry: &Entry) -> Vec<String> {
@@ -645,9 +677,10 @@ async fn resolve_and_commit(
     entry: Entry,
     settings: &Settings,
     prefix: &str,
+    req: &DirectReq<'_>,
 ) -> Response {
     let Some(key) = content_group_key(&entry.r#type, &entry.id) else {
-        return leader_body(state, nzb_token, &entry, settings, prefix, None).await;
+        return leader_body(state, nzb_token, &entry, settings, prefix, None, req).await;
     };
     let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
     let lease = state.acquire(&key);
@@ -684,6 +717,7 @@ async fn resolve_and_commit(
             settings,
             prefix,
             Some(&mut resolved),
+            req,
         )
         .await;
         lease.publish(state, resolved);
@@ -697,6 +731,7 @@ async fn resolve_and_commit(
         settings,
         prefix,
         Some(&mut resolved),
+        req,
     )
     .await;
     lease.publish(state, resolved);
@@ -730,6 +765,7 @@ struct PreVerifyResult {
 }
 
 /// v1 `ResolveLeaderBodyAsync`.
+#[expect(clippy::too_many_arguments, reason = "v1 ResolveLeaderBodyAsync shape")]
 async fn leader_body(
     state: &Arc<Play>,
     nzb_token: &str,
@@ -737,6 +773,7 @@ async fn leader_body(
     settings: &Settings,
     prefix: &str,
     resolved: Option<&mut Option<JobId>>,
+    req: &DirectReq<'_>,
 ) -> Response {
     let play = &settings.play;
     let total_budget = Duration::from_secs(u64::from(play.total_budget_seconds()));
@@ -796,6 +833,27 @@ async fn leader_body(
             responder_host: None,
             has_sidecar_subs: false,
         };
+        // Fork `play.stream-mode = direct`: stream on demand instead of queueing.
+        if play.stream_mode() == "direct"
+            && let Some(response) = stream_direct(state, &single, req).await
+        {
+            record_attempt(
+                state,
+                &click_id,
+                &primary,
+                &content_type,
+                &requested_title,
+                0,
+                WatchdogOutcome::Streamed,
+                None,
+                &starts_at,
+                true,
+                cgk.as_deref(),
+                None,
+                None,
+            );
+            return response;
+        }
         let (result, reason, new_nzo) = commit(
             state, nzb_token, &single, entry, settings, prefix, deadline, &total_ct,
         )
@@ -991,6 +1049,7 @@ async fn leader_body(
             settings,
             prefix,
             &providers,
+            req,
         )
         .await;
         match outcome {
@@ -1205,6 +1264,7 @@ async fn run_batch(
     settings: &Settings,
     prefix: &str,
     providers: &str,
+    req: &DirectReq<'_>,
 ) -> BatchOutcome {
     let _ = stall_ttl;
     for c in pool {
@@ -1286,10 +1346,33 @@ async fn run_batch(
                 *ready.keys().next().expect("non-empty")
             };
             let best = ready.remove(&pick).expect("present");
-            let (action, reason, nzo) = commit(
-                state, nzb_token, &best, entry, settings, prefix, deadline, total_ct,
-            )
-            .await;
+            // Fork `play.stream-mode = direct`: stream the winner on demand; an NZB
+            // without a streamable video file falls back to the queue commit.
+            let mut streamed = false;
+            let (action, reason, nzo) = if settings.play.stream_mode() == "direct" {
+                match stream_direct(state, &best, req).await {
+                    Some(response) => {
+                        streamed = true;
+                        (Some(response), CommitReason::Completed, None)
+                    }
+                    None => {
+                        commit(
+                            state, nzb_token, &best, entry, settings, prefix, deadline, total_ct,
+                        )
+                        .await
+                    }
+                }
+            } else {
+                commit(
+                    state, nzb_token, &best, entry, settings, prefix, deadline, total_ct,
+                )
+                .await
+            };
+            let outcome = if streamed {
+                WatchdogOutcome::Streamed
+            } else {
+                map_commit_reason(reason)
+            };
             record_attempt(
                 state,
                 click_id,
@@ -1300,7 +1383,7 @@ async fn run_batch(
                     .get(&best.candidate.nzb_url)
                     .copied()
                     .unwrap_or(0),
-                map_commit_reason(reason),
+                outcome,
                 commit_reason_message(reason).map(str::to_owned),
                 starts_at,
                 reason == CommitReason::Completed,
@@ -1944,6 +2027,132 @@ async fn commit(
         }
     }
     (None, CommitReason::BudgetTimeout, newly)
+}
+
+/// First body chunk read before the status line, so an unservable head yields a
+/// retryable 503 instead of a cut-short body (same as the WebDAV GET path).
+const FIRST_CHUNK: u64 = 64 * 1024;
+
+/// Fork `play.stream-mode = direct`: serve the winning candidate's video file straight
+/// from Usenet over the play URL, without queueing a download first. Returns `None` when
+/// the NZB has no streamable video file (e.g. an archive-packed release), so the caller
+/// falls back to the queue path.
+async fn stream_direct(
+    state: &Arc<Play>,
+    pv: &PreVerifyResult,
+    req: &DirectReq<'_>,
+) -> Option<Response> {
+    let bytes = pv.nzb_bytes.as_deref()?;
+    let xml = nzb::decompress(bytes).ok()?;
+    let doc = nzb::parse(&xml).ok()?;
+    let file = pick_stream_file(&doc)?;
+    let name = file.name().to_owned();
+    let meta = FileMeta::Nzb(NzbFile {
+        segments: Segments {
+            items: file
+                .segments
+                .iter()
+                .map(|s| Segment {
+                    id: s.id.clone(),
+                    size: s.bytes,
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            // NZB `bytes` attributes are approximate; the reader checks yEnc headers.
+            sizes_trusted: false,
+            missing: Vec::new(),
+            corrupt: Vec::new(),
+        },
+        proof: None,
+    });
+    let size = meta.size();
+    if size == 0 {
+        return None;
+    }
+    let client = req
+        .headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("play")
+        .to_owned();
+    let mut handle = state
+        .vfs
+        .open_adhoc(
+            &meta,
+            &name,
+            Origin {
+                delivery: Delivery::WebDav,
+                client,
+                player: None,
+            },
+        )
+        .await
+        .ok()?;
+
+    let mut out = HeaderMap::new();
+    out.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(infinidysk_webdav::content_type(&name)),
+    );
+    out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    let (status, start, end) = match infinidysk_webdav::range(req.headers, size) {
+        Ok(None) => (StatusCode::OK, 0, size),
+        Ok(Some((start, end))) => {
+            if let Ok(value) = HeaderValue::try_from(format!("bytes {start}-{}/{size}", end - 1)) {
+                out.insert(header::CONTENT_RANGE, value);
+            }
+            (StatusCode::PARTIAL_CONTENT, start, end)
+        }
+        Err(()) => {
+            if let Ok(value) = HeaderValue::try_from(format!("bytes */{size}")) {
+                out.insert(header::CONTENT_RANGE, value);
+            }
+            return Some((StatusCode::RANGE_NOT_SATISFIABLE, out).into_response());
+        }
+    };
+    let remaining = end - start;
+    out.insert(header::CONTENT_LENGTH, HeaderValue::from(remaining));
+    if req.head {
+        return Some((status, out).into_response());
+    }
+    handle.set_end(end);
+    if start > 0 && handle.seek(SeekFrom::Start(start)).await.is_err() {
+        return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    let mut body = handle.take(remaining);
+    let mut first = vec![0u8; usize::try_from(remaining.min(FIRST_CHUNK)).unwrap_or(usize::MAX)];
+    match body.read(&mut first).await {
+        Ok(0) => {}
+        Ok(n) => first.truncate(n),
+        Err(_) => {
+            return Some(
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, HeaderValue::from_static("5"))],
+                )
+                    .into_response(),
+            );
+        }
+    }
+    let stream =
+        futures_util::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(first)) })
+            .chain(tokio_util::io::ReaderStream::new(body));
+    Some((status, out, Body::from_stream(stream)).into_response())
+}
+
+/// The file to stream from an NZB: the largest video-named file, skipping PAR2 sets.
+/// `None` when there is none, so archive-packed or obfuscated releases queue instead.
+fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
+    doc.files
+        .iter()
+        .filter(|f| !f.segments.is_empty() && !is_par2_file(f) && is_video_file(f.name()))
+        .max_by_key(|f| f.bytes())
+}
+
+/// v1 `PlaybackFastVerifier.IsPar2`.
+fn is_par2_file(f: &nzb::File) -> bool {
+    f.name().to_ascii_lowercase().ends_with(".par2")
+        || f.subject.to_ascii_lowercase().contains(".par2")
 }
 
 /// v1 `ResolveExistingOrErrorAsync` (without the variant fallback, which is not ported).
