@@ -26,7 +26,7 @@ use std::io::SeekFrom;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::body::{Body, Bytes};
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -2073,6 +2073,7 @@ async fn stream_direct(
             },
         )
         .ok()?;
+    let session = handle.session().cloned();
 
     let mut out = HeaderMap::new();
     out.insert(
@@ -2122,7 +2123,13 @@ async fn stream_direct(
     let stream =
         futures_util::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(first)) })
             .chain(tokio_util::io::ReaderStream::new(body));
-    Some((status, out, Body::from_stream(stream)).into_response())
+    // The same idle reaping as the `WebDAV` GET path: a player that stops consuming the
+    // play stream must not keep the read in the active reads while it holds the connection.
+    let idle_secs = u64::from(settings.webdav.idle_timeout_seconds);
+    let idle_timeout = (idle_secs > 0).then(|| Duration::from_secs(idle_secs));
+    let body =
+        infinidysk_webdav::idle_guarded_body(stream, session, state.vfs.sessions(), idle_timeout);
+    Some((status, out, body).into_response())
 }
 
 /// What to stream for a candidate: a plain video file from the NZB, else the largest
