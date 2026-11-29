@@ -1,6 +1,13 @@
 //! Prowlarr pull-sync merge, ported from `backend/Services/ProwlarrIndexerSync.cs` (v1 fork).
 //! Pure function over the indexer/profile config: reconciles remote Prowlarr indexers with
 //! locally managed entries (owned via `prowlarr_indexer_id`), preserving local tuning fields.
+//!
+//! v1-fork addition: the Prowlarr-side limits are owned fields too. `queryLimit` maps to
+//! `hit_limit` and `grabLimit` to `download_limit`, so they show up in the indexer API usage
+//! statistics and the local hit tracker. Prowlarr's `limitsUnit` is a rolling day/hour
+//! window, which the local tracker cannot represent (fixed daily reset hour or rolling
+//! 24h), so `hit_limit_reset_time` stays a local setting; Prowlarr enforces the real window
+//! proxy-side.
 
 use std::collections::{HashMap, HashSet};
 
@@ -156,6 +163,16 @@ pub fn merge(
                 entry.enabled = remote.enable;
                 changed = true;
             }
+            let next_hit_limit = remote.query_limit();
+            if entry.hit_limit != next_hit_limit {
+                entry.hit_limit = next_hit_limit;
+                changed = true;
+            }
+            let next_download_limit = remote.grab_limit();
+            if entry.download_limit != next_download_limit {
+                entry.download_limit = next_download_limit;
+                changed = true;
+            }
             if name_skipped {
                 result.skipped += 1;
                 result.skipped_details.push(format!(
@@ -171,6 +188,8 @@ pub fn merge(
                 url: next_url,
                 api_key: prowlarr_api_key.to_owned(),
                 enabled: remote.enable,
+                hit_limit: remote.query_limit(),
+                download_limit: remote.grab_limit(),
                 prowlarr_indexer_id: Some(remote.id),
                 ..Default::default()
             });
@@ -268,6 +287,37 @@ mod tests {
             enable,
             supports_search,
             protocol: Some(protocol.to_owned()),
+            fields: Vec::new(),
+        }
+    }
+
+    fn field(name: &str, value: serde_json::Value) -> crate::prowlarr::ProwlarrField {
+        crate::prowlarr::ProwlarrField {
+            name: Some(name.to_owned()),
+            value: Some(value),
+        }
+    }
+
+    fn remote_with_limits(
+        id: i32,
+        name: &str,
+        enable: bool,
+        query_limit: Option<u32>,
+        grab_limit: Option<u32>,
+    ) -> ProwlarrIndexer {
+        ProwlarrIndexer {
+            fields: vec![
+                field(
+                    "queryLimit",
+                    query_limit.map_or(serde_json::Value::Null, |v| v.into()),
+                ),
+                field(
+                    "grabLimit",
+                    grab_limit.map_or(serde_json::Value::Null, |v| v.into()),
+                ),
+                field("limitsUnit", 0.into()),
+            ],
+            ..remote(id, name, enable, true, "usenet")
         }
     }
 
@@ -310,7 +360,8 @@ mod tests {
         assert_eq!(result.remote_indexer_count, 4);
     }
 
-    // Ported from Merge_UpdatesOwnedFieldsAndPreservesLocalTuning.
+    // Ported from Merge_UpdatesOwnedFieldsAndPreservesLocalTuning, plus the v1-fork limit
+    // sync: hit/download limits are owned by Prowlarr and follow the remote fields.
     #[test]
     fn updates_owned_fields_and_preserves_local_tuning() {
         let mut entry = managed(7, "Old Name");
@@ -318,6 +369,7 @@ mod tests {
         entry.api_key = "old-key".into();
         entry.max_requests_per_minute = 12;
         entry.hit_limit = Some(100);
+        entry.download_limit = Some(10);
         entry.proxy_url = Some("http://proxy:8888".into());
         entry.enable_strict_matching = true;
         entry.filter = Some(crate::models::ResultFilter {
@@ -333,7 +385,13 @@ mod tests {
         let result = merge(
             &mut indexers,
             &mut ProfileConfig::default(),
-            &[remote(7, "New Name", false, true, "usenet")],
+            &[remote_with_limits(
+                7,
+                "New Name",
+                false,
+                Some(2500),
+                Some(500),
+            )],
             "http://prowlarr:9696",
             "new-key",
         );
@@ -344,11 +402,75 @@ mod tests {
         assert_eq!(updated.api_key, "new-key");
         assert!(!updated.enabled);
         assert_eq!(updated.max_requests_per_minute, 12);
-        assert_eq!(updated.hit_limit, Some(100));
+        assert_eq!(updated.hit_limit, Some(2500));
+        assert_eq!(updated.download_limit, Some(500));
         assert_eq!(updated.proxy_url.as_deref(), Some("http://proxy:8888"));
         assert!(updated.enable_strict_matching);
         assert_eq!(updated.filter.as_ref().map(|f| f.min_grabs), Some(5));
         assert_eq!(result.updated, 1);
+    }
+
+    // v1-fork: a Prowlarr indexer without limits clears a stale local limit (unlimited
+    // upstream wins), and a fresh import carries the limits into the usage stats fields.
+    #[test]
+    fn syncs_limits_from_prowlarr_and_clears_them_when_unset() {
+        let mut indexers = IndexerConfig {
+            indexers: vec![{
+                let mut entry = managed(7, "Limited");
+                entry.hit_limit = Some(100);
+                entry.download_limit = Some(10);
+                entry
+            }],
+            ..Default::default()
+        };
+        let mut profiles = ProfileConfig::default();
+
+        // Remote limit removed upstream -> local limit cleared, counts as an update.
+        let result = merge(
+            &mut indexers,
+            &mut profiles,
+            &[remote(7, "Limited", true, true, "usenet")],
+            "http://prowlarr:9696",
+            "key",
+        );
+        assert_eq!(indexers.indexers[0].hit_limit, None);
+        assert_eq!(indexers.indexers[0].download_limit, None);
+        assert_eq!(result.updated, 1);
+
+        // Remote sets limits -> synced in.
+        let result = merge(
+            &mut indexers,
+            &mut profiles,
+            &[remote_with_limits(7, "Limited", true, Some(100), None)],
+            "http://prowlarr:9696",
+            "key",
+        );
+        assert_eq!(indexers.indexers[0].hit_limit, Some(100));
+        assert_eq!(indexers.indexers[0].download_limit, None);
+        assert_eq!(result.updated, 1);
+
+        // No change -> not counted as updated.
+        let result = merge(
+            &mut indexers,
+            &mut profiles,
+            &[remote_with_limits(7, "Limited", true, Some(100), None)],
+            "http://prowlarr:9696",
+            "key",
+        );
+        assert!(!result.indexers_changed());
+
+        // Fresh import carries the limits.
+        let mut indexers = IndexerConfig::default();
+        let result = merge(
+            &mut indexers,
+            &mut ProfileConfig::default(),
+            &[remote_with_limits(9, "Fresh", true, Some(50), Some(5))],
+            "http://prowlarr:9696",
+            "key",
+        );
+        assert_eq!(indexers.indexers[0].hit_limit, Some(50));
+        assert_eq!(indexers.indexers[0].download_limit, Some(5));
+        assert_eq!(result.added, 1);
     }
 
     // Ported from Merge_RenamesProfileReferencesAndRemovesStaleManagedIndexers.

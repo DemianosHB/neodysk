@@ -20,6 +20,16 @@ pub struct ProwlarrSystemStatus {
     pub version: Option<String>,
 }
 
+/// One entry of the Prowlarr `IndexerResource.fields` array (`Field` in the v1 API shape).
+/// `value` is untyped: number fields arrive as JSON numbers, select fields as their
+/// option index, unset fields as null.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProwlarrField {
+    pub name: Option<String>,
+    pub value: Option<serde_json::Value>,
+}
+
 /// Ported from `ProwlarrIndexer` (Prowlarr API uses camelCase).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +44,50 @@ pub struct ProwlarrIndexer {
     #[serde(default)]
     pub supports_search: bool,
     pub protocol: Option<String>,
+    /// Standard `IndexerBaseSettings` fields carry the configured limits here:
+    /// `queryLimit`/`grabLimit` (0 or null = unlimited) and `limitsUnit` (0 = day, 1 = hour).
+    #[serde(default)]
+    pub fields: Vec<ProwlarrField>,
+}
+
+impl ProwlarrIndexer {
+    fn field_value(&self, name: &str) -> Option<&serde_json::Value> {
+        self.fields
+            .iter()
+            .find(|f| f.name.as_deref() == Some(name))
+            .and_then(|f| f.value.as_ref())
+    }
+
+    /// Prowlarr `queryLimit` (API hits per limits unit); `None` when unset or <= 0
+    /// (Prowlarr treats those as unlimited).
+    #[must_use]
+    pub fn query_limit(&self) -> Option<u32> {
+        positive_u32(self.field_value("queryLimit"))
+    }
+
+    /// Prowlarr `grabLimit` (grabs per limits unit); `None` when unset or <= 0.
+    #[must_use]
+    pub fn grab_limit(&self) -> Option<u32> {
+        positive_u32(self.field_value("grabLimit"))
+    }
+
+    /// Prowlarr `limitsUnit` select value: 0 = rolling day (default), 1 = rolling hour.
+    #[must_use]
+    pub fn limits_unit(&self) -> Option<i64> {
+        field_i64(self.field_value("limitsUnit"))
+    }
+}
+
+fn field_i64(value: Option<&serde_json::Value>) -> Option<i64> {
+    match value? {
+        serde_json::Value::Number(n) => n.as_i64(),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn positive_u32(value: Option<&serde_json::Value>) -> Option<u32> {
+    u32::try_from(field_i64(value)?).ok().filter(|v| *v > 0)
 }
 
 /// Ported from `ProwlarrClient`.
