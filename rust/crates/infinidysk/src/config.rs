@@ -989,6 +989,10 @@ pub struct Network {
     /// Cap on the total download speed from all providers together; `None` for no
     /// limit. Serving files to players is not limited.
     pub download_limit_mb_per_s: Option<u32>,
+    /// Server-side NZB fetches (`addurl`, queue-from-URL) refuse loopback, private and
+    /// other non-public addresses unless this is on — the opt-in for indexer proxies on
+    /// the LAN. Link-local and cloud-metadata addresses are always refused.
+    pub fetch_allow_private: bool,
 }
 
 impl Default for Network {
@@ -1008,6 +1012,7 @@ impl Default for Network {
             .into(),
             public_url: String::new(),
             download_limit_mb_per_s: None,
+            fetch_allow_private: false,
         }
     }
 }

@@ -843,14 +843,26 @@ async fn post_queue_from_url(
     if url.is_empty() || !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(Fail::Bad("A http(s) NZB URL is required".to_owned()));
     }
-    let sab = admin.config.read().await.settings().sab.clone();
+    let (sab, fetch_policy, indexers) = {
+        let store = admin.config.read().await;
+        let settings = store.settings();
+        let out = (
+            settings.sab.clone(),
+            crate::fetch::Policy {
+                allow_private: settings.network.fetch_allow_private,
+            },
+            settings.indexers.clone(),
+        );
+        drop(store);
+        out
+    };
     let category = match form.category.filter(|c| !c.trim().is_empty()) {
         None => sab.manual_category,
         Some(c) if sab.categories().any(|known| known == c) => c,
         Some(c) => return Err(Fail::Bad(format!("unknown category {c:?}"))),
     };
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
-    let fetched = fetcher.fetch(url).await;
+    let fetched = fetcher.fetch(url, fetch_policy).await;
     let fallback = format!(
         "Unnamed NZB {}",
         SystemTime::now()
@@ -866,10 +878,7 @@ async fn post_queue_from_url(
         .unwrap_or(fallback);
     let file_name = sab::nzb_file_name(&name).map_err(|e| Fail::Bad(e.to_owned()))?;
     // v1 attributes an addurl grab to the indexer whose host serves the NZB URL.
-    let indexer_name = {
-        let indexers = admin.config.read().await.settings().indexers.clone();
-        indexers.match_enabled_by_host(url).map(|x| x.name.clone())
-    };
+    let indexer_name = indexers.match_enabled_by_host(url).map(|x| x.name.clone());
     if let Some(name) = &indexer_name {
         admin
             .search

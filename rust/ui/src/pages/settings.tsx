@@ -1669,6 +1669,18 @@ export function Settings() {
                       onChange={(e) => patch("proxy", { socks5_bypass: e.target.value })}
                     />
                   </Field>
+                  <Toggle
+                    id="fetch-allow-private"
+                    label={label(
+                      "Fetch NZBs from local addresses",
+                      "network.fetch_allow_private",
+                      "Lets the SABnzbd-compatible addurl and the admin queue-from-URL download NZB files from loopback, LAN and other private addresses, for example a local indexer proxy. Off by default, so an API key cannot make the server fetch internal services. Link-local and cloud-metadata addresses such as 169.254.169.254 stay blocked either way. Can also be pinned with INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE.",
+                    )}
+                    hint="Turn on when the NZB URL host is local, e.g. http://prowlarr:9696 or http://localhost:8080."
+                    disabled={locked("network.fetch_allow_private")}
+                    checked={draft.network.fetch_allow_private}
+                    onChange={(on) => patch("network", { fetch_allow_private: on })}
+                  />
                 </SettingsPanel>
               </Section>
             )}
