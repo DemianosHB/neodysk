@@ -1,0 +1,17 @@
+name: "NeoDysk CodeQL config"
+
+# Test code intentionally carries fixtures: test keys, PBKDF2 test vectors,
+# dummy credentials ("rc"/"wrong"), spec constants (RAR5/7z KDF parameters)
+# and the v1 migration pepper constant. Real leaked secrets are covered by
+# the gitleaks secret scan (.github/workflows/secret-scan.yml), so the
+# hard-coded-cryptographic-value query only produced false positives here
+# (every current alert is a test fixture or format constant).
+paths-ignore:
+  - "**/tests/**"
+  - "**/test/**"
+  - "**/benches/**"
+  - "**/examples/**"
+
+query-filters:
+  - exclude:
+      id: rust/hard-coded-cryptographic-value
