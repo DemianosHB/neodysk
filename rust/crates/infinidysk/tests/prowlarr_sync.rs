@@ -112,7 +112,8 @@ async fn prowlarr_server(
 
 const REMOTE_INDEXERS: &str = concat!(
     r#"["#,
-    r#"{"id":1,"name":"NZBgeek","enable":true,"supportsSearch":true,"protocol":"usenet"},"#,
+    r#"{"id":1,"name":"NZBgeek","enable":true,"supportsSearch":true,"protocol":"usenet","#,
+    r#""fields":[{"name":"queryLimit","value":2500},{"name":"grabLimit","value":500},{"name":"limitsUnit","value":0}]},"#,
     r#"{"id":2,"name":"TorrentOnly","enable":true,"supportsSearch":true,"protocol":"torrent"},"#,
     r#"{"id":3,"name":"DisabledUsenet","enable":false,"supportsSearch":true,"protocol":"usenet"}"#,
     r#"]"#
@@ -193,6 +194,9 @@ async fn prowlarr_sync_merges_remote_indexers_and_persists_status() {
     assert_eq!(cfg["indexers"][0]["name"], "NZBgeek");
     assert_eq!(cfg["indexers"][0]["apiKey"], "********");
     assert_eq!(cfg["indexers"][0]["prowlarrIndexerId"], 1);
+    // The Prowlarr limits sync into the fields the API usage statistics read.
+    assert_eq!(cfg["indexers"][0]["hitLimit"], 2500);
+    assert_eq!(cfg["indexers"][0]["downloadLimit"], 500);
     assert!(
         body["profileConfigJson"]
             .as_str()
@@ -217,6 +221,8 @@ async fn prowlarr_sync_merges_remote_indexers_and_persists_status() {
         assert_eq!(s.indexers.indexers[0].name, "NZBgeek");
         assert_eq!(s.indexers.indexers[0].prowlarr_indexer_id, Some(1));
         assert_eq!(s.indexers.indexers[0].api_key, "pk");
+        assert_eq!(s.indexers.indexers[0].hit_limit, Some(2500));
+        assert_eq!(s.indexers.indexers[0].download_limit, Some(500));
         let status = s.prowlarr.sync_status.as_ref().expect("status persisted");
         assert_eq!(status.added, 1);
         assert!(status.last_success_at.is_some());

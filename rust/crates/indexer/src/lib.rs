@@ -27,7 +27,7 @@ pub mod sync;
 mod xml;
 
 pub use client::NewznabClient;
-pub use prowlarr::{ProwlarrClient, ProwlarrIndexer, ProwlarrSystemStatus};
+pub use prowlarr::{ProwlarrClient, ProwlarrField, ProwlarrIndexer, ProwlarrSystemStatus};
 
 /// Errors of indexer requests. Messages are controlled and never embed the request URL,
 /// the API key, or response body excerpts (the URL query carries the API key). Safe

@@ -48,10 +48,18 @@ fn normalize_base_url_rejects_unsafe_or_unsupported_urls() {
 
 #[tokio::test]
 async fn get_indexers_uses_api_key_and_parses_fields() {
-    // Ported from GetIndexers_UsesApiKeyAndParsesSyncFields.
+    // Ported from GetIndexers_UsesApiKeyAndParsesSyncFields, plus the v1-fork limit fields.
     let body = br#"[
-      {"id":7,"name":"Usenet","enable":true,"supportsSearch":true,"protocol":"usenet"},
-      {"id":8,"name":"Torrent","enable":true,"supportsSearch":true,"protocol":"torrent"}
+      {"id":7,"name":"Usenet","enable":true,"supportsSearch":true,"protocol":"usenet",
+       "fields":[
+         {"name":"baseUrl","value":"https://usenet.example/api"},
+         {"name":"apiKey","value":"secret"},
+         {"name":"queryLimit","value":2500},
+         {"name":"grabLimit","value":500},
+         {"name":"limitsUnit","value":0}
+       ]},
+      {"id":8,"name":"Torrent","enable":true,"supportsSearch":true,"protocol":"torrent",
+       "fields":[{"name":"queryLimit","value":null},{"name":"grabLimit","value":0}]}
     ]"#
     .to_vec();
     let (addr, requests) = serve(vec![Reply::ok(body)]).await;
@@ -68,10 +76,46 @@ async fn get_indexers_uses_api_key_and_parses_fields() {
     assert!(indexers[0].supports_search);
     assert_eq!(indexers[1].protocol.as_deref(), Some("torrent"));
 
+    // Prowlarr indexer limits from the standard IndexerBaseSettings fields.
+    assert_eq!(indexers[0].query_limit(), Some(2500));
+    assert_eq!(indexers[0].grab_limit(), Some(500));
+    assert_eq!(indexers[0].limits_unit(), Some(0));
+    // null/0 means unlimited upstream -> None.
+    assert_eq!(indexers[1].query_limit(), None);
+    assert_eq!(indexers[1].grab_limit(), None);
+    assert_eq!(indexers[1].limits_unit(), None);
+
     let req = requests.first();
     let expected_ua = format!("NzbDAV/{}", env!("CARGO_PKG_VERSION"));
     assert_eq!(req.target, "/prowlarr/api/v1/indexer");
     assert_eq!(req.user_agent.as_deref(), Some(expected_ua.as_str()));
+}
+
+#[test]
+fn limit_fields_accept_numeric_strings_and_reject_garbage() {
+    use infinidysk_indexer::ProwlarrField;
+    let mk = |value: serde_json::Value| infinidysk_indexer::ProwlarrIndexer {
+        id: 1,
+        name: Some("x".into()),
+        enable: true,
+        supports_search: true,
+        protocol: Some("usenet".into()),
+        fields: vec![
+            ProwlarrField {
+                name: Some("queryLimit".into()),
+                value: Some(value),
+            },
+            ProwlarrField {
+                name: Some("limitsUnit".into()),
+                value: Some(1.into()),
+            },
+        ],
+    };
+    assert_eq!(mk("750".into()).query_limit(), Some(750));
+    assert_eq!(mk(serde_json::Value::Null).query_limit(), None);
+    assert_eq!(mk((-5).into()).query_limit(), None);
+    assert_eq!(mk("nope".into()).query_limit(), None);
+    assert_eq!(mk(10.into()).limits_unit(), Some(1));
 }
 
 #[tokio::test]
