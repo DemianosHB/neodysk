@@ -4,10 +4,12 @@
 //!
 //! v1-fork addition: the Prowlarr-side limits are owned fields too. `queryLimit` maps to
 //! `hit_limit` and `grabLimit` to `download_limit`, so they show up in the indexer API usage
-//! statistics and the local hit tracker. Prowlarr's `limitsUnit` is a rolling day/hour
-//! window, which the local tracker cannot represent (fixed daily reset hour or rolling
-//! 24h), so `hit_limit_reset_time` stays a local setting; Prowlarr enforces the real window
-//! proxy-side.
+//! statistics and the local hit tracker. On current Prowlarr the standard
+//! `IndexerBaseSettings` fields arrive nested as `baseSettings.queryLimit` etc. in
+//! `fields[]` (flat names on older releases; both are accepted). Prowlarr's `limitsUnit`
+//! is a rolling day/hour window, which the local tracker cannot represent (fixed daily
+//! reset hour or rolling 24h), so `hit_limit_reset_time` stays a local setting; Prowlarr
+//! enforces the real window proxy-side.
 
 use std::collections::{HashMap, HashSet};
 
@@ -308,14 +310,14 @@ mod tests {
         ProwlarrIndexer {
             fields: vec![
                 field(
-                    "queryLimit",
+                    "baseSettings.queryLimit",
                     query_limit.map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
                 field(
-                    "grabLimit",
+                    "baseSettings.grabLimit",
                     grab_limit.map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
-                field("limitsUnit", 0.into()),
+                field("baseSettings.limitsUnit", 0.into()),
             ],
             ..remote(id, name, enable, true, "usenet")
         }
