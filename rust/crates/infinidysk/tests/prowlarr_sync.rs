@@ -113,7 +113,8 @@ async fn prowlarr_server(
 const REMOTE_INDEXERS: &str = concat!(
     r#"["#,
     r#"{"id":1,"name":"NZBgeek","enable":true,"supportsSearch":true,"protocol":"usenet","#,
-    r#""fields":[{"name":"queryLimit","value":2500},{"name":"grabLimit","value":500},{"name":"limitsUnit","value":0}]},"#,
+    // Current Prowlarr nests the limits under `baseSettings.` in fields[].
+    r#""fields":[{"name":"baseSettings.queryLimit","value":2500},{"name":"baseSettings.grabLimit","value":500},{"name":"baseSettings.limitsUnit","value":0}]},"#,
     r#"{"id":2,"name":"TorrentOnly","enable":true,"supportsSearch":true,"protocol":"torrent"},"#,
     r#"{"id":3,"name":"DisabledUsenet","enable":false,"supportsSearch":true,"protocol":"usenet"}"#,
     r#"]"#

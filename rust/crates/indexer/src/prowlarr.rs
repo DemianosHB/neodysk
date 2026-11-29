@@ -44,8 +44,10 @@ pub struct ProwlarrIndexer {
     #[serde(default)]
     pub supports_search: bool,
     pub protocol: Option<String>,
-    /// Standard `IndexerBaseSettings` fields carry the configured limits here:
-    /// `queryLimit`/`grabLimit` (0 or null = unlimited) and `limitsUnit` (0 = day, 1 = hour).
+    /// Standard `IndexerBaseSettings` fields carry the configured limits here. Current
+    /// Prowlarr nests them under `BaseSettings`, so the field names are
+    /// `baseSettings.queryLimit`/`baseSettings.grabLimit`/`baseSettings.limitsUnit`;
+    /// older releases used the flat names. [`ProwlarrIndexer::field_value`] accepts both.
     #[serde(default)]
     pub fields: Vec<ProwlarrField>,
 }
@@ -54,7 +56,13 @@ impl ProwlarrIndexer {
     fn field_value(&self, name: &str) -> Option<&serde_json::Value> {
         self.fields
             .iter()
-            .find(|f| f.name.as_deref() == Some(name))
+            .find(|f| {
+                f.name.as_deref().is_some_and(|n| {
+                    n == name
+                        || n.strip_prefix("baseSettings.")
+                            .is_some_and(|rest| rest == name)
+                })
+            })
             .and_then(|f| f.value.as_ref())
     }
 
