@@ -309,11 +309,11 @@ mod tests {
             fields: vec![
                 field(
                     "queryLimit",
-                    query_limit.map_or(serde_json::Value::Null, |v| v.into()),
+                    query_limit.map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
                 field(
                     "grabLimit",
-                    grab_limit.map_or(serde_json::Value::Null, |v| v.into()),
+                    grab_limit.map_or(serde_json::Value::Null, serde_json::Value::from),
                 ),
                 field("limitsUnit", 0.into()),
             ],
