@@ -3522,6 +3522,13 @@ export interface components {
              */
             download_limit_mb_per_s: number | null;
             /**
+             * @description Server-side NZB fetches (`addurl`, queue-from-URL) refuse loopback, private and
+             *     other non-public addresses unless this is on — the opt-in for indexer proxies on
+             *     the LAN. Link-local and cloud-metadata addresses are always refused.
+             * @default false
+             */
+            fetch_allow_private: boolean;
+            /**
              * @description URL Arrs and browsers use to reach this app, such as the reverse-proxy address;
              *     empty when not set.
              * @default
@@ -4142,7 +4149,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a222e7-fc81-72f3-ae47-9d441c8b5040
+             * @default 01a22852-e9e7-71d1-98fd-1392f1054020
              */
             id: string;
             /**
@@ -5035,6 +5042,7 @@ export interface components {
             /**
              * @default {
              *       "download_limit_mb_per_s": null,
+             *       "fetch_allow_private": false,
              *       "public_url": "",
              *       "trusted_proxies": [
              *         "127.0.0.0/8",
