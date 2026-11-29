@@ -815,6 +815,69 @@ async fn play_streams_on_demand_by_default() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_direct_stream_is_reaped_after_the_idle_timeout() {
+    const ARTICLE: usize = 700;
+    // Larger than the first-chunk read, so the rest of the body only flows when polled.
+    let corpus = Corpus::generate(44, 600, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel3", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__WEBDAV__IDLE_TIMEOUT_SECONDS", "1"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel3.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt557",
+        Timestamp::now(),
+    );
+
+    // A stalled player: the response is returned but its body is never consumed.
+    let req = Request::builder()
+        .method("GET")
+        .uri(format!("/api/search/tok/play/{}.mkv", tokens[0]))
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(play.vfs.sessions().open().len(), 1);
+    let body = res.into_body();
+    // The watchdog reaps the read after the idle timeout without a poll.
+    let reaped = tokio::time::timeout(Duration::from_secs(10), async {
+        while !play.vfs.sessions().open().is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .is_ok();
+    assert!(
+        reaped,
+        "the play read left the active reads after the idle timeout"
+    );
+    // Polling again after the gap cuts the stream off instead of resuming it.
+    let rest = body.collect().await;
+    let cut = match rest {
+        Ok(bytes) => bytes.to_bytes().len() < data.len(),
+        Err(_) => true,
+    };
+    assert!(cut, "the response was cut short");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn play_queue_mode_enqueues_instead_of_streaming() {
     const ARTICLE: usize = 700;
     let corpus = Corpus::generate(43, 2, ARTICLE);

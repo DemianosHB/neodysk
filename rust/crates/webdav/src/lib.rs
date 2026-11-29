@@ -27,7 +27,7 @@ use futures_util::{Stream, TryStreamExt as _, stream};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use infinidysk_core::wait::{age, now_ns};
 use infinidysk_queue::{Queue, Submission, service};
-use infinidysk_vfs::{Delivery, Kind, Node, Origin, Vfs};
+use infinidysk_vfs::{Delivery, Kind, Node, Origin, Session, Sessions, Vfs};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use quick_xml::escape::escape;
 use serde::Deserialize;
@@ -734,13 +734,27 @@ async fn get(
     .inspect_err(|error| {
         tracing::warn!(reason = %error, "webdav read failed mid-stream");
     });
-    // A client that stops consuming the body while keeping its connection open must not
-    // pin the read forever: the watchdog reaps the session after `idle_timeout` without a
-    // poll, and the first poll after a long gap cuts the stream off, dropping the reader.
+    let body = idle_guarded_body(chunks, session, vfs.sessions(), idle_timeout);
+    (status, out, body).into_response()
+}
+
+/// Wraps a streamed response body so a client that stops consuming it for `limit` is cut
+/// off on its next poll, and `session` is reaped from the vfs' active reads when no poll
+/// arrives for `limit`: a stalled player must not pin the read while its connection stays
+/// open. `limit = None` disables both. Used by the `WebDAV` GET path and the play stream.
+pub fn idle_guarded_body<S>(
+    stream: S,
+    session: Option<Arc<Session>>,
+    sessions: &Arc<Sessions>,
+    limit: Option<Duration>,
+) -> Body
+where
+    S: Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+{
     let last_poll = Arc::new(AtomicU64::new(now_ns()));
     let done = Arc::new(AtomicBool::new(false));
-    if let Some(limit) = idle_timeout {
-        let sessions = Arc::clone(vfs.sessions());
+    if let Some(limit) = limit {
+        let sessions = Arc::clone(sessions);
         let last_poll = Arc::clone(&last_poll);
         let done = Arc::clone(&done);
         tokio::spawn(async move {
@@ -754,7 +768,7 @@ async fn get(
                 if age(last_poll.load(Ordering::Relaxed)).is_some_and(|gap| gap >= limit) {
                     tracing::warn!(
                         seconds = limit.as_secs(),
-                        "webdav read reaped: the client stopped consuming the response"
+                        "streamed read reaped: the client stopped consuming the response"
                     );
                     sessions.close(&session);
                     return;
@@ -762,13 +776,12 @@ async fn get(
             }
         });
     }
-    let body = Body::from_stream(IdleWatch {
-        inner: Box::pin(chunks),
-        limit: idle_timeout,
+    Body::from_stream(IdleWatch {
+        inner: Box::pin(stream),
+        limit,
         last_poll,
         done,
-    });
-    (status, out, body).into_response()
+    })
 }
 
 /// Stamps every poll and, when one comes in after a gap of at least `limit`, ends the
