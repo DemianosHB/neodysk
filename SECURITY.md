@@ -1,0 +1,41 @@
+# Security Policy
+
+## Supported versions
+
+| Line | Branch | Support |
+| --- | --- | --- |
+| NeoDysk 2.x (Rust) | `rust` | Beta; receives security fixes |
+| InfiniDysk 1.x (.NET) | `v1` | Receives security fixes |
+
+Security fixes ship as patch releases and are noted in the changelog; where a
+vulnerability is reportable, we publish a GitHub Security Advisory for this
+repository.
+
+## Reporting a vulnerability
+
+Please report security vulnerabilities **privately** — do not open a public
+issue, pull request or discussion for an undisclosed vulnerability.
+
+Preferred channel: GitHub private vulnerability reporting on this repository —
+**Security** tab → **Advisories** → **Report a vulnerability**. This creates a
+private advisory that only you and the maintainers can see.
+
+Please include:
+
+- the affected version, commit or Docker image tag,
+- a description of the issue and its security impact,
+- reproduction steps or a proof of concept,
+- whether credentials, API keys or other secrets are involved (please redact
+  them in the report itself).
+
+You can expect an acknowledgement within 7 days. We will keep you updated on
+the analysis and fix, and coordinate the disclosure date with you. Reporters
+are credited in the advisory unless they prefer to remain anonymous.
+
+## Scope
+
+Reports about copyright-infringing content, or about using the software with
+illegally obtained content, are out of scope — see the legal and
+responsible-use notice in the README. Denial-of-service issues are only
+treated as security issues when they are remotely triggerable without
+authentication; this is a self-hosted, single-admin application.

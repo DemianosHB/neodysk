@@ -1,0 +1,63 @@
+name: Rust CodeQL
+
+# SAST for the Rust port on the `rust` branch, mirroring v1-codeql.yml for the
+# v1 line. Analyzes language `rust` over rust/** and uploads SARIF to the repo's
+# Security tab (needs security-events: write). Triggers on rust/** changes,
+# weekly (Wed 06:00 UTC, so new CodeQL queries are picked up even when the code
+# did not change) and manually. All actions are pinned to commit SHAs with a
+# `# vX.Y.Z` comment, and checkouts do not persist credentials (see #98).
+
+on:
+  push:
+    branches: [rust]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-codeql.yml"
+  pull_request:
+    branches: [rust]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-codeql.yml"
+  schedule:
+    - cron: "0 6 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+concurrency:
+  group: codeql-rust-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The extractor may shell out to cargo for workspace metadata, so the
+      # pinned toolchain must be present even in buildless mode.
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: rust
+          # The Rust extractor does not support build-mode manual/autobuild
+          # here; CodeQL CLI errors with "Rust does not support the manual
+          # build mode ... instead: none", so analyze buildless.
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:rust"
