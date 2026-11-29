@@ -1441,6 +1441,7 @@ dependencies = [
  "infinidysk-testkit",
  "infinidysk-vfs",
  "infinidysk-webdav",
+ "infinidysk-yenc",
  "jiff 1.0.2",
  "nix 0.32.0",
  "openidconnect",

@@ -346,6 +346,11 @@ impl Vfs {
         }
     }
 
+    /// The NNTP client every reader fetches through.
+    pub fn client(&self) -> &Arc<Client> {
+        &self.client
+    }
+
     /// Lets [`Self::begin_publication`] replace bytes under open readers.
     #[must_use]
     pub const fn with_repair_publisher(mut self) -> Self {
@@ -852,12 +857,7 @@ impl Vfs {
     /// Opens a file that is not in the tree — e.g. a play candidate streamed straight from
     /// its NZB — with the full playback options: shared budget and cache, read-ahead, and
     /// a session so live read tracking sees it. `name` only labels traces and gap reports.
-    pub async fn open_adhoc(
-        &self,
-        meta: &FileMeta,
-        name: &str,
-        origin: Origin,
-    ) -> Result<Handle, Error> {
+    pub fn open_adhoc(&self, meta: &FileMeta, name: &str, origin: Origin) -> Result<Handle, Error> {
         let kind = match meta {
             FileMeta::Nzb(_) => ItemKind::NzbFile,
             FileMeta::Multipart(_) => ItemKind::Multipart,
@@ -897,6 +897,9 @@ impl Vfs {
                 self.gap_tolerance.load(Ordering::Relaxed),
             )),
             watch: Some(session.watch()),
+            fences: self.fences.clone(),
+            // No failover target: the adhoc file is not in the tree, so nothing can swap to it.
+            failover: None,
         }
         .reader(&Arc::new(meta.clone()), None, None)?;
         Ok(Handle::new(reader, Some(session)))

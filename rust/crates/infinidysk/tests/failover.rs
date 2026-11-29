@@ -248,19 +248,11 @@ async fn build(
     });
     let queue = Arc::new(Queue::new(db.clone(), Arc::clone(&client)));
     queue.set_verifier(Arc::new(NoVerify));
-    let play = play::build(
-        Arc::clone(&config),
-        search_state,
-        Arc::clone(&queue),
-        db.clone(),
-        Arc::clone(&preflight),
-        None,
-    );
     let (fault_tx, mut fault_rx) = tokio::sync::mpsc::unbounded_channel::<(ItemId, usize, Fault)>();
     let vfs = Arc::new(
         Vfs::new(
             db.clone(),
-            client,
+            Arc::clone(&client),
             Budget::new(4 << 20),
             1 << 20,
             "/mnt/dysk/",
@@ -269,6 +261,15 @@ async fn build(
         .with_report(Arc::new(move |id, _version, index, fault| {
             let _ = fault_tx.send((id, index, fault));
         })),
+    );
+    let play = play::build(
+        Arc::clone(&config),
+        search_state,
+        Arc::clone(&queue),
+        db.clone(),
+        Arc::clone(&preflight),
+        Arc::clone(&vfs),
+        None,
     );
     let failover = failover::build(Arc::clone(&play), Arc::clone(&vfs), db.clone());
     tokio::spawn({

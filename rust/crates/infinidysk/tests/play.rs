@@ -686,10 +686,15 @@ async fn play_503_when_all_candidates_dead() {
 fn play_stream_mode_defaults_to_direct() {
     use infinidysk::config::Play;
     assert_eq!(Play::default().stream_mode(), "direct");
-    let mut p = Play::default();
-    p.stream_mode = "queue".to_owned();
+    let p = Play {
+        stream_mode: "queue".to_owned(),
+        ..Play::default()
+    };
     assert_eq!(p.stream_mode(), "queue");
-    p.stream_mode = "bogus".to_owned();
+    let p = Play {
+        stream_mode: "bogus".to_owned(),
+        ..Play::default()
+    };
     assert_eq!(p.stream_mode(), "direct");
 }
 
@@ -765,7 +770,7 @@ async fn play_streams_on_demand_by_default() {
         vec![candidate(
             "<release-name>",
             &format!("http://{nzb_addr}/rel.nzb"),
-            data.len() as i64,
+            i64::try_from(data.len()).unwrap(),
         )],
         "movie",
         "tok",
@@ -833,7 +838,7 @@ async fn play_queue_mode_enqueues_instead_of_streaming() {
         vec![candidate(
             "<release-name>",
             &format!("http://{nzb_addr}/rel.nzb"),
-            data.len() as i64,
+            i64::try_from(data.len()).unwrap(),
         )],
         "movie",
         "tok",
@@ -876,4 +881,186 @@ async fn env_overlay_sets_play_stream_mode() {
     )];
     let store = ConfigStore::load(db, env).await.unwrap();
     assert_eq!(store.settings().play.stream_mode(), "queue");
+}
+
+fn vint(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let b = u8::try_from(v & 0x7f).unwrap();
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+/// One member chunk inside a stored RAR5 volume.
+struct RarChunk<'a> {
+    name: &'a str,
+    total: u64,
+    data: &'a [u8],
+    split_before: bool,
+    split_after: bool,
+}
+
+/// A stored RAR5 volume; `number` is zero-based (same layout as the queue import tests).
+fn rar5_volume(number: u32, last: bool, chunks: &[RarChunk]) -> Vec<u8> {
+    fn block(fields: &[u8]) -> Vec<u8> {
+        let mut header = Vec::new();
+        vint(u64::try_from(fields.len()).unwrap(), &mut header);
+        header.extend_from_slice(fields);
+        let mut out = infinidysk_yenc::crc32(0, &header).to_le_bytes().to_vec();
+        out.extend(header);
+        out
+    }
+    let mut out = b"Rar!\x1a\x07\x01\x00".to_vec();
+    let mut main = Vec::new();
+    vint(1, &mut main);
+    vint(0, &mut main);
+    if number == 0 {
+        vint(0x1, &mut main);
+    } else {
+        vint(0x3, &mut main);
+        vint(u64::from(number), &mut main);
+    }
+    out.extend(block(&main));
+    for c in chunks {
+        let mut f = Vec::new();
+        vint(2, &mut f);
+        vint(
+            0x2 | u64::from(c.split_before) << 3 | u64::from(c.split_after) << 4,
+            &mut f,
+        );
+        vint(u64::try_from(c.data.len()).unwrap(), &mut f);
+        vint(0, &mut f);
+        vint(c.total, &mut f);
+        for _ in 0..3 {
+            vint(0, &mut f);
+        }
+        vint(u64::try_from(c.name.len()).unwrap(), &mut f);
+        f.extend_from_slice(c.name.as_bytes());
+        out.extend(block(&f));
+        out.extend_from_slice(c.data);
+    }
+    let mut end = Vec::new();
+    vint(5, &mut end);
+    vint(0, &mut end);
+    vint(u64::from(!last), &mut end);
+    out.extend(block(&end));
+    out
+}
+
+/// `name` split evenly over `vols` stored RAR5 volumes.
+fn rar5_set(name: &str, data: &[u8], vols: usize) -> Vec<Vec<u8>> {
+    let parts: Vec<&[u8]> = data.chunks(data.len().div_ceil(vols)).collect();
+    let n = parts.len();
+    (0..n)
+        .map(|i| {
+            let chunk = RarChunk {
+                name,
+                total: u64::try_from(data.len()).unwrap(),
+                data: parts[i],
+                split_before: i > 0,
+                split_after: i + 1 < n,
+            };
+            rar5_volume(u32::try_from(i).unwrap(), i + 1 == n, &[chunk])
+        })
+        .collect()
+}
+
+/// One NZB `<file>` per `(subject, articles, article size, file length)`.
+fn nzb_xml_multi(files: &[(&str, &[Article], usize, usize)]) -> String {
+    use std::fmt::Write as _;
+    let mut xml = String::from("<?xml version=\"1.0\"?>\n<nzb>\n");
+    for &(subject, articles, article_size, len) in files {
+        write!(
+            xml,
+            "<file poster=\"p\" date=\"0\" subject=\"{subject}\"><groups><group>a.b</group></groups><segments>"
+        )
+        .unwrap();
+        for (i, a) in articles.iter().enumerate() {
+            let payload = article_size.min(len - i * article_size);
+            write!(
+                xml,
+                "<segment bytes=\"{payload}\" number=\"{}\">{}</segment>",
+                i + 1,
+                a.message_id
+            )
+            .unwrap();
+        }
+        xml.push_str("</segments></file>\n");
+    }
+    xml.push_str("</nzb>\n");
+    xml
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_streams_stored_rar_member_on_demand() {
+    const ARTICLE: usize = 700;
+    // EBML magic so the import's readiness check accepts the member as a matroska file.
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(44, 4, ARTICLE).data);
+    let vols = rar5_set("release-name.mkv", &data, 2);
+    let mut articles = Vec::new();
+    let mut files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("vol{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt557",
+        Timestamp::now(),
+    );
+    // The NZB lists only RAR volumes; direct mode inspects the headers, finds the stored
+    // video member and streams it without queueing.
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        r.headers.get(header::CONTENT_TYPE).unwrap(),
+        "video/x-matroska"
+    );
+    assert_eq!(
+        r.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &data.len().to_string()
+    );
+    assert_eq!(r.body, data, "streamed member bytes differ");
 }

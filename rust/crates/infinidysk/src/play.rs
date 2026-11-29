@@ -15,10 +15,11 @@
 //! tied to client disconnect via `RequestAborted` but to the total budget token.
 //!
 //! Fork addition `play.stream-mode` (default `direct`, #123): instead of enqueue-and-wait,
-//! the play URL itself serves the winning candidate's video file as an on-demand Usenet
-//! stream (`stream_direct` + `Vfs::open_adhoc`), so playback starts after the first segments.
-//! `queue` keeps the v1 behavior; candidates whose NZB has no video-named file (archive
-//! packs) fall back to it.
+//! the play URL itself serves the winning candidate's video as an on-demand Usenet stream
+//! (`stream_direct` + `Vfs::open_adhoc`), so playback starts after the first segments.
+//! Archive-packed releases get their RAR/7z headers inspected on the fly and a stored video
+//! member streams without queueing; compressed/encrypted archives fall back to the queue
+//! path, which `queue` mode always uses.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::SeekFrom;
@@ -45,6 +46,7 @@ use infinidysk_db::{Db, Item, JobStatus};
 use infinidysk_profiles::cache::{Candidate, Entry};
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
+use infinidysk_queue::import as qimport;
 use infinidysk_queue::nzb;
 use infinidysk_queue::{Queue, Submission};
 use infinidysk_search::sorter::QualitySortMode;
@@ -765,7 +767,6 @@ struct PreVerifyResult {
 }
 
 /// v1 `ResolveLeaderBodyAsync`.
-#[expect(clippy::too_many_arguments, reason = "v1 ResolveLeaderBodyAsync shape")]
 async fn leader_body(
     state: &Arc<Play>,
     nzb_token: &str,
@@ -835,7 +836,7 @@ async fn leader_body(
         };
         // Fork `play.stream-mode = direct`: stream on demand instead of queueing.
         if play.stream_mode() == "direct"
-            && let Some(response) = stream_direct(state, &single, req).await
+            && let Some(response) = stream_direct(state, &single, req, entry, settings).await
         {
             record_attempt(
                 state,
@@ -1350,7 +1351,7 @@ async fn run_batch(
             // without a streamable video file falls back to the queue commit.
             let mut streamed = false;
             let (action, reason, nzo) = if settings.play.stream_mode() == "direct" {
-                match stream_direct(state, &best, req).await {
+                match stream_direct(state, &best, req, entry, settings).await {
                     Some(response) => {
                         streamed = true;
                         (Some(response), CommitReason::Completed, None)
@@ -2030,41 +2031,26 @@ async fn commit(
 }
 
 /// First body chunk read before the status line, so an unservable head yields a
-/// retryable 503 instead of a cut-short body (same as the WebDAV GET path).
+/// retryable 503 instead of a cut-short body (same as the `WebDAV` GET path).
 const FIRST_CHUNK: u64 = 64 * 1024;
+/// Cap for inspecting archive headers of an archive-packed release in direct mode.
+const ARCHIVE_INSPECT_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Fork `play.stream-mode = direct`: serve the winning candidate's video file straight
-/// from Usenet over the play URL, without queueing a download first. Returns `None` when
-/// the NZB has no streamable video file (e.g. an archive-packed release), so the caller
-/// falls back to the queue path.
+/// Fork `play.stream-mode = direct`: serve the winning candidate's video straight from
+/// Usenet over the play URL, without queueing a download first. Returns `None` when
+/// nothing in the NZB is streamable (e.g. a compressed or encrypted archive), so the
+/// caller falls back to the queue path.
 async fn stream_direct(
     state: &Arc<Play>,
     pv: &PreVerifyResult,
     req: &DirectReq<'_>,
+    entry: &Entry,
+    settings: &Settings,
 ) -> Option<Response> {
     let bytes = pv.nzb_bytes.as_deref()?;
     let xml = nzb::decompress(bytes).ok()?;
     let doc = nzb::parse(&xml).ok()?;
-    let file = pick_stream_file(&doc)?;
-    let name = file.name().to_owned();
-    let meta = FileMeta::Nzb(NzbFile {
-        segments: Segments {
-            items: file
-                .segments
-                .iter()
-                .map(|s| Segment {
-                    id: s.id.clone(),
-                    size: s.bytes,
-                    fallbacks: Vec::new(),
-                })
-                .collect(),
-            // NZB `bytes` attributes are approximate; the reader checks yEnc headers.
-            sizes_trusted: false,
-            missing: Vec::new(),
-            corrupt: Vec::new(),
-        },
-        proof: None,
-    });
+    let (meta, name) = pick_stream_meta(state, pv, &doc, entry, settings).await?;
     let size = meta.size();
     if size == 0 {
         return None;
@@ -2086,7 +2072,6 @@ async fn stream_direct(
                 player: None,
             },
         )
-        .await
         .ok()?;
 
     let mut out = HeaderMap::new();
@@ -2140,8 +2125,87 @@ async fn stream_direct(
     Some((status, out, Body::from_stream(stream)).into_response())
 }
 
+/// What to stream for a candidate: a plain video file from the NZB, else the largest
+/// video member of an archive set whose headers are inspected on the fly. Only stored
+/// (uncompressed) archive members are streamable; compressed or encrypted ones make this
+/// return `None`, so the caller queues the release instead.
+async fn pick_stream_meta(
+    state: &Arc<Play>,
+    pv: &PreVerifyResult,
+    doc: &nzb::Nzb,
+    entry: &Entry,
+    settings: &Settings,
+) -> Option<(FileMeta, String)> {
+    if let Some(file) = pick_stream_file(doc) {
+        return Some((nzb_file_meta(file), file.name().to_owned()));
+    }
+    let category = if entry.r#type.trim().is_empty() {
+        settings.sab.manual_category.clone()
+    } else {
+        entry.r#type.clone()
+    };
+    // No existence sampling: the stream zero-fills missing articles, as WebDAV does.
+    let rules = qimport::Rules {
+        check_percent: 0,
+        ..Default::default()
+    };
+    let inspected = tokio::time::timeout(
+        ARCHIVE_INSPECT_TIMEOUT,
+        qimport::import(
+            state.vfs.client(),
+            doc,
+            &pv.candidate.title,
+            &category,
+            &rules,
+            // The candidate carries no password string, so encrypted archives fail
+            // inspection here and fall back to the queue path.
+            None,
+            Arc::new(qimport::Progress::default()),
+            None,
+            None,
+            false,
+        ),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let outputs = match inspected {
+        qimport::Imported::Files { outputs, .. } => outputs,
+        // The NZB holds another NZB, not a release; the queue path follows it.
+        qimport::Imported::Nzb(_) => return None,
+    };
+    let best = outputs
+        .iter()
+        .filter(|o| o.path.last().is_some_and(|n| is_video_file(n)))
+        .max_by_key(|o| o.meta.size())?;
+    let name = best.path.last()?.clone();
+    Some((best.meta.clone(), name))
+}
+
+/// A posted file whole; its layout comes from the NZB segment list.
+fn nzb_file_meta(file: &nzb::File) -> FileMeta {
+    FileMeta::Nzb(NzbFile {
+        segments: Segments {
+            items: file
+                .segments
+                .iter()
+                .map(|s| Segment {
+                    id: s.id.clone(),
+                    size: s.bytes,
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            // NZB `bytes` attributes are approximate; the reader checks yEnc headers.
+            sizes_trusted: false,
+            missing: Vec::new(),
+            corrupt: Vec::new(),
+        },
+        proof: None,
+    })
+}
+
 /// The file to stream from an NZB: the largest video-named file, skipping PAR2 sets.
-/// `None` when there is none, so archive-packed or obfuscated releases queue instead.
+/// `None` when there is none, so archive-packed releases go to archive inspection.
 fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
     doc.files
         .iter()
