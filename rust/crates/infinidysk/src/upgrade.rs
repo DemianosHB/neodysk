@@ -1,6 +1,6 @@
 //! Settings carried over from a C# install; deleted together with the importer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::IntoFuture as _;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,6 @@ use infinidysk_indexer::models::IndexerConfig;
 use infinidysk_nntp::{Bandwidth, Client, catalog};
 use infinidysk_search::profile::ProfileConfig;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -41,8 +40,6 @@ pub mod leftovers;
 
 /// Config key of the C# `WebDAV` password hash waiting for its first use.
 pub const WEBDAV_KEY: &str = "upgrade.webdav";
-/// Failed attempts remembered, so retrying clients do not cost a hash each.
-const MAX_FAILED: usize = 1024;
 
 /// C#'s `WebDAV` password hash, accepted until a client signs in with it once.
 #[derive(Serialize, Deserialize)]
@@ -57,7 +54,6 @@ pub struct WebDavAdoption {
     admin: Arc<Admin>,
     pending: AtomicBool,
     legacy: tokio::sync::Mutex<Option<LegacyWebDav>>,
-    failed: std::sync::Mutex<HashSet<[u8; 32]>>,
 }
 
 impl WebDavAdoption {
@@ -76,7 +72,6 @@ impl WebDavAdoption {
             admin,
             pending: AtomicBool::new(legacy.is_some()),
             legacy: tokio::sync::Mutex::new(legacy),
-            failed: std::sync::Mutex::default(),
         }
     }
 
@@ -98,10 +93,6 @@ impl WebDavAdoption {
         if user != current.user || password == current.password.0 {
             return;
         }
-        let attempt: [u8; 32] = Sha256::digest(format!("{user}\0{password}")).into();
-        if self.failed().contains(&attempt) {
-            return;
-        }
         let (hash, given) = (l.hash.clone(), password.to_owned());
         let ok = tokio::task::spawn_blocking(move || {
             infinidysk_import::verify_legacy(&hash, &given) == Some(true)
@@ -109,7 +100,6 @@ impl WebDavAdoption {
         .await
         .unwrap_or(false);
         if !ok {
-            self.remember_failed(attempt);
             return;
         }
         let mut store = self.admin.config.write().await;
@@ -133,18 +123,6 @@ impl WebDavAdoption {
         if let Err(error) = self.admin.queue.db().write_config(&[], &[WEBDAV_KEY]).await {
             tracing::warn!(reason = %error, "could not drop the C# WebDAV password");
         }
-    }
-
-    fn failed(&self) -> std::sync::MutexGuard<'_, HashSet<[u8; 32]>> {
-        self.failed.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn remember_failed(&self, attempt: [u8; 32]) {
-        let mut failed = self.failed();
-        if failed.len() >= MAX_FAILED {
-            failed.clear();
-        }
-        failed.insert(attempt);
     }
 }
 
