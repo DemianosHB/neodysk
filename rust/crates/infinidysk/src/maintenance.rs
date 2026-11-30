@@ -49,8 +49,6 @@ const HOLD_PERCENT: u64 = 90;
 /// A remove dead links run that finds more than this share of the links dead waits for
 /// review.
 const DEAD_HOLD_PERCENT: u64 = 5;
-const SKIPPED_PENDING: &str = "Files the C# import skipped are not brought back yet; that runs on \
-                               the next start once the library folders are readable.";
 const PAGE_MAX: usize = 1000;
 const NO_LIBRARY: &str = "Set your library folders under Imports first.";
 const UNREAD_OFF: &str = "Remove unread downloads is turned off in the settings.";
@@ -746,9 +744,6 @@ impl Maintenance {
             return Err(Stop::Reason(NO_LIBRARY.to_owned()));
         }
         self.library_settled().await?;
-        if crate::upgrade::skipped_pending(&self.parts.db).await? {
-            return Err(Stop::Reason(SKIPPED_PENDING.to_owned()));
-        }
 
         live.step("Reading library folders", None);
         let links = self

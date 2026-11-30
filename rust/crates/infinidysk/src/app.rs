@@ -287,7 +287,6 @@ pub async fn serve(
         db.close().await;
         return Ok(Exit::Stopped);
     }
-    crate::upgrade::stamp_migrated(&db, &boot.config_dir).await;
     let mut store = ConfigStore::load_in(db.clone(), vars, default_cache_dir.clone())
         .await
         .context("loading settings")?;
@@ -295,7 +294,6 @@ pub async fn serve(
         .generate_missing_secrets()
         .await
         .context("storing generated secrets")?;
-    crate::upgrade::keep_unowned_migrated(&db, &mut store).await;
     crate::maintenance::schedule_dead_links(&db, &mut store).await;
     let settings = store.settings().clone();
     infinidysk_core::enable_experiments(&settings.experiments);
@@ -487,13 +485,6 @@ pub async fn serve(
         let health = Arc::clone(&health);
         tokio::spawn(async move { health.run().await })
     };
-    tokio::spawn(crate::upgrade::retry_skipped(
-        db.clone(),
-        boot.config_dir.clone(),
-        Arc::clone(&client),
-        settings.clone(),
-        cancel.clone(),
-    ));
     if !infinidysk_core::experiments().is_empty() {
         tracing::warn!(experiments = ?infinidysk_core::experiments(), "experiments on");
     }
@@ -557,7 +548,7 @@ pub async fn serve(
         tokio::spawn(async move { metrics.run(cancel).await })
     };
 
-    let legacy_strm = crate::upgrade::legacy_strm(&db).await;
+    let legacy_strm = crate::upgrade::legacy_strm(&db, &cancel).await;
     let dav = Arc::new(WebDav {
         vfs: Arc::clone(&vfs),
         queue: Arc::clone(&queue),
