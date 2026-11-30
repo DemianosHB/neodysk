@@ -36,8 +36,6 @@ const PARALLEL: usize = 16;
 const BATCH: usize = 500;
 /// NZB bytes per write transaction.
 const NZB_BATCH: usize = 64 << 20;
-/// Archive trailer bytes C# may omit from a volume's recorded length.
-const MAX_TRAILER: u64 = 4096;
 /// The longest interval between routine health checks (the health crate's cadence cap).
 const MAX_CHECK_INTERVAL_MS: i64 = 90 * 86_400_000;
 /// C# stores times as `DateTime` text; this is Unix milliseconds in SQLite, read as UTC.
@@ -278,7 +276,6 @@ pub async fn apply_with_progress(
     convert_files(tree.files, &blobs, client, &nzbs, db, &mut done, &progress).await?;
     progress(Progress::counting(Stage::Finishing));
     let items: HashSet<Uuid> = db.item_ids().await?.into_iter().map(|i| i.0).collect();
-    record_handoffs(&mut cs, db, &items).await?;
 
     let finished: HashSet<JobId> = db.history_ids(false).await?.into_iter().collect();
     let rows: Vec<HistoryRow> = sqlx::query_as(concat!(
@@ -340,6 +337,8 @@ pub async fn apply_with_progress(
         db.import_history(chunk).await?;
     }
     done.history = history.len() as u64;
+    // After the history, so a handoff can carry the job whose history row it got.
+    record_handoffs(&mut cs, db, &items).await?;
     let stamped = stamp_download_ids(config, db).await?;
     tracing::info!(
         folders = stamped,
@@ -391,132 +390,6 @@ pub async fn apply_with_progress(
         db.enqueue(&job, &nzb).await?;
         done.queued += 1;
     }
-    Ok(done)
-}
-
-/// Restores missing NZB downloads for surviving C# items and history entries.
-pub async fn restore_nzb_downloads(config: &Path, db: &Db) -> Result<u64, Error> {
-    let (items, history) = db.missing_nzb_links().await?;
-    let items: HashSet<_> = items.into_iter().map(|id| id.0).collect();
-    let history: HashSet<_> = history.into_iter().map(|id| id.0).collect();
-    let mut source = open(config).await?;
-    let item_rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT Id, NzbBlobId FROM DavItems WHERE NzbBlobId IS NOT NULL")
-            .fetch_all(&mut source)
-            .await?;
-    let history_rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT Id, NzbBlobId FROM HistoryItems WHERE NzbBlobId IS NOT NULL")
-            .fetch_all(&mut source)
-            .await?;
-    let links = |rows: Vec<(String, String)>, missing: &HashSet<Uuid>| {
-        rows.into_iter()
-            .filter_map(|(id, blob)| {
-                let id = uuid(&id)?;
-                missing.contains(&id).then_some((id, uuid(&blob)?))
-            })
-            .collect::<Vec<_>>()
-    };
-    let items = links(item_rows, &items);
-    let history = links(history_rows, &history);
-    let wanted = items
-        .iter()
-        .chain(&history)
-        .map(|(_, blob)| *blob)
-        .collect();
-    let available = import_nzbs(
-        &mut source,
-        db,
-        &config.join("blobs"),
-        Some(&wanted),
-        &mut Imported::default(),
-        &|_| {},
-    )
-    .await?;
-    let items: Vec<_> = items
-        .into_iter()
-        .filter(|(_, blob)| available.contains(blob))
-        .map(|(id, blob)| (ItemId(id), BlobId(blob)))
-        .collect();
-    let history: Vec<_> = history
-        .into_iter()
-        .filter(|(_, blob)| available.contains(blob))
-        .map(|(id, blob)| (JobId(id), BlobId(blob)))
-        .collect();
-    Ok(db.restore_nzb_links(&items, &history).await?)
-}
-
-/// Writes the C# files in `config` that `db` lacks and `keep` accepts by id and path,
-/// with the folders above them, as [`apply`] would have. A file whose path or folder
-/// path another item holds is skipped. Meant for files an earlier import skipped.
-// ponytail: remove before beta 1 with the upgrade task that calls it.
-pub async fn retry_files(
-    config: &Path,
-    db: &Db,
-    client: &Client,
-    keep: impl Fn(Uuid, &str) -> bool,
-) -> Result<Imported, Error> {
-    let mut cs = open(config).await?;
-    let blobs = config.join("blobs");
-    let mut done = Imported::default();
-    // Unreadable ids were reported by the first import.
-    let tree = tree(&mut cs, db, &TimeZone::system(), &mut Imported::default()).await?;
-    let absent: HashMap<Uuid, &Item> = tree.dirs.iter().map(|(d, _)| (d.id.0, d)).collect();
-    let mut dirs: HashSet<Uuid> = HashSet::new();
-    let mut files = Vec::new();
-    for row in tree.files {
-        let Some(id) = uuid(&row.id).filter(|&id| keep(id, &row.path)) else {
-            continue;
-        };
-        let mut above = Vec::new();
-        let mut at = uuid(&row.parent).and_then(|p| absent.get(&p));
-        while let Some(dir) = at {
-            above.push(*dir);
-            at = dir.parent.and_then(|p| absent.get(&p.0));
-        }
-        let mut in_use = false;
-        for (held_by, path) in above
-            .iter()
-            .map(|d| (d.id.0, d.path.as_str()))
-            .chain([(id, row.path.as_str())])
-        {
-            in_use |= db
-                .item_by_path(path)
-                .await?
-                .is_some_and(|i| i.id.0 != held_by);
-        }
-        if in_use {
-            done.skip(row.path, "its path is in use".to_owned());
-            continue;
-        }
-        dirs.extend(above.iter().map(|d| d.id.0));
-        files.push(row);
-    }
-    let dirs: Vec<(Item, HealthStatus)> = tree
-        .dirs
-        .into_iter()
-        .filter(|(d, _)| dirs.contains(&d.id.0))
-        .collect();
-    for chunk in dirs.chunks(BATCH) {
-        db.import_items(chunk, &[]).await?;
-        done.directories += chunk.len() as u64;
-    }
-    let wanted: HashSet<Uuid> = files
-        .iter()
-        .filter_map(|f| f.nzb.as_deref().and_then(uuid))
-        .collect();
-    let nzbs = import_nzbs(&mut cs, db, &blobs, Some(&wanted), &mut done, &|_| {}).await?;
-    let ids: HashSet<Uuid> = files.iter().filter_map(|f| uuid(&f.id)).collect();
-    convert_files(files, &blobs, client, &nzbs, db, &mut done, &|_| {}).await?;
-    let written: HashSet<Uuid> = db
-        .item_ids()
-        .await?
-        .into_iter()
-        .map(|i| i.0)
-        .filter(|i| ids.contains(i))
-        .collect();
-    record_handoffs(&mut cs, db, &written).await?;
-    drop(cs);
-    stamp_download_ids(config, db).await?;
     Ok(done)
 }
 
@@ -703,31 +576,52 @@ fn log_files(done: &Imported, total: u64) {
     );
 }
 
+/// A C# item's handed-off files and the history row they belong to.
+#[derive(sqlx::FromRow)]
+struct HandoffRow {
+    id: String,
+    strm: Option<String>,
+    link: Option<String>,
+    history: Option<String>,
+}
+
 /// Records the STRM files and symlinks C# made for `items`, so cleanup removes them
-/// with their item.
+/// with their item or their job's history entry. A job whose history was not imported
+/// keeps them until its item is gone.
 async fn record_handoffs(
     cs: &mut sqlx::SqliteConnection,
     db: &Db,
     items: &HashSet<Uuid>,
 ) -> Result<(), Error> {
-    let generated: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT Id, GeneratedStrmPath, GeneratedSymlinkPath FROM DavItems \
+    let generated: Vec<HandoffRow> = sqlx::query_as(
+        "SELECT Id AS id, GeneratedStrmPath AS strm, GeneratedSymlinkPath AS link, \
+         HistoryItemId AS history FROM DavItems \
          WHERE GeneratedStrmPath IS NOT NULL OR GeneratedSymlinkPath IS NOT NULL",
     )
     .fetch_all(&mut *cs)
     .await?;
-    // ponytail: C# handoffs carry no job, so cleanup removes them only once their item is
-    // gone; a job no Arr imported keeps its C# STRMs until then.
+    let jobs: HashSet<JobId> = db.history_ids(false).await?.into_iter().collect();
     let handoffs: Vec<Handoff> = generated
         .into_iter()
-        .filter_map(|(id, strm, link)| {
-            let id = uuid(&id).filter(|id| items.contains(id))?;
-            Some([strm, link].into_iter().flatten().map(move |path| Handoff {
-                path,
-                item: ItemId(id),
-                job: None,
-                size: None,
-            }))
+        .filter_map(|row| {
+            let id = uuid(&row.id).filter(|id| items.contains(id))?;
+            let job = row
+                .history
+                .as_deref()
+                .and_then(uuid)
+                .filter(|j| jobs.contains(&JobId(*j)))
+                .map(JobId);
+            Some(
+                [row.strm, row.link]
+                    .into_iter()
+                    .flatten()
+                    .map(move |path| Handoff {
+                        path,
+                        item: ItemId(id),
+                        job,
+                        size: None,
+                    }),
+            )
         })
         .flatten()
         .collect();
@@ -1204,10 +1098,10 @@ impl Sizer<'_> {
         })
     }
 
-    /// Sizes derived from the article size and the posted size. C# recorded an archive
+    /// Sizes derived from measured articles and the posted size. C# recorded an archive
     /// volume's length up to the member's last byte, short of the headers that end the
-    /// volume, or estimated it from the NZB, past them. Matching directory geometry is
-    /// reused; other volumes are measured themselves and must cover the member's bytes.
+    /// volume, or estimated it from the NZB, past them. Every run is measured and must
+    /// cover the member's bytes.
     async fn sizes(
         &mut self,
         ids: &[String],
@@ -1220,19 +1114,6 @@ impl Sizer<'_> {
         }
         let volume = member.is_some();
         let need = member.unwrap_or(len);
-        let known = if volume {
-            self.volumes
-                .iter()
-                .copied()
-                .find(|&size| len <= size && size - len <= MAX_TRAILER && need <= size)
-        } else {
-            Some(len)
-        };
-        // ponytail: matching geometry can hide omitted ids in larger volumes or
-        // smaller articles. Measure every run if migration policy requires proof.
-        if let Some(sizes) = known.and_then(|total| uniform(n, total, self.part.unwrap_or(total))) {
-            return Ok((sizes, None));
-        }
         // The last article of a volume is usually small and confirms where it ends.
         let order = if volume { [n - 1, 0, 1] } else { [0, 1, 2] };
         let probe = self.measure(ids, order).await?;
@@ -1501,11 +1382,9 @@ impl Sizer<'_> {
             let Some(candidates) = next else {
                 break;
             };
-            // ponytail: a missing article mid-bisect falls back to its next two
-            // neighbours, then fails the file; widen the search if that turns up.
             let mut reason = String::new();
             let mut placed = None;
-            for key in candidates.take(3) {
+            for key in candidates {
                 let i = key - 1;
                 match self.body(&ids[i]).await {
                     Ok(b) => {
@@ -1963,7 +1842,7 @@ mod tests {
                Type INTEGER, SubType INTEGER, FileSize INTEGER, FileBlobId TEXT, NzbBlobId TEXT,
                ReleaseDate INTEGER, LastHealthCheck INTEGER, NextHealthCheck INTEGER,
                HealthRepairPending INTEGER DEFAULT 0, GeneratedStrmPath TEXT,
-               GeneratedSymlinkPath TEXT, ArrDownloadId TEXT);
+               GeneratedSymlinkPath TEXT, ArrDownloadId TEXT, HistoryItemId TEXT);
              CREATE TABLE HistoryItems (Id TEXT, CreatedAt TEXT, FileName TEXT, JobName TEXT,
                Category TEXT, DownloadStatus INTEGER, TotalSegmentBytes INTEGER,
                DownloadTimeSeconds INTEGER, FailMessage TEXT, DownloadDirId TEXT,
@@ -2104,6 +1983,69 @@ mod tests {
                 Some((JobId(download), "agreed".to_owned()))
             );
             assert_eq!(db.job_at("/content/tv/split").await.unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn csharp_handoffs_carry_their_job_only_when_its_history_was_imported() {
+        rt().block_on(async {
+            use sqlx::ConnectOptions as _;
+            let (cs, job) = seed("/content", "/content/job").await;
+            let mut c = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(cs.join("db.sqlite"))
+                .connect()
+                .await
+                .unwrap();
+            let history: String = sqlx::query_scalar("SELECT Id FROM HistoryItems")
+                .fetch_one(&mut c)
+                .await
+                .unwrap();
+            let imported = Uuid::now_v7();
+            let unimported = Uuid::now_v7();
+            for (id, name, strm, history_id) in [
+                (
+                    imported,
+                    "a.mkv",
+                    "/strm/tv/job/a.mkv.strm",
+                    Some(history.clone()),
+                ),
+                (
+                    unimported,
+                    "b.mkv",
+                    "/strm/tv/job/b.mkv.strm",
+                    Some(Uuid::now_v7().to_string()),
+                ),
+            ] {
+                sqlx::query(
+                    "INSERT INTO DavItems (Id, ParentId, Name, Path, CreatedAt, Type, SubType, \
+                     FileSize, FileBlobId, GeneratedStrmPath, HistoryItemId) \
+                     VALUES ($1, $2, $3, $4, '2025-01-01 00:00:00', 2, 203, 100, $5, $6, $7)",
+                )
+                .bind(id.to_string())
+                .bind(job.to_string())
+                .bind(name)
+                .bind(format!("/content/job/{name}"))
+                .bind(multipart_blob(&cs.join("blobs")))
+                .bind(strm)
+                .bind(history_id)
+                .execute(&mut c)
+                .await
+                .unwrap();
+            }
+            let db = Db::connect(&format!("sqlite:{}", tmp().join("db.sqlite").display()))
+                .await
+                .unwrap();
+            let client = Client::new(Vec::<infinidysk_nntp::Provider>::new());
+            apply(&cs, &db, &client, "/mnt").await.unwrap();
+            let job_id = JobId(uuid(&history).unwrap());
+            // The history row is gone, the items stay: only the imported job's STRM goes.
+            db.delete_history(&[job_id]).await.unwrap();
+            let stale = db.stale_handoffs().await.unwrap();
+            assert_eq!(stale.len(), 1);
+            assert_eq!(stale[0].path, "/strm/tv/job/a.mkv.strm");
+            assert_eq!(stale[0].item, ItemId(imported));
+            assert_eq!(stale[0].job, Some(job_id));
+            db.close().await;
         });
     }
 
@@ -2296,128 +2238,6 @@ mod tests {
     }
 
     #[test]
-    fn retry_writes_only_kept_files_and_the_folders_above_them() {
-        rt().block_on(async {
-            use sqlx::ConnectOptions as _;
-            let (cs, _) = seed("/content", "/content/job").await;
-            let db = Db::connect(&format!("sqlite:{}", tmp().join("db.sqlite").display()))
-                .await
-                .unwrap();
-            let client = Client::new(Vec::<infinidysk_nntp::Provider>::new());
-            apply(&cs, &db, &client, "/mnt").await.unwrap();
-            // Files the first import skipped, and their folders.
-            let mut c = sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(cs.join("db.sqlite"))
-                .connect()
-                .await
-                .unwrap();
-            let (tv, download) = (Uuid::now_v7(), Uuid::now_v7());
-            let insert = |id: Uuid, parent: Uuid, name: &str, path: &str, file: bool| {
-                sqlx::query(
-                    "INSERT INTO DavItems (Id, ParentId, Name, Path, CreatedAt, Type, SubType, \
-                     FileSize, FileBlobId, NzbBlobId) \
-                     VALUES ($1, $2, $3, $4, '2025-01-01 00:00:00', $5, $6, 100, $7, $8)",
-                )
-                .bind(id.to_string())
-                .bind(parent.to_string())
-                .bind(name.to_owned())
-                .bind(path.to_owned())
-                .bind(if file { 2 } else { 1 })
-                .bind(if file { 203 } else { 101 })
-                .bind(file.then(|| multipart_blob(&cs.join("blobs"))))
-                .bind(file.then(|| download.to_string()))
-            };
-            insert(tv, CS_CONTENT, "tv", "/content/tv", false)
-                .execute(&mut c)
-                .await
-                .unwrap();
-            for name in ["a", "b"] {
-                let dir = Uuid::now_v7();
-                let path = format!("/content/tv/{name}");
-                insert(dir, tv, name, &path, false)
-                    .execute(&mut c)
-                    .await
-                    .unwrap();
-                insert(Uuid::now_v7(), dir, "f.mkv", &format!("{path}/f.mkv"), true)
-                    .execute(&mut c)
-                    .await
-                    .unwrap();
-            }
-
-            let done = retry_files(&cs, &db, &client, |_, path| {
-                path.starts_with("/content/tv/a/")
-            })
-            .await
-            .unwrap();
-            assert_eq!((done.directories, done.files), (2, 1), "{done}");
-            assert!(
-                db.item_by_path("/content/tv/a/f.mkv")
-                    .await
-                    .unwrap()
-                    .is_some()
-            );
-            assert!(db.item_by_path("/content/tv/b").await.unwrap().is_none());
-            assert_eq!(
-                db.job_at("/content/tv/a").await.unwrap(),
-                Some((JobId(download), "a".to_owned()))
-            );
-        });
-    }
-
-    #[test]
-    fn restores_missing_downloads_without_replacing_links_or_recreating_records() {
-        rt().block_on(async {
-            use sqlx::ConnectOptions as _;
-            let (config, job) = seed("/content", "/content/job").await;
-            let mut source = sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(config.join("db.sqlite")).connect().await.unwrap();
-            let download = Uuid::now_v7();
-            let history = Uuid::now_v7();
-            let file = Uuid::now_v7();
-            sqlx::query(
-                "INSERT INTO DavItems (Id, ParentId, Name, Path, CreatedAt, Type, SubType, \
-                 FileSize, FileBlobId, NzbBlobId) \
-                 VALUES ($1, $2, 'file.mkv', '/content/job/file.mkv', '2025-01-01', 2, 203, 100, $3, $4)",
-            ).bind(file.to_string()).bind(job.to_string())
-                .bind(multipart_blob(&config.join("blobs"))).bind(download.to_string())
-                .execute(&mut source).await.unwrap();
-            sqlx::query(
-                "INSERT INTO HistoryItems VALUES ($1, '2025-01-01', 'job.nzb', \
-                 'job', '', 1, 100, 1, NULL, $2, $3, NULL)",
-            ).bind(history.to_string()).bind(job.to_string()).bind(download.to_string())
-                .execute(&mut source).await.unwrap();
-            let db = Db::connect("sqlite::memory:").await.unwrap();
-            let client = Client::new(Vec::<infinidysk_nntp::Provider>::new());
-            apply(&config, &db, &client, "/mnt").await.unwrap();
-            assert_eq!(db.item(ItemId(file)).await.unwrap().unwrap().nzb_blob, None);
-            assert_eq!(db.history_entry(JobId(history)).await.unwrap().unwrap().nzb_blob, None);
-
-            let path = blob_path(&config.join("blobs"), &download.to_string()).unwrap();
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, b"<nzb/>").unwrap();
-            let deleted = Uuid::now_v7();
-            sqlx::query(
-                "INSERT INTO HistoryItems VALUES ($1, '2025-01-01', 'job.nzb', \
-                 'job', '', 1, 100, 1, NULL, $2, $3, NULL)",
-            ).bind(Uuid::now_v7().to_string()).bind(job.to_string()).bind(deleted.to_string())
-                .execute(&mut source).await.unwrap();
-            let deleted_path = blob_path(&config.join("blobs"), &deleted.to_string()).unwrap();
-            std::fs::create_dir_all(deleted_path.parent().unwrap()).unwrap();
-            std::fs::write(deleted_path, b"<nzb/>").unwrap();
-
-            assert_eq!(restore_nzb_downloads(&config, &db).await.unwrap(), 2);
-            assert_eq!(db.item(ItemId(file)).await.unwrap().unwrap().nzb_blob, Some(BlobId(download)));
-            assert_eq!(db.history_entry(JobId(history)).await.unwrap().unwrap().nzb_blob, Some(BlobId(download)));
-            assert!(db.blob(BlobId(deleted)).await.unwrap().is_none());
-            assert_eq!(restore_nzb_downloads(&config, &db).await.unwrap(), 0);
-            assert_eq!(db.restore_nzb_links(
-                &[(ItemId(file), BlobId(deleted))], &[(JobId(history), BlobId(deleted))],
-            ).await.unwrap(), 0);
-            db.close().await;
-        });
-    }
-
-    #[test]
     fn a_symlinked_nzb_blob_is_not_imported() {
         rt().block_on(async {
             use sqlx::ConnectOptions as _;
@@ -2536,15 +2356,15 @@ mod tests {
     }
 
     #[test]
-    fn matching_volume_geometry_avoids_additional_fetches() {
+    fn every_volume_run_is_measured() {
         use infinidysk_testkit::{Corpus, post};
 
         let corpus = Corpus::generate(1025, 4, 10_000);
         let cases = [
             ("first", 25_000, 24_990, 24_990, 1),
-            ("matching", 25_000, 24_990, 24_990, 0),
-            ("exact", 25_000, 25_000, 24_990, 0),
-            ("boundary", 25_000, 20_904, 20_904, 0),
+            ("matching", 25_000, 24_990, 24_990, 1),
+            ("exact", 25_000, 25_000, 24_990, 1),
+            ("boundary", 25_000, 20_904, 20_904, 1),
             ("outside", 25_000, 20_903, 20_903, 1),
             ("oversized", 25_000, 26_000, 24_990, 1),
             ("more-segments", 35_000, 24_990, 24_990, 1),
@@ -2881,7 +2701,7 @@ mod tests {
             assert!(sized.filled.is_none());
             assert_eq!(s.volumes, [950]);
 
-            for (len, additional_fetches) in [(1003, 1), (940, 0)] {
+            for (len, additional_fetches) in [(1003, 1), (940, 1)] {
                 let fetched = s.fetched;
                 let sized = s.run(&ids, None, (0, len), None, Some(940)).await.unwrap();
                 assert_eq!(
@@ -3024,10 +2844,9 @@ mod tests {
                                     .await
                                     .unwrap();
                                 let result = segments(&listed, &sized, None, (None, None));
-                                let reused = warm && !omitted;
                                 assert!(!sized.trusted);
-                                assert_eq!(result.size(), if reused { 950 } else { coverage });
-                                assert_eq!(result.items.len(), if reused { 10 } else { available });
+                                assert_eq!(result.size(), coverage);
+                                assert_eq!(result.items.len(), available);
                                 assert_eq!(
                                     result.missing,
                                     if omitted && available > 4 {
@@ -3037,9 +2856,7 @@ mod tests {
                                     }
                                 );
                                 assert!(!sizing.volumes.contains(&coverage));
-                                if reused {
-                                    assert_eq!(sizing.fetched, before);
-                                } else if !omitted && available == 9 {
+                                if !omitted && available == 9 {
                                     assert_eq!(
                                         sizing.fetched - before,
                                         if missing_head { 4 } else { 3 }
@@ -3054,14 +2871,7 @@ mod tests {
                                         Some(coverage + 10),
                                     )
                                     .await;
-                                if reused {
-                                    let inferred = beyond_available.unwrap();
-                                    assert_eq!(inferred.sizes, uniform(10, 950, 100).unwrap());
-                                    assert!(!inferred.trusted);
-                                    assert_eq!(sizing.fetched, before);
-                                } else {
-                                    assert!(beyond_available.is_err());
-                                }
+                                assert!(beyond_available.is_err());
                             }
                         });
                     }
@@ -3071,7 +2881,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_volume_geometry_can_hide_unlisted_articles() {
+    fn a_measured_volume_stays_measured_when_its_geometry_is_cached() {
         use infinidysk_testkit::post;
 
         let mut articles = post("small", "small.bin", &[7; 1950], 100);
@@ -3119,21 +2929,39 @@ mod tests {
                     .await
                     .unwrap();
                 assert!(!warm.trusted);
-                if *len <= 1950 {
-                    assert_eq!(warm.sizes, uniform(20, 1950, 100).unwrap());
-                    assert!(warm.filled.is_none());
-                }
                 let warm = segments(listed, &warm, None, (None, None));
-                if *len > 1950 {
-                    assert_eq!(warm.items, cold.items, "{len} {size}");
-                    assert_eq!(warm.missing, cold.missing, "{len} {size}");
-                    assert!(sizing.fetched > before);
-                } else {
-                    assert_eq!(warm.size(), 1950);
-                    assert_eq!(warm.missing, [] as [u32; 0]);
-                    assert_eq!(sizing.fetched, before);
-                }
+                assert_eq!(warm.items, cold.items, "{len} {size}");
+                assert_eq!(warm.missing, cold.missing, "{len} {size}");
+                assert!(sizing.fetched > before, "{len} {size}");
             }
+        });
+    }
+
+    #[test]
+    fn a_bisect_past_three_unreadable_articles_still_finds_a_place() {
+        use infinidysk_testkit::post;
+
+        // Ten articles of 100 bytes, the last 50. C#'s list lacks one of them, and the
+        // first three bisect candidates are gone from the provider, so the search has
+        // to widen past them.
+        let mut articles = post("f", "f.bin", &[7; 950], 100);
+        articles.retain(|a| {
+            !["f-5@loopback", "f-6@loopback", "f-7@loopback"].contains(&a.message_id.as_str())
+        });
+        let listed: Vec<String> = (0..10)
+            .filter(|i| *i != 2)
+            .map(|i| format!("f-{i}@loopback"))
+            .collect();
+        rt().block_on(async {
+            let (_server, client) = loopback(articles).await;
+            let sized = sizer(&client)
+                .run(&listed, None, (0, 950), None, None)
+                .await
+                .unwrap();
+            assert_eq!(sized.sizes, uniform(10, 950, 100).unwrap());
+            let filled = sized.filled.unwrap();
+            assert_eq!(filled.len(), 10);
+            assert_eq!(filled.iter().filter(|id| id.is_empty()).count(), 1);
         });
     }
 
