@@ -1827,6 +1827,17 @@ impl Db {
         Ok(rows.into_iter().map(QueueEntry::from).collect())
     }
 
+    /// Whether `id` is still in the queue.
+    pub async fn queued(&self, id: JobId) -> Result<bool, Error> {
+        let found: Option<i32> = on!(self, pool => sqlx::query_scalar(
+            "SELECT 1 FROM queue WHERE id = $1 LIMIT 1",
+        )
+        .bind(id.0)
+        .fetch_optional(pool)
+        .await?);
+        Ok(found.is_some())
+    }
+
     /// Drops a queued job and its NZB; `false` when it was not queued.
     pub async fn remove_job(&self, id: JobId) -> Result<bool, Error> {
         let removed = on!(self, pool => {

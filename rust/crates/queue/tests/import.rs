@@ -1176,6 +1176,53 @@ async fn a_job_whose_result_cannot_be_written_is_not_rerun_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn removing_the_importing_job_cancels_the_import() {
+    // The first BODY reply is held back, so the import is in flight when the job goes.
+    let articles = post("c", "Clip.mkv", &mkv(10_000, 1), 1000);
+    let server = LoopbackServer::start_stalling(articles.clone(), 0, Duration::from_secs(120))
+        .await
+        .unwrap();
+    let queue = Arc::new(queue_on(&[&server]).await);
+    let db = queue.db().clone();
+    let job = Submission {
+        file_name: "job.nzb",
+        category: "tv",
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    let id = queue
+        .enqueue(&job, &nzb(&[("Clip.mkv", &articles, 10_000, 1000)]))
+        .await
+        .unwrap();
+
+    let worker = tokio::spawn({
+        let queue = Arc::clone(&queue);
+        async move { queue.run().await }
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while queue.active().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the import started");
+
+    assert!(db.remove_job(id).await.unwrap());
+    // The attempt stops at once instead of running to the stalled end and dropping the result.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !queue.active().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the import was cancelled");
+    worker.abort();
+    assert!(db.history_entry(id).await.unwrap().is_none());
+    assert!(db.queue().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_wrong_article_on_one_provider_falls_over_to_the_next() {
     let right = post("c", "Clip.mkv", &mkv(10_000, 1), 1000);
     let mut wrong = post("o", "Other.mkv", &mkv(10_000, 9), 1000)[3].clone();

@@ -242,6 +242,8 @@ enum Outcome {
     Retry(String),
     /// The watchdog cancelled it.
     Stuck,
+    /// The job was removed from the queue while importing.
+    Cancelled,
 }
 
 /// An NZB a job held in place of its release.
@@ -691,6 +693,10 @@ impl Queue {
                     .await
                     .map_err(Error::from)
             }
+            Outcome::Cancelled => {
+                tracing::warn!(job = %job.id, reason = "removed from the queue while importing", "import cancelled; result discarded");
+                Ok(())
+            }
             Outcome::Done {
                 outputs,
                 checks,
@@ -817,7 +823,7 @@ impl Queue {
             self.count(BYTES, history.total_bytes);
             self.count(IMPORT_MS, elapsed_ms(started));
         } else {
-            tracing::info!(job = %job.id, "job removed while importing; result discarded");
+            tracing::warn!(job = %job.id, reason = "removed from the queue while importing", "import result discarded");
         }
         Ok(())
     }
@@ -890,6 +896,7 @@ impl Queue {
                     source.is_some(),
                 ) => imported,
                 () = self.stalled(progress) => return Ok(Outcome::Stuck),
+                () = self.removed(job.id) => return Ok(Outcome::Cancelled),
             };
             let raw = match imported {
                 Ok(Imported::Files { outputs, checks }) => {
@@ -1005,6 +1012,28 @@ impl Queue {
                 idle += tick;
                 if idle >= self.stall {
                     return;
+                }
+            }
+        }
+    }
+
+    /// Resolves once `id` is no longer queued, so an import whose job was deleted meanwhile
+    /// stops instead of running to the end and dropping its result.
+    async fn removed(&self, id: JobId) {
+        let mut changes = self.db.subscribe();
+        loop {
+            match self.db.queued(id).await {
+                Ok(false) => return,
+                Ok(true) => {}
+                Err(error) => {
+                    tracing::warn!(job = %id, reason = %error, "could not check whether the job is still queued");
+                    return;
+                }
+            }
+            match changes.recv().await {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    tokio::time::sleep(POLL).await;
                 }
             }
         }
