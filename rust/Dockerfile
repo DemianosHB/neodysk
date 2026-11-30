@@ -42,10 +42,12 @@ COPY --from=build /usr/local/bin/infinidysk /infinidysk
 FROM ubuntu:26.04
 # The app runs as a non-root user: FUSE mounts through fusermount3 with `user_allow_other`,
 # so `allow_other` no longer needs root, and /config plus the default mount folder belong
-# to that user (a mounted /config volume must be writable by uid 1000).
+# to that user (a mounted /config volume must be writable by uid 1000). The base image
+# already ships a uid-1000 user, so remove it first or useradd fails with "UID not unique".
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg fuse3 \
     && rm -rf /var/lib/apt/lists/* \
+    && { getent passwd 1000 >/dev/null 2>&1 && userdel --remove "$(getent passwd 1000 | cut -d: -f1)"; true; } \
     && useradd --uid 1000 --user-group --create-home --shell /usr/sbin/nologin infinidysk \
     && mkdir -p /config /mnt/infinidysk \
     && chown infinidysk:infinidysk /config /mnt/infinidysk \
