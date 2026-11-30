@@ -155,6 +155,10 @@ When staging saved 1.x repair data, unusable candidates are reported and kept in
 
 Open an issue on [github.com/DemianosHB/neodysk/issues](https://github.com/DemianosHB/neodysk/issues). See [Reporting a bug](https://www.infinidysk.com/v2/help/reporting/): the image tag, a support pack from the System page, and for playback problems a read trace. Never post provider passwords or API keys. Release names are not needed; describe the file instead (for example "stored RAR5 episode").
 
+## Security
+
+Report vulnerabilities privately — see [SECURITY.md](../SECURITY.md). The accepted risks (known, deliberate trade-offs, all off by default) are documented there as well. Currently the only one is the per-indexer `skip_tls_verification` flag (`indexers.indexers[].skipTlsVerification`), which disables TLS certificate validation for one indexer's traffic and so exposes its API key to a network man-in-the-middle; keep it off for any indexer reachable over an untrusted network. The settings page shows a warning when an indexer with an API key has the flag on.
+
 ## Development
 
 1.x bug fixes go to the `v1` branch; everything else targets `rust`. Read [AGENTS.md](AGENTS.md) for the project rules and [DESIGN.md](DESIGN.md) before changing the UI.

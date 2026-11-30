@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Copy, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { getProwlarrSync, syncProwlarrNow, type ForkDoc, type ForkIndexer, type ForkSettings } from "../api/fork";
 import { ago } from "../format";
 import { copyText, useSaveSettings, useSettings } from "../settings";
 import { EditorSheet, Failure, Field, FieldGroup, Loading, SettingsSection } from "../ui";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -137,6 +138,9 @@ export function IndexersPanel({ title, description }: { title: string; descripti
   const view = settings.data;
   const cfg = view.settings.indexers;
   const indexers = cfg.indexers;
+  // An indexer that skips TLS verification and has an API key sends that key over a
+  // connection open to man-in-the-middle — a documented accepted risk (SECURITY.md).
+  const insecureWithKey = indexers.filter((ix) => ix.skipTlsVerification === true && ix.apiKey.trim() !== "");
 
   const patchList = (next: ForkIndexer[]) =>
     save.mutate({ ...view.settings, indexers: { ...cfg, indexers: next as typeof cfg.indexers } }, { onError: (e) => toast.error((e as Error).message) });
@@ -152,6 +156,25 @@ export function IndexersPanel({ title, description }: { title: string; descripti
   return (
     <SettingsSection title={title} description={description}>
       <div className="flex flex-col gap-3">
+        {insecureWithKey.length > 0 && (
+          <Alert>
+            <TriangleAlert className="text-warning-text" />
+            <AlertTitle>
+              TLS verification is off for {insecureWithKey.length === 1 ? "an indexer" : `${insecureWithKey.length} indexers`} with an API key
+            </AlertTitle>
+            <AlertDescription>
+              <p>
+                {insecureWithKey.map((ix) => ix.name).join(", ")} {insecureWithKey.length === 1 ? "has" : "have"} <code>skipTlsVerification</code> enabled, so the
+                API key is sent without certificate validation and can be intercepted by a network man-in-the-middle. Only keep this for self-signed indexers
+                on a trusted LAN — see the{" "}
+                <a href="https://github.com/DemianosHB/neodysk/blob/rust/SECURITY.md#accepted-risks" target="_blank" rel="noreferrer">
+                  accepted risks
+                </a>
+                .
+              </p>
+            </AlertDescription>
+          </Alert>
+        )}
         <div className="rounded-lg border">
           <Table>
             <TableHeader>
@@ -176,6 +199,11 @@ export function IndexersPanel({ title, description }: { title: string; descripti
                   <TableCell className="max-w-40 truncate font-medium" title={ix.name}>
                     {ix.name}
                     {ix.prowlarrIndexerId != null && <Badge variant="outline" className="ml-1.5">prowlarr</Badge>}
+                    {ix.skipTlsVerification === true && ix.apiKey.trim() !== "" && (
+                      <span title="skipTlsVerification is on: the API key is sent without certificate validation and can be intercepted">
+                        <TriangleAlert className="ml-1.5 inline size-4 text-warning-text" />
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell className="hidden max-w-64 truncate md:table-cell" title={ix.url}>{ix.url}</TableCell>
                   <TableCell className="hidden max-w-32 truncate sm:table-cell">{ix.apiKey ? "••••" : "—"}</TableCell>
