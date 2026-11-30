@@ -815,7 +815,11 @@ impl AsyncRead for Handle {
 #[allow(clippy::significant_drop_tightening)] // False positive: `this` borrows, it drops nothing.
 impl AsyncSeek for Handle {
     fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
-        let mut slot = self.get_mut().reader.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self
+            .get_mut()
+            .reader
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         match slot.as_mut() {
             Some(reader) => Pin::new(reader).start_seek(position),
             None => Ok(()),
