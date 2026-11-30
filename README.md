@@ -16,6 +16,7 @@
 
 <p align="center">
   <a href="rust/README.md">Product README</a> ·
+  <a href="https://github.com/DemianosHB/neodysk/wiki">Wiki</a> ·
   <a href="#fork-vs-upstream">Fork vs upstream</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="rust/PORTING.md">Porting plan</a> ·
@@ -46,7 +47,7 @@ The 2.x base is vendored from upstream `main` at `89db517` (with the `rapidyenc`
 | STRM handoff file permissions | `0644`/`0755` regression ([infinidysk#1969](https://github.com/infinidysk/infinidysk/issues/1969)) | Fixed: `0666`/`0777`, optional `imports.handoff_permissions` |
 | Smaller v1 parity items | — | WebDAV idle timeout on streamed reads, play URLs built from the request host, unread-download tracking |
 
-Per-feature port status — what is done and where it deviates from v1: [rust/PORTING.md](rust/PORTING.md).
+Per-feature port status — what is done and where it deviates from v1: [rust/PORTING.md](rust/PORTING.md). Wiki pages: [Fork vs upstream](https://github.com/DemianosHB/neodysk/wiki/Fork-vs-Upstream) · [Porting status](https://github.com/DemianosHB/neodysk/wiki/Porting-Status).
 
 Images and tags differ too: this fork publishes **`ghcr.io/demianoshb/neodysk-rust`** (pre-releases `v2-beta.NN`, each published tag also moving `latest`; `rust-dev` from manual workflow runs on `rust`), kept separate from upstream's `ghcr.io/infinidysk/infinidysk-next` and from this fork's v1 image `ghcr.io/demianoshb/neodysk`.
 
@@ -84,7 +85,7 @@ Open `http://<host>:3000`, create the admin account, then add your providers. Do
 | **Mount** | The library is mounted at `/mnt/infinidysk` |
 | **Image** | `ghcr.io/demianoshb/neodysk-rust`, for Linux x64 and arm64 |
 
-Full walkthrough, mount and tag details: [rust/README.md](rust/README.md#quick-start).
+Full walkthrough, mount and tag details: [rust/README.md](rust/README.md#quick-start). Step-by-step install and first-run guide: [wiki: Quick start](https://github.com/DemianosHB/neodysk/wiki/Quick-Start).
 
 ## Branches
 
@@ -104,9 +105,29 @@ Full walkthrough, mount and tag details: [rust/README.md](rust/README.md#quick-s
 | [rust/crates/](rust/crates/) | The workspace: `infinidysk` (product binary) plus libraries — NNTP, yEnc, streaming, archives, PAR2, queue, health, Arr client, VFS, FUSE mount, WebDAV, database, search, indexer, profiles, proxy, 1.x importer |
 | [rust/ui/](rust/ui/) | The web UI |
 
+## Wiki
+
+The [GitHub wiki](https://github.com/DemianosHB/neodysk/wiki) holds the user and contributor guides:
+
+| Page | Content |
+|---|---|
+| [Quick start](https://github.com/DemianosHB/neodysk/wiki/Quick-Start) | Docker install, first run, providers, Arr apps |
+| [Configuration](https://github.com/DemianosHB/neodysk/wiki/Configuration) | Config directory, env vars, providers, proxy, experiments |
+| [Features](https://github.com/DemianosHB/neodysk/wiki/Features) | What the fork adds on top of upstream 2.x |
+| [Fork vs upstream](https://github.com/DemianosHB/neodysk/wiki/Fork-vs-Upstream) | Feature comparison, images, branches |
+| [Architecture](https://github.com/DemianosHB/neodysk/wiki/Architecture) | Workspace crates and the read path |
+| [Porting status](https://github.com/DemianosHB/neodysk/wiki/Porting-Status) | v1 → Rust port status per feature |
+| [Development](https://github.com/DemianosHB/neodysk/wiki/Development) | Local setup, build, tests, UI development |
+| [Contributing](https://github.com/DemianosHB/neodysk/wiki/Contributing) | PR rules — every PR checks README + wiki |
+| [Upgrade from 1.x](https://github.com/DemianosHB/neodysk/wiki/Upgrade-from-1x) | Migration and the one-time importer |
+| [Troubleshooting](https://github.com/DemianosHB/neodysk/wiki/Troubleshooting) | Reporting problems, support packs, read traces |
+| [Security and responsible use](https://github.com/DemianosHB/neodysk/wiki/Security-and-Responsible-Use) | Legal notes and operational security |
+
 ## Development
 
 PRs target `rust` (1.x bug fixes go to `v1`); CI is the *Rust CI* workflow (`.github/workflows/rust-ci.yml`). Read [rust/AGENTS.md](rust/AGENTS.md) before changing anything — it also defines the commit conventions.
+
+**Every PR must check `README.md` and the [wiki](https://github.com/DemianosHB/neodysk/wiki) pages the change affects and update them when needed** — the checklist in [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) enforces this. Wiki guides: [Development](https://github.com/DemianosHB/neodysk/wiki/Development) · [Contributing](https://github.com/DemianosHB/neodysk/wiki/Contributing).
 
 ```sh
 cd rust
@@ -120,7 +141,7 @@ cargo test --workspace --locked
 - **This fork's features** (search, Watchtower, …) and anything on the `rust` branch: [github.com/DemianosHB/neodysk/issues](https://github.com/DemianosHB/neodysk/issues)
 - **Upstream behavior**: [github.com/infinidysk/infinidysk/issues](https://github.com/infinidysk/infinidysk/issues)
 
-Include the image tag and a support pack from the System page. Never post provider passwords or API keys.
+Include the image tag and a support pack from the System page. Never post provider passwords or API keys. See [wiki: Troubleshooting](https://github.com/DemianosHB/neodysk/wiki/Troubleshooting) for details.
 
 ## Legal and responsible use
 
