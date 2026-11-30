@@ -45,9 +45,18 @@ authentication; this is a self-hosted, single-admin application.
 These are known, deliberate trade-offs on the 2.x (`rust`) line. They are off
 by default and documented here so they can be audited:
 
-- **Per-indexer `skip_tls_verification`** (`indexers.instances[].skip_tls_verification`,
-  ported from 1.x `IndexerConfig.SkipTlsVerification`, default off). When enabled for an
-  indexer, its HTTPS traffic skips certificate validation, so the indexer API key and
-  NZB download URLs can be intercepted by a network man-in-the-middle. Legitimate use:
+- **Per-indexer `skip_tls_verification`** (2.x settings document
+  `indexers.indexers[].skipTlsVerification`, exposed at `/api/v1/settings`; ported from
+  1.x `IndexerConfig.SkipTlsVerification` at `indexers.instances[]`; default off). When
+  enabled for an indexer, the HTTP client for that indexer is built with
+  `danger_accept_invalid_certs(true)` (`rust/crates/indexer/src/http.rs`), so its HTTPS
+  traffic skips certificate validation: any man-in-the-middle on the path can read and
+  modify the traffic, intercept the indexer API key (sent as the `apikey` query
+  parameter) and the NZB download URLs, and impersonate the indexer. Legitimate use:
   indexers with self-signed certificates on a trusted LAN. Keep it off for any indexer
-  reachable over an untrusted network.
+  reachable over an untrusted network — fix the certificate instead. A SOCKS5 proxy
+  (`proxy.socks5`) does not restore verification here, because with the flag on TLS is
+  still unverified end-to-end through the tunnel. When the flag is combined with a
+  configured API key, the admin UI shows a warning in the indexer settings
+  (**Settings → Indexers**) and the server logs a warning on every request to that
+  indexer.
