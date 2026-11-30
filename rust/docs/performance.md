@@ -48,46 +48,48 @@ free memory. On a smaller machine, run them one at a time
 
 ## Published figures
 
-Measured 2026-11-30 on the v2.0.0-beta.11 line (commit `69c2203b`), corpus seed 1025.
-Hardware class: shared cloud VM, 5 vCPU (Intel Xeon 6985P-C @ 2.30 GHz), 4 GiB memory
-limit, x86_64, Debian 13 (kernel 6.18.35). Playback figures are the mean of 3 timed
-repetitions; repair figures are the median of 3 runs.
+Measured 2026-11-30 on the v2.0.0 line (commit `6b0abb70`), corpus seed 1025.
+Hardware class: WSL2 VM on AMD Ryzen 7 5800X, 16 vCPU, 15 GiB memory, x86_64,
+Ubuntu 26.04.1 (kernel 6.18.58.1-microsoft-standard-WSL2). Playback figures are the
+mean of 3 timed repetitions; repair figures are the median of 3 runs.
 
 ### Playback — loopback NNTP whole path
 
 | Scenario | 2.x MB/s | 1.x baseline MB/s | to 8 MB ms | to 64 MB ms | longest gap ms | CPU ms/MB | peak RSS MB | BODYs | match |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| prod-4mib | 58.5 | — | 764 | 1532 | 41 | 1.55 | 1253 | 64 | true |
-| prod-722kib | 83.5 | — | 170 | 847 | 48 | 1.23 | 1253 | 363 | true |
-| cold-ramp-256mib-w4 | 76.9 | 36.263 | 479 | 1188 | 45 | 1.32 | 1144 | 342 | true |
-| cold-ramp-256mib-w4-prewarm | 76.9 | 60.231 | 479 | 1189 | 45 | 1.20 | 1144 | 342 | true |
-| paced-256mib-w1 | 84.2 | — | 178 | 885 | 45 | 1.21 | 1139 | 342 | true |
-| paced-256mib-w4 | 84.2 | — | 178 | 885 | 45 | 1.28 | 1145 | 342 | true |
-| paced-256mib-w8 | 84.2 | — | 178 | 888 | 104 | 1.30 | 1149 | 342 | true |
-| paced-256mib-w4-4conn | 17.6 | — | 717 | 3728 | 580 | 1.97 | 1149 | 342 | true |
-| paced-256mib-w4-40conn | 151.5 | — | 178 | 533 | 44 | 1.14 | 1161 | 342 | true |
-| plain-http-like-w4 | 2103.9 | 359.673 | 0¹ | 0¹ | 0 | 1.18 | 20 | 8 | true |
-| profile-plain-http-like-w4 | 4666.3 | — | 6 | 29 | 9 | 0.82 | 1247 | 64 | true |
-| sustained-plain-buffered-w1/w2/w4/w8 | not run on this hardware class² | placeholder only | — | — | — | — | — | — | — |
+| prod-4mib | 58.5 | — | 764 | 1531 | 41 | 1.71 | 1281 | 64 | true |
+| prod-722kib | 83.5 | — | 170 | 847 | 103 | 1.43 | 1281 | 363 | true |
+| cold-ramp-256mib-w4 | 76.9 | 36.263 | 480 | 1189 | 45 | 1.52 | 1281 | 342 | true |
+| cold-ramp-256mib-w4-prewarm | 77.0 | 60.231 | 477 | 1187 | 45 | 1.43 | 1281 | 342 | true |
+| paced-256mib-w1 | 84.2 | — | 178 | 884 | 45 | 1.42 | 1281 | 342 | true |
+| paced-256mib-w4 | 84.2 | — | 177 | 885 | 45 | 1.45 | 1285 | 342 | true |
+| paced-256mib-w8 | 84.3 | — | 178 | 884 | 44 | 1.42 | 1285 | 342 | true |
+| paced-256mib-w4-4conn | 17.6 | — | 553 | 3723 | 577 | 2.43 | 1285 | 342 | true |
+| paced-256mib-w4-40conn | 151.4 | — | 178 | 534 | 45 | 1.32 | 1299 | 342 | true |
+| plain-http-like-w4 | 3559.9 | 359.673 | 0¹ | 0¹ | 0 | 0.88 | 1299 | 8 | true |
+| profile-plain-http-like-w4 | 5582.5 | — | 6 | 25 | 2 | 1.60 | 1393 | 64 | true |
+| sustained-plain-buffered-w1 | 7374.2 | placeholder only | 5 | 20 | 3 | 1.06 | 4672 | 256 | true |
+| sustained-plain-buffered-w2 | 6814.0 | placeholder only | 5 | 27 | 3 | 1.21 | 4723 | 256 | true |
+| sustained-plain-buffered-w4 | 6729.3 | placeholder only | 6 | 22 | 3 | 1.34 | 4824 | 256 | true |
+| sustained-plain-buffered-w8 | 6111.0 | placeholder only | 5 | 24 | 3 | 1.62 | 4972 | 256 | true |
 
 ¹ The scenario file is 2 MB, so the 8 MB and 64 MB marks are never reached and read 0.
-² The 1 GiB corpus does not fit in this VM's 4 GiB memory limit; 1.x publishes only
-placeholder baselines (30 MB/s) for these scenarios, so nothing is lost by skipping
-them here. Run them on a machine with more free memory to add the rows.
+The 1.x sustained-suite numbers are placeholders (30 MB/s), so they are not used as
+baselines here.
 
 Seek (`seek-8mb-w4`, 6 seek points at 10/100/250/500/750/950 permille, 3 repetitions):
-open-ended reads time to first byte p50 = 288 ms (max 344 ms) and to 8 MB p50 = 355 ms
-(max 529 ms); reads bounded to 8 MB: first byte p50 = 109 ms (max 166 ms), 8 MB p50 =
-177 ms (max 179 ms).
+open-ended reads time to first byte p50 = 287 ms (max 345 ms) and to 8 MB p50 = 355 ms
+(max 357 ms); reads bounded to 8 MB: first byte p50 = 108 ms (max 167 ms), 8 MB p50 =
+178 ms (max 179 ms).
 
 ### Repair — playback through the shared pool while a PAR2 repair runs
 
 | Mode | playback MB/s | to 8 MB ms | longest gap ms | repair ms | repair provider MB | source-pass equiv. | seek repair | permits |
 |---|---:|---:|---:|---:|---:|---:|---|---|
-| par2-idle | 904.7 | 20.7 | 7.6 | — | 0 | 0 | none | restored |
-| par2-active | 845.5 | 23.6 | 11.7 | 661.8 | 101.7 | 3.03 | throughout | restored |
-| par2-cancelled | 866.8 | 19.8 | 3.9 | 53.2 | 2.6 | 0.08 | after | restored |
-| par2-failing | 821.5 | 18.1 | 4.8 | 250.9 | 34.1 | 1.02 | throughout | restored |
+| par2-idle | 939.9 | 17.3 | 5.2 | — | 0 | 0 | none | restored |
+| par2-active | 866.2 | 14.5 | 4.4 | 604.5 | 101.7 | 3.03 | throughout | restored |
+| par2-cancelled | 870.7 | 15.7 | 3.7 | 53.3 | 2.6 | 0.08 | after | restored |
+| par2-failing | 852.6 | 15.4 | 3.1 | 232.6 | 34.1 | 1.02 | throughout | restored |
 
 par2-active recovered the one lost article (verified bytes 33.6 MB, retained patch
 0.5 MB). "source-pass equiv." is repair provider bytes divided by the 33.6 MB source.
@@ -96,19 +98,19 @@ par2-active recovered the one lost article (verified bytes 33.6 MB, retained pat
 
 | Mode | Result |
 |---|---|
-| par2-verify | 33.6 MB verified in 700.8 ms (47.9 MB/s), 35.1 MB provider bytes (1.05 source-pass), permits restored |
-| par2-availability | check answered in 343.0 ms, 3 BODY + 61 STAT commands, 1.6 MB provider bytes, 0 preemptions, permits restored |
-| par2-availability-active | check answered in 711.4 ms while playing at 184.7 MB/s (to 8 MB 66.1 ms), 132 BODY + 63 STAT commands, 2.1 MB provider bytes, 1 preemption, permits restored |
-| par2-availability-idle | check skipped (0 ms) while playing at 193.1 MB/s (to 8 MB 88.1 ms), 128 BODY + 0 STAT commands, 0 provider bytes, permits restored |
+| par2-verify | 33.6 MB verified in 686.3 ms (48.9 MB/s), 35.1 MB provider bytes (1.05 source-pass), permits restored |
+| par2-availability | check answered in 342.6 ms, 3 BODY + 61 STAT commands, 1.6 MB provider bytes, 0 preemptions, permits restored |
+| par2-availability-active | check answered in 709.1 ms while playing at 183.9 MB/s (to 8 MB 86.0 ms), 132 BODY + 63 STAT commands, 2.1 MB provider bytes, 1 preemption, permits restored |
+| par2-availability-idle | check skipped (0 ms) while playing at 192.4 MB/s (to 8 MB 67.2 ms), 128 BODY + 0 STAT commands, 0 provider bytes, permits restored |
 
 ## Reading the figures
 
 - Compare rows only within the same hardware class, corpus seed and metric names. The
   1.x baselines were recorded on the maintainer's local machine (`"runner": "local"` in
-  the v1 baseline files), so on this VM the baseline column is a reference point, not a
-  like-for-like measurement: 2.x exceeds all three real 1.x baselines here
-  (76.9 vs 36.263 and 60.231 MB/s on the cold ramp, 2103.9 vs 359.673 MB/s on the
-  unimpaired whole path).
+  the v1 baseline files), so on this hardware class the baseline column is a reference
+  point, not a like-for-like measurement: 2.x exceeds all three real 1.x baselines here
+  (76.9 vs 36.263 and 77.0 vs 60.231 MB/s on the cold ramp, 3559.9 vs 359.673 MB/s on
+  the unimpaired whole path).
 - 1.x published no PAR2 repair baseline, so the repair tables list 2.x figures only.
 - Quote a figure only together with its hardware class and seed. No absolute claims are
   made beyond what was measured above.
