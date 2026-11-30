@@ -40,9 +40,16 @@ FROM scratch AS binary
 COPY --from=build /usr/local/bin/infinidysk /infinidysk
 
 FROM ubuntu:26.04
+# The app runs as a non-root user: FUSE mounts through fusermount3 with `user_allow_other`,
+# so `allow_other` no longer needs root, and /config plus the default mount folder belong
+# to that user (a mounted /config volume must be writable by uid 1000).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates ffmpeg fuse3 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --user-group --create-home --shell /usr/sbin/nologin infinidysk \
+    && mkdir -p /config /mnt/infinidysk \
+    && chown infinidysk:infinidysk /config /mnt/infinidysk \
+    && printf 'user_allow_other\n' >> /etc/fuse.conf
 COPY --from=build /usr/local/bin/infinidysk /usr/local/bin/infinidysk
 # Declared after the layers above so a new commit does not rebuild them.
 ARG COMMIT=""
@@ -57,6 +64,7 @@ LABEL org.opencontainers.image.title="infinidysk" \
       org.opencontainers.image.version="$VERSION"
 VOLUME /config
 EXPOSE 3000
+USER infinidysk
 # Healthy once the database, the FUSE mount (when /dev/fuse is there) and the import worker
 # answer. The start period covers a first start that imports a 1.x install; a normal start
 # turns healthy within seconds.

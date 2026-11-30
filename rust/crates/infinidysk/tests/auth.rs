@@ -20,6 +20,8 @@ use tower::ServiceExt;
 struct Reply {
     code: StatusCode,
     cookie: Option<String>,
+    /// The full `Set-Cookie` header, attributes included.
+    set_cookie: Option<String>,
     body: Value,
 }
 
@@ -43,13 +45,21 @@ async fn send(
         .await
         .unwrap();
     let code = res.status();
-    let cookie = res
+    let set_cookie = res
         .headers()
         .get(header::SET_COOKIE)
-        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned());
+        .map(|v| v.to_str().unwrap().to_owned());
+    let cookie = set_cookie
+        .as_deref()
+        .map(|v| v.split(';').next().unwrap().to_owned());
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    Reply { code, cookie, body }
+    Reply {
+        code,
+        cookie,
+        set_cookie,
+        body,
+    }
 }
 
 #[tokio::test]
@@ -259,5 +269,90 @@ async fn auth_mode_exempts_clients() {
     assert_eq!(
         required(app("required").await, Some("127.0.0.1"), None).await,
         Some(true)
+    );
+}
+
+async fn app_with_env(env: [(&'static str, &'static str); 2]) -> Router {
+    let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let env = env.map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let config = Arc::new(RwLock::new(
+        ConfigStore::load(db.clone(), env).await.unwrap(),
+    ));
+    router(Arc::new(Auth::load(db, config).await.unwrap()))
+}
+
+#[tokio::test]
+async fn login_is_throttled_after_repeated_failures() {
+    let app = app_with_env([
+        ("INFINIDYSK__AUTH__SESSION_KEY", "signing"),
+        ("INFINIDYSK__AUTH__API_KEY", "adminkey"),
+    ])
+    .await;
+    let setup = r#"{"username":"admin","password":"password1"}"#;
+    let r = send(&app, "POST", "/api/v1/auth/setup", None, setup).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+
+    let wrong = r#"{"username":"admin","password":"wrong-password"}"#;
+    for _ in 0..5 {
+        let r = send(&app, "POST", "/api/v1/auth/login", None, wrong).await;
+        assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+        assert_eq!(r.body["error"], "wrong username or password");
+    }
+    // Past the limit the client is locked out: even the right password is refused.
+    for body in [wrong, setup] {
+        let r = send(&app, "POST", "/api/v1/auth/login", None, body).await;
+        assert_eq!(r.code, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            r.body["error"],
+            "too many failed sign-in attempts; try again later"
+        );
+    }
+}
+
+#[tokio::test]
+async fn session_cookie_is_secure_when_the_public_url_is_https() {
+    let app = app_with_env([
+        ("INFINIDYSK__AUTH__SESSION_KEY", "signing"),
+        (
+            "INFINIDYSK__NETWORK__PUBLIC_URL",
+            "https://media.example.com",
+        ),
+    ])
+    .await;
+    let setup = r#"{"username":"admin","password":"password1"}"#;
+    let r = send(&app, "POST", "/api/v1/auth/setup", None, setup).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    assert!(
+        r.set_cookie.as_deref().unwrap().contains("; Secure"),
+        "https public_url sets Secure: {}",
+        r.set_cookie.as_deref().unwrap()
+    );
+    // Without an https public URL and no trusted proxy, the header stays off even when a
+    // client asks for it.
+    let app = app_with_env([
+        ("INFINIDYSK__AUTH__SESSION_KEY", "signing"),
+        ("INFINIDYSK__AUTH__API_KEY", "adminkey"),
+    ])
+    .await;
+    let r = send(&app, "POST", "/api/v1/auth/setup", None, setup).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    assert!(!r.set_cookie.as_deref().unwrap().contains("Secure"));
+    // A client-supplied X-Forwarded-Proto from an untrusted peer must not set Secure.
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(("x-forwarded-proto", "https")),
+        setup,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    assert!(
+        !r.set_cookie.as_deref().unwrap().contains("Secure"),
+        "untrusted X-Forwarded-Proto must not set Secure: {}",
+        r.set_cookie.as_deref().unwrap()
     );
 }
