@@ -139,8 +139,7 @@ async fn nzb_server(bodies: &[(&str, Vec<u8>)]) -> SocketAddr {
                 let body = bodies
                     .iter()
                     .find(|(p, _)| *p == target)
-                    .map(|(_, b)| b.clone())
-                    .unwrap_or_default();
+                    .map_or_default(|(_, b)| b.clone());
                 let status = if body.is_empty() { 404 } else { 200 };
                 let reason = if status == 200 { "OK" } else { "Not Found" };
                 let resp = format!(

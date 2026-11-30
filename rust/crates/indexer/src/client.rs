@@ -254,14 +254,8 @@ fn parse_item(item: &Element) -> SearchResult {
     });
 
     SearchResult {
-        title: item
-            .child("title")
-            .map(|t| t.text.clone())
-            .unwrap_or_default(),
-        guid: item
-            .child("guid")
-            .map(|g| g.text.clone())
-            .unwrap_or_default(),
+        title: item.child("title").map_or_default(|t| t.text.clone()),
+        guid: item.child("guid").map_or_default(|g| g.text.clone()),
         nzb_url,
         size,
         posted,
