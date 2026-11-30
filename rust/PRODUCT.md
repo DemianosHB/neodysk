@@ -49,7 +49,7 @@ neodysk is a Usenet-backed virtual filesystem. It takes NZBs from Arr instances 
 
 - README.md: install, upgrade from 1.x, rclone migration and troubleshooting guidance.
 - infinidysk-lab:docs/ (private): health, import, maintenance, restart-behavior and STRM policies.
-- crates/bench: benchmark scenarios matched to 1.x baselines; no published performance figures yet.
+- crates/bench: benchmark scenarios matched to 1.x baselines; the published 2.x vs 1.x comparison table is in [docs/performance.md](docs/performance.md).
 - No testimonials, user counts, case studies or press exist. Do not invent them.
 
 ## Product Principles
