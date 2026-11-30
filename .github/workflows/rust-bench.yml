@@ -1,0 +1,46 @@
+name: Rust bench smoke
+
+# Loopback-only smoke run of crates/bench: no live Usenet providers, the in-process
+# loopback NNTP server stands in for one. The scheduled run keeps the benchmark
+# compiling and its deterministic checks (byte match, BODY counts, permit restore)
+# green, and stores the JSON reports as artifacts. The published 2.x-vs-1.x
+# comparison table lives in rust/docs/performance.md and is refreshed per release
+# by a PR, not by this workflow.
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install par2 (generates the repair fixture before timing)
+        run: sudo apt-get update && sudo apt-get install -y par2
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+      - name: Playback smoke (loopback NNTP)
+        working-directory: rust
+        run: cargo run --release --locked -p infinidysk-bench -- --scenario plain-http-like-w4 --json scrap/bench-smoke-playback.json
+      - name: Repair smoke (loopback NNTP)
+        working-directory: rust
+        run: cargo run --release --locked -p infinidysk-bench -- --scenario par2-verify --json scrap/bench-smoke-repair.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-smoke-${{ github.run_id }}
+          path: rust/scrap/bench-smoke-*.json
+          retention-days: 30
