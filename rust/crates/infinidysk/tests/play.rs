@@ -868,6 +868,13 @@ async fn play_direct_stream_is_reaped_after_the_idle_timeout() {
         reaped,
         "the play read left the active reads after the idle timeout"
     );
+    // The reap also tore the reader down, freeing its article budget — not just the listing.
+    let budget = play.vfs.budget();
+    assert_eq!(
+        budget.available(),
+        usize::try_from(budget.capacity()).unwrap(),
+        "the reaped read released its read-ahead budget"
+    );
     // Polling again after the gap cuts the stream off instead of resuming it.
     let rest = body.collect().await;
     let cut = match rest {

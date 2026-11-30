@@ -16,6 +16,11 @@ use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 
 use crate::Reader;
 
+/// A session's read handle, shared with the session so that closing the session — an idle
+/// reap whose HTTP body may never be polled again — can tear the reader down and release
+/// the article budget its read-ahead holds.
+pub(crate) type ReaderSlot = Arc<Mutex<Option<Reader>>>;
+
 /// Finished traced reads kept for inspection.
 const KEPT_TRACES: usize = 20;
 /// Finished reads kept for [`Sessions::take_ended`] before the oldest are dropped.
@@ -98,6 +103,8 @@ pub struct Session {
     requests: Mutex<Vec<Listed>>,
     /// The FUSE file handle, once the open replied.
     handle: OnceLock<u64>,
+    /// The read handle's reader slot, attached by [`Handle::new`].
+    reader_slot: Mutex<Option<ReaderSlot>>,
 }
 
 struct Listed {
@@ -166,6 +173,24 @@ impl Session {
     /// The segment the reader is blocked on and the read-ahead budget it holds.
     pub fn watch(&self) -> &Watch {
         &self.watch
+    }
+
+    /// Shares the handle's reader slot with the session, so closing the session drops it.
+    pub(crate) fn attach_reader(&self, slot: ReaderSlot) {
+        *self
+            .reader_slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(slot);
+    }
+
+    /// Takes the reader out of the shared slot, when still there.
+    fn take_reader(&self) -> Option<Reader> {
+        let slot = self
+            .reader_slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        slot.and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take())
     }
 
     /// How long the current read has waited for data.
@@ -542,13 +567,17 @@ impl Sessions {
         self.lock().open.clone()
     }
 
-    /// Closes `session` if it is still open: stamps `closed_at` and moves it from the
-    /// open list to the ended one. Idempotent, so a read reaped while its handle was
-    /// still alive (idle timeout) is recorded once, when the handle drops.
+    /// Closes `session` if it is still open: stamps `closed_at`, drops its reader (freeing
+    /// the article budget its read-ahead held), and moves it from the open list to the
+    /// ended one. Idempotent, so a read reaped while its handle was still alive (idle
+    /// timeout) is recorded once, when the handle drops.
     pub fn close(&self, session: &Arc<Session>) {
         if session.closed_at.set(SystemTime::now()).is_err() {
             return;
         }
+        // Tear the reader down now: a reaped body may never be polled again, and the
+        // read-ahead its reader holds would keep the shared article budget pinned.
+        drop(session.take_reader());
         let mut inner = self.lock();
         inner.open.retain(|s| !Arc::ptr_eq(s, session));
         if inner.ended.len() == KEPT_ENDED {
@@ -623,6 +652,7 @@ impl Sessions {
             last_read: AtomicU64::new(0),
             requests: Mutex::default(),
             handle: OnceLock::new(),
+            reader_slot: Mutex::default(),
         });
         self.lock().open.push(Arc::clone(&session));
         Guard {
@@ -658,9 +688,11 @@ impl Drop for Guard {
     }
 }
 
-/// An open file: its [`Reader`], and for item files the session counting its reads.
+/// An open file: its [`Reader`] behind a shared slot, and for item files the session
+/// counting its reads. Closing the session takes the reader out of the slot, which ends
+/// reads on this handle and releases its read-ahead budget.
 pub struct Handle {
-    reader: Reader,
+    reader: ReaderSlot,
     session: Option<Guard>,
     /// Since when the reader has been waiting for data.
     waiting: Option<Instant>,
@@ -671,9 +703,13 @@ pub struct Handle {
 }
 
 impl Handle {
-    pub(crate) const fn new(reader: Reader, session: Option<Guard>) -> Self {
+    pub(crate) fn new(reader: Reader, session: Option<Guard>) -> Self {
+        let slot: ReaderSlot = Arc::new(Mutex::new(Some(reader)));
+        if let Some(guard) = &session {
+            guard.session.attach_reader(Arc::clone(&slot));
+        }
         Self {
-            reader,
+            reader: slot,
             session,
             waiting: None,
             returned: None,
@@ -687,7 +723,14 @@ impl Handle {
 
     /// The caller reads no further than `end`, so read-ahead stops there.
     pub fn set_end(&mut self, end: u64) {
-        self.reader.set_end(end);
+        if let Some(reader) = self
+            .reader
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            reader.set_end(end);
+        }
     }
 }
 
@@ -700,7 +743,14 @@ impl AsyncRead for Handle {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let before = buf.filled().len();
-        let result = Pin::new(&mut this.reader).poll_read(cx, buf);
+        let result = {
+            let mut slot = this.reader.lock().unwrap_or_else(PoisonError::into_inner);
+            match slot.as_mut() {
+                Some(reader) => Pin::new(reader).poll_read(cx, buf),
+                // The session was closed and took the reader: the stream ends.
+                None => Poll::Ready(Ok(())),
+            }
+        };
         let Some(guard) = &this.session else {
             return result;
         };
@@ -765,12 +815,22 @@ impl AsyncRead for Handle {
 #[allow(clippy::significant_drop_tightening)] // False positive: `this` borrows, it drops nothing.
 impl AsyncSeek for Handle {
     fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
-        Pin::new(&mut self.get_mut().reader).start_seek(position)
+        let mut slot = self.get_mut().reader.lock().unwrap_or_else(PoisonError::into_inner);
+        match slot.as_mut() {
+            Some(reader) => Pin::new(reader).start_seek(position),
+            None => Ok(()),
+        }
     }
 
     fn poll_complete(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
         let this = self.get_mut();
-        let result = Pin::new(&mut this.reader).poll_complete(cx);
+        let result = {
+            let mut slot = this.reader.lock().unwrap_or_else(PoisonError::into_inner);
+            match slot.as_mut() {
+                Some(reader) => Pin::new(reader).poll_complete(cx),
+                None => Poll::Ready(Ok(0)),
+            }
+        };
         if let (Some(guard), Poll::Ready(Ok(to))) = (&this.session, &result) {
             let session = &guard.session;
             let from = session.pos.swap(*to, Ordering::Relaxed);
@@ -821,6 +881,28 @@ mod tests {
 
         read_after_wait(&mut handle).await;
         assert_eq!(session.stalls().0, 1, "bytes clear the seek");
+    }
+
+    #[tokio::test]
+    async fn closing_a_session_tears_down_its_reader_while_the_handle_lives() {
+        let sessions = Arc::new(Sessions::default());
+        let origin = Origin {
+            delivery: Delivery::WebDav,
+            client: "test".into(),
+            player: None,
+        };
+        let guard = sessions.start(ItemId::new(), "/f".into(), 8, origin);
+        let mut handle = Handle::new(Reader::Memory(Cursor::new(vec![0; 8])), Some(guard));
+        let session = Arc::clone(handle.session().unwrap());
+        handle.read_exact(&mut [0; 1]).await.unwrap();
+
+        // An idle reap closes the session without dropping the handle (or its body).
+        sessions.close(&session);
+        assert!(sessions.open().is_empty());
+
+        // The reader is gone anyway: further reads hit EOF instead of the data.
+        let mut buf = [0u8; 8];
+        assert_eq!(handle.read(&mut buf).await.unwrap(), 0);
     }
 
     fn traced_session(sessions: &Arc<Sessions>) -> Guard {
