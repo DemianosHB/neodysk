@@ -2475,19 +2475,20 @@ mod tests {
             );
         }
         // The report lists each migrated key and the skipped key with its reason, and
-        // never a secret value.
+        // never a secret value. The report text itself is never logged (it can carry
+        // notes about carried-over values), so these asserts carry no message.
         let text = describe(&infinidysk_import::Survey::default(), &cs, &upgrade).unwrap();
-        assert!(text.contains("carried over from 1.x:"), "{text}");
+        assert!(text.contains("carried over from 1.x:"));
         for key in [
             "general.socks5-proxy",
             "profiles.instances",
             "prowlarr.api-key",
         ] {
-            assert!(text.contains(key), "{key} not in report:\n{text}");
+            assert!(text.contains(key), "{key} not in report");
         }
-        assert!(text.contains("usenet.segment-cache.enabled"), "{text}");
-        assert!(!text.contains("fake-indexer-key"), "{text}");
-        assert!(!text.contains("fake-prowlarr-key"), "{text}");
+        assert!(text.contains("usenet.segment-cache.enabled"));
+        assert!(!text.contains("fake-indexer-key"));
+        assert!(!text.contains("fake-prowlarr-key"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
