@@ -1005,8 +1005,8 @@ async fn a_streamed_segment_that_fails_its_crc_is_still_reported() {
             .position(|&b| b.is_ascii_lowercase() && b != b'z')
             .unwrap();
     wire[at] += 1;
-    // A second per article: the reader streams segment 0 whole from the first provider
-    // and moves on while the second one, holding the same corrupt copy, is retried.
+    // A second server holding the same corrupt copy: the reader streams segment 0 from
+    // the first, the CRC fails after the bytes were served, and the read fails (#92).
     let impairment = Impairment {
         bandwidth: Some(SIZE as u64),
         ..Impairment::default()
@@ -1023,7 +1023,10 @@ async fn a_streamed_segment_that_fails_its_crc_is_still_reported() {
         let _ = tx.send((index, fault));
     });
     let mut reader = SegmentReader::new(client, layout, 1).with_report(report);
-    reader.read_to_end(&mut Vec::new()).await.unwrap();
+    // Bytes were served before the CRC was checked, so the read fails and the client
+    // retries the range instead of finishing over the corrupt copy.
+    let result = reader.read_to_end(&mut Vec::new()).await;
+    assert!(result.is_err());
     drop(reader);
     let reported = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await;
     assert_eq!(reported.unwrap(), Some((0, Fault::Corrupt)));
