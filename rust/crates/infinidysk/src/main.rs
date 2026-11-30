@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context as _;
 use infinidysk::app::{self, Boot, Exit};
+use infinidysk::instance::{Attempt, Error as LockError, InstanceLock};
 use infinidysk::logs::{self, Capture};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -62,6 +63,17 @@ async fn main() -> anyhow::Result<()> {
             );
             std::process::exit(1);
         }
+    };
+    // Taken before anything reads the folder, so the selection, the logs and the database
+    // are those the previous owner left once it exited. Held until `main` returns, after
+    // `serve` has stopped the workers and unmounted.
+    let _instance = {
+        // Logs only to stderr while waiting: the persisted logs belong to the owner.
+        let _stderr = tracing_subscriber::registry()
+            .with(logs::filter(std::env::var("RUST_LOG").ok().as_deref()))
+            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+            .set_default();
+        own_config_folder(&app::home(setting.as_deref())).await?
     };
     let boot = Boot::from_env(setting.as_deref())?;
     let (capture, unkept) = match Capture::persisted(&boot.log_dir, (boot.uid, boot.gid)) {
@@ -133,4 +145,61 @@ async fn main() -> anyhow::Result<()> {
         return Err(error).context("restarting");
     }
     Ok(())
+}
+
+/// Waits until no other infinidysk runs on `home`, then holds it. A lock file that cannot
+/// be opened stops startup, because the owner may still be running. A missing folder or a
+/// filesystem without file locks leaves the folder unlocked, with one warning.
+async fn own_config_folder(home: &std::path::Path) -> anyhow::Result<Option<InstanceLock>> {
+    match InstanceLock::try_acquire(home) {
+        Ok(Attempt::Acquired(lock)) => Ok(Some(lock)),
+        Ok(Attempt::Busy(busy)) => {
+            tracing::warn!(
+                path = %busy.path().display(),
+                reason = "another infinidysk is using this config folder",
+                "waiting for the other server to stop before starting; it may still be shutting down"
+            );
+            let lock = tokio::task::spawn_blocking(move || busy.wait())
+                .await
+                .context("waiting for the config folder")?
+                .context("locking the config folder")?;
+            tracing::info!("the other server stopped; starting");
+            Ok(Some(lock))
+        }
+        Err(LockError::Open { source, .. })
+            if source.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            tracing::warn!(
+                dir = %home.display(),
+                reason = %source,
+                "cannot open infinidysk.lock in the config folder; give it to PUID/PGID while infinidysk is stopped, then restart"
+            );
+            std::process::exit(1);
+        }
+        // No server can own a folder that does not exist yet.
+        Err(LockError::Open { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            tracing::warn!(
+                dir = %home.display(),
+                reason = %source,
+                "cannot lock the config folder: it does not exist; a second server on it would not be stopped"
+            );
+            Ok(None)
+        }
+        Err(error @ LockError::Open { .. }) => {
+            tracing::warn!(
+                dir = %home.display(),
+                reason = %error,
+                "cannot open infinidysk.lock in the config folder; replace it with an empty file while infinidysk is stopped, then restart"
+            );
+            std::process::exit(1);
+        }
+        Err(error @ LockError::Lock { .. }) => {
+            tracing::warn!(
+                dir = %home.display(),
+                reason = %error,
+                "cannot lock the config folder; a second server on it would not be stopped"
+            );
+            Ok(None)
+        }
+    }
 }
