@@ -90,6 +90,7 @@ Known failures (provider errors, missing articles, timeouts, auth failures, miss
 - [Conventional Commits](https://www.conventionalcommits.org/) for commits and PR titles: `<type>(<scope>): <short imperative description>`. release-please reads them.
 - PR titles describe the change for **end users**; commit messages carry the technical detail.
 - Non-behavior work (CI, tests, docs, `AGENTS.md`, skills, tooling) is `chore(<scope>)`; never bare `docs` / `ci` / `test`. Breaking changes use `!`. Never edit `CHANGELOG.md` by hand.
+- Every PR checks the documentation it affects and updates it when needed: `README.md` (plus `rust/README.md` for changes under `rust/`) and the wiki pages at https://github.com/DemianosHB/neodysk/wiki that the change touches. The checklist in `.github/PULL_REQUEST_TEMPLATE.md` enforces this for every PR, including code-only PRs that change user-facing behavior.
 - When a task makes several commits, push once, after the last commit. Every push starts a CI run, so do not push between commits.
 - Types, scopes and examples: `infinidysk-commits` (see Load on demand).
 
