@@ -19,11 +19,14 @@
 //! (`stream_direct` + `Vfs::open_adhoc`), so playback starts after the first segments.
 //! Archive-packed releases get their RAR/7z headers inspected on the fly and a stored video
 //! member streams without queueing; compressed/encrypted archives fall back to the queue
-//! path, which `queue` mode always uses.
+//! path, which `queue` mode always uses. Direct streams keep the queue path's failure
+//! handling: a 503 head marks the candidate failed and the batch tries the next one, a
+//! stalled read triggers `grab.stall-failover-*` via the session watch, and release failure
+//! at all providers swaps the open stream mid-stream (#61) through the in-memory `DirectLink`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::SeekFrom;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -54,6 +57,7 @@ use infinidysk_search::{audio, language, quality};
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 
 use crate::config::{ConfigStore, Settings};
+use crate::failover::DirectLink;
 use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES};
 use crate::preflight::{Orchestrator, Verdict};
 use crate::search::{self, Search};
@@ -87,6 +91,8 @@ pub struct Play {
     last_seen: Mutex<HashMap<JobId, Timestamp>>,
     /// In-flight leader leases per content group (v1 `PlayResolutionCoalescer`, simplified).
     coalescer: Mutex<HashMap<String, Arc<CoalesceSlot>>>,
+    /// Mid-stream failover driver, wired after construction (it holds an `Arc<Play>`).
+    failover: OnceLock<Arc<crate::failover::Failover>>,
 }
 
 /// Builds the play state around the shared search state.
@@ -110,6 +116,7 @@ pub fn build(
         watchtower,
         last_seen: Mutex::new(HashMap::new()),
         coalescer: Mutex::new(HashMap::new()),
+        failover: OnceLock::new(),
     })
 }
 
@@ -614,6 +621,11 @@ struct Lease {
 }
 
 impl Play {
+    /// Wires the mid-stream failover driver into play so direct streams can be swapped (#61).
+    pub fn set_failover(&self, failover: Arc<crate::failover::Failover>) {
+        let _ = self.failover.set(failover);
+    }
+
     fn acquire(&self, key: &str) -> Lease {
         let existing = self.coalescer.lock().expect("lock").get(key).cloned();
         if let Some(slot) = existing {
@@ -1352,10 +1364,11 @@ async fn run_batch(
             let mut streamed = false;
             let (action, reason, nzo) = if settings.play.stream_mode() == "direct" {
                 match stream_direct(state, &best, req, entry, settings).await {
-                    Some(response) => {
+                    Some(response) if response.status() != StatusCode::SERVICE_UNAVAILABLE => {
                         streamed = true;
                         (Some(response), CommitReason::Completed, None)
                     }
+                    Some(_) => (None, CommitReason::QueueFailed, None),
                     None => {
                         commit(
                             state, nzb_token, &best, entry, settings, prefix, deadline, total_ct,
@@ -2074,6 +2087,40 @@ async fn stream_direct(
         )
         .ok()?;
     let session = handle.session().cloned();
+    if let Some(failover) = state.failover.get()
+        && let (Some(session), Some(cgk)) = (&session, content_group_key(&entry.r#type, &entry.id))
+    {
+        let item = session.item;
+        failover.track(
+            item,
+            DirectLink {
+                content_group_key: cgk,
+                file_name: search::to_nzb_file_name(&pv.candidate.title),
+                nzb_url: pv.candidate.nzb_url.clone(),
+            },
+        );
+        if settings.grab.stall_failover_enabled && settings.play.watchdog_enabled {
+            let sessions = Arc::clone(state.vfs.sessions());
+            let failover = Arc::clone(failover);
+            let preflight = Arc::clone(&state.preflight);
+            let nzb_url = pv.candidate.nzb_url.clone();
+            let window =
+                Duration::from_secs(u64::from(settings.grab.stall_failover_window_seconds()));
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                    let Some(session) = sessions.open().into_iter().find(|s| s.item == item) else {
+                        return;
+                    };
+                    if session.waiting().is_some_and(|w| w >= window) {
+                        preflight.negative.mark_stalled(&nzb_url);
+                        failover.stall(item);
+                        return;
+                    }
+                }
+            });
+        }
+    }
 
     let mut out = HeaderMap::new();
     out.insert(

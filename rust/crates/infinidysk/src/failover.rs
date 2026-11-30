@@ -7,6 +7,12 @@
 //! failover-second). Concretely: faults alone never trigger a swap while a PAR2 repair
 //! for the file is pending; a swap engages once faults continue after a finished repair,
 //! when the repair ended unrepairable, or when no repair can run (experiment off / no job).
+//!
+//! Direct play streams (`play.stream-mode = direct`, adhoc files outside the tree) swap too:
+//! `stream_direct` registers their content-group link in memory ([`Failover::track`]), and
+//! `grab.stall-failover-*` calls [`Failover::stall`] when the session's read waits past the
+//! stall window. No PAR2 job can run for an adhoc item (no repair owner), so the gate above
+//! always falls through to the swap there.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,6 +29,15 @@ use crate::play::{self, Play};
 /// segment is repair territory, not a failover.
 const FAULT_MIN_SEGMENTS: usize = 2;
 
+/// Play linkage of a direct (`play.stream-mode = direct`) stream: the adhoc item is not in
+/// the tree, so the queue-job lookup cannot find it — play registers it here instead.
+#[derive(Clone)]
+pub struct DirectLink {
+    pub content_group_key: String,
+    pub file_name: String,
+    pub nzb_url: String,
+}
+
 struct ItemState {
     /// Distinct faulted segment indices (flat across parts).
     faults: BTreeSet<usize>,
@@ -33,6 +48,21 @@ struct ItemState {
     tried: HashSet<String>,
     /// A swap decision is running or done.
     engaged: bool,
+    /// In-memory play link of a direct stream; `None` for tree items (looked up in the DB).
+    link: Option<DirectLink>,
+}
+
+impl ItemState {
+    fn new(now: i64) -> Self {
+        Self {
+            faults: BTreeSet::new(),
+            first_fault_at: now,
+            last_fault_at: now,
+            tried: HashSet::new(),
+            engaged: false,
+            link: None,
+        }
+    }
 }
 
 /// Watches playback damage reports and swaps a failing release mid-stream.
@@ -58,13 +88,7 @@ impl Failover {
     pub fn observe(self: &Arc<Self>, item: ItemId, missing: &[usize], corrupt: &[usize]) {
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         let now = now_ms();
-        let state = items.entry(item).or_insert_with(|| ItemState {
-            faults: BTreeSet::new(),
-            first_fault_at: now,
-            last_fault_at: now,
-            tried: HashSet::new(),
-            engaged: false,
-        });
+        let state = items.entry(item).or_insert_with(|| ItemState::new(now));
         state.last_fault_at = now;
         state.faults.extend(missing.iter().chain(corrupt).copied());
         if state.engaged || state.faults.len() < FAULT_MIN_SEGMENTS {
@@ -74,6 +98,33 @@ impl Failover {
         drop(items);
         let this = Arc::clone(self);
         tokio::spawn(async move { this.decide(item).await });
+    }
+
+    /// Registers the play linkage of a direct stream so a mid-stream failure can swap it (#61).
+    pub fn track(self: &Arc<Self>, item: ItemId, link: DirectLink) {
+        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        let open: HashSet<ItemId> = self.vfs.sessions().open().iter().map(|s| s.item).collect();
+        items.retain(|id, _| open.contains(id));
+        items
+            .entry(item)
+            .or_insert_with(|| ItemState::new(now_ms()))
+            .link = Some(link);
+    }
+
+    /// Stall failover on a direct stream (`grab.stall-failover-*`): swap to the next candidate
+    /// without the fault threshold of [`Failover::observe`].
+    pub fn stall(self: &Arc<Self>, item: ItemId) {
+        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = items
+            .entry(item)
+            .or_insert_with(|| ItemState::new(now_ms()));
+        if state.engaged {
+            return;
+        }
+        state.engaged = true;
+        drop(items);
+        let this = Arc::clone(self);
+        tokio::spawn(async move { this.swap(item).await });
     }
 
     /// Repair-first gate, then swap to the next candidate mid-stream.
@@ -124,18 +175,29 @@ impl Failover {
     /// Commits the next candidate of the item's play content group and swaps the open
     /// reader to it.
     async fn swap(self: &Arc<Self>, item: ItemId) {
-        let Ok(Some(job)) = self.db.item_job(item).await else {
-            return;
+        // A direct stream is not in the tree; its play link is tracked in memory. Tree
+        // items resolve theirs through the queue job.
+        let tracked = {
+            let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+            items.get(&item).and_then(|s| s.link.clone())
         };
-        let Ok(Some(link)) = self.db.queue_play_link(job).await else {
-            return;
+        let (content_group_key, file_name, tracked_url) = if let Some(link) = tracked {
+            (link.content_group_key, link.file_name, Some(link.nzb_url))
+        } else {
+            let Ok(Some(job)) = self.db.item_job(item).await else {
+                return;
+            };
+            let Ok(Some(link)) = self.db.queue_play_link(job).await else {
+                return;
+            };
+            (link.content_group_key, link.file_name, None)
         };
         let Some(entry) = self
             .play
             .search
             .service
             .cache()
-            .get_by_content_group(&link.content_group_key)
+            .get_by_content_group(&content_group_key)
         else {
             return;
         };
@@ -144,14 +206,16 @@ impl Failover {
         self.play
             .preflight
             .negative
-            .mark_file_name_broken(&link.file_name);
-        // The candidate the running job was committed for.
-        let current = entry
-            .candidates
-            .iter()
-            .find(|c| crate::search::to_nzb_file_name(&c.title) == link.file_name)
-            .map(|c| c.nzb_url.clone())
-            .unwrap_or_default();
+            .mark_file_name_broken(&file_name);
+        // The candidate the running stream was started for.
+        let current = tracked_url.unwrap_or_else(|| {
+            entry
+                .candidates
+                .iter()
+                .find(|c| crate::search::to_nzb_file_name(&c.title) == file_name)
+                .map(|c| c.nzb_url.clone())
+                .unwrap_or_default()
+        });
         let tried = {
             let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
             items
@@ -173,21 +237,14 @@ impl Failover {
         // Record the attempt so a failure of the new release picks the next candidate.
         {
             let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-            let state = items.entry(item).or_insert_with(|| ItemState {
-                faults: BTreeSet::new(),
-                first_fault_at: now_ms(),
-                last_fault_at: now_ms(),
-                tried: HashSet::new(),
-                engaged: false,
-            });
+            let now = now_ms();
+            let state = items.entry(item).or_insert_with(|| ItemState::new(now));
             state.tried.insert(current);
             let tried = state.tried.clone();
-            items.entry(next.id).or_insert_with(|| ItemState {
-                faults: BTreeSet::new(),
-                first_fault_at: now_ms(),
-                last_fault_at: now_ms(),
-                tried,
-                engaged: false,
+            items.entry(next.id).or_insert_with(|| {
+                let mut state = ItemState::new(now);
+                state.tried = tried;
+                state
             });
         }
         if self.vfs.failover_to(item, next.id) {

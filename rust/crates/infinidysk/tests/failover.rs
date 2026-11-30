@@ -272,6 +272,7 @@ async fn build(
         None,
     );
     let failover = failover::build(Arc::clone(&play), Arc::clone(&vfs), db.clone());
+    play.set_failover(Arc::clone(&failover));
     tokio::spawn({
         let failover = Arc::clone(&failover);
         async move {
@@ -487,4 +488,120 @@ async fn a_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_strea
     );
     let ttl = Duration::from_hours(24);
     assert!(play.preflight.negative.is_file_name_broken(&file_a, ttl));
+}
+
+/// Direct play (`play.stream-mode = direct`): the streamed candidate is an adhoc file, not a
+/// tree item. Its play link is tracked in memory, so a release failing at every provider
+/// still swaps the open handle to the next candidate mid-stream (#61).
+#[tokio::test]
+async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_stream() {
+    let mut data_a: Vec<u8> = (0..5 * ARTICLE)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let mut data_b: Vec<u8> = (0..5 * ARTICLE)
+        .map(|i| u8::try_from(i % 250 + 1).unwrap())
+        .collect();
+    data_a[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+    data_b[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+    let arts_a = post("a", "rel-a", &data_a, ARTICLE);
+    let arts_b = post("b", "rel-b", &data_b, ARTICLE);
+    let server = LoopbackServer::start([arts_a[0].clone()].into_iter().chain(arts_b.clone()))
+        .await
+        .unwrap();
+    let nzb_a = nzb_xml(&arts_a, data_a.len(), "a.mkv");
+    let nzb_b = nzb_xml(&arts_b, data_b.len(), "b.mkv");
+    let indexer = nzb_server(&[("/a.nzb", nzb_a), ("/b.nzb", nzb_b)]).await;
+
+    let path = std::env::temp_dir().join(format!(
+        "infinidysk-failover-direct-{}.sqlite",
+        ItemId::new()
+    ));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let (play, vfs, failover, _queue) =
+        build(db.clone(), client(&server), format!("http://{indexer}")).await;
+
+    let file_a = search::to_nzb_file_name("Release A 2026 1080p");
+    let file_b = search::to_nzb_file_name("Release B 2026 1080p");
+    let cand_a = candidate(
+        "Release A 2026 1080p",
+        &format!("http://{indexer}/a.nzb"),
+        i64::try_from(data_a.len()).unwrap(),
+    );
+    let cand_b = candidate(
+        "Release B 2026 1080p",
+        &format!("http://{indexer}/b.nzb"),
+        i64::try_from(data_b.len()).unwrap(),
+    );
+    play.search.service.cache().add_group(
+        vec![cand_a, cand_b],
+        "movie",
+        "tok",
+        "tt0000001",
+        Timestamp::now(),
+    );
+
+    // Open A as a direct stream: an adhoc file outside the tree, exactly like `stream_direct`.
+    let meta_a = FileMeta::Nzb(NzbFile {
+        segments: segments(&arts_a, data_a.len()),
+        proof: None,
+    });
+    let mut handle = vfs
+        .open_adhoc(
+            &meta_a,
+            "a.mkv",
+            Origin {
+                delivery: Delivery::WebDav,
+                client: "test".into(),
+                player: None,
+            },
+        )
+        .unwrap();
+    let item = handle.session().unwrap().item;
+    failover.track(
+        item,
+        failover::DirectLink {
+            content_group_key: "movie:tt0000001".to_owned(),
+            file_name: file_a.clone(),
+            nzb_url: format!("http://{indexer}/a.nzb"),
+        },
+    );
+
+    let mut head = vec![0; ARTICLE];
+    handle.read_exact(&mut head).await.unwrap();
+    assert_eq!(head, data_a[..ARTICLE]);
+
+    failover.observe(item, &[1, 2, 3, 4], &[]);
+
+    let swapped = vfs.failover_inbox(item);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if swapped.has_changed().unwrap_or(false) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the fallback release was not committed in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut all = head.clone();
+    handle.read_to_end(&mut all).await.unwrap();
+    assert_eq!(
+        all.len(),
+        data_a.len(),
+        "the file size is unchanged by the swap"
+    );
+    assert_eq!(
+        &all[ARTICLE..],
+        &data_b[ARTICLE..],
+        "from the cursor on, the adhoc handle serves release B mid-stream"
+    );
+    assert!(
+        play.preflight
+            .negative
+            .is_file_name_broken(&file_a, Duration::from_hours(24))
+    );
+    let _ = file_b;
 }

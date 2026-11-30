@@ -879,6 +879,10 @@ impl Vfs {
         let session =
             self.sessions
                 .start(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
+        // A fresh fence version keeps the reader a `LiveReader` so a mid-stream release
+        // failover (#61) can swap it; nothing ever publishes on an adhoc item's fence.
+        let item_id = item.id;
+        let version = self.fences.get(item_id).version();
         let reader = live::Opened {
             db: self.db.clone(),
             item,
@@ -898,10 +902,9 @@ impl Vfs {
             )),
             watch: Some(session.watch()),
             fences: self.fences.clone(),
-            // No failover target: the adhoc file is not in the tree, so nothing can swap to it.
-            failover: None,
+            failover: Some(self.failover_inbox(item_id)),
         }
-        .reader(&Arc::new(meta.clone()), None, None)?;
+        .reader(&Arc::new(meta.clone()), None, Some(version))?;
         Ok(Handle::new(reader, Some(session)))
     }
 }

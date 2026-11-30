@@ -679,6 +679,7 @@ pub async fn serve(
     );
     // Mid-stream release failover (#61): watches playback damage for open streams.
     let failover = crate::failover::build(Arc::clone(&play), Arc::clone(&vfs), db.clone());
+    play.set_failover(Arc::clone(&failover));
     // Playback damage, batched per file so a broken stretch costs one blob rewrite.
     tokio::spawn({
         let health = Arc::clone(&health);
