@@ -543,9 +543,9 @@ fn flow_mac(key: &str, expiry: &str, body: &str) -> Hmac<Sha256> {
     mac
 }
 
-fn flow_cookie(headers: &HeaderMap, value: &str, max_age: u64) -> String {
+fn flow_cookie(secure: bool, value: &str, max_age: u64) -> String {
     // Lax: the provider's redirect back is a cross-site top-level GET.
-    crate::auth::cookie_header(headers, FLOW_COOKIE, value, max_age, "Lax")
+    crate::auth::cookie_header(secure, FLOW_COOKIE, value, max_age, "Lax")
 }
 
 /// A redirect that is never cached, with `cookies` set.
@@ -572,6 +572,7 @@ pub(crate) async fn login(
     if !settings.auth.oidc.enabled() {
         return found("/?sso=off", []);
     }
+    let secure = crate::auth::secure_cookie(&settings, &headers, &extensions);
     let peer = extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(a)| a.ip());
@@ -589,7 +590,7 @@ pub(crate) async fn login(
         auth.sso.start(&settings, redirect).await
     };
     match started.await {
-        Ok((url, flow)) => found(&url, [flow_cookie(&headers, &flow, FLOW_SECS)]),
+        Ok((url, flow)) => found(&url, [flow_cookie(secure, &flow, FLOW_SECS)]),
         Err(error) => {
             tracing::warn!(reason = %error, "SSO sign-in could not start");
             found("/?sso=failed", [])
@@ -610,10 +611,12 @@ pub(crate) struct Answer {
 pub(crate) async fn callback(
     State(auth): State<Arc<Auth>>,
     headers: HeaderMap,
+    extensions: Extensions,
     query: Result<Query<Answer>, QueryRejection>,
 ) -> Response {
-    let clear = flow_cookie(&headers, "", 0);
     let settings = auth.settings().await;
+    let secure = crate::auth::secure_cookie(&settings, &headers, &extensions);
+    let clear = flow_cookie(secure, "", 0);
     let checked = match query {
         Ok(Query(answer)) => check(&auth, &settings, &headers, answer).await,
         Err(_) => Err(SsoError::BadCallback),
@@ -621,7 +624,7 @@ pub(crate) async fn callback(
     match checked {
         Ok((user, proven)) => {
             tracing::info!("signed in with SSO");
-            let session = crate::auth::sso_session(&headers, &settings.auth, &user, &proven);
+            let session = crate::auth::sso_session(secure, &settings.auth, &user, &proven);
             found("/", [clear, session])
         }
         Err(error) => {
