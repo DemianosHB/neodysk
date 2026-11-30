@@ -575,7 +575,8 @@ impl SearchService {
             profile.quality_sort,
             any_prefer_downloaded,
             &preferred_audio,
-        );
+        )
+        .await;
 
         let strict_indexers: HashSet<String> = indexers
             .iter()
@@ -643,29 +644,31 @@ impl SearchService {
                         )
                         .await;
                     combined.extend(variant_per_indexer.into_iter().flatten());
-                    let distinct = combined
-                        .iter()
-                        .filter(|h| !h.item.nzb_url.trim().is_empty())
-                        .filter(|h| !exclude::matches_any(Some(&h.item.title), &exclude))
-                        .filter(|h| episode_ok(h))
-                        .map(|h| h.item.nzb_url.clone())
-                        .collect::<HashSet<_>>()
-                        .len();
-                    if distinct >= fallback_threshold {
+                    let mut distinct = HashSet::new();
+                    for h in &combined {
+                        if h.item.nzb_url.trim().is_empty()
+                            || exclude::matches_any(Some(&h.item.title), &exclude).await
+                            || !episode_ok(h)
+                        {
+                            continue;
+                        }
+                        distinct.insert(h.item.nzb_url.clone());
+                    }
+                    if distinct.len() >= fallback_threshold {
                         break;
                     }
                 }
-                let grouped = combined
-                    .into_iter()
-                    .filter(|h| !h.item.nzb_url.trim().is_empty())
-                    .filter(|h| !exclude::matches_any(Some(&h.item.title), &exclude))
-                    .filter(|h| episode_ok(h))
-                    .fold(HashMap::<String, IndexerHit>::new(), |mut acc, h| {
-                        acc.entry(h.item.nzb_url.clone()).or_insert(h);
-                        acc
-                    })
-                    .into_values()
-                    .collect::<Vec<_>>();
+                let mut grouped: HashMap<String, IndexerHit> = HashMap::new();
+                for h in combined {
+                    if h.item.nzb_url.trim().is_empty()
+                        || exclude::matches_any(Some(&h.item.title), &exclude).await
+                        || !episode_ok(&h)
+                    {
+                        continue;
+                    }
+                    grouped.entry(h.item.nzb_url.clone()).or_insert(h);
+                }
+                let grouped = grouped.into_values().collect::<Vec<_>>();
                 deduped = sort_hits(
                     &grouped,
                     profile.quality_sort,
@@ -1261,7 +1264,7 @@ fn merge_category_list(base_list: Option<&str>, extras: &str) -> String {
 
 /// v1 `DedupeAndSort`: drop blank `NzbUrl` + exclude-pattern matches, group by `NzbUrl`
 /// (first wins), then sort.
-fn dedupe_and_sort(
+async fn dedupe_and_sort(
     per_indexer: &[Vec<IndexerHit>],
     exclude: &[ParsedPattern],
     quality_sort: QualitySortMode,
@@ -1274,7 +1277,7 @@ fn dedupe_and_sort(
         if hit.item.nzb_url.trim().is_empty() {
             continue;
         }
-        if exclude::matches_any(Some(&hit.item.title), exclude) {
+        if exclude::matches_any(Some(&hit.item.title), exclude).await {
             continue;
         }
         if seen.insert(hit.item.nzb_url.clone()) {
