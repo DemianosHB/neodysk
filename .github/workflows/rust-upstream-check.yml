@@ -1,0 +1,59 @@
+name: Rust upstream check
+
+# Daily scan of upstream infinidysk/infinidysk `main` for new feat/fix commits that
+# this fork's `rust` branch does not track yet. For every applicable commit,
+# .github/scripts/upstream-check.sh files one issue labeled `upstream` in the same
+# format as the manually filed candidates (#109-#135) and comments on the open
+# bulk "cherry-pick candidates" tracking issue. The scan state lives in those
+# issues (their bodies carry the upstream SHAs), so re-runs never duplicate;
+# commits already ported (referenced in the `rust` history) and commits with no
+# counterpart under rust/ are skipped. Pushes and PRs that touch this workflow or
+# the script run it in dry-run mode (nothing is filed); schedule and manual runs
+# file for real unless the dry_run input is set. All actions are pinned to commit
+# SHAs, checkouts do not persist credentials (see #98).
+
+on:
+  push:
+    branches: [rust]
+    paths:
+      - ".github/workflows/rust-upstream-check.yml"
+      - ".github/scripts/upstream-check.sh"
+      - ".github/scripts/test-upstream-check.sh"
+  pull_request:
+    branches: [rust]
+    paths:
+      - ".github/workflows/rust-upstream-check.yml"
+      - ".github/scripts/upstream-check.sh"
+      - ".github/scripts/test-upstream-check.sh"
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only print the issues that would be filed, do not create them"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: rust-upstream-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upstream-check:
+    name: Scan upstream main for new feat/fix commits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: the script greps `git log` for upstream PRs already ported.
+          fetch-depth: 0
+      - name: Run the upstream check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+        run: bash .github/scripts/upstream-check.sh

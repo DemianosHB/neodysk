@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+# upstream-check.sh -- scan upstream infinidysk/infinidysk for new feat/fix commits
+# and file one issue per applicable commit in this fork.
+#
+# What it does, per run:
+#   1. Reads every issue carrying the `upstream` label and collects the upstream
+#      commit SHAs they reference (full and short form). The newest of those SHAs
+#      on upstream `main` is the base: everything newer on `main` is a candidate.
+#      If no issue exists yet, the base falls back to the upstream SHA vendored
+#      into this fork (rust/PORTING.md), then to a lookback window.
+#   2. Lists upstream `main` commits and keeps the ones newer than the base whose
+#      conventional-commit type is in --types (default: feat and fix).
+#   3. For each candidate it fetches the touched files and maps them onto this
+#      fork: `rust/<path>` when the file exists here, else the existing fork area
+#      (`rust/<dir>`) for new upstream files. Commits touching no fork file and no
+#      fork area (upstream-only CI/helm/docs-only changes) are not applicable and
+#      get no issue. Commits whose PR/SHA already appears in this fork's git
+#      history were ported already and get no issue either.
+#   4. Every remaining candidate becomes one issue labeled `upstream`, titled
+#      `[rust] upstream: <subject>`, in the same format as the manually filed
+#      candidates (#109-#135): PR link, commit SHA, subject, affected fork files,
+#      the bulk tracking issue, the `git apply` path-rewrite recipe and a
+#      done-when checklist. When issues were filed, a comment listing them is
+#      added to the open bulk tracking issue ("cherry-pick candidates").
+#
+# State lives entirely in the filed issues (their bodies carry the SHAs), so a
+# re-run never duplicates: the base is derived from them again.
+#
+# Usage: upstream-check.sh [--repo owner/repo] [--upstream owner/repo] [--branch main]
+#          [--label upstream] [--types "feat fix"] [--max-issues 10] [--lookback-days 14]
+#          [--dry-run]
+# Environment: GH_TOKEN (required, used by gh), DRY_RUN=true (same as --dry-run),
+#          GITHUB_REPOSITORY (default fork repo), GITHUB_STEP_SUMMARY (run summary),
+#          UPSTREAM_CHECK_ROOT (defaults to the repo root of this script; tests
+#          override it to point at a fixture tree).
+
+set -euo pipefail
+
+log() { printf 'upstream-check: %s\n' "$*" >&2; }
+
+repo="${GITHUB_REPOSITORY:-DemianosHB/neodysk}"
+upstream="infinidysk/infinidysk"
+branch="main"
+label="upstream"
+types="feat fix"
+max_issues=10
+lookback_days=14
+max_list="${UPSTREAM_CHECK_MAX_LIST:-500}"
+dry_run="false"
+
+# Conventional-commit type of a subject line, or empty when it has none.
+type_of() {
+  local subject="$1" re='^([a-z]+)(\([^)]*\))?(!)?:'
+  if [[ "$subject" =~ $re ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  fi
+}
+
+# Trailing "(#1234)" PR reference of a subject, or empty.
+pr_number_of() {
+  local subject="$1" re='\(#([0-9]+)\)$'
+  if [[ "$subject" =~ $re ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  fi
+}
+
+# All upstream SHAs (full 40-hex and backticked short form) referenced by
+# label-carrying issues: one per line, lowercase.
+fetch_tracked_shas() {
+  gh issue list --repo "$repo" --state all --label "$label" --limit 250 \
+    --json number,title,body --jq '.[] | (.title + "\n" + .body)' > "$tmp/issues-text.txt"
+  { grep -oE '\b[0-9a-f]{40}\b' "$tmp/issues-text.txt" || true; } | sort -u > "$tmp/tracked-full.txt"
+  { grep -oE '`[0-9a-f]{8,12}`' "$tmp/issues-text.txt" | tr -d '`' || true; } | sort -u > "$tmp/tracked-short.txt"
+  cat "$tmp/tracked-full.txt" "$tmp/tracked-short.txt" | sort -u > "$tmp/tracked.txt"
+}
+
+# Upstream branch commits, newest first: sha<TAB>committer-date<TAB>subject.
+# A failed page (e.g. a transient rate limit) just ends the listing; the next
+# run picks up what was missed because the base only advances via filed issues.
+fetch_upstream_commits() {
+  local page=1 json total=0
+  : > "$tmp/commits.tsv"
+  while (( page <= max_list / 100 + 1 )); do
+    if ! json="$(gh api "repos/$upstream/commits?sha=$branch&per_page=100&page=$page" \
+      --jq '.[] | [.sha, .commit.committer.date, (.commit.message | split("\n")[0])] | @tsv')"; then
+      log "warning: fetching $upstream@$branch commits page $page failed; continuing with the pages fetched so far"
+      break
+    fi
+    [[ -z "$json" ]] && break
+    printf '%s\n' "$json" >> "$tmp/commits.tsv"
+    total="$(wc -l < "$tmp/commits.tsv")"
+    (( total >= max_list )) && break
+    ((page++))
+  done
+}
+
+# Newest upstream commit that is already referenced by a tracked issue.
+# Prints "sha<TAB>date" and returns 0, or returns 1 when nothing matches.
+choose_base() {
+  local sha date subject t
+  while IFS=$'\t' read -r sha date subject; do
+    while IFS= read -r t; do
+      if [[ "$sha" == "$t"* ]]; then
+        printf '%s\t%s\n' "$sha" "$date"
+        return 0
+      fi
+    done < "$tmp/tracked.txt"
+  done < "$tmp/commits.tsv"
+  return 1
+}
+
+# The upstream SHA this fork vendored (rust/PORTING.md), when it is on the branch.
+porting_base() {
+  local sha cand
+  [[ -f rust/PORTING.md ]] || return 1
+  sha="$(grep -oE '\b[0-9a-f]{40}\b' rust/PORTING.md | head -n 1 || true)"
+  [[ -n "$sha" ]] || return 1
+  while IFS=$'\t' read -r cand date _subject; do
+    if [[ "$cand" == "$sha" ]]; then
+      printf '%s\t%s\n' "$cand" "$date"
+      return 0
+    fi
+  done < "$tmp/commits.tsv"
+  return 1
+}
+
+# True (0) when this fork's git history already references the upstream PR or SHA
+# (port commits cite "upstream #1234" or the upstream SHA in their message).
+already_ported() {
+  local sha="$1" pr="$2" short
+  short="${sha:0:10}"
+  if [[ -n "$pr" ]]; then
+    git log --format='%s' -i --grep="#$pr" --grep="$short" 2>/dev/null | head -n 1 | grep -q . && return 0
+  else
+    git log --format='%s' --grep="$short" 2>/dev/null | head -n 1 | grep -q . && return 0
+  fi
+  return 1
+}
+
+# Maps upstream file paths (stdin, one per line) onto this fork:
+#   counterpart<TAB>rust/<path>   file exists here
+#   area<TAB>rust/<dir>           new file inside an existing fork directory
+#   miss<TAB><path>               no counterpart (upstream-only area)
+map_files() {
+  local f dir top
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    if [[ -e "rust/$f" ]]; then
+      printf 'counterpart\trust/%s\n' "$f"
+    elif [[ "$f" == */* && -d "rust/$(dirname "$f")" ]]; then
+      dir="$(dirname "$f")"
+      printf 'area\trust/%s\n' "$dir"
+    elif [[ "$f" == */* ]]; then
+      top="$(cut -d/ -f1-2 <<<"$f")"
+      if [[ -d "rust/$top" ]]; then
+        printf 'area\trust/%s\n' "$top"
+      else
+        printf 'miss\t%s\n' "$f"
+      fi
+    else
+      printf 'miss\t%s\n' "$f"
+    fi
+  done
+}
+
+# Open bulk tracking issue ("cherry-pick candidates"), or empty.
+find_bulk_issue() {
+  gh issue list --repo "$repo" --state open --label "$label" --limit 50 \
+    --json number,title \
+    --jq '[.[] | select((.title | ascii_downcase) | contains("cherry-pick"))] | (.[0].number // empty)'
+}
+
+ensure_label() {
+  if ! gh label list --repo "$repo" --json name --jq '.[].name' | grep -qx "$label"; then
+    if [[ "$dry_run" == "true" ]]; then
+      log "DRY-RUN: label '$label' missing, would create it"
+    else
+      gh label create "$label" --repo "$repo" --color 5319e7 \
+        --description "Cherry-pick candidates / tracking of upstream $upstream $branch"
+    fi
+  fi
+}
+
+type_allowed() {
+  local t="$1" allowed
+  for allowed in $types; do
+    [[ "$t" == "$allowed" ]] && return 0
+  done
+  return 1
+}
+
+summary() {
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  log "$*"
+}
+
+issue_body() {
+  # $1 = output file; rest via globals: pr_link, sha, short, day, subject,
+  # files_line, bulk, note
+  local out="$1"
+  {
+    printf '%s\n' "Cherry-pick candidate from upstream [$upstream](https://github.com/$upstream) \`$branch\`." ""
+    printf '%s\n' "- Upstream PR: $pr_link"
+    printf '%s\n' "- Upstream commit: \`$sha\` (\`$short\`, $day)"
+    printf '%s\n' "- Subject: $subject"
+    printf '%s\n' "- Files affected in this fork (under \`rust/\`): $files_line"
+    [[ -n "$bulk" ]] && printf '%s\n' "- Bulk tracking issue: #$bulk"
+    printf '%s\n' "" "$note" "" "## How to port" "" \
+      "This fork keeps the workspace under \`rust/\`, so apply the upstream patch with a path rewrite:" "" \
+      '```bash' \
+      "git diff $sha^ $sha | sed -e 's|^a/|a/rust/|' -e 's|^b/|b/rust/|' | git apply -3" \
+      '```' "" \
+      "Conflicts are expected — the \`rust\` branch has its own commits touching the same files." "" \
+      "## Done when" "" \
+      "- [ ] Checked against the \`rust\` branch — not already ported" \
+      "- [ ] Patch ported to the \`rust\` branch (manually adjusted where needed)" \
+      "- [ ] Build and affected tests pass" \
+      "- [ ] PR references this issue (\`Closes #<number>\`)"
+  } > "$out"
+}
+
+main() {
+  local base="" base_date="" since="" t sha date subject pr short type
+  local candidates=0 created=0 skipped_ported=0 skipped_na=0 skipped_ignored=0 overflow=0
+  local created_refs=""
+
+  ensure_label
+  fetch_tracked_shas
+  fetch_upstream_commits
+
+  if [[ -s "$tmp/commits.tsv" ]]; then
+    if base="$(choose_base)"; then
+      base="${base%%$'\t'*}"
+      base_date="$(grep -F "$base" "$tmp/commits.tsv" | head -n 1 | cut -f2)"
+      log "base: already tracked upstream commit $base ($base_date)"
+    elif base="$(porting_base)"; then
+      base="${base%%$'\t'*}"
+      base_date="$(grep -F "$base" "$tmp/commits.tsv" | head -n 1 | cut -f2)"
+      log "base: vendored upstream SHA $base ($base_date) from rust/PORTING.md"
+    else
+      since="$(jq -rn --argjson d "$lookback_days" '(now - $d * 86400) | todate')"
+      log "base: no tracked or vendored SHA found, using lookback since $since"
+    fi
+  else
+    log "no upstream commits visible on $upstream@$branch; nothing to do"
+    summary "upstream-check: no upstream commits visible on $upstream@$branch"
+    return 0
+  fi
+
+  bulk="$(find_bulk_issue || true)"
+
+  # Candidates: newer than the base (or inside the lookback window), allowed type,
+  # not a merge commit, not already referenced by a tracked issue. Oldest first.
+  : > "$tmp/candidates.tsv"
+  while IFS=$'\t' read -r sha date subject; do
+    if [[ -n "$base_date" && "$date" < "$base_date" ]]; then continue; fi
+    if [[ -z "$base_date" && -n "$since" && "$date" < "$since" ]]; then continue; fi
+    type="$(type_of "$subject")"
+    if [[ -z "$type" ]] || ! type_allowed "$type"; then
+      skipped_ignored=$((skipped_ignored + 1))
+      continue
+    fi
+    if grep -qF "$sha" "$tmp/tracked-full.txt" || grep -qE "^${sha:0:8}$" "$tmp/tracked-short.txt"; then
+      continue
+    fi
+    printf '%s\t%s\t%s\n' "$sha" "$date" "$subject" >> "$tmp/candidates.tsv"
+  done < "$tmp/commits.tsv"
+  tac "$tmp/candidates.tsv" > "$tmp/candidates-oldest-first.tsv" || true
+
+  while IFS=$'\t' read -r sha date subject; do
+    candidates=$((candidates + 1))
+    if (( candidates > max_issues )); then
+      overflow=$((overflow + 1))
+      continue
+    fi
+    pr="$(pr_number_of "$subject")"
+    short="${sha:0:10}"
+    if [[ -n "$pr" ]]; then
+      pr_link="<https://github.com/$upstream/pull/$pr>"
+    else
+      pr_link="none (pushed directly to $branch)"
+    fi
+    if already_ported "$sha" "$pr"; then
+      skipped_ported=$((skipped_ported + 1))
+      log "skip (already ported): $short $subject"
+      continue
+    fi
+
+    if ! gh api "repos/$upstream/commits/$sha" --jq '.files[].filename' > "$tmp/files.txt"; then
+      log "warning: fetching files of $short failed; leaving it for the next run"
+      continue
+    fi
+    map_files < "$tmp/files.txt" > "$tmp/mapped.tsv"
+
+    local counterparts areas misses files_line note day
+    counterparts="$(awk -F'\t' '$1 == "counterpart" { printf "`%s`, ", $2 }' "$tmp/mapped.tsv" | sed 's/, $//')"
+    areas="$(awk -F'\t' '$1 == "area" { print $2 }' "$tmp/mapped.tsv" | sort -u | paste -sd, - | sed 's/,/, /g')"
+    misses="$(awk -F'\t' '$1 == "miss" { print $2 }' "$tmp/mapped.tsv" | paste -sd, - | sed 's/,/, /g')"
+    day="${date:0:10}"
+
+    if [[ -n "$counterparts" ]]; then
+      files_line="$counterparts"
+      note="Automated upstream check: this fork has the counterpart files listed above. The checker found no reference to upstream PR ${pr:-<none>} or this SHA in the \`rust\` history, so the change looks unported — confirm before porting."
+    elif [[ -n "$areas" ]]; then
+      files_line="no direct counterpart yet; touches existing fork area(s): $areas"
+      note="Automated upstream check: upstream adds/changes files with no direct counterpart under \`rust/\` yet, but in fork area(s) $areas. Decide whether the area needs the change."
+    else
+      skipped_na=$((skipped_na + 1))
+      log "skip (no fork counterpart: $misses): $short $subject"
+      continue
+    fi
+
+    title="[rust] upstream: $subject"
+    issue_body "$tmp/body.md"
+    created=$((created + 1))
+    if [[ "$dry_run" == "true" ]]; then
+      log "DRY-RUN: would create issue: $title"
+      created_refs="${created_refs}- [ ] $title ($short)\n"
+    else
+      local num url
+      num="$(gh issue create --repo "$repo" --title "$title" --body-file "$tmp/body.md" \
+        --label "$label" --json number --jq '.number')"
+      url="https://github.com/$repo/issues/$num"
+      log "created issue #$num: $title"
+      created_refs="${created_refs}- [ ] $title ([#$num]($url))\n"
+    fi
+  done < "$tmp/candidates-oldest-first.tsv"
+
+  if [[ "$dry_run" != "true" && "$created" -gt 0 && -n "$bulk" ]]; then
+    {
+      printf 'upstream-check run %s: %d new candidate(s) filed above.\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$created"
+      printf '%b' "$created_refs"
+    } > "$tmp/comment.md"
+    gh issue comment "$bulk" --repo "$repo" --body-file "$tmp/comment.md"
+    log "commented on bulk tracking issue #$bulk"
+  fi
+
+  summary "## Upstream check ($upstream@$branch)" \
+    "- candidates (feat/fix newer than base): $candidates" \
+    "- issues filed: $created${dry_run:+ (DRY-RUN, nothing created)}" \
+    "- skipped, already ported in this fork: $skipped_ported" \
+    "- skipped, no fork counterpart: $skipped_na" \
+    "- ignored (other commit types): $skipped_ignored" \
+    "- beyond --max-issues $max_issues: $overflow"
+  if [[ -n "$created_refs" ]]; then
+    summary "### Filed" "$created_refs"
+  fi
+  log "done: $candidates candidate(s), $created issue(s)${dry_run:+ (DRY-RUN)}, $skipped_ported already ported, $skipped_na not applicable, $overflow beyond cap"
+}
+
+# The entry point runs only when the script is executed directly; sourcing it
+# (as test-upstream-check.sh does) defines the functions without side effects.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) repo="${2:?--repo needs a value}"; shift 2 ;;
+      --upstream) upstream="${2:?--upstream needs a value}"; shift 2 ;;
+      --branch) branch="${2:?--branch needs a value}"; shift 2 ;;
+      --label) label="${2:?--label needs a value}"; shift 2 ;;
+      --types) types="${2:?--types needs a value}"; shift 2 ;;
+      --max-issues) max_issues="${2:?--max-issues needs a value}"; shift 2 ;;
+      --lookback-days) lookback_days="${2:?--lookback-days needs a value}"; shift 2 ;;
+      --dry-run) dry_run="true"; shift ;;
+      *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+  done
+  [[ "${DRY_RUN:-false}" == "true" ]] && dry_run="true"
+
+  for tool in gh jq git; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "upstream-check: missing required tool: $tool" >&2; exit 2; }
+  done
+  : "${GH_TOKEN:?upstream-check: GH_TOKEN is required (gh needs it)}"
+
+  root="${UPSTREAM_CHECK_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+  cd "$root"
+
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+
+  main
+fi
+
+

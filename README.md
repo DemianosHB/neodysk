@@ -49,6 +49,8 @@ The 2.x base is vendored from upstream `main` at `89db517` (with the `rapidyenc`
 
 Per-feature port status — what is done and where it deviates from v1: [rust/PORTING.md](rust/PORTING.md). Wiki pages: [Fork vs upstream](https://github.com/DemianosHB/neodysk/wiki/Fork-vs-Upstream) · [Porting status](https://github.com/DemianosHB/neodysk/wiki/Porting-Status).
 
+New `feat`/`fix` commits on upstream `main` are scanned automatically by the *Rust upstream check* workflow ([`.github/workflows/rust-upstream-check.yml`](.github/workflows/rust-upstream-check.yml), daily): commits that affect files under `rust/` and are not ported yet are filed as issues with the `upstream` label.
+
 Images and tags differ too: this fork publishes **`ghcr.io/demianoshb/neodysk-rust`** (pre-releases `v2-beta.NN`, each published tag also moving `latest`; `rust-dev` from manual workflow runs on `rust`), kept separate from upstream's `ghcr.io/infinidysk/infinidysk-next` and from this fork's v1 image `ghcr.io/demianoshb/neodysk`.
 
 ## Quick start
