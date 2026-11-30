@@ -2706,10 +2706,7 @@ async fn get_watchtower(
         .and_then(|v| v.parse::<i64>().ok())
         .map_or(100, |l| l.clamp(1, 200));
     let state_filter = query.get("state").cloned().unwrap_or_default();
-    let q = query
-        .get("q")
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default();
+    let q = query.get("q").map_or_default(|s| s.trim().to_owned());
     let sort = query.get("sort").cloned().unwrap_or_default();
     let expander_param = query.get("expander").cloned().unwrap_or_default();
     let fetching_children = !expander_param.is_empty();
@@ -2837,14 +2834,13 @@ fn parse_source_id(form: &HashMap<String, String>) -> Result<Uuid, Response> {
 
 fn read_keys(form: &HashMap<String, String>) -> Vec<String> {
     form.get("keys")
-        .map(|s| {
+        .map_or_default(|s| {
             s.split('\n')
                 .map(str::trim)
                 .filter(|k| !k.is_empty())
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default()
         .into_iter()
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
@@ -2965,10 +2961,7 @@ async fn add_source(
         return Err(bad_request(&format!("Unknown source kind: '{kind}'")));
     }
     let is_manual = kind == KIND_MANUAL;
-    let url = form
-        .get("url")
-        .map(|u| u.trim().to_owned())
-        .unwrap_or_default();
+    let url = form.get("url").map_or_default(|u| u.trim().to_owned());
     if !is_manual && url.is_empty() {
         return Err(bad_request("A URL is required for this source kind."));
     }
@@ -3189,10 +3182,7 @@ async fn add_item(
         "series" | "tv" | "show" => "series",
         _ => "movie",
     };
-    let content_id = form
-        .get("id")
-        .map(|v| v.trim().to_owned())
-        .unwrap_or_default();
+    let content_id = form.get("id").map_or_default(|v| v.trim().to_owned());
     if content_id.is_empty() {
         return Err(bad_request("A content id (e.g. an imdb id) is required."));
     }
@@ -3466,8 +3456,7 @@ async fn discover_catalogs(State(state): State<Arc<Watchtower>>, req: Request) -
         }
     } else {
         Query::<HashMap<String, String>>::try_from_uri(&parts.uri)
-            .map(|Query(m)| m.get("url").cloned().unwrap_or_default())
-            .unwrap_or_default()
+            .map_or_default(|Query(m)| m.get("url").cloned().unwrap_or_default())
     };
     if url.trim().is_empty() {
         return bad_request("A manifest URL is required.");

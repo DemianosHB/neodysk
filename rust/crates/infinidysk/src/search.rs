@@ -1142,8 +1142,7 @@ async fn lookup(
         .service
         .get_profile(&token)
         .await
-        .map(|p| p.name)
-        .unwrap_or_default();
+        .map_or_default(|p| p.name);
     let items: Vec<LookupItem> = result
         .candidates
         .iter()

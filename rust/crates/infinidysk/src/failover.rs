@@ -213,15 +213,11 @@ impl Failover {
                 .candidates
                 .iter()
                 .find(|c| crate::search::to_nzb_file_name(&c.title) == file_name)
-                .map(|c| c.nzb_url.clone())
-                .unwrap_or_default()
+                .map_or_default(|c| c.nzb_url.clone())
         });
         let tried = {
             let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-            items
-                .get(&item)
-                .map(|s| s.tried.clone())
-                .unwrap_or_default()
+            items.get(&item).map_or_default(|s| s.tried.clone())
         };
         let deadline = Instant::now()
             + std::time::Duration::from_secs(u64::from(settings.play.total_budget_seconds()));

@@ -1503,10 +1503,8 @@ dependencies = [
 name = "infinidysk-bench"
 version = "0.0.0"
 dependencies = [
- "axum",
  "bytes",
  "http-body-util",
- "infinidysk",
  "infinidysk-core",
  "infinidysk-db",
  "infinidysk-health",
@@ -1514,16 +1512,12 @@ dependencies = [
  "infinidysk-queue",
  "infinidysk-stream",
  "infinidysk-testkit",
- "infinidysk-vfs",
- "infinidysk-webdav",
  "nix 0.32.0",
  "serde_json",
  "sqlx",
  "tokio",
  "tokio-util",
  "tower",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

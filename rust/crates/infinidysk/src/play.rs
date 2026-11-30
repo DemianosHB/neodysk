@@ -923,7 +923,7 @@ async fn leader_body(
             .as_ref()
             .and_then(|p| p.preferred_audio_languages.as_deref()),
     );
-    let quality_sort = profile.map(|p| p.quality_sort).unwrap_or_default();
+    let quality_sort = profile.map_or_default(|p| p.quality_sort);
     let fallback_queue = build_fallback_queue(
         entry,
         preferred_order.as_deref(),
@@ -2400,8 +2400,7 @@ async fn build_redirect_for_history(
         .name
         .rsplit('.')
         .next()
-        .map(str::to_lowercase)
-        .unwrap_or_default();
+        .map_or_default(str::to_lowercase);
     Some(redirect_response(&best, &ext, prefix, settings))
 }
 
@@ -2448,7 +2447,7 @@ pub(crate) async fn commit_fallback(
             .as_ref()
             .and_then(|p| p.preferred_audio_languages.as_deref()),
     );
-    let quality_sort = profile.map(|p| p.quality_sort).unwrap_or_default();
+    let quality_sort = profile.map_or_default(|p| p.quality_sort);
     let fallback_queue = build_fallback_queue(
         entry,
         preferred_order.as_deref(),
