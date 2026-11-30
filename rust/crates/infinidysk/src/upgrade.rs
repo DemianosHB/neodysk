@@ -178,6 +178,10 @@ const MAPPED: &[&str] = &[
     "maintenance.remove-orphaned-schedule-enabled",
     "maintenance.remove-orphaned-schedule-time",
     // v1-fork keys (Phase 2-4 features).
+    "general.socks5-proxy",
+    "general.socks5-proxy-bypass",
+    "repair.readahead.enabled",
+    "repair.readahead.window-seconds",
     "api.user-agent",
     "api.search-user-agent",
     "search.exclude-patterns",
@@ -257,6 +261,9 @@ pub struct Upgrade {
     pub webdav_hash: Option<String>,
     /// Bytes already counted against each provider's download limit.
     pub quota_used: Vec<(Uuid, u64)>,
+    /// The C# setting keys that were carried over (names only, never values: some hold
+    /// secrets), so the import report can list each migrated key.
+    pub migrated: Vec<String>,
     /// What the user should know: values not carried over, and why.
     pub notes: Vec<String>,
 }
@@ -406,10 +413,16 @@ pub fn settings(cs: &Config, default_cache_dir: &str) -> anyhow::Result<Upgrade>
             dropped.join(", ")
         ));
     }
+    let migrated: Vec<String> = cs
+        .keys()
+        .filter(|k| MAPPED.contains(k))
+        .map(str::to_owned)
+        .collect();
     Ok(Upgrade {
         settings: s,
         webdav_hash,
         quota_used,
+        migrated,
         notes,
     })
 }
@@ -596,6 +609,45 @@ fn unpascal(value: serde_json::Value) -> serde_json::Value {
 /// `profiles.instances`, `prowlarr.*`, `preflight.*`, `play.*`, `grab.*`, `warden.*` and
 /// `watchtower.*` keys onto their 2.x fields.
 fn fork_settings(cs: &Config, s: &mut Settings, notes: &mut Vec<String>) {
+    if let Some(raw) = cs
+        .get("general.socks5-proxy")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        match infinidysk_proxy::Socks5Url::parse(Some(raw)) {
+            // Normalized like v1's `TryParseSocks5Url(...)?.ToString()` (socks5h -> socks5).
+            Some(url) => url.to_string().clone_into(&mut s.proxy.socks5),
+            None => notes.push(format!(
+                "general.socks5-proxy not carried over: {raw:?} is not a socks5://host:port URL"
+            )),
+        }
+    }
+    if let Some(raw) = cs
+        .get("general.socks5-proxy-bypass")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        let entries = infinidysk_proxy::BypassMatcher::split_entries(Some(raw));
+        match entries
+            .iter()
+            .find(|e| !infinidysk_proxy::BypassMatcher::is_valid_entry(e))
+        {
+            None => raw.clone_into(&mut s.proxy.socks5_bypass),
+            Some(bad) => notes.push(format!(
+                "general.socks5-proxy-bypass not carried over: {bad:?} is not a valid bypass entry"
+            )),
+        }
+    }
+    set_flag(cs, "repair.readahead.enabled", |v| {
+        s.repair.readahead_enabled = v;
+    });
+    set_num(cs, "repair.readahead.window-seconds", notes, |v: u32| {
+        // Clamped like v1's GetReadAheadRepairWindowSeconds.
+        s.repair.readahead_window_seconds = v.clamp(
+            *infinidysk_stream::readahead::WINDOW_SECONDS_RANGE.start(),
+            *infinidysk_stream::readahead::WINDOW_SECONDS_RANGE.end(),
+        );
+    });
     set_str(cs, "search.exclude-patterns", |v| {
         s.search.exclude_patterns = v;
     });
@@ -1804,6 +1856,7 @@ fn describe(
         settings: s,
         webdav_hash,
         quota_used,
+        migrated,
         notes,
     } = upgrade;
     let on = |b: bool| if b { "on" } else { "off" };
@@ -1814,6 +1867,9 @@ fn describe(
         (None, true) => "new",
     };
     writeln!(out, "Settings:")?;
+    if !migrated.is_empty() {
+        writeln!(out, "  carried over from 1.x: {}", migrated.join(", "))?;
+    }
     writeln!(
         out,
         "  admin login: {}",
@@ -2248,21 +2304,31 @@ mod tests {
             &dir,
             &[
                 ("webdav.user", "admin"),
+                ("general.socks5-proxy", "socks5h://proxy.internal:1080"),
+                (
+                    "general.socks5-proxy-bypass",
+                    ".lan, 10.0.0.0/8, indexer.example.com",
+                ),
+                ("repair.readahead.enabled", "true"),
+                ("repair.readahead.window-seconds", "9999"),
                 ("search.exclude-patterns", "*.part\nx265"),
                 ("api.user-agent", "MyAgent/1.0"),
                 ("api.search-user-agent", "SearchAgent/2.0"),
                 (
                     "indexers.instances",
-                    r#"{"ProxyUrl":"http://proxy:8080","TimeoutSeconds":45,"SearchResultLimit":50,"MaxResponseBytes":8388608,"Indexers":[{"Name":"nzb.su","Url":"https://nzb.su/api","ApiKey":"key","Enabled":true,"SkipTlsVerification":true,"MaxRequestsPerMinute":30,"TimeoutSeconds":10,"ProwlarrIndexerId":7,"Filter":{"Enabled":true,"SkipPassworded":true,"MinGrabs":5}}]}"#,
+                    r#"{"ProxyUrl":"http://proxy:8080","TimeoutSeconds":45,"SearchResultLimit":50,"MaxResponseBytes":8388608,"Indexers":[{"Name":"nzb.su","Url":"https://nzb.su/api","ApiKey":"fake-indexer-key","Enabled":true,"SkipTlsVerification":true,"MaxRequestsPerMinute":30,"TimeoutSeconds":10,"ProwlarrIndexerId":7,"Filter":{"Enabled":true,"SkipPassworded":true,"MinGrabs":5}}]}"#,
                 ),
                 (
                     "profiles.instances",
-                    r#"{"Profiles":[{"Token":"tok","Name":"Default","IndexerNames":["nzb.su"],"QualitySort":"Resolution","QueryFallbackMinResults":9}]}"#,
+                    r#"{"Profiles":[{"Token":"tok","Name":"Default","IndexerNames":["nzb.su"],"QualitySort":"Resolution","QueryFallbackMinResults":9,"PreferredAudioLanguages":["de","en"]}]}"#,
                 ),
                 ("prowlarr.url", "http://prowlarr:9696"),
-                ("prowlarr.api-key", "prowlarrkey"),
+                ("prowlarr.api-key", "fake-prowlarr-key"),
                 ("prowlarr.sync-enabled", "true"),
                 ("prowlarr.sync-interval-minutes", "30"),
+                ("play.stall-negative-marking-enabled", "true"),
+                ("play.stall-negative-marking-minutes", "30"),
+                ("usenet.segment-cache.enabled", "true"),
                 (
                     "prowlarr.sync-status",
                     r#"{"LastAttemptAt":100,"LastSuccessAt":90,"LastError":null,"RemoteIndexerCount":3,"Added":1,"Updated":1,"Removed":0,"Skipped":1}"#,
@@ -2286,6 +2352,15 @@ mod tests {
         .await;
         let upgrade = settings(&cs, crate::config::DEFAULT_CACHE_DIR).unwrap();
         let s = &upgrade.settings;
+        // socks5h normalizes to socks5, like v1's TryParseSocks5Url(...)?.ToString().
+        assert_eq!(s.proxy.socks5, "socks5://proxy.internal:1080");
+        assert_eq!(
+            s.proxy.socks5_bypass,
+            ".lan, 10.0.0.0/8, indexer.example.com"
+        );
+        assert!(s.repair.readahead_enabled);
+        // Clamped to the 2.x range (5..=600), like v1 clamps to 5..=600.
+        assert_eq!(s.repair.readahead_window_seconds, 600);
         assert_eq!(s.search.exclude_patterns, "*.part\nx265");
         assert_eq!(s.search.user_agent, "MyAgent/1.0");
         assert_eq!(s.search.search_user_agent, "SearchAgent/2.0");
@@ -2297,7 +2372,7 @@ mod tests {
         let indexer = &s.indexers.indexers[0];
         assert_eq!(indexer.name, "nzb.su");
         assert_eq!(indexer.url, "https://nzb.su/api");
-        assert_eq!(indexer.api_key, "key");
+        assert_eq!(indexer.api_key, "fake-indexer-key");
         assert!(indexer.enabled && indexer.skip_tls_verification);
         assert_eq!(indexer.max_requests_per_minute, 30);
         assert_eq!(indexer.timeout_seconds, Some(10));
@@ -2324,8 +2399,12 @@ mod tests {
         );
         assert_eq!(profile.movie_fallback_min_results, 9);
         assert_eq!(profile.query_fallback_min_results, None);
+        assert_eq!(
+            profile.preferred_audio_languages,
+            Some(vec!["de".to_owned(), "en".to_owned()])
+        );
         assert_eq!(s.prowlarr.url, "http://prowlarr:9696");
-        assert_eq!(s.prowlarr.api_key.0, "prowlarrkey");
+        assert_eq!(s.prowlarr.api_key.0, "fake-prowlarr-key");
         assert!(s.prowlarr.sync_enabled);
         assert_eq!(s.prowlarr.sync_interval_minutes, 30);
         let status = s.prowlarr.sync_status.as_ref().unwrap();
@@ -2336,6 +2415,8 @@ mod tests {
         assert_eq!(s.preflight.max_attempts, 25);
         assert_eq!(s.play.verify_mode, "body");
         assert_eq!(s.play.max_attempts, 42);
+        assert!(s.play.stall_negative_marking_enabled);
+        assert_eq!(s.play.stall_negative_marking_minutes, 30);
         assert_eq!(s.grab.stall_failover_window_seconds, 9);
         assert_eq!(s.warden.quorum, 3);
         assert!(!s.warden.hide_dead);
@@ -2362,13 +2443,24 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("preflight.ttl-seconds"))
         );
-        // Every mapped fork key is carried over, so none is listed as dropped.
+        // Every mapped fork key is carried over, so none is listed as dropped; the one
+        // unknown key is reported with its reason.
         let dropped = upgrade
             .notes
             .iter()
             .find(|n| n.starts_with("not carried over (fixed by policy"))
             .map_or_else(String::new, Clone::clone);
+        assert!(
+            dropped.contains("usenet.segment-cache.enabled"),
+            "{dropped}"
+        );
         for key in [
+            "general.socks5-proxy",
+            "general.socks5-proxy-bypass",
+            "repair.readahead.enabled",
+            "repair.readahead.window-seconds",
+            "play.stall-negative-marking-enabled",
+            "play.stall-negative-marking-minutes",
             "watchtower.enabled",
             "indexers.instances",
             "profiles.instances",
@@ -2376,6 +2468,62 @@ mod tests {
             "search.exclude-patterns",
         ] {
             assert!(!dropped.contains(key), "{key} in {dropped}");
+            assert!(
+                upgrade.migrated.iter().any(|k| k == key),
+                "{key} not in migrated: {:?}",
+                upgrade.migrated
+            );
+        }
+        // The report lists each migrated key and the skipped key with its reason, and
+        // never a secret value.
+        let text = describe(&infinidysk_import::Survey::default(), &cs, &upgrade).unwrap();
+        assert!(text.contains("carried over from 1.x:"), "{text}");
+        for key in [
+            "general.socks5-proxy",
+            "profiles.instances",
+            "prowlarr.api-key",
+        ] {
+            assert!(text.contains(key), "{key} not in report:\n{text}");
+        }
+        assert!(text.contains("usenet.segment-cache.enabled"), "{text}");
+        assert!(!text.contains("fake-indexer-key"), "{text}");
+        assert!(!text.contains("fake-prowlarr-key"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_fork_values_are_noted_and_left_at_their_default() {
+        let dir = v1_dir();
+        let cs = csharp_config(
+            &dir,
+            &[
+                ("general.socks5-proxy", "http://not-a-socks5-url"),
+                ("general.socks5-proxy-bypass", "ok.lan, bad_entry!"),
+                ("repair.readahead.window-seconds", "abc"),
+            ],
+        )
+        .await;
+        let upgrade = settings(&cs, crate::config::DEFAULT_CACHE_DIR).unwrap();
+        let s = &upgrade.settings;
+        assert_eq!(s.proxy.socks5, "");
+        assert_eq!(s.proxy.socks5_bypass, "");
+        assert_eq!(
+            s.repair.readahead_window_seconds,
+            infinidysk_stream::readahead::DEFAULT_WINDOW_SECONDS
+        );
+        for key in [
+            "general.socks5-proxy",
+            "general.socks5-proxy-bypass",
+            "repair.readahead.window-seconds",
+        ] {
+            assert!(
+                upgrade
+                    .notes
+                    .iter()
+                    .any(|n| n.contains(key) && n.contains("not carried over")),
+                "{key} not noted: {:?}",
+                upgrade.notes
+            );
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
