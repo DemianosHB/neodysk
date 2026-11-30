@@ -512,7 +512,10 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
     let nzb_b = nzb_xml(&arts_b, data_b.len(), "b.mkv");
     let indexer = nzb_server(&[("/a.nzb", nzb_a), ("/b.nzb", nzb_b)]).await;
 
-    let path = std::env::temp_dir().join(format!("infinidysk-failover-direct-{}.sqlite", ItemId::new()));
+    let path = std::env::temp_dir().join(format!(
+        "infinidysk-failover-direct-{}.sqlite",
+        ItemId::new()
+    ));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
         .unwrap();
@@ -585,12 +588,20 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
     }
     let mut all = head.clone();
     handle.read_to_end(&mut all).await.unwrap();
-    assert_eq!(all.len(), data_a.len(), "the file size is unchanged by the swap");
+    assert_eq!(
+        all.len(),
+        data_a.len(),
+        "the file size is unchanged by the swap"
+    );
     assert_eq!(
         &all[ARTICLE..],
         &data_b[ARTICLE..],
         "from the cursor on, the adhoc handle serves release B mid-stream"
     );
-    assert!(play.preflight.negative.is_file_name_broken(&file_a, Duration::from_hours(24)));
+    assert!(
+        play.preflight
+            .negative
+            .is_file_name_broken(&file_a, Duration::from_hours(24))
+    );
     let _ = file_b;
 }

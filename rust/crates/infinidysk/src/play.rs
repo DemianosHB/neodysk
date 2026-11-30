@@ -2088,8 +2088,7 @@ async fn stream_direct(
         .ok()?;
     let session = handle.session().cloned();
     if let Some(failover) = state.failover.get()
-        && let (Some(session), Some(cgk)) =
-            (&session, content_group_key(&entry.r#type, &entry.id))
+        && let (Some(session), Some(cgk)) = (&session, content_group_key(&entry.r#type, &entry.id))
     {
         let item = session.item;
         failover.track(

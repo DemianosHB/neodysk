@@ -105,14 +105,19 @@ impl Failover {
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         let open: HashSet<ItemId> = self.vfs.sessions().open().iter().map(|s| s.item).collect();
         items.retain(|id, _| open.contains(id));
-        items.entry(item).or_insert_with(|| ItemState::new(now_ms())).link = Some(link);
+        items
+            .entry(item)
+            .or_insert_with(|| ItemState::new(now_ms()))
+            .link = Some(link);
     }
 
     /// Stall failover on a direct stream (`grab.stall-failover-*`): swap to the next candidate
     /// without the fault threshold of [`Failover::observe`].
     pub fn stall(self: &Arc<Self>, item: ItemId) {
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-        let state = items.entry(item).or_insert_with(|| ItemState::new(now_ms()));
+        let state = items
+            .entry(item)
+            .or_insert_with(|| ItemState::new(now_ms()));
         if state.engaged {
             return;
         }
