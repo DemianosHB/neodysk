@@ -15,14 +15,27 @@ use crate::Error;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Accepted-risk warning for a client built with TLS verification off: the connection is
+/// open to man-in-the-middle, so any credential sent to `host` (the indexer API key, NZB
+/// URLs) can be intercepted. Logs the host only — never a key. Called per request.
+fn warn_insecure_tls(host: &str) {
+    tracing::warn!(
+        host = %host,
+        "skip_tls_verification is on for this host: TLS certificates are not verified, \
+         so an indexer API key or NZB URL sent here can be intercepted by a man-in-the-middle"
+    );
+}
+
 /// Builds a one-shot HTTP client for requests to `host`, honoring the process-wide proxy.
 pub fn build_client(skip_tls_verification: bool, host: &str) -> Result<Client, Error> {
     let mut builder = Client::builder().connect_timeout(CONNECT_TIMEOUT);
     if skip_tls_verification {
         // Intentional opt-in escape hatch for self-signed indexers, ported from v1's
-        // per-indexer `IndexerConfig.SkipTlsVerification`; off by default.
+        // per-indexer `IndexerConfig.SkipTlsVerification`; off by default and documented
+        // as an accepted risk in SECURITY.md.
         // codeql[rs/disabled-certificate-check]
         builder = builder.danger_accept_invalid_certs(true);
+        warn_insecure_tls(host);
     }
     let proxy = infinidysk_proxy::global();
     if let Some(socks) = proxy.proxy_for(host) {
@@ -57,6 +70,7 @@ pub fn build_client_with_proxy(
         if skip_tls_verification {
             // codeql[rs/disabled-certificate-check]
             builder = builder.danger_accept_invalid_certs(true);
+            warn_insecure_tls(host);
         }
         let proxy = reqwest::Proxy::all(url).map_err(|_| Error::InvalidBaseUrl)?;
         builder = builder.proxy(proxy);
