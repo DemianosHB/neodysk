@@ -1195,7 +1195,9 @@ mod tests {
             storage: None,
             indexer_name: None,
         };
-        db.add_history(&history, &[job.clone()], &[]).await.unwrap();
+        db.add_history(&history, std::slice::from_ref(&job), &[])
+            .await
+            .unwrap();
 
         let deleted = Deleted::default();
         let start = Instant::now();
@@ -1237,10 +1239,12 @@ mod tests {
         db.delete_history(&[history.id]).await.unwrap();
         assert_eq!(deleted.expire(&db, a, hide, at(160)).await, Expiry::Shown);
         assert!(!deleted.hides(&db, a, at(200)).await);
-        let all = deleted
-            .hidden
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        assert!(!all.contains_key(a));
+        assert!(
+            !deleted
+                .hidden
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(a)
+        );
     }
 }

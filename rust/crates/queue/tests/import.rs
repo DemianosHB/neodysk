@@ -1219,7 +1219,7 @@ async fn removing_the_importing_job_cancels_the_import() {
     .expect("the import was cancelled");
     worker.abort();
     assert!(db.history_entry(id).await.unwrap().is_none());
-    assert!(db.queue().await.unwrap().is_empty());
+    assert_eq!(db.queue().await.unwrap().len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
