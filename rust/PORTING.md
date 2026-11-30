@@ -73,9 +73,9 @@ client, 2.3 Prowlarr client/sync/filter/models, 2.4 search execution `crates/pro
 2.5 routes + Settings keys, 2.6 wiring + Prowlarr background sync);
 Phase 3 = Watchdog / Preflight / Warden / Watchtower + stall negative marking (**done**); then
 release + provider failover (**done** — #61); Phase 4 = UI port into `ui/` (**fork pages done**), extension of the one-time C#
-`/config` importer (`crates/import`) for the fork keys (#65), CI and images for the Rust
+`/config` importer (`crates/import`) for the fork keys (**done** — #65), CI and images for the Rust
 line (**done**).** Open follow-ups are tracked as issues: persisted hit/resolution caches #63,
-NZB fetch via SOCKS5 #64, importer fork keys #65, ponytail fixes #75, watchtower Wikidata path for non-IMDb ids #80, benchmark gate #81.
+NZB fetch via SOCKS5 #64, ponytail fixes #75, watchtower Wikidata path for non-IMDb ids #80, benchmark gate #81.
 **Failover rule (decided):** read-ahead PAR2 repair runs first; failover to another
 release/provider only engages when the read-ahead repair did not fix the failure
 (repair-first, failover-second). Release failover must work mid-stream: if the currently
@@ -111,5 +111,6 @@ tree, so `stream_direct` registers the content-group link in memory (`Failover::
 | `PROFILES__INSTANCES` | `INFINIDYSK__PROFILES__PROFILES` |
 | `PROWLARR__URL` / `PROWLARR__API_KEY` / `PROWLARR__SYNC_ENABLED` / `PROWLARR__SYNC_INTERVAL_MINUTES` / `PROWLARR__SYNC_STATUS` | `INFINIDYSK__PROWLARR__*` |
 
-The one-time importer (`crates/import`) reads the C# `/config`; it must be extended with
-these mappings when the Rust line ships — tracked as #65.
+The one-time importer (`crates/import`) reads the C# `/config`; the settings mapping below
+lands in `crates/infinidysk/src/upgrade.rs` (`fork_settings`, with the report listing each
+migrated key) — done as #65.
