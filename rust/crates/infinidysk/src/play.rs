@@ -19,7 +19,8 @@
 //! (`stream_direct` + `Vfs::open_adhoc`), so playback starts after the first segments.
 //! Archive-packed releases get their RAR/7z headers inspected on the fly and a stored video
 //! member streams without queueing; compressed/encrypted archives fall back to the queue
-//! path, which `queue` mode always uses. Direct streams keep the queue path's failure
+//! path, which `queue` mode always uses. Every fallback reason is logged at `debug` level
+//! under the `infinidysk::play` target. Direct streams keep the queue path's failure
 //! handling: a 503 head marks the candidate failed and the batch tries the next one, a
 //! stalled read triggers `grab.stall-failover-*` via the session watch, and release failure
 //! at all providers swaps the open stream mid-stream (#61) through the in-memory `DirectLink`.
@@ -1368,7 +1369,13 @@ async fn run_batch(
                         streamed = true;
                         (Some(response), CommitReason::Completed, None)
                     }
-                    Some(_) => (None, CommitReason::QueueFailed, None),
+                    Some(_) => {
+                        debug!(
+                            url = %best.candidate.nzb_url,
+                            "play direct stream: head read failed (503); marking candidate failed"
+                        );
+                        (None, CommitReason::QueueFailed, None)
+                    }
                     None => {
                         commit(
                             state, nzb_token, &best, entry, settings, prefix, deadline, total_ct,
@@ -2060,12 +2067,43 @@ async fn stream_direct(
     entry: &Entry,
     settings: &Settings,
 ) -> Option<Response> {
-    let bytes = pv.nzb_bytes.as_deref()?;
-    let xml = nzb::decompress(bytes).ok()?;
-    let doc = nzb::parse(&xml).ok()?;
+    let Some(bytes) = pv.nzb_bytes.as_deref() else {
+        debug!(
+            url = %pv.candidate.nzb_url,
+            "play direct stream: no NZB bytes; falling back to queue path"
+        );
+        return None;
+    };
+    let xml = match nzb::decompress(bytes) {
+        Ok(xml) => xml,
+        Err(e) => {
+            debug!(
+                url = %pv.candidate.nzb_url,
+                error = %e,
+                "play direct stream: NZB decompress failed; falling back to queue path"
+            );
+            return None;
+        }
+    };
+    let doc = match nzb::parse(&xml) {
+        Ok(doc) => doc,
+        Err(e) => {
+            debug!(
+                url = %pv.candidate.nzb_url,
+                error = %e,
+                "play direct stream: NZB parse failed; falling back to queue path"
+            );
+            return None;
+        }
+    };
     let (meta, name) = pick_stream_meta(state, pv, &doc, entry, settings).await?;
     let size = meta.size();
     if size == 0 {
+        debug!(
+            url = %pv.candidate.nzb_url,
+            name = %name,
+            "play direct stream: streamable file has size 0; falling back to queue path"
+        );
         return None;
     }
     let client = req
@@ -2074,18 +2112,23 @@ async fn stream_direct(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("play")
         .to_owned();
-    let mut handle = state
-        .vfs
-        .open_adhoc(
-            &meta,
-            &name,
-            Origin {
-                delivery: Delivery::WebDav,
-                client,
-                player: None,
-            },
-        )
-        .ok()?;
+    let origin = Origin {
+        delivery: Delivery::WebDav,
+        client,
+        player: None,
+    };
+    let mut handle = match state.vfs.open_adhoc(&meta, &name, origin) {
+        Ok(handle) => handle,
+        Err(e) => {
+            debug!(
+                url = %pv.candidate.nzb_url,
+                name = %name,
+                error = %e,
+                "play direct stream: open_adhoc failed; falling back to queue path"
+            );
+            return None;
+        }
+    };
     let session = handle.session().cloned();
     if let Some(failover) = state.failover.get()
         && let (Some(session), Some(cgk)) = (&session, content_group_key(&entry.r#type, &entry.id))
@@ -2191,7 +2234,14 @@ async fn pick_stream_meta(
     settings: &Settings,
 ) -> Option<(FileMeta, String)> {
     if let Some(file) = pick_stream_file(doc) {
-        return Some((nzb_file_meta(file), file.name().to_owned()));
+        let name = file.name().to_owned();
+        debug!(
+            url = %pv.candidate.nzb_url,
+            file = %name,
+            bytes = file.bytes(),
+            "play direct stream: streaming plain video file from NZB"
+        );
+        return Some((nzb_file_meta(file), name));
     }
     let category = if entry.r#type.trim().is_empty() {
         settings.sab.manual_category.clone()
@@ -2203,7 +2253,7 @@ async fn pick_stream_meta(
         check_percent: 0,
         ..Default::default()
     };
-    let inspected = tokio::time::timeout(
+    let inspected = match tokio::time::timeout(
         ARCHIVE_INSPECT_TIMEOUT,
         qimport::import(
             state.vfs.client(),
@@ -2221,18 +2271,61 @@ async fn pick_stream_meta(
         ),
     )
     .await
-    .ok()?
-    .ok()?;
+    {
+        Err(_) => {
+            debug!(
+                url = %pv.candidate.nzb_url,
+                timeout_s = ARCHIVE_INSPECT_TIMEOUT.as_secs(),
+                "play direct stream: archive inspection timed out; falling back to queue path"
+            );
+            return None;
+        }
+        Ok(Err(e)) => {
+            debug!(
+                url = %pv.candidate.nzb_url,
+                error = %e,
+                "play direct stream: archive inspection failed; falling back to queue path"
+            );
+            return None;
+        }
+        Ok(Ok(inspected)) => inspected,
+    };
     let outputs = match inspected {
         qimport::Imported::Files { outputs, .. } => outputs,
         // The NZB holds another NZB, not a release; the queue path follows it.
-        qimport::Imported::Nzb(_) => return None,
+        qimport::Imported::Nzb(_) => {
+            debug!(
+                url = %pv.candidate.nzb_url,
+                "play direct stream: NZB holds another NZB; falling back to queue path"
+            );
+            return None;
+        }
     };
-    let best = outputs
+    let Some(best) = outputs
         .iter()
         .filter(|o| o.path.last().is_some_and(|n| is_video_file(n)))
-        .max_by_key(|o| o.meta.size())?;
-    let name = best.path.last()?.clone();
+        .max_by_key(|o| o.meta.size())
+    else {
+        debug!(
+            url = %pv.candidate.nzb_url,
+            outputs = %outputs.len(),
+            "play direct stream: no video member after archive inspection; falling back to queue path"
+        );
+        return None;
+    };
+    let Some(name) = best.path.last().cloned() else {
+        debug!(
+            url = %pv.candidate.nzb_url,
+            "play direct stream: video member has no name; falling back to queue path"
+        );
+        return None;
+    };
+    debug!(
+        url = %pv.candidate.nzb_url,
+        member = %name,
+        bytes = best.meta.size(),
+        "play direct stream: streaming stored video member of inspected archive"
+    );
     Some((best.meta.clone(), name))
 }
 
