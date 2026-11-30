@@ -79,6 +79,9 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     // v1-fork Watchtower (migration 0014).
     ("list_sources", Key::One("id")),
     ("wanted_items", Key::One("id")),
+    // v1-fork #63 (migration 0020): persisted search hits and play-token groups.
+    ("indexer_api_hits", Key::One("id")),
+    ("nzb_resolution_groups", Key::One("id")),
 ];
 
 /// Tables a foreign key points at. Their deletes run after every upsert.

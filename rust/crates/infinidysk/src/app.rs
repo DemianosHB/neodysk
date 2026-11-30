@@ -26,6 +26,7 @@ use infinidysk_queue::import::{self, Output, Verifier};
 use infinidysk_stream::{Budget, Cache, CacheConfig, DiskConfig, Fault};
 use infinidysk_vfs::{ReadVersion, Tracing, Vfs};
 use infinidysk_webdav::{Access, Auth as DavAuth, WebDav};
+use jiff::Span;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, RwLock, mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -592,6 +593,14 @@ pub async fn serve(
             .context("loading the admin account")?,
     );
     let search_service = Arc::new(crate::search::service_from_settings(&settings));
+    // #63: persist the search hit tracker and the play-token cache; hydrate both from the
+    // database so hit counters and play URLs survive a restart.
+    search_service.install_db(
+        db.clone(),
+        Span::new().hours(i64::from(settings.play.resolution_cache_ttl_hours())),
+    );
+    let (hits, groups) = search_service.hydrate_persistence().await;
+    info!(hits, groups, "hydrated persisted search state after start");
     let sab = Sab::new(
         Arc::clone(&queue),
         Arc::clone(&config),

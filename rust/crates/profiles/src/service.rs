@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use jiff::Timestamp;
+use infinidysk_db::Db;
+use jiff::{Span, Timestamp};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -184,6 +185,22 @@ impl SearchService {
     #[must_use]
     pub fn cache(&self) -> &ResolutionCache {
         &self.cache
+    }
+
+    /// Installs the database handle so the hit tracker and the play-token cache persist
+    /// (#63); `resolution_ttl` is the play-token retention window
+    /// (`play.resolution-cache-ttl-hours`).
+    pub fn install_db(&self, db: Db, resolution_ttl: Span) {
+        self.hit_tracker.set_db(db.clone());
+        self.cache.set_db(db, resolution_ttl);
+    }
+
+    /// Loads the persisted API hits and play-token groups into memory after a restart
+    /// (#63). Returns `(hits loaded, groups loaded)`; failures are logged by the trackers.
+    pub async fn hydrate_persistence(&self) -> (usize, usize) {
+        let hits = self.hit_tracker.hydrate().await;
+        let groups = self.cache.hydrate(Timestamp::now()).await;
+        (hits, groups)
     }
 
     #[must_use]
@@ -748,6 +765,10 @@ impl SearchService {
         let play_tokens = self
             .cache
             .add_group(candidates.clone(), r#type, profile_token, id, now);
+        // #63: persist the group so the play tokens survive a restart.
+        self.cache
+            .persist_group(&play_tokens, &candidates, r#type, profile_token, id, now)
+            .await;
         if start_preflight
             && let Ok(g) = self.on_preflight.read()
             && let Some(on_preflight) = g.as_ref()

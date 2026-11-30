@@ -3,15 +3,22 @@
 //! points at the same ordered candidate list with its own start index so the play handler
 //! can iterate from any position for fast-fail + fallback.
 //!
-//! Deviation from v1: v1 also persists groups to SQLite (`NzbResolutionGroups`) so tokens
-//! survive restarts; this port is in-memory only (the V2 `crates/db` wiring, including
-//! `HydrateAsync`/`PurgeExpiredAsync` persistence, is a follow-up).
+//! Persistence (#63): with a database installed ([`ResolutionCache::set_db`]), every
+//! group is also persisted to `nzb_resolution_groups` (migration 0020, v1
+//! `NzbResolutionGroups`) and [`ResolutionCache::hydrate`] reloads the groups within the
+//! TTL after a restart, so play URLs keep working. Expired rows are pruned opportunistically
+//! every 20th persisted group (v1 purges on a timer with 5%-style semantics in the store).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
+use infinidysk_db::Db;
 use jiff::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
+
+/// Opportunistic store prune: every this many persisted groups, delete expired rows.
+const PRUNE_EVERY: u64 = 20;
 
 /// v1 `NzbResolutionCache.Candidate`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,12 +63,29 @@ impl Entry {
 #[derive(Debug, Default)]
 pub struct ResolutionCache {
     entries: RwLock<HashMap<String, Entry>>,
+    /// Persisted store for the groups (#63); `None` keeps them in memory only (tests).
+    db: RwLock<Option<Db>>,
+    /// Retention window for persisted groups, from `play.resolution-cache-ttl-hours`.
+    ttl: RwLock<Span>,
+    /// Persisted groups since start, for the every-20th prune.
+    persisted: AtomicU64,
 }
 
 impl ResolutionCache {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Installs the database handle and the retention `ttl`: `persist_group` writes each
+    /// group and `hydrate` reloads the groups within the TTL after a restart (#63).
+    pub fn set_db(&self, db: Db, ttl: Span) {
+        *self.db.write().expect("lock") = Some(db);
+        *self.ttl.write().expect("lock") = ttl;
+    }
+
+    fn db(&self) -> Option<Db> {
+        self.db.read().expect("lock").clone()
     }
 
     /// v1 `AddGroupAsync` (in-memory part): one random 16-hex-char token per candidate.
@@ -114,6 +138,102 @@ impl ResolutionCache {
         let cutoff = now - ttl;
         let mut entries = self.entries.write().expect("lock");
         entries.retain(|_, e| e.created_at >= cutoff);
+    }
+
+    /// Persists the group so its tokens survive a restart (v1 `NzbResolutionGroups`, #63).
+    /// Best-effort: on error the in-memory entries still work, only the restart hydration
+    /// misses them. Every 20th persisted group also prunes expired stored rows.
+    pub async fn persist_group(
+        &self,
+        tokens: &[String],
+        candidates: &[Candidate],
+        r#type: &str,
+        profile_token: &str,
+        id: &str,
+        created_at: Timestamp,
+    ) {
+        let Some(db) = self.db() else { return };
+        let (Ok(candidates_json), Ok(tokens_json)) = (
+            serde_json::to_string(candidates),
+            serde_json::to_string(tokens),
+        ) else {
+            return;
+        };
+        let row = infinidysk_db::resolution::ResolutionGroupRow {
+            id: uuid::Uuid::new_v4(),
+            r#type: r#type.to_owned(),
+            profile_token: profile_token.to_owned(),
+            search_id: id.to_owned(),
+            candidates_json,
+            tokens_json,
+            created_at: created_at.as_millisecond(),
+        };
+        if let Err(e) = db.save_resolution_group(&row).await {
+            tracing::warn!(
+                reason = %e,
+                "could not persist the play-token group; its tokens will not survive a restart"
+            );
+        }
+        let n = self.persisted.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_multiple_of(PRUNE_EVERY) {
+            let ttl = *self.ttl.read().expect("lock");
+            let cutoff = (created_at - ttl).as_millisecond();
+            if let Err(e) = db.prune_resolution_groups_before(cutoff).await {
+                tracing::warn!(reason = %e, "could not prune persisted play-token groups");
+            }
+        }
+    }
+
+    /// Loads the groups persisted within the TTL into memory (v1 `HydrateAsync`, #63).
+    /// Returns how many groups were loaded, 0 without a database; a failed load is logged
+    /// and yields 0. Rows whose JSON is broken or whose token/candidate counts mismatch are
+    /// skipped.
+    pub async fn hydrate(&self, now: Timestamp) -> usize {
+        let (Some(db), ttl) = (self.db(), *self.ttl.read().expect("lock")) else {
+            return 0;
+        };
+        let rows = match db
+            .resolution_groups_since((now - ttl).as_millisecond())
+            .await
+        {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(reason = %e, "could not load persisted play-token groups");
+                return 0;
+            }
+        };
+        let mut loaded = 0;
+        for row in rows {
+            let candidates: Option<Vec<Candidate>> =
+                serde_json::from_str(&row.candidates_json).ok();
+            let tokens: Option<Vec<String>> = serde_json::from_str(&row.tokens_json).ok();
+            let (Some(candidates), Some(tokens)) = (candidates, tokens) else {
+                continue;
+            };
+            if tokens.len() != candidates.len() {
+                continue;
+            }
+            let candidates = Arc::new(candidates);
+            let created_at = Timestamp::from_millisecond(row.created_at).unwrap_or(now);
+            {
+                let mut entries = self.entries.write().expect("lock");
+                for (i, token) in tokens.iter().enumerate() {
+                    entries.insert(
+                        token.clone(),
+                        Entry {
+                            candidates: Arc::clone(&candidates),
+                            start_index: i,
+                            r#type: row.r#type.clone(),
+                            profile_token: row.profile_token.clone(),
+                            id: row.search_id.clone(),
+                            created_at,
+                        },
+                    );
+                }
+            }
+            loaded += 1;
+        }
+        loaded
     }
 
     #[cfg(test)]
@@ -206,5 +326,37 @@ mod tests {
         cache.purge_expired(Span::new().hours(1), t0 + Span::new().hours(2));
         assert!(cache.is_empty());
         assert!(tokens.iter().all(|t| cache.get(t).is_none()));
+    }
+
+    #[tokio::test]
+    async fn groups_survive_a_restart_through_the_database() {
+        let path =
+            std::env::temp_dir().join(format!("infinidysk-cache-{}.sqlite", uuid::Uuid::new_v4()));
+        let url = format!("sqlite:{}", path.display());
+        // Hours, not days: `Timestamp - Span` rejects calendar units.
+        let ttl = Span::new().hours(168);
+        let now = Timestamp::now();
+        let candidates = vec![candidate("u1"), candidate("u2")];
+        let db = infinidysk_db::Db::connect(&url).await.expect("connect");
+        let cache = ResolutionCache::new();
+        cache.set_db(db.clone(), ttl);
+        let tokens = cache.add_group(candidates.clone(), "movie", "tok", "tt1", now);
+        cache
+            .persist_group(&tokens, &candidates, "movie", "tok", "tt1", now)
+            .await;
+        drop(cache);
+        drop(db);
+        // "Restart": a fresh cache over the same database file hydrates the group (#63).
+        let db = infinidysk_db::Db::connect(&url).await.expect("reconnect");
+        let cache = ResolutionCache::new();
+        cache.set_db(db, ttl);
+        assert_eq!(cache.hydrate(Timestamp::now()).await, 1);
+        let e = cache.get(&tokens[1]).expect("token survives the restart");
+        assert_eq!(e.start_index, 1);
+        assert_eq!(e.primary().nzb_url, "u2");
+        assert_eq!(e.r#type, "movie");
+        assert_eq!(e.profile_token, "tok");
+        assert_eq!(e.id, "tt1");
+        assert_eq!(e.candidates.len(), 2);
     }
 }
