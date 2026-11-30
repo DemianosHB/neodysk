@@ -564,7 +564,7 @@ async fn deleted_completed_links_hide_without_changing_what_is_stored() {
     let other = Item::child(&tv, "other", ItemKind::Directory).unwrap();
     db.insert(std::slice::from_ref(&tv), &[]).await.unwrap();
     let history = completed(&job);
-    db.add_history(&history, &[job, sub, a.clone(), b, c], &[])
+    db.add_history(&history, &[job.clone(), sub, a.clone(), b, c], &[])
         .await
         .unwrap();
     db.add_history(&completed(&other), std::slice::from_ref(&other), &[])
@@ -593,7 +593,7 @@ async fn deleted_completed_links_hide_without_changing_what_is_stored() {
 
     // Moving a link out: the app links the new path, then deletes the old one.
     let link = node("/completed-symlinks/tv/job/a.mkv").await.unwrap();
-    assert!(vfs.delete_link(&link));
+    assert!(vfs.delete_link(&link).await);
     assert_eq!(hidden().as_deref(), Some("/content/tv/job/a.mkv"));
     assert_eq!(hidden(), None);
     assert_eq!(node("/completed-symlinks/tv/job/a.mkv").await, None);
@@ -607,7 +607,7 @@ async fn deleted_completed_links_hide_without_changing_what_is_stored() {
 
     // Then the job folder; everything below it goes with it.
     let folder = node("/completed-symlinks/tv/job").await.unwrap();
-    assert!(vfs.delete_link(&folder));
+    assert!(vfs.delete_link(&folder).await);
     assert_eq!(hidden().as_deref(), Some("/content/tv/job"));
     assert_eq!(node("/completed-symlinks/tv/job").await, None);
     assert_eq!(node("/completed-symlinks/tv/job/b.mkv").await, None);
@@ -622,7 +622,7 @@ async fn deleted_completed_links_hide_without_changing_what_is_stored() {
         "/completed-symlinks",
         "/content/tv/other",
     ] {
-        assert!(!vfs.delete_link(&node(path).await.unwrap()), "{path}");
+        assert!(!vfs.delete_link(&node(path).await.unwrap()).await, "{path}");
     }
     assert_eq!(hidden(), None, "a refused delete hides nothing");
     assert!(node("/completed-symlinks/tv").await.is_some());
@@ -648,6 +648,26 @@ async fn deleted_completed_links_hide_without_changing_what_is_stored() {
             .await
             .unwrap(),
         None
+    );
+
+    // The hides lift when the history row goes: a later download under the same folder
+    // shows again on the same instance, the hide does not get stuck.
+    assert_eq!(
+        vfs.lookup("/completed-symlinks/tv/job/a.mkv")
+            .await
+            .unwrap(),
+        None
+    );
+    db.add_history(&completed(&job), &[], &[]).await.unwrap();
+    assert!(
+        vfs.lookup("/completed-symlinks/tv/job/a.mkv")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        names(&vfs, "/completed-symlinks/tv").await,
+        ["job", "other"]
     );
 }
 
