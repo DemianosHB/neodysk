@@ -3082,22 +3082,25 @@ impl Db {
     ) -> Result<bool, Error> {
         let ids: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
         let since = now.saturating_sub(SEARCH_WINDOW_MS);
-        // A row lock per media serializes the check-and-insert across processes on
-        // PostgreSQL; SQLite serializes writers itself. Ids lock in sorted order, so
-        // two reservations never deadlock.
-        let lock_media = if matches!(self.pool, Pool::Postgres(_)) {
-            "SELECT id FROM items WHERE id = $1 FOR UPDATE"
-        } else {
-            "SELECT id FROM items WHERE id = $1"
-        };
+        // BEGIN IMMEDIATE takes SQLite's write lock at begin, so the check-and-insert
+        // serializes without a process-local mutex. On PostgreSQL a transaction-scoped
+        // advisory lock per media does the same across processes; ids lock in sorted
+        // order, so two reservations never deadlock.
+        let postgres = matches!(self.pool, Pool::Postgres(_));
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             sqlx::query("DELETE FROM search_reservations WHERE at_ms <= $1")
                 .bind(since)
                 .execute(&mut *tx)
                 .await?;
             for &id in &ids {
-                sqlx::query(lock_media).bind(id).execute(&mut *tx).await?;
+                if postgres {
+                    let key = format!("{instance}:{kind}:{id}");
+                    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                        .bind(key)
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 let used: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM search_reservations \
                      WHERE instance_id = $1 AND kind = $2 AND media_id = $3",
