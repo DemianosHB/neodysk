@@ -21,15 +21,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob};
-use infinidysk_db::{Db, HealthState, Item, ListingChange, QueueEntry, now_ms};
+use infinidysk_db::{Db, HealthState, Item, QueueEntry, now_ms};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Budget, Cache, Fault, Gaps};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
 pub use fence::{
     ArmedWrites, Publication, ReadFence, ReadLease, ReadVersion, RetiredWrites, WriteLease, Writers,
 };
+pub use infinidysk_db::ListingChange;
 pub use reader::{PartsReader, Reader};
 pub use session::{
     Delivery, FuseOp, FuseOps, Handle, OpInFlight, Origin, PendingOp, PendingRead, ReadHook,
@@ -445,6 +446,13 @@ impl Vfs {
 
     pub fn uses_database(&self, db: &Db) -> bool {
         self.db.same_owner(db)
+    }
+
+    /// Listing changes from now on; the FUSE mount invalidates kernel entries on them.
+    /// A lagging receiver gets `Lagged` and should assume every listing changed.
+    #[must_use]
+    pub fn subscribe_listings(&self) -> broadcast::Receiver<ListingChange> {
+        self.db.subscribe_listings()
     }
 
     /// Close admission only for this NZB and globally shared named articles.

@@ -56,6 +56,8 @@ const ROOT: Inode = 1;
 const FOPEN_KEEP_CACHE: u32 = 1 << 1;
 /// `st_blksize`; stdio and copy tools size their reads from it.
 const BLOCK_SIZE: u32 = 1 << 20;
+/// The kernel's own default for `max_background`, used until config is applied.
+const DEFAULT_MAX_BACKGROUND: u16 = 12;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// `/proc/<pid>/status` is a few KB; never read more.
 const MAX_PROC: u64 = 16 * 1024;
@@ -65,6 +67,15 @@ const MAX_NAME: usize = 64;
 const HELPERS: [&str; 3] = ["ffmpeg", "ffprobe", "mediainfo"];
 /// Shells a helper may run under; the parent walk looks past them.
 const SHELLS: [&str; 4] = ["sh", "ash", "bash", "dash"];
+/// Container runtimes a cgroup may name.
+const RUNTIMES: [&str; 6] = [
+    "docker",
+    "containerd",
+    "kubepods",
+    "lxc",
+    "libpod",
+    "podman",
+];
 /// Parents that only start processes; reaching one means no app is known.
 const LAUNCHERS: [&str; 8] = [
     "init",
@@ -127,9 +138,7 @@ pub async fn run(
         );
         return;
     }
-    // ponytail: container detection is the docker/podman marker files only.
-    let in_container =
-        Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists();
+    let in_container = detect_container();
     if in_container
         && let Ok(mountinfo) = tokio::fs::read_to_string("/proc/self/mountinfo").await
         && shared(&mountinfo, &dir) == Some(false)
@@ -216,6 +225,7 @@ async fn mount(
     // The kernel keeps up to two readahead windows of reads in flight.
     fs.order_span = 2 * u64::from(config.max_readahead) + u64::from(config.max_read);
     fs.epoch_times = config.epoch_times;
+    fs.max_background = config.max_background;
     let session = Session::new(options);
     // The helper's connection reads requests without a blocking-pool hop each, so root
     // uses it too and mounts directly only without fusermount3.
@@ -244,6 +254,24 @@ pub fn answers(dir: &Path) -> std::io::Result<()> {
         entry?;
     }
     Ok(())
+}
+
+/// A container runtime, by its marker files or a cgroup naming one (Docker, Podman,
+/// containerd, Kubernetes, LXC).
+fn detect_container() -> bool {
+    if Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists() {
+        return true;
+    }
+    ["/proc/self/cgroup", "/proc/1/cgroup"]
+        .iter()
+        .any(|cgroup| {
+            std::fs::read_to_string(cgroup).is_ok_and(|content| {
+                content
+                    .lines()
+                    .flat_map(|line| line.split(':'))
+                    .any(|field| RUNTIMES.iter().any(|runtime| field.contains(runtime)))
+            })
+        })
 }
 
 /// Whether the mount holding `dir` propagates new mounts to its peers; `None` when no
@@ -438,6 +466,8 @@ struct Fs {
     /// How far ahead of its handle a read waits for the reads before it.
     order_span: u64,
     epoch_times: bool,
+    /// Kernel background-request limit applied through `ReplyInit` at INIT.
+    max_background: u16,
 }
 
 impl Drop for Fs {
@@ -703,6 +733,23 @@ impl Inodes {
     }
 }
 
+/// A readdirplus lookup that gives itself back when its entry panics before the reply
+/// reaches it: the kernel never sees that entry, so the count would otherwise stay
+/// until unmount.
+struct CountedLookup<'a> {
+    inodes: &'a Mutex<Inodes>,
+    ino: Inode,
+    sent: bool,
+}
+
+impl Drop for CountedLookup<'_> {
+    fn drop(&mut self) {
+        if !self.sent {
+            lock(self.inodes).forget(self.ino, 1);
+        }
+    }
+}
+
 /// A readdirplus listing that gives back the lookups of entries the reply never sent:
 /// the one infinidysk-fuse pulls past a full buffer, or all of them when the reply fails.
 struct Counted<'a, S> {
@@ -900,6 +947,7 @@ impl Fs {
             stopping,
             order_span: 0,
             epoch_times: false,
+            max_background: DEFAULT_MAX_BACKGROUND,
         }
     }
 
@@ -1071,6 +1119,7 @@ impl Filesystem for Fs {
     async fn ready(&self, notify: infinidysk_fuse::notify::Notify) {
         self.invalidator.ready(
             notify,
+            self.vfs.subscribe_listings(),
             Arc::clone(&self.inodes),
             Arc::clone(&self.handles),
             self.stopping.clone(),
@@ -1078,12 +1127,13 @@ impl Filesystem for Fs {
     }
     async fn init(&self, _req: Request) -> Result<ReplyInit> {
         // Writes always fail, so the write size is moot; any valid value will do.
-        // ponytail: keep INIT limits at 12/9 until `tune` applies config via fusectl.
-        // To avoid that startup window and support unwritable fusectl, pass both
-        // configured limits through `ReplyInit`; keep readahead tuning in sysfs.
-        Ok(ReplyInit::new(
-            NonZeroU32::MIN.saturating_add(128 * 1024 - 1),
-        ))
+        // Both background limits go through `ReplyInit`, so they apply from the first
+        // request on, even when fusectl is unwritable; readahead stays in sysfs.
+        let mut reply = ReplyInit::new(NonZeroU32::MIN.saturating_add(128 * 1024 - 1));
+        reply.max_background = Some(self.max_background);
+        reply.congestion_threshold =
+            Some(u16::try_from(u32::from(self.max_background) * 3 / 4).unwrap_or(u16::MAX));
+        Ok(reply)
     }
 
     async fn destroy(&self, _req: Request) {
@@ -1446,10 +1496,16 @@ impl Filesystem for Fs {
         let entries = (start..entries.len()).map(move |i| {
             let node = &entries[i];
             let name = OsString::from(node.name());
-            let ino = lock(&self.inodes).remember(&child_path(&parent, &name)?);
+            let path = child_path(&parent, &name)?;
+            let ino = lock(&self.inodes).remember(&path);
+            let mut counted = CountedLookup {
+                inodes: &self.inodes,
+                ino,
+                sent: false,
+            };
             let attr = self.attr(ino, node);
             let (entry_ttl, attr_ttl) = ttls(node);
-            Ok(DirectoryEntryPlus {
+            let entry = DirectoryEntryPlus {
                 inode: ino,
                 generation: 0,
                 kind: attr.kind,
@@ -1458,13 +1514,13 @@ impl Filesystem for Fs {
                 offset: i64::try_from(i + 1).unwrap_or(i64::MAX),
                 entry_ttl,
                 attr_ttl,
-            })
+            };
+            counted.sent = true;
+            Ok(entry)
         });
         Ok(ReplyDirectoryPlus {
             // The session pulls entries after this returns, outside `guarded`; a panic
             // ends the listing with one EIO.
-            // ponytail: a lookup counted by the panicking entry itself stays counted until
-            // unmount; that only keeps its inode alive.
             entries: Counted {
                 entries: AssertUnwindSafe(stream::iter(entries))
                     .catch_unwind()
@@ -1490,11 +1546,6 @@ const fn ttls(node: &Node) -> (Duration, Duration) {
         _ => (ENTRY_TTL, ATTR_TTL),
     }
 }
-
-// ponytail: mutable entries rely on the 1 s TTL, not kernel cache invalidation.
-// If stale listings become a problem, retain the notifier from `Filesystem::ready`
-// and invalidate entries after imports/deletions in session-scoped background work,
-// outside request handlers and locks.
 
 /// Unix milliseconds for `node`'s times; `epoch` zeroes media files and leaves the rest.
 fn modified(node: &Node, epoch: bool) -> i64 {
@@ -1632,11 +1683,12 @@ mod tests {
 
     #[tokio::test]
     async fn init_and_batch_forget_preserve_limits_and_live_lookups() {
-        let fs = test_fs().await;
+        let mut fs = test_fs().await;
+        fs.max_background = 40;
         let reply = fs.init(Request::default()).await.unwrap();
         assert_eq!(reply.max_write.get(), 128 * 1024);
-        assert_eq!(reply.max_background, None);
-        assert_eq!(reply.congestion_threshold, None);
+        assert_eq!(reply.max_background, Some(40));
+        assert_eq!(reply.congestion_threshold, Some(30));
 
         let (retained, forgotten) = {
             let mut table = lock(&fs.inodes);
