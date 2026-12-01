@@ -64,7 +64,7 @@ pub async fn run(
             continue;
         }
         // ponytail: not aligned with the hourly discovery, so a recovered Arr can wait
-        // up to two hours; wake on discovery if that proves too slow.
+        // up to two hours; wake on discovery if that proves too slow. (#96)
         let now = Instant::now();
         retry_at.track(!retry.is_empty() || !retry_asked.is_empty(), now);
         let daily_at = now + Duration::from_millis(wait.cast_unsigned());

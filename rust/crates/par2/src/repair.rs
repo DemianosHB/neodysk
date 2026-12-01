@@ -5,7 +5,7 @@ use md5::{Digest, Md5};
 use crate::field::FIELD;
 use crate::{HEADER, Id, MAGIC, RECOVERY, Slice};
 
-// ponytail: cap implicit zero hashing at 256 MiB until callers admit a padding-work budget.
+// ponytail: cap implicit zero hashing at 256 MiB until callers admit a padding-work budget. (#96)
 pub(super) const MAX_PADDING_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

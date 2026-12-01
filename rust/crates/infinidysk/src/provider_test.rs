@@ -565,7 +565,7 @@ impl Drop for Abort<'_> {
 /// `connections × depth` requests in flight, for `warmup` then `window`. Handshakes are
 /// not timed. Fails once the provider's quota is used up.
 // ponytail: counts decoded bytes of whole articles, so yEnc overhead and the article cut
-// off by the window are left out; meter the socket if that skew ever matters.
+// off by the window are left out; meter the socket if that skew ever matters. (#96)
 #[allow(clippy::significant_drop_tightening)] // False positive: `_abort` borrows `pool` to the end.
 async fn sample(
     endpoint: Endpoint,

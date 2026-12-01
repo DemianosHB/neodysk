@@ -319,7 +319,7 @@ impl Discovery {
     /// The item's job must be the download imported, unless the item predates job
     /// records; a file the history shows another download imported is not adopted.
     /// ponytail: files renamed since import are skipped; following the
-    /// history's rename events would adopt them too.
+    /// history's rename events would adopt them too. (#96)
     async fn backfill_owners(
         &self,
         arr: &Arr,

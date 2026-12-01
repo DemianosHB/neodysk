@@ -45,6 +45,8 @@ pub(crate) struct Stats {
     failed: [AtomicU64; WORKLOADS],
     bytes: [AtomicU64; WORKLOADS],
     latency: [[AtomicU64; LATENCY_BUCKETS]; WORKLOADS],
+    /// Total non-cancelled request time per workload, microseconds, for the histogram `_sum`.
+    latency_sum: [AtomicU64; WORKLOADS],
     connect_failures: AtomicU64,
     trips: AtomicU64,
     /// Last warning and warnings held back since, by reply code (`None`: malformed).
@@ -63,6 +65,7 @@ impl Stats {
             let micros = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
             let bucket = micros.bit_width() as usize;
             self.latency[w][bucket.min(LATENCY_BUCKETS - 1)].fetch_add(1, Ordering::Relaxed);
+            self.latency_sum[w].fetch_add(micros, Ordering::Relaxed);
         }
     }
 
@@ -110,6 +113,7 @@ impl Stats {
             failed: load(&self.failed[w]),
             bytes: load(&self.bytes[w]),
             latency: self.latency[w].each_ref().map(load),
+            latency_sum: load(&self.latency_sum[w]),
         });
         (load(&self.connect_failures), load(&self.trips), workloads)
     }
@@ -127,6 +131,8 @@ pub struct WorkloadStats {
     pub bytes: u64,
     /// See [`LATENCY_BUCKETS`]; cancelled requests are left out.
     pub latency: [u64; LATENCY_BUCKETS],
+    /// Sum of the non-cancelled request times in `latency`, microseconds.
+    pub latency_sum: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -182,11 +188,8 @@ pub(crate) const fn outcome(error: &Error) -> Outcome {
         Error::AuthRejected { .. } => Reason::Auth,
         Error::Io(_) | Error::Closed | Error::Tls(_) | Error::Proxy(_) => Reason::Network,
         Error::Protocol | Error::Status { .. } => Reason::Protocol,
-        // ponytail: a misplaced copy counts as corrupt; give it its own reason if the
-        // provider page needs to tell them apart.
-        Error::Yenc(_) | Error::CrcMismatch { .. } | Error::TooLarge | Error::Placement(_) => {
-            Reason::Corrupt
-        }
+        Error::Yenc(_) | Error::CrcMismatch { .. } | Error::TooLarge => Reason::Corrupt,
+        Error::Placement(_) => Reason::Placement,
         Error::Unavailable
         | Error::InvalidArgument(_)
         | Error::Repair(_)
@@ -198,6 +201,51 @@ pub(crate) const fn outcome(error: &Error) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn misplaced_copy_is_its_own_reason_not_corrupt() {
+        let placement = Error::Placement(Box::new(crate::Placement {
+            offset: 0,
+            len: 1,
+            decoded: None,
+            file_size: 1,
+            part: None,
+            total: None,
+            provider: 0,
+            providers: 1,
+            agree: true,
+        }));
+        assert_eq!(
+            outcome(&placement),
+            Outcome::NotRetrieved(Reason::Placement)
+        );
+        assert_eq!(
+            outcome(&Error::CrcMismatch {
+                expected: 0,
+                actual: 1
+            }),
+            Outcome::NotRetrieved(Reason::Corrupt)
+        );
+    }
+
+    #[test]
+    fn latency_sum_counts_only_non_cancelled_requests() {
+        let stats = Stats::default();
+        stats.record(
+            Workload::Stream,
+            Outcome::Retrieved,
+            10,
+            Duration::from_micros(1500),
+        );
+        stats.record(
+            Workload::Stream,
+            Outcome::Cancelled,
+            0,
+            Duration::from_secs(9),
+        );
+        let (_, _, workloads) = stats.snapshot();
+        assert_eq!(workloads[Workload::Stream as usize].latency_sum, 1500);
+    }
 
     #[test]
     fn unexpected_replies_are_logged_once_an_hour_per_code() {

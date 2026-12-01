@@ -82,7 +82,7 @@ impl Profile {
 
     /// Health repair can ask it for a replacement.
     // ponytail: Sportarr (own API, no download ids in history) has no repair; add a
-    // `repair::Shape` for it.
+    // `repair::Shape` for it. (#93)
     #[must_use]
     pub const fn repairs(self) -> bool {
         matches!(

@@ -421,7 +421,7 @@ async fn sso_on(auth: &Auth) -> bool {
 
 /// Creates the admin account and signs in; only while none exists.
 // ponytail: whoever reaches a fresh install first claims it; an env-provisioned admin is
-// the upgrade path if exposed first runs become a problem.
+// the upgrade path if exposed first runs become a problem. (#96)
 #[utoipa::path(post, path = "/api/v1/auth/setup", tag = "auth", security(()), request_body = Login,
     responses(
         (status = 204, description = "Signed in; sets the session cookie"),

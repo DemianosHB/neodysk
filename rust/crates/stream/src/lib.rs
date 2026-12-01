@@ -1316,7 +1316,7 @@ impl SegmentReader {
     /// Serves the head segment's bytes already received; `false` when none are new.
     /// Streamed bytes are served before the article's CRC is checked; a copy that fails
     /// later stops the stream, and the whole body must start with what was served.
-    // ponytail: bytes the kernel cached from a read that later fails stay cached.
+    // ponytail: bytes the kernel cached from a read that later fails stay cached. (#74)
     fn read_partial(&mut self, cx: &mut Context<'_>, index: usize, buf: &mut ReadBuf<'_>) -> bool {
         let Some(partial) = self.pending.front_mut().and_then(|f| f.partial.as_mut()) else {
             return false;
@@ -1711,7 +1711,7 @@ fn sized(
         );
     }
     // ponytail: a size that still disagrees without an expectation is padded or cut
-    // with a warning.
+    // with a warning. (#74)
     Ok((resized(data, size), false))
 }
 

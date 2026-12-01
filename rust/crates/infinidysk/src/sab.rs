@@ -604,7 +604,7 @@ fn page<T>(items: Vec<T>, start: usize, limit: Option<usize>) -> impl Iterator<I
 }
 
 // ponytail: `sort`/`dir` are ignored (queue order, newest history first); the download
-// clients we serve never send them. Add when the UI needs server-side sorting.
+// clients we serve never send them. Add when the UI needs server-side sorting. (#95)
 async fn list_queue(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
     let start = p.start()?;
     let limit = p.limit("limit", "Invalid limit parameter")?;
