@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use infinidysk_core::wait::{age, now_ns};
 use infinidysk_yenc::{DecodeEnd, DecoderState, crc32, decode_incremental};
 use rustls::pki_types::ServerName;
@@ -256,7 +257,7 @@ impl AsyncWrite for Metered {
 /// article's CRC is checked.
 #[derive(Clone, Debug)]
 pub struct Progress {
-    pub tx: tokio::sync::mpsc::UnboundedSender<(usize, Vec<u8>)>,
+    pub tx: tokio::sync::mpsc::UnboundedSender<(usize, Bytes)>,
     /// Set by the reader once it may read this body before the whole article is in.
     /// Never cleared.
     pub wanted: Arc<AtomicBool>,
@@ -735,7 +736,7 @@ impl Connection {
                 && progress.wanted.load(Ordering::Relaxed)
                 && !progress.tx.is_closed()
             {
-                let _ = progress.tx.send((sent, data[sent..].to_vec()));
+                let _ = progress.tx.send((sent, Bytes::from(data[sent..].to_vec())));
                 sent = data.len();
             }
             match end {
