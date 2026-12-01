@@ -70,7 +70,7 @@
       "versioning": "always-bump-patch",
       "bump-minor-pre-major": false,
       "bump-patch-for-minor-pre-major": false,
-      "extra-files": ["rust/version.txt"]
+      "version-file": "rust/version.txt"
     }
   }
 }
