@@ -24,10 +24,12 @@ use tokio::time::{Instant, Sleep};
 use tower::Service;
 
 /// How long one write may make no progress before the connection closes.
-// ponytail: per-write only. A client that drains a few bytes per minute keeps its read;
-// 1.x also cut those while other streams waited on article memory. Add a throughput
-// floor here if that shows up in Active Reads.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bytes that must flow per [`WRITE_TIMEOUT`] window, or the connection is cut even
+/// though every write made progress: a client draining a few bytes per minute must
+/// not keep its read.
+const MIN_WINDOW_BYTES: u64 = 64 * 1024;
 
 /// A TCP listener whose connections close when a write stalls for `timeout`.
 pub struct Listener {
@@ -66,10 +68,14 @@ pub struct Conn<S> {
     /// A write is pending and `timer` holds its deadline.
     stalled: bool,
     expired: bool,
+    /// Start of the current throughput window.
+    window_start: Instant,
+    /// Bytes written in the current window.
+    window_bytes: u64,
 }
 
 impl<S> Conn<S> {
-    pub const fn new(inner: S, timeout: Duration, peer: SocketAddr) -> Self {
+    pub fn new(inner: S, timeout: Duration, peer: SocketAddr) -> Self {
         Self {
             inner,
             timeout,
@@ -77,7 +83,26 @@ impl<S> Conn<S> {
             timer: None,
             stalled: false,
             expired: false,
+            window_start: Instant::now(),
+            window_bytes: 0,
         }
+    }
+
+    /// Fails the pending write, warning once per connection.
+    fn cut<T>(&mut self) -> Poll<io::Result<T>> {
+        if !self.expired {
+            self.expired = true;
+            tracing::warn!(
+                peer = %self.peer,
+                timeout_s = self.timeout.as_secs(),
+                reason = "the client stopped reading",
+                "closing a stalled connection"
+            );
+        }
+        Poll::Ready(Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the client stopped reading",
+        )))
     }
 
     /// Passes `poll` through, failing it once the write it belongs to has stalled for
@@ -102,19 +127,25 @@ impl<S> Conn<S> {
         if timer.as_mut().poll(cx).is_pending() {
             return Poll::Pending;
         }
-        if !self.expired {
-            self.expired = true;
-            tracing::warn!(
-                peer = %self.peer,
-                timeout_s = self.timeout.as_secs(),
-                reason = "the client stopped reading",
-                "closing a stalled connection"
-            );
+        self.cut()
+    }
+
+    /// Counts written bytes into a sliding window: below [`MIN_WINDOW_BYTES`] per
+    /// `timeout` the connection is cut even though every write made progress.
+    fn throughput(&mut self, poll: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
+        let Poll::Ready(Ok(bytes)) = poll else {
+            return poll;
+        };
+        let now = Instant::now();
+        if now.duration_since(self.window_start) >= self.timeout {
+            if self.window_bytes < MIN_WINDOW_BYTES {
+                return self.cut();
+            }
+            self.window_start = now;
+            self.window_bytes = 0;
         }
-        Poll::Ready(Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the client stopped reading",
-        )))
+        self.window_bytes += u64::try_from(bytes).unwrap_or(u64::MAX);
+        Poll::Ready(Ok(bytes))
     }
 }
 
@@ -136,7 +167,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Conn<S> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let poll = Pin::new(&mut this.inner).poll_write(cx, buf);
-        this.deadline(cx, poll)
+        let poll = this.deadline(cx, poll);
+        this.throughput(poll)
     }
 
     fn poll_write_vectored(
@@ -146,7 +178,8 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Conn<S> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let poll = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
-        this.deadline(cx, poll)
+        let poll = this.deadline(cx, poll);
+        this.throughput(poll)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -227,7 +260,31 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_slow_reader_keeps_the_connection_past_the_timeout() {
+    async fn a_reader_above_the_floor_keeps_the_connection_past_the_timeout() {
+        let floor = usize::try_from(MIN_WINDOW_BYTES).unwrap_or(usize::MAX);
+        let (near, mut far) = tokio::io::duplex(2 * floor);
+        let mut conn = Conn::new(near, WRITE_TIMEOUT, PEER);
+        let reader = tokio::spawn(async move {
+            let mut buf = vec![0; floor];
+            let mut read = 0;
+            while read < 6 * floor {
+                tokio::time::sleep(WRITE_TIMEOUT / 2).await;
+                read += far.read(&mut buf).await.unwrap();
+            }
+        });
+        let started = Instant::now();
+        conn.write_all(&vec![0; 6 * floor]).await.unwrap();
+        reader.await.unwrap();
+        assert!(
+            started.elapsed() >= WRITE_TIMEOUT * 2,
+            "two full windows above the floor, no cut: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_trickle_reader_is_cut_at_the_window_floor() {
+        // Every write makes progress, but fewer than MIN_WINDOW_BYTES per window flow.
         let (near, mut far) = tokio::io::duplex(64);
         let mut conn = Conn::new(near, WRITE_TIMEOUT, PEER);
         let reader = tokio::spawn(async move {
@@ -239,9 +296,15 @@ mod tests {
             }
         });
         let started = Instant::now();
-        conn.write_all(&[0; 1024]).await.unwrap();
-        reader.await.unwrap();
-        assert!(started.elapsed() > WRITE_TIMEOUT * 4);
+        let error = conn.write_all(&[0; 1024]).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() >= WRITE_TIMEOUT,
+            "cut at the first window boundary, not before: {:?}",
+            started.elapsed()
+        );
+        drop(conn);
+        reader.abort();
     }
 
     /// End to end through hyper: a client that sends a GET and never reads loses the

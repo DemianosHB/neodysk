@@ -49,6 +49,18 @@ const HOLD_PERCENT: u64 = 90;
 /// A remove dead links run that finds more than this share of the links dead waits for
 /// review.
 const DEAD_HOLD_PERCENT: u64 = 5;
+/// Journal of Arr record removals started but not confirmed, replayed after a restart.
+const DEAD_LINKS_KEY: &str = "maintenance.dead_links";
+
+/// One Arr record removal journaled after its link was removed but before the Arr ran
+/// it, so a crash in between cannot leave the media in the Arr's Missing list without a
+/// search.
+#[derive(Clone, Serialize, Deserialize)]
+struct DeadLinkNotice {
+    arr: Uuid,
+    file: MediaFile,
+    ids: Vec<i64>,
+}
 const PAGE_MAX: usize = 1000;
 const NO_LIBRARY: &str = "Set your library folders under Imports first.";
 const UNREAD_OFF: &str = "Remove unread downloads is turned off in the settings.";
@@ -726,9 +738,8 @@ impl Maintenance {
 
     /// Removes library links and STRM files whose download is gone. An Arr listing one as
     /// a library file gets that record deleted and its monitored media searched; the link
-    /// goes first, so the Arr never deletes a real file at that path.
-    // ponytail: a crash between removing a link and telling the Arr leaves the media in
-    // its Missing list without a search; journal the step if that shows up in practice.
+    /// goes first, so the Arr never deletes a real file at that path. Each removal is
+    /// journaled between those two steps and replayed after a restart.
     async fn remove_dead_links(
         &self,
         run: &Order,
@@ -743,6 +754,9 @@ impl Maintenance {
             return Err(Stop::Reason(NO_LIBRARY.to_owned()));
         }
         self.library_settled().await?;
+        if !run.dry_run {
+            self.replay_dead_link_notices(&settings).await;
+        }
 
         live.step("Reading library folders", None);
         let links = self
@@ -865,24 +879,91 @@ impl Maintenance {
             info!(path = %file.path, "removed a dead library link");
             file.removed = true;
             report.removed += 1;
+            // Journal the Arr notifications before they run: a crash after the link is
+            // gone but before the Arr hears replays them on the next run.
+            if !replace.is_empty() {
+                let mut pending: Vec<DeadLinkNotice> =
+                    self.stored(DEAD_LINKS_KEY).await.unwrap_or_default();
+                pending.extend(replace.iter().map(|(arr, file, ids)| DeadLinkNotice {
+                    arr: arr.id,
+                    file: (*file).clone(),
+                    ids: (*ids).clone(),
+                }));
+                self.store(DEAD_LINKS_KEY, &pending).await;
+            }
+            let mut confirmed: Vec<(Uuid, i64)> = Vec::new();
             for (arr, arr_file, ids) in replace {
                 match arr_library::replace_file(http, arr, arr_file, &ids).await {
-                    Ok(true) => info!(
-                        arr = %arr.name,
-                        path = %arr_file.path,
-                        "removed the Arr's record of a dead library link and searched again"
-                    ),
-                    Ok(false) => {}
+                    Ok(done) => {
+                        confirmed.push((arr.id, arr_file.id));
+                        if done {
+                            info!(
+                                arr = %arr.name,
+                                path = %arr_file.path,
+                                "removed the Arr's record of a dead library link and searched again"
+                            );
+                        }
+                    }
                     Err(error) => warn!(
                         arr = %arr.name,
                         path = %arr_file.path,
                         reason = %error,
-                        "could not remove the Arr's record of a dead library link"
+                        "could not remove the Arr's record of a dead library link; it stays journaled"
                     ),
                 }
             }
+            if !confirmed.is_empty() {
+                let mut pending: Vec<DeadLinkNotice> =
+                    self.stored(DEAD_LINKS_KEY).await.unwrap_or_default();
+                pending.retain(|n| !confirmed.contains(&(n.arr, n.file.id)));
+                self.store(DEAD_LINKS_KEY, &pending).await;
+            }
         }
         Ok(())
+    }
+
+    /// Replays journaled Arr record removals from before a crash: the link is already
+    /// gone, so only telling the Arr is left. Failed or unknown ones stay journaled.
+    async fn replay_dead_link_notices(&self, settings: &Settings) {
+        let pending: Vec<DeadLinkNotice> = self.stored(DEAD_LINKS_KEY).await.unwrap_or_default();
+        if pending.is_empty() {
+            return;
+        }
+        info!(
+            count = pending.len(),
+            "replaying journaled dead-link removals"
+        );
+        let http = self.parts.discovery.http();
+        let arrs = crate::app::arr_instances(&settings.arr_instances);
+        let mut left = Vec::with_capacity(pending.len());
+        for notice in pending {
+            let Some(arr) = arrs.iter().find(|a| a.id == notice.arr) else {
+                warn!(
+                    arr = %notice.arr,
+                    path = %notice.file.path,
+                    reason = "the Arr is not configured anymore",
+                    "dropping a journaled dead-link notice"
+                );
+                continue;
+            };
+            match arr_library::replace_file(http, arr, &notice.file, &notice.ids).await {
+                Ok(_) => info!(
+                    arr = %arr.name,
+                    path = %notice.file.path,
+                    "replayed: removed the Arr's record of a dead library link and searched again"
+                ),
+                Err(error) => {
+                    warn!(
+                        arr = %arr.name,
+                        path = %notice.file.path,
+                        reason = %error,
+                        "could not replay a journaled dead-link removal; keeping it for the next run"
+                    );
+                    left.push(notice);
+                }
+            }
+        }
+        self.store(DEAD_LINKS_KEY, &left).await;
     }
 
     /// Removes completed downloads in categories no Arr owns that nothing has read for

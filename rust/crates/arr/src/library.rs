@@ -29,7 +29,7 @@ pub enum Media {
 }
 
 /// A library file with what a rescan would reset.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MediaFile {
     pub id: i64,
     pub path: String,
