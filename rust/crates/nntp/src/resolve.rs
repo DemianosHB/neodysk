@@ -25,13 +25,25 @@ pub(crate) async fn system(host: String) -> io::Result<Vec<SocketAddr>> {
     Ok(tokio::net::lookup_host((host.as_str(), 0)).await?.collect())
 }
 
-/// Lookups in flight, by host name.
-// ponytail: a resolver call that never returns still holds its blocking thread; past
-// `MAX_AGE` new callers only stop waiting on it. Upgrade path: a resolver with its own
-// timeout (e.g. an async DNS client) instead of the system's blocking call.
-#[derive(Default)]
+/// Upper bound on one lookup. The system resolver runs on a blocking thread and can
+/// hang (a broken NSS module); past this bound every caller gets its own error instead
+/// of waiting on the call forever.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Lookups in flight, by host name. Each lookup is bounded by `timeout`, so one that
+/// never returns fails its callers instead of holding them.
 pub(crate) struct Lookups {
     map: Map,
+    timeout: Duration,
+}
+
+impl Default for Lookups {
+    fn default() -> Self {
+        Self {
+            map: Map::default(),
+            timeout: LOOKUP_TIMEOUT,
+        }
+    }
 }
 
 /// Removes a lookup's entry when its task ends, even if it never ran, unless a newer
@@ -75,7 +87,7 @@ impl Lookups {
             return Ok(vec![SocketAddr::new(ip, port)]);
         }
         let slot = self.join(host, &lookup);
-        wait(slot, host, port, lookup).await
+        wait(slot, host, port, self.timeout, lookup).await
     }
 
     /// Subscribes to `host`'s lookup in flight, or starts one when there is none or it
@@ -100,13 +112,19 @@ impl Lookups {
             host: host.to_owned(),
             slot: slot.clone(),
         };
+        let timeout = self.timeout;
         let resolving = lookup(host.to_owned());
         tokio::spawn(async move {
             let started = Instant::now();
-            let outcome = resolving
-                .await
-                .map(Arc::from)
-                .map_err(|error| (error.kind(), error.to_string()));
+            let outcome = match tokio::time::timeout(timeout, resolving).await {
+                Ok(result) => result
+                    .map(Arc::from)
+                    .map_err(|error| (error.kind(), error.to_string())),
+                Err(_) => Err((
+                    io::ErrorKind::TimedOut,
+                    format!("resolving {} took over {:?}", remove.host, timeout),
+                )),
+            };
             tracing::debug!(
                 host = remove.host.as_str(),
                 ms = started.elapsed().as_millis(),
@@ -119,8 +137,15 @@ impl Lookups {
     }
 }
 
-/// Waits for `slot`'s answer; looks up directly if its task ended without one.
-async fn wait<L, F>(mut slot: Slot, host: &str, port: u16, lookup: L) -> io::Result<Vec<SocketAddr>>
+/// Waits for `slot`'s answer; looks up directly if its task ended without one. Both
+/// waits are bounded by `timeout`.
+async fn wait<L, F>(
+    mut slot: Slot,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+    lookup: L,
+) -> io::Result<Vec<SocketAddr>>
 where
     L: Fn(String) -> F,
     F: Future<Output = io::Result<Vec<SocketAddr>>>,
@@ -134,7 +159,15 @@ where
     let addrs = match answer {
         Some(Ok(addrs)) => addrs,
         Some(Err((kind, message))) => return Err(io::Error::new(kind, message)),
-        None => lookup(host.to_owned()).await?.into(),
+        None => match tokio::time::timeout(timeout, lookup(host.to_owned())).await {
+            Ok(result) => result?.into(),
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("resolving {host} took over {timeout:?}"),
+                ));
+            }
+        },
     };
     Ok(addrs
         .iter()
@@ -278,6 +311,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_stuck_lookup_times_out_for_every_waiter() {
+        let lookups = Lookups {
+            map: Map::default(),
+            timeout: Duration::from_millis(20),
+        };
+        let runs = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Notify::new());
+        let lookup = counting(&runs, Some(&gate));
+        let (a, b) = tokio::join!(
+            lookups.resolve("news.example", 563, &lookup),
+            lookups.resolve("news.example", 563, &lookup),
+        );
+        for error in [a.unwrap_err(), b.unwrap_err()] {
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        until_empty(&lookups).await;
+    }
+
+    #[tokio::test]
     async fn lookup_finishes_after_every_waiter_left() {
         let lookups = Lookups::default();
         let runs = Arc::new(AtomicUsize::new(0));
@@ -302,6 +355,7 @@ mod tests {
         let lookup = counting(&runs, None);
         let runtime = || {
             tokio::runtime::Builder::new_current_thread()
+                .enable_time()
                 .build()
                 .unwrap()
         };
@@ -311,7 +365,7 @@ mod tests {
         assert!(lock(&lookups.map).is_empty());
         assert_eq!(runs.load(Ordering::SeqCst), 0);
         let addrs = runtime()
-            .block_on(wait(slot, "news.example", 563, &lookup))
+            .block_on(wait(slot, "news.example", 563, LOOKUP_TIMEOUT, &lookup))
             .unwrap();
         assert_eq!(addrs, vec![SocketAddr::new(IP, 563)]);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
@@ -325,7 +379,9 @@ mod tests {
         let slot = lookups.join("news.example", &lookup);
         until_empty(&lookups).await;
         assert!(slot.has_changed().is_err(), "sender should be closed");
-        let addrs = wait(slot, "news.example", 563, &lookup).await.unwrap();
+        let addrs = wait(slot, "news.example", 563, LOOKUP_TIMEOUT, &lookup)
+            .await
+            .unwrap();
         assert_eq!(addrs, vec![SocketAddr::new(IP, 563)]);
         assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
@@ -360,7 +416,9 @@ mod tests {
         let new = lookups.join("news.example", &fresh);
         assert!(!new.same_channel(&old));
         old_gate.notify_one();
-        wait(old, "news.example", 563, &stuck).await.unwrap();
+        wait(old, "news.example", 563, LOOKUP_TIMEOUT, &stuck)
+            .await
+            .unwrap();
         tokio::task::yield_now().await;
         let joined = lookups.join("news.example", &fresh);
         assert!(
@@ -368,7 +426,9 @@ mod tests {
             "old cleanup removed the new lookup"
         );
         new_gate.notify_one();
-        wait(joined, "news.example", 563, &fresh).await.unwrap();
+        wait(joined, "news.example", 563, LOOKUP_TIMEOUT, &fresh)
+            .await
+            .unwrap();
         assert_eq!(runs.load(Ordering::SeqCst), 2);
         until_empty(&lookups).await;
     }
