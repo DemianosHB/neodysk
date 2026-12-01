@@ -1,5 +1,73 @@
 # Changelog
 
+## [2.0.2](https://github.com/DemianosHB/neodysk/compare/v2.0.1...v2.0.2) (2026-12-01)
+
+
+### Features
+
+* **vfs:** make the decoded-metadata cache size a performance setting ([f0ffedf](https://github.com/DemianosHB/neodysk/commit/f0ffedfeecd208015dad87a578447581a8328d62))
+
+
+### Bug Fixes
+
+* **arr:** cache the probed API version per instance and page larger queues further ([bd85faa](https://github.com/DemianosHB/neodysk/commit/bd85faaa5db77338ec8bdc63ac8cbef6a723a3c0))
+* **arr:** fewer API probes per operation and full reads of large Arr queues ([8a6713b](https://github.com/DemianosHB/neodysk/commit/8a6713bdca6cb1844f0aaf6306bf3e1167c5adf1))
+* **ci:** bump rust/version.txt via version-file, not extra-files ([7beaa33](https://github.com/DemianosHB/neodysk/commit/7beaa338bda4deadfbecbb53990ab39536b4a0d3))
+* **ci:** bump rust/version.txt via version-file, not extra-files ([b734636](https://github.com/DemianosHB/neodysk/commit/b7346366a76d3099e976c452c9adda5f458e1324))
+* **ci:** point release-please at the dotted .release-please-config.json ([cfc36d6](https://github.com/DemianosHB/neodysk/commit/cfc36d69b42c670d254facf8d7e32149f002e31f))
+* **ci:** point release-please at the dotted .release-please-config.json ([c104de4](https://github.com/DemianosHB/neodysk/commit/c104de44f1a7e2a738a7dc87151666e9383c2973))
+* **ci:** read issue number from gh issue create URL output ([4213c14](https://github.com/DemianosHB/neodysk/commit/4213c147a4e4418de8f1fb09d411661dcd04b65e))
+* **ci:** read issue number from gh issue create URL output ([6b5b274](https://github.com/DemianosHB/neodysk/commit/6b5b27419d57138cb9bd7e94b9eeeea14fb26d3e))
+* **ci:** run release-please-action v5 in its default manifest mode ([0a307e8](https://github.com/DemianosHB/neodysk/commit/0a307e80956524823b449ddad22951c8daf54877))
+* **ci:** run release-please-action v5 in its default manifest mode ([8ec7fee](https://github.com/DemianosHB/neodysk/commit/8ec7fee46c6eb8d592548302cbeb6a09c633d3ab))
+* **db:** batch history lookups and find never-checked files through the health index ([08e602d](https://github.com/DemianosHB/neodysk/commit/08e602d85159f80c976c92bb10cc52d14f74b4e9))
+* **db:** close the remaining ponytail gaps tracked in [#91](https://github.com/DemianosHB/neodysk/issues/91) ([2b248f2](https://github.com/DemianosHB/neodysk/commit/2b248f20b49a3c31a307230a760996bcf2867bfc))
+* **db:** lock search reservations per media with an advisory lock on PostgreSQL ([a741d8e](https://github.com/DemianosHB/neodysk/commit/a741d8e5845cc2cded3bbe9aa798de6a45ea6506))
+* **deps:** bump the cargo-minor-patch group with 8 updates (upstream [#1978](https://github.com/DemianosHB/neodysk/issues/1978)) ([01d9806](https://github.com/DemianosHB/neodysk/commit/01d98068852b7181d13c1bdb638b3b2e48fe53bc))
+* **deps:** bump the cargo-minor-patch group with 8 updates (upstream [#1978](https://github.com/DemianosHB/neodysk/issues/1978)) ([e7ad924](https://github.com/DemianosHB/neodysk/commit/e7ad924f4e88181d841742093a8a8a5d37c7ae5e))
+* **deps:** update curve25519-dalek to 5.1.0 and sha2 to 0.11.3 ([786a209](https://github.com/DemianosHB/neodysk/commit/786a2094ac5e94cd8473fdc8031632212cc1ebc5)), closes [#165](https://github.com/DemianosHB/neodysk/issues/165)
+* **health:** keep playback damage reports, re-analyze aging media and scale scan evidence with the memory budget ([21acab3](https://github.com/DemianosHB/neodysk/commit/21acab3e1bc43bc89c336a9fb0aeded693b62241))
+* **health:** merge playback-reported holes into the newest stored metadata ([774a6fc](https://github.com/DemianosHB/neodysk/commit/774a6fc24ade01dc4224d3e6444a1a6c51fe8aa3))
+* **health:** re-analyze a file's media as it ages, not only once ([5127402](https://github.com/DemianosHB/neodysk/commit/5127402cb8bbeb045c9d0f663725fc1eda523bba))
+* **health:** size the availability evidence cache from the scan's memory budget ([731ef84](https://github.com/DemianosHB/neodysk/commit/731ef84f022007fac6790207ca8632b2b9d090bc))
+* hung mounts, slow readers and crash windows no longer stall reads or maintenance ([9c1cc03](https://github.com/DemianosHB/neodysk/commit/9c1cc03cd459ebab4195018cd112d768195a3fe4))
+* **infinidysk:** close the runtime-stability ponytail markers from [#96](https://github.com/DemianosHB/neodysk/issues/96) ([66c454a](https://github.com/DemianosHB/neodysk/commit/66c454a04d92298dddb61b6889894de7cdb841d1))
+* **mount:** close the four ponytail gaps tracked in [#89](https://github.com/DemianosHB/neodysk/issues/89) ([076aaf4](https://github.com/DemianosHB/neodysk/commit/076aaf48c89a635dd95a3d5ae237439147cf1944))
+* **mount:** new and deleted files show in the mount immediately, and background limits apply from startup ([084ae57](https://github.com/DemianosHB/neodysk/commit/084ae57a1b11f014ae38223bf1a86a9f8a3b9947))
+* **nntp:** a provider that serves another post's article under a segment's id is recognised as a wrong copy ([b83ccb9](https://github.com/DemianosHB/neodysk/commit/b83ccb93096a1c708d19604b78845e6732eb3a27)), closes [#162](https://github.com/DemianosHB/neodysk/issues/162)
+* **nntp:** bound resolver lookups with their own timeout ([b8e4968](https://github.com/DemianosHB/neodysk/commit/b8e496802d2f4bf2b725866c5060ddfd95228a4e))
+* **nntp:** count requests that never reached a provider ([1ffa14a](https://github.com/DemianosHB/neodysk/commit/1ffa14ab165f1ba424c005ddde79d38ed597da43))
+* **nntp:** probe the remaining providers with STAT in parallel after a first miss ([ddbe904](https://github.com/DemianosHB/neodysk/commit/ddbe904020f1c2c16d33eb5ebc0c33856fdb289d))
+* **queue:** charge an article's declared size before its request is sent ([13ce3e7](https://github.com/DemianosHB/neodysk/commit/13ce3e72ea9d755fffea34a2d02ec1d7862ff30f))
+* **queue:** close the [#85](https://github.com/DemianosHB/neodysk/issues/85) ponytails in NZB parsing, import measurement, budgets and encrypted members ([09a5117](https://github.com/DemianosHB/neodysk/commit/09a5117925298e97dd8d0f511e95a343fe24b9dc))
+* **queue:** let the transport ticket carry the import's request slot ([9306001](https://github.com/DemianosHB/neodysk/commit/9306001a7ce9806b0ba774a8e292d413e9d95d51))
+* **queue:** map archives inside encrypted members through their decrypted volumes ([50873ea](https://github.com/DemianosHB/neodysk/commit/50873ea75060d7c1567943efa0d95e6a4db23c4d))
+* **queue:** measure unevenly split files listed out of order ([4f499c0](https://github.com/DemianosHB/neodysk/commit/4f499c062dd91bbfa7c5ac09599a38a3fadfa3fa))
+* **queue:** pin bzip2 0.5 for an allowed license ([173b1dc](https://github.com/DemianosHB/neodysk/commit/173b1dc3110ad06b96367a21ceb1d6c2ae46457d))
+* **queue:** read bzip2-compressed NZBs and honour their declared encoding ([92ec01c](https://github.com/DemianosHB/neodysk/commit/92ec01c2861f7ac795450216ab0377fa2f6348bd))
+* **queue:** report RAR4 for sets whose volumes detect as RAR4 at grouping ([580cd86](https://github.com/DemianosHB/neodysk/commit/580cd86569c242765cbd8ce166c9c6d757143e3f))
+* **queue:** size the repair layout headroom from the posted part total ([22920b1](https://github.com/DemianosHB/neodysk/commit/22920b14b74517baa44e5e601b4b26fda187812a))
+* **sab:** name an unnamed addurl job after the NZB's own meta name ([d758792](https://github.com/DemianosHB/neodysk/commit/d758792b98b05145b17a291adb53de68eb3b8eb5))
+* **sab:** unnamed addurl jobs get the NZB's own name instead of a timestamp ([4b8c068](https://github.com/DemianosHB/neodysk/commit/4b8c0682df78faaea06fae780829f73e8a8d4ac8))
+* **stream:** a provider's wrong-article copy is no longer played, joined or cached ([b396c40](https://github.com/DemianosHB/neodysk/commit/b396c408efd2b7fb23877195c35b44d3be8a4e1a))
+* **stream:** a segment no longer plays as another post's article when another provider has the right one ([9012cbf](https://github.com/DemianosHB/neodysk/commit/9012cbfe573d0890ec39ee23af7afcf63e42ea51)), closes [#164](https://github.com/DemianosHB/neodysk/issues/164)
+* **stream:** a wrong article kept in the segment cache is no longer played in place of the right one ([0dc2b4f](https://github.com/DemianosHB/neodysk/commit/0dc2b4f7e311f1d19e36f4dec89a373d278c96cc)), closes [#167](https://github.com/DemianosHB/neodysk/issues/167)
+* **stream:** drop orphaned doc comment left by the [#163](https://github.com/DemianosHB/neodysk/issues/163) port ([d2bcb64](https://github.com/DemianosHB/neodysk/commit/d2bcb64c5ec1c6f1a6111f02baba398c18c60025))
+* **stream:** playback no longer joins two providers' copies of a segment when the first one fails partway ([417e229](https://github.com/DemianosHB/neodysk/commit/417e2294f68cbcae141b5c8375a68eff80f9bfb4)), closes [#163](https://github.com/DemianosHB/neodysk/issues/163)
+* time out hung DNS lookups, probe failover providers in parallel and size repair layout headroom from the posted parts ([842eede](https://github.com/DemianosHB/neodysk/commit/842eedeeab644cde4a717e1971b9ddb4922f28e6))
+* **vfs:** fill stored archive-member gaps on the member's own packet grid ([bcf8c37](https://github.com/DemianosHB/neodysk/commit/bcf8c370f55cd88df922d0e8b684e01892393b65))
+* **vfs:** tune the metadata cache size, widen large-article read-ahead by default and fill stored archive-member gaps on their own grid ([3039936](https://github.com/DemianosHB/neodysk/commit/3039936d98e214899d15aac4189e5f182c0a11ec))
+* **webdav:** a paused or stuck player no longer keeps its read open forever ([5b1222f](https://github.com/DemianosHB/neodysk/commit/5b1222f15bd8b2f3f38f3296d7c90022987a4d04)), closes [#166](https://github.com/DemianosHB/neodysk/issues/166)
+
+
+### Performance Improvements
+
+* **stream:** disk-cache hits cost one lock and no blocking task per segment ([44b4bc5](https://github.com/DemianosHB/neodysk/commit/44b4bc556ba731dedff307567ab484c610f8f857))
+* **stream:** refresh a disk-cache file's mtime at most once a minute per hit ([1476b35](https://github.com/DemianosHB/neodysk/commit/1476b3531f61d3184296bbcde7c08c4b4bf5f1a4))
+* **vfs:** decrypt CryptReader batches in place without zero-fill ([22559c3](https://github.com/DemianosHB/neodysk/commit/22559c31661b21d6a9a8e0a8359d2dc4b4ff6616)), closes [#143](https://github.com/DemianosHB/neodysk/issues/143)
+* **vfs:** encrypted archive members stream with fewer copies per read ([7d14a89](https://github.com/DemianosHB/neodysk/commit/7d14a89ee86181bdec34f01763db03c05331e96f))
+* **vfs:** widen large-article read-ahead to twice the connections by default ([70c82b2](https://github.com/DemianosHB/neodysk/commit/70c82b2c0d936b853dc8c133004a7b0b8810f14f))
+
 ## [2.0.1](https://github.com/DemianosHB/neodysk/releases/tag/v2.0.1) (2026-11-30)
 
 ### Changes
