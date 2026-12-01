@@ -7,8 +7,9 @@ use serde_json::Value;
 use crate::{Api, Arr, Error, Profile, Session, fetch, request, send};
 
 const PAGE: usize = 200;
-/// ponytail: queues past 10,000 entries are read only in part; page further if one shows up.
-const MAX_PAGES: usize = 50;
+/// Hard ceiling on queued entries read in one pass, a memory guard; a short page ends the
+/// paging long before this.
+const MAX_PAGES: usize = 500;
 /// The header over per-file rejections when only part of a release imported; the
 /// rejections follow as their own entries.
 const PARTIAL: &str = "expected in this release were not imported or missing";

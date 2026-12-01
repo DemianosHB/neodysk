@@ -662,7 +662,7 @@ async fn missing_article_is_replaced_through_sonarr() {
             format!("GET /api/v3/history?downloadId={job}&eventType=3&pageSize=1000"),
             "GET /api/v3/episode/5".to_owned(),
             "GET /api/v3/episodefile/7".to_owned(),
-            "GET /api".to_owned(),
+            // The API version is probed once per instance, not per operation.
             "GET /api/v3/queue/details?episodeIds=5".to_owned(),
             format!("GET /api/v3/history?downloadId={job}&eventType=1&pageSize=1"),
             "POST /api/v3/history/failed/11".to_owned(),
@@ -1070,7 +1070,7 @@ async fn carried_over_file_without_a_download_is_replaced_by_search() {
             "GET /api",
             "GET /api/v3/episodefile/7",
             "GET /api/v3/episode?episodeFileId=7",
-            "GET /api",
+            // The API version is probed once per instance, not per operation.
             "GET /api/v3/queue/details?episodeIds=5",
             "DELETE /api/v3/episodefile/7",
             "POST /api/v3/command",
