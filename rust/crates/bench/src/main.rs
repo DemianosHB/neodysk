@@ -20,7 +20,7 @@ use infinidysk_core::trace::{Summary, Trace};
 use infinidysk_nntp::{
     Client, Credentials, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode,
 };
-use infinidysk_stream::{Layout, Segment, SegmentReader};
+use infinidysk_stream::{Cache, CacheConfig, DiskConfig, Layout, Segment, SegmentReader};
 use infinidysk_testkit::{Corpus, Impairment, LoopbackServer};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::runtime::{Builder, Runtime};
@@ -64,6 +64,8 @@ struct Scenario {
     prewarm: bool,
     /// Original suite's throughput baseline in MB/s.
     baseline_mbps: Option<f64>,
+    /// Serve every segment as a disk hit: memory cache off, the warmup fills the disk tier.
+    disk: bool,
 }
 
 const fn cold(name: &'static str, prewarm: bool, baseline_mbps: f64) -> Scenario {
@@ -78,6 +80,7 @@ const fn cold(name: &'static str, prewarm: bool, baseline_mbps: f64) -> Scenario
         warm: false,
         prewarm,
         baseline_mbps: Some(baseline_mbps),
+        disk: false,
     }
 }
 
@@ -114,6 +117,17 @@ const fn plain(
         warm: true,
         prewarm: true,
         baseline_mbps,
+        disk: false,
+    }
+}
+
+/// Every segment served as a disk hit: memory cache off, the warmup fills the disk tier.
+/// Paced so the warmup does not overrun the writer's queue and drop cache writes; the
+/// timed runs make no BODY commands, so pacing only slows the warmup.
+const fn disk_hit(name: &'static str) -> Scenario {
+    Scenario {
+        disk: true,
+        ..paced(name, 4, 20)
     }
 }
 
@@ -152,6 +166,7 @@ const SCENARIOS: &[Scenario] = &[
     paced("paced-256mib-w8", 8, 20),
     paced("paced-256mib-w4-4conn", 4, 4),
     paced("paced-256mib-w4-40conn", 4, 40),
+    disk_hit("disk-hit-256mib-w4"),
     plain("plain-http-like-w4", 8, 256 * KIB, 4, 4, 32, Some(359.673)),
     plain("profile-plain-http-like-w4", 64, 4 * MIB, 20, 4, 32, None),
     plain("sustained-plain-buffered-w1", 256, 4 * MIB, 20, 1, 16, None),
@@ -363,17 +378,51 @@ fn run(
     ))?;
     let port = server.addr().port();
     client_rt.block_on(async {
+        let cache = if scenario.disk {
+            let cache = Arc::new(Cache::new(false, 0));
+            let dir = std::env::temp_dir().join(format!(
+                "infinidysk-bench-disk-{}-{}",
+                std::process::id(),
+                scenario.name
+            ));
+            cache
+                .configure(&CacheConfig {
+                    memory_enabled: false,
+                    memory_bytes: 0,
+                    disk: Some(DiskConfig {
+                        dir,
+                        max_bytes: 2 * corpus.data.len() as u64,
+                        max_age: Duration::from_secs(3600),
+                    }),
+                })
+                .await;
+            Some(cache)
+        } else {
+            None
+        };
         // Warmup doubles as the correctness run.
         let warm = client(scenario, port)?;
         let (data, _) = read(
             scenario,
             Arc::clone(&warm),
             Arc::clone(layout),
+            cache.clone(),
             true,
             true,
             None,
         )
         .await?;
+        if let Some(cache) = &cache {
+            // The timed runs must hit the disk tier, so wait for the warmup's writes to land.
+            let want = corpus.articles.len() as u64;
+            tokio::time::timeout(Duration::from_secs(120), async {
+                while cache.stats().disk.is_none_or(|d| d.items < want) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .map_err(|_| "the disk tier did not fill during the warmup")?;
+        }
         let warm = scenario.warm.then_some(warm);
         let bodies_before = server.body_commands();
         let mut total = Timing::default();
@@ -389,6 +438,7 @@ fn run(
                 scenario,
                 client,
                 Arc::clone(layout),
+                cache.clone(),
                 scenario.prewarm,
                 false,
                 traced.clone(),
@@ -454,12 +504,17 @@ async fn read(
     scenario: &Scenario,
     client: Arc<Client>,
     layout: Arc<Layout>,
+    cache: Option<Arc<Cache>>,
     prewarm: bool,
     keep: bool,
     trace: Option<Arc<Trace>>,
 ) -> std::io::Result<(Vec<u8>, Timing)> {
     let start = Instant::now();
     let reader = SegmentReader::new(client, layout, scenario.prefetch()).with_prewarm(prewarm);
+    let reader = match cache {
+        Some(cache) => reader.with_cache(cache),
+        None => reader,
+    };
     let mut reader = match trace {
         Some(trace) => reader.with_trace(trace),
         None => reader,
