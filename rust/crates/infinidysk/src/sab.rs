@@ -402,6 +402,16 @@ fn get_config(ctx: &Ctx) -> Value {
 }
 
 /// SABnzbd's NZB naming: trimmed, no `.gz`, ending in `.nzb`, one path segment.
+/// The NZB's own meta `name` entry, when neither the request nor the served file named
+/// the job.
+fn nzb_meta_name(body: &[u8]) -> Option<String> {
+    let xml = infinidysk_queue::nzb::decompress(body).ok()?;
+    let nzb = infinidysk_queue::nzb::parse(&xml).ok()?;
+    nzb.meta("name")
+        .find(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+}
+
 pub(crate) fn nzb_file_name(raw: &str) -> Result<String, &'static str> {
     let name = raw.trim();
     let name = match name.len().checked_sub(3) {
@@ -481,13 +491,25 @@ async fn add_url(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
         out
     };
     let fetched = state.fetcher.fetch(url, policy).await;
-    // ponytail: with no name anywhere the job is named by time; reading the NZB's own
-    // `<meta type="name">` would do better if unnamed URLs turn up.
     let fallback = format!("Unnamed NZB {}", now_ms());
     let name = given
         .map(str::to_owned)
-        .or_else(|| fetched.as_ref().ok().and_then(|f| f.file_name.clone()))
-        .unwrap_or(fallback);
+        .or_else(|| fetched.as_ref().ok().and_then(|f| f.file_name.clone()));
+    let name = match name {
+        Some(name) => name,
+        // No name anywhere: the NZB's own meta name names the job.
+        None => match &fetched {
+            Ok(f) => {
+                let body = f.body.clone();
+                tokio::task::spawn_blocking(move || nzb_meta_name(&body))
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(fallback)
+            }
+            Err(_) => fallback,
+        },
+    };
     let file_name = nzb_file_name(&name).map_err(bad)?;
     // v1 `AddUrlRequest`: an NZB URL served by a configured indexer attributes the grab
     // to it (and counts a download hit), like the search-page "queue" action.
