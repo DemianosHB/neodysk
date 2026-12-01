@@ -18,11 +18,17 @@ use infinidysk_core::wait::Wait;
 use infinidysk_nntp::{Body, Client, Error, Expect, Progress, Workload};
 use quick_cache::sync::DefaultLifecycle;
 use quick_cache::{OptionsBuilder, Weighter};
+use tokio::sync::Notify;
+use tokio::time::{Instant, timeout_at};
 
 use crate::disk::{Disk, DiskStats, Posted};
 
 /// Typical article size, to size the cache's index up front.
 const TYPICAL_SEGMENT: u64 = 700 * 1024;
+
+/// Bytes a waiter may get ahead of the limit, as time at the limited rate; the same
+/// allowance a provider connection's limit gives.
+const BURST: Duration = Duration::from_millis(250);
 
 type Served = Result<Bytes, Arc<Error>>;
 type Fetched = Result<Entry, Arc<Error>>;
@@ -94,6 +100,78 @@ pub struct Cache {
     misses: AtomicU64,
     bypassed: AtomicU64,
     bytes_served: AtomicU64,
+    /// Global bandwidth limit over provider fetches through this cache.
+    scheduler: Scheduler,
+}
+
+/// The app-wide token bucket for provider fetches that go through the shared cache, so
+/// `FUSE` and `WebDAV` readers share one limit. Bytes are charged when a fetch lands; while
+/// the limit is set, background workloads (queue, health) wait for the debt to be paid
+/// off at the limited rate before their next fetch starts, so the limit throttles
+/// prefetch and background work before active reads, which never wait here. The
+/// connection-level limit still paces the reads themselves.
+struct Scheduler {
+    /// Bytes per second; 0 for no limit.
+    rate: AtomicU64,
+    /// When the bytes taken so far are paid off at `rate`.
+    paid_at: Mutex<Instant>,
+    changed: Notify,
+}
+
+impl Scheduler {
+    fn new() -> Self {
+        Self {
+            rate: AtomicU64::new(0),
+            paid_at: Mutex::new(Instant::now()),
+            changed: Notify::new(),
+        }
+    }
+
+    /// Applies at once, also to fetches already waiting; a new limit forgives the debt.
+    fn set_limit(&self, bytes_per_s: Option<u64>) {
+        let rate = bytes_per_s.unwrap_or(0);
+        if self.rate.swap(rate, Ordering::Relaxed) != rate {
+            *self.paid_at.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Charges `bytes` against the limit.
+    fn charge(&self, bytes: u64) {
+        let rate = self.rate.load(Ordering::Relaxed);
+        if rate == 0 {
+            return;
+        }
+        let nanos = u128::from(bytes) * 1_000_000_000 / u128::from(rate);
+        let cost = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
+        let mut paid_at = self.paid_at.lock().unwrap_or_else(PoisonError::into_inner);
+        *paid_at = (*paid_at).max(Instant::now()) + cost;
+    }
+
+    /// Waits until the bytes taken so far are paid off under the limit. Callers queue
+    /// in order.
+    async fn wait_background(&self) {
+        loop {
+            let changed = self.changed.notified();
+            let rate = self.rate.load(Ordering::Relaxed);
+            if rate == 0 {
+                return;
+            }
+            let now = Instant::now();
+            let ready = self
+                .paid_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .checked_sub(BURST);
+            let Some(ready) = ready.filter(|&ready| ready > now) else {
+                return;
+            };
+            // A new limit forgives the debt; wait again at the new rate.
+            if timeout_at(ready, changed).await.is_err() {
+                return;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -183,7 +261,14 @@ impl Cache {
             misses: AtomicU64::new(0),
             bypassed: AtomicU64::new(0),
             bytes_served: AtomicU64::new(0),
+            scheduler: Scheduler::new(),
         }
+    }
+
+    /// Sets the global bandwidth limit over provider fetches through this cache, in
+    /// bytes per second; `None` for no limit. Applies at once to waiting fetches.
+    pub fn set_bandwidth_limit(&self, bytes_per_s: Option<u64>) {
+        self.scheduler.set_limit(bytes_per_s);
     }
 
     /// Applies new settings to the running cache; disabling a tier drops what it holds
@@ -425,7 +510,7 @@ impl Cache {
         probe: Option<&Probe>,
         progress: Option<&Progress>,
     ) -> Fetched {
-        self.provided(message_id, expect, false, async {
+        self.provided(message_id, workload, expect, false, async {
             client
                 .provider_body_with(message_id, workload, probe, progress, expect)
                 .await
@@ -434,6 +519,7 @@ impl Cache {
     }
 
     /// Races a slow fetch from providers outside any shared flight, keeping the result.
+    /// A playback hedge is active reading: it never waits on the global limit.
     pub(crate) async fn hedge(
         &self,
         client: &Client,
@@ -442,23 +528,30 @@ impl Cache {
         probe: Option<&Probe>,
     ) -> Served {
         let fetched = self
-            .provided(message_id, expect, false, async {
+            .provided(message_id, Workload::Stream, expect, false, async {
                 client.provider_hedge(message_id, probe, expect).await
             })
             .await;
         fetched.map(|entry| entry.data)
     }
 
-    /// The body `request` gets from providers, kept for later readers.
+    /// The body `request` gets from providers, kept for later readers. Background
+    /// workloads wait out the global bandwidth limit first, so it throttles them
+    /// before active reads.
     async fn provided(
         &self,
         message_id: &str,
+        workload: Workload,
         expect: Option<Expect>,
         replace_disk: bool,
         request: impl Future<Output = Result<Body, Error>>,
     ) -> Fetched {
         self.misses.fetch_add(1, Ordering::Relaxed);
+        if workload != Workload::Stream {
+            self.scheduler.wait_background().await;
+        }
         let body = request.await.map_err(Arc::new)?;
+        self.scheduler.charge(body.data.len() as u64);
         let entry = Entry::new(&body);
         self.keep(message_id, &entry, expect.is_some(), replace_disk);
         Ok(entry)
@@ -534,7 +627,7 @@ impl Cache {
                 passed_over = true;
             }
             let body = cache
-                .provided(&landing.key, expect, passed_over, async {
+                .provided(&landing.key, workload, expect, passed_over, async {
                     client
                         .provider_body_with(
                             &landing.key,
@@ -603,6 +696,10 @@ struct Pause {
 #[cfg(test)]
 mod tests {
     use std::sync::{TryLockError, mpsc};
+    use std::time::Instant;
+
+    use infinidysk_nntp::{Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
+    use infinidysk_testkit::{Corpus, LoopbackServer};
 
     use super::*;
 
@@ -672,6 +769,128 @@ mod tests {
         assert!(cache.memory.get("<old@test>").is_none());
         cache.remember("<new@test>", entry(b"new"), false);
         assert!(cache.memory.get("<new@test>").is_some());
+    }
+
+    /// A loopback-backed client and cache; `rate` is the cache's global limit in bytes/s.
+    async fn loopback(rate: Option<u64>) -> (Arc<Client>, Arc<Cache>, Arc<Corpus>, LoopbackServer) {
+        const ARTICLE_SIZE: usize = 16 * 1024;
+        let corpus = Arc::new(Corpus::generate(1025, 4, ARTICLE_SIZE));
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let client = Arc::new(Client::new([Provider {
+            pool: Pool::new(
+                endpoint,
+                PoolConfig {
+                    max_connections: 2,
+                    pipeline_depth: 2,
+                    idle_timeout: Duration::from_secs(5),
+                    min_connections: 0,
+                },
+                Downloads::new(8),
+            )
+            .unwrap(),
+            key: "p0".to_owned(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let cache = Arc::new(Cache::new(true, 1 << 20));
+        cache.set_bandwidth_limit(rate);
+        (client, cache, corpus, server)
+    }
+
+    #[tokio::test]
+    async fn the_global_limit_throttles_background_before_active_reads() {
+        // One 16,384-byte article at 16,000 bytes/s costs about 1 s of debt.
+        let (client, cache, corpus, _server) = loopback(Some(16_000)).await;
+        let first = &corpus.articles[0].message_id;
+        let second = &corpus.articles[1].message_id;
+
+        // An active read pays into the bucket but never waits on it.
+        let started = Instant::now();
+        cache
+            .body(&client, first, Workload::Stream, None, None, None)
+            .await
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_millis(400));
+
+        // The same read as playback again stays fast while the debt is outstanding.
+        let started = Instant::now();
+        cache
+            .body(&client, second, Workload::Stream, None, None, None)
+            .await
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "active reads are not throttled by the scheduler: {:?}",
+            started.elapsed()
+        );
+
+        // A background read of a segment not yet cached waits out the debt
+        // (two articles at 16,000 bytes/s, minus the 250 ms burst).
+        let started = Instant::now();
+        cache
+            .body(
+                &client,
+                &corpus.articles[2].message_id,
+                Workload::Health,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            started.elapsed() >= Duration::from_millis(400),
+            "background waits behind the limit: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn lifting_the_global_limit_lets_waiting_background_fetches_through() {
+        let (client, cache, corpus, _server) = loopback(Some(1)).await;
+        let id = &corpus.articles[0].message_id;
+        let background_id = corpus.articles[1].message_id.clone();
+        cache
+            .body(&client, id, Workload::Stream, None, None, None)
+            .await
+            .unwrap();
+        let waiting = tokio::spawn({
+            let (client, cache, id) = (Arc::clone(&client), Arc::clone(&cache), background_id);
+            async move {
+                cache
+                    .body(&client, &id, Workload::Queue, None, None, None)
+                    .await
+            }
+        });
+        // The background fetch counts as a miss before it waits on the limit.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while cache.stats().misses < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the background fetch starts");
+        assert!(
+            !waiting.is_finished(),
+            "background waits at the 1 byte/s limit"
+        );
+        cache.set_bandwidth_limit(None);
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the limit lift wakes the waiting background fetch")
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

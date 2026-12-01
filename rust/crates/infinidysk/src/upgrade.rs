@@ -19,7 +19,7 @@ use base64::engine::general_purpose::STANDARD;
 use infinidysk_db::Db;
 use infinidysk_import::{ArrKind, Config, ProviderKind, Source};
 use infinidysk_indexer::models::IndexerConfig;
-use infinidysk_nntp::{Bandwidth, Client, catalog};
+use infinidysk_nntp::{Bandwidth, Client, Connections, catalog};
 use infinidysk_search::profile::ProfileConfig;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -1253,6 +1253,7 @@ async fn import_with_progress(
         &Arc::new(Bandwidth::new(crate::app::download_limit(
             &upgrade.settings,
         ))),
+        &Connections::new(upgrade.settings.network.max_connections.map(usize::from)),
     )?);
     let imports = &upgrade.settings.imports;
     let storage_root = match imports.strategy {

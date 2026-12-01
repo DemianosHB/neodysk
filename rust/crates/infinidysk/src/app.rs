@@ -18,8 +18,8 @@ use infinidysk_health::{
     Arr, Health, Profile, Settings as HealthSettings, UnownedAction, Unverified,
 };
 use infinidysk_nntp::{
-    Articles, Bandwidth, Client, Credentials, Downloads, Endpoint, Pool, PoolConfig, Provider,
-    TlsMode, Workload,
+    Articles, Bandwidth, Client, Connections, Credentials, Downloads, Endpoint, Pool, PoolConfig,
+    Provider, TlsMode, Workload,
 };
 use infinidysk_queue::Queue;
 use infinidysk_queue::import::{self, Output, Verifier};
@@ -319,10 +319,12 @@ pub async fn serve(
         tokio::spawn(async move { quotas.run(cancel).await })
     };
     let bandwidth = Arc::new(Bandwidth::new(download_limit(&settings)));
+    let connections = Connections::new(settings.network.max_connections.map(usize::from));
     let client = Arc::new(Client::new(providers(
         &settings.providers,
         &quotas,
         &bandwidth,
+        &connections,
     )?));
     let repairs = crate::repair::install(&client, db.clone(), boot.config_dir.join("repairs"));
     repairs
@@ -367,6 +369,7 @@ pub async fn serve(
         u64::from(tuning.memory_cache_mb) * MB,
     ));
     cache.configure(&cache_config(&tuning)).await;
+    cache.set_bandwidth_limit(download_limit(&settings));
     {
         // Imports read a release's first segments; playback usually starts there. A
         // stream's abandoned read-ahead arrives anyway, and seeks often come back to it.
@@ -576,6 +579,7 @@ pub async fn serve(
         providers: Mutex::new(settings.providers.clone()),
         quotas,
         bandwidth,
+        connections,
         cleanup,
         mount_dir: settings.mount.dir.clone(),
         fuse: settings.mount.fuse,
@@ -1070,6 +1074,7 @@ pub struct Live {
     providers: Mutex<Vec<config::Provider>>,
     quotas: Arc<Quotas>,
     bandwidth: Arc<Bandwidth>,
+    connections: Arc<Connections>,
     /// Wakes the cleanup after a retention change.
     cleanup: Arc<Notify>,
     /// What FUSE mounted; changing it needs a restart.
@@ -1091,6 +1096,9 @@ impl Live {
     pub async fn apply(&self, settings: &Settings) -> anyhow::Result<()> {
         self.quotas.configure(&settings.providers);
         self.bandwidth.set_limit(download_limit(settings));
+        self.connections
+            .set_cap(settings.network.max_connections.map(usize::from));
+        self.cache.set_bandwidth_limit(download_limit(settings));
         {
             // Quota edits apply through the shared usage counters, without new pools.
             let pools = |providers: &[config::Provider]| -> Vec<config::Provider> {
@@ -1111,6 +1119,7 @@ impl Live {
                     &settings.providers,
                     &self.quotas,
                     &self.bandwidth,
+                    &self.connections,
                 )?);
                 current.clone_from(&settings.providers);
                 drop(current);
@@ -1277,6 +1286,7 @@ pub(crate) fn providers(
     providers: &[config::Provider],
     quotas: &Quotas,
     bandwidth: &Arc<Bandwidth>,
+    connections: &Arc<Connections>,
 ) -> anyhow::Result<Vec<Provider>> {
     let enabled: Vec<_> = providers.iter().filter(|p| p.enabled).collect();
     let primary = enabled.iter().map(|p| p.priority).min();
@@ -1314,7 +1324,8 @@ pub(crate) fn providers(
                     config,
                     Arc::clone(&downloads),
                 )?
-                .with_weight_large(weight_large),
+                .with_weight_large(weight_large)
+                .with_connections(Arc::clone(connections)),
                 key: p.id.to_string(),
                 name: if p.name.is_empty() {
                     p.hostname.clone()

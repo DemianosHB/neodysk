@@ -48,6 +48,8 @@ export function PerformanceSettings({
   onChange,
   limit,
   onLimit,
+  connections,
+  onConnections,
 }: {
   value: Perf;
   locked: (path: string) => boolean;
@@ -57,6 +59,9 @@ export function PerformanceSettings({
   /** `network.download_limit_mb_per_s`; null is unlimited. */
   limit: number | null;
   onLimit: (value: number | null) => void;
+  /** `network.max_connections`; null is no global cap. */
+  connections: number | null;
+  onConnections: (value: number | null) => void;
 }) {
   const dir = value.disk_cache_dir;
   const view = useQuery({
@@ -242,6 +247,36 @@ export function PerformanceSettings({
         )}
       </SettingsPanel>
 
+      <SettingsPanel title="Provider connections">
+        <Toggle
+          id="connection-cap"
+          label={
+            <>
+              Cap total provider connections
+              <Locked locked={locked("network.max_connections")} />
+            </>
+          }
+          hint="Caps the connections to all your Usenet providers together. Each provider's own connection limit still applies on top; playback keeps a slot ahead of imports and health checks."
+          disabled={locked("network.max_connections")}
+          checked={connections != null}
+          onChange={(on) => onConnections(on ? DEFAULT_CONNECTION_CAP : null)}
+        />
+        {connections != null && (
+          <NumberField
+            id="connection-cap-count"
+            label="Total connections"
+            unit="connections"
+            value={connections}
+            min={1}
+            max={65535}
+            disabled={locked("network.max_connections")}
+            hint="Across every provider. Per-provider limits still apply on top."
+            error={invalid("network.max_connections")}
+            onChange={onConnections}
+          />
+        )}
+      </SettingsPanel>
+
       <AdvancedSettings>
         <SettingsPanel>
           <PowerSlider
@@ -296,6 +331,8 @@ export function PerformanceSettings({
 /** 25, 50, 75, 100 and 200% of a gigabit connection, in MB/s. */
 const DOWNLOAD_LIMIT_STOPS = [31, 63, 94, 125, 250];
 const DEFAULT_DOWNLOAD_LIMIT = 63;
+/** Enough for several providers at their usual limits, and headroom for playback. */
+const DEFAULT_CONNECTION_CAP = 20;
 
 function DownloadLimit({ value, disabled, onChange }: { value: number; disabled: boolean; onChange: (value: number) => void }) {
   const at = DOWNLOAD_LIMIT_STOPS.findIndex((v) => v >= value);
