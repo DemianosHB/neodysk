@@ -287,6 +287,36 @@ async fn addurl_follows_redirects_and_records_failures() {
     }
 }
 
+#[tokio::test]
+async fn an_unnamed_addurl_takes_the_nzbs_own_meta_name() {
+    use axum::routing::get as route;
+
+    const NAMED_NZB: &str = r#"<?xml version="1.0"?><nzb><head><meta type="name">Meta Named Job</meta></head><file poster="p" date="0" subject="a.mkv"><groups><group>a.b</group></groups><segments><segment bytes="100" number="1">a@b</segment></segments></file></nzb>"#;
+    let indexer = Router::new().route("/get", route(|| async { NAMED_NZB }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, indexer).await });
+    // The test indexer runs on loopback, which needs the explicit opt-in.
+    let (app, db) = setup_with(&[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")]).await;
+
+    // No nzbname, and the URL path carries no .nzb file name either.
+    let (code, body) = send(
+        &app,
+        get(&format!("mode=addurl&name={base}/get&apikey=key")),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let queued = db.queue().await.unwrap();
+    assert_eq!(
+        (
+            queued.len(),
+            queued[0].file_name.as_str(),
+            queued[0].job_name.as_str()
+        ),
+        (1, "Meta Named Job.nzb", "Meta Named Job")
+    );
+}
+
 /// The failure reason an `addurl` job lands in history with.
 async fn addurl_failure(app: &Router, db: &Db, url: &str) -> String {
     let (code, body) = send(app, get(&format!("mode=addurl&name={url}&apikey=key"))).await;
