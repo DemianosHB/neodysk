@@ -131,26 +131,22 @@ async fn sonarr_v5_is_spoken_to_through_its_v5_api() {
     let page = "page=1&pageSize=200&includeUnknownSeriesItems=true\
                 &includeUnknownMovieItems=true&includeUnknownArtistItems=true\
                 &includeUnknownAuthorItems=true";
+    // The API version is probed once per instance, not once per operation.
     assert_eq!(
         calls,
         [
             "GET /sonarr/api".to_owned(),
             format!("GET /sonarr/api/v5/queue?{page}"),
-            "GET /sonarr/api".to_owned(),
             "DELETE /sonarr/api/v5/queue/7?removalMethod=removeFromClient\
              &blocklistMethod=blocklistAndSearch&message=Import+blocked%3A+sample"
                 .to_owned(),
-            "GET /sonarr/api".to_owned(),
             "DELETE /sonarr/api/v5/queue/7?removalMethod=removeFromClient\
              &blocklistMethod=blocklistOnly&message=Import+blocked%3A+sample"
                 .to_owned(),
-            "GET /sonarr/api".to_owned(),
             "DELETE /sonarr/api/v5/queue/7?removalMethod=removeFromClient\
              &blocklistMethod=doNotBlocklist"
                 .to_owned(),
-            "GET /sonarr/api".to_owned(),
             "POST /sonarr/api/v5/command".to_owned(),
-            "GET /sonarr/api".to_owned(),
             "GET /sonarr/api/v5/connection".to_owned(),
             "PUT /sonarr/api/v5/connection/4?skipTesting=true&skipValidation=warnings".to_owned(),
         ]
@@ -174,13 +170,13 @@ async fn sonarr_v4_and_older_keep_the_v3_api() {
             password: "p",
         };
         webhook::register(&http, &arr, &hook).await.unwrap();
+        // Each loop iteration is a fresh server (a fresh URL), so it probes the API once.
         assert_eq!(
             calls(&log),
             [
                 "GET /sonarr/api",
                 "DELETE /sonarr/api/v3/queue/7?removeFromClient=true&blocklist=true\
                  &skipRedownload=false",
-                "GET /sonarr/api",
                 "GET /sonarr/api/v3/notification",
                 "PUT /sonarr/api/v3/notification/4?forceSave=true",
             ]

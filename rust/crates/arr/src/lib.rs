@@ -7,7 +7,9 @@ pub mod queue;
 mod repair;
 pub mod webhook;
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use infinidysk_core::media::Kind;
 use reqwest::{Method, RequestBuilder};
@@ -379,13 +381,45 @@ struct ApiInfo {
     deprecated: Vec<String>,
 }
 
-/// The newest API both sides speak, from Sonarr's `GET /api`. Without that answer it is a
-/// Sonarr that only has v3.
-// ponytail: one extra request per operation; cache it per instance if that ever shows up.
+/// A probed API version and when it was probed.
+type ProbedApi = (Api, Instant);
+
+/// API version per instance URL, probed once and reused for [`API_VERSION_TTL`], so an
+/// operation no longer pays an extra `GET /api` and an upgraded Arr is picked up without
+/// a restart.
+static API_VERSIONS: LazyLock<Mutex<HashMap<(Uuid, String), ProbedApi>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// How long a probed API version is reused before it is probed again.
+const API_VERSION_TTL: Duration = Duration::from_secs(3600);
+
+fn api_cache() -> MutexGuard<'static, HashMap<(Uuid, String), ProbedApi>> {
+    API_VERSIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The instance's API version, probing Sonarr once per [`API_VERSION_TTL`].
 async fn api(http: &reqwest::Client, arr: &Arr) -> Result<Api, Error> {
     if arr.profile != Profile::Sonarr {
         return Ok(Api::Classic);
     }
+    let key = (arr.id, arr.url.clone());
+    {
+        let mut cache = api_cache();
+        if let Some(&(api, at)) = cache.get(&key) {
+            if at.elapsed() < API_VERSION_TTL {
+                return Ok(api);
+            }
+            cache.remove(&key);
+        }
+    }
+    let probed = probe_api(http, arr).await?;
+    api_cache().insert(key, (probed, Instant::now()));
+    Ok(probed)
+}
+
+/// The newest API both sides speak, from Sonarr's `GET /api`. Without that answer it is a
+/// Sonarr that only has v3.
+async fn probe_api(http: &reqwest::Client, arr: &Arr) -> Result<Api, Error> {
     let response = match accepted(request(http, arr, Method::GET, "api")).await {
         Err(Error::Rejected {
             status: reqwest::StatusCode::NOT_FOUND,
