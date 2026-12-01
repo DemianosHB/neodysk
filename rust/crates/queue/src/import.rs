@@ -327,16 +327,14 @@ struct Volume {
     crypt: Option<Crypt>,
 }
 
-/// One import's access to the providers.
-// ponytail: the budget is per attempt; requests of a cancelled attempt that are still
-// draining do not count against the next one. Carry the slot in the transport ticket if
-// that overshoot ever matters.
+/// One import's access to the providers. A request's budget slot is the download permit
+/// its transport ticket carries, so a cancelled attempt's draining requests keep their
+/// slots and count against the next attempt.
 struct Job {
     client: Arc<Client>,
     source: Option<(BlobId, i64)>,
     /// A PAR2 repair may follow; an inner NZB has one but no `source`.
     repair: bool,
-    requests: Semaphore,
     progress: Arc<Progress>,
     /// Extra filename globs to drop.
     blocklist: Vec<String>,
@@ -347,7 +345,7 @@ struct Job {
     password: Option<String>,
     /// Keys derived from `password`, once per KDF: volumes of a set share one salt.
     keys: Mutex<HashMap<Kdf, Arc<tokio::sync::OnceCell<Derived>>>>,
-    /// Request time by what it waited on; `budget` is a slot of [`CONCURRENCY`].
+    /// Request time by what it waited on.
     waits: Mutex<Causes>,
     /// Set for a dry run: the inspection's budget and what the planner saw.
     inspection: Option<Arc<inspect::Run>>,
@@ -362,8 +360,10 @@ impl Job {
         self.bodies.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes a request slot, traced from now until [`Job::done`].
-    async fn slot(&self) -> (Option<tokio::sync::SemaphorePermit<'_>>, Probe) {
+    /// Traces a request from now until [`Job::done`]. Its slot is taken by the transport
+    /// ticket inside the client, not here, so it outlives a cancelled attempt while the
+    /// request drains.
+    fn slot() -> Probe {
         let probe = Probe {
             trace: Some(Arc::new(Trace::new(REQUEST_EVENTS))),
             wait: None,
@@ -373,9 +373,8 @@ impl Job {
             size: 0,
         };
         probe.step(trace::Step::Queued);
-        let slot = self.requests.acquire().await.ok();
         probe.step(trace::Step::Budgeted);
-        (slot, probe)
+        probe
     }
 
     fn done(&self, probe: &Probe) {
@@ -394,7 +393,7 @@ impl Job {
 impl Articles for Job {
     fn stat<'a>(&'a self, id: &'a str) -> ArticleFuture<'a, ()> {
         Box::pin(async move {
-            let (_slot, probe) = self.slot().await;
+            let probe = Self::slot();
             self.progress.request();
             let found = self.client.stat(id, Workload::Queue, Some(&probe)).await;
             self.progress.answer();
@@ -413,7 +412,7 @@ impl Articles for Job {
             {
                 return Ok(data.clone());
             }
-            let (_slot, probe) = self.slot().await;
+            let probe = Self::slot();
             self.progress.request();
             let body = async {
                 if let Some(body) = self.client.repaired(id, begin).await? {
@@ -449,7 +448,7 @@ impl Articles for Job {
             if self.source != Some((key.nzb, key.generation)) {
                 return Err(infinidysk_nntp::Error::NotFound);
             }
-            let (_slot, probe) = self.slot().await;
+            let probe = Self::slot();
             self.progress.request();
             let body = self.client.repaired_omitted(key).await;
             self.progress.answer();
@@ -475,7 +474,6 @@ fn job(
         client: Arc::clone(client),
         source,
         repair,
-        requests: Semaphore::new(CONCURRENCY),
         progress,
         blocklist: rules.blocklist.clone(),
         bodies: Mutex::default(),
@@ -913,7 +911,7 @@ where
 /// article for another part of the posted file counts as corrupt.
 async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, Error> {
     use infinidysk_nntp::Error as E;
-    let (_slot, probe) = job.slot().await;
+    let probe = Job::slot();
     // After the slot: only the requests in flight can pass the budget.
     job.charge()?;
     job.charge_declared(id)?;
@@ -948,7 +946,7 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
 /// `begin`, an article for another part of the posted file counts as corrupt.
 async fn fetch_head(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, Error> {
     use infinidysk_nntp::Error as E;
-    let (_slot, probe) = job.slot().await;
+    let probe = Job::slot();
     // After the slot: only the requests in flight can pass the budget.
     job.charge()?;
     job.progress.request();
@@ -972,7 +970,7 @@ async fn fetch_head(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Bo
 /// Whether any provider has the article; inconclusive answers are retried.
 async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
     use infinidysk_nntp::Error as E;
-    let (_slot, probe) = job.slot().await;
+    let probe = Job::slot();
     let mut attempt = 0;
     let found = loop {
         job.progress.request();
@@ -2495,7 +2493,6 @@ mod tests {
             source: Some((nzb, 0)),
             repair: true,
             inspection: None,
-            requests: Semaphore::new(CONCURRENCY),
             progress: Arc::new(Progress::default()),
             blocklist: vec![],
             bodies: Mutex::default(),
@@ -2628,7 +2625,6 @@ mod tests {
             client: Arc::new(client),
             source: None,
             repair: false,
-            requests: Semaphore::new(CONCURRENCY),
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             bodies: Mutex::default(),
@@ -2660,7 +2656,8 @@ mod tests {
         assert!(matches!(&error, Error::Missing(_)), "{error}");
         assert_eq!(error.to_string(), missing("media.mkv").to_string());
         let issued = job.progress.issued.load(Ordering::Relaxed);
-        assert!(issued > 0 && issued <= CONCURRENCY as u64, "{issued}");
+        // Bounded by the download permits the transport tickets carry, not a per-attempt slot.
+        assert!(issued > 0 && issued <= 32, "{issued}");
     }
 
     #[tokio::test]
@@ -2669,7 +2666,6 @@ mod tests {
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
-            requests: Semaphore::new(CONCURRENCY),
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             bodies: Mutex::default(),
@@ -2713,7 +2709,6 @@ mod tests {
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
-            requests: Semaphore::new(CONCURRENCY),
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             bodies: Mutex::default(),
