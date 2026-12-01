@@ -1,24 +1,35 @@
 //! A mount's checked inode invalidation, called while item writers hold admission.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io;
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
 use infinidysk_core::ItemId;
-use infinidysk_vfs::{ArmedWrites, WriteLease};
+use infinidysk_vfs::{ArmedWrites, ListingChange, WriteLease};
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
+use tracing::debug;
 
-use super::{Handle, Inode, Inodes, lock};
+use super::{Handle, Inode, Inodes, ROOT, lock};
 
 type Invalidate = Box<dyn Fn(Inode) -> BoxFuture<'static, io::Result<()>> + Send + Sync>;
+type InvalidateEntry =
+    Box<dyn Fn(Inode, OsString) -> BoxFuture<'static, io::Result<()>> + Send + Sync>;
 type Handles = Arc<Mutex<std::collections::HashMap<u64, Handle>>>;
+
+/// Top-level entries a tree-wide listing change touches, by name under the root.
+const TREE_TOP: [&str; 3] = ["content", "completed-symlinks", ".ids"];
 
 struct Mounted {
     send: Invalidate,
+    send_entry: InvalidateEntry,
     inodes: Arc<Mutex<Inodes>>,
     handles: Handles,
     stopping: CancellationToken,
+    /// Cancelled when this session ends or a remount replaces it.
+    stopped: CancellationToken,
 }
 
 /// One built-in mount, including remounts. An unavailable notifier never succeeds.
@@ -40,27 +51,36 @@ impl Invalidator {
     pub(super) fn ready(
         &self,
         notify: infinidysk_fuse::notify::Notify,
+        listings: broadcast::Receiver<ListingChange>,
         inodes: Arc<Mutex<Inodes>>,
         handles: Handles,
         stopping: CancellationToken,
     ) {
-        *lock(&self.mounted) = Some(Arc::new(Mounted {
+        let entry_notify = notify.clone();
+        let mounted = Arc::new(Mounted {
             send: Box::new(move |inode| {
                 let notify = notify.clone();
                 Box::pin(async move { notify.invalid_inode(inode, 0, 0).await })
             }),
+            send_entry: Box::new(move |parent, name| {
+                let notify = entry_notify.clone();
+                Box::pin(async move { notify.invalid_entry(parent, name).await })
+            }),
             inodes,
             handles,
-            stopping,
-        }));
+            stopping: stopping.clone(),
+            stopped: CancellationToken::new(),
+        });
+        *lock(&self.mounted) = Some(Arc::clone(&mounted));
+        tokio::spawn(watch_entries(mounted, listings, stopping));
     }
 
     pub(super) fn stopped(&self, inodes: &Arc<Mutex<Inodes>>) {
         let mut mounted = lock(&self.mounted);
-        if mounted
-            .as_ref()
-            .is_some_and(|mount| Arc::ptr_eq(&mount.inodes, inodes))
+        if let Some(mount) = mounted.as_ref()
+            && Arc::ptr_eq(&mount.inodes, inodes)
         {
+            mount.stopped.cancel();
             *mounted = None;
         }
     }
@@ -141,6 +161,78 @@ fn current(registry: &Invalidator, mounted: &Arc<Mounted>) -> io::Result<()> {
     Ok(())
 }
 
+/// Invalidates kernel entries when a listing changes, so imports and deletions show up
+/// without waiting out the entry TTL. Runs per session in the background, outside
+/// request handlers and locks; invalidating a directory entry drops its cached subtree.
+async fn watch_entries(
+    mounted: Arc<Mounted>,
+    mut listings: broadcast::Receiver<ListingChange>,
+    stopping: CancellationToken,
+) {
+    loop {
+        let change = tokio::select! {
+            () = mounted.stopped.cancelled() => return,
+            () = stopping.cancelled() => return,
+            change = listings.recv() => change,
+        };
+        let entries: Vec<(Inode, OsString)> = match change {
+            Ok(ListingChange::Nzbs) => vec![(ROOT, OsString::from("nzbs"))],
+            Ok(ListingChange::Completed) => vec![(ROOT, OsString::from("completed-symlinks"))],
+            Ok(ListingChange::Tree) => TREE_TOP
+                .iter()
+                .map(|name| (ROOT, OsString::from(*name)))
+                .collect(),
+            Err(broadcast::error::RecvError::Lagged(_)) => TREE_TOP
+                .iter()
+                .copied()
+                .chain(["nzbs"])
+                .map(|name| (ROOT, OsString::from(name)))
+                .collect(),
+            Ok(ListingChange::Items(items)) => {
+                let table = lock(&mounted.inodes);
+                items
+                    .iter()
+                    .filter_map(|(path, _)| entry_for(path, &table))
+                    .collect()
+            }
+            Ok(ListingChange::Link(path)) => {
+                let mut entries = {
+                    let table = lock(&mounted.inodes);
+                    entry_for(&path, &table).into_iter().collect::<Vec<_>>()
+                };
+                // The deleted link also lived under `/completed-symlinks`, whose mount
+                // path the content path does not reveal.
+                entries.push((ROOT, OsString::from("completed-symlinks")));
+                entries
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        for (parent, name) in entries {
+            if mounted.stopped.is_cancelled() || stopping.is_cancelled() {
+                return;
+            }
+            // An entry the kernel never cached has nothing to invalidate.
+            if let Err(error) = (mounted.send_entry)(parent, name.clone()).await
+                && error.raw_os_error() != Some(nix::libc::ENOENT)
+            {
+                debug!(parent, name = %name.to_string_lossy(), reason = %error, "FUSE entry invalidation failed");
+            }
+        }
+    }
+}
+
+/// The kernel entry a changed mount `path` lives under: its parent's inode and its name.
+/// `None` when the parent was never looked up, so the kernel cannot hold the entry.
+fn entry_for(path: &str, table: &Inodes) -> Option<(Inode, OsString)> {
+    let (parent, name) = path.rsplit_once('/')?;
+    if name.is_empty() {
+        return None;
+    }
+    let parent = if parent.is_empty() { "/" } else { parent };
+    let ino = *table.by_path.get(parent)?;
+    Some((ino, OsString::from(name)))
+}
+
 impl Mounted {
     fn aliases(&self, items: &BTreeSet<ItemId>) -> BTreeSet<Inode> {
         let mut aliases: BTreeSet<_> = lock(&self.inodes)
@@ -187,6 +279,7 @@ mod tests {
     fn mounted(send: Invalidate, item: ItemId, vfs: &Vfs) -> Arc<Mounted> {
         Arc::new(Mounted {
             send,
+            send_entry: Box::new(|_, _| Box::pin(async { Ok(()) })),
             inodes: Arc::new(Mutex::new(Inodes {
                 next: 40,
                 by_ino: std::collections::HashMap::new(),
@@ -200,7 +293,90 @@ mod tests {
             })),
             handles: Arc::default(),
             stopping: CancellationToken::new(),
+            stopped: CancellationToken::new(),
         })
+    }
+
+    #[tokio::test]
+    async fn listing_changes_invalidate_the_changed_entries() {
+        let (tx, rx) = broadcast::channel(16);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mount = Arc::new(Mounted {
+            send: Box::new(|_| Box::pin(async { Ok(()) })),
+            send_entry: Box::new({
+                let calls = Arc::clone(&calls);
+                move |parent, name| {
+                    let calls = Arc::clone(&calls);
+                    Box::pin(async move {
+                        lock(&calls).push((parent, name.to_string_lossy().into_owned()));
+                        Ok(())
+                    })
+                }
+            }),
+            inodes: Arc::new(Mutex::new(Inodes {
+                next: 40,
+                by_ino: std::collections::HashMap::from([
+                    (ROOT, ("/".into(), 1)),
+                    (7, ("/content/tv".into(), 1)),
+                ]),
+                by_path: std::collections::HashMap::from([
+                    ("/".into(), ROOT),
+                    ("/content/tv".into(), 7),
+                ]),
+                owners: std::collections::HashMap::default(),
+            })),
+            handles: Arc::default(),
+            stopping: CancellationToken::new(),
+            stopped: CancellationToken::new(),
+        });
+        let task = tokio::spawn(watch_entries(
+            Arc::clone(&mount),
+            rx,
+            CancellationToken::new(),
+        ));
+        tx.send(ListingChange::Items(
+            vec![("/content/tv/new file".to_owned(), None)].into(),
+        ))
+        .unwrap();
+        tx.send(ListingChange::Nzbs).unwrap();
+        tx.send(ListingChange::Tree).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while lock(&calls).len() < 5 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "entries were not invalidated: {:?}",
+                *lock(&calls)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        mount.stopped.cancel();
+        task.await.unwrap();
+        assert_eq!(
+            *lock(&calls),
+            [
+                (7, "new file".to_owned()),
+                (ROOT, "nzbs".to_owned()),
+                (ROOT, "content".to_owned()),
+                (ROOT, "completed-symlinks".to_owned()),
+                (ROOT, ".ids".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn entry_for_maps_a_changed_path_to_its_parents_entry() {
+        let table = Inodes {
+            next: 40,
+            by_ino: std::collections::HashMap::from([(ROOT, ("/".into(), 1))]),
+            by_path: std::collections::HashMap::from([("/".into(), ROOT)]),
+            owners: std::collections::HashMap::default(),
+        };
+        assert_eq!(
+            entry_for("/content", &table),
+            Some((ROOT, OsString::from("content")))
+        );
+        assert_eq!(entry_for("/content/tv", &table), None, "parent unknown");
+        assert_eq!(entry_for("/", &table), None, "no name");
     }
 
     async fn vfs() -> Vfs {
