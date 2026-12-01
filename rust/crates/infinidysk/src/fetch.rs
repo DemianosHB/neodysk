@@ -3,7 +3,9 @@
 //! other non-public addresses only when the operator opted in (`network.fetch_allow_private`),
 //! since indexer proxies may live on the LAN. Names are resolved through [`Guard`], which
 //! checks every answer before the connection uses it, so a rebinding answer cannot slip
-//! past the check.
+//! past the check. When the process-wide SOCKS5 proxy (`proxy.socks5`) claims the
+//! destination host, the fetch tunnels through it as `socks5h://` (remote DNS) instead;
+//! bypassed and local hosts stay strict direct.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -39,6 +41,9 @@ pub struct Fetcher {
     strict: Client,
     /// Also allows loopback and private addresses; still refuses link-local and metadata.
     relaxed: Client,
+    /// Destinations the process-wide SOCKS5 proxy claims: tunneled as `socks5h://` (remote
+    /// DNS) without the local [`Guard`] resolver, which must not refuse the proxy host itself.
+    proxied: Client,
 }
 
 impl Fetcher {
@@ -50,6 +55,7 @@ impl Fetcher {
             relaxed: client(Guard {
                 allow_private: true,
             })?,
+            proxied: proxied_client()?,
         })
     }
 
@@ -57,19 +63,28 @@ impl Fetcher {
     /// which may carry an indexer API key.
     pub async fn fetch(&self, url: &str, policy: Policy) -> Result<Fetched, String> {
         let url = Url::parse(url).map_err(|_| "The URL is not valid.".to_owned())?;
-        let http = if policy.allow_private {
-            &self.relaxed
-        } else {
-            &self.strict
-        };
-        tokio::time::timeout(TOTAL, self.follow(http, policy, url))
+        tokio::time::timeout(TOTAL, self.follow(policy, url))
             .await
             .unwrap_or_else(|_| Err("Fetching the NZB timed out after 60 seconds.".to_owned()))
     }
 
-    async fn follow(&self, http: &Client, policy: Policy, mut url: Url) -> Result<Fetched, String> {
+    /// The client for one hop: through the process-wide SOCKS5 proxy when it claims the
+    /// host, otherwise strict direct under the policy.
+    fn client_for(&self, url: &Url, policy: Policy) -> &Client {
+        let host = url.host_str().unwrap_or_default();
+        if infinidysk_proxy::global().proxy_for(host).is_some() {
+            &self.proxied
+        } else if policy.allow_private {
+            &self.relaxed
+        } else {
+            &self.strict
+        }
+    }
+
+    async fn follow(&self, policy: Policy, mut url: Url) -> Result<Fetched, String> {
         for _ in 0..=MAX_REDIRECTS {
             allowed(&url, policy)?;
+            let http = self.client_for(&url, policy);
             let mut response = http
                 .get(url.clone())
                 .send()
@@ -236,6 +251,35 @@ fn client(guard: Guard) -> Result<Client, reqwest::Error> {
         .build()
 }
 
+/// The `socks5h://` proxy URL for `socks` (remote DNS at the proxy), or `None` if the
+/// authority cannot be expressed as a URL.
+fn socks5h(socks: &infinidysk_proxy::Socks5Url) -> Option<Url> {
+    let authority = if socks.host().contains(':') {
+        format!("[{}]", socks.host())
+    } else {
+        socks.host().to_owned()
+    };
+    format!("socks5h://{authority}:{}", socks.port())
+        .parse()
+        .ok()
+}
+
+/// Tunneled client: the process-wide SOCKS5 proxy is consulted per request, so config
+/// changes apply to new connections without rebuilding the client. No [`Guard`] resolver:
+/// the destination is resolved by the proxy (socks5h), and the proxy host itself (e.g. a
+/// LAN name like `gluetun`) must not be refused by the fetch guard.
+fn proxied_client() -> Result<Client, reqwest::Error> {
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .redirect(redirect::Policy::none())
+        .no_proxy()
+        .proxy(reqwest::Proxy::custom(|url| {
+            let host = url.host_str()?;
+            infinidysk_proxy::global().proxy_for(host).and_then(socks5h)
+        }))
+        .build()
+}
+
 /// A refusal from [`Guard`] carried inside a reqwest error, as a bare reason.
 fn refusal_reason(error: &reqwest::Error) -> Option<String> {
     let mut source = std::error::Error::source(error);
@@ -302,7 +346,10 @@ fn path_name(url: &Url) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+    use tokio::net::{TcpListener, TcpStream};
 
     #[test]
     fn link_local_and_metadata_addresses_are_denied() {
@@ -413,5 +460,189 @@ mod tests {
             Some("a b.nzb")
         );
         assert_eq!(path_name(&url("http://h/api?t=get&id=abc")), None);
+    }
+
+    /// Serializes tests that mutate the process-wide proxy, like the indexer proxy tests.
+    static PROXY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct ProxyGuard;
+
+    impl ProxyGuard {
+        fn set(url: &str) -> Self {
+            infinidysk_proxy::set_global(infinidysk_proxy::OutboundProxy::new(Some(url), None));
+            Self
+        }
+    }
+
+    impl Drop for ProxyGuard {
+        fn drop(&mut self) {
+            infinidysk_proxy::set_global(infinidysk_proxy::OutboundProxy::default());
+        }
+    }
+
+    /// Serves `body` with a 200 on every loopback connection, recording request targets.
+    async fn serve_nzb(body: &'static [u8]) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let targets: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&targets);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let recorded = Arc::clone(&recorded);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 2048];
+                    loop {
+                        let Ok(n) = sock.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 65536 {
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf).into_owned();
+                    let target = head
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("")
+                        .to_owned();
+                    recorded.lock().expect("recorded lock").push(target);
+                    let mut out = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\ncontent-type: application/x-nzb\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    out.extend_from_slice(body);
+                    let _ = sock.write_all(&out).await;
+                });
+            }
+        });
+        (addr, targets)
+    }
+
+    /// A fake SOCKS5 proxy on loopback that records the requested host:port and tunnels
+    /// everything to `target` (mirrors the fake-SOCKS5 test in `crates/indexer/tests`).
+    async fn fake_socks5_proxy(target: SocketAddr) -> (SocketAddr, Arc<Mutex<Vec<(String, u16)>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let seen: Arc<Mutex<Vec<(String, u16)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((mut client, _)) = listener.accept().await {
+                let seen = Arc::clone(&seen2);
+                let _ = tokio::spawn(async move {
+                    let mut greeting = [0u8; 3];
+                    client.read_exact(&mut greeting).await?;
+                    client.write_all(&[0x05, 0x00]).await?;
+                    let mut header = [0u8; 4];
+                    client.read_exact(&mut header).await?;
+                    let (host, port) = match header[3] {
+                        0x03 => {
+                            let mut len = [0u8; 1];
+                            client.read_exact(&mut len).await?;
+                            let mut h = vec![0u8; usize::from(len[0])];
+                            client.read_exact(&mut h).await?;
+                            let mut p = [0u8; 2];
+                            client.read_exact(&mut p).await?;
+                            (
+                                String::from_utf8(h).expect("utf8 host"),
+                                u16::from_be_bytes(p),
+                            )
+                        }
+                        0x01 => {
+                            let mut h = [0u8; 4];
+                            client.read_exact(&mut h).await?;
+                            let mut p = [0u8; 2];
+                            client.read_exact(&mut p).await?;
+                            (
+                                format!("{}.{}.{}.{}", h[0], h[1], h[2], h[3]),
+                                u16::from_be_bytes(p),
+                            )
+                        }
+                        _ => return Ok(()),
+                    };
+                    seen.lock().expect("seen lock").push((host, port));
+                    let upstream = TcpStream::connect(target).await?;
+                    client
+                        .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                        .await?;
+                    let (mut cr, mut cw) = tokio::io::split(client);
+                    let (mut ur, mut uw) = tokio::io::split(upstream);
+                    let up = tokio::spawn(async move {
+                        let _ = tokio::io::copy(&mut cr, &mut uw).await;
+                    });
+                    let down = tokio::spawn(async move {
+                        let _ = tokio::io::copy(&mut ur, &mut cw).await;
+                    });
+                    let _ = tokio::join!(up, down);
+                    Ok::<(), std::io::Error>(())
+                })
+                .await;
+            }
+        });
+        (addr, seen)
+    }
+
+    #[tokio::test]
+    async fn fetch_tunnels_through_global_socks5_as_domain_when_not_bypassed() {
+        const BODY: &[u8] = b"<nzb><!-- fake nzb body --></nzb>";
+        let _lock = PROXY_LOCK.lock().await;
+        let (http_addr, targets) = serve_nzb(BODY).await;
+        let (proxy_addr, seen) = fake_socks5_proxy(http_addr).await;
+        let _guard = ProxyGuard::set(&format!("socks5://127.0.0.1:{}", proxy_addr.port()));
+
+        // Non-local NZB host: the fetch must go through the proxy as a domain (socks5h).
+        let fetcher = Fetcher::new().expect("fetcher");
+        let url = format!("http://nzb.example:{}/release.nzb", http_addr.port());
+        let fetched = fetcher
+            .fetch(&url, Policy::default())
+            .await
+            .expect("fetch ok");
+        assert_eq!(fetched.body, BODY);
+        assert_eq!(fetched.file_name.as_deref(), Some("release.nzb"));
+        assert_eq!(targets.lock().expect("targets lock").len(), 1);
+        let seen = seen.lock().expect("seen lock");
+        assert_eq!(
+            seen.as_slice(),
+            &[("nzb.example".to_owned(), http_addr.port())],
+            "proxy received the host as a domain (ATYP 0x03), remote DNS"
+        );
+    }
+
+    #[tokio::test]
+    async fn loopback_fetch_stays_direct_despite_global_proxy() {
+        const BODY: &[u8] = b"<nzb><!-- fake nzb body --></nzb>";
+        let _lock = PROXY_LOCK.lock().await;
+        let (http_addr, targets) = serve_nzb(BODY).await;
+        let (proxy_addr, seen) = fake_socks5_proxy(http_addr).await;
+        let _guard = ProxyGuard::set(&format!("socks5://127.0.0.1:{}", proxy_addr.port()));
+
+        // Loopback destinations are always local -> bypassed -> strict direct.
+        let fetcher = Fetcher::new().expect("fetcher");
+        let url = format!("http://127.0.0.1:{}/release.nzb", http_addr.port());
+        let fetched = fetcher
+            .fetch(
+                &url,
+                Policy {
+                    allow_private: true,
+                },
+            )
+            .await
+            .expect("fetch ok");
+        assert_eq!(fetched.body, BODY);
+        assert_eq!(targets.lock().expect("targets lock").len(), 1);
+        assert!(
+            seen.lock().expect("seen lock").is_empty(),
+            "proxy must not be used"
+        );
     }
 }
