@@ -459,12 +459,12 @@ async fn verifies_existing_content_with_a_scoped_omitted_article() {
         file_length: data.len() as u64,
     };
     let body = Body {
+        announced: ARTICLE as u64,
         data: bytes::Bytes::copy_from_slice(&data[ARTICLE..2 * ARTICLE]),
         offset: key.range.start,
         file_size: key.file_length,
         part: Some(2),
         total: Some(15),
-        part_size: None,
     };
     let corrupt = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fault = Arc::clone(&corrupt);

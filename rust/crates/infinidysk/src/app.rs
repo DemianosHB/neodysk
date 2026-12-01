@@ -373,7 +373,7 @@ pub async fn serve(
         let cache = Arc::clone(&cache);
         client.set_sink(Box::new(move |id, workload, body, drained| {
             if workload == Workload::Queue || (drained && workload == Workload::Stream) {
-                cache.insert(id, body.data.clone());
+                cache.insert(id, body);
             }
         }));
     }
@@ -906,11 +906,9 @@ pub async fn serve(
     let app = axum::middleware::map_request(probe_path).layer(app);
 
     info!(addr = %listener.local_addr()?, "listening");
-    let server = axum::serve(
-        listener,
-        axum::ServiceExt::<Request>::into_make_service_with_connect_info::<SocketAddr>(app),
-    )
-    .with_graceful_shutdown(cancel.clone().cancelled_owned());
+    let listener = crate::listener::Listener::new(listener, crate::listener::WRITE_TIMEOUT);
+    let server = axum::serve(listener, crate::listener::WithPeer(app))
+        .with_graceful_shutdown(cancel.clone().cancelled_owned());
     let served = tokio::select! {
         served = server.into_future() => served.context("serving HTTP"),
         () = async {

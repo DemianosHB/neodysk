@@ -91,14 +91,14 @@ async fn head_reads_return_only_the_yenc_header() {
     assert!(head.data.is_empty(), "no body is decoded or kept");
     assert_eq!(head.offset, 0);
     assert_eq!(head.file_size, corpus.data.len() as u64);
-    assert_eq!(head.part_size, Some(ARTICLE_SIZE as u64));
+    assert_eq!(head.announced, ARTICLE_SIZE as u64);
     let missing = conn.read_head_with(None, || {}).await.unwrap_err();
     assert!(matches!(missing, Error::NotFound), "{missing:?}");
     // The connection stays reusable: a full read after the head reads still works.
     let body = conn.read_body().await.unwrap();
     assert_eq!(body.data, corpus.data[ARTICLE_SIZE..2 * ARTICLE_SIZE]);
     assert_eq!(body.offset, ARTICLE_SIZE as u64);
-    assert_eq!(body.part_size, Some(ARTICLE_SIZE as u64));
+    assert_eq!(body.announced, ARTICLE_SIZE as u64);
     assert_eq!(conn.pending(), 0);
 }
 

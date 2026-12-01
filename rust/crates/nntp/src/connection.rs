@@ -18,7 +18,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_util::either::Either;
 
-use crate::article::{Body, MAX_DECODED_LEN, crc_field, field};
+use crate::article::{Body, Expect, MAX_DECODED_LEN, Placement, crc_field, field};
 use crate::{Bandwidth, Credentials, Error, Usage, resolve, tls};
 
 /// Socket read buffer; large enough that one TLS record batch fits per fill.
@@ -27,11 +27,11 @@ const READ_BUFFER_LEN: usize = 128 * 1024;
 const MAX_LINE_LEN: u64 = 64 * 1024;
 /// RFC 3977 caps message-ids at 250 octets.
 const MAX_MESSAGE_ID_LEN: usize = 250;
+const OTHER_PART: Error = Error::Yenc("article is another part of the file");
 /// Reply text kept on [`Error::Status`] and [`Error::AuthRejected`].
 const MAX_REPLY_LEN: usize = 120;
 /// Extra decode capacity so `\r\n=yend` is reached without growing the body buffer.
 const DECODE_SLACK: usize = 64;
-const OTHER_PART: Error = Error::Yenc("article is another part of the file");
 /// Longest TCP connect to an address with another one after it; also at most half the
 /// time left, so a silent address cannot use up the connect deadline.
 const ADDRESS_WAIT: Duration = Duration::from_secs(5);
@@ -627,13 +627,14 @@ impl Connection {
 
     /// [`read_body`](Self::read_body), sending decoded bytes to `progress` as they arrive
     /// once it is wanted.
-    /// With `begin`, an article for another part of the posted file (its `=ypart` offset
-    /// is not `begin`) fails as [`Error::Yenc`] before any byte reaches `progress`.
+    /// With `expect`, an article posted elsewhere (its `=ypart` offset or announced length
+    /// does not fit) fails as [`Error::Placement`] before any byte reaches `progress`, and
+    /// so does one whose decoded length does not fit, once it is read to its end.
     /// `replied` runs once the status line is in.
     pub async fn read_body_with(
         &mut self,
         progress: Option<&Progress>,
-        begin: Option<u64>,
+        expect: Option<Expect>,
         replied: impl FnOnce(),
     ) -> Result<Body, Error> {
         self.take_pending()?;
@@ -668,10 +669,25 @@ impl Connection {
             return self.fail_drained(Error::Yenc("missing =ybegin size")).await;
         };
 
-        let other_part = |offset: u64| begin.is_some_and(|begin| begin != offset);
+        let misplaced = |offset: u64, len: usize| {
+            expect.is_some_and(|expect| !expect.admits(offset, len as u64))
+        };
+        let placement = move |offset: u64, len: usize, decoded: Option<usize>| {
+            Error::Placement(Box::new(Placement {
+                offset,
+                len: len as u64,
+                decoded: decoded.map(|n| n as u64),
+                file_size,
+                part,
+                total,
+                provider: 0,
+                providers: 1,
+                agree: true,
+            }))
+        };
         let mut offset = 0;
         let mut expected = usize::try_from(file_size).unwrap_or(usize::MAX);
-        // Whether the offset was checked against `begin`; a `=ypart` line split across
+        // Whether the placement was checked against `expect`; a `=ypart` line split across
         // reads is only seen by the decoder, so the check waits for it or the first byte.
         let mut checked = false;
         if self.fill().await?.starts_with(b"=ypart ") {
@@ -680,8 +696,8 @@ impl Connection {
                 Some((begin, len)) => (offset, expected) = (begin, len),
                 None => return self.fail_drained(Error::Yenc("invalid =ypart")).await,
             }
-            if other_part(offset) {
-                return self.fail_drained(OTHER_PART).await;
+            if misplaced(offset, expected) {
+                return self.fail_drained(placement(offset, expected, None)).await;
             }
             checked = true;
         }
@@ -691,7 +707,7 @@ impl Connection {
         let mut crc = 0;
         // Decoded bytes already sent to `progress`.
         let mut sent = 0;
-        // Another part found mid-data: decoded to its end and discarded, so the
+        // A misplaced article found mid-data: decoded to its end and discarded, so the
         // connection stays in step without draining from inside an encoded line.
         let mut wrong = false;
         loop {
@@ -710,7 +726,7 @@ impl Connection {
             self.stream.consume(used);
             if !checked && data.len() > decoded {
                 checked = true;
-                wrong = other_part(offset);
+                wrong = misplaced(offset, expected);
             }
             if wrong {
                 data.clear();
@@ -725,12 +741,15 @@ impl Connection {
             match end {
                 DecodeEnd::None => {}
                 DecodeEnd::Article => {
-                    if wrong || (!checked && other_part(offset)) {
-                        return Err(OTHER_PART);
+                    if wrong || (!checked && misplaced(offset, expected)) {
+                        return Err(placement(offset, expected, None));
                     }
                     // Without `=yend`, only the length shows the article is whole.
                     if data.len() < expected {
                         return Err(Error::Yenc("article ended before its announced size"));
+                    }
+                    if misplaced(offset, data.len()) {
+                        return Err(placement(offset, expected, Some(data.len())));
                     }
                     break;
                 }
@@ -741,12 +760,12 @@ impl Connection {
                     if wrong {
                         if self.line.starts_with(b"end") {
                             self.drain().await?;
-                            return Err(OTHER_PART);
+                            return Err(placement(offset, expected, None));
                         }
                     } else if self.line.starts_with(b"part ") {
                         match parse_ypart(&self.line) {
-                            Some((begin, _)) if other_part(begin) => {
-                                return self.fail_drained(OTHER_PART).await;
+                            Some((begin, len)) if misplaced(begin, len) => {
+                                return self.fail_drained(placement(begin, len, None)).await;
                             }
                             Some((begin, len)) => {
                                 (offset, expected) = (begin, len);
@@ -765,8 +784,8 @@ impl Connection {
                         let key: &[u8] = if part.is_some() { b"pcrc32" } else { b"crc32" };
                         let posted = crc_field(&self.line, key);
                         self.drain().await?;
-                        if !checked && other_part(offset) {
-                            return Err(OTHER_PART);
+                        if !checked && misplaced(offset, expected) {
+                            return Err(placement(offset, expected, None));
                         }
                         if let Some(expected) = posted
                             && expected != crc
@@ -776,28 +795,31 @@ impl Connection {
                                 actual: crc,
                             });
                         }
+                        // SABnzbd keeps an article whose decoded length differs from its
+                        // headers; only a caller's layout makes that length wrong.
+                        if misplaced(offset, data.len()) {
+                            return Err(placement(offset, expected, Some(data.len())));
+                        }
                         break;
                     }
                 }
             }
         }
-        let part_size = Some(data.len() as u64);
         Ok(Body {
             data: data.into(),
             offset,
             file_size,
             part,
             total,
-            part_size,
+            announced: expected as u64,
         })
     }
 
     /// Reads one article's yEnc header only (`=ybegin`, `=ypart`): the rest of the body is
     /// drained undecoded, so no article bytes are buffered or checked. The returned
-    /// [`Body`] has an empty `data`; `part_size` carries the part length from `=ypart`
-    /// (`file_size` for a single-part article), or `None` when a multipart article's
-    /// header does not say, so the caller must fetch the body. With `begin`, an article
-    /// for another part fails as [`Error::Yenc`], like
+    /// [`Body`] has an empty `data`; `announced` carries the part length from `=ypart`
+    /// (`file_size` for a single-part article). With `begin`, an article for another
+    /// part fails as [`Error::Yenc`], like
     /// [`read_body_with`](Self::read_body_with).
     pub async fn read_head_with(
         &mut self,
@@ -859,7 +881,7 @@ impl Connection {
             file_size,
             part,
             total,
-            part_size,
+            announced: part_size.unwrap_or(file_size),
         })
     }
 

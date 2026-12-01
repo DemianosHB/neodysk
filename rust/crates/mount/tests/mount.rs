@@ -72,10 +72,10 @@ async fn reads_the_tree_through_the_kernel() {
                 (
                     article.message_id.clone(),
                     infinidysk_nntp::Body {
+                        announced: data.len() as u64,
                         data: data.into(),
                         offset: start as u64,
                         file_size,
-                        part_size: None,
                         part: None,
                         total: None,
                     },

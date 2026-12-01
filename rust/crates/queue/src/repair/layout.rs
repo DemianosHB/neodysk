@@ -249,12 +249,12 @@ mod tests {
 
     fn body(part: u32, total: Option<u32>, file_size: u64) -> Body {
         Body {
+            announced: 10,
             data: vec![0; 10].into(),
             offset: u64::from(part - 1) * 10,
             file_size,
             part: Some(part),
             total,
-            part_size: None,
         }
     }
 
