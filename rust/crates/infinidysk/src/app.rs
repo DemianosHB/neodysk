@@ -1163,7 +1163,7 @@ impl Live {
     }
 
     // ponytail: the shared read-ahead budget and FUSE knobs are fixed at startup;
-    // resize them live if restarts for tuning become a nuisance.
+    // resize them live if restarts for tuning become a nuisance. (#96)
     pub fn restart_required(&self, settings: &Settings) -> bool {
         let tuning = settings.performance.effective();
         settings.mount.dir != self.mount_dir

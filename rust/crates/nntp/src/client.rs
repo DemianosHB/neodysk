@@ -909,8 +909,6 @@ impl Client {
             }
             (last, _) => last,
         };
-        // ponytail: a request that never reached a provider (all skipped) is not
-        // counted; give the client its own counter if quota cut-offs need showing.
         Err(match last_error {
             // A skipped or failed provider may hold an intact copy.
             Some((error, stats))

@@ -23,7 +23,7 @@ impl Corpus {
     /// for benchmarks.
     // ponytail: bytes come from SplitMix64, not .NET `System.Random`, so the payload
     // differs from the C# corpus. Sizes and framing match, which is what the metrics
-    // depend on. Port .NET's generator only if byte-identical data is ever needed.
+    // depend on. Port .NET's generator only if byte-identical data is ever needed. (#96)
     #[must_use]
     pub fn generate(seed: u64, article_count: usize, article_size: usize) -> Self {
         let mut data = vec![0u8; article_count * article_size];

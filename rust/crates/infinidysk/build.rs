@@ -16,6 +16,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let dist = manifest.join("../../ui/dist");
     // ponytail: writes into the gitignored source tree so the embed path stays fixed; a Vite
     // build replaces the placeholder. Watching a missing path would rerun this every build.
+    // (rust-embed only accepts a literal `#[folder]`, so an OUT_DIR embed is not available;
+    // tracked in neodysk#96.)
     fs::create_dir_all(&dist)?;
     let index = dist.join("index.html");
     if !index.is_file() {

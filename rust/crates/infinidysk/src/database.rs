@@ -340,7 +340,7 @@ fn redact(text: &str, url: &str) -> String {
                     .replace(&format!(":{p}@"), &format!(":{MASK}@"))
                     .replace(&format!("={p}"), &format!("={MASK}"));
                 // ponytail: a bare short password is left alone, replacing it would
-                // garble the message; sqlx quotes it only inside the URL.
+                // garble the message; sqlx quotes it only inside the URL. (#96)
                 if p.len() >= 8 {
                     out = out.replace(p, MASK);
                 }

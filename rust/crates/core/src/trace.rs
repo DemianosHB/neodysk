@@ -22,6 +22,8 @@ pub enum Reason {
     /// The provider sent the article damaged (bad yEnc or CRC).
     Corrupt,
     Other,
+    /// The copy was misplaced: the provider's layout and ours disagree.
+    Placement,
 }
 
 /// How one provider request ended.
@@ -37,7 +39,7 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Retrieved,
         Self::NotFound,
         Self::Cancelled,
@@ -47,6 +49,7 @@ impl Outcome {
         Self::NotRetrieved(Reason::Protocol),
         Self::NotRetrieved(Reason::Corrupt),
         Self::NotRetrieved(Reason::Other),
+        Self::NotRetrieved(Reason::Placement),
     ];
 
     /// Position in [`ALL`](Self::ALL).
@@ -73,6 +76,7 @@ impl Outcome {
             Self::NotRetrieved(Reason::Protocol) => "protocol",
             Self::NotRetrieved(Reason::Corrupt) => "corrupt",
             Self::NotRetrieved(Reason::Other) => "other",
+            Self::NotRetrieved(Reason::Placement) => "placement",
         }
     }
 }

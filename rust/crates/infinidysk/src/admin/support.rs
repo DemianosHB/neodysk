@@ -263,7 +263,7 @@ impl Pack {
 }
 
 // ponytail: the pack is built in memory; retained traces set the ceiling. Stream it with
-// `ZipWriter::new_stream` if packs grow too large.
+// `ZipWriter::new_stream` if packs grow too large. (#96)
 async fn build(
     admin: &Arc<Admin>,
     note: Option<String>,

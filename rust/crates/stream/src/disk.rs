@@ -244,7 +244,7 @@ impl Disk {
         if let Err(TrySendError::Full(write)) = self.queue(message_id, posted, data, true) {
             let writes = self.writes.clone();
             // ponytail: one task per replacement while the writer is behind; replacements
-            // follow a passed-over copy, so they are rare.
+            // follow a passed-over copy, so they are rare. (#74)
             tokio::spawn(async move { writes.send(write).await.ok() });
         }
     }

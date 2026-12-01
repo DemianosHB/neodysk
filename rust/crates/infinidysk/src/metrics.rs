@@ -1647,6 +1647,7 @@ impl Metrics {
     }
 
     /// Prometheus text exposition, built from the counters since start.
+    #[allow(clippy::cast_precision_loss)] // Microsecond totals stay far below 2^53, where f64 is exact.
     pub fn prometheus(&self) -> String {
         let mut out = String::new();
         let sessions = self.sources.vfs.sessions();
@@ -1723,8 +1724,23 @@ impl Metrics {
                 );
             }
         }
-        // ponytail: buckets carry no sum of durations, so `_sum` is left out; add one to
-        // the provider stats if a dashboard needs averages.
+        family(
+            &mut out,
+            "client_skipped_requests_total",
+            "counter",
+            "Requests that never reached a provider because every one was skipped (open \
+             circuit, used-up quota or no download slot), by workload.",
+        );
+        for (w, n) in Workload::ALL
+            .iter()
+            .zip(self.sources.client.skipped_requests())
+        {
+            let _ = writeln!(
+                out,
+                "infinidysk_client_skipped_requests_total{{workload=\"{}\"}} {n}",
+                w.label()
+            );
+        }
         family(
             &mut out,
             "provider_latency_seconds",
@@ -1751,6 +1767,11 @@ impl Metrics {
                 let _ = writeln!(
                     out,
                     "infinidysk_provider_latency_seconds_bucket{{{labels},le=\"+Inf\"}} {count}"
+                );
+                let _ = writeln!(
+                    out,
+                    "infinidysk_provider_latency_seconds_sum{{{labels}}} {}",
+                    s.latency_sum as f64 / 1e6
                 );
                 let _ = writeln!(
                     out,
