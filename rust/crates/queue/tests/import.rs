@@ -2253,8 +2253,14 @@ async fn an_inspection_says_what_a_password_opened() {
     assert_eq!(member(&shown), data_bin);
 
     // RAR4 and 7z derive a key from any password; the headers then do not decode.
-    for (posted, file) in [("p.rar", "aes-4hp.rar"), ("p.7z", "aes-7he.7z")] {
+    for (posted, file, kind) in [
+        ("p.rar", "aes-4hp.rar", ArchiveType::Rar4),
+        ("p.7z", "aes-7he.7z", ArchiveType::SevenZip),
+    ] {
         let wrong = inspect_fixtures(&[(posted, file)], Some("nope")).await;
+        // The set fails before its headers decode, but the format `detect` found when it
+        // was grouped is already carried.
+        assert_eq!(wrong.archives[0].kind, kind, "{file}");
         assert_eq!(
             wrong.archives[0].access(),
             Access::PasswordRequired,

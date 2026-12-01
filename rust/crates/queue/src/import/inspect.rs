@@ -151,9 +151,8 @@ impl ArchiveSet {
         self.encryption = self.encryption.max(encryption);
     }
 
-    /// Sets the RAR version once a volume's signature was read.
-    // ponytail: a RAR set that fails before any signature is read stays `Rar5`. Carry
-    // the format `detect` found when the set is grouped if that ever matters.
+    /// Sets the RAR version once a volume's signature was read. Sets grouped from volumes
+    /// whose `detect` already found RAR4 start as [`ArchiveType::Rar4`].
     pub(super) fn rar(&mut self, format: Option<Format>) {
         if format == Some(Format::Rar4) {
             self.kind = ArchiveType::Rar4;

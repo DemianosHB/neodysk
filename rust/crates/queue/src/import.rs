@@ -309,6 +309,8 @@ struct Input {
     name: String,
     source: NameSource,
     kind: Kind,
+    /// The archive format `detect` found in the first article, when it is one.
+    format: Option<Format>,
     ids: Vec<String>,
     first: Option<Body>,
     proof: Option<Par2Proof>,
@@ -551,17 +553,20 @@ async fn plan(
             });
             let name =
                 matched.map_or_else(|| file.name().to_owned(), |(_, _, f, _)| f.name.clone());
-            let kind = match (names::classify(&name), first.as_ref()) {
-                (Kind::Par2, _) => Kind::Par2,
-                (kind, None) => kind,
+            let (kind, format) = match (names::classify(&name), first.as_ref()) {
+                (Kind::Par2, _) => (Kind::Par2, None),
+                (kind, None) => (kind, None),
                 (kind, Some(b)) => match (kind, infinidysk_archive::detect(&b.data)) {
-                    (kind @ Kind::Rar { .. }, Some(Format::Rar4 | Format::Rar5)) => kind,
-                    (Kind::Rar { .. }, _) => Kind::Plain,
-                    (Kind::Plain, Some(Format::Rar4 | Format::Rar5)) => Kind::Rar {
-                        set: String::new(),
-                        volume: u32::MAX,
-                    },
-                    (kind, _) => kind,
+                    (kind @ Kind::Rar { .. }, f @ Some(Format::Rar4 | Format::Rar5)) => (kind, f),
+                    (Kind::Rar { .. }, _) => (Kind::Plain, None),
+                    (Kind::Plain, f @ Some(Format::Rar4 | Format::Rar5)) => (
+                        Kind::Rar {
+                            set: String::new(),
+                            volume: u32::MAX,
+                        },
+                        f,
+                    ),
+                    (kind, _) => (kind, None),
                 },
             };
             Input {
@@ -572,6 +577,7 @@ async fn plan(
                     NameSource::Subject
                 },
                 kind,
+                format,
                 ids: file.segments.iter().map(|s| s.id.clone()).collect(),
                 first,
                 proof: matched.and_then(|(set_id, slice_size, f, agreed)| {
@@ -679,6 +685,7 @@ async fn plan(
     // Releases first bodies no later step reads (PAR2, skipped files) before the
     // archive reads; wanted files keep theirs in `job.bodies`.
     let sources: Vec<NameSource> = inputs.iter().map(|input| input.source).collect();
+    let formats: Vec<Option<Format>> = inputs.iter().map(|input| input.format).collect();
     drop(inputs);
     job.progress.plan(Step::Archives, sets.len() + downstream);
     for ((kind, _), mut members) in sets {
@@ -689,7 +696,13 @@ async fn plan(
             .collect();
         let numbers: Vec<u32> = members.iter().map(|(n, _)| *n).collect();
         let archive = match kind {
-            0 => ArchiveType::Rar5,
+            // The format `detect` found in a volume's first bytes, carried from the
+            // classification, so a set that fails before its signature is read still
+            // reports Rar4 when the volumes are RAR4.
+            0 => match members.iter().find_map(|(_, i)| formats[*i]) {
+                Some(Format::Rar4) => ArchiveType::Rar4,
+                _ => ArchiveType::Rar5,
+            },
             1 => ArchiveType::SevenZip,
             _ => ArchiveType::Split,
         };
@@ -1927,8 +1940,9 @@ const NESTED_DEPTH: usize = 3;
 
 type Outputs<'a> = Pin<Box<dyn Future<Output = Result<Vec<Output>, Error>> + Send + 'a>>;
 
-/// Archive sets keyed by kind, directory and set name, with numbered volumes.
-type Sets = BTreeMap<(u8, Vec<String>, String), Vec<(u32, Volume)>>;
+/// Archive sets keyed by kind, directory and set name, with numbered volumes and the
+/// format `detect` found in each RAR volume's first bytes.
+type Sets = BTreeMap<(u8, Vec<String>, String), Vec<(u32, Volume, Option<Format>)>>;
 
 /// Replaces stored RAR and 7z archives among `outputs`, found at nesting `level`, with
 /// their members, down to [`NESTED_DEPTH`].
@@ -1958,33 +1972,36 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
             };
             let volume = Volume::of(o.path.join("/"), &o.meta);
             // A RAR volume must carry the signature; 7z continuation volumes have none.
-            let key = match key {
+            // The format `detect` finds here is carried with the set, so one that fails
+            // before its signature is read still reports Rar4 when the volumes are RAR4.
+            let (key, format) = match key {
                 Some((0, set, n)) => {
                     let head = volume.read(job, 0, 8).await?;
-                    matches!(
-                        infinidysk_archive::detect(&head),
-                        Some(Format::Rar4 | Format::Rar5)
+                    let format = infinidysk_archive::detect(&head);
+                    (
+                        matches!(format, Some(Format::Rar4 | Format::Rar5)).then_some((0, set, n)),
+                        format,
                     )
-                    .then_some((0, set, n))
                 }
-                key => key,
+                key => (key, None),
             };
             match key {
                 Some((kind, set, n)) => sets
                     .entry((kind, dir.to_vec(), set))
                     .or_default()
-                    .push((n, volume)),
+                    .push((n, volume, format)),
                 None => out.push(o),
             }
         }
         for ((kind, dir, _), mut members) in sets {
-            members.sort_unstable_by_key(|(n, _)| *n);
-            let numbers: Vec<u32> = members.iter().map(|(n, _)| *n).collect();
-            let vols = members.into_iter().map(|(_, v)| v).collect();
-            let archive = if kind == 0 {
-                ArchiveType::Rar5
-            } else {
-                ArchiveType::SevenZip
+            members.sort_unstable_by_key(|(n, _, _)| *n);
+            let numbers: Vec<u32> = members.iter().map(|(n, _, _)| *n).collect();
+            let format = members.iter().find_map(|(_, _, f)| *f);
+            let vols = members.into_iter().map(|(_, v, _)| v).collect();
+            let archive = match (kind, format) {
+                (0, Some(Format::Rar4)) => ArchiveType::Rar4,
+                (0, _) => ArchiveType::Rar5,
+                _ => ArchiveType::SevenZip,
             };
             let set = job.open_set(archive, level, &dir)?;
             let mut found = match kind {
