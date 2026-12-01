@@ -11,7 +11,7 @@ use infinidysk_core::trace::{self, Probe};
 use tokio::sync::OwnedRwLockWriteGuard;
 use tokio_util::sync::CancellationToken;
 
-use crate::article::Body;
+use crate::article::{Body, Expect, Placement};
 use crate::breaker::{Breaker, Outcome};
 use crate::connection::validate_message_id;
 use crate::missing::Missing;
@@ -141,6 +141,8 @@ struct Walk<'a> {
     first_miss: Option<(u16, trace::Outcome)>,
     /// The last provider error, with its stats.
     last_error: Option<(Error, &'a Arc<Stats>)>,
+    /// Copies posted somewhere other than the caller expects, merged across providers.
+    placed: Option<(Box<Placement>, &'a Arc<Stats>)>,
     flags: Flags,
     /// Any provider was asked; reset for each forced pass.
     attempted: bool,
@@ -179,9 +181,9 @@ fn classify(result: Result<Option<Body>, Failure>) -> Classified {
     match result {
         Ok(body) => Classified::Answered(body),
         Err(Failure::Request(Error::NotFound)) => Classified::Failed(Outcome::Miss, None),
-        Err(Failure::Request(
-            error @ (Error::CrcMismatch { .. } | Error::Yenc(_) | Error::TooLarge),
-        )) => Classified::Failed(Outcome::Miss, Some(error)),
+        Err(Failure::Request(error)) if error.is_bad_copy() => {
+            Classified::Failed(Outcome::Miss, Some(error))
+        }
         Err(
             Failure::Connect(error) | Failure::Request(error @ Error::Status { code: 502, .. }),
         ) => Classified::Failed(Outcome::Fatal, Some(error)),
@@ -296,7 +298,7 @@ impl Client {
     }
 
     /// Local bytes only. No provider, download permit, provider stats, or body sink.
-    pub async fn repaired(&self, id: &str, begin: Option<u64>) -> Result<Option<Body>, Error> {
+    pub async fn repaired(&self, id: &str, expect: Option<Expect>) -> Result<Option<Body>, Error> {
         if id.is_empty() {
             return Ok(None);
         }
@@ -316,7 +318,7 @@ impl Client {
                     .offset
                     .checked_add(body.data.len() as u64)
                     .is_none_or(|end| end > body.file_size)
-                || begin.is_some_and(|begin| begin != body.offset))
+                || expect.is_some_and(|expect| !expect.admits_body(body)))
         {
             return Err(Error::Repair(
                 "posted range differs from the requested article",
@@ -567,21 +569,23 @@ impl Client {
     }
 
     /// [`body`](Self::body), sending decoded bytes to `progress` as they arrive once it is
-    /// wanted. With `begin` (the expected `=ypart` offset), a provider serving another
-    /// part of the posted file counts as corrupt and the next provider is tried.
+    /// wanted. With `expect` (where the caller's layout puts the article), a provider
+    /// serving a copy posted elsewhere counts as corrupt and the next provider is tried.
+    /// When no provider has a fitting copy the error is [`Error::Placement`], unless a
+    /// provider was skipped or failed.
     pub async fn body_with(
         &self,
         message_id: &str,
         workload: Workload,
         probe: Option<&Probe>,
         progress: Option<&Progress>,
-        begin: Option<u64>,
+        expect: Option<Expect>,
     ) -> Result<Body, Error> {
         let tag = Tag {
             workload,
             probe: probe.cloned(),
             progress: progress.cloned(),
-            begin,
+            expect,
             ..Tag::UNTRACKED
         };
         self.body_tagged(message_id, tag).await
@@ -594,20 +598,20 @@ impl Client {
         workload: Workload,
         probe: Option<&Probe>,
         progress: Option<&Progress>,
-        begin: Option<u64>,
+        expect: Option<Expect>,
     ) -> Result<Body, Error> {
         let tag = Tag {
             workload,
             probe: probe.cloned(),
             progress: progress.cloned(),
-            begin,
+            expect,
             ..Tag::UNTRACKED
         };
         self.provider_body_tagged(message_id, tag).await
     }
 
     /// [`body_with`](Self::body_with) reading only the article's yEnc header: `data` is
-    /// empty and `part_size` carries the announced part length. For measuring multi-part
+    /// empty and `announced` carries the announced part length. For measuring multi-part
     /// files without downloading every body. A provider's miss is not remembered.
     pub async fn body_head(
         &self,
@@ -636,12 +640,12 @@ impl Client {
         message_id: &str,
         workload: Workload,
         probe: Option<&Probe>,
-        begin: Option<u64>,
+        expect: Option<Expect>,
     ) -> Result<Body, Error> {
         let tag = Tag {
             workload,
             probe: probe.cloned(),
-            begin,
+            expect,
             remember: false,
             ..Tag::UNTRACKED
         };
@@ -654,15 +658,15 @@ impl Client {
         &self,
         message_id: &str,
         probe: Option<&Probe>,
-        begin: Option<u64>,
+        expect: Option<Expect>,
     ) -> Result<Body, Error> {
-        let local = match self.repaired(message_id, begin).await {
+        let local = match self.repaired(message_id, expect).await {
             Ok(Some(body)) => return Ok(body),
             Ok(None) => None,
             Err(error) => Some(error),
         };
         // A damaged local repair must not hide a provider's copy; report it if none has one.
-        self.provider_hedge(message_id, probe, begin)
+        self.provider_hedge(message_id, probe, expect)
             .await
             .map_err(|error| local.unwrap_or(error))
     }
@@ -672,11 +676,11 @@ impl Client {
         &self,
         message_id: &str,
         probe: Option<&Probe>,
-        begin: Option<u64>,
+        expect: Option<Expect>,
     ) -> Result<Body, Error> {
         let tag = Tag {
             probe: probe.cloned(),
-            begin,
+            expect,
             fresh: true,
             ..Tag::UNTRACKED
         };
@@ -684,7 +688,7 @@ impl Client {
     }
 
     async fn body_tagged(&self, message_id: &str, tag: Tag) -> Result<Body, Error> {
-        let local = match self.repaired(message_id, tag.begin).await {
+        let local = match self.repaired(message_id, tag.expect).await {
             Ok(Some(body)) => return Ok(body),
             Ok(None) => None,
             Err(error) => Some(error),
@@ -817,6 +821,7 @@ impl Client {
             missed: Vec::new(),
             first_miss: None,
             last_error: None,
+            placed: None,
             flags: Flags::default(),
             attempted: false,
         };
@@ -888,10 +893,20 @@ impl Client {
             }
             walk.flags.skipped = false;
         }
-        Err(match walk.last_error {
+        // A misplaced copy outranks another provider's corrupt one: it is the evidence
+        // that the layout and the provider disagree.
+        let last_error = match (walk.last_error.take(), walk.placed.take()) {
+            (Some((error, _)), Some((placement, stats))) if error.is_bad_copy() => {
+                Some((Error::Placement(placement), stats))
+            }
+            (last, _) => last,
+        };
+        // ponytail: a request that never reached a provider (all skipped) is not
+        // counted; give the client its own counter if quota cut-offs need showing.
+        Err(match last_error {
             // A skipped or failed provider may hold an intact copy.
-            Some((Error::CrcMismatch { .. } | Error::Yenc(_) | Error::TooLarge, stats))
-                if walk.flags.skipped || walk.flags.failed =>
+            Some((error, stats))
+                if error.is_bad_copy() && (walk.flags.skipped || walk.flags.failed) =>
             {
                 stats.failed(workload);
                 Error::Unavailable
@@ -1002,7 +1017,7 @@ impl Client {
         entry: &'a Entry,
         message_id: &str,
         outcome: Outcome,
-        error: Option<Error>,
+        mut error: Option<Error>,
         remember: bool,
         walk: &mut Walk<'a>,
     ) {
@@ -1022,6 +1037,19 @@ impl Client {
                 .map_or(trace::Outcome::NotFound, stats::outcome);
             (entry.id, reason)
         });
+        if let Some(Error::Placement(placement)) = &mut error {
+            placement.provider = entry.id;
+            walk.placed = Some(match walk.placed.take() {
+                None => (placement.clone(), &entry.stats),
+                // The first copy stays the sample, with the provider that sent it
+                // and that provider's statistics.
+                Some((mut merged, stats)) => {
+                    merged.agree &= same_place(&merged, placement);
+                    merged.providers = merged.providers.saturating_add(1);
+                    (merged, stats)
+                }
+            });
+        }
         let previous = walk.last_error.take();
         walk.last_error = error.map(|e| (e, &entry.stats)).or(previous);
     }
@@ -1102,6 +1130,12 @@ impl Client {
         }
         have
     }
+}
+
+/// Two misplaced copies are posted at the same place with the same length.
+fn same_place(a: &Placement, b: &Placement) -> bool {
+    (a.offset, a.len, a.decoded, a.file_size, a.part, a.total)
+        == (b.offset, b.len, b.decoded, b.file_size, b.part, b.total)
 }
 
 #[cfg(test)]

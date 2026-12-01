@@ -244,12 +244,12 @@ mod tests {
 
     fn body(data: &'static [u8]) -> Body {
         Body {
+            announced: data.len() as u64,
             data: data.into(),
             offset: 0,
             file_size: data.len() as u64,
             part: None,
             total: None,
-            part_size: None,
         }
     }
 

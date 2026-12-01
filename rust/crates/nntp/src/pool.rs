@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use infinidysk_core::trace::{Outcome, Probe, Reason, Step};
 use tokio::sync::{Notify, mpsc, oneshot};
 
-use crate::article::Body;
+use crate::article::{Body, Expect};
 use crate::client::BodySink;
 use crate::connection::{ConnectionStats, Link, Phase, Timing, validate_message_id};
 use crate::downloads::{Downloads, Permit};
@@ -179,7 +179,9 @@ pub(crate) struct Tag {
     pub(crate) stats: Option<Arc<Stats>>,
     pub(crate) probe: Option<Probe>,
     pub(crate) progress: Option<Progress>,
-    /// Expected `=ypart` offset; see [`Connection::read_body_with`].
+    /// Where the article must be posted; see [`Connection::read_body_with`].
+    pub(crate) expect: Option<Expect>,
+    /// Expected `=ypart` offset for a header-only read; see [`Connection::read_head_with`].
     pub(crate) begin: Option<u64>,
     /// Gets bodies whose caller left before they arrived.
     pub(crate) sink: Option<Arc<OnceLock<BodySink>>>,
@@ -197,6 +199,7 @@ impl Tag {
         stats: None,
         probe: None,
         progress: None,
+        expect: None,
         begin: None,
         sink: None,
         fresh: false,
@@ -1083,7 +1086,7 @@ async fn run(
         });
         let result = match request.command {
             Command::Body => conn
-                .read_body_with(request.tag.progress.as_ref(), request.tag.begin, || {
+                .read_body_with(request.tag.progress.as_ref(), request.tag.expect, || {
                     request.tag.step(Step::Receiving { provider });
                 })
                 .await
