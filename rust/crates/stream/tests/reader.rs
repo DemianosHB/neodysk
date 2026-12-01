@@ -375,6 +375,33 @@ async fn reads_and_seeks_across_segments_zero_filling_missing_ones() {
 }
 
 #[tokio::test]
+async fn a_mapped_filler_lands_null_packets_on_the_served_files_grid() {
+    const SKIP: u64 = 100;
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let mut served = corpus.articles.clone();
+    served.remove(MISSING);
+    let server = LoopbackServer::start(served).await.unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    // The layout offsets belong to another file; the served one starts 100 bytes in.
+    let mut ts = SegmentReader::new(client, layout, 8)
+        .with_filler_map(Filler::Ts188, Arc::new(move |at| at.saturating_sub(SKIP)));
+    let mut all = Vec::new();
+    ts.read_to_end(&mut all).await.unwrap();
+    let gap = MISSING * ARTICLE_SIZE;
+    let served_at = gap as u64 - SKIP;
+    assert_eq!(
+        all[gap..gap + ARTICLE_SIZE],
+        Filler::Ts188.fill(served_at, ARTICLE_SIZE),
+        "null packets on the mapped grid"
+    );
+    assert_ne!(
+        all[gap..gap + ARTICLE_SIZE],
+        Filler::Ts188.fill(gap as u64, ARTICLE_SIZE),
+        "the layout's own grid would misalign the packets"
+    );
+}
+
+#[tokio::test]
 async fn known_holes_skip_providers_and_too_many_in_a_row_fail() {
     let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
     let server = LoopbackServer::start(corpus.articles.clone())

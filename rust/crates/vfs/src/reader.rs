@@ -183,13 +183,23 @@ impl Reader {
     /// Fills unavailable segments of the file `name` with its container's filler.
     #[must_use]
     pub(crate) fn with_filler(self, meta: &FileMeta, name: &str) -> Self {
+        let filler = Filler::for_name(name);
         match (self, meta) {
             // Untrusted sizes may put layout offsets off the file's packet grid.
             (Self::Segments(r), FileMeta::Nzb(file)) if file.segments.sizes_trusted => {
-                Self::Segments(r.with_filler(Filler::for_name(name)))
+                Self::Segments(r.with_filler(filler))
             }
-            // ponytail: archive members get zeros, since their layout offsets are volume
-            // offsets; map gaps to member offsets to fill a stored `.ts` too.
+            // A stored archive member fills on its own grid too: its layout offsets are
+            // volume offsets, so they map to member offsets first.
+            (Self::Parts(mut r), FileMeta::Multipart(file))
+                if filler != Filler::Zeros
+                    && !r.ats.is_empty()
+                    && file.parts.iter().all(|p| p.segments.sizes_trusted) =>
+            {
+                let map = member_offsets(&r.starts, &r.ats);
+                r.inner = r.inner.with_filler_map(filler, map);
+                Self::Parts(r)
+            }
             (reader, _) => reader,
         }
     }
@@ -310,6 +320,17 @@ impl AsyncSeek for Reader {
             Self::Live(r) => Pin::new(r).poll_complete(cx),
         }
     }
+}
+
+/// Maps a concatenated-layout offset to the member offset of the byte it holds: span
+/// `i` starts at member offset `starts[i]` and at layout offset `ats[i]`.
+fn member_offsets(starts: &[u64], ats: &[u64]) -> Arc<dyn Fn(u64) -> u64 + Send + Sync> {
+    let starts = starts.to_vec();
+    let ats = ats.to_vec();
+    Arc::new(move |at| {
+        let span = ats.partition_point(|&a| a <= at).saturating_sub(1);
+        starts[span].saturating_add(at.saturating_sub(ats[span]))
+    })
 }
 
 /// Byte ranges of one segment run read as a single file. All parts share one
@@ -523,9 +544,9 @@ mod tests {
     use std::time::Duration;
 
     use infinidysk_core::trace::{Event, Step};
-    use infinidysk_core::{NzbFile, Segment as MetaSegment};
+    use infinidysk_core::{ByteRange, FilePart, MultipartFile, NzbFile, Segment as MetaSegment};
     use infinidysk_nntp::{Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
-    use infinidysk_testkit::{Corpus, LoopbackServer};
+    use infinidysk_testkit::{Article, Corpus, LoopbackServer, post};
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
     use super::*;
@@ -700,5 +721,115 @@ mod tests {
         );
         drop(analysis);
         released().await;
+    }
+
+    fn segments_of(articles: &[Article], len: usize, article: usize) -> Segments {
+        Segments {
+            items: articles
+                .iter()
+                .enumerate()
+                .map(|(i, a)| MetaSegment {
+                    id: a.message_id.clone(),
+                    size: u32::try_from(article.min(len - i * article)).unwrap(),
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            sizes_trusted: true,
+            ..Segments::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_ts_member_fills_a_hole_on_the_members_grid() {
+        const ARTICLE: usize = 4096;
+        let vol1 = Corpus::generate(11, 3, ARTICLE);
+        let vol2 = Corpus::generate(12, 3, ARTICLE);
+        // The member starts 100 bytes into the first volume and ends 50 bytes before
+        // the second; the second volume's second article is gone.
+        let a_vol1 = post("vol1", "v1.rar", &vol1.data, ARTICLE);
+        let a_vol2 = post("vol2", "v2.rar", &vol2.data, ARTICLE);
+        let mut holed = segments_of(&a_vol2, vol2.data.len(), ARTICLE);
+        holed.items[1].id = "gone@test".into();
+        let server = LoopbackServer::start([a_vol1.clone(), a_vol2.clone()].concat())
+            .await
+            .unwrap();
+        let meta = FileMeta::Multipart(MultipartFile {
+            parts: vec![
+                FilePart {
+                    segments: segments_of(&a_vol1, vol1.data.len(), ARTICLE),
+                    offset: 0,
+                    data: ByteRange {
+                        start: 100,
+                        end: vol1.data.len() as u64,
+                    },
+                    split_after: true,
+                    proof: None,
+                },
+                FilePart {
+                    segments: holed,
+                    offset: 0,
+                    data: ByteRange {
+                        start: 0,
+                        end: vol2.data.len() as u64 - 50,
+                    },
+                    split_after: false,
+                    proof: None,
+                },
+            ],
+            crypt: None,
+        });
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 4,
+                pipeline_depth: 4,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(32),
+        )
+        .unwrap();
+        let client = Arc::new(Client::new([Provider {
+            pool,
+            key: String::new(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let budget = Budget::new(1 << 20);
+        let mut reader = Reader::new(
+            &meta,
+            None,
+            &client,
+            &budget,
+            None,
+            1 << 20,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .with_filler(&meta, "x.ts");
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        let mut expected = [
+            vol1.data[100..].to_vec(),
+            vol2.data[..vol2.data.len() - 50].to_vec(),
+        ]
+        .concat();
+        // The hole is the second volume's second article: layout offset 4 * ARTICLE,
+        // member offset 3 * ARTICLE - 100 + ARTICLE.
+        let at = 3 * ARTICLE - 100 + ARTICLE;
+        let fill = Filler::Ts188.fill(at as u64, ARTICLE);
+        expected[at..at + ARTICLE].copy_from_slice(&fill);
+        assert_eq!(all, expected, "null packets on the member's packet grid");
     }
 }

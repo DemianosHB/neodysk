@@ -404,6 +404,9 @@ pub struct SegmentReader {
     report: Option<Report>,
     access: Option<Access>,
     filler: Filler,
+    /// Maps a filled gap's layout offset to the served file's own offset; `None` when
+    /// the layout offsets are the file's own.
+    fill_map: Option<Arc<dyn Fn(u64) -> u64 + Send + Sync>>,
     gaps: Option<Arc<Gaps>>,
     /// Segment the reader has been waiting for, and since when; traced reads only.
     waiting: Option<(usize, Instant)>,
@@ -459,6 +462,7 @@ impl SegmentReader {
             report: None,
             access: None,
             filler: Filler::Zeros,
+            fill_map: None,
             gaps: None,
             waiting: None,
             sampled: None,
@@ -558,10 +562,25 @@ impl SegmentReader {
     }
 
     /// Fills unavailable segments with `filler` instead of zeros. Layout offsets must be
-    /// the file's own, or packets land off the file's grid.
+    /// the file's own, or packets land off the file's grid; [`Self::with_filler_map`]
+    /// serves a file whose layout offsets are another file's.
     #[must_use]
     pub const fn with_filler(mut self, filler: Filler) -> Self {
         self.filler = filler;
+        self
+    }
+
+    /// Fills unavailable segments with `filler`, at offsets `map` translates from layout
+    /// offsets to the served file's own: an archive member's layout offsets are its
+    /// volumes'.
+    #[must_use]
+    pub fn with_filler_map(
+        mut self,
+        filler: Filler,
+        map: Arc<dyn Fn(u64) -> u64 + Send + Sync>,
+    ) -> Self {
+        self.filler = filler;
+        self.fill_map = Some(map);
         self
     }
 
@@ -574,9 +593,10 @@ impl SegmentReader {
     }
 
     fn hole(&self, index: usize) -> Hole {
+        let at = self.layout.start(index);
         Hole {
             index,
-            at: self.layout.start(index),
+            at: self.fill_map.as_ref().map_or(at, |map| map(at)),
             filler: self.filler,
             report: self.report.clone(),
             access: self.access.clone(),
