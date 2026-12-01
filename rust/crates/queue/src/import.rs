@@ -1216,11 +1216,10 @@ async fn layout(
     ))
 }
 
-/// Sizes of unevenly split files, read from every segment's yEnc header. Entries whose
-/// bytes earlier ones already hold (reposts, extra entries), found or missing, are
-/// dropped: SABnzbd writes articles by offset and ignores them too.
-// ponytail: a surplus entry listed before the part it repeats still fails; sort by offset
-// if such NZBs show up.
+/// Sizes of unevenly split files, read from every segment's yEnc header. Entries are
+/// walked by offset, and entries whose bytes earlier ones already hold (reposts, extra
+/// entries), found or missing, are dropped: SABnzbd writes articles by offset and ignores
+/// them too, whatever order the NZB lists them in.
 async fn measure(
     job: &Arc<Job>,
     name: &str,
@@ -1257,26 +1256,53 @@ async fn measure(
     let mut end = 0;
     let mut lost = false;
     let fail = |lost| if lost { missing(name) } else { lacks(name) };
-    for (id, body) in ids.iter().zip(bodies) {
-        let Some((mut offset, mut len)) = body else {
-            lost = true;
-            continue;
-        };
-        if offset != end {
-            // A provider served another part under this id; the others may hold the right one.
-            if let Some(b) = fetch(job, id, Some(end)).await? {
-                (offset, len) = (b.offset, b.data.len() as u64);
+    // Listed order first, so an id under which a provider served another part is still
+    // asked for the part at each `end`. An entry whose offset lies ahead of `end` (a
+    // surplus listed before the part it repeats) waits, and what waited is walked by
+    // offset, longest first at one offset, once the listed entries placed themselves.
+    let mut pending: Vec<(&String, Option<(u64, u64)>)> = ids.iter().zip(bodies).collect();
+    let mut deferred = false;
+    while !pending.is_empty() {
+        if deferred {
+            pending.sort_by_key(|(_, body)| {
+                body.map_or((u64::MAX, std::cmp::Reverse(u64::MAX)), |(offset, len)| {
+                    (offset, std::cmp::Reverse(len))
+                })
+            });
+        }
+        let mut waiting = Vec::new();
+        let mut progressed = false;
+        for (id, body) in std::mem::take(&mut pending) {
+            let Some((mut offset, mut len)) = body else {
+                lost = true;
+                continue;
+            };
+            if offset != end {
+                // A provider served another part under this id; the others may hold the right one.
+                if let Some(b) = fetch(job, id, Some(end)).await? {
+                    (offset, len) = (b.offset, b.data.len() as u64);
+                }
             }
+            if offset != end && offset + len <= end {
+                tracing::debug!(file = name, "dropped a segment that repeats earlier bytes");
+                continue;
+            }
+            if offset != end {
+                if offset > end {
+                    waiting.push((id, Some((offset, len))));
+                    continue;
+                }
+                return Err(fail(lost));
+            }
+            end += len;
+            sizes.push((id.clone(), len));
+            progressed = true;
         }
-        if offset != end && offset + len <= end {
-            tracing::debug!(file = name, "dropped a segment that repeats earlier bytes");
-            continue;
-        }
-        if offset != end {
+        deferred = true;
+        pending = waiting;
+        if !progressed && !pending.is_empty() {
             return Err(fail(lost));
         }
-        end += len;
-        sizes.push((id.clone(), len));
     }
     if !complete(end) {
         return Err(fail(lost));
