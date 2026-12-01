@@ -74,17 +74,17 @@ struct Entries {
 pub struct Evidence(Mutex<Entries>);
 
 impl Evidence {
-    fn slot(&self, key: Key) -> Arc<AsyncMutex<bool>> {
+    /// One observation slot, evicting the oldest while `capacity` bytes is exceeded.
+    fn slot(&self, key: Key, capacity: usize) -> Arc<AsyncMutex<bool>> {
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = entries.slots.get(&key) {
             return Arc::clone(slot);
         }
         let bytes = key.id.len() + 512;
-        if bytes > 16_000_000 {
+        if bytes > capacity {
             return Arc::new(AsyncMutex::new(false));
         }
-        // ponytail: 16 MB of observations; revisit capacity if shared-source benchmarks repeat reads.
-        while entries.bytes + bytes > 16_000_000 {
+        while entries.bytes + bytes > capacity {
             let Some(old) = entries.order.pop_front() else {
                 break;
             };
@@ -175,6 +175,9 @@ impl Health {
             .clamp(1, 256);
         // Covers decoded metadata, observation keys and at least one maximum-sized body.
         let bodies = options.memory_bytes.saturating_sub(80_000_000) / MAX_DECODED_LEN;
+        // Observation keys get a sixteenth of the scan's memory budget, at least the
+        // 16 MB floor, so a larger budget buys more shared observations.
+        let evidence_bytes = (options.memory_bytes / 16).max(16_000_000);
         if bodies == 0 {
             return Ok(Availability::Unavailable(
                 "working memory cannot admit a spot check",
@@ -183,13 +186,14 @@ impl Health {
         let client = Arc::clone(&self.client);
         let streaming = Arc::clone(&self.streaming);
         let runtime = tokio::runtime::Handle::current();
-        let (meta, result) = tokio::task::spawn_blocking(move || {
-            let direct = Direct {
-                client: &client,
-                source,
-                meter: None,
-            };
-            let result = runtime.block_on(async {
+        let (meta, result) =
+            tokio::task::spawn_blocking(move || {
+                let direct = Direct {
+                    client: &client,
+                    source,
+                    meter: None,
+                };
+                let result = runtime.block_on(async {
                 let (segments, _, corrupt) = check::flatten(&meta);
                 let mut segments: Vec<_> = segments.into_iter().enumerate().collect();
                 if let infinidysk_core::FileMeta::Multipart(file) = &meta {
@@ -241,7 +245,7 @@ impl Health {
                                         begin: placed.then_some(begin).flatten(),
                                         size: placed.then_some(segment.size),
                                         body,
-                                    })
+                                    }, evidence_bytes)
                                 });
                             let body_permits = &body_permits;
                             let remaining = &remaining;
@@ -383,9 +387,9 @@ impl Health {
                     Availability::Damaged { missing, corrupt }
                 }
             });
-            (meta, result)
-        })
-        .await?;
+                (meta, result)
+            })
+            .await?;
         // Waits out a publication in progress, so its epoch change is visible below.
         let _writing = tokio::select! {
             biased;
