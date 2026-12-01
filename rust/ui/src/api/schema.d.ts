@@ -2445,7 +2445,7 @@ export interface components {
              */
             import_check_percent: number;
             /**
-             * @description Analyze each good media file once with ffprobe, when it is installed.
+             * @description Analyze each good media file with ffprobe, when it is installed, and again as it ages.
              * @default true
              */
             media_probe: boolean;

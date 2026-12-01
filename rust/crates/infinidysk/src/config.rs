@@ -1086,7 +1086,7 @@ pub struct Health {
     pub degraded_tolerance: bool,
     /// What happens to a broken file not imported by an Arr.
     pub unowned_action: UnownedAction,
-    /// Analyze each good media file once with ffprobe, when it is installed.
+    /// Analyze each good media file with ffprobe, when it is installed, and again as it ages.
     pub media_probe: bool,
 }
 

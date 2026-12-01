@@ -1087,9 +1087,9 @@ export function Settings() {
                     label={label(
                       "Analyze media automatically",
                       "health.media_probe",
-                      "ffprobe reads each container once, only while nothing is streaming or importing. The Docker image includes ffprobe.",
+                      "ffprobe reads each container, only while nothing is streaming or importing, and again as the file ages. The Docker image includes ffprobe.",
                     )}
-                    hint="Lists codecs, resolution and audio tracks once a file passes its first check."
+                    hint="Lists codecs, resolution and audio tracks once a file passes its first check, and again as it ages."
                     disabled={locked("health.media_probe")}
                     checked={draft.health.media_probe}
                     onChange={(media_probe) => patch("health", { media_probe })}
