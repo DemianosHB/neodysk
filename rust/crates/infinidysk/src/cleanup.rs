@@ -63,8 +63,6 @@ pub async fn run(
             last = now_ms();
             continue;
         }
-        // ponytail: not aligned with the hourly discovery, so a recovered Arr can wait
-        // up to two hours; wake on discovery if that proves too slow. (#96)
         let now = Instant::now();
         retry_at.track(!retry.is_empty() || !retry_asked.is_empty(), now);
         let daily_at = now + Duration::from_millis(wait.cast_unsigned());
@@ -82,6 +80,8 @@ pub async fn run(
                     let _writing = db.write_permit().await;
                     retry = discovery.reconcile(due).await;
                     retry_asked = discovery.reconcile_each(asked).await;
+                    // Aligned with the hourly discovery, so retention expiry follows it.
+                    expire(&db).await;
                 }
             }
             () = wake.notified() => {
@@ -103,6 +103,8 @@ pub async fn run(
                         retry_asked.push(id);
                     }
                 }
+                // Aligned with discovery, so retention expiry follows it.
+                expire(&db).await;
             }
         }
     }

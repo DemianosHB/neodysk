@@ -603,8 +603,7 @@ fn page<T>(items: Vec<T>, start: usize, limit: Option<usize>) -> impl Iterator<I
         .take(limit.unwrap_or(usize::MAX))
 }
 
-// ponytail: `sort`/`dir` are ignored (queue order, newest history first); the download
-// clients we serve never send them. Add when the UI needs server-side sorting. (#95)
+// The queue honors `sort`/`dir` (name, size, age); history stays newest-first. (#95)
 async fn list_queue(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
     let start = p.start()?;
     let limit = p.limit("limit", "Invalid limit parameter")?;
@@ -639,6 +638,11 @@ async fn list_queue(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
         .collect();
     // Importing jobs first, in start order; the sort is stable.
     jobs.sort_by_key(|j| active.iter().position(|a| *a == j.id).unwrap_or(usize::MAX));
+    sort_jobs(
+        &mut jobs,
+        p.get("sort"),
+        matches!(p.get("dir"), Some(d) if d.eq_ignore_ascii_case("desc")),
+    );
     let total = jobs.len();
     let slots: Vec<Value> = page(jobs, start, limit)
         .enumerate()
@@ -685,6 +689,25 @@ fn time_left(eta: Option<Duration>) -> String {
         format!("{days}:{h:02}:{m:02}:{s:02}")
     } else {
         format!("{h}:{m:02}:{s:02}")
+    }
+}
+
+/// Applies SAB's `sort`/`dir` to the queue. Without a known `sort` the caller's order
+/// (importing first, in start order) stays.
+fn sort_jobs(jobs: &mut [QueueEntry], sort: Option<&str>, desc: bool) {
+    match sort.map(str::to_ascii_lowercase).as_deref() {
+        Some("name") => jobs.sort_by(|a, b| {
+            a.job_name
+                .to_lowercase()
+                .cmp(&b.job_name.to_lowercase())
+                .then_with(|| a.file_name.cmp(&b.file_name))
+        }),
+        Some("size") => jobs.sort_by_key(|j| j.total_bytes),
+        Some("age") => jobs.sort_by_key(|j| j.created_at),
+        _ => return,
+    }
+    if desc {
+        jobs.reverse();
     }
 }
 
@@ -886,6 +909,60 @@ async fn retry_one(state: &Sab, id: JobId) -> Result<JobId, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use infinidysk_core::BlobId;
+
+    fn entry(name: &str, size: u64, created_at: i64) -> QueueEntry {
+        QueueEntry {
+            id: JobId(Uuid::new_v4()),
+            created_at,
+            file_name: format!("{name}.nzb"),
+            job_name: name.to_owned(),
+            category: "manual".to_owned(),
+            priority: 0,
+            post_processing: 0,
+            nzb_blob: BlobId(Uuid::new_v4()),
+            nzb_size: 0,
+            total_bytes: size,
+            paused: false,
+            retry_at: None,
+            attempts: 0,
+            stuck_count: 0,
+            last_error: None,
+            content_hash: None,
+            indexer_name: None,
+            content_group_key: None,
+        }
+    }
+
+    #[test]
+    fn sort_jobs_orders_by_name_size_and_age_in_both_directions() {
+        let mut jobs = vec![
+            entry("Beta", 30, 2),
+            entry("alpha", 10, 3),
+            entry("Gamma", 20, 1),
+        ];
+        sort_jobs(&mut jobs, Some("name"), false);
+        assert!(
+            jobs.iter()
+                .map(|j| j.job_name.as_str())
+                .eq(["alpha", "Beta", "Gamma"])
+        );
+        sort_jobs(&mut jobs, Some("name"), true);
+        assert!(
+            jobs.iter()
+                .map(|j| j.job_name.as_str())
+                .eq(["Gamma", "Beta", "alpha"])
+        );
+        sort_jobs(&mut jobs, Some("size"), false);
+        assert!(jobs.iter().map(|j| j.total_bytes).eq([10, 20, 30]));
+        sort_jobs(&mut jobs, Some("age"), true);
+        assert!(jobs.iter().map(|j| j.created_at).eq([3, 2, 1]));
+        // Unknown or absent sort keys keep the caller's order.
+        let mut jobs = vec![entry("b", 2, 2), entry("a", 1, 1)];
+        sort_jobs(&mut jobs, Some("bogus"), false);
+        sort_jobs(&mut jobs, None, true);
+        assert!(jobs.iter().map(|j| j.job_name.as_str()).eq(["b", "a"]));
+    }
 
     #[test]
     fn get_config_reports_misc_permissions_like_sabnzbd() {
