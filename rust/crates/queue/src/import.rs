@@ -713,7 +713,7 @@ async fn plan(
                     source: sources[members[0].1],
                     set,
                 };
-                split_set(vols, origin).into_iter().collect()
+                split_set(vols, origin)
             }
         };
         outputs.extend(expand(job, found, 1).await?);
@@ -1373,6 +1373,26 @@ impl Volume {
             })
     }
 
+    /// The IV that decrypts the ciphertext block at volume offset `at`: the volume's own at
+    /// the start of its chain, else the ciphertext block right before it.
+    async fn chain_iv(&self, job: &Job, at: u64) -> Result<[u8; BLOCK], Error> {
+        let Some(crypt) = &self.crypt else {
+            return Err(failed(format!("{}: not an encrypted volume", self.name)));
+        };
+        let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+        let at = at - at % block;
+        if at == 0 {
+            return Ok(crypt.iv);
+        }
+        let iv = self.read_raw(job, at - block, block).await?;
+        iv.as_slice().try_into().map_err(|_| {
+            failed(format!(
+                "{}: ciphertext ends before the IV block of offset {at}",
+                self.name
+            ))
+        })
+    }
+
     /// Bytes `offset..offset + len`, cut at the end of the file; decrypted when encrypted.
     async fn read(&self, job: &Job, offset: u64, len: u64) -> Result<Vec<u8>, Error> {
         let Some(crypt) = &self.crypt else {
@@ -1482,8 +1502,19 @@ impl Volume {
         Ok(out)
     }
 
-    /// The parts covering volume bytes `range`, each cut to the segments it needs.
+    /// The parts covering volume bytes `range`, each cut to the segments it needs. For an
+    /// encrypted volume, `range` is a plaintext range; the parts cover the ciphertext
+    /// blocks holding it, so a reader can decrypt from a block boundary.
     fn part(&self, range: Range<u64>, split_after: bool) -> Result<Vec<FilePart>, Error> {
+        let range = match &self.crypt {
+            Some(_) => {
+                let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+                let start = range.start - range.start % block;
+                let end = range.end.next_multiple_of(block).min(self.size());
+                start..end
+            }
+            None => range,
+        };
         if range.end > self.size() {
             return Err(Error::Missing(format!(
                 "{}: archive headers point past the end of the volume",
@@ -1637,6 +1668,11 @@ struct Member {
     crypt: Option<Encryption>,
     open: bool,
     parts: Vec<FilePart>,
+    /// Where the member starts in its volume's plaintext, and that volume's chain, when the
+    /// volume itself is encrypted: the member's parts then hold ciphertext.
+    plain_start: u64,
+    vol_at: usize,
+    vol_crypt: Option<Crypt>,
 }
 
 async fn rar_set(
@@ -1665,7 +1701,7 @@ async fn rar_set(
 
     let mut members: Vec<Member> = Vec::new();
     let mut headless = HashSet::new();
-    for (vol, _, entries) in &scans {
+    for (vol_at, (vol, _, entries)) in scans.iter().enumerate() {
         for e in entries {
             let part = vol.part(e.data.clone(), e.split_after)?;
             let opened = members
@@ -1686,6 +1722,9 @@ async fn rar_set(
                     crypt: e.crypt.clone(),
                     open: false,
                     parts: Vec::new(),
+                    plain_start: e.data.start,
+                    vol_at,
+                    vol_crypt: vol.crypt.clone(),
                 });
                 members.last_mut().expect("pushed above")
             };
@@ -1737,6 +1776,49 @@ async fn rar_set(
                 }
             }
             _ => None,
+        };
+        // A member of an encrypted volume holds ciphertext in its parts; the output carries
+        // the volume's key, the IV of the member's first cipher block and the member's
+        // plaintext size, so streaming decrypts it like the volume itself.
+        let crypt = match (crypt, &m.vol_crypt) {
+            (Some(_), Some(_)) => {
+                job.unreadable(
+                    set,
+                    Error::Unsupported(format!(
+                        "{}: encrypted inside an encrypted archive member",
+                        m.name
+                    )),
+                    &m.name,
+                    m.size,
+                )?;
+                continue;
+            }
+            (Some(crypt), None) => Some(crypt),
+            (None, Some(vol_crypt)) => {
+                let Some((vol, _, _)) = scans.get(m.vol_at) else {
+                    continue;
+                };
+                let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+                let Some(size) = m.size.filter(|_| m.plain_start % block == 0) else {
+                    job.unreadable(
+                        set,
+                        Error::Unsupported(format!(
+                            "{}: inside an encrypted member, a file must start on a cipher block boundary",
+                            m.name
+                        )),
+                        &m.name,
+                        m.size,
+                    )?;
+                    continue;
+                };
+                let iv = vol.chain_iv(job, m.plain_start).await?;
+                Some(Crypt {
+                    key: vol_crypt.key.clone(),
+                    iv,
+                    size,
+                })
+            }
+            (None, None) => None,
         };
         // Encrypted data is padded to whole blocks.
         let posted = |size: u64| match &crypt {
@@ -1896,7 +1978,7 @@ async fn sevenzip_set(
         if e.encrypted {
             job.note_set(set, |s| s.seen(Encrypted::Data));
         }
-        let parts = match e.data {
+        let parts = match &e.data {
             Some(range) => {
                 let mut parts = Vec::new();
                 for (v, &start) in vols.iter().zip(&starts) {
@@ -1917,15 +1999,65 @@ async fn sevenzip_set(
                 continue;
             }
         };
-        let crypt = match &e.crypt {
-            Some(enc) => match member_crypt(job, &e.name, enc, e.size).await {
+        // A member of an encrypted volume holds ciphertext in its parts; the output carries
+        // the volume's key, the IV of the member's first cipher block and the member's
+        // plaintext size, so streaming decrypts it like the volume itself.
+        let vol_crypt = vols.iter().find_map(|v| v.crypt.clone());
+        let crypt = match (&e.crypt, &vol_crypt) {
+            (Some(_), Some(_)) => {
+                job.unreadable(
+                    set,
+                    Error::Unsupported(format!(
+                        "{}: encrypted inside an encrypted archive member",
+                        e.name
+                    )),
+                    &e.name,
+                    Some(e.size),
+                )?;
+                continue;
+            }
+            (Some(enc), None) => match member_crypt(job, &e.name, enc, e.size).await {
                 Ok(crypt) => Some(crypt),
                 Err(error) => {
                     job.unreadable(set, error, &e.name, Some(e.size))?;
                     continue;
                 }
             },
-            None => None,
+            (None, Some(vol_crypt)) => {
+                match &e.data {
+                    Some(range) => {
+                        let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+                        let Some((vol, start)) = vols.iter().zip(&starts).find(|(v, s)| {
+                            range.start >= **s && range.start < **s + v.plain_size()
+                        }) else {
+                            return Err(Error::Missing(format!(
+                                "{name}: 7z headers point past the end of the archive"
+                            )));
+                        };
+                        let at = range.start - *start;
+                        if at % block != 0 {
+                            job.unreadable(
+                            set,
+                            Error::Unsupported(format!(
+                                "{}: inside an encrypted member, a file must start on a cipher block boundary",
+                                e.name
+                            )),
+                            &e.name,
+                            Some(e.size),
+                        )?;
+                            continue;
+                        }
+                        let iv = vol.chain_iv(job, at).await?;
+                        Some(Crypt {
+                            key: vol_crypt.key.clone(),
+                            iv,
+                            size: e.size,
+                        })
+                    }
+                    None => None,
+                }
+            }
+            (None, None) => None,
         };
         let path = path_of(&e.name);
         if !path.is_empty() {
@@ -1943,21 +2075,52 @@ async fn sevenzip_set(
     Ok(out)
 }
 
-fn split_set(vols: Vec<Volume>, origin: Origin) -> Option<Output> {
-    let name = vols.first()?.name.clone();
-    let (stem, _) = name.rsplit_once('.')?;
+fn split_set(vols: Vec<Volume>, origin: Origin) -> Vec<Output> {
+    let Some(first) = vols.first() else {
+        return Vec::new();
+    };
+    let name = first.name.clone();
+    let Some((stem, _)) = name.rsplit_once('.') else {
+        return Vec::new();
+    };
     let path = path_of(stem);
+    if path.is_empty() {
+        return Vec::new();
+    }
+    // Volumes of one split file inside an encrypted member can share one CBC chain, which
+    // then merges into the split file; separate chains cannot, so they stay files.
+    let crypts: Vec<Option<Crypt>> = vols.iter().map(|v| v.crypt.clone()).collect();
+    if crypts.iter().any(Option::is_some) && !crypts.iter().all(|c| *c == crypts[0]) {
+        return vols
+            .into_iter()
+            .map(|v| {
+                let crypt = v.crypt.clone();
+                Output {
+                    path: path_of(&v.name),
+                    meta: FileMeta::Multipart(MultipartFile {
+                        parts: v.part(0..v.size(), false).unwrap_or_default(),
+                        crypt,
+                    }),
+                    origin,
+                }
+            })
+            .collect();
+    }
     let count = vols.len();
     let mut parts = Vec::with_capacity(count);
-    for (i, v) in vols.into_iter().enumerate() {
+    for (i, v) in vols.iter().enumerate() {
         // Whole volumes always lie inside their own segments.
         parts.extend(v.part(0..v.size(), i + 1 < count).unwrap_or_default());
     }
-    (!path.is_empty()).then_some(Output {
+    let crypt = crypts[0].clone().map(|c| Crypt {
+        size: vols.iter().map(Volume::plain_size).sum(),
+        ..c
+    });
+    vec![Output {
         path,
-        meta: FileMeta::Multipart(MultipartFile { parts, crypt: None }),
+        meta: FileMeta::Multipart(MultipartFile { parts, crypt }),
         origin,
-    })
+    }]
 }
 
 /// Archive levels inside the posted archives that are opened; deeper ones stay files.
@@ -1983,13 +2146,6 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
             let Some((leaf, dir)) = o.path.split_last() else {
                 continue;
             };
-            // ponytail: archives inside encrypted members stay files; mapping their
-            // members needs reads of decrypted volumes threaded through `Volume::part`.
-            if matches!(&o.meta, FileMeta::Multipart(m) if m.crypt.is_some()) {
-                job.opaque(std::slice::from_ref(&o));
-                out.push(o);
-                continue;
-            }
             let key = match names::classify(leaf) {
                 Kind::Rar { set, volume } => Some((0, set, volume)),
                 Kind::SevenZip { set, volume } => Some((1, set, volume)),
@@ -2926,5 +3082,50 @@ mod tests {
         until(|| started.load(Ordering::SeqCst) >= WINDOW).await;
         task.abort();
         until(|| dropped.load(Ordering::SeqCst) == started.load(Ordering::SeqCst)).await;
+    }
+    #[tokio::test]
+    async fn an_encrypted_volumes_parts_cover_whole_cipher_blocks() {
+        let job = Arc::new(Job {
+            client: Arc::new(Client::new([])),
+            source: None,
+            repair: false,
+            progress: Arc::new(Progress::default()),
+            blocklist: Vec::new(),
+            bodies: Mutex::default(),
+            password: None,
+            keys: Mutex::default(),
+            waits: Mutex::default(),
+            inspection: None,
+        });
+        let part = FilePart {
+            segments: Segments {
+                items: vec![Segment {
+                    id: "a@x".to_owned(),
+                    size: 96,
+                    fallbacks: Vec::new(),
+                }],
+                sizes_trusted: true,
+                missing: Vec::new(),
+                corrupt: Vec::new(),
+            },
+            offset: 0,
+            data: ByteRange { start: 0, end: 96 },
+            split_after: false,
+            proof: None,
+        };
+        let mut vol = Volume::new("inner.rar".to_owned(), vec![part]);
+        vol.crypt = Some(Crypt {
+            key: infinidysk_core::crypt::Key::Aes256([7; 32]),
+            iv: [9; BLOCK],
+            size: 90,
+        });
+        // A plaintext range maps to the ciphertext blocks holding it: 10..50 lies in
+        // blocks 0..4, so the part covers 0..64.
+        let parts = vol.part(10..50, false).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!((parts[0].data.start, parts[0].data.end), (0, 64));
+        assert_eq!(parts[0].segments.items[0].id, "a@x");
+        // The chain's own IV opens its first block.
+        assert_eq!(vol.chain_iv(&job, 0).await.unwrap(), [9; BLOCK]);
     }
 }
