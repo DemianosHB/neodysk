@@ -916,6 +916,7 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
     let (_slot, probe) = job.slot().await;
     // After the slot: only the requests in flight can pass the budget.
     job.charge()?;
+    job.charge_declared(id)?;
     job.progress.request();
     let body = if job.inspected() {
         job.client
@@ -930,7 +931,7 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
     job.done(&probe);
     match body {
         Ok(body) => {
-            job.received(body.data.len())?;
+            job.received(id, body.data.len())?;
             Ok(Some(body))
         }
         Err(E::NotFound) => {
