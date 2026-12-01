@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.1](https://github.com/DemianosHB/neodysk/releases/tag/v2.0.1) (2026-11-30)
+
+### Changes
+
+* fix(vfs): tear down the reader when a session is closed ([#159](https://github.com/DemianosHB/neodysk/pull/159))
+* fix(ci): read issue number from gh issue create URL output ([#161](https://github.com/DemianosHB/neodysk/pull/161))
+* fix: time out hung DNS lookups, probe failover providers in parallel and size repair layout headroom from the posted parts ([#160](https://github.com/DemianosHB/neodysk/pull/160))
+
 ## [2.0.0-beta.11](https://github.com/infinidysk/infinidysk/compare/v2.0.0-beta.10...v2.0.0-beta.11) (2026-11-23)
 
 
