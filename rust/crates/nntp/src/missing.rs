@@ -1,9 +1,10 @@
 //! Articles a backbone (or a provider without one) recently answered as missing, so
 //! repeat requests skip it without touching the network.
 
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const TTL: Duration = Duration::from_secs(300);
@@ -17,14 +18,22 @@ pub(crate) struct Missing {
 
 #[derive(Default)]
 struct Inner {
-    expires: HashMap<Arc<str>, Instant>,
+    expires: HashMap<u128, Instant>,
     /// Insertion order; every entry lives [`TTL`], so the front expires first.
-    order: VecDeque<(Arc<str>, Instant)>,
+    order: VecDeque<(u128, Instant)>,
 }
 
 /// `group` is a backbone or provider key; the newline cannot occur in a message-id.
-fn key(group: &str, message_id: &str) -> String {
-    format!("{group}\n{message_id}")
+/// Hashed instead of concatenated, so a lookup needs no heap allocation.
+fn key(group: &str, message_id: &str) -> u128 {
+    let mut hash = Sha256::new();
+    hash.update(group.as_bytes());
+    hash.update(b"\n");
+    hash.update(message_id.as_bytes());
+    let digest = hash.finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    u128::from_be_bytes(bytes)
 }
 
 impl Missing {
@@ -33,7 +42,7 @@ impl Missing {
         let hit = self
             .lock()
             .expires
-            .get(key(group, message_id).as_str())
+            .get(&key(group, message_id))
             .is_some_and(|&at| at > now);
         if hit {
             self.hits.fetch_add(1, Ordering::Relaxed);
@@ -43,12 +52,12 @@ impl Missing {
 
     pub(crate) fn insert(&self, group: &str, message_id: &str) {
         let now = Instant::now();
-        let key: Arc<str> = key(group, message_id).into();
+        let key = key(group, message_id);
         let mut inner = self.lock();
         while let Some((front, at)) = inner.order.front()
             && (*at <= now || inner.order.len() >= MAX_ENTRIES)
         {
-            let (front, at) = (Arc::clone(front), *at);
+            let (front, at) = (*front, *at);
             inner.order.pop_front();
             // A re-inserted key has a later expiry and stays.
             if inner.expires.get(&front) == Some(&at) {
@@ -56,7 +65,7 @@ impl Missing {
             }
         }
         let at = now + TTL;
-        inner.expires.insert(Arc::clone(&key), at);
+        inner.expires.insert(key, at);
         inner.order.push_back((key, at));
     }
 

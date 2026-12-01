@@ -588,7 +588,8 @@ impl Client {
             expect,
             ..Tag::UNTRACKED
         };
-        self.body_tagged(message_id, tag).await
+        let message_id = Arc::<str>::from(message_id);
+        self.body_tagged(&message_id, tag).await
     }
 
     /// Provider-only BODY after a caller has checked repairs, or for diagnostics.
@@ -607,7 +608,8 @@ impl Client {
             expect,
             ..Tag::UNTRACKED
         };
-        self.provider_body_tagged(message_id, tag).await
+        let message_id = Arc::<str>::from(message_id);
+        self.provider_body_tagged(&message_id, tag).await
     }
 
     /// [`body_with`](Self::body_with) reading only the article's yEnc header: `data` is
@@ -627,7 +629,8 @@ impl Client {
             remember: false,
             ..Tag::UNTRACKED
         };
-        self.request(Command::Head, message_id, tag)
+        let message_id = Arc::<str>::from(message_id);
+        self.request(Command::Head, &message_id, tag)
             .await?
             .ok_or(Error::Protocol)
     }
@@ -649,7 +652,8 @@ impl Client {
             remember: false,
             ..Tag::UNTRACKED
         };
-        self.body_tagged(message_id, tag).await
+        let message_id = Arc::<str>::from(message_id);
+        self.body_tagged(&message_id, tag).await
     }
 
     /// A playback body racing a slow fetch of the same article: waits for an idle
@@ -684,10 +688,11 @@ impl Client {
             fresh: true,
             ..Tag::UNTRACKED
         };
-        self.provider_body_tagged(message_id, tag).await
+        let message_id = Arc::<str>::from(message_id);
+        self.provider_body_tagged(&message_id, tag).await
     }
 
-    async fn body_tagged(&self, message_id: &str, tag: Tag) -> Result<Body, Error> {
+    async fn body_tagged(&self, message_id: &Arc<str>, tag: Tag) -> Result<Body, Error> {
         let local = match self.repaired(message_id, tag.expect).await {
             Ok(Some(body)) => return Ok(body),
             Ok(None) => None,
@@ -703,7 +708,7 @@ impl Client {
             })
     }
 
-    async fn provider_body_tagged(&self, message_id: &str, tag: Tag) -> Result<Body, Error> {
+    async fn provider_body_tagged(&self, message_id: &Arc<str>, tag: Tag) -> Result<Body, Error> {
         let workload = tag.workload;
         let body = self
             .request(Command::Body, message_id, tag)
@@ -744,7 +749,10 @@ impl Client {
             probe: probe.cloned(),
             ..Tag::UNTRACKED
         };
-        self.request(Command::Stat, message_id, tag).await.map(drop)
+        let message_id = Arc::<str>::from(message_id);
+        self.request(Command::Stat, &message_id, tag)
+            .await
+            .map(drop)
     }
 
     /// Takes a [`Lease`] once every admitted request has finished and closes the idle
@@ -801,7 +809,7 @@ impl Client {
     async fn request(
         &self,
         command: Command,
-        message_id: &str,
+        message_id: &Arc<str>,
         base: Tag,
     ) -> Result<Option<Body>, Error> {
         if message_id.is_empty() {
@@ -929,7 +937,7 @@ impl Client {
         &self,
         entry: &'a Entry,
         command: Command,
-        message_id: &str,
+        message_id: &Arc<str>,
         base: &Tag,
         force: bool,
         walk: &mut Walk<'a>,
@@ -1024,7 +1032,7 @@ impl Client {
     fn fold_failure<'a>(
         &self,
         entry: &'a Entry,
-        message_id: &str,
+        message_id: &Arc<str>,
         outcome: Outcome,
         mut error: Option<Error>,
         remember: bool,
@@ -1064,7 +1072,13 @@ impl Client {
     }
 
     /// One STAT probe of `entry`, folded into the walk by [`probe_all`](Self::probe_all).
-    async fn probe_one(&self, entry: &Entry, message_id: &str, base: &Tag, force: bool) -> Probed {
+    async fn probe_one(
+        &self,
+        entry: &Entry,
+        message_id: &Arc<str>,
+        base: &Tag,
+        force: bool,
+    ) -> Probed {
         let backbone = entry.provider.backbone.as_deref();
         let group = backbone.unwrap_or(&entry.provider.key);
         if self.missing.contains(group, message_id) {
@@ -1108,7 +1122,7 @@ impl Client {
     async fn probe_all<'a>(
         &self,
         entries: &[&'a Entry],
-        message_id: &str,
+        message_id: &Arc<str>,
         base: &Tag,
         force: bool,
         walk: &mut Walk<'a>,

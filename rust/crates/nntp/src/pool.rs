@@ -220,7 +220,8 @@ type Reply = Result<Option<Body>, Error>;
 /// the permit and connection load.
 struct Request {
     command: Command,
-    message_id: String,
+    /// Shared with the caller's request, so each attempt is a refcount bump.
+    message_id: Arc<str>,
     /// `None` answers a STAT. Taken by [`answer`](Self::answer).
     reply: Option<oneshot::Sender<Reply>>,
     tag: Tag,
@@ -358,7 +359,11 @@ impl Pool {
     /// Fetches and decodes one body (message-id without angle brackets).
     pub async fn body(&self, message_id: &str) -> Result<Body, Error> {
         validate_message_id(message_id)?;
-        match self.fetch(Command::Body, message_id, &Tag::UNTRACKED).await {
+        let message_id = Arc::<str>::from(message_id);
+        match self
+            .fetch(Command::Body, &message_id, &Tag::UNTRACKED)
+            .await
+        {
             Ok(body) => body.ok_or(Error::Protocol),
             Err(Failure::Connect(error) | Failure::Request(error)) => Err(error),
         }
@@ -367,7 +372,11 @@ impl Pool {
     /// Whether the provider has the article: `Ok` if so, [`Error::NotFound`] if not.
     pub async fn stat(&self, message_id: &str) -> Result<(), Error> {
         validate_message_id(message_id)?;
-        match self.fetch(Command::Stat, message_id, &Tag::UNTRACKED).await {
+        let message_id = Arc::<str>::from(message_id);
+        match self
+            .fetch(Command::Stat, &message_id, &Tag::UNTRACKED)
+            .await
+        {
             Ok(_) => Ok(()),
             Err(Failure::Connect(error) | Failure::Request(error)) => Err(error),
         }
@@ -548,7 +557,7 @@ impl Pool {
     pub(crate) async fn fetch(
         &self,
         command: Command,
-        message_id: &str,
+        message_id: &Arc<str>,
         tag: &Tag,
     ) -> Result<Option<Body>, Failure> {
         let (mut failed, mut unanswered) = (0, 0);
@@ -585,7 +594,7 @@ impl Pool {
             };
             let request = Request {
                 command,
-                message_id: message_id.to_owned(),
+                message_id: Arc::clone(message_id),
                 reply: None,
                 tag: tag.clone(),
                 started: Instant::now(),
