@@ -61,6 +61,7 @@ const QUEUE_CONCURRENCY: RangeInclusive<u8> = 1..=10;
 const NZB_RETENTION_DAYS: RangeInclusive<u32> = 0..=3650;
 const READ_AHEAD_MB: RangeInclusive<u32> = 1..=1250;
 const MEMORY_CACHE_MB: RangeInclusive<u32> = 16..=65_536;
+const META_CACHE_MB: RangeInclusive<u32> = 16..=65_536;
 const DISK_CACHE_GB: RangeInclusive<u32> = 1..=100_000;
 const DISK_CACHE_MAX_AGE_HOURS: RangeInclusive<u32> = 1..=8760;
 const READ_AHEAD_MEMORY_MB: RangeInclusive<u32> = 64..=65_536;
@@ -1482,6 +1483,8 @@ pub struct Performance {
     pub read_ahead_mb: Option<u32>,
     pub memory_cache_enabled: Option<bool>,
     pub memory_cache_mb: Option<u32>,
+    /// Decoded metadata of recently opened files, so reopening skips the refetch.
+    pub meta_cache_mb: Option<u32>,
     pub disk_cache_enabled: Option<bool>,
     pub disk_cache_dir: Option<String>,
     pub disk_cache_gb: Option<u32>,
@@ -1507,6 +1510,7 @@ pub struct Tuning {
     pub read_ahead_mb: u32,
     pub memory_cache_enabled: bool,
     pub memory_cache_mb: u32,
+    pub meta_cache_mb: u32,
     pub disk_cache_enabled: bool,
     pub disk_cache_dir: String,
     pub disk_cache_gb: u32,
@@ -1522,16 +1526,23 @@ impl Preset {
     #[must_use]
     pub fn tuning(self) -> Tuning {
         // Read-ahead memory = read-ahead x streams at full depth (10, ~13, 5).
-        let (read_ahead_mb, memory_cache_mb, read_ahead_memory_mb, fuse_kb, fuse_background) =
-            match self {
-                Self::Balanced => (60, 600, 600, 5000, 64),
-                Self::MaxPlayback => (150, 1250, 2000, 10_000, 128),
-                Self::LowResources => (20, 150, 100, 1250, 32),
-            };
+        let (
+            read_ahead_mb,
+            memory_cache_mb,
+            meta_cache_mb,
+            read_ahead_memory_mb,
+            fuse_kb,
+            fuse_background,
+        ) = match self {
+            Self::Balanced => (60, 600, 64, 600, 5000, 64),
+            Self::MaxPlayback => (150, 1250, 256, 2000, 10_000, 128),
+            Self::LowResources => (20, 150, 32, 100, 1250, 32),
+        };
         Tuning {
             read_ahead_mb,
             memory_cache_enabled: true,
             memory_cache_mb,
+            meta_cache_mb,
             disk_cache_enabled: false,
             disk_cache_dir: DEFAULT_CACHE_DIR.to_owned(),
             disk_cache_gb: 25,
@@ -1553,6 +1564,7 @@ impl Performance {
                 .memory_cache_enabled
                 .unwrap_or(base.memory_cache_enabled),
             memory_cache_mb: self.memory_cache_mb.unwrap_or(base.memory_cache_mb),
+            meta_cache_mb: self.meta_cache_mb.unwrap_or(base.meta_cache_mb),
             disk_cache_enabled: self.disk_cache_enabled.unwrap_or(base.disk_cache_enabled),
             disk_cache_dir: self.disk_cache_dir.clone().unwrap_or(base.disk_cache_dir),
             disk_cache_gb: self.disk_cache_gb.unwrap_or(base.disk_cache_gb),
@@ -1582,6 +1594,12 @@ impl Performance {
             &mut self.memory_cache_mb,
             &MEMORY_CACHE_MB,
             p.memory_cache_mb,
+        );
+        reset_override(
+            "performance.meta_cache_mb",
+            &mut self.meta_cache_mb,
+            &META_CACHE_MB,
+            p.meta_cache_mb,
         );
         reset_override(
             "performance.disk_cache_gb",
@@ -1628,6 +1646,12 @@ impl Performance {
             "Memory cache size",
             t.memory_cache_mb,
             &MEMORY_CACHE_MB,
+        )?;
+        check(
+            "performance.meta_cache_mb",
+            "Metadata cache size",
+            t.meta_cache_mb,
+            &META_CACHE_MB,
         )?;
         check(
             "performance.disk_cache_gb",
