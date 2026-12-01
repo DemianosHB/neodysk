@@ -6,16 +6,21 @@ name: Rust release (release-please)
 # (chore/docs/ci land in hidden sections, see .release-please-config.json); when that
 # PR merges, the action creates the v2* tag and the GitHub release.
 # The crate versions stay 0.0.0 (rust/Cargo.toml), so the release type is "simple"
-# with rust/version.txt as an extra file, not "rust"/"cargo". release-please-action
-# v5 dropped the "manifest" release-type: with no release-type set it loads
-# config-file + manifest-file (manifest mode), same as upstream infinidysk's
-# release.yml. All actions are pinned to commit SHAs (see #98).
-# Token caveat: the action authenticates with the default GITHUB_TOKEN, and events
-# caused by GITHUB_TOKEN do not start other workflows, so the v2* tag created here
-# does NOT fire rust-docker-build-push.yml. Either dispatch that workflow with the
-# tag input after merging a release PR, or install the release-please GitHub App
-# (github.com/apps/release-please) and let the App cut the releases (App-created
-# tags do trigger workflows) — then this workflow file can be dropped.
+# with version-file rust/version.txt, not "rust"/"cargo". release-please-action v5
+# dropped the "manifest" release-type: with no release-type set it loads
+# config-file + manifest-file (manifest mode). All actions are pinned to commit SHAs
+# (see #98).
+#
+# The action authenticates with a short-lived installation token of this repo's own
+# GitHub App (minted per run by actions/create-github-app-token), not with the
+# GITHUB_TOKEN: events caused by GITHUB_TOKEN do not start other workflows, so a
+# GITHUB_TOKEN-created v2* tag would NOT fire rust-docker-build-push.yml, while an
+# App installation token's tag push does — the release image builds automatically.
+# Required repo setup: a GitHub App installed on this repository with
+# Contents/Pull requests/Issues write, its Client ID as the repository variable
+# RELEASE_PLEASE_APP_CLIENT_ID and its PEM private key as the repository secret
+# RELEASE_PLEASE_APP_PRIVATE_KEY. The "Allow GitHub Actions to create and approve
+# pull requests" repo setting is no longer needed with an App token.
 on:
   push:
     branches: [rust]
@@ -27,8 +32,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  id-token: write
 
 concurrency:
   group: rust-release-please-${{ github.ref }}
@@ -38,7 +42,18 @@ jobs:
   release-please:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_PLEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
+          token: ${{ steps.app-token.outputs.token }}
           config-file: .release-please-config.json
           manifest-file: .release-please-manifest.json
