@@ -439,7 +439,11 @@ pub struct SegmentReader {
     /// The segment read before `current`, kept outside the budget so reads that arrive
     /// slightly out of order (kernel readahead) do not reset the window.
     previous: Option<(usize, Bytes)>,
-    latencies: VecDeque<Duration>,
+    /// Fetch times of the newest `LATENCY_SAMPLES` segments, kept sorted by duration
+    /// with their arrival order, so the median is a lookup instead of a per-poll sort.
+    latencies: Vec<(Duration, u64)>,
+    /// Arrival counter behind the second tuple field of `latencies`.
+    latency_seq: u64,
     /// Duplicate request racing a slow head fetch; unbudgeted.
     hedge: Option<JoinHandle<io::Result<(Bytes, bool)>>>,
     recheck: Option<Pin<Box<Sleep>>>,
@@ -501,7 +505,8 @@ impl SegmentReader {
             initial,
             current: None,
             previous: None,
-            latencies: VecDeque::with_capacity(LATENCY_SAMPLES),
+            latencies: Vec::with_capacity(LATENCY_SAMPLES),
+            latency_seq: 0,
             hedge: None,
             recheck: None,
             trace: None,
@@ -957,13 +962,29 @@ impl SegmentReader {
     }
 
     fn hedge_delay(&self) -> Duration {
-        let mut sorted: Vec<Duration> = self.latencies.iter().copied().collect();
-        sorted.sort_unstable();
-        sorted
-            .get(sorted.len() / 2)
-            .map_or(MIN_HEDGE_DELAY, |median| {
+        self.latencies
+            .get(self.latencies.len() / 2)
+            .map_or(MIN_HEDGE_DELAY, |(median, _)| {
                 (*median * HEDGE_FACTOR).max(MIN_HEDGE_DELAY)
             })
+    }
+
+    /// Records a fetch time: binary-search insert keeps `latencies` sorted, and the
+    /// oldest sample is evicted once `LATENCY_SAMPLES` are kept. Runs once per completed
+    /// fetch, so its O(n) eviction scan never lands in `poll_head`.
+    fn note_latency(&mut self, took: Duration) {
+        self.latency_seq += 1;
+        let pos = self.latencies.partition_point(|(d, _)| *d <= took);
+        self.latencies.insert(pos, (took, self.latency_seq));
+        if self.latencies.len() > LATENCY_SAMPLES {
+            let oldest = self
+                .latencies
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, seq))| *seq)
+                .map_or(0, |(i, _)| i);
+            self.latencies.remove(oldest);
+        }
     }
 
     /// Replaces the head fetch with a new one that streams in and skips the budget, as a
@@ -1067,10 +1088,7 @@ impl SegmentReader {
             let (fetched, took) = result.map_err(io::Error::other)??;
             self.diverged = diverged(partial.as_ref(), &fetched).then_some(self.head);
             if !fetched.2 {
-                if self.latencies.len() == LATENCY_SAMPLES {
-                    self.latencies.pop_front();
-                }
-                self.latencies.push_back(took);
+                self.note_latency(took);
             }
             return Poll::Ready(Ok(fetched));
         }
