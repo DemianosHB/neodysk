@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,8 @@ pub struct Client {
     preempt: Arc<Mutex<Option<CancellationToken>>>,
     /// Requests admitted and not yet finished.
     admitted: Arc<AtomicUsize>,
+    /// Requests that never reached a provider (every one was skipped), by workload.
+    skipped: [AtomicU64; Workload::ALL.len()],
 }
 
 /// Exclusive use of the providers for a diagnostic: background requests wait at
@@ -129,6 +131,7 @@ impl Client {
             gate: Arc::default(),
             preempt: Arc::default(),
             admitted: Arc::default(),
+            skipped: std::array::from_fn(|_| AtomicU64::new(0)),
         };
         client.replace(providers);
         client
@@ -250,6 +253,15 @@ impl Client {
     #[must_use]
     pub fn missing_hits(&self) -> u64 {
         self.missing.hits()
+    }
+
+    /// Requests that never reached a provider because every one was skipped (an open
+    /// circuit or a used-up quota), indexed like [`Workload::ALL`], since start.
+    #[must_use]
+    pub fn skipped_requests(&self) -> [u64; Workload::ALL.len()] {
+        self.skipped
+            .each_ref()
+            .map(|count| count.load(Ordering::Relaxed))
     }
 
     /// Display names by provider id, including providers no longer configured.
@@ -808,8 +820,6 @@ impl Client {
             }
             skipped = false;
         }
-        // ponytail: a request that never reached a provider (all skipped) is not
-        // counted; give the client its own counter if quota cut-offs need showing.
         Err(match last_error {
             // A skipped or failed provider may hold an intact copy.
             Some((Error::CrcMismatch { .. } | Error::Yenc(_) | Error::TooLarge, stats))
@@ -822,7 +832,11 @@ impl Client {
                 stats.failed(workload);
                 error
             }
-            None if skipped => Error::Unavailable,
+            None if skipped => {
+                // No provider was reached; no provider's own counters can hold this.
+                self.skipped[workload as usize].fetch_add(1, Ordering::Relaxed);
+                Error::Unavailable
+            }
             None => Error::NotFound,
         })
     }
@@ -831,7 +845,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Downloads, Endpoint, PoolConfig, TlsMode};
+    use crate::{Downloads, Endpoint, PoolConfig, TlsMode, Usage};
     use infinidysk_testkit::{Corpus, Impairment, LoopbackServer};
 
     #[allow(clippy::unwrap_used)] // Test helper; panics are the assertions.
@@ -1052,5 +1066,51 @@ mod tests {
         let stats = &client.stats()[0];
         assert_eq!(stats.connect_failures, 0);
         assert!(!client.snapshot()[0].breaker.is_open());
+    }
+
+    #[tokio::test]
+    async fn a_request_that_reached_no_provider_is_counted_on_the_client() {
+        let corpus = Corpus::generate(1025, 1, 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let usage = Arc::new(Usage::default());
+        usage.set_cap(Some(1));
+        usage.set_used(1);
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .with_usage(usage);
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 1,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        };
+        let metered = Provider {
+            pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+            key: "metered".to_owned(),
+            name: "metered".to_owned(),
+            priority: 0,
+            backbone: None,
+        };
+        let client = Client::new([metered]);
+
+        let result = client
+            .body(&corpus.articles[0].message_id, Workload::Stream, None)
+            .await;
+        assert!(matches!(result, Err(Error::Unavailable)));
+        assert_eq!(
+            server.body_commands(),
+            0,
+            "the used-up quota was never forced"
+        );
+        assert_eq!(client.skipped_requests(), [1, 0, 0]);
     }
 }
