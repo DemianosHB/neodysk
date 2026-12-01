@@ -83,7 +83,7 @@ Open `http://<host>:3000`, create the admin account, then add your providers. Do
 | **Port** | `3000`, shared by the UI, the SABnzbd API and WebDAV |
 | **Mount** | The library is mounted at `/mnt/infinidysk` |
 | **Image** | `ghcr.io/demianoshb/neodysk-rust`, for Linux x64 and arm64 |
-| **Tags** | Pre-releases are `v2-beta.NN` (see [Release versioning](#release-versioning)); each published tag also moves `latest`. A manual workflow run on the `rust` branch publishes `rust-dev`. Upstream keeps `ghcr.io/infinidysk/infinidysk-next`. |
+| **Tags** | Semver tags cut by release-please: stable `v2.0.2` and up, pre-releases `v2.0.2-beta.0`-style (see [Release versioning](#release-versioning)); each published tag also moves `latest`. A manual workflow run on the `rust` branch publishes `rust-dev`. Upstream keeps `ghcr.io/infinidysk/infinidysk-next`. |
 
 Next steps in the docs:
 
@@ -94,17 +94,21 @@ Next steps in the docs:
 
 ## Release versioning
 
-Tags on this repo drive releases and image builds (the Docker workflow triggers on the `v2*` glob):
+[release-please](https://github.com/googleapis/release-please) cuts the releases on the `rust`
+branch (`.release-please-config.json`, `.release-please-manifest.json` and
+`.github/workflows/rust-release-please.yml`): on pushes to `rust` the bot opens a release PR
+that bumps `version.txt` and prepends `CHANGELOG.md` from the merged Conventional-Commit PR
+titles, and once that PR is merged the bot creates the tag and the GitHub release. Crate
+versions stay `0.0.0`; release-please owns only the product version in `version.txt`.
 
-- **Pre-releases:** `v2-beta.NN` — short form, counter zero-padded to two digits so tags sort
-  lexically (`v2-beta.02` < `v2-beta.10`). The counter is the number of shipped v2 pre-releases;
-  the two tags from the old long scheme (`v2.0.0-beta.11-Demianos1`, `v2.0.0-beta.11-Demianos2`)
-  count as `01` and `02`, so the next pre-release is **`v2-beta.03`**.
-- **Stable:** `v2.0.0` and up, no suffix.
-- Pushing a `v2*` tag builds and pushes `ghcr.io/demianoshb/neodysk-rust:<tag>` (multi-arch
+Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
+
+- **Tags are semver:** stable `v2.0.2`, `v2.0.3`, …, and pre-releases `v2.0.2-beta.0`,
+  `v2.0.2-beta.1`, … (release-please `prerelease-type: beta`; the GitHub release is marked
+  pre-release automatically). The short `v2-beta.NN` tags and `v2.0.0-beta.11-DemianosN`
+  predate release-please and stay as they are.
+- A `v2*` tag builds and pushes `ghcr.io/demianoshb/neodysk-rust:<tag>` (multi-arch
   amd64/arm64) plus `latest`. A manual workflow run on the `rust` branch publishes `rust-dev`.
-- Create the GitHub release with the same tag, marked **pre-release** for `v2-beta.NN`; the
-  release notes list all changes since the previous tag.
 - The tag build stamps the tag into the binary (`INFINIDYSK_VERSION`, shown on the system page
   and in `/api/v1/status`) and embeds the release notes of every `v2*` tag — each tag's PRs
   merged since the previous `v2*` tag, newest tag first — ahead of the upstream changelog in
