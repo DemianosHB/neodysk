@@ -56,6 +56,9 @@ const REJECT_IDS: usize = 200;
 /// Identical `action_needed` results before checks go weekly.
 const ACTION_NEEDED_SETTLE: i64 = 3;
 const RETENTION_MS: i64 = 30 * DAY_MS;
+/// Read-and-conditional-write attempts of one playback report before it gives up; the
+/// next playback reports the holes again.
+const MERGE_ATTEMPTS: u32 = 3;
 /// Config key set once every enabled Arr was reconciled, so its owner backfill and link
 /// adoption ran.
 pub const BACKFILLED_KEY: &str = "reconcile.linked_at";
@@ -86,7 +89,7 @@ pub struct Settings {
     pub auto_repair: bool,
     pub degraded_tolerance: bool,
     pub unowned_action: UnownedAction,
-    /// Analyze good files' media automatically once.
+    /// Analyze good files' media automatically, and again as they age.
     pub media_probe: bool,
 }
 
@@ -506,8 +509,6 @@ impl Health {
 
     /// Records segments playback found `missing` or `corrupt` (flat indices across parts)
     /// as the first confirmed miss of `id`, and checks it next.
-    // ponytail: a check of `id` running meanwhile may overwrite these holes; the next
-    // playback reports them again.
     pub async fn report(
         &self,
         id: ItemId,
@@ -517,12 +518,23 @@ impl Health {
         let Some((item, mut status)) = self.db.health(id).await? else {
             return Ok(());
         };
-        if let Some((blob_id, mut meta)) = self.meta(&item).await?
-            && check::mark(&mut meta, missing, corrupt)
-        {
-            self.db
-                .update_blob(blob_id, &blob::encode_meta(&meta)?)
-                .await?;
+        // The holes merge into the newest stored metadata: the write lands only on the
+        // bytes it was computed from, so a check or another report writing meanwhile
+        // keeps its own holes, and a conflict re-reads and retries.
+        for _ in 0..MERGE_ATTEMPTS {
+            let Some((blob_id, generation, mut meta)) = self.meta_generation(&item).await? else {
+                break;
+            };
+            if !check::mark(&mut meta, missing, corrupt) {
+                break;
+            }
+            if self
+                .db
+                .update_blob_if(blob_id, generation, &blob::encode_meta(&meta)?)
+                .await?
+            {
+                break;
+            }
         }
         if matches!(
             status.state,
@@ -760,7 +772,7 @@ impl Health {
                 if settings.media_probe
                     && self.analyzer.is_some()
                     && media::is_analyzable(&item.name)
-                    && wants_analysis(&probe)
+                    && wants_analysis(&probe, item.release_date.unwrap_or(item.created_at), now)
                 {
                     self.db.request_media_probe(item.id, now).await?;
                 }
@@ -1407,16 +1419,25 @@ impl Health {
     }
 }
 
-/// Whether a good file should be analyzed: metadata is missing and no attempt is pending
-/// or found a lasting answer.
-// ponytail: analysis runs once per file; re-analysis is a user action.
-const fn wants_analysis(probe: &MediaProbe) -> bool {
-    probe.info.is_none()
-        && probe.requested_at.is_none()
-        && !matches!(
+/// Whether a good file should be analyzed: metadata is missing and no attempt is
+/// pending or found a lasting answer, or the last analysis is as old again as the file
+/// has been posted (at least an hour, at most 90 days), like its checks; otherwise
+/// re-analysis is a user action.
+fn wants_analysis(probe: &MediaProbe, posted: i64, now: i64) -> bool {
+    if probe.requested_at.is_some()
+        || matches!(
             probe.outcome,
             Some(ProbeOutcome::NoStreams | ProbeOutcome::Unsupported)
         )
+    {
+        return false;
+    }
+    if probe.info.is_none() {
+        return true;
+    }
+    // `None` predates the record and is old enough.
+    let age = (now - posted).clamp(HOUR_MS, CADENCE_CAP_MS);
+    now >= probe.info_at.unwrap_or(0) + age
 }
 
 /// When a good file is next checked: after as long again as it has been posted (Unix ms),
@@ -1520,6 +1541,40 @@ mod tests {
     #[allow(dead_code, reason = "only needs to type-check")]
     fn run_is_spawnable(health: Arc<Health>) {
         tokio::spawn(async move { health.run().await });
+    }
+
+    #[test]
+    fn analysis_reruns_once_its_result_is_as_old_as_the_file() {
+        let now = 1_800_000_000_000;
+        let analyzed = MediaProbe {
+            outcome: Some(ProbeOutcome::Discovered),
+            info: Some("{}".to_owned()),
+            info_at: Some(now - 2 * HOUR_MS),
+            ..MediaProbe::default()
+        };
+        // Posted an hour ago, the analysis is two hours old: re-run after an hour.
+        assert!(wants_analysis(&analyzed, now - HOUR_MS, now));
+        // Posted ten days ago, it is re-run after ten days, not two hours.
+        assert!(!wants_analysis(&analyzed, now - 10 * DAY_MS, now));
+        // A pending request or a lasting answer keeps its place; no metadata runs now.
+        assert!(!wants_analysis(
+            &MediaProbe {
+                requested_at: Some(now),
+                ..analyzed
+            },
+            now - 10 * DAY_MS,
+            now
+        ));
+        assert!(!wants_analysis(
+            &MediaProbe {
+                outcome: Some(ProbeOutcome::NoStreams),
+                info: None,
+                ..MediaProbe::default()
+            },
+            now - 10 * DAY_MS,
+            now
+        ));
+        assert!(wants_analysis(&MediaProbe::default(), now - DAY_MS, now));
     }
 
     #[tokio::test]
