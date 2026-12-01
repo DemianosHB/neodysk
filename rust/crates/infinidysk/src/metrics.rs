@@ -1043,6 +1043,12 @@ impl Metrics {
                     .or_default() += r.count;
             }
         }
+        for (w, n) in Workload::ALL
+            .iter()
+            .zip(self.sources.client.skipped_requests())
+        {
+            t.insert(format!("client.skipped.{}", w.label()), n);
+        }
         let c = self.sources.cache.stats();
         let q = self.sources.queue.stats();
         let h = self.sources.health.stats();

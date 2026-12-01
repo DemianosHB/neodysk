@@ -272,7 +272,8 @@ async fn run(
     }
     let mut recovered = Vec::new();
     if missing.is_empty() {
-        fetching.width = budget.admit_reads(client, 0)?;
+        // Layouts are final here, so no growth headroom is needed.
+        fetching.width = budget.admit_reads(client, 0, 0)?;
     } else {
         let supplemental;
         let rows;
@@ -316,7 +317,8 @@ async fn run(
             || cancel.is_cancelled(),
         )?;
         budget.metadata(solver.workspace_bytes())?;
-        fetching.width = budget.admit_reads(client, 0)?;
+        // Layouts are final here, so no growth headroom is needed.
+        fetching.width = budget.admit_reads(client, 0, 0)?;
         for index in 0..inputs.len() {
             if missing.binary_search(&index).is_ok() {
                 continue;

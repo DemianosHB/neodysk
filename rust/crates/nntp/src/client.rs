@@ -1,6 +1,9 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use infinidysk_core::repair::Omitted;
@@ -44,9 +47,9 @@ pub struct Provider {
 }
 
 /// Fetches bodies across providers by priority level, least busy first within a level,
-/// failing over on misses, corrupt articles and provider failures.
-// ponytail: providers are walked one at a time; add parallel STAT probing after the
-// first miss when setups with 3+ backbones need it.
+/// failing over on misses, corrupt articles and provider failures. After a first miss
+/// the remaining providers are STAT-probed in parallel, so setups with three or more
+/// backbones do not pay one round trip per provider.
 pub struct Client {
     /// Requests work on a snapshot, so a swap never cuts off transfers in flight; the old
     /// pools close once their last request finishes.
@@ -64,6 +67,8 @@ pub struct Client {
     preempt: Arc<Mutex<Option<CancellationToken>>>,
     /// Requests admitted and not yet finished.
     admitted: Arc<AtomicUsize>,
+    /// Requests that never reached a provider (every one was skipped), by workload.
+    skipped: [AtomicU64; Workload::ALL.len()],
 }
 
 /// Exclusive use of the providers for a diagnostic: background requests wait at
@@ -116,6 +121,107 @@ impl Entry {
     }
 }
 
+/// The walk's boolean state.
+#[derive(Default)]
+struct Flags {
+    /// Some attempt ended in a provider failure rather than an answer.
+    failed: bool,
+    /// A provider was skipped: open circuit, used-up quota, or no download slot.
+    skipped: bool,
+    /// A provider answered that it lacks the article, or it was remembered so.
+    saw_miss: bool,
+}
+
+/// One request's walk over the providers, shared by the sequential attempts and the
+/// parallel probes.
+struct Walk<'a> {
+    /// Backbones whose stored copy is missing or corrupt.
+    missed: Vec<&'a str>,
+    /// The first provider that missed or failed, for rescue counts.
+    first_miss: Option<(u16, trace::Outcome)>,
+    /// The last provider error, with its stats.
+    last_error: Option<(Error, &'a Arc<Stats>)>,
+    flags: Flags,
+    /// Any provider was asked; reset for each forced pass.
+    attempted: bool,
+}
+
+/// What one provider attempt means for the walk.
+enum Walked {
+    /// The request is answered; the walk stops.
+    Answered(Option<Body>),
+    /// Keep walking the remaining providers.
+    Next,
+}
+
+/// What one parallel STAT probe answered.
+enum Probed {
+    /// The provider has the article.
+    Have,
+    /// A reply other than "has it", folded into the walk like a sequential attempt.
+    Reply {
+        outcome: Outcome,
+        error: Option<Error>,
+    },
+    /// The provider is remembered to lack the article; no request was sent.
+    KnownMissing,
+    /// No breaker admission or no download slot in time; nothing recorded.
+    Skipped,
+}
+
+/// One fetch's reply as the walk reads it.
+enum Classified {
+    Answered(Option<Body>),
+    Failed(Outcome, Option<Error>),
+}
+
+fn classify(result: Result<Option<Body>, Failure>) -> Classified {
+    match result {
+        Ok(body) => Classified::Answered(body),
+        Err(Failure::Request(Error::NotFound)) => Classified::Failed(Outcome::Miss, None),
+        Err(Failure::Request(
+            error @ (Error::CrcMismatch { .. } | Error::Yenc(_) | Error::TooLarge),
+        )) => Classified::Failed(Outcome::Miss, Some(error)),
+        Err(
+            Failure::Connect(error) | Failure::Request(error @ Error::Status { code: 502, .. }),
+        ) => Classified::Failed(Outcome::Fatal, Some(error)),
+        Err(Failure::Request(error)) => Classified::Failed(Outcome::Failure, Some(error)),
+    }
+}
+
+/// One future driven by [`gather`], with its output slot.
+type GatherSlot<F> = (Pin<Box<F>>, Option<<F as Future>::Output>);
+
+/// Drives every future to completion concurrently, returning the outputs in order.
+async fn gather<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut slots: Vec<GatherSlot<F>> = futures
+        .into_iter()
+        .map(|future| (Box::pin(future), None))
+        .collect();
+    poll_fn(|cx| {
+        let mut all_ready = true;
+        for (future, output) in &mut slots {
+            if output.is_some() {
+                continue;
+            }
+            match future.as_mut().poll(cx) {
+                Poll::Ready(value) => *output = Some(value),
+                Poll::Pending => all_ready = false,
+            }
+        }
+        if all_ready {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    slots
+        .into_iter()
+        .map(|(_, output)| output.expect("every future was polled to completion"))
+        .collect()
+}
+
 impl Client {
     /// Without providers, articles with no repair fail with [`Error::Unavailable`].
     pub fn new(providers: impl IntoIterator<Item = Provider>) -> Self {
@@ -129,6 +235,7 @@ impl Client {
             gate: Arc::default(),
             preempt: Arc::default(),
             admitted: Arc::default(),
+            skipped: std::array::from_fn(|_| AtomicU64::new(0)),
         };
         client.replace(providers);
         client
@@ -250,6 +357,15 @@ impl Client {
     #[must_use]
     pub fn missing_hits(&self) -> u64 {
         self.missing.hits()
+    }
+
+    /// Requests that never reached a provider because every one was skipped (an open
+    /// circuit or a used-up quota), indexed like [`Workload::ALL`], since start.
+    #[must_use]
+    pub fn skipped_requests(&self) -> [u64; Workload::ALL.len()] {
+        self.skipped
+            .each_ref()
+            .map(|count| count.load(Ordering::Relaxed))
     }
 
     /// Display names by provider id, including providers no longer configured.
@@ -697,123 +813,85 @@ impl Client {
         let mut order: Vec<_> = providers.iter().collect();
         order.sort_by_cached_key(|entry| entry.preference());
 
-        let mut last_error = None;
-        let mut skipped = false;
-        // Some attempt ended in a provider failure rather than an answer.
-        let mut failed = false;
-        // The first provider that missed or failed, for rescue counts.
-        let mut first_miss: Option<(u16, trace::Outcome)> = None;
-        // Backbones whose stored copy is missing or corrupt.
-        let mut missed: Vec<&str> = Vec::new();
+        let mut walk = Walk {
+            missed: Vec::new(),
+            first_miss: None,
+            last_error: None,
+            flags: Flags::default(),
+            attempted: false,
+        };
         // When every circuit is open, try them anyway: the fault is likely ours.
         for force in [false, true] {
-            let mut attempted = false;
-            for entry in &order {
-                let backbone = entry.provider.backbone.as_deref();
-                if backbone.is_some_and(|b| missed.contains(&b)) {
-                    continue;
-                }
-                let group = backbone.unwrap_or(&entry.provider.key);
-                // Never forced: a used-up quota is the user's limit, not a fault.
-                if entry.provider.pool.exhausted() {
-                    skipped = true;
-                    continue;
-                }
-                if self.missing.contains(group, message_id) {
-                    missed.extend(backbone);
-                    first_miss.get_or_insert((entry.id, trace::Outcome::NotFound));
-                    continue;
-                }
-                let Some(attempt) = entry.breaker.attempt(force) else {
-                    skipped = true;
-                    continue;
-                };
-                attempted = true;
-                let tag = Tag {
-                    provider: entry.id,
-                    stats: Some(Arc::clone(&entry.stats)),
-                    sink: Some(Arc::clone(&self.sink)),
-                    ..base.clone()
-                };
-                let result = entry.provider.pool.fetch(command, message_id, &tag).await;
-                // No slot in time says nothing about the provider: the attempt drops unrecorded.
-                if matches!(result, Err(Failure::Request(Error::Unavailable))) {
-                    skipped = true;
-                    continue;
-                }
-                if let Err(Failure::Request(error @ (Error::Status { .. } | Error::Protocol))) =
-                    &result
+            walk.attempted = false;
+            let mut probed = false;
+            let mut next = 0;
+            while next < order.len() {
+                let entry = &order[next];
+                next += 1;
+                if let Walked::Answered(body) = self
+                    .attempt(entry, command, message_id, &base, force, &mut walk)
+                    .await
                 {
-                    let code = match error {
-                        Error::Status { code, .. } => Some(*code),
-                        _ => None,
-                    };
-                    if let Some(suppressed) = entry.stats.unexpected(code, Instant::now()) {
-                        tracing::warn!(
-                            provider = entry.provider.name.as_str(),
-                            reason = %error,
-                            suppressed,
-                            "provider sent an unexpected reply; trying the next provider"
-                        );
-                    }
+                    return Ok(body);
                 }
-                let (outcome, error) = match result {
-                    Ok(body) => {
-                        // Only a delivered body proves the provider fully healthy.
-                        attempt.finish(if body.is_some() {
-                            Outcome::Success
-                        } else {
-                            Outcome::Miss
-                        });
-                        if let Some((from, reason)) = first_miss {
-                            *self
-                                .rescues
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .entry((from, entry.id, reason))
-                                .or_default() += 1;
+                // After a first miss, ask the remaining providers in parallel whether
+                // they have the article instead of walking them one at a time.
+                if walk.flags.saw_miss && !probed && command != Command::Stat {
+                    // Eligibility only, no side effects: a provider that would be
+                    // skipped is left to the walk below unless a probe round runs.
+                    let mut candidate_at = Vec::new();
+                    for (at, entry) in order[next..].iter().enumerate() {
+                        let backbone = entry.provider.backbone.as_deref();
+                        if backbone.is_some_and(|b| walk.missed.contains(&b))
+                            // Never forced: a used-up quota is the user's limit.
+                            || entry.provider.pool.exhausted()
+                            // An open circuit would be skipped anyway; probing it
+                            // only adds a round trip before the next provider.
+                            || (entry.breaker.is_open() && !force && !entry.breaker.probe_due())
+                        {
+                            continue;
                         }
-                        return Ok(body);
+                        candidate_at.push(next + at);
                     }
-                    Err(Failure::Request(Error::NotFound)) => (Outcome::Miss, None),
-                    Err(Failure::Request(
-                        error @ (Error::CrcMismatch { .. } | Error::Yenc(_) | Error::TooLarge),
-                    )) => (Outcome::Miss, Some(error)),
-                    Err(
-                        Failure::Connect(error)
-                        | Failure::Request(error @ Error::Status { code: 502, .. }),
-                    ) => (Outcome::Fatal, Some(error)),
-                    Err(Failure::Request(error)) => (Outcome::Failure, Some(error)),
-                };
-                failed |= matches!(outcome, Outcome::Failure | Outcome::Fatal);
-                if matches!(outcome, Outcome::Miss) {
-                    missed.extend(backbone);
-                    if error.is_none() && base.remember {
-                        self.missing.insert(group, message_id);
+                    // One remaining provider is asked directly; two or more are probed.
+                    if candidate_at.len() >= 2 {
+                        probed = true;
+                        for (at, entry) in order[next..].iter().enumerate() {
+                            if candidate_at.contains(&(next + at)) {
+                                continue;
+                            }
+                            if entry.provider.pool.exhausted()
+                                || (entry.breaker.is_open() && !force && !entry.breaker.probe_due())
+                            {
+                                walk.flags.skipped = true;
+                            }
+                        }
+                        let candidates: Vec<&Entry> =
+                            candidate_at.iter().map(|&at| order[at]).collect();
+                        let have = self
+                            .probe_all(&candidates, message_id, &base, force, &mut walk)
+                            .await;
+                        for entry in have {
+                            if let Walked::Answered(body) = self
+                                .attempt(entry, command, message_id, &base, force, &mut walk)
+                                .await
+                            {
+                                return Ok(body);
+                            }
+                        }
+                        next = order.len();
                     }
                 }
-                first_miss.get_or_insert_with(|| {
-                    let reason = error
-                        .as_ref()
-                        .map_or(trace::Outcome::NotFound, stats::outcome);
-                    (entry.id, reason)
-                });
-                if attempt.finish(outcome) {
-                    entry.stats.tripped();
-                }
-                last_error = error.map(|e| (e, &entry.stats)).or(last_error);
             }
-            if attempted || !skipped || force {
+            if walk.attempted || !walk.flags.skipped || force {
                 break;
             }
-            skipped = false;
+            walk.flags.skipped = false;
         }
-        // ponytail: a request that never reached a provider (all skipped) is not
-        // counted; give the client its own counter if quota cut-offs need showing.
-        Err(match last_error {
+        Err(match walk.last_error {
             // A skipped or failed provider may hold an intact copy.
             Some((Error::CrcMismatch { .. } | Error::Yenc(_) | Error::TooLarge, stats))
-                if skipped || failed =>
+                if walk.flags.skipped || walk.flags.failed =>
             {
                 stats.failed(workload);
                 Error::Unavailable
@@ -822,16 +900,214 @@ impl Client {
                 stats.failed(workload);
                 error
             }
-            None if skipped => Error::Unavailable,
+            None if walk.flags.skipped => {
+                // No provider was reached; no provider's own counters can hold this.
+                self.skipped[workload as usize].fetch_add(1, Ordering::Relaxed);
+                Error::Unavailable
+            }
             None => Error::NotFound,
         })
+    }
+
+    /// One attempt on `entry`: fetches `command` and folds the reply into `walk`.
+    async fn attempt<'a>(
+        &self,
+        entry: &'a Entry,
+        command: Command,
+        message_id: &str,
+        base: &Tag,
+        force: bool,
+        walk: &mut Walk<'a>,
+    ) -> Walked {
+        let backbone = entry.provider.backbone.as_deref();
+        if backbone.is_some_and(|b| walk.missed.contains(&b)) {
+            return Walked::Next;
+        }
+        let group = backbone.unwrap_or(&entry.provider.key);
+        // Never forced: a used-up quota is the user's limit, not a fault.
+        if entry.provider.pool.exhausted() {
+            walk.flags.skipped = true;
+            return Walked::Next;
+        }
+        if self.missing.contains(group, message_id) {
+            walk.missed.extend(backbone);
+            walk.first_miss
+                .get_or_insert((entry.id, trace::Outcome::NotFound));
+            walk.flags.saw_miss = true;
+            return Walked::Next;
+        }
+        let Some(attempt) = entry.breaker.attempt(force) else {
+            walk.flags.skipped = true;
+            return Walked::Next;
+        };
+        walk.attempted = true;
+        let tag = Tag {
+            provider: entry.id,
+            stats: Some(Arc::clone(&entry.stats)),
+            sink: Some(Arc::clone(&self.sink)),
+            ..base.clone()
+        };
+        let result = entry.provider.pool.fetch(command, message_id, &tag).await;
+        // No slot in time says nothing about the provider: the attempt drops unrecorded.
+        if matches!(result, Err(Failure::Request(Error::Unavailable))) {
+            walk.flags.skipped = true;
+            return Walked::Next;
+        }
+        if let Err(Failure::Request(error @ (Error::Status { .. } | Error::Protocol))) = &result {
+            let code = match error {
+                Error::Status { code, .. } => Some(*code),
+                _ => None,
+            };
+            if let Some(suppressed) = entry.stats.unexpected(code, Instant::now()) {
+                tracing::warn!(
+                    provider = entry.provider.name.as_str(),
+                    reason = %error,
+                    suppressed,
+                    "provider sent an unexpected reply; trying the next provider"
+                );
+            }
+        }
+        match classify(result) {
+            Classified::Answered(body) => {
+                // Only a delivered body proves the provider fully healthy.
+                attempt.finish(if body.is_some() {
+                    Outcome::Success
+                } else {
+                    Outcome::Miss
+                });
+                if let Some((from, reason)) = walk.first_miss {
+                    *self
+                        .rescues
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .entry((from, entry.id, reason))
+                        .or_default() += 1;
+                }
+                Walked::Answered(body)
+            }
+            Classified::Failed(outcome, error) => {
+                if attempt.finish(outcome) {
+                    entry.stats.tripped();
+                }
+                self.fold_failure(entry, message_id, outcome, error, base.remember, walk);
+                Walked::Next
+            }
+        }
+    }
+
+    /// Folds a failed attempt into the walk: remembers clean misses, counts failures,
+    /// and keeps the first miss and the last error.
+    fn fold_failure<'a>(
+        &self,
+        entry: &'a Entry,
+        message_id: &str,
+        outcome: Outcome,
+        error: Option<Error>,
+        remember: bool,
+        walk: &mut Walk<'a>,
+    ) {
+        let backbone = entry.provider.backbone.as_deref();
+        let group = backbone.unwrap_or(&entry.provider.key);
+        walk.flags.failed |= matches!(outcome, Outcome::Failure | Outcome::Fatal);
+        if matches!(outcome, Outcome::Miss) {
+            walk.missed.extend(backbone);
+            walk.flags.saw_miss = true;
+            if error.is_none() && remember {
+                self.missing.insert(group, message_id);
+            }
+        }
+        walk.first_miss.get_or_insert_with(|| {
+            let reason = error
+                .as_ref()
+                .map_or(trace::Outcome::NotFound, stats::outcome);
+            (entry.id, reason)
+        });
+        let previous = walk.last_error.take();
+        walk.last_error = error.map(|e| (e, &entry.stats)).or(previous);
+    }
+
+    /// One STAT probe of `entry`, folded into the walk by [`probe_all`](Self::probe_all).
+    async fn probe_one(&self, entry: &Entry, message_id: &str, base: &Tag, force: bool) -> Probed {
+        let backbone = entry.provider.backbone.as_deref();
+        let group = backbone.unwrap_or(&entry.provider.key);
+        if self.missing.contains(group, message_id) {
+            return Probed::KnownMissing;
+        }
+        let Some(attempt) = entry.breaker.attempt(force) else {
+            return Probed::Skipped;
+        };
+        let tag = Tag {
+            provider: entry.id,
+            stats: Some(Arc::clone(&entry.stats)),
+            ..base.clone()
+        };
+        let result = entry
+            .provider
+            .pool
+            .fetch(Command::Stat, message_id, &tag)
+            .await;
+        // No slot in time says nothing about the provider: the probe drops unrecorded.
+        if matches!(result, Err(Failure::Request(Error::Unavailable))) {
+            return Probed::Skipped;
+        }
+        match classify(result) {
+            Classified::Answered(_) => {
+                // A clean answer proves liveness, but no body was delivered.
+                attempt.finish(Outcome::Miss);
+                Probed::Have
+            }
+            Classified::Failed(outcome, error) => {
+                if attempt.finish(outcome) {
+                    entry.stats.tripped();
+                }
+                Probed::Reply { outcome, error }
+            }
+        }
+    }
+
+    /// STATs `entries` in parallel after a first miss and folds every reply into
+    /// `walk`, in request order; returns the providers that have the article, in
+    /// request order.
+    async fn probe_all<'a>(
+        &self,
+        entries: &[&'a Entry],
+        message_id: &str,
+        base: &Tag,
+        force: bool,
+        walk: &mut Walk<'a>,
+    ) -> Vec<&'a Entry> {
+        let replies = gather(entries.iter().map(|&entry| async move {
+            (entry, self.probe_one(entry, message_id, base, force).await)
+        }))
+        .await;
+        let mut have = Vec::new();
+        for (entry, probed) in replies {
+            match probed {
+                Probed::Have => {
+                    walk.attempted = true;
+                    have.push(entry);
+                }
+                Probed::Skipped => walk.flags.skipped = true,
+                Probed::KnownMissing => {
+                    walk.missed.extend(entry.provider.backbone.as_deref());
+                    walk.first_miss
+                        .get_or_insert((entry.id, trace::Outcome::NotFound));
+                    walk.flags.saw_miss = true;
+                }
+                Probed::Reply { outcome, error } => {
+                    walk.attempted = true;
+                    self.fold_failure(entry, message_id, outcome, error, base.remember, walk);
+                }
+            }
+        }
+        have
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Downloads, Endpoint, PoolConfig, TlsMode};
+    use crate::{Downloads, Endpoint, PoolConfig, TlsMode, Usage};
     use infinidysk_testkit::{Corpus, Impairment, LoopbackServer};
 
     #[allow(clippy::unwrap_used)] // Test helper; panics are the assertions.
@@ -1052,5 +1328,115 @@ mod tests {
         let stats = &client.stats()[0];
         assert_eq!(stats.connect_failures, 0);
         assert!(!client.snapshot()[0].breaker.is_open());
+    }
+
+    #[tokio::test]
+    async fn a_first_miss_probes_the_remaining_providers_then_fetches_from_one_that_has_it() {
+        let corpus = Corpus::generate(1025, 1, 1024);
+        let id = corpus.articles[0].message_id.clone();
+        let empty_a = LoopbackServer::start([]).await.unwrap();
+        let empty_b = LoopbackServer::start([]).await.unwrap();
+        let full = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(16);
+        let client = Client::new([
+            provider(&empty_a, &downloads),
+            provider(&empty_b, &downloads),
+            provider(&full, &downloads),
+        ]);
+
+        let body = client.body(&id, Workload::Stream, None).await.unwrap();
+        assert_eq!(body.data, corpus.data);
+        // The first miss is walked with the BODY; both remaining providers are probed
+        // with STAT, and only the one that has the article gets the BODY.
+        assert_eq!((empty_a.body_commands(), empty_a.stat_commands()), (1, 0));
+        assert_eq!((empty_b.body_commands(), empty_b.stat_commands()), (0, 1));
+        assert_eq!((full.body_commands(), full.stat_commands()), (1, 1));
+        let rescues = client.rescues();
+        assert_eq!(rescues.len(), 1, "the first miss to the serving provider");
+        assert_eq!(rescues[0].count, 1);
+        assert_eq!(downloads.available_permits(), 16);
+    }
+
+    #[tokio::test]
+    async fn the_parallel_probes_answer_in_one_round_not_one_after_another() {
+        let delay = Duration::from_secs(1);
+        let slow = || async {
+            LoopbackServer::start_impaired(
+                [],
+                Impairment {
+                    response_delay: delay,
+                    ..Impairment::default()
+                },
+            )
+            .await
+            .unwrap()
+        };
+        let fast = LoopbackServer::start([]).await.unwrap();
+        let slow_b = slow().await;
+        let slow_c = slow().await;
+        let downloads = Downloads::new(16);
+        let client = Client::new([
+            provider(&fast, &downloads),
+            provider(&slow_b, &downloads),
+            provider(&slow_c, &downloads),
+        ]);
+
+        let started = Instant::now();
+        let result = client.body("missing@test", Workload::Stream, None).await;
+        assert!(matches!(result, Err(Error::NotFound)));
+        // Both slow providers were probed concurrently: walking them one at a time
+        // would take at least 2 * delay on top of the first miss.
+        assert!(started.elapsed() < delay * 2, "{:?}", started.elapsed());
+        assert_eq!(fast.body_commands(), 1);
+        assert_eq!((slow_b.stat_commands(), slow_b.body_commands()), (1, 0));
+        assert_eq!((slow_c.stat_commands(), slow_c.body_commands()), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_reached_no_provider_is_counted_on_the_client() {
+        let corpus = Corpus::generate(1025, 1, 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let usage = Arc::new(Usage::default());
+        usage.set_cap(Some(1));
+        usage.set_used(1);
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .with_usage(usage);
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 1,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        };
+        let metered = Provider {
+            pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+            key: "metered".to_owned(),
+            name: "metered".to_owned(),
+            priority: 0,
+            backbone: None,
+        };
+        let client = Client::new([metered]);
+
+        let result = client
+            .body(&corpus.articles[0].message_id, Workload::Stream, None)
+            .await;
+        assert!(matches!(result, Err(Error::Unavailable)));
+        assert_eq!(
+            server.body_commands(),
+            0,
+            "the used-up quota was never forced"
+        );
+        assert_eq!(client.skipped_requests(), [1, 0, 0]);
     }
 }
