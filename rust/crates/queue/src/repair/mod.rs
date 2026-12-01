@@ -457,17 +457,26 @@ struct Budget {
 }
 
 impl Budget {
-    fn admit_reads(&mut self, client: &Client, scratch: usize) -> Result<usize, Error> {
+    /// How many bodies to read at once. `posted_parts` is the part count the layout can
+    /// still grow to (0 when it is final); the headroom kept free for that growth is sized
+    /// from it, not from a flat one-body allowance, so huge files do not run out of it.
+    fn admit_reads(
+        &mut self,
+        client: &Client,
+        scratch: usize,
+        posted_parts: usize,
+    ) -> Result<usize, Error> {
         // Snapshot already admits one maximum-sized body. Additional responses stay bounded,
-        // and one body's worth stays free so a reply that reveals more parts can still grow
-        // the layout; a lone read keeps the whole allowance.
-        // ponytail: the headroom covers about MAX_DECODED_LEN / 100 new slots; size it from
-        // the posted part total if wider batches ever fail on huge files.
+        // and enough stays free for a reply that reveals more parts to grow the layout up to
+        // the posted part total; a lone read keeps the whole allowance.
+        let headroom = Slots::BYTES
+            .saturating_mul(posted_parts)
+            .max(MAX_DECODED_LEN);
         let width = (self
             .limits
             .memory_bytes
             .saturating_sub(scratch)
-            .saturating_sub(MAX_DECODED_LEN)
+            .saturating_sub(headroom)
             / MAX_DECODED_LEN
             + 1)
         .min(client.free_permits().unwrap_or(16).max(1))
@@ -835,7 +844,7 @@ async fn observe(
     }
     // The prefix first, so the read width fits what is left.
     budget.metadata(PREFIX)?;
-    let width = budget.admit_reads(client, size)?;
+    let width = budget.admit_reads(client, size, slots.len())?;
     let mut prefix = Vec::new();
     let mut verifier = None;
     let mut intact = true;

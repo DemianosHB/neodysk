@@ -19,6 +19,10 @@ pub(super) struct Slots {
 }
 
 impl Slots {
+    /// Metadata charged per layout slot, including the simultaneous output `Article`
+    /// array during finalization.
+    pub(super) const BYTES: usize = size_of::<Slot>() + size_of::<Article>();
+
     pub fn new(file: nzb::File, budget: &mut Budget) -> Result<Self, Error> {
         let mut slots = Self {
             parts: Vec::new(),
@@ -54,10 +58,9 @@ impl Slots {
             return Ok(());
         }
         let additional = length - self.parts.len();
-        // Includes the simultaneous output Article array during finalization.
         budget.metadata(
             additional
-                .checked_mul(size_of::<Slot>() + size_of::<Article>())
+                .checked_mul(Self::BYTES)
                 .ok_or(Error::Limit("metadata"))?,
         )?;
         self.parts
@@ -281,6 +284,31 @@ mod tests {
         slots.damage(1, Damage::Missing);
         let articles = slots.finish(30).unwrap();
         assert_eq!(articles[1].range, 10..20);
+    }
+
+    #[test]
+    fn the_layout_headroom_is_sized_from_the_posted_part_total() {
+        let client = infinidysk_nntp::Client::new([]);
+        let width = |parts: usize| {
+            let mut b = budget();
+            b.limits.memory_bytes = 4 * infinidysk_nntp::MAX_DECODED_LEN;
+            b.limits.requests = 100;
+            b.limits.decoded_bytes = 100 * infinidysk_nntp::MAX_DECODED_LEN as u64;
+            b.admit_reads(&client, 0, parts).unwrap()
+        };
+        // One body's worth stays free, so all four bodies fit.
+        assert_eq!(width(0), 4);
+        assert_eq!(width(10), 4, "a small part total keeps the flat headroom");
+        // A posted part total whose layout exceeds one body's worth grows the headroom,
+        // so a wider batch gives room to the layout instead of failing on it.
+        let parts = infinidysk_nntp::MAX_DECODED_LEN / Slots::BYTES + 10;
+        let headroom = Slots::BYTES * parts;
+        assert!(headroom > infinidysk_nntp::MAX_DECODED_LEN);
+        let expected = (4 * infinidysk_nntp::MAX_DECODED_LEN - headroom)
+            / infinidysk_nntp::MAX_DECODED_LEN
+            + 1;
+        assert_eq!(width(parts), expected);
+        assert!(expected < 4);
     }
 
     #[tokio::test]
