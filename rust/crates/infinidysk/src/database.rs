@@ -1093,9 +1093,16 @@ pub async fn serve_cutover(
             total: 0,
         });
         beat.touch();
-        // ponytail: a stall inside this call can leave one pooled connection's
-        // return-to-pool ping hanging in the background; once per boot, on a pool never used.
-        Ok(Db::connect(&target).await?)
+        // Bounded: a stall inside the connect must not hang the cutover, and dropping
+        // the half-built pool on timeout closes its connections instead of leaving one
+        // return-to-pool ping running in the background.
+        match tokio::time::timeout(CHECK_TIMEOUT, Db::connect(&target)).await {
+            Ok(connected) => Ok(connected?),
+            Err(_) => anyhow::bail!(
+                "connecting to the target database timed out after {}s",
+                CHECK_TIMEOUT.as_secs()
+            ),
+        }
     });
     let outcome = tokio::select! {
         () = cancel.cancelled() => None,

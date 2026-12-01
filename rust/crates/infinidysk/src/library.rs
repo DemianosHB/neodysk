@@ -1979,10 +1979,15 @@ async fn blocking<T: Send + 'static>(
         .map_err(Fault::from)
 }
 
-// ponytail: a hung mount stalls the library task (and a conversion's write permit), not
-// a worker; a handoff::bounded-style gate would let it give up.
+/// How long a mount probe may hang before the caller treats the mount as down. A hung
+/// FUSE mount must not stall the library task: every caller skips the folder and the
+/// next pass tries again.
+const MOUNT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
 async fn dir_exists(path: impl AsRef<Path>) -> bool {
-    tokio::fs::metadata(path).await.is_ok_and(|m| m.is_dir())
+    tokio::time::timeout(MOUNT_PROBE_TIMEOUT, tokio::fs::metadata(path))
+        .await
+        .is_ok_and(|result| result.is_ok_and(|m| m.is_dir()))
 }
 
 async fn mount_up(mount_dir: &str) -> bool {
