@@ -123,7 +123,6 @@ impl Db {
 
     /// Release the availability slot and queue its repair in the same commit, even at capacity.
     pub async fn escalate_par2(&self, claim: Claim, now: i64) -> Result<bool, Error> {
-        let _serial = self.searches.lock().await;
         on!(self, pool => {
             let mut tx = pool.begin_with(self.begin_write()).await?;
             if matches!(self.pool, Pool::Postgres(_)) {
@@ -354,9 +353,16 @@ impl Db {
         scan_at: Option<i64>,
         repair: bool,
     ) -> Result<(), Error> {
-        let _serial = self.searches.lock().await;
         on!(self, pool => {
             let mut tx = pool.begin_with(self.begin_write()).await?;
+            // A row lock on the job serializes the requeue across processes on
+            // PostgreSQL; SQLite serializes writers itself.
+            if matches!(self.pool, Pool::Postgres(_)) {
+                sqlx::query("SELECT id FROM repair_jobs WHERE id = $1 FOR UPDATE")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             let state: Option<i16> = sqlx::query_scalar("SELECT state FROM repair_jobs WHERE id = $1")
                 .bind(id).fetch_optional(&mut *tx).await?;
             if scan_at.is_none() && state.is_some_and(|state| matches!(state, 0 | 4)) {
@@ -378,9 +384,16 @@ impl Db {
     /// Queues a verified or repaired job again only while it still holds the result
     /// `claim` observed; `false` when the job moved on since.
     pub async fn retry_par2(&self, claim: Claim, now: i64) -> Result<bool, Error> {
-        let _serial = self.searches.lock().await;
         on!(self, pool => {
             let mut tx = pool.begin_with(self.begin_write()).await?;
+            // A row lock on the job serializes the requeue across processes on
+            // PostgreSQL; SQLite serializes writers itself.
+            if matches!(self.pool, Pool::Postgres(_)) {
+                sqlx::query("SELECT id FROM repair_jobs WHERE id = $1 FOR UPDATE")
+                    .bind(claim.id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM repair_jobs WHERE state IN (0, 1, 4)")
                 .fetch_one(&mut *tx).await?;
             if count >= QUEUE_CAPACITY { tx.rollback().await?; return Err(Error::RepairQueueFull); }
@@ -436,7 +449,6 @@ impl Db {
             };
             return self.request_verification(item, now, None, false).await;
         }
-        let _serial = self.searches.lock().await;
         let postgres = matches!(self.pool, Pool::Postgres(_));
         on!(self, pool => {
             let mut tx = pool.begin_with(self.begin_write()).await?;
@@ -624,7 +636,6 @@ impl Db {
         scan_at: Option<i64>,
         repair: bool,
     ) -> Result<Option<Uuid>, Error> {
-        let _serial = self.searches.lock().await;
         on!(self, pool => {
             let mut tx = pool.begin_with(self.begin_write()).await?;
             if matches!(self.pool, Pool::Postgres(_)) {

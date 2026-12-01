@@ -16,7 +16,7 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
-use tokio::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast};
 use uuid::Uuid;
 
 mod backup;
@@ -199,9 +199,6 @@ pub struct Db {
     pool: Pool,
     changes: broadcast::Sender<Change>,
     listings: broadcast::Sender<ListingChange>,
-    // ponytail: serializes reservations within this process; one process owns the
-    // database. Multiple writers would need a row lock per media.
-    searches: Arc<Mutex<()>>,
     /// See [`Db::set_nzb_retention_days`].
     nzb_retention_ms: Arc<AtomicI64>,
     /// See [`Db::write_permit`].
@@ -688,7 +685,7 @@ pub struct HealthFilter<'a> {
 
 /// `FROM … WHERE …` of [`Db::history_page`], then `$extra`; binds `$1`-`$4`.
 macro_rules! history_filter {
-    ($extra:literal, $lower_job:expr, $lower_file:expr) => {
+    ($extra:expr, $lower_job:expr, $lower_file:expr) => {
         format!(
             "FROM history h LEFT JOIN items i ON i.id = h.download_dir \
              WHERE ($1 IS NULL OR h.category = $1) \
@@ -1183,7 +1180,6 @@ impl Db {
             pool,
             changes: broadcast::channel(CHANGES).0,
             listings: broadcast::channel(LISTING_EVENTS).0,
-            searches: Arc::default(),
             nzb_retention_ms: Arc::new(AtomicI64::new(30 * DAY_MS)),
             writes: Arc::default(),
             announcing: Arc::default(),
@@ -2121,7 +2117,7 @@ impl Db {
         q: &HistoryQuery<'_>,
     ) -> Result<(Vec<(HistoryEntry, Option<String>)>, u64), Error> {
         macro_rules! select {
-            ($extra:literal, $lower_job:expr, $lower_file:expr) => {
+            ($extra:expr, $lower_job:expr, $lower_file:expr) => {
                 format!(
                     "SELECT h.id, h.created_at, h.file_name, h.job_name, h.category, h.status, \
                      h.total_bytes, h.download_seconds, h.fail_message, h.download_dir, \
@@ -2140,23 +2136,34 @@ impl Db {
         let status = q.status.map(|s| s as i16);
         let limit = q.limit.unwrap_or(usize::MAX);
         let (rows, total) = if let Some(ids) = q.ids {
-            // ponytail: one lookup per id; clients ask for the few jobs they track.
-            let mut rows: Vec<HistoryListRow> = Vec::with_capacity(ids.len());
-            on!(self, pool => for id in ids {
-                rows.extend(
-                    sqlx::query_as(sqlx::AssertSqlSafe(select!(
-                        " AND h.id = $5",
-                        &lower_job,
-                        &lower_file
-                    )))
-                        .bind(q.category)
-                        .bind(search.as_deref())
-                        .bind(status)
-                        .bind(q.failed_since)
-                        .bind(id.0)
-                        .fetch_optional(pool)
-                        .await?,
-                );
+            // One batched lookup for all ids; clients ask for the few jobs they track.
+            use std::fmt::Write as _;
+            let mut list = String::new();
+            for (i, _) in ids.iter().enumerate() {
+                if i > 0 {
+                    list.push_str(", ");
+                }
+                let _ = write!(list, "${}", i + 5);
+            }
+            let extra = if ids.is_empty() {
+                " AND 1 = 0".to_owned()
+            } else {
+                format!(" AND h.id IN ({list})")
+            };
+            let mut rows: Vec<HistoryListRow> = on!(self, pool => {
+                let mut query = sqlx::query_as(sqlx::AssertSqlSafe(select!(
+                    extra,
+                    &lower_job,
+                    &lower_file
+                )))
+                .bind(q.category)
+                .bind(search.as_deref())
+                .bind(status)
+                .bind(q.failed_since);
+                for id in ids {
+                    query = query.bind(id.0);
+                }
+                query.fetch_all(pool).await?
             });
             rows.sort_by(|a, b| {
                 (b.entry.created_at, a.entry.id).cmp(&(a.entry.created_at, b.entry.id))
@@ -2716,8 +2723,6 @@ impl Db {
         self.health_work(i64::MAX, now, routine, limit).await
     }
 
-    // ponytail: never-checked rows are not in the `next_health_check` index; a scan is
-    // fine at library scale and polls are rare.
     async fn health_work(
         &self,
         until: i64,
@@ -3077,14 +3082,25 @@ impl Db {
     ) -> Result<bool, Error> {
         let ids: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
         let since = now.saturating_sub(SEARCH_WINDOW_MS);
-        let _serial = self.searches.lock().await;
+        // BEGIN IMMEDIATE takes SQLite's write lock at begin, so the check-and-insert
+        // serializes without a process-local mutex. On PostgreSQL a transaction-scoped
+        // advisory lock per media does the same across processes; ids lock in sorted
+        // order, so two reservations never deadlock.
+        let postgres = matches!(self.pool, Pool::Postgres(_));
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             sqlx::query("DELETE FROM search_reservations WHERE at_ms <= $1")
                 .bind(since)
                 .execute(&mut *tx)
                 .await?;
             for &id in &ids {
+                if postgres {
+                    let key = format!("{instance}:{kind}:{id}");
+                    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                        .bind(key)
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 let used: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM search_reservations \
                      WHERE instance_id = $1 AND kind = $2 AND media_id = $3",
