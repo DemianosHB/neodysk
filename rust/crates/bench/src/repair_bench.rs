@@ -262,7 +262,7 @@ pub(super) fn run(
                         if checking.as_ref().is_some_and(Task::is_finished) {
                             return Err("availability check finished before playback started".into());
                         }
-                        let (bytes, timing) = read(&scenario, Arc::clone(&client), Arc::clone(&layout), true, true, None).await?;
+                        let (bytes, timing) = read(&scenario, Arc::clone(&client), Arc::clone(&layout), None, true, true, None).await?;
                         sessions.store(false, Ordering::Relaxed);
                         assert!(bytes == playback.data, "playback bytes differ from fixture");
                         json!({ "throughputMbps": timing.throughput_mbps, "longestReadGapMs": timing.longest_read_gap_ms,
@@ -326,7 +326,7 @@ pub(super) fn run(
                     stop.cancel();
                 }));
                 let trace = Arc::new(Trace::new(scenario.articles * 16 + 64));
-                let (bytes, timing) = read(&scenario, Arc::clone(&client), Arc::clone(&layout), true, true, Some(Arc::clone(&trace))).await?;
+                let (bytes, timing) = read(&scenario, Arc::clone(&client), Arc::clone(&layout), None, true, true, Some(Arc::clone(&trace))).await?;
                 // Sampled before the buffer compare, which can outlast a finishing repair.
                 let overlap = repair.as_ref().is_some_and(|job| !job.is_finished());
                 assert!(bytes == playback.data, "playback bytes differ from the fixture");

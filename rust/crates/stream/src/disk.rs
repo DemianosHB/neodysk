@@ -37,6 +37,9 @@ const EVICT_TO_PERCENT: u64 = 90;
 /// Left free on the volume no matter the size limit.
 const RESERVE: u64 = 1_000_000_000;
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
+/// A hit refreshes the file's mtime at most this often; the next run's scan reads
+/// recency back from it.
+const TOUCH_EVERY: Duration = Duration::from_secs(60);
 
 /// The open instance per canonical directory. A second instance would scan away the
 /// first one's unfinished writes and evict files it indexed.
@@ -269,9 +272,7 @@ impl Disk {
         probe: Option<&Probe>,
     ) -> Option<(Bytes, Posted)> {
         let key = key(message_id);
-        if !self.lock().entries.contains_key(&key) {
-            return None;
-        }
+        let stale = self.hit(key, now())?;
         if let Some(probe) = probe {
             probe.step(Step::DiskRead);
         }
@@ -283,14 +284,24 @@ impl Disk {
             let _ = tokio::fs::remove_file(&path).await;
             return None;
         };
-        if let Some(entry) = self.lock().entries.get_mut(&key) {
-            entry.used = now();
+        if stale {
+            // The next run's scan reads recency back from the file time.
+            tokio::task::spawn_blocking(move || {
+                std::fs::File::open(path).and_then(|file| file.set_modified(SystemTime::now()))
+            });
         }
-        // The next run's scan reads recency back from the file time.
-        tokio::task::spawn_blocking(move || {
-            std::fs::File::open(path).and_then(|file| file.set_modified(SystemTime::now()))
-        });
         Some(data)
+    }
+
+    /// Marks a hit on `key` and returns whether the file's mtime is stale enough to
+    /// refresh; `None` when the article is not cached.
+    fn hit(&self, key: u128, now: u64) -> Option<bool> {
+        let mut index = self.lock();
+        let entry = index.entries.get_mut(&key)?;
+        let stale = now.saturating_sub(entry.used) >= TOUCH_EVERY.as_secs();
+        entry.used = now;
+        drop(index);
+        Some(stale)
     }
 
     fn path(&self, key: u128) -> PathBuf {
@@ -633,24 +644,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_hit_refreshes_the_file_time() {
+    async fn a_stale_hit_refreshes_the_file_time_and_a_recent_one_does_not() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-touch-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
-        disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
-        for _ in 0..500 {
-            if disk.stats().items == 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        {
+            let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX).await.unwrap();
+            disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
+            until(|| disk.stats().items == 1).await;
         }
-        let path = disk.path(key("a@b"));
+        let name = format!("{:032x}", key("a@b"));
+        let path = dir.join(&name[..2]).join(name);
         let old = UNIX_EPOCH + Duration::from_secs(1_000_000);
         std::fs::File::open(&path)
             .unwrap()
             .set_modified(old)
             .unwrap();
 
+        // A restart reads recency back from the file time, so the first hit is stale.
+        let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX).await.unwrap();
+        until(|| !disk.stats().indexing && disk.stats().items == 1).await;
         assert!(disk.get("a@b", None).await.is_some());
         let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
         for _ in 0..500 {
@@ -659,7 +671,15 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(modified() > old);
+        assert!(modified() > old, "a stale hit refreshes the file time");
+        let touched = modified();
+        assert!(disk.get("a@b", None).await.is_some());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            modified(),
+            touched,
+            "a recent hit leaves the file time alone"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
