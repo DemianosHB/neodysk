@@ -343,13 +343,15 @@ struct Fetch {
 }
 
 struct Partial {
-    rx: mpsc::UnboundedReceiver<(usize, Vec<u8>)>,
-    data: Vec<u8>,
+    rx: mpsc::UnboundedReceiver<(usize, Bytes)>,
+    /// Received chunks in arrival order, each with its offset in the article; together
+    /// they hold the bytes from 0 to [`Partial::received`].
+    chunks: VecDeque<(usize, Bytes)>,
     /// The fetch's [`Progress::wanted`], set once it is among the first
     /// [`STREAMED_FETCHES`] of the window.
     wanted: Arc<AtomicBool>,
-    /// Ranges of `data` the reader has taken, sorted and merged; a seek can start one
-    /// anywhere in the segment.
+    /// Ranges of the article the reader has taken, sorted and merged; a seek can start
+    /// one anywhere in the segment.
     served: Vec<std::ops::Range<usize>>,
     /// A new response began after the reader took bytes of an earlier one, so nothing
     /// more streams: the whole body is awaited and compared with what was served.
@@ -357,34 +359,47 @@ struct Partial {
 }
 
 impl Partial {
-    /// Bytes received so far that may be served.
-    fn poll(&mut self, cx: &mut Context<'_>) -> &[u8] {
+    /// Bytes received so far, from the article's start.
+    fn received(&self) -> usize {
+        self.chunks.back().map_or(0, |(at, chunk)| at + chunk.len())
+    }
+
+    /// Drains the progress channel into `chunks`.
+    fn poll(&mut self, cx: &mut Context<'_>) {
         while let Poll::Ready(Some((at, chunk))) = self.rx.poll_recv(cx) {
             // A retry, on this provider or another, resends from offset 0. Its bytes
             // may differ from the response that failed.
-            if at == 0 && !self.data.is_empty() && !self.stopped {
+            if at == 0 && self.received() > 0 && !self.stopped {
                 match self.served.last() {
-                    None => self.data.clear(),
+                    None => self.chunks.clear(),
                     Some(last) => {
                         self.stopped = true;
-                        self.data.truncate(last.end);
+                        self.truncate(last.end);
                     }
                 }
             }
             if self.stopped {
                 continue;
             }
-            if let Some(new) = self
-                .data
-                .len()
-                .checked_sub(at)
-                .and_then(|seen| chunk.get(seen..))
+            if let Some(seen) = self.received().checked_sub(at)
+                && let Some(new) = chunk.get(seen..)
+                && !new.is_empty()
             {
-                self.data.extend_from_slice(new);
+                self.chunks.push_back((at + seen, chunk.slice(seen..)));
             }
         }
-        // Bytes the reader has not taken came from a copy that may have failed.
-        if self.stopped { &[] } else { &self.data }
+    }
+
+    /// Drops everything past `end`.
+    fn truncate(&mut self, end: usize) {
+        while self.chunks.back().is_some_and(|(at, _)| *at >= end) {
+            self.chunks.pop_back();
+        }
+        if let Some((at, chunk)) = self.chunks.back_mut()
+            && *at + chunk.len() > end
+        {
+            *chunk = chunk.slice(..end - *at);
+        }
     }
 
     /// Records that the reader took `range` of the streamed bytes.
@@ -404,7 +419,26 @@ impl Partial {
     fn served_from(&self, body: &[u8]) -> bool {
         self.served
             .iter()
-            .all(|range| body.get(range.clone()) == self.data.get(range.clone()))
+            .all(|range| self.matches(range.clone(), body))
+    }
+
+    /// Whether the received chunks hold exactly `body`'s bytes over `range`.
+    fn matches(&self, mut range: std::ops::Range<usize>, body: &[u8]) -> bool {
+        for &(at, ref chunk) in &self.chunks {
+            if range.start >= range.end {
+                return true;
+            }
+            let end = at + chunk.len();
+            if end <= range.start {
+                continue;
+            }
+            let (from, to) = (range.start.max(at), range.end.min(end));
+            if to > from && body.get(from..to) != Some(&chunk[from - at..to - at]) {
+                return false;
+            }
+            range.start = range.start.max(to);
+        }
+        range.start >= range.end
     }
 }
 
@@ -741,7 +775,7 @@ impl SegmentReader {
     /// that one finishes in the background so a CRC failure is still reported.
     fn cancel(&self, fetch: Fetch, index: usize) {
         let size = usize::try_from(self.layout.segments[index].size).unwrap_or(usize::MAX);
-        if fetch.partial.is_none_or(|p| p.data.len() < size) {
+        if fetch.partial.is_none_or(|p| p.received() < size) {
             fetch.task.abort();
         }
     }
@@ -880,7 +914,7 @@ impl SegmentReader {
                 };
                 let partial = Partial {
                     rx,
-                    data: Vec::new(),
+                    chunks: VecDeque::new(),
                     wanted,
                     served: Vec::new(),
                     stopped: false,
@@ -1034,14 +1068,14 @@ impl SegmentReader {
             .pending
             .front_mut()
             .expect("called with the failed head fetch still queued");
-        let carried = head.partial.take().map_or_else(Vec::new, |p| p.data);
+        let carried = head.partial.take().map_or_else(VecDeque::new, |p| p.chunks);
         *head = Fetch {
             task,
             started: Instant::now(),
             waited: true,
             partial: Some(Partial {
                 rx,
-                data: carried,
+                chunks: carried,
                 wanted,
                 served: Vec::new(),
                 stopped: false,
@@ -1287,18 +1321,30 @@ impl SegmentReader {
         let Some(partial) = self.pending.front_mut().and_then(|f| f.partial.as_mut()) else {
             return false;
         };
-        let data = partial.poll(cx);
+        partial.poll(cx);
         let size = usize::try_from(self.layout.segments[index].size).unwrap_or(usize::MAX);
         let offset = usize::try_from(self.pos - self.layout.start(index))
             .expect("offset lies within a segment held in memory");
         // The last byte waits for the whole article, so the reader cannot finish a
         // segment whose copy may still fail and be replaced.
-        let available = data.len().min(size.saturating_sub(1));
+        let available = partial.received().min(size.saturating_sub(1));
         if available <= offset {
             return false;
         }
         let n = buf.remaining().min(available - offset);
-        buf.put_slice(&data[offset..offset + n]);
+        // Straight from the received chunks into the ReadBuf, no intermediate copy.
+        let mut done = 0;
+        for &(at, ref chunk) in &partial.chunks {
+            if done == n {
+                break;
+            }
+            let end = at + chunk.len();
+            let (from, to) = ((offset + done).max(at), (offset + n).min(end));
+            if to > from {
+                buf.put_slice(&chunk[from - at..to - at]);
+                done += to - from;
+            }
+        }
         self.pos += n as u64;
         partial.serve(offset..offset + n);
         true
