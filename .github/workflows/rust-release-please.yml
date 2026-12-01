@@ -1,0 +1,39 @@
+name: Rust release (release-please)
+
+# Manifest mode of googleapis/release-please on the `rust` branch (the repo default):
+# - on pushes to rust it opens a release PR that bumps rust/version.txt and prepends
+#   rust/CHANGELOG.md, built from the Conventional-Commit PR titles of the merged PRs
+#   (chore/docs/ci land in hidden sections, see .release-please-config.json);
+# - when that release PR merges, it creates the v2* tag and the GitHub release, which
+#   fires rust-docker-build-push.yml exactly as the manual tags did before.
+# The crate versions stay 0.0.0 (rust/Cargo.toml), so the release type is "simple"
+# with rust/version.txt as an extra file, not "rust"/"cargo". The release-please
+# GitHub App (github.com/apps/release-please) must be installed on this repo with
+# contents: write and pull-requests: write and allowed by the `rust` branch rules;
+# the action then mints its own installation token, no PAT needed. All actions are
+# pinned to commit SHAs (see #98).
+on:
+  push:
+    branches: [rust]
+    paths:
+      - "rust/**"
+      - ".github/workflows/rust-release-please.yml"
+      - ".release-please-config.json"
+      - ".release-please-manifest.json"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: rust-release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          release-type: manifest
