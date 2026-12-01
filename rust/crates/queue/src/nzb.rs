@@ -6,6 +6,7 @@ use std::io::Read;
 use std::sync::LazyLock;
 
 use quick_xml::Reader;
+use quick_xml::encoding::DecodingReader;
 use quick_xml::events::{BytesStart, Event};
 use regex::Regex;
 
@@ -100,24 +101,34 @@ impl File {
     }
 }
 
-/// Undoes gzip compression (detected by magic, like SABnzbd), capped at [`MAX_NZB`].
+/// Undoes gzip or bzip2 compression (detected by magic, like SABnzbd), capped at
+/// [`MAX_NZB`].
 pub fn decompress(raw: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
-    if !raw.starts_with(&[0x1f, 0x8b]) {
-        // ponytail: bzip2 NZBs are not handled; add a bz2 decoder here if indexers serve them.
+    let mut out = Vec::new();
+    if raw.starts_with(&[0x1f, 0x8b]) {
+        flate2::read::MultiGzDecoder::new(raw)
+            .take(MAX_NZB + 1)
+            .read_to_end(&mut out)?;
+    } else if is_bzip2(raw) {
+        bzip2::read::BzDecoder::new(raw)
+            .take(MAX_NZB + 1)
+            .read_to_end(&mut out)?;
+    } else {
         return if raw.len() as u64 > MAX_NZB {
             Err(Error::TooLarge)
         } else {
             Ok(Cow::Borrowed(raw))
         };
     }
-    let mut out = Vec::new();
-    flate2::read::MultiGzDecoder::new(raw)
-        .take(MAX_NZB + 1)
-        .read_to_end(&mut out)?;
     if out.len() as u64 > MAX_NZB {
         return Err(Error::TooLarge);
     }
     Ok(Cow::Owned(out))
+}
+
+/// A bzip2 stream starts with `BZh` and the block-size digit 1-9.
+fn is_bzip2(raw: &[u8]) -> bool {
+    raw.starts_with(b"BZh") && raw.get(3).is_some_and(u8::is_ascii_digit)
 }
 
 /// Parses NZB XML.
@@ -126,13 +137,10 @@ pub fn decompress(raw: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
 /// (or `bytes` outside `1..8 MiB`) are dropped, a repeated part number keeps the first
 /// segment, files without segments are dropped, and only an NZB with no files left fails.
 pub fn parse(xml: &[u8]) -> Result<Nzb, Error> {
-    // ponytail: non-UTF-8 NZBs are read as Latin-1 instead of honouring the declared
-    // encoding; enable quick-xml's `encoding` feature if other encodings show up.
-    let xml = std::str::from_utf8(xml).map_or_else(
-        |_| Cow::Owned(xml.iter().map(|&b| char::from(b)).collect()),
-        Cow::Borrowed,
-    );
-    let mut reader = Reader::from_str(&xml);
+    // The BOM or the `<?xml encoding=…?>` declaration decides how the bytes decode;
+    // undeclared input is UTF-8, like in SABnzbd.
+    let mut reader = Reader::from_reader(DecodingReader::new(xml));
+    let mut buf = Vec::new();
     let mut nzb = Nzb::default();
     let mut file: Option<(File, BTreeMap<i64, Segment>)> = None;
     // Raw (still escaped) text of the open `<segment>` or `<meta>`.
@@ -140,7 +148,13 @@ pub fn parse(xml: &[u8]) -> Result<Nzb, Error> {
     let mut segment: Option<(Option<i64>, Option<u32>)> = None;
     let mut meta: Option<String> = None;
     loop {
-        match reader.read_event()? {
+        let event = reader.read_event_into(&mut buf)?;
+        if let Event::Decl(decl) = &event
+            && let Some(encoding) = decl.encoder()
+        {
+            reader.get_mut().set_encoding(encoding);
+        }
+        match event {
             Event::Start(e) => match e.local_name().as_ref() {
                 "file" => file = Some((file_start(&e)?, BTreeMap::new())),
                 "segment" => {
@@ -218,6 +232,7 @@ pub fn parse(xml: &[u8]) -> Result<Nzb, Error> {
             Event::Eof => break,
             _ => {}
         }
+        buf.clear();
     }
     if nzb.files.is_empty() {
         return Err(Error::Empty);

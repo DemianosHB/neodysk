@@ -61,14 +61,36 @@ fn accepts_what_sabnzbd_accepts() {
 }
 
 #[test]
-fn reads_gzip_and_latin1_and_rejects_empty_or_broken() {
+fn reads_gzip_bzip2_and_declared_encodings_and_rejects_empty_or_broken() {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     gz.write_all(NZB.as_bytes()).unwrap();
     let gz = gz.finish().unwrap();
     assert_eq!(parse(&decompress(&gz).unwrap()).unwrap().files.len(), 2);
 
-    let latin1 = b"<nzb><file subject=\"caf\xe9.mkv\"><segments><segment bytes=\"1\" number=\"1\">a@x</segment></segments></file></nzb>";
+    let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bz.write_all(NZB.as_bytes()).unwrap();
+    let bz = bz.finish().unwrap();
+    assert_eq!(parse(&decompress(&bz).unwrap()).unwrap().files.len(), 2);
+
+    // A declared non-UTF-8 encoding is honoured…
+    let latin1 = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\
+        <nzb><file subject=\"caf\xe9.mkv\"><segments>\
+        <segment bytes=\"1\" number=\"1\">a@x</segment></segments></file></nzb>";
     assert_eq!(parse(latin1).unwrap().files[0].name(), "caf\u{e9}.mkv");
+
+    let utf16 = {
+        let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><nzb><file subject=\"caf\u{e9}.mkv\">\
+            <segments><segment bytes=\"1\" number=\"1\">a@x</segment></segments></file></nzb>";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        bytes
+    };
+    assert_eq!(parse(&utf16).unwrap().files[0].name(), "caf\u{e9}.mkv");
+
+    // …but undeclared non-UTF-8 is not, like in SABnzbd.
+    let undeclared = b"<nzb><file subject=\"caf\xe9.mkv\"><segments>\
+        <segment bytes=\"1\" number=\"1\">a@x</segment></segments></file></nzb>";
+    assert!(parse(undeclared).is_err());
 
     assert!(matches!(
         parse(b"<nzb><file subject=\"a\"/></nzb>"),

@@ -1273,6 +1273,31 @@ async fn an_nzb_listing_a_part_twice_imports() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_nzb_listing_a_repost_before_later_parts_imports() {
+    let c = post("c", "Clip.mkv", &mkv(10_000, 1), 1000);
+    let mut repost = c[4].clone();
+    repost.message_id = "repost@test".to_owned();
+    // The surplus entry is listed before the parts after the one it repeats; measuring
+    // walks the entries by offset and drops it instead of failing the file.
+    let listed = [&c[..2], &[repost.clone()], &c[2..]].concat();
+    let (_server, queue) = setup([c.clone(), vec![repost]].concat()).await;
+    let db = queue.db().clone();
+
+    let history = run(&queue, &db, &nzb(&[("Clip.mkv", &listed, 11_000, 1000)])).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    let Some(FileMeta::Nzb(f)) = meta(&db, "/content/tv/job/job.mkv").await else {
+        panic!("clip imported")
+    };
+    assert_eq!(f.segments.items.len(), 10);
+    assert!(f.segments.items.iter().all(|s| s.size == 1000));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn media_with_the_wrong_signature_fails() {
     let c = post("c", "Clip.mkv", &[1; 4000], 1000);
     let xml = nzb(&[("Clip.mkv", &c, 4000, 1000)]);
@@ -2253,8 +2278,14 @@ async fn an_inspection_says_what_a_password_opened() {
     assert_eq!(member(&shown), data_bin);
 
     // RAR4 and 7z derive a key from any password; the headers then do not decode.
-    for (posted, file) in [("p.rar", "aes-4hp.rar"), ("p.7z", "aes-7he.7z")] {
+    for (posted, file, kind) in [
+        ("p.rar", "aes-4hp.rar", ArchiveType::Rar4),
+        ("p.7z", "aes-7he.7z", ArchiveType::SevenZip),
+    ] {
         let wrong = inspect_fixtures(&[(posted, file)], Some("nope")).await;
+        // The set fails before its headers decode, but the format `detect` found when it
+        // was grouped is already carried.
+        assert_eq!(wrong.archives[0].kind, kind, "{file}");
         assert_eq!(
             wrong.archives[0].access(),
             Access::PasswordRequired,

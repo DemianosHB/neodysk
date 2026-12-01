@@ -1,7 +1,7 @@
 //! Inspection: the planner run on an NZB that is never imported, and the report of what
 //! it saw.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -34,9 +34,9 @@ struct Limits {
     reported: usize,
     /// Article requests.
     requests: u64,
-    /// Decoded article bytes; the job holds them in memory until it ends.
-    // ponytail: counted on arrival, so the requests in flight can pass it. Charge the
-    // sizes the NZB declares before sending if that overshoot ever matters.
+    /// Decoded article bytes; the job holds them in memory until it ends. The size the
+    /// NZB declares for a segment is charged before its request is sent, so requests in
+    /// flight cannot pass this cap.
     bytes: u64,
     timeout: Duration,
 }
@@ -60,11 +60,32 @@ pub(super) struct Run {
     bytes: AtomicU64,
     sets: AtomicUsize,
     notes: Mutex<Notes>,
+    /// The size each read NZB declares for its segments, by message-id.
+    declared: Mutex<HashMap<String, u64>>,
 }
 
 impl Run {
     fn notes(&self) -> MutexGuard<'_, Notes> {
         self.notes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Remembers the size `nzb` declares for each of its segments.
+    pub(super) fn declare(&self, nzb: &Nzb) {
+        let mut declared = self.declared.lock().unwrap_or_else(PoisonError::into_inner);
+        for file in &nzb.files {
+            for segment in &file.segments {
+                declared.insert(segment.id.clone(), u64::from(segment.bytes));
+            }
+        }
+    }
+
+    /// The size the read NZBs declare for `id`, when one lists it.
+    fn declared(&self, id: &str) -> Option<u64> {
+        self.declared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .copied()
     }
 }
 
@@ -151,9 +172,8 @@ impl ArchiveSet {
         self.encryption = self.encryption.max(encryption);
     }
 
-    /// Sets the RAR version once a volume's signature was read.
-    // ponytail: a RAR set that fails before any signature is read stays `Rar5`. Carry
-    // the format `detect` found when the set is grouped if that ever matters.
+    /// Sets the RAR version once a volume's signature was read. Sets grouped from volumes
+    /// whose `detect` already found RAR4 start as [`ArchiveType::Rar4`].
     pub(super) fn rar(&mut self, format: Option<Format>) {
         if format == Some(Format::Rar4) {
             self.kind = ArchiveType::Rar4;
@@ -344,12 +364,30 @@ impl Job {
         Ok(())
     }
 
-    /// Counts a decoded body against the budget. The body that reaches it ends the
-    /// inspection, so the outcome does not depend on what else was in flight.
-    pub(super) fn received(&self, bytes: usize) -> Result<(), Error> {
+    /// Charges the size the NZB declares for `id` before its body is requested, so the
+    /// requests in flight cannot pass the byte budget. [`Job::received`] does not count a
+    /// declared article again when its body arrives.
+    pub(super) fn charge_declared(&self, id: &str) -> Result<(), Error> {
         let Some(run) = &self.inspection else {
             return Ok(());
         };
+        let declared = run.declared(id).unwrap_or(0);
+        if run.bytes.fetch_add(declared, Ordering::Relaxed) + declared >= run.limits.bytes {
+            return Err(self.over(OVER_BUDGET));
+        }
+        Ok(())
+    }
+
+    /// Counts a decoded body against the budget, unless the NZB's declared size for it was
+    /// already charged before the request was sent. The body that reaches it ends the
+    /// inspection, so the outcome does not depend on what else was in flight.
+    pub(super) fn received(&self, id: &str, bytes: usize) -> Result<(), Error> {
+        let Some(run) = &self.inspection else {
+            return Ok(());
+        };
+        if run.declared(id).is_some() {
+            return Ok(());
+        }
         let bytes = bytes as u64;
         if run.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes >= run.limits.bytes {
             return Err(self.over(OVER_BUDGET));
@@ -502,6 +540,7 @@ impl Inspector {
                 bytes: AtomicU64::new(0),
                 sets: AtomicUsize::new(0),
                 notes: Mutex::default(),
+                declared: Mutex::default(),
             }),
             progress: Arc::default(),
             deadline: tokio::time::Instant::now() + limits.timeout,
@@ -533,6 +572,7 @@ impl Inspector {
         let started = Instant::now();
         let limits = self.run.limits;
         let (progress, run) = (Arc::clone(&self.progress), Arc::clone(&self.run));
+        run.declare(nzb);
         let job = &super::job(client, rules, password, progress, Some(run), None, false);
         let mut timings = Timings::default();
         self.files_read = self.files_read.saturating_add(nzb.files.len());
@@ -806,6 +846,25 @@ mod tests {
         let report = inspect_within(&client(&server), &nzb, limits).await;
         assert_eq!((report.files.len(), report.failure), (1, None));
         assert!(report.limit_exceeded && !report.manifest_complete);
+    }
+
+    #[tokio::test]
+    async fn the_declared_size_is_charged_before_the_request_is_sent() {
+        let (articles, nzb) = release(&["One.mkv"]);
+        let server = LoopbackServer::start(articles).await.unwrap();
+        // 1500 bytes cover the first article's declared 1000, but not the last one's, so
+        // the second request is refused before it is sent and only one goes out.
+        let limits = Limits {
+            bytes: 1500,
+            ..Limits::DEFAULT
+        };
+        let report = inspect_within(&client(&server), &nzb, limits).await;
+        let failure = report.failure.expect("over budget");
+        assert_eq!(
+            (failure.kind, failure.message.as_str()),
+            (FailureKind::Limit, OVER_BUDGET)
+        );
+        assert_eq!(report.article_requests, 1);
     }
 
     #[tokio::test]

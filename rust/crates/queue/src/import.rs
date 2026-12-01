@@ -309,6 +309,8 @@ struct Input {
     name: String,
     source: NameSource,
     kind: Kind,
+    /// The archive format `detect` found in the first article, when it is one.
+    format: Option<Format>,
     ids: Vec<String>,
     first: Option<Body>,
     proof: Option<Par2Proof>,
@@ -325,16 +327,14 @@ struct Volume {
     crypt: Option<Crypt>,
 }
 
-/// One import's access to the providers.
-// ponytail: the budget is per attempt; requests of a cancelled attempt that are still
-// draining do not count against the next one. Carry the slot in the transport ticket if
-// that overshoot ever matters.
+/// One import's access to the providers. A request's budget slot is the download permit
+/// its transport ticket carries, so a cancelled attempt's draining requests keep their
+/// slots and count against the next attempt.
 struct Job {
     client: Arc<Client>,
     source: Option<(BlobId, i64)>,
     /// A PAR2 repair may follow; an inner NZB has one but no `source`.
     repair: bool,
-    requests: Semaphore,
     progress: Arc<Progress>,
     /// Extra filename globs to drop.
     blocklist: Vec<String>,
@@ -345,7 +345,7 @@ struct Job {
     password: Option<String>,
     /// Keys derived from `password`, once per KDF: volumes of a set share one salt.
     keys: Mutex<HashMap<Kdf, Arc<tokio::sync::OnceCell<Derived>>>>,
-    /// Request time by what it waited on; `budget` is a slot of [`CONCURRENCY`].
+    /// Request time by what it waited on.
     waits: Mutex<Causes>,
     /// Set for a dry run: the inspection's budget and what the planner saw.
     inspection: Option<Arc<inspect::Run>>,
@@ -360,8 +360,10 @@ impl Job {
         self.bodies.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes a request slot, traced from now until [`Job::done`].
-    async fn slot(&self) -> (Option<tokio::sync::SemaphorePermit<'_>>, Probe) {
+    /// Traces a request from now until [`Job::done`]. Its slot is taken by the transport
+    /// ticket inside the client, not here, so it outlives a cancelled attempt while the
+    /// request drains.
+    fn slot() -> Probe {
         let probe = Probe {
             trace: Some(Arc::new(Trace::new(REQUEST_EVENTS))),
             wait: None,
@@ -371,9 +373,8 @@ impl Job {
             size: 0,
         };
         probe.step(trace::Step::Queued);
-        let slot = self.requests.acquire().await.ok();
         probe.step(trace::Step::Budgeted);
-        (slot, probe)
+        probe
     }
 
     fn done(&self, probe: &Probe) {
@@ -392,7 +393,7 @@ impl Job {
 impl Articles for Job {
     fn stat<'a>(&'a self, id: &'a str) -> ArticleFuture<'a, ()> {
         Box::pin(async move {
-            let (_slot, probe) = self.slot().await;
+            let probe = Self::slot();
             self.progress.request();
             let found = self.client.stat(id, Workload::Queue, Some(&probe)).await;
             self.progress.answer();
@@ -411,7 +412,7 @@ impl Articles for Job {
             {
                 return Ok(data.clone());
             }
-            let (_slot, probe) = self.slot().await;
+            let probe = Self::slot();
             self.progress.request();
             let body = async {
                 if let Some(body) = self.client.repaired(id, begin).await? {
@@ -447,7 +448,7 @@ impl Articles for Job {
             if self.source != Some((key.nzb, key.generation)) {
                 return Err(infinidysk_nntp::Error::NotFound);
             }
-            let (_slot, probe) = self.slot().await;
+            let probe = Self::slot();
             self.progress.request();
             let body = self.client.repaired_omitted(key).await;
             self.progress.answer();
@@ -473,7 +474,6 @@ fn job(
         client: Arc::clone(client),
         source,
         repair,
-        requests: Semaphore::new(CONCURRENCY),
         progress,
         blocklist: rules.blocklist.clone(),
         bodies: Mutex::default(),
@@ -551,17 +551,20 @@ async fn plan(
             });
             let name =
                 matched.map_or_else(|| file.name().to_owned(), |(_, _, f, _)| f.name.clone());
-            let kind = match (names::classify(&name), first.as_ref()) {
-                (Kind::Par2, _) => Kind::Par2,
-                (kind, None) => kind,
+            let (kind, format) = match (names::classify(&name), first.as_ref()) {
+                (Kind::Par2, _) => (Kind::Par2, None),
+                (kind, None) => (kind, None),
                 (kind, Some(b)) => match (kind, infinidysk_archive::detect(&b.data)) {
-                    (kind @ Kind::Rar { .. }, Some(Format::Rar4 | Format::Rar5)) => kind,
-                    (Kind::Rar { .. }, _) => Kind::Plain,
-                    (Kind::Plain, Some(Format::Rar4 | Format::Rar5)) => Kind::Rar {
-                        set: String::new(),
-                        volume: u32::MAX,
-                    },
-                    (kind, _) => kind,
+                    (kind @ Kind::Rar { .. }, f @ Some(Format::Rar4 | Format::Rar5)) => (kind, f),
+                    (Kind::Rar { .. }, _) => (Kind::Plain, None),
+                    (Kind::Plain, f @ Some(Format::Rar4 | Format::Rar5)) => (
+                        Kind::Rar {
+                            set: String::new(),
+                            volume: u32::MAX,
+                        },
+                        f,
+                    ),
+                    (kind, _) => (kind, None),
                 },
             };
             Input {
@@ -572,6 +575,7 @@ async fn plan(
                     NameSource::Subject
                 },
                 kind,
+                format,
                 ids: file.segments.iter().map(|s| s.id.clone()).collect(),
                 first,
                 proof: matched.and_then(|(set_id, slice_size, f, agreed)| {
@@ -679,6 +683,7 @@ async fn plan(
     // Releases first bodies no later step reads (PAR2, skipped files) before the
     // archive reads; wanted files keep theirs in `job.bodies`.
     let sources: Vec<NameSource> = inputs.iter().map(|input| input.source).collect();
+    let formats: Vec<Option<Format>> = inputs.iter().map(|input| input.format).collect();
     drop(inputs);
     job.progress.plan(Step::Archives, sets.len() + downstream);
     for ((kind, _), mut members) in sets {
@@ -689,7 +694,13 @@ async fn plan(
             .collect();
         let numbers: Vec<u32> = members.iter().map(|(n, _)| *n).collect();
         let archive = match kind {
-            0 => ArchiveType::Rar5,
+            // The format `detect` found in a volume's first bytes, carried from the
+            // classification, so a set that fails before its signature is read still
+            // reports Rar4 when the volumes are RAR4.
+            0 => match members.iter().find_map(|(_, i)| formats[*i]) {
+                Some(Format::Rar4) => ArchiveType::Rar4,
+                _ => ArchiveType::Rar5,
+            },
             1 => ArchiveType::SevenZip,
             _ => ArchiveType::Split,
         };
@@ -702,7 +713,7 @@ async fn plan(
                     source: sources[members[0].1],
                     set,
                 };
-                split_set(vols, origin).into_iter().collect()
+                split_set(vols, origin)
             }
         };
         outputs.extend(expand(job, found, 1).await?);
@@ -900,9 +911,10 @@ where
 /// article for another part of the posted file counts as corrupt.
 async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, Error> {
     use infinidysk_nntp::Error as E;
-    let (_slot, probe) = job.slot().await;
+    let probe = Job::slot();
     // After the slot: only the requests in flight can pass the budget.
     job.charge()?;
+    job.charge_declared(id)?;
     job.progress.request();
     let body = if job.inspected() {
         job.client
@@ -917,7 +929,7 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
     job.done(&probe);
     match body {
         Ok(body) => {
-            job.received(body.data.len())?;
+            job.received(id, body.data.len())?;
             Ok(Some(body))
         }
         Err(E::NotFound) => {
@@ -934,7 +946,7 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
 /// `begin`, an article for another part of the posted file counts as corrupt.
 async fn fetch_head(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, Error> {
     use infinidysk_nntp::Error as E;
-    let (_slot, probe) = job.slot().await;
+    let probe = Job::slot();
     // After the slot: only the requests in flight can pass the budget.
     job.charge()?;
     job.progress.request();
@@ -958,7 +970,7 @@ async fn fetch_head(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Bo
 /// Whether any provider has the article; inconclusive answers are retried.
 async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
     use infinidysk_nntp::Error as E;
-    let (_slot, probe) = job.slot().await;
+    let probe = Job::slot();
     let mut attempt = 0;
     let found = loop {
         job.progress.request();
@@ -1202,11 +1214,10 @@ async fn layout(
     ))
 }
 
-/// Sizes of unevenly split files, read from every segment's yEnc header. Entries whose
-/// bytes earlier ones already hold (reposts, extra entries), found or missing, are
-/// dropped: SABnzbd writes articles by offset and ignores them too.
-// ponytail: a surplus entry listed before the part it repeats still fails; sort by offset
-// if such NZBs show up.
+/// Sizes of unevenly split files, read from every segment's yEnc header. Entries are
+/// walked by offset, and entries whose bytes earlier ones already hold (reposts, extra
+/// entries), found or missing, are dropped: SABnzbd writes articles by offset and ignores
+/// them too, whatever order the NZB lists them in.
 async fn measure(
     job: &Arc<Job>,
     name: &str,
@@ -1243,26 +1254,53 @@ async fn measure(
     let mut end = 0;
     let mut lost = false;
     let fail = |lost| if lost { missing(name) } else { lacks(name) };
-    for (id, body) in ids.iter().zip(bodies) {
-        let Some((mut offset, mut len)) = body else {
-            lost = true;
-            continue;
-        };
-        if offset != end {
-            // A provider served another part under this id; the others may hold the right one.
-            if let Some(b) = fetch(job, id, Some(end)).await? {
-                (offset, len) = (b.offset, b.data.len() as u64);
+    // Listed order first, so an id under which a provider served another part is still
+    // asked for the part at each `end`. An entry whose offset lies ahead of `end` (a
+    // surplus listed before the part it repeats) waits, and what waited is walked by
+    // offset, longest first at one offset, once the listed entries placed themselves.
+    let mut pending: Vec<(&String, Option<(u64, u64)>)> = ids.iter().zip(bodies).collect();
+    let mut deferred = false;
+    while !pending.is_empty() {
+        if deferred {
+            pending.sort_by_key(|(_, body)| {
+                body.map_or((u64::MAX, std::cmp::Reverse(u64::MAX)), |(offset, len)| {
+                    (offset, std::cmp::Reverse(len))
+                })
+            });
+        }
+        let mut waiting = Vec::new();
+        let mut progressed = false;
+        for (id, body) in std::mem::take(&mut pending) {
+            let Some((mut offset, mut len)) = body else {
+                lost = true;
+                continue;
+            };
+            if offset != end {
+                // A provider served another part under this id; the others may hold the right one.
+                if let Some(b) = fetch(job, id, Some(end)).await? {
+                    (offset, len) = (b.offset, b.data.len() as u64);
+                }
             }
+            if offset != end && offset + len <= end {
+                tracing::debug!(file = name, "dropped a segment that repeats earlier bytes");
+                continue;
+            }
+            if offset != end {
+                if offset > end {
+                    waiting.push((id, Some((offset, len))));
+                    continue;
+                }
+                return Err(fail(lost));
+            }
+            end += len;
+            sizes.push((id.clone(), len));
+            progressed = true;
         }
-        if offset != end && offset + len <= end {
-            tracing::debug!(file = name, "dropped a segment that repeats earlier bytes");
-            continue;
-        }
-        if offset != end {
+        deferred = true;
+        pending = waiting;
+        if !progressed && !pending.is_empty() {
             return Err(fail(lost));
         }
-        end += len;
-        sizes.push((id.clone(), len));
     }
     if !complete(end) {
         return Err(fail(lost));
@@ -1333,6 +1371,26 @@ impl Volume {
                 let (lo, hi) = (range.start.max(start), range.end.min(end));
                 (lo < hi).then(|| (p, p.data.start + lo - start..p.data.start + hi - start))
             })
+    }
+
+    /// The IV that decrypts the ciphertext block at volume offset `at`: the volume's own at
+    /// the start of its chain, else the ciphertext block right before it.
+    async fn chain_iv(&self, job: &Job, at: u64) -> Result<[u8; BLOCK], Error> {
+        let Some(crypt) = &self.crypt else {
+            return Err(failed(format!("{}: not an encrypted volume", self.name)));
+        };
+        let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+        let at = at - at % block;
+        if at == 0 {
+            return Ok(crypt.iv);
+        }
+        let iv = self.read_raw(job, at - block, block).await?;
+        iv.as_slice().try_into().map_err(|_| {
+            failed(format!(
+                "{}: ciphertext ends before the IV block of offset {at}",
+                self.name
+            ))
+        })
     }
 
     /// Bytes `offset..offset + len`, cut at the end of the file; decrypted when encrypted.
@@ -1444,8 +1502,19 @@ impl Volume {
         Ok(out)
     }
 
-    /// The parts covering volume bytes `range`, each cut to the segments it needs.
+    /// The parts covering volume bytes `range`, each cut to the segments it needs. For an
+    /// encrypted volume, `range` is a plaintext range; the parts cover the ciphertext
+    /// blocks holding it, so a reader can decrypt from a block boundary.
     fn part(&self, range: Range<u64>, split_after: bool) -> Result<Vec<FilePart>, Error> {
+        let range = match &self.crypt {
+            Some(_) => {
+                let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+                let start = range.start - range.start % block;
+                let end = range.end.next_multiple_of(block).min(self.size());
+                start..end
+            }
+            None => range,
+        };
         if range.end > self.size() {
             return Err(Error::Missing(format!(
                 "{}: archive headers point past the end of the volume",
@@ -1599,6 +1668,11 @@ struct Member {
     crypt: Option<Encryption>,
     open: bool,
     parts: Vec<FilePart>,
+    /// Where the member starts in its volume's plaintext, and that volume's chain, when the
+    /// volume itself is encrypted: the member's parts then hold ciphertext.
+    plain_start: u64,
+    vol_at: usize,
+    vol_crypt: Option<Crypt>,
 }
 
 async fn rar_set(
@@ -1627,7 +1701,7 @@ async fn rar_set(
 
     let mut members: Vec<Member> = Vec::new();
     let mut headless = HashSet::new();
-    for (vol, _, entries) in &scans {
+    for (vol_at, (vol, _, entries)) in scans.iter().enumerate() {
         for e in entries {
             let part = vol.part(e.data.clone(), e.split_after)?;
             let opened = members
@@ -1648,6 +1722,9 @@ async fn rar_set(
                     crypt: e.crypt.clone(),
                     open: false,
                     parts: Vec::new(),
+                    plain_start: e.data.start,
+                    vol_at,
+                    vol_crypt: vol.crypt.clone(),
                 });
                 members.last_mut().expect("pushed above")
             };
@@ -1699,6 +1776,49 @@ async fn rar_set(
                 }
             }
             _ => None,
+        };
+        // A member of an encrypted volume holds ciphertext in its parts; the output carries
+        // the volume's key, the IV of the member's first cipher block and the member's
+        // plaintext size, so streaming decrypts it like the volume itself.
+        let crypt = match (crypt, &m.vol_crypt) {
+            (Some(_), Some(_)) => {
+                job.unreadable(
+                    set,
+                    Error::Unsupported(format!(
+                        "{}: encrypted inside an encrypted archive member",
+                        m.name
+                    )),
+                    &m.name,
+                    m.size,
+                )?;
+                continue;
+            }
+            (Some(crypt), None) => Some(crypt),
+            (None, Some(vol_crypt)) => {
+                let Some((vol, _, _)) = scans.get(m.vol_at) else {
+                    continue;
+                };
+                let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+                let Some(size) = m.size.filter(|_| m.plain_start % block == 0) else {
+                    job.unreadable(
+                        set,
+                        Error::Unsupported(format!(
+                            "{}: inside an encrypted member, a file must start on a cipher block boundary",
+                            m.name
+                        )),
+                        &m.name,
+                        m.size,
+                    )?;
+                    continue;
+                };
+                let iv = vol.chain_iv(job, m.plain_start).await?;
+                Some(Crypt {
+                    key: vol_crypt.key.clone(),
+                    iv,
+                    size,
+                })
+            }
+            (None, None) => None,
         };
         // Encrypted data is padded to whole blocks.
         let posted = |size: u64| match &crypt {
@@ -1858,7 +1978,7 @@ async fn sevenzip_set(
         if e.encrypted {
             job.note_set(set, |s| s.seen(Encrypted::Data));
         }
-        let parts = match e.data {
+        let parts = match &e.data {
             Some(range) => {
                 let mut parts = Vec::new();
                 for (v, &start) in vols.iter().zip(&starts) {
@@ -1879,15 +1999,65 @@ async fn sevenzip_set(
                 continue;
             }
         };
-        let crypt = match &e.crypt {
-            Some(enc) => match member_crypt(job, &e.name, enc, e.size).await {
+        // A member of an encrypted volume holds ciphertext in its parts; the output carries
+        // the volume's key, the IV of the member's first cipher block and the member's
+        // plaintext size, so streaming decrypts it like the volume itself.
+        let vol_crypt = vols.iter().find_map(|v| v.crypt.clone());
+        let crypt = match (&e.crypt, &vol_crypt) {
+            (Some(_), Some(_)) => {
+                job.unreadable(
+                    set,
+                    Error::Unsupported(format!(
+                        "{}: encrypted inside an encrypted archive member",
+                        e.name
+                    )),
+                    &e.name,
+                    Some(e.size),
+                )?;
+                continue;
+            }
+            (Some(enc), None) => match member_crypt(job, &e.name, enc, e.size).await {
                 Ok(crypt) => Some(crypt),
                 Err(error) => {
                     job.unreadable(set, error, &e.name, Some(e.size))?;
                     continue;
                 }
             },
-            None => None,
+            (None, Some(vol_crypt)) => {
+                match &e.data {
+                    Some(range) => {
+                        let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+                        let Some((vol, start)) = vols.iter().zip(&starts).find(|(v, s)| {
+                            range.start >= **s && range.start < **s + v.plain_size()
+                        }) else {
+                            return Err(Error::Missing(format!(
+                                "{name}: 7z headers point past the end of the archive"
+                            )));
+                        };
+                        let at = range.start - *start;
+                        if at % block != 0 {
+                            job.unreadable(
+                            set,
+                            Error::Unsupported(format!(
+                                "{}: inside an encrypted member, a file must start on a cipher block boundary",
+                                e.name
+                            )),
+                            &e.name,
+                            Some(e.size),
+                        )?;
+                            continue;
+                        }
+                        let iv = vol.chain_iv(job, at).await?;
+                        Some(Crypt {
+                            key: vol_crypt.key.clone(),
+                            iv,
+                            size: e.size,
+                        })
+                    }
+                    None => None,
+                }
+            }
+            (None, None) => None,
         };
         let path = path_of(&e.name);
         if !path.is_empty() {
@@ -1905,21 +2075,52 @@ async fn sevenzip_set(
     Ok(out)
 }
 
-fn split_set(vols: Vec<Volume>, origin: Origin) -> Option<Output> {
-    let name = vols.first()?.name.clone();
-    let (stem, _) = name.rsplit_once('.')?;
+fn split_set(vols: Vec<Volume>, origin: Origin) -> Vec<Output> {
+    let Some(first) = vols.first() else {
+        return Vec::new();
+    };
+    let name = first.name.clone();
+    let Some((stem, _)) = name.rsplit_once('.') else {
+        return Vec::new();
+    };
     let path = path_of(stem);
+    if path.is_empty() {
+        return Vec::new();
+    }
+    // Volumes of one split file inside an encrypted member can share one CBC chain, which
+    // then merges into the split file; separate chains cannot, so they stay files.
+    let crypts: Vec<Option<Crypt>> = vols.iter().map(|v| v.crypt.clone()).collect();
+    if crypts.iter().any(Option::is_some) && !crypts.iter().all(|c| *c == crypts[0]) {
+        return vols
+            .into_iter()
+            .map(|v| {
+                let crypt = v.crypt.clone();
+                Output {
+                    path: path_of(&v.name),
+                    meta: FileMeta::Multipart(MultipartFile {
+                        parts: v.part(0..v.size(), false).unwrap_or_default(),
+                        crypt,
+                    }),
+                    origin,
+                }
+            })
+            .collect();
+    }
     let count = vols.len();
     let mut parts = Vec::with_capacity(count);
-    for (i, v) in vols.into_iter().enumerate() {
+    for (i, v) in vols.iter().enumerate() {
         // Whole volumes always lie inside their own segments.
         parts.extend(v.part(0..v.size(), i + 1 < count).unwrap_or_default());
     }
-    (!path.is_empty()).then_some(Output {
+    let crypt = crypts[0].clone().map(|c| Crypt {
+        size: vols.iter().map(Volume::plain_size).sum(),
+        ..c
+    });
+    vec![Output {
         path,
-        meta: FileMeta::Multipart(MultipartFile { parts, crypt: None }),
+        meta: FileMeta::Multipart(MultipartFile { parts, crypt }),
         origin,
-    })
+    }]
 }
 
 /// Archive levels inside the posted archives that are opened; deeper ones stay files.
@@ -1927,8 +2128,9 @@ const NESTED_DEPTH: usize = 3;
 
 type Outputs<'a> = Pin<Box<dyn Future<Output = Result<Vec<Output>, Error>> + Send + 'a>>;
 
-/// Archive sets keyed by kind, directory and set name, with numbered volumes.
-type Sets = BTreeMap<(u8, Vec<String>, String), Vec<(u32, Volume)>>;
+/// Archive sets keyed by kind, directory and set name, with numbered volumes and the
+/// format `detect` found in each RAR volume's first bytes.
+type Sets = BTreeMap<(u8, Vec<String>, String), Vec<(u32, Volume, Option<Format>)>>;
 
 /// Replaces stored RAR and 7z archives among `outputs`, found at nesting `level`, with
 /// their members, down to [`NESTED_DEPTH`].
@@ -1944,13 +2146,6 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
             let Some((leaf, dir)) = o.path.split_last() else {
                 continue;
             };
-            // ponytail: archives inside encrypted members stay files; mapping their
-            // members needs reads of decrypted volumes threaded through `Volume::part`.
-            if matches!(&o.meta, FileMeta::Multipart(m) if m.crypt.is_some()) {
-                job.opaque(std::slice::from_ref(&o));
-                out.push(o);
-                continue;
-            }
             let key = match names::classify(leaf) {
                 Kind::Rar { set, volume } => Some((0, set, volume)),
                 Kind::SevenZip { set, volume } => Some((1, set, volume)),
@@ -1958,33 +2153,36 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
             };
             let volume = Volume::of(o.path.join("/"), &o.meta);
             // A RAR volume must carry the signature; 7z continuation volumes have none.
-            let key = match key {
+            // The format `detect` finds here is carried with the set, so one that fails
+            // before its signature is read still reports Rar4 when the volumes are RAR4.
+            let (key, format) = match key {
                 Some((0, set, n)) => {
                     let head = volume.read(job, 0, 8).await?;
-                    matches!(
-                        infinidysk_archive::detect(&head),
-                        Some(Format::Rar4 | Format::Rar5)
+                    let format = infinidysk_archive::detect(&head);
+                    (
+                        matches!(format, Some(Format::Rar4 | Format::Rar5)).then_some((0, set, n)),
+                        format,
                     )
-                    .then_some((0, set, n))
                 }
-                key => key,
+                key => (key, None),
             };
             match key {
                 Some((kind, set, n)) => sets
                     .entry((kind, dir.to_vec(), set))
                     .or_default()
-                    .push((n, volume)),
+                    .push((n, volume, format)),
                 None => out.push(o),
             }
         }
         for ((kind, dir, _), mut members) in sets {
-            members.sort_unstable_by_key(|(n, _)| *n);
-            let numbers: Vec<u32> = members.iter().map(|(n, _)| *n).collect();
-            let vols = members.into_iter().map(|(_, v)| v).collect();
-            let archive = if kind == 0 {
-                ArchiveType::Rar5
-            } else {
-                ArchiveType::SevenZip
+            members.sort_unstable_by_key(|(n, _, _)| *n);
+            let numbers: Vec<u32> = members.iter().map(|(n, _, _)| *n).collect();
+            let format = members.iter().find_map(|(_, _, f)| *f);
+            let vols = members.into_iter().map(|(_, v, _)| v).collect();
+            let archive = match (kind, format) {
+                (0, Some(Format::Rar4)) => ArchiveType::Rar4,
+                (0, _) => ArchiveType::Rar5,
+                _ => ArchiveType::SevenZip,
             };
             let set = job.open_set(archive, level, &dir)?;
             let mut found = match kind {
@@ -2451,7 +2649,6 @@ mod tests {
             source: Some((nzb, 0)),
             repair: true,
             inspection: None,
-            requests: Semaphore::new(CONCURRENCY),
             progress: Arc::new(Progress::default()),
             blocklist: vec![],
             bodies: Mutex::default(),
@@ -2584,7 +2781,6 @@ mod tests {
             client: Arc::new(client),
             source: None,
             repair: false,
-            requests: Semaphore::new(CONCURRENCY),
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             bodies: Mutex::default(),
@@ -2616,7 +2812,8 @@ mod tests {
         assert!(matches!(&error, Error::Missing(_)), "{error}");
         assert_eq!(error.to_string(), missing("media.mkv").to_string());
         let issued = job.progress.issued.load(Ordering::Relaxed);
-        assert!(issued > 0 && issued <= CONCURRENCY as u64, "{issued}");
+        // Bounded by the download permits the transport tickets carry, not a per-attempt slot.
+        assert!(issued > 0 && issued <= 32, "{issued}");
     }
 
     #[tokio::test]
@@ -2625,7 +2822,6 @@ mod tests {
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
-            requests: Semaphore::new(CONCURRENCY),
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             bodies: Mutex::default(),
@@ -2669,7 +2865,6 @@ mod tests {
             client: Arc::new(Client::new([])),
             source: None,
             repair: false,
-            requests: Semaphore::new(CONCURRENCY),
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             bodies: Mutex::default(),
@@ -2887,5 +3082,50 @@ mod tests {
         until(|| started.load(Ordering::SeqCst) >= WINDOW).await;
         task.abort();
         until(|| dropped.load(Ordering::SeqCst) == started.load(Ordering::SeqCst)).await;
+    }
+    #[tokio::test]
+    async fn an_encrypted_volumes_parts_cover_whole_cipher_blocks() {
+        let job = Arc::new(Job {
+            client: Arc::new(Client::new([])),
+            source: None,
+            repair: false,
+            progress: Arc::new(Progress::default()),
+            blocklist: Vec::new(),
+            bodies: Mutex::default(),
+            password: None,
+            keys: Mutex::default(),
+            waits: Mutex::default(),
+            inspection: None,
+        });
+        let part = FilePart {
+            segments: Segments {
+                items: vec![Segment {
+                    id: "a@x".to_owned(),
+                    size: 96,
+                    fallbacks: Vec::new(),
+                }],
+                sizes_trusted: true,
+                missing: Vec::new(),
+                corrupt: Vec::new(),
+            },
+            offset: 0,
+            data: ByteRange { start: 0, end: 96 },
+            split_after: false,
+            proof: None,
+        };
+        let mut vol = Volume::new("inner.rar".to_owned(), vec![part]);
+        vol.crypt = Some(Crypt {
+            key: infinidysk_core::crypt::Key::Aes256([7; 32]),
+            iv: [9; BLOCK],
+            size: 90,
+        });
+        // A plaintext range maps to the ciphertext blocks holding it: 10..50 lies in
+        // blocks 0..4, so the part covers 0..64.
+        let parts = vol.part(10..50, false).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!((parts[0].data.start, parts[0].data.end), (0, 64));
+        assert_eq!(parts[0].segments.items[0].id, "a@x");
+        // The chain's own IV opens its first block.
+        assert_eq!(vol.chain_iv(&job, 0).await.unwrap(), [9; BLOCK]);
     }
 }
