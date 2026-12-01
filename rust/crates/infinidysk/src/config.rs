@@ -673,7 +673,7 @@ pub struct Experiment {
 
 pub(crate) const IDLE_MEMORY_TRIM: &str = "idle-memory-trim";
 
-pub const EXPERIMENTS: [Experiment; 4] = [
+pub const EXPERIMENTS: [Experiment; 3] = [
     Experiment {
         name: IDLE_MEMORY_TRIM,
         title: "Release unused memory when idle",
@@ -683,11 +683,6 @@ pub const EXPERIMENTS: [Experiment; 4] = [
         name: "par2-repair",
         title: "Repair original articles with PAR2",
         description: "Repairs damaged files with their PAR2 recovery data when Arr replacement cannot, and checks degraded files before they fail. Repairs are stored on disk. Kernel and throughput validation is still pending; back up your config before enabling. Applies after restart.",
-    },
-    Experiment {
-        name: "win-floor",
-        title: "Deeper read-ahead for large articles",
-        description: "Files posted in articles of 2.1 MB or more may keep two articles per connection in flight, so one stream can use every connection. Faster sequential reads in testing; jumping backwards may start slower.",
     },
     Experiment {
         name: "weight-large",

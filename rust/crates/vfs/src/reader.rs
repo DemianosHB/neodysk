@@ -39,10 +39,10 @@ impl Reader {
         trace: Option<&Arc<Trace>>,
         report: Option<&Report>,
     ) -> Result<Self, Error> {
-        let floor = infinidysk_core::experiment("win-floor").then(|| client.max_connections());
+        let connections = client.max_connections();
         let reader = |segments: Vec<Segment>, omitted: Vec<(usize, Omitted)>| {
             let size = segments.first().map_or(1, |s| s.size.max(1));
-            let prefetch = prefetch(read_ahead, size, floor);
+            let prefetch = prefetch(read_ahead, size, connections);
             let layout = Layout::new(segments)
                 .with_omitted(omitted)
                 .map_err(|_| Error::Corrupt("omitted segment identity differs from layout"))?;
@@ -135,17 +135,17 @@ impl Reader {
     }
 }
 
-/// Read-ahead ceiling in segments: `read_ahead` bytes' worth, at least 2. The
-/// `win-floor` experiment passes the first level's connections as `floor`, so articles
-/// of 2,097,152 bytes or more can grow to twice that many in flight.
-// ponytail: A/B switch; deleted or made the default once its arm is decided.
-fn prefetch(read_ahead: u64, size: u64, floor: Option<usize>) -> usize {
+/// Read-ahead ceiling in segments: `read_ahead` bytes' worth, at least 2. Articles of
+/// 2,097,152 bytes or more can grow to twice the first level's `connections` in flight,
+/// so one stream can use every connection.
+fn prefetch(read_ahead: u64, size: u64, connections: usize) -> usize {
     let prefetch = usize::try_from(read_ahead / size)
         .unwrap_or(usize::MAX)
         .max(2);
-    match floor {
-        Some(connections) if read_ahead > 0 && size >= 2_097_152 => prefetch.max(2 * connections),
-        _ => prefetch,
+    if read_ahead > 0 && size >= 2_097_152 {
+        prefetch.max(2 * connections)
+    } else {
+        prefetch
     }
 }
 
@@ -520,7 +520,6 @@ impl AsyncSeek for CryptReader {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
     use std::time::Duration;
 
     use infinidysk_core::trace::{Event, Step};
@@ -532,13 +531,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn win_floor_widens_only_large_article_windows() {
+    fn large_articles_widen_their_windows_to_twice_the_connections() {
         let mb = 1_000_000;
-        assert_eq!(prefetch(0, 3_840_000, Some(20)), 2);
-        assert_eq!(prefetch(60 * mb, 3_840_000, None), 15);
-        assert_eq!(prefetch(60 * mb, 3_840_000, Some(20)), 40);
-        assert_eq!(prefetch(60 * mb, 768_000, Some(20)), 78);
-        assert_eq!(prefetch(60 * mb, 2_000_000, Some(20)), 30);
+        assert_eq!(prefetch(0, 3_840_000, 20), 2);
+        assert_eq!(prefetch(60 * mb, 3_840_000, 20), 40);
+        assert_eq!(prefetch(60 * mb, 768_000, 20), 78);
+        assert_eq!(prefetch(60 * mb, 2_000_000, 20), 30);
     }
 
     fn queued(trace: &Trace) -> Vec<u32> {
@@ -558,38 +556,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn win_floor_preserves_large_reader_lifecycle() {
-        const CHILD: &str = "INFINIDYSK_WF_TEST_CHILD";
+    async fn large_article_readers_widen_the_window_and_keep_their_lifecycle() {
         const ARTICLE: usize = 2_097_152;
         const PERMITS: usize = 32;
-        if std::env::var_os(CHILD).is_none() {
-            tokio::task::spawn_blocking(|| {
-                for flags in ["", "win-floor"] {
-                    let output = Command::new(std::env::current_exe().unwrap())
-                        .args([
-                            "--exact",
-                            "reader::tests::win_floor_preserves_large_reader_lifecycle",
-                            "--nocapture",
-                        ])
-                        .env(CHILD, flags)
-                        .env("INFINIDYSK_EXPERIMENTS", flags)
-                        .output()
-                        .unwrap();
-                    assert!(
-                        output.status.success(),
-                        "flags={flags:?}\n{}\n{}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr),
-                    );
-                }
-            })
-            .await
-            .unwrap();
-            return;
-        }
-        let enabled = std::env::var(CHILD).unwrap() == "win-floor";
-        assert_eq!(infinidysk_core::experiment("win-floor"), enabled);
-
         let corpus = Corpus::generate(1025, 24, ARTICLE);
         let server = LoopbackServer::start(corpus.articles.clone())
             .await
@@ -679,7 +648,7 @@ mod tests {
         let mut head = vec![0; ARTICLE + 1];
         reader.read_exact(&mut head).await.unwrap();
         assert_eq!(head, corpus.data[..head.len()]);
-        let window = if enabled { 16 } else { 8 };
+        let window = 2 * 8;
         let count = queued(&trace).len();
         assert!(
             (window + 1..=window + 2).contains(&count),
