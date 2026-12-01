@@ -408,6 +408,7 @@ pub async fn serve(
         &settings.mount.dir,
     )
     .with_cache(Arc::clone(&cache))
+    .with_meta_cache(u64::from(tuning.meta_cache_mb) * MB)
     .with_report(Arc::new(move |id, version, index, fault| {
         // Fails only at shutdown, when nobody records damage anymore.
         let _ = fault_tx.send((id, version, index, fault));
@@ -1171,6 +1172,7 @@ impl Live {
             || settings.mount.fuse != self.fuse
             || settings.mount.epoch_times != self.epoch_times
             || tuning.read_ahead_memory_mb != self.tuning.read_ahead_memory_mb
+            || tuning.meta_cache_mb != self.tuning.meta_cache_mb
             || tuning.fuse_max_readahead_kb != self.tuning.fuse_max_readahead_kb
             || tuning.fuse_max_background != self.tuning.fuse_max_background
             || settings.experiments != self.experiments

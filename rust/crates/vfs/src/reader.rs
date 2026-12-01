@@ -39,10 +39,10 @@ impl Reader {
         trace: Option<&Arc<Trace>>,
         report: Option<&Report>,
     ) -> Result<Self, Error> {
-        let floor = infinidysk_core::experiment("win-floor").then(|| client.max_connections());
+        let connections = client.max_connections();
         let reader = |segments: Vec<Segment>, omitted: Vec<(usize, Omitted)>| {
             let size = segments.first().map_or(1, |s| s.size.max(1));
-            let prefetch = prefetch(read_ahead, size, floor);
+            let prefetch = prefetch(read_ahead, size, connections);
             let layout = Layout::new(segments)
                 .with_omitted(omitted)
                 .map_err(|_| Error::Corrupt("omitted segment identity differs from layout"))?;
@@ -135,17 +135,17 @@ impl Reader {
     }
 }
 
-/// Read-ahead ceiling in segments: `read_ahead` bytes' worth, at least 2. The
-/// `win-floor` experiment passes the first level's connections as `floor`, so articles
-/// of 2,097,152 bytes or more can grow to twice that many in flight.
-// ponytail: A/B switch; deleted or made the default once its arm is decided.
-fn prefetch(read_ahead: u64, size: u64, floor: Option<usize>) -> usize {
+/// Read-ahead ceiling in segments: `read_ahead` bytes' worth, at least 2. Articles of
+/// 2,097,152 bytes or more can grow to twice the first level's `connections` in flight,
+/// so one stream can use every connection.
+fn prefetch(read_ahead: u64, size: u64, connections: usize) -> usize {
     let prefetch = usize::try_from(read_ahead / size)
         .unwrap_or(usize::MAX)
         .max(2);
-    match floor {
-        Some(connections) if read_ahead > 0 && size >= 2_097_152 => prefetch.max(2 * connections),
-        _ => prefetch,
+    if read_ahead > 0 && size >= 2_097_152 {
+        prefetch.max(2 * connections)
+    } else {
+        prefetch
     }
 }
 
@@ -183,13 +183,23 @@ impl Reader {
     /// Fills unavailable segments of the file `name` with its container's filler.
     #[must_use]
     pub(crate) fn with_filler(self, meta: &FileMeta, name: &str) -> Self {
+        let filler = Filler::for_name(name);
         match (self, meta) {
             // Untrusted sizes may put layout offsets off the file's packet grid.
             (Self::Segments(r), FileMeta::Nzb(file)) if file.segments.sizes_trusted => {
-                Self::Segments(r.with_filler(Filler::for_name(name)))
+                Self::Segments(r.with_filler(filler))
             }
-            // ponytail: archive members get zeros, since their layout offsets are volume
-            // offsets; map gaps to member offsets to fill a stored `.ts` too.
+            // A stored archive member fills on its own grid too: its layout offsets are
+            // volume offsets, so they map to member offsets first.
+            (Self::Parts(mut r), FileMeta::Multipart(file))
+                if filler != Filler::Zeros
+                    && !r.ats.is_empty()
+                    && file.parts.iter().all(|p| p.segments.sizes_trusted) =>
+            {
+                let map = member_offsets(&r.starts, &r.ats);
+                r.inner = r.inner.with_filler_map(filler, map);
+                Self::Parts(r)
+            }
             (reader, _) => reader,
         }
     }
@@ -310,6 +320,17 @@ impl AsyncSeek for Reader {
             Self::Live(r) => Pin::new(r).poll_complete(cx),
         }
     }
+}
+
+/// Maps a concatenated-layout offset to the member offset of the byte it holds: span
+/// `i` starts at member offset `starts[i]` and at layout offset `ats[i]`.
+fn member_offsets(starts: &[u64], ats: &[u64]) -> Arc<dyn Fn(u64) -> u64 + Send + Sync> {
+    let starts = starts.to_vec();
+    let ats = ats.to_vec();
+    Arc::new(move |at| {
+        let span = ats.partition_point(|&a| a <= at).saturating_sub(1);
+        starts[span].saturating_add(at.saturating_sub(ats[span]))
+    })
 }
 
 /// Byte ranges of one segment run read as a single file. All parts share one
@@ -520,25 +541,23 @@ impl AsyncSeek for CryptReader {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
     use std::time::Duration;
 
     use infinidysk_core::trace::{Event, Step};
-    use infinidysk_core::{NzbFile, Segment as MetaSegment};
+    use infinidysk_core::{ByteRange, FilePart, MultipartFile, NzbFile, Segment as MetaSegment};
     use infinidysk_nntp::{Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
-    use infinidysk_testkit::{Corpus, LoopbackServer};
+    use infinidysk_testkit::{Article, Corpus, LoopbackServer, post};
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
     use super::*;
 
     #[test]
-    fn win_floor_widens_only_large_article_windows() {
+    fn large_articles_widen_their_windows_to_twice_the_connections() {
         let mb = 1_000_000;
-        assert_eq!(prefetch(0, 3_840_000, Some(20)), 2);
-        assert_eq!(prefetch(60 * mb, 3_840_000, None), 15);
-        assert_eq!(prefetch(60 * mb, 3_840_000, Some(20)), 40);
-        assert_eq!(prefetch(60 * mb, 768_000, Some(20)), 78);
-        assert_eq!(prefetch(60 * mb, 2_000_000, Some(20)), 30);
+        assert_eq!(prefetch(0, 3_840_000, 20), 2);
+        assert_eq!(prefetch(60 * mb, 3_840_000, 20), 40);
+        assert_eq!(prefetch(60 * mb, 768_000, 20), 78);
+        assert_eq!(prefetch(60 * mb, 2_000_000, 20), 30);
     }
 
     fn queued(trace: &Trace) -> Vec<u32> {
@@ -558,38 +577,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn win_floor_preserves_large_reader_lifecycle() {
-        const CHILD: &str = "INFINIDYSK_WF_TEST_CHILD";
+    async fn large_article_readers_widen_the_window_and_keep_their_lifecycle() {
         const ARTICLE: usize = 2_097_152;
         const PERMITS: usize = 32;
-        if std::env::var_os(CHILD).is_none() {
-            tokio::task::spawn_blocking(|| {
-                for flags in ["", "win-floor"] {
-                    let output = Command::new(std::env::current_exe().unwrap())
-                        .args([
-                            "--exact",
-                            "reader::tests::win_floor_preserves_large_reader_lifecycle",
-                            "--nocapture",
-                        ])
-                        .env(CHILD, flags)
-                        .env("INFINIDYSK_EXPERIMENTS", flags)
-                        .output()
-                        .unwrap();
-                    assert!(
-                        output.status.success(),
-                        "flags={flags:?}\n{}\n{}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr),
-                    );
-                }
-            })
-            .await
-            .unwrap();
-            return;
-        }
-        let enabled = std::env::var(CHILD).unwrap() == "win-floor";
-        assert_eq!(infinidysk_core::experiment("win-floor"), enabled);
-
         let corpus = Corpus::generate(1025, 24, ARTICLE);
         let server = LoopbackServer::start(corpus.articles.clone())
             .await
@@ -679,7 +669,7 @@ mod tests {
         let mut head = vec![0; ARTICLE + 1];
         reader.read_exact(&mut head).await.unwrap();
         assert_eq!(head, corpus.data[..head.len()]);
-        let window = if enabled { 16 } else { 8 };
+        let window = 2 * 8;
         let count = queued(&trace).len();
         assert!(
             (window + 1..=window + 2).contains(&count),
@@ -731,5 +721,115 @@ mod tests {
         );
         drop(analysis);
         released().await;
+    }
+
+    fn segments_of(articles: &[Article], len: usize, article: usize) -> Segments {
+        Segments {
+            items: articles
+                .iter()
+                .enumerate()
+                .map(|(i, a)| MetaSegment {
+                    id: a.message_id.clone(),
+                    size: u32::try_from(article.min(len - i * article)).unwrap(),
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            sizes_trusted: true,
+            ..Segments::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_ts_member_fills_a_hole_on_the_members_grid() {
+        const ARTICLE: usize = 4096;
+        let vol1 = Corpus::generate(11, 3, ARTICLE);
+        let vol2 = Corpus::generate(12, 3, ARTICLE);
+        // The member starts 100 bytes into the first volume and ends 50 bytes before
+        // the second; the second volume's second article is gone.
+        let a_vol1 = post("vol1", "v1.rar", &vol1.data, ARTICLE);
+        let a_vol2 = post("vol2", "v2.rar", &vol2.data, ARTICLE);
+        let mut holed = segments_of(&a_vol2, vol2.data.len(), ARTICLE);
+        holed.items[1].id = "gone@test".into();
+        let server = LoopbackServer::start([a_vol1.clone(), a_vol2.clone()].concat())
+            .await
+            .unwrap();
+        let meta = FileMeta::Multipart(MultipartFile {
+            parts: vec![
+                FilePart {
+                    segments: segments_of(&a_vol1, vol1.data.len(), ARTICLE),
+                    offset: 0,
+                    data: ByteRange {
+                        start: 100,
+                        end: vol1.data.len() as u64,
+                    },
+                    split_after: true,
+                    proof: None,
+                },
+                FilePart {
+                    segments: holed,
+                    offset: 0,
+                    data: ByteRange {
+                        start: 0,
+                        end: vol2.data.len() as u64 - 50,
+                    },
+                    split_after: false,
+                    proof: None,
+                },
+            ],
+            crypt: None,
+        });
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 4,
+                pipeline_depth: 4,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(32),
+        )
+        .unwrap();
+        let client = Arc::new(Client::new([Provider {
+            pool,
+            key: String::new(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let budget = Budget::new(1 << 20);
+        let mut reader = Reader::new(
+            &meta,
+            None,
+            &client,
+            &budget,
+            None,
+            1 << 20,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .with_filler(&meta, "x.ts");
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        let mut expected = [
+            vol1.data[100..].to_vec(),
+            vol2.data[..vol2.data.len() - 50].to_vec(),
+        ]
+        .concat();
+        // The hole is the second volume's second article: layout offset 4 * ARTICLE,
+        // member offset 3 * ARTICLE - 100 + ARTICLE.
+        let at = 3 * ARTICLE - 100 + ARTICLE;
+        let fill = Filler::Ts188.fill(at as u64, ARTICLE);
+        expected[at..at + ARTICLE].copy_from_slice(&fill);
+        assert_eq!(all, expected, "null packets on the member's packet grid");
     }
 }

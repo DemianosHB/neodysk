@@ -23,6 +23,7 @@ const keys: Key[] = [
   "read_ahead_mb",
   "memory_cache_enabled",
   "memory_cache_mb",
+  "meta_cache_mb",
   "disk_cache_enabled",
   "disk_cache_dir",
   "disk_cache_gb",
@@ -253,6 +254,17 @@ export function PerformanceSettings({
             disabled={off("read_ahead_memory_mb")}
             hint="Upper bound on data fetched ahead across every open file. Takes effect after a restart."
             onChange={(v) => set("read_ahead_memory_mb", v)}
+          />
+          <PowerSlider
+            id="meta-cache-size"
+            label="Metadata cache size"
+            value={get("meta_cache_mb")}
+            min={16}
+            max={65536}
+            unit="MB"
+            disabled={off("meta_cache_mb")}
+            hint={`About ${Math.round((get("meta_cache_mb") * 1_000_000) / 112).toLocaleString()} segment records, so reopening a file skips fetching and decoding its metadata. Takes effect after a restart.`}
+            onChange={(v) => set("meta_cache_mb", v)}
           />
           <PowerSlider
             id="fuse-readahead"

@@ -334,7 +334,8 @@ pub struct Vfs {
     deleted: Arc<Deleted>,
 }
 
-// ponytail: a fixed 64 MB, about 570k segments; make it a setting if libraries outgrow it.
+/// Default decoded-metadata cache: about 570k segments; `performance.meta_cache_mb`
+/// overrides it.
 const META_CACHE_BYTES: u64 = 64_000_000;
 /// Rough decoded size of one segment: its message id and fields.
 const SEGMENT_BYTES: u64 = 112;
@@ -348,6 +349,21 @@ type Metas = quick_cache::sync::Cache<
     RandomState,
     quick_cache::sync::DefaultLifecycle<(BlobId, u64), (i64, Arc<FileMeta>)>,
 >;
+
+/// A metadata cache weighing entries by their segment count, capped at `capacity_bytes`.
+fn metas(capacity_bytes: u64) -> Metas {
+    Metas::with_options(
+        quick_cache::OptionsBuilder::new()
+            .shards(1)
+            .estimated_items_capacity(1024)
+            .weight_capacity(capacity_bytes)
+            .build()
+            .expect("both required options are set"),
+        BySegments,
+        RandomState::new(),
+        quick_cache::sync::DefaultLifecycle::default(),
+    )
+}
 
 #[derive(Clone)]
 struct BySegments;
@@ -386,19 +402,17 @@ impl Vfs {
             failovers: Mutex::new(HashMap::new()),
             mount_dir: mount_dir.trim_end_matches('/').to_owned(),
             sessions: Arc::default(),
-            metas: Metas::with_options(
-                quick_cache::OptionsBuilder::new()
-                    .shards(1)
-                    .estimated_items_capacity(1024)
-                    .weight_capacity(META_CACHE_BYTES)
-                    .build()
-                    .expect("both required options are set"),
-                BySegments,
-                RandomState::new(),
-                quick_cache::sync::DefaultLifecycle::default(),
-            ),
+            metas: metas(META_CACHE_BYTES),
             deleted: Arc::default(),
         }
+    }
+
+    /// Rebuilds the decoded-metadata cache with `bytes` of capacity, dropping what it
+    /// held; readers already open keep their own copy.
+    #[must_use]
+    pub fn with_meta_cache(mut self, bytes: u64) -> Self {
+        self.metas = metas(bytes);
+        self
     }
 
     /// The NNTP client every reader fetches through.

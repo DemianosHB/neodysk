@@ -3748,6 +3748,12 @@ export interface components {
              * @default null
              */
             memory_cache_mb: number | null;
+            /**
+             * Format: int32
+             * @description Decoded metadata of recently opened files, so reopening skips the refetch.
+             * @default null
+             */
+            meta_cache_mb: number | null;
             /** @default balanced */
             preset: components["schemas"]["Preset"];
             /**
@@ -5074,6 +5080,7 @@ export interface components {
              *       "fuse_max_readahead_kb": null,
              *       "memory_cache_enabled": null,
              *       "memory_cache_mb": null,
+             *       "meta_cache_mb": null,
              *       "preset": "balanced",
              *       "read_ahead_mb": null,
              *       "read_ahead_memory_mb": null
@@ -5436,6 +5443,8 @@ export interface components {
             memory_cache_enabled: boolean;
             /** Format: int32 */
             memory_cache_mb: number;
+            /** Format: int32 */
+            meta_cache_mb: number;
             /** Format: int32 */
             read_ahead_mb: number;
             /** Format: int32 */

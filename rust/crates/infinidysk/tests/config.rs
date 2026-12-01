@@ -584,9 +584,9 @@ fn retired_experiments_are_dropped_on_load() {
     let _proxy_publish = PROXY_PUBLISH_LOCK.blocking_lock();
 
     let settings: Settings =
-        serde_json::from_str(r#"{"experiments": ["retired", "win-floor", "win-floor"]}"#)
+        serde_json::from_str(r#"{"experiments": ["retired", "weight-large", "weight-large"]}"#)
             .expect("parse");
-    assert_eq!(settings.experiments, ["win-floor"]);
+    assert_eq!(settings.experiments, ["weight-large"]);
 }
 
 #[test]
