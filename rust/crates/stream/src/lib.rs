@@ -1322,8 +1322,6 @@ fn segment_id(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
 }
 
-/// Bytes of the head segment served from its in-flight fetch, as `usize`.
-
 /// A failure another request may not repeat: a dropped or stalled connection, or no
 /// provider free in time.
 fn is_transient(error: &io::Error) -> bool {
