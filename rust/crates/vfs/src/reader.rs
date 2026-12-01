@@ -124,8 +124,9 @@ impl Reader {
                             first_iv: crypt.iv,
                             size: crypt.size,
                             pos: 0,
-                            plain: Vec::new(),
+                            plain_len: 0,
                             plain_at: 0,
+                            scratch: Vec::new(),
                             chain_at: None,
                             seed: false,
                             iv: crypt.iv,
@@ -448,8 +449,8 @@ pub struct CryptReader {
     /// Plaintext length; the ciphertext pads it to whole blocks.
     size: u64,
     pos: u64,
-    /// Decrypted bytes starting at file offset `plain_at`.
-    plain: Vec<u8>,
+    /// Decrypted bytes at the front of `pending`, starting at file offset `plain_at`.
+    plain_len: usize,
     plain_at: u64,
     /// Ciphertext offset `pending` starts at. `None` until the first read positions it.
     chain_at: Option<u64>,
@@ -457,8 +458,10 @@ pub struct CryptReader {
     seed: bool,
     /// The ciphertext block before the next one to decrypt.
     iv: [u8; BLOCK],
-    /// Ciphertext read but not yet a whole block.
+    /// Decrypted prefix of `plain_len` bytes, then ciphertext read but not yet decrypted.
     pending: Vec<u8>,
+    /// Reused read scratch; grown once, so reads never zero-fill `pending`.
+    scratch: Vec<u8>,
 }
 
 impl CryptReader {
@@ -472,13 +475,18 @@ impl CryptReader {
             }
             if let Some(within) = self.pos.checked_sub(self.plain_at)
                 && let Ok(within) = usize::try_from(within)
-                && within < self.plain.len()
+                && within < self.plain_len
             {
                 let left = usize::try_from(self.size - self.pos).unwrap_or(usize::MAX);
-                let n = (self.plain.len() - within).min(buf.remaining()).min(left);
-                buf.put_slice(&self.plain[within..within + n]);
+                let n = (self.plain_len - within).min(buf.remaining()).min(left);
+                buf.put_slice(&self.pending[within..within + n]);
                 self.pos += n as u64;
                 return Poll::Ready(Ok(()));
+            }
+            if self.plain_len > 0 && self.pos >= self.plain_at + self.plain_len as u64 {
+                // The decrypted prefix is consumed; keep only the ciphertext tail.
+                self.pending.drain(..self.plain_len);
+                self.plain_len = 0;
             }
             let block = self.pos - self.pos % BLOCK as u64;
             let next = self
@@ -487,6 +495,7 @@ impl CryptReader {
             if next != Some(block) {
                 // Restart the chain: at 0 from the first IV, else one block early to seed it.
                 self.pending.clear();
+                self.plain_len = 0;
                 self.seed = block > 0;
                 let from = block.saturating_sub(BLOCK as u64);
                 if !self.seed {
@@ -495,13 +504,16 @@ impl CryptReader {
                 self.chain_at = Some(from);
                 Pin::new(&mut self.inner).start_seek(SeekFrom::Start(from))?;
             }
-            let have = self.pending.len();
             let want = buf.remaining().max(Self::MIN_READ).next_multiple_of(BLOCK);
-            self.pending.resize(have + want, 0);
-            let mut read = ReadBuf::new(&mut self.pending[have..]);
-            let polled = self.inner.read_into(cx, &mut read);
-            let n = read.filled().len();
-            self.pending.truncate(have + n);
+            if self.scratch.len() < want {
+                self.scratch.resize(want, 0);
+            }
+            let (polled, n) = {
+                let mut read = ReadBuf::new(&mut self.scratch[..want]);
+                let polled = self.inner.read_into(cx, &mut read);
+                (polled, read.filled().len())
+            };
+            self.pending.extend_from_slice(&self.scratch[..n]);
             ready!(polled)?;
             if n == 0 {
                 return Poll::Ready(Err(io::Error::new(
@@ -522,11 +534,11 @@ impl CryptReader {
                 self.pending.len() - self.pending.len() % BLOCK
             };
             if whole > 0 {
-                self.plain.clear();
-                self.plain.extend_from_slice(&self.pending[..whole]);
-                self.pending.drain(..whole);
-                self.cipher.decrypt(&mut self.iv, &mut self.plain);
+                // CBC decrypts in place: the previous ciphertext block is still in `pending`.
+                self.cipher
+                    .decrypt(&mut self.iv, &mut self.pending[..whole]);
                 self.plain_at = at;
+                self.plain_len = whole;
                 at += whole as u64;
             }
             self.chain_at = Some(at);
