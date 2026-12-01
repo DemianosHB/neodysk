@@ -176,7 +176,7 @@ case "${rest[0]:-}" in
           fi
           prev="$a"
         done
-        echo '{"number": 900}' | run_jq ;;
+        echo "https://github.com/test/fork/issues/900" ;;
       comment)
         printf '%s\n' "${rest[*]}" >> "$GH_FIXTURES/comments.txt" ;;
       *) echo "stub gh: unexpected issue call: ${rest[*]}" >&2; exit 3 ;;

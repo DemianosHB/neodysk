@@ -320,9 +320,10 @@ main() {
       created_refs="${created_refs}- [ ] $title ($short)\n"
     else
       local num url
-      num="$(gh issue create --repo "$repo" --title "$title" --body-file "$tmp/body.md" \
-        --label "$label" --json number --jq '.number')"
-      url="https://github.com/$repo/issues/$num"
+      # gh issue create has no --json flag; it prints the new issue's URL on stdout.
+      url="$(gh issue create --repo "$repo" --title "$title" --body-file "$tmp/body.md" \
+        --label "$label")"
+      num="${url##*/}"
       log "created issue #$num: $title"
       created_refs="${created_refs}- [ ] $title ([#$num]($url))\n"
     fi
