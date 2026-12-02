@@ -153,7 +153,12 @@ mod tests {
 
     #[test]
     fn status_mapping_prefers_failing_then_paused_then_connected_then_waiting() {
-        let s = status_of("k".into(), Some("boom".into()), Some(Duration::from_secs(30)), true);
+        let s = status_of(
+            "k".into(),
+            Some("boom".into()),
+            Some(Duration::from_secs(30)),
+            true,
+        );
         assert_eq!(s.state, ConnectionState::Failing);
         assert_eq!(s.error.as_deref(), Some("boom"));
 
