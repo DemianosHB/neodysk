@@ -251,3 +251,101 @@ async fn dead_detection_uses_full_trust_quorum_and_the_cached_mirror() {
         "two corroborations reach quorum"
     );
 }
+
+/// A minimal HTTP server that answers every request with a fixed warden bundle JSON.
+async fn bundle_server(body: &'static str, etag: &'static str) -> u16 {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\netag: {etag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn refresh_due_sources_fetches_bundles_and_marks_them_ok() {
+    let (_, warden, db) = app().await;
+    let dead = fp('d');
+    let body =
+        format!(r#"{{"entries":[{{"fp":"{dead}","deadAt":100,"n":2,"backbones":"a.example"}}]}}"#);
+    let body: &'static str = Box::leak(body.into_boxed_str());
+    let port = bundle_server(body, "\"v1\"").await;
+
+    db.warden_add_source(
+        "s1",
+        "remote",
+        "One",
+        Some(&format!("http://127.0.0.1:{port}/w")),
+        "corroborate",
+        24,
+    )
+    .await
+    .unwrap();
+    warden
+        .refresh_due_sources(&tokio_util::sync::CancellationToken::new())
+        .await;
+
+    let entries = db.warden_entries_of("s1").await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].fp, dead);
+    assert_eq!(
+        (entries[0].n, entries[0].backbones.as_str()),
+        (2, "a.example")
+    );
+    let s = db
+        .warden_get_sources()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "s1")
+        .unwrap();
+    assert_eq!(s.status.as_deref(), Some("ok"));
+    assert!(s.last_checked > 0);
+    assert!(
+        !warden.is_dead_anywhere(Some(&dead)).await,
+        "one corroboration is below quorum 2"
+    );
+
+    // A source that cannot be reached is marked with the error, not ok.
+    let dead_port = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p = l.local_addr().unwrap().port();
+        drop(l);
+        p
+    };
+    db.warden_add_source(
+        "s2",
+        "remote",
+        "Two",
+        Some(&format!("http://127.0.0.1:{dead_port}/w")),
+        "full",
+        24,
+    )
+    .await
+    .unwrap();
+    warden
+        .refresh_due_sources(&tokio_util::sync::CancellationToken::new())
+        .await;
+    let s2 = db
+        .warden_get_sources()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "s2")
+        .unwrap();
+    assert!(
+        s2.status.unwrap_or_default().starts_with("error:"),
+        "failed fetch records the error"
+    );
+}
