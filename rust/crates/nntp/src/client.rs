@@ -847,6 +847,9 @@ impl Client {
                 {
                     return Ok(body);
                 }
+                if placement_quorum(&walk) {
+                    break;
+                }
                 // After a first miss, ask the remaining providers in parallel whether
                 // they have the article instead of walking them one at a time.
                 if walk.flags.saw_miss && !probed && command != Command::Stat {
@@ -891,12 +894,15 @@ impl Client {
                             {
                                 return Ok(body);
                             }
+                            if placement_quorum(&walk) {
+                                break;
+                            }
                         }
                         next = order.len();
                     }
                 }
             }
-            if walk.attempted || !walk.flags.skipped || force {
+            if walk.attempted || !walk.flags.skipped || force || placement_quorum(&walk) {
                 break;
             }
             walk.flags.skipped = false;
@@ -904,12 +910,23 @@ impl Client {
         // A misplaced copy outranks another provider's corrupt one: it is the evidence
         // that the layout and the provider disagree.
         let last_error = match (walk.last_error.take(), walk.placed.take()) {
+            // A quorum posted the copy at the same place: conclusive, the layout and the
+            // providers disagree, so the placement outranks any other error.
+            (_, Some((placement, stats))) if placement.quorum() => {
+                Some((Error::Placement(placement), stats))
+            }
             (Some((error, _)), Some((placement, stats))) if error.is_bad_copy() => {
                 Some((Error::Placement(placement), stats))
             }
             (last, _) => last,
         };
         Err(match last_error {
+            // A quorum's misplaced copy is conclusive, not downgraded: no intact copy can
+            // be where the layout looks when a quorum posted it elsewhere.
+            Some((error, stats)) if matches!(&error, Error::Placement(p) if p.quorum()) => {
+                stats.failed(workload);
+                error
+            }
             // A skipped or failed provider may hold an intact copy.
             Some((error, stats))
                 if error.is_bad_copy() && (walk.flags.skipped || walk.flags.failed) =>
@@ -1151,6 +1168,14 @@ impl Client {
         }
         have
     }
+}
+
+/// The walk holds a quorum of providers agreeing where the copy is posted: the posted
+/// geometry is measured, not one provider's wrong post, so the walk may stop.
+fn placement_quorum(walk: &Walk<'_>) -> bool {
+    walk.placed
+        .as_ref()
+        .is_some_and(|(placement, _)| placement.quorum())
 }
 
 /// Two misplaced copies are posted at the same place with the same length.

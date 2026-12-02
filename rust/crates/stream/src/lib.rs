@@ -128,6 +128,8 @@ pub struct Segment {
     pub expect: Option<Expect>,
     /// The layout's sizes are measured, so a copy that fits nowhere is corrupt. Without
     /// it a fitting copy is only preferred, and with none the provider's copy is played.
+    /// A provider quorum measuring the posted geometry heals an untrusted run: from
+    /// then on its segments are expected where they are posted.
     pub trusted: bool,
 }
 
@@ -612,10 +614,11 @@ impl SegmentReader {
     /// Limits read-ahead to bytes before `end`, where the caller's range stops. Reads
     /// past it still work, one segment at a time.
     pub fn set_end(&mut self, end: u64) {
-        self.bounded = end < self.layout.len();
-        self.end = match end.min(self.layout.len()) {
+        let len = self.file_len();
+        self.bounded = end < len;
+        self.end = match end.min(len) {
             0 => 0,
-            end => self.layout.locate(end - 1) + 1,
+            end => self.locate(end - 1) + 1,
         };
     }
 
@@ -686,10 +689,76 @@ impl SegmentReader {
         self
     }
 
+    /// Segments in the file's layout.
+    fn segments(&self) -> usize {
+        self.layout.segments.len()
+    }
+
+    /// Whether segment `index` may take its geometry from a healed layout: only an
+    /// untrusted layout is healed.
+    fn healable(&self, index: usize) -> bool {
+        self.layout
+            .segments
+            .get(index)
+            .is_some_and(|segment| !segment.trusted)
+    }
+
+    /// File offset of segment `index`'s first byte: the posted one once a quorum healed
+    /// the run, else the layout's.
+    fn seg_start(&self, index: usize) -> u64 {
+        if self.healable(index)
+            && let Some(gaps) = &self.gaps
+            && let Some(start) = gaps.start(index)
+        {
+            return start;
+        }
+        self.layout.start(index)
+    }
+
+    /// Segment `index`'s size: the posted one once a quorum measured it or the run.
+    fn seg_size(&self, index: usize) -> u64 {
+        let claimed = self
+            .layout
+            .segments
+            .get(index)
+            .map_or(0, |segment| segment.size);
+        if self.healable(index)
+            && let Some(gaps) = &self.gaps
+            && let Some((_, len)) = gaps.posted(index)
+        {
+            return len;
+        }
+        if self.healable(index)
+            && let Some(gaps) = &self.gaps
+        {
+            return gaps.size(index, claimed);
+        }
+        claimed
+    }
+
+    /// The file's length: the posted one once the run was healed, else the layout's.
+    fn file_len(&self) -> u64 {
+        self.gaps
+            .as_ref()
+            .and_then(|gaps| gaps.posted_len())
+            .unwrap_or_else(|| self.layout.len())
+    }
+
+    /// The segment holding file offset `pos`.
+    fn locate(&self, pos: u64) -> usize {
+        if let Some(gaps) = &self.gaps
+            && let Some(index) = gaps.locate(pos)
+        {
+            return index.min(self.layout.segments.len().saturating_sub(1));
+        }
+        self.layout.locate(pos)
+    }
+
     fn hole(&self, index: usize) -> Hole {
-        let at = self.layout.start(index);
+        let at = self.seg_start(index);
         Hole {
             index,
+            segments: self.segments(),
             at: self.fill_map.as_ref().map_or(at, |map| map(at)),
             filler: self.filler,
             report: self.report.clone(),
@@ -739,7 +808,7 @@ impl SegmentReader {
             watch: self.watch.clone(),
             segment: segment_id(index),
             hedge,
-            size: u32::try_from(self.layout.segments[index].size).unwrap_or(u32::MAX),
+            size: u32::try_from(self.seg_size(index)).unwrap_or(u32::MAX),
         }
     }
 
@@ -774,7 +843,7 @@ impl SegmentReader {
     /// Aborts the fetch of segment `index`, unless the reader already streamed all of it:
     /// that one finishes in the background so a CRC failure is still reported.
     fn cancel(&self, fetch: Fetch, index: usize) {
-        let size = usize::try_from(self.layout.segments[index].size).unwrap_or(usize::MAX);
+        let size = usize::try_from(self.seg_size(index)).unwrap_or(usize::MAX);
         if fetch.partial.is_none_or(|p| p.received() < size) {
             fetch.task.abort();
         }
@@ -787,7 +856,7 @@ impl SegmentReader {
         let target = after.min(self.prefetch);
         if !self.prewarm
             || target < 2
-            || self.layout.start(end) - self.layout.start(index) < MIN_PREWARM_BYTES
+            || self.seg_start(end) - self.seg_start(index) < MIN_PREWARM_BYTES
         {
             return;
         }
@@ -801,7 +870,11 @@ impl SegmentReader {
         let base = if self.bounded {
             self.prefetch
         } else {
-            let step = self.layout.segments.first().map_or(1, |s| s.size.max(1));
+            let step = self
+                .layout
+                .segments
+                .first()
+                .map_or(1, |_| self.seg_size(0).max(1));
             if step >= RAMP_SEGMENT_BYTES {
                 let ramp = usize::try_from((INITIAL_AHEAD_BYTES / step).max(4))
                     .unwrap_or(usize::MAX)
@@ -832,7 +905,11 @@ impl SegmentReader {
         if window == 0 {
             return base;
         }
-        let segment = self.layout.segments.first().map_or(1, |s| s.size.max(1));
+        let segment = self
+            .layout
+            .segments
+            .first()
+            .map_or(1, |_| self.seg_size(0).max(1));
         let wanted = usize::try_from(window.div_ceil(segment)).unwrap_or(usize::MAX);
         base.max(wanted)
     }
@@ -881,6 +958,7 @@ impl SegmentReader {
                 continue;
             }
             let urgent = self.budget.as_ref().map(|_| Arc::new(Notify::new()));
+            let healed_size = self.seg_size(index);
             let lease = self
                 .budget
                 .as_ref()
@@ -889,7 +967,7 @@ impl SegmentReader {
                     let (acquired, next) = oneshot::channel();
                     Lease {
                         budget: budget.clone(),
-                        bytes: u32::try_from(layout.segments[index].size)
+                        bytes: u32::try_from(healed_size)
                             .unwrap_or(u32::MAX)
                             .min(budget.bytes),
                         previous: self.acquired.replace(next),
@@ -1159,9 +1237,9 @@ impl SegmentReader {
         if now >= due
             && (later
                 || (waiting_for_response
-                    && self.client.can_hedge(
-                        u32::try_from(self.layout.segments[self.head].size).unwrap_or(u32::MAX),
-                    )))
+                    && self
+                        .client
+                        .can_hedge(u32::try_from(self.seg_size(self.head)).unwrap_or(u32::MAX))))
         {
             let (client, layout, cache, hole, index) = (
                 Arc::clone(&self.client),
@@ -1215,11 +1293,11 @@ impl AsyncRead for SegmentReader {
 
 impl SegmentReader {
     fn read_into(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        if self.pos >= self.layout.len() || buf.remaining() == 0 {
+        if self.pos >= self.file_len() || buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
         self.sample();
-        let index = self.layout.locate(self.pos);
+        let index = self.locate(self.pos);
         let data = match (&self.current, &self.previous) {
             (Some((held, (data, _, _))), _) | (_, Some((held, data))) if *held == index => data,
             _ => {
@@ -1261,7 +1339,11 @@ impl SegmentReader {
                 if let Some(gaps) = self.gaps.as_ref().filter(|_| !self.strict) {
                     if data.2 {
                         let layout = &self.layout;
-                        let sizes = || layout.segments.iter().map(|s| s.size).collect();
+                        let sizes = || {
+                            (0..layout.segments.len())
+                                .map(|i| self.seg_size(i))
+                                .collect()
+                        };
                         let client = &self.client;
                         let may_repair = |i: usize| {
                             layout.segments.get(i).is_some_and(|segment| {
@@ -1305,7 +1387,7 @@ impl SegmentReader {
                 &self.current.as_ref().expect("held segment set above").1.0
             }
         };
-        let offset = usize::try_from(self.pos - self.layout.start(index))
+        let offset = usize::try_from(self.pos - self.seg_start(index))
             .expect("offset lies within a segment held in memory");
         let n = buf.remaining().min(data.len() - offset);
         buf.put_slice(&data[offset..offset + n]);
@@ -1318,13 +1400,13 @@ impl SegmentReader {
     /// later stops the stream, and the whole body must start with what was served.
     // ponytail: bytes the kernel cached from a read that later fails stay cached. (#74)
     fn read_partial(&mut self, cx: &mut Context<'_>, index: usize, buf: &mut ReadBuf<'_>) -> bool {
+        let size = usize::try_from(self.seg_size(index)).unwrap_or(usize::MAX);
+        let offset = usize::try_from(self.pos - self.seg_start(index))
+            .expect("offset lies within a segment held in memory");
         let Some(partial) = self.pending.front_mut().and_then(|f| f.partial.as_mut()) else {
             return false;
         };
         partial.poll(cx);
-        let size = usize::try_from(self.layout.segments[index].size).unwrap_or(usize::MAX);
-        let offset = usize::try_from(self.pos - self.layout.start(index))
-            .expect("offset lies within a segment held in memory");
         // The last byte waits for the whole article, so the reader cannot finish a
         // segment whose copy may still fail and be replaced.
         let available = partial.received().min(size.saturating_sub(1));
@@ -1355,7 +1437,7 @@ impl AsyncSeek for SegmentReader {
     fn start_seek(mut self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
         let pos = match position {
             SeekFrom::Start(pos) => Some(pos),
-            SeekFrom::End(delta) => self.layout.len().checked_add_signed(delta),
+            SeekFrom::End(delta) => self.file_len().checked_add_signed(delta),
             SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
         };
         self.pos = pos.ok_or_else(|| {
@@ -1413,6 +1495,8 @@ enum Source<'a> {
 /// Where a segment sits, should it need filling.
 struct Hole {
     index: usize,
+    /// Segments in the file's layout, for healing an untrusted run.
+    segments: usize,
     /// File offset of the segment's first byte.
     at: u64,
     filler: Filler,
@@ -1438,16 +1522,38 @@ async fn fetch(
     if let Some(access) = &hole.access {
         access(&segment.message_id).await?;
     }
-    let size = usize::try_from(segment.size)
+    let claimed = segment.size;
+    // A healed segment's size is the posted one a provider quorum measured.
+    let posted_size = |hole: &Hole| {
+        if segment.trusted {
+            claimed
+        } else {
+            hole.gaps.as_ref().map_or(claimed, |gaps| {
+                gaps.posted(hole.index)
+                    .map_or_else(|| gaps.size(hole.index, claimed), |(_, len)| len)
+            })
+        }
+    };
+    let mut size = usize::try_from(posted_size(hole))
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "segment too large"))?;
     let id = &segment.message_id;
-    // An untrusted layout's guess is checked until the file has shown it is wrong.
-    let expect = segment.expect.filter(|_| {
-        segment.trusted
-            || hole
-                .gaps
+    // A healed segment is expected where the quorum measured it; an untrusted layout's
+    // guess is checked until the file has shown it is wrong.
+    let healed = (!segment.trusted)
+        .then(|| {
+            hole.gaps
                 .as_ref()
-                .is_none_or(|gaps| gaps.validates(hole.index))
+                .and_then(|gaps| gaps.posted_expect(hole.index))
+        })
+        .flatten();
+    let expect = healed.or_else(|| {
+        segment.expect.filter(|_| {
+            segment.trusted
+                || hole
+                    .gaps
+                    .as_ref()
+                    .is_none_or(|gaps| gaps.validates(hole.index))
+        })
     });
     // Placed by offset on trusted runs, as before; the size decides below.
     let placed = segment.expect.filter(|_| segment.trusted);
@@ -1501,10 +1607,38 @@ async fn fetch(
             // No provider has a copy that fits an untrusted guess: play one as posted.
             Err(error) if !segment.trusted => match &*error {
                 Error::Placement(placement) => {
-                    unresolved(segment, hole, expect, placement);
-                    request(client, source, id, workload, None, probe, resend)
-                        .await
-                        .map(|data| (data, true))
+                    // A quorum measured the posted geometry: expect this segment
+                    // where it is posted, so the first provider's copy fits at once.
+                    if hole
+                        .gaps
+                        .as_ref()
+                        .is_some_and(|gaps| gaps.adopt(hole.index, placement, hole.segments))
+                    {
+                        size = usize::try_from(posted_size(hole)).unwrap_or(usize::MAX);
+                        if let Some(suppressed) = hole.gaps.as_ref().and_then(|gaps| gaps.log()) {
+                            tracing::warn!(
+                                item = hole.item.as_deref(),
+                                segment = hole.index,
+                                offset = placement.offset,
+                                len = placement.len,
+                                providers = placement.providers,
+                                suppressed,
+                                "adopted the posted layout a provider quorum measured"
+                            );
+                        }
+                        let healed = hole
+                            .gaps
+                            .as_ref()
+                            .and_then(|gaps| gaps.posted_expect(hole.index));
+                        request(client, source, id, workload, healed, probe, resend)
+                            .await
+                            .map(|data| (data, false))
+                    } else {
+                        unresolved(segment, hole, expect, placement);
+                        request(client, source, id, workload, None, probe, resend)
+                            .await
+                            .map(|data| (data, true))
+                    }
                 }
                 _ => Err(error),
             },
@@ -1515,27 +1649,43 @@ async fn fetch(
         // A wrong-size cache entry must not stand in for a provider's copy of a repair.
         // It is asked again as the copy was found: a copy that fit nowhere, without
         // the layout's guess.
-        let body = match body {
-            Ok((data, explained)) if cached && data.len() != size => {
-                let expect = expect.filter(|_| !explained);
-                match client
-                    .provider_body_with(id, workload, probe, None, expect)
-                    .await
-                {
-                    // As above: no copy fits an untrusted guess, so play one as posted.
-                    Err(Error::Placement(placement)) if !segment.trusted => {
-                        unresolved(segment, hole, expect, &placement);
-                        client
-                            .provider_body_with(id, workload, probe, None, None)
-                            .await
-                            .map(|body| (body.data, true))
-                            .map_err(Arc::new)
+        let body =
+            match body {
+                Ok((data, explained)) if cached && data.len() != size => {
+                    let expect = expect.filter(|_| !explained);
+                    match client
+                        .provider_body_with(id, workload, probe, None, expect)
+                        .await
+                    {
+                        // As above: no copy fits an untrusted guess, so play one as posted.
+                        Err(Error::Placement(placement)) if !segment.trusted => {
+                            if hole.gaps.as_ref().is_some_and(|gaps| {
+                                gaps.adopt(hole.index, &placement, hole.segments)
+                            }) {
+                                size = usize::try_from(posted_size(hole)).unwrap_or(usize::MAX);
+                                let healed = hole
+                                    .gaps
+                                    .as_ref()
+                                    .and_then(|gaps| gaps.posted_expect(hole.index));
+                                client
+                                    .provider_body_with(id, workload, probe, None, healed)
+                                    .await
+                                    .map(|body| (body.data, false))
+                                    .map_err(Arc::new)
+                            } else {
+                                unresolved(segment, hole, expect, &placement);
+                                client
+                                    .provider_body_with(id, workload, probe, None, None)
+                                    .await
+                                    .map(|body| (body.data, true))
+                                    .map_err(Arc::new)
+                            }
+                        }
+                        body => body.map(|body| (body.data, explained)).map_err(Arc::new),
                     }
-                    body => body.map(|body| (body.data, explained)).map_err(Arc::new),
                 }
-            }
-            body => body,
-        };
+                body => body,
+            };
         let (data, explained) = match body.map_err(io::Error::other) {
             Ok(body) => body,
             // A provider outage stays transient, so read-ahead still refetches.

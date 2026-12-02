@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use infinidysk_core::Segments;
-use infinidysk_nntp::{Client, Downloads, Endpoint, Expect, Pool, PoolConfig, Provider, TlsMode};
+use infinidysk_nntp::{
+    Client, Downloads, Endpoint, Error, Expect, Pool, PoolConfig, Provider, TlsMode, Workload,
+};
 use infinidysk_stream::{
     Cache, CacheConfig, DiskConfig, Fault, Gaps, Layout, Report, Segment, SegmentReader,
 };
@@ -170,35 +172,90 @@ async fn no_fitting_copy_is_corrupt_when_trusted_and_played_when_not() {
 }
 
 #[tokio::test]
-async fn a_wrong_untrusted_size_is_checked_three_times_then_played_as_before() {
+async fn a_wrong_untrusted_size_without_a_quorum_is_checked_three_times_then_played_as_before() {
     let (data, articles) = file(6);
-    let a = LoopbackServer::start(articles.clone()).await.unwrap();
-    let b = LoopbackServer::start(articles).await.unwrap();
+    // One provider: no quorum can form, so the checks pause as before.
+    let a = LoopbackServer::start(articles).await.unwrap();
     // One claimed size is 4 bytes too long, so every later guessed offset is off by 4.
     let sizes = [1000, 1004, 1000, 1000, 1000, 1000];
     let (report, seen) = reports();
     let gaps = Arc::new(Gaps::default());
-    let mut reader = SegmentReader::new(client(&[&a, &b]), layout(&sizes, false, 0..6004), 1)
+    let mut reader = SegmentReader::new(client(&[&a]), layout(&sizes, false, 0..6004), 1)
         .with_report(report)
         .with_gaps(Arc::clone(&gaps));
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).await.unwrap();
     let before = [&data[..2 * SIZE], &[0; 4], &data[2 * SIZE..]].concat();
     assert_eq!(bytes, before, "the bytes played before");
-    // Segments 1 to 3 were asked of both providers and once more; then checks stopped.
-    assert_eq!((a.body_commands(), b.body_commands()), (9, 3));
+    // Segments 1 to 3 were checked once and played as posted; then checks stopped.
+    assert_eq!(a.body_commands(), 9);
 
     reader.seek(std::io::SeekFrom::Start(0)).await.unwrap();
     bytes.clear();
     reader.read_to_end(&mut bytes).await.unwrap();
     drop(reader);
     assert_eq!(bytes, before);
-    assert_eq!(
-        (a.body_commands(), b.body_commands()),
-        (15, 3),
-        "a read again asks once per segment"
-    );
+    assert_eq!(a.body_commands(), 15, "a read again asks once per segment");
     assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_provider_quorum_heals_an_untrusted_layout() {
+    let (data, articles) = file(6);
+    // Three providers on distinct backbones hold the same correctly posted articles.
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    let c = LoopbackServer::start(articles).await.unwrap();
+    // One claimed size is 4 bytes too long, so the layout's guessed offsets are wrong.
+    let sizes = [1000, 1004, 1000, 1000, 1000, 1000];
+    let (report, seen) = reports();
+    let mut reader = SegmentReader::new(client(&[&a, &b, &c]), layout(&sizes, false, 0..6004), 1)
+        .with_report(report)
+        .with_gaps(Arc::new(Gaps::default()));
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    drop(reader);
+    assert_eq!(
+        bytes, data,
+        "the posted bytes play in order once the layout heals"
+    );
+    assert!(seen.lock().unwrap().is_empty(), "nothing is reported");
+    assert_eq!(c.body_commands(), 0, "the walk stopped at the quorum");
+    assert_eq!(b.body_commands(), 1, "two providers measured the placement");
+    assert_eq!(
+        a.body_commands(),
+        7,
+        "the first provider serves every segment once the layout is healed"
+    );
+}
+
+#[tokio::test]
+async fn a_walk_stops_at_a_quorum_of_misplaced_copies() {
+    let (_data, articles) = file(4);
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    let c = LoopbackServer::start(articles).await.unwrap();
+    let client = client(&[&a, &b, &c]);
+    // The layout claims 1004 bytes for the first segment; the article holds 1000.
+    let result = client
+        .provider_body_with(
+            &id(0),
+            Workload::Stream,
+            None,
+            None,
+            Some(Expect::exact(0, 1004)),
+        )
+        .await;
+    let placement = match result {
+        Err(Error::Placement(placement)) => placement,
+        other => panic!("expected a placement error, got {other:?}"),
+    };
+    assert!(placement.quorum(), "two agreeing providers are a quorum");
+    assert_eq!(placement.providers, 2);
+    assert_eq!(placement.offset, 0);
+    assert_eq!(placement.len, 1000);
+    assert_eq!(c.body_commands(), 0, "the third provider was never asked");
+    assert_eq!(b.body_commands(), 1);
 }
 
 #[tokio::test]

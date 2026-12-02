@@ -115,6 +115,10 @@ impl Expect {
     }
 }
 
+/// Providers that must agree a copy is posted elsewhere before that placement is read as
+/// the layout being wrong rather than one provider's wrong post.
+pub const PLACEMENT_QUORUM: u16 = 2;
+
 /// Where a provider's copy of an article is posted, when that is not where the caller's
 /// layout expects it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +140,15 @@ pub struct Placement {
     pub providers: u16,
     /// Every disagreeing copy was posted at the same place with the same length.
     pub agree: bool,
+}
+
+impl Placement {
+    /// A quorum of providers posted their disagreeing copies at the same place: the
+    /// posted geometry is measured, not one provider's wrong post.
+    #[must_use]
+    pub fn quorum(&self) -> bool {
+        self.agree && self.providers >= PLACEMENT_QUORUM
+    }
 }
 
 /// Value of `key=` in a `=y…` header line. Stops at `name=`, which is always last and
