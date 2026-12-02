@@ -1,0 +1,34 @@
+title = "NeoDysk gitleaks config"
+
+# Gitleaks runs with fetch-depth: 0 over the full git history (all branches).
+# The findings below are synthetic test fixtures and sentinel values, not real
+# credentials. This allowlist keeps the secret-scan workflow green.
+
+[allowlist]
+  description = "Test fixtures, synthetic sentinels, and env-var references"
+  paths = [
+    # SQL fixture with dummy api.key value
+    '''rust/crates/import/tests/fixtures/''',
+    # Frontend vitest files with synthetic-1441-* test keys
+    '''frontend/server/.*\\.test\\.ts$''',
+    # C# test sentinels (nzbdav-sentinel-*)
+    '''tests/NzbWebDAV\\.Tests/''',
+    # Script referencing OPENAI_API_KEY env var (not a hardcoded key)
+    '''\\.github/scripts/summarize-release-notes\\.sh$''',
+  ]
+  regexes = [
+    # Synthetic test keys used across frontend tests
+    '''synthetic-1441-''',
+    # C# log-leak sentinel values
+    '''nzbdav-sentinel-''',
+    # Dummy hex api.key in SQL fixture
+    '''0123456789abcdef0123456789abcdef''',
+  ]
+  commits = [
+    # Historical commits that introduced the flagged fixtures
+    "411c357b0cf2ff2a1321633121241eea2f554c99",
+    "d83a6c10e5f5c7102930c8d947e136d8db500711",
+    "bfc7f2030cba9148c15f4bb9206b4f52b81dabf5",
+    "d62d57eb33f0661b6ac2e6d7cebad504f7da5e80",
+    "2f409d4b99d59111a8432bb20b350b9fdf251495",
+  ]
