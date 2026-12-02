@@ -2577,3 +2577,94 @@ async fn a_zip_release_imports_with_stored_and_deflate_members_streamable() {
     };
     assert_eq!(stored_member.size(), stored.len() as u64);
 }
+
+/// A single-file 7z archive with one LZMA2 folder (one coder, one packed stream,
+/// one substream) holding `plain` lzma2-compressed.
+fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
+    fn num(out: &mut Vec<u8>, v: usize) {
+        let extra = (0..7).find(|&i| v < 1 << (7 * (i + 1))).unwrap();
+        out.push((0xFF00u16 >> extra).to_le_bytes()[0] | v.to_le_bytes()[extra]);
+        out.extend_from_slice(&v.to_le_bytes()[..extra]);
+    }
+    let mut packed = Vec::new();
+    lzma_rs::lzma2_compress(&mut &plain[..], &mut packed).unwrap();
+    // One pack stream, one LZMA2 folder (coder id 0x21 with a one-byte dict-size
+    // attribute), one substream the size of `plain`.
+    let mut h = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
+    num(&mut h, packed.len());
+    h.extend([
+        0x00, 0x07, 0x0B, 0x01, 0x00, 0x01, 0x21, 0x21, 0x01, 0x14, 0x0C,
+    ]);
+    num(&mut h, plain.len());
+    // One folder with one substream carries no kSize entries.
+    h.extend([0x00, 0x08, 0x0D, 0x01, 0x09, 0x00, 0x00, 0x05, 0x01, 0x11]);
+    let names: Vec<u8> = name
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    num(&mut h, names.len() + 1);
+    h.push(0x00);
+    h.extend(names);
+    h.extend([0x00, 0x00]);
+
+    let mut start = (packed.len() as u64).to_le_bytes().to_vec();
+    start.extend((h.len() as u64).to_le_bytes());
+    start.extend(crc32(0, &h).to_le_bytes());
+    let mut out = b"7z\xBC\xAF\x27\x1C\x00\x04".to_vec();
+    out.extend(crc32(0, &start).to_le_bytes());
+    out.extend(start);
+    out.extend(packed);
+    out.extend(h);
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
+    let video = mkv(200_000, 7);
+    let archive = sevenzip_lzma2("Release.Name.mkv", &video);
+    let mut packed = Vec::new();
+    lzma_rs::lzma2_compress(&mut &video[..], &mut packed).unwrap();
+    let articles = post("z", "release.7z", &archive, 16 << 10);
+    let xml = nzb(&[("release.7z", &articles, archive.len(), 16 << 10)]);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    drop(server);
+    let paths = published(&db).await;
+    let Some((path, size)) = paths
+        .iter()
+        .find(|(p, _)| p.to_ascii_lowercase().ends_with(".mkv"))
+    else {
+        panic!("video member published: {paths:?}");
+    };
+    assert_eq!(*size, video.len() as u64);
+    let Some(FileMeta::Archive(member)) = meta(&db, &format!("/content/tv/job/{path}")).await
+    else {
+        panic!("lzma2 member imports as an archive member");
+    };
+    assert_eq!(member.codec, infinidysk_core::Codec::Lzma2);
+    assert_eq!(member.plain, video.len() as u64);
+    let covered: u64 = member.parts.iter().map(|p| p.data.len()).sum();
+    assert_eq!(
+        covered,
+        packed.len() as u64,
+        "member maps the packed stream"
+    );
+    let mapped: Vec<u8> = member
+        .parts
+        .iter()
+        .flat_map(|p| {
+            let range =
+                usize::try_from(p.data.start).unwrap()..usize::try_from(p.data.end).unwrap();
+            archive[range].to_vec()
+        })
+        .collect();
+    assert_eq!(mapped, packed, "member parts hold the lzma2 payload");
+}

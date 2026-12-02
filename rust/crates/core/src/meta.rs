@@ -78,10 +78,14 @@ pub struct ArchiveFile {
 }
 
 /// How a [`FileMeta::Archive`] member's bytes are compressed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Codec {
     /// ZIP deflate (raw deflate stream, method 8).
     Deflate,
+    /// 7z LZMA with its 5-byte properties.
+    Lzma(Vec<u8>),
+    /// 7z LZMA2 (chunk headers carry their own properties).
+    Lzma2,
 }
 
 /// The slice of one volume that belongs to a multipart file.

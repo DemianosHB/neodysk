@@ -2006,7 +2006,24 @@ async fn sevenzip_set(
         if e.encrypted {
             job.note_set(set, |s| s.seen(Encrypted::Data));
         }
-        let parts = match &e.data {
+        // A compressed member's packed range maps onto the volumes like a stored one.
+        let codec = match &e.packed {
+            Some(packed) if !e.encrypted => match &packed.method {
+                sevenzip::Method::Lzma(props) if job.stream_compressed => {
+                    Some(Codec::Lzma(props.clone()))
+                }
+                sevenzip::Method::Lzma2 if job.stream_compressed => Some(Codec::Lzma2),
+                _ => None,
+            },
+            _ => None,
+        };
+        let packed_range = e
+            .packed
+            .as_ref()
+            .filter(|_| codec.is_some())
+            .map(|p| p.range.clone());
+        let range = e.data.clone().or(packed_range);
+        let parts = match &range {
             Some(range) => {
                 let mut parts = Vec::new();
                 for (v, &start) in vols.iter().zip(&starts) {
@@ -2089,9 +2106,17 @@ async fn sevenzip_set(
         };
         let path = path_of(&e.name);
         if !path.is_empty() {
+            let meta = match codec {
+                Some(codec) => FileMeta::Archive(ArchiveFile {
+                    parts,
+                    codec,
+                    plain: e.size,
+                }),
+                None => FileMeta::Multipart(MultipartFile { parts, crypt }),
+            };
             out.push(Output {
                 path,
-                meta: FileMeta::Multipart(MultipartFile { parts, crypt }),
+                meta,
                 origin: Origin {
                     source: NameSource::ArchiveHeader,
                     set,
@@ -2533,6 +2558,98 @@ async fn ready(job: &Arc<Job>, outputs: &[Output]) -> Result<(), Error> {
     checks.into_iter().collect()
 }
 
+/// Length of the complete LZMA2 chunks at the front of `buf` (status 0 ends the stream,
+/// 1/2 are uncompressed chunks with a u16 BE size, >= 0x80 are LZMA chunks with an
+/// optional props byte and two u16 BE sizes, packed last).
+fn lzma2_chunks_prefix(buf: &[u8]) -> usize {
+    let mut at = 0;
+    while at < buf.len() {
+        let status = buf[at];
+        if status == 0 {
+            return at + 1;
+        }
+        let (head, data) = if status == 1 || status == 2 {
+            if at + 3 > buf.len() {
+                break;
+            }
+            (
+                3,
+                usize::from(u16::from_be_bytes([buf[at + 1], buf[at + 2]])) + 1,
+            )
+        } else if status >= 0x80 {
+            let props = usize::from((status >> 5) & 0x3 >= 2);
+            let head = 5 + props;
+            if at + head > buf.len() {
+                break;
+            }
+            let packed =
+                usize::from(u16::from_be_bytes([buf[at + head - 2], buf[at + head - 1]])) + 1;
+            (head, packed)
+        } else {
+            break; // invalid status; the decoder reports it
+        };
+        if at + head + data > buf.len() {
+            break;
+        }
+        at += head + data;
+    }
+    at
+}
+
+/// The first `need` plaintext bytes of a compressed member, for the signature check.
+fn decode_head(codec: &Codec, compressed: &[u8], need: usize) -> Result<Vec<u8>, String> {
+    let mut out = vec![0u8; need];
+    match codec {
+        Codec::Deflate => {
+            let mut decomp = flate2::Decompress::new(false);
+            decomp
+                .decompress(compressed, &mut out, flate2::FlushDecompress::None)
+                .map_err(|e| e.to_string())?;
+        }
+        Codec::Lzma2 => {
+            use lzma_rs::decompress::raw::Lzma2Decoder;
+            // Feed only whole chunks and terminate them with a synthetic end marker:
+            // the decoder buffers its output and only flushes when the end marker is
+            // reached, so a truncated tail would silently drop the decoded head.
+            let prefix = lzma2_chunks_prefix(compressed);
+            let mut fed = compressed[..prefix].to_vec();
+            fed.push(0);
+            let mut decoder = Lzma2Decoder::new();
+            let mut cursor = std::io::Cursor::new(&fed);
+            // Decode into a fresh sink: a Vec writer appends, it would not fill `out`.
+            let mut decoded = Vec::new();
+            let _ = decoder.decompress(&mut cursor, &mut decoded);
+            let n = need.min(decoded.len());
+            out[..n].copy_from_slice(&decoded[..n]);
+        }
+        Codec::Lzma(props) => {
+            use lzma_rs::decompress::raw::{LzmaDecoder, LzmaParams, LzmaProperties};
+            let params = props.first().and_then(|&p| {
+                let lc = u32::from(p % 9);
+                let lp = u32::from((p / 9) % 5);
+                let pb = u32::from(p / 45);
+                let dict_size =
+                    u32::from_le_bytes(props.get(1..5).and_then(|b| <[u8; 4]>::try_from(b).ok())?);
+                Some(LzmaParams::new(
+                    LzmaProperties { lc, lp, pb },
+                    dict_size,
+                    Some(u64::try_from(need).unwrap_or(u64::MAX)),
+                ))
+            });
+            let Some(params) = params else {
+                return Err("LZMA properties are not 5 bytes".to_owned());
+            };
+            let mut decoder = LzmaDecoder::new(params, None).map_err(|e| e.to_string())?;
+            let mut cursor = std::io::Cursor::new(compressed);
+            let mut decoded = Vec::new();
+            let _ = decoder.decompress(&mut cursor, &mut decoded);
+            let n = need.min(decoded.len());
+            out[..n].copy_from_slice(&decoded[..n]);
+        }
+    }
+    Ok(out)
+}
+
 async fn check_ready(job: &Job, file: &Volume, meta: &FileMeta) -> Result<(), Error> {
     let name = &file.name;
     if let Some((need, valid)) = signature(name) {
@@ -2540,8 +2657,6 @@ async fn check_ready(job: &Job, file: &Volume, meta: &FileMeta) -> Result<(), Er
         // compressed bytes the volume holds.
         let head = match meta {
             FileMeta::Archive(a) => {
-                let mut decomp = flate2::Decompress::new(false);
-                let mut out = vec![0u8; usize::try_from(need).unwrap_or(usize::MAX)];
                 let compressed = file
                     .read(
                         job,
@@ -2553,10 +2668,12 @@ async fn check_ready(job: &Job, file: &Volume, meta: &FileMeta) -> Result<(), Er
                             .min(1 << 20),
                     )
                     .await?;
-                decomp
-                    .decompress(&compressed, &mut out, flate2::FlushDecompress::None)
-                    .map_err(|e| failed(format!("{name}: member does not decompress: {e}")))?;
-                out
+                decode_head(
+                    &a.codec,
+                    &compressed,
+                    usize::try_from(need).unwrap_or(usize::MAX),
+                )
+                .map_err(|e| failed(format!("{name}: member does not decompress: {e}")))?
             }
             _ => file.read(job, 0, need).await?,
         };

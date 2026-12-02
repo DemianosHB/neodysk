@@ -147,10 +147,11 @@ impl Reader {
             }
             FileMeta::Archive(file) => {
                 let parts = build_parts(&file.parts, segments, omitted)?;
-                let decoder = match file.codec {
-                    Codec::Deflate => DecodeReader::deflate(parts, file.plain),
-                };
-                Self::Decode(Box::new(decoder))
+                Self::Decode(Box::new(DecodeReader::new(
+                    parts,
+                    file.codec.clone(),
+                    file.plain,
+                )))
             }
         })
     }
@@ -637,7 +638,8 @@ pub struct DecodeReader {
     /// Compressed bytes read from `inner`, consumed up to `comp_pos`.
     comp: Vec<u8>,
     comp_pos: usize,
-    decomp: flate2::Decompress,
+    decoder: Decoder,
+    codec: Codec,
     /// Plaintext length.
     plain: u64,
     /// Read no further than this plaintext offset (`set_end`).
@@ -647,21 +649,82 @@ pub struct DecodeReader {
     /// Seek target waiting to be reached by decoding; set by `start_seek`.
     seek_to: Option<u64>,
     scratch: Vec<u8>,
+    /// Decoded plaintext not yet handed to the caller, consumed up to `stage_pos`.
+    /// Chunked codecs decode whole chunks, which can exceed the caller's buffer.
+    stage: Vec<u8>,
+    stage_pos: usize,
+}
+
+/// Stateful member decoder; recreated on a backward seek.
+enum Decoder {
+    Deflate(flate2::Decompress),
+    Lzma2(lzma_rs::decompress::raw::Lzma2Decoder),
+    Lzma(Option<lzma_rs::decompress::raw::LzmaDecoder>),
+    Failed(String),
+}
+
+/// Appends everything the decoder writes to a staging buffer.
+struct StageWriter<'a> {
+    buf: &'a mut Vec<u8>,
+}
+
+impl io::Write for StageWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl DecodeReader {
-    fn deflate(inner: PartsReader, plain: u64) -> Self {
+    fn new(inner: PartsReader, codec: Codec, plain: u64) -> Self {
+        let decoder = Self::new_decoder(&codec, plain);
         Self {
             inner,
             comp: Vec::new(),
             comp_pos: 0,
-            decomp: flate2::Decompress::new(false),
+            decoder,
+            codec,
             plain,
             end: u64::MAX,
             pos: 0,
             inner_eof: false,
             seek_to: None,
             scratch: Vec::new(),
+            stage: Vec::new(),
+            stage_pos: 0,
+        }
+    }
+
+    fn new_decoder(codec: &Codec, plain: u64) -> Decoder {
+        use lzma_rs::decompress::raw::{LzmaDecoder, LzmaParams, LzmaProperties};
+        match codec {
+            Codec::Deflate => Decoder::Deflate(flate2::Decompress::new(false)),
+            Codec::Lzma(props) => {
+                // The 7z coder props are the 5 LZMA property bytes: one lclppb byte,
+                // then the dictionary size as u32 LE.
+                let params = props.first().and_then(|&p| {
+                    let lc = u32::from(p % 9);
+                    let lp = u32::from((p / 9) % 5);
+                    let pb = u32::from(p / 45);
+                    let dict_size = u32::from_le_bytes(
+                        props.get(1..5).and_then(|b| <[u8; 4]>::try_from(b).ok())?,
+                    );
+                    Some(LzmaParams::new(
+                        LzmaProperties { lc, lp, pb },
+                        dict_size,
+                        Some(plain),
+                    ))
+                });
+                match params.and_then(|p| LzmaDecoder::new(p, None).ok()) {
+                    Some(decoder) => Decoder::Lzma(Some(decoder)),
+                    None => Decoder::Failed("LZMA properties are not 5 bytes".to_owned()),
+                }
+            }
+            Codec::Lzma2 => Decoder::Lzma2(lzma_rs::decompress::raw::Lzma2Decoder::new()),
         }
     }
 
@@ -669,21 +732,34 @@ impl DecodeReader {
         self.end = end.min(self.plain);
     }
 
-    /// Restarts decoding from the member's first compressed byte.
+    /// Restarts decoding from the member's first compressed byte. When the whole
+    /// member is already decoded and staged, a backward seek just rewinds the stage.
     fn reset(&mut self) -> io::Result<()> {
+        if !self.stage.is_empty() && self.stage.len() as u64 == self.plain {
+            self.stage_pos = 0;
+            self.pos = 0;
+            return Ok(());
+        }
         Pin::new(&mut self.inner).start_seek(SeekFrom::Start(0))?;
         self.comp.clear();
         self.comp_pos = 0;
-        self.decomp = flate2::Decompress::new(false);
+        self.decoder = Self::new_decoder(&self.codec, self.plain);
         self.pos = 0;
         self.inner_eof = false;
+        self.stage.clear();
+        self.stage_pos = 0;
         Ok(())
     }
 
-    /// Pulls more compressed bytes from the member's segments when the buffer is drained.
+    /// Pulls more compressed bytes from the member's segments, dropping the consumed
+    /// prefix; a chunked codec may need more input before a whole chunk is available.
     fn fill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.comp_pos < self.comp.len() || self.inner_eof {
+        if self.inner_eof {
             return Poll::Ready(Ok(()));
+        }
+        if self.comp_pos > 0 {
+            self.comp.drain(..self.comp_pos);
+            self.comp_pos = 0;
         }
         if self.scratch.is_empty() {
             self.scratch.resize(64 * 1024, 0);
@@ -694,25 +770,53 @@ impl DecodeReader {
             ready!(polled)?;
             read.filled().len()
         };
-        self.comp.clear();
         self.comp.extend_from_slice(&self.scratch[..n]);
-        self.comp_pos = 0;
         if n == 0 {
             self.inner_eof = true;
         }
         Poll::Ready(Ok(()))
     }
 
+    /// Hands staged plaintext to `out`; returns how many bytes were copied.
+    fn drain_stage(&mut self, out: &mut [u8]) -> usize {
+        if self.stage_pos >= self.stage.len() {
+            return 0;
+        }
+        let n = (self.stage.len() - self.stage_pos).min(out.len());
+        out[..n].copy_from_slice(&self.stage[self.stage_pos..self.stage_pos + n]);
+        self.stage_pos += n;
+        // Keep a fully decoded member staged so a backward seek can rewind it.
+        if self.stage_pos == self.stage.len() && self.stage.len() as u64 != self.plain {
+            self.stage.clear();
+            self.stage_pos = 0;
+        }
+        n
+    }
+
     /// Decodes into `out` until it holds at least one byte, the stream ends, or the
     /// member's plaintext size is reached. `Ok(0)` means the caller must refill or the
-    /// plaintext ended.
+    /// plaintext ended. Chunked codecs decode into `stage` first so a chunk that is
+    /// larger than `out` is not lost.
     fn decode_into(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let produced = self.decode_some(out)?;
+        self.pos += produced as u64;
+        Ok(produced)
+    }
+
+    fn decode_some(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.pos >= self.plain {
             return Ok(0);
         }
-        let comp_len = self.comp.len();
-        let out_len = out.len();
-        if self.comp_pos >= comp_len {
+        let mut written = self.drain_stage(out);
+        if written == out.len() || self.pos + written as u64 >= self.plain {
+            return Ok(written);
+        }
+        if self.comp_pos >= self.comp.len() {
+            if written > 0 {
+                // Staged bytes were delivered; a short member is only an error once
+                // nothing at all can be produced any more.
+                return Ok(written);
+            }
             if self.inner_eof {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -721,32 +825,82 @@ impl DecodeReader {
             }
             return Ok(0); // caller refills via `fill`
         }
-        let before_in = self.decomp.total_in();
-        let before_out = self.decomp.total_out();
-        let status = self.decomp.decompress(
-            &self.comp[self.comp_pos..],
-            out,
-            flate2::FlushDecompress::None,
-        )?;
-        self.comp_pos += usize::try_from(self.decomp.total_in() - before_in).unwrap_or(comp_len);
-        let produced = usize::try_from(self.decomp.total_out() - before_out).unwrap_or(out_len);
-        self.pos += produced as u64;
-        if produced > 0 || status == flate2::Status::StreamEnd {
-            return Ok(produced);
-        }
-        if self.comp_pos >= comp_len {
-            if self.inner_eof {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "compressed member ends before its plaintext size",
-                ));
+        match &mut self.decoder {
+            Decoder::Deflate(decomp) => {
+                let before_in = decomp.total_in();
+                let before_out = decomp.total_out();
+                let status = decomp.decompress(
+                    &self.comp[self.comp_pos..],
+                    &mut out[written..],
+                    flate2::FlushDecompress::None,
+                )?;
+                self.comp_pos +=
+                    usize::try_from(decomp.total_in() - before_in).unwrap_or(self.comp.len());
+                let produced =
+                    usize::try_from(decomp.total_out() - before_out).unwrap_or(out.len() - written);
+                if produced == 0
+                    && status != flate2::Status::StreamEnd
+                    && self.comp_pos < self.comp.len()
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "deflate stream made no progress",
+                    ));
+                }
+                written += produced;
             }
-            return Ok(0); // input drained; caller refills
+            Decoder::Lzma2(decoder) => {
+                // lzma-rs buffers a whole decompress call and only flushes when the
+                // end marker is reached, so the member is decoded in one pass once
+                // all its compressed bytes have been read.
+                if !self.inner_eof {
+                    return Ok(written); // caller refills
+                }
+                let avail = &self.comp[self.comp_pos..];
+                let mut cursor = io::Cursor::new(avail);
+                let mut sink = StageWriter {
+                    buf: &mut self.stage,
+                };
+                let result = decoder.decompress(&mut cursor, &mut sink);
+                self.comp_pos += usize::try_from(cursor.position()).unwrap_or(avail.len());
+                if let Err(e) = result {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("LZMA2 stream: {e}"),
+                    ));
+                }
+                written += self.drain_stage(&mut out[written..]);
+            }
+            Decoder::Lzma(slot) => {
+                let Some(decoder) = slot else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "LZMA decoder missing",
+                    ));
+                };
+                if !self.inner_eof {
+                    return Ok(written); // caller refills
+                }
+                let avail = &self.comp[self.comp_pos..];
+                let mut cursor = io::Cursor::new(avail);
+                let mut sink = StageWriter {
+                    buf: &mut self.stage,
+                };
+                let result = decoder.decompress(&mut cursor, &mut sink);
+                self.comp_pos += usize::try_from(cursor.position()).unwrap_or(avail.len());
+                if let Err(e) = result {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("LZMA stream: {e}"),
+                    ));
+                }
+                written += self.drain_stage(&mut out[written..]);
+            }
+            Decoder::Failed(reason) => {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, reason.clone()));
+            }
         }
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "deflate stream made no progress",
-        ))
+        Ok(written)
     }
 
     fn read_into(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
@@ -774,8 +928,8 @@ impl DecodeReader {
             if self.scratch.is_empty() {
                 self.scratch.resize(64 * 1024, 0);
             }
-            // Never decode past the target: those bytes are discarded, so `pos` must
-            // not count them.
+            // Never hand past the target to the caller: `pos` must not count bytes
+            // beyond it (they stay staged for the following read).
             let want = usize::try_from(target - self.pos).unwrap_or(usize::MAX);
             let mut scratch = std::mem::take(&mut self.scratch);
             let cap = want.min(scratch.len());
@@ -1205,5 +1359,78 @@ mod tests {
         let mut rest = Vec::new();
         reader.read_to_end(&mut rest).await.unwrap();
         assert_eq!(rest, plain[at + 1_000..]);
+    }
+
+    #[tokio::test]
+    async fn an_lzma2_member_decodes_on_read_and_seeks_by_decoding_from_the_start() {
+        use infinidysk_core::{ArchiveFile, Codec};
+        const ARTICLE: usize = 4096;
+        let plain: Vec<u8> = (0..100_000u32).map(|i| (i % 253) as u8).collect();
+        let mut compressed = Vec::new();
+        lzma_rs::lzma2_compress(&mut &plain[..], &mut compressed).unwrap();
+        let articles = post("vol", "a.7z", &compressed, ARTICLE);
+        let server = LoopbackServer::start(articles.clone()).await.unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 4,
+                pipeline_depth: 4,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(32),
+        )
+        .unwrap();
+        let client = Arc::new(Client::new([Provider {
+            pool,
+            key: String::new(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let meta = FileMeta::Archive(ArchiveFile {
+            parts: vec![FilePart {
+                segments: segments_of(&articles, compressed.len(), ARTICLE),
+                offset: 0,
+                data: ByteRange {
+                    start: 0,
+                    end: compressed.len() as u64,
+                },
+                split_after: false,
+                proof: None,
+            }],
+            codec: Codec::Lzma2,
+            plain: plain.len() as u64,
+        });
+        let budget = Budget::new(1 << 20);
+        let mut reader = Reader::new(
+            &meta,
+            None,
+            &client,
+            &budget,
+            None,
+            1 << 20,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        assert_eq!(all, plain, "LZMA2 member decodes to its plaintext");
+
+        let at = 40_000usize;
+        reader.seek(SeekFrom::Start(at as u64)).await.unwrap();
+        let mut bytes = vec![0; 1_000];
+        reader.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(bytes, plain[at..at + 1_000]);
     }
 }
