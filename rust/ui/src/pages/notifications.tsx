@@ -11,7 +11,7 @@ import {
   type WebhookFormat,
 } from "../api/notifications";
 import { ago, stamp } from "../format";
-import { MASK, notAPassword, useSaveSettings, useSettings } from "../settings";
+import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
 import { Empty, Failure, Loading, SettingsSection, Status } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,7 +33,7 @@ const FORMATS: { value: WebhookFormat; label: string; hint: string }[] = [
 
 function emptyWebhook(): NotificationWebhook {
   return {
-    id: crypto.randomUUID(),
+    id: uuid(),
     name: "",
     url: "",
     format: "generic",
