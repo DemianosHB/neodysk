@@ -8,6 +8,7 @@ use crate::crypt::Crypt;
 pub enum FileMeta {
     Nzb(NzbFile),
     Multipart(MultipartFile),
+    Archive(ArchiveFile),
 }
 
 impl FileMeta {
@@ -17,6 +18,7 @@ impl FileMeta {
         match self {
             Self::Nzb(f) => f.segments.size(),
             Self::Multipart(f) => f.size(),
+            Self::Archive(f) => f.plain,
         }
     }
 
@@ -33,6 +35,7 @@ impl FileMeta {
         match self {
             Self::Nzb(f) => any(&f.segments),
             Self::Multipart(f) => f.parts.iter().any(|p| any(&p.segments)),
+            Self::Archive(f) => f.parts.iter().any(|p| any(&p.segments)),
         }
     }
 }
@@ -61,6 +64,24 @@ impl MultipartFile {
             None => self.parts.iter().map(|p| p.data.len()).sum(),
         }
     }
+}
+
+/// A compressed member of an archive (ZIP today), stitched from byte ranges of the
+/// archive's volumes and decoded on read. Stored members keep [`FileMeta::Multipart`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveFile {
+    /// The member's compressed bytes, as volume ranges inside the parts' span.
+    pub parts: Vec<FilePart>,
+    pub codec: Codec,
+    /// Uncompressed (plaintext) size in bytes.
+    pub plain: u64,
+}
+
+/// How a [`FileMeta::Archive`] member's bytes are compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Codec {
+    /// ZIP deflate (raw deflate stream, method 8).
+    Deflate,
 }
 
 /// The slice of one volume that belongs to a multipart file.

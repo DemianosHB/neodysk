@@ -9,7 +9,7 @@ use std::task::{Context, Poll, ready};
 use infinidysk_core::crypt::{BLOCK, Cipher};
 use infinidysk_core::trace::Trace;
 use infinidysk_core::wait::Watch;
-use infinidysk_core::{BlobId, FileMeta, Par2Proof, Segments, repair::Omitted};
+use infinidysk_core::{BlobId, Codec, FileMeta, Par2Proof, Segments, repair::Omitted};
 use infinidysk_nntp::{Client, Expect};
 use infinidysk_stream::{
     Access, Budget, Cache, Filler, Gaps, Layout, Report, Segment, SegmentReader,
@@ -24,6 +24,7 @@ pub enum Reader {
     Segments(SegmentReader),
     Parts(PartsReader),
     Crypt(Box<CryptReader>),
+    Decode(Box<DecodeReader>),
     Live(Box<crate::live::LiveReader>),
 }
 
@@ -62,6 +63,50 @@ impl Reader {
             })
         };
         let (mut segments, mut omitted) = (Vec::new(), Vec::new());
+        // Maps every part's data range onto its segments in one concatenated reader;
+        // shared by multipart files and archive members (whose parts hold compressed
+        // bytes).
+        let build_parts = |parts: &[infinidysk_core::FilePart],
+                           mut segments: Vec<Segment>,
+                           mut omitted: Vec<(usize, Omitted)>|
+         -> Result<PartsReader, Error> {
+            let (mut starts, mut ats) = (Vec::new(), Vec::new());
+            let (mut len, mut at) = (0, 0);
+            for part in parts {
+                let span = part.segments.size();
+                if part.data.start < part.offset
+                    || part
+                        .offset
+                        .checked_add(span)
+                        .is_none_or(|end| part.data.end > end)
+                {
+                    return Err(Error::Corrupt("part data lies outside its segments"));
+                }
+                if !part.data.is_empty() {
+                    starts.push(len);
+                    ats.push(at + part.data.start - part.offset);
+                    len += part.data.len();
+                }
+                at += span;
+                append_layout(
+                    &mut segments,
+                    &mut omitted,
+                    &part.segments,
+                    part.offset,
+                    part.data.start..part.data.end,
+                    part.proof.as_ref(),
+                    source,
+                )?;
+            }
+            Ok(PartsReader {
+                inner: reader(segments, omitted)?,
+                starts,
+                ats,
+                len,
+                pos: 0,
+                inner_pos: 0,
+            })
+        };
         Ok(match meta {
             FileMeta::Nzb(file) => {
                 append_layout(
@@ -76,46 +121,11 @@ impl Reader {
                 Self::Segments(reader(segments, omitted)?)
             }
             FileMeta::Multipart(file) => {
-                let (mut starts, mut ats) = (Vec::new(), Vec::new());
-                let (mut len, mut at) = (0, 0);
-                for part in &file.parts {
-                    let span = part.segments.size();
-                    if part.data.start < part.offset
-                        || part
-                            .offset
-                            .checked_add(span)
-                            .is_none_or(|end| part.data.end > end)
-                    {
-                        return Err(Error::Corrupt("part data lies outside its segments"));
-                    }
-                    if !part.data.is_empty() {
-                        starts.push(len);
-                        ats.push(at + part.data.start - part.offset);
-                        len += part.data.len();
-                    }
-                    at += span;
-                    append_layout(
-                        &mut segments,
-                        &mut omitted,
-                        &part.segments,
-                        part.offset,
-                        part.data.start..part.data.end,
-                        part.proof.as_ref(),
-                        source,
-                    )?;
-                }
-                let parts = PartsReader {
-                    inner: reader(segments, omitted)?,
-                    starts,
-                    ats,
-                    len,
-                    pos: 0,
-                    inner_pos: 0,
-                };
+                let parts = build_parts(&file.parts, segments, omitted)?;
                 match &file.crypt {
                     None => Self::Parts(parts),
                     Some(crypt) => {
-                        if len < crypt.size.next_multiple_of(BLOCK as u64) {
+                        if parts.len < crypt.size.next_multiple_of(BLOCK as u64) {
                             return Err(Error::Corrupt("ciphertext is shorter than the file"));
                         }
                         Self::Crypt(Box::new(CryptReader {
@@ -134,6 +144,13 @@ impl Reader {
                         }))
                     }
                 }
+            }
+            FileMeta::Archive(file) => {
+                let parts = build_parts(&file.parts, segments, omitted)?;
+                let decoder = match file.codec {
+                    Codec::Deflate => DecodeReader::deflate(parts, file.plain),
+                };
+                Self::Decode(Box::new(decoder))
             }
         })
     }
@@ -207,6 +224,17 @@ impl Reader {
                 r.inner = r.inner.with_filler_map(filler, map);
                 Self::Parts(r)
             }
+            (Self::Decode(mut r), FileMeta::Archive(file))
+                if filler != Filler::Zeros
+                    && !r.inner.ats.is_empty()
+                    && file.parts.iter().all(|p| p.segments.sizes_trusted) =>
+            {
+                // The filler maps compressed offsets; decoded output is exact, so the
+                // map only needs to land inside the member's compressed span.
+                let map = member_offsets(&r.inner.starts, &r.inner.ats);
+                r.inner.inner = r.inner.inner.with_filler_map(filler, map);
+                Self::Decode(r)
+            }
             (reader, _) => reader,
         }
     }
@@ -222,6 +250,10 @@ impl Reader {
             Self::Crypt(mut r) => {
                 r.inner.inner = r.inner.inner.with_access(access);
                 Self::Crypt(r)
+            }
+            Self::Decode(mut r) => {
+                r.inner.inner = r.inner.inner.with_access(access);
+                Self::Decode(r)
             }
         }
     }
@@ -240,6 +272,10 @@ impl Reader {
                 r.inner.inner = r.inner.inner.with_gaps(gaps);
                 Self::Crypt(r)
             }
+            Self::Decode(mut r) => {
+                r.inner.inner = r.inner.inner.with_gaps(gaps);
+                Self::Decode(r)
+            }
         }
     }
 
@@ -256,6 +292,10 @@ impl Reader {
             Self::Crypt(mut r) => {
                 r.inner.inner = r.inner.inner.with_item(item);
                 Self::Crypt(r)
+            }
+            Self::Decode(mut r) => {
+                r.inner.inner = r.inner.inner.with_item(item);
+                Self::Decode(r)
             }
         }
     }
@@ -274,6 +314,10 @@ impl Reader {
                 r.inner.inner = r.inner.inner.with_watch(watch);
                 Self::Crypt(r)
             }
+            Self::Decode(mut r) => {
+                r.inner.inner = r.inner.inner.with_watch(watch);
+                Self::Decode(r)
+            }
         }
     }
 
@@ -291,6 +335,10 @@ impl Reader {
                 r.inner.inner = r.inner.inner.with_strict();
                 Self::Crypt(r)
             }
+            Self::Decode(mut r) => {
+                r.inner.inner = r.inner.inner.with_strict();
+                Self::Decode(r)
+            }
         }
     }
 
@@ -304,6 +352,9 @@ impl Reader {
             Self::Crypt(r) => r
                 .inner
                 .set_end(end.min(r.size).next_multiple_of(BLOCK as u64)),
+            // `end` is a plaintext offset; the compressed span it needs is unknown
+            // without decoding, so the inner reader keeps its own end.
+            Self::Decode(r) => r.set_end(end),
         }
     }
 }
@@ -319,6 +370,7 @@ impl AsyncRead for Reader {
             Self::Segments(r) => Pin::new(r).poll_read(cx, buf),
             Self::Parts(r) => Pin::new(r).poll_read(cx, buf),
             Self::Crypt(r) => Pin::new(r).poll_read(cx, buf),
+            Self::Decode(r) => Pin::new(r).poll_read(cx, buf),
             Self::Live(r) => Pin::new(r).poll_read(cx, buf),
         }
     }
@@ -331,6 +383,7 @@ impl AsyncSeek for Reader {
             Self::Segments(r) => Pin::new(r).start_seek(position),
             Self::Parts(r) => Pin::new(r).start_seek(position),
             Self::Crypt(r) => Pin::new(r).start_seek(position),
+            Self::Decode(r) => Pin::new(r).start_seek(position),
             Self::Live(r) => Pin::new(r).start_seek(position),
         }
     }
@@ -341,6 +394,7 @@ impl AsyncSeek for Reader {
             Self::Segments(r) => Pin::new(r).poll_complete(cx),
             Self::Parts(r) => Pin::new(r).poll_complete(cx),
             Self::Crypt(r) => Pin::new(r).poll_complete(cx),
+            Self::Decode(r) => Pin::new(r).poll_complete(cx),
             Self::Live(r) => Pin::new(r).poll_complete(cx),
         }
     }
@@ -570,6 +624,206 @@ impl AsyncSeek for CryptReader {
     }
 
     fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        Poll::Ready(Ok(self.pos))
+    }
+}
+
+/// A compressed archive member: plaintext decoded on read over a [`PartsReader`] of the
+/// member's compressed bytes. Deflate streams are not random-access, so a seek behind
+/// the current position decodes again from the member start; a forward seek just decodes
+/// ahead, which is also the common linear-play case.
+pub struct DecodeReader {
+    inner: PartsReader,
+    /// Compressed bytes read from `inner`, consumed up to `comp_pos`.
+    comp: Vec<u8>,
+    comp_pos: usize,
+    decomp: flate2::Decompress,
+    /// Plaintext length.
+    plain: u64,
+    /// Read no further than this plaintext offset (`set_end`).
+    end: u64,
+    pos: u64,
+    inner_eof: bool,
+    /// Seek target waiting to be reached by decoding; set by `start_seek`.
+    seek_to: Option<u64>,
+    scratch: Vec<u8>,
+}
+
+impl DecodeReader {
+    fn deflate(inner: PartsReader, plain: u64) -> Self {
+        Self {
+            inner,
+            comp: Vec::new(),
+            comp_pos: 0,
+            decomp: flate2::Decompress::new(false),
+            plain,
+            end: u64::MAX,
+            pos: 0,
+            inner_eof: false,
+            seek_to: None,
+            scratch: Vec::new(),
+        }
+    }
+
+    fn set_end(&mut self, end: u64) {
+        self.end = end.min(self.plain);
+    }
+
+    /// Restarts decoding from the member's first compressed byte.
+    fn reset(&mut self) -> io::Result<()> {
+        Pin::new(&mut self.inner).start_seek(SeekFrom::Start(0))?;
+        self.comp.clear();
+        self.comp_pos = 0;
+        self.decomp = flate2::Decompress::new(false);
+        self.pos = 0;
+        self.inner_eof = false;
+        Ok(())
+    }
+
+    /// Pulls more compressed bytes from the member's segments when the buffer is drained.
+    fn fill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.comp_pos < self.comp.len() || self.inner_eof {
+            return Poll::Ready(Ok(()));
+        }
+        if self.scratch.is_empty() {
+            self.scratch.resize(64 * 1024, 0);
+        }
+        let n = {
+            let mut read = ReadBuf::new(&mut self.scratch);
+            let polled = self.inner.read_into(cx, &mut read);
+            ready!(polled)?;
+            read.filled().len()
+        };
+        self.comp.clear();
+        self.comp.extend_from_slice(&self.scratch[..n]);
+        self.comp_pos = 0;
+        if n == 0 {
+            self.inner_eof = true;
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    /// Decodes into `out` until it holds at least one byte, the stream ends, or the
+    /// member's plaintext size is reached. `Ok(0)` means the caller must refill or the
+    /// plaintext ended.
+    fn decode_into(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.plain {
+            return Ok(0);
+        }
+        let comp_len = self.comp.len();
+        let out_len = out.len();
+        if self.comp_pos >= comp_len {
+            if self.inner_eof {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "compressed member ends before its plaintext size",
+                ));
+            }
+            return Ok(0); // caller refills via `fill`
+        }
+        let before_in = self.decomp.total_in();
+        let before_out = self.decomp.total_out();
+        let status = self.decomp.decompress(
+            &self.comp[self.comp_pos..],
+            out,
+            flate2::FlushDecompress::None,
+        )?;
+        self.comp_pos += usize::try_from(self.decomp.total_in() - before_in).unwrap_or(comp_len);
+        let produced = usize::try_from(self.decomp.total_out() - before_out).unwrap_or(out_len);
+        self.pos += produced as u64;
+        if produced > 0 || status == flate2::Status::StreamEnd {
+            return Ok(produced);
+        }
+        if self.comp_pos >= comp_len {
+            if self.inner_eof {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "compressed member ends before its plaintext size",
+                ));
+            }
+            return Ok(0); // input drained; caller refills
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "deflate stream made no progress",
+        ))
+    }
+
+    fn read_into(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        while self.pos < self.end.min(self.plain) && buf.remaining() > 0 {
+            ready!(self.fill(cx))?;
+            let remaining = buf.remaining();
+            let n = self.decode_into(buf.initialize_unfilled_to(remaining))?;
+            if n == 0 {
+                if self.comp_pos < self.comp.len() || !self.inner_eof {
+                    continue;
+                }
+                break;
+            }
+            buf.advance(n);
+            break;
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    /// Decodes up to `target` plaintext bytes, discarding what passed `pos` already
+    /// consumed; used to resolve a seek.
+    fn decode_until(&mut self, target: u64, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        while self.pos < target {
+            ready!(self.fill(cx))?;
+            if self.scratch.is_empty() {
+                self.scratch.resize(64 * 1024, 0);
+            }
+            // Never decode past the target: those bytes are discarded, so `pos` must
+            // not count them.
+            let want = usize::try_from(target - self.pos).unwrap_or(usize::MAX);
+            let mut scratch = std::mem::take(&mut self.scratch);
+            let cap = want.min(scratch.len());
+            let n = self.decode_into(&mut scratch[..cap]);
+            self.scratch = scratch;
+            let n = n?;
+            if n == 0 && self.inner_eof && self.comp_pos >= self.comp.len() {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "compressed member ends before the seek target",
+                )));
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncRead for DecodeReader {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.get_mut().read_into(cx, buf)
+    }
+}
+
+impl AsyncSeek for DecodeReader {
+    fn start_seek(mut self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
+        let pos = match position {
+            SeekFrom::Start(pos) => Some(pos),
+            SeekFrom::End(delta) => self.plain.checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.pos.checked_add_signed(delta),
+        };
+        let target = pos.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "seek before start of file")
+        })?;
+        if target < self.pos {
+            self.reset()?;
+        }
+        self.seek_to = Some(target);
+        Ok(())
+    }
+
+    fn poll_complete(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        if let Some(target) = self.seek_to.take() {
+            ready!(self.decode_until(target, cx))?;
+        }
         Poll::Ready(Ok(self.pos))
     }
 }
@@ -866,5 +1120,90 @@ mod tests {
         let fill = Filler::Ts188.fill(at as u64, ARTICLE);
         expected[at..at + ARTICLE].copy_from_slice(&fill);
         assert_eq!(all, expected, "null packets on the member's packet grid");
+    }
+
+    #[tokio::test]
+    async fn a_deflate_member_decodes_on_read_and_seeks_by_decoding_from_the_start() {
+        use infinidysk_core::{ArchiveFile, Codec};
+        const ARTICLE: usize = 4096;
+        // Patterned plaintext compresses poorly on purpose, so sizes differ clearly.
+        let plain: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut compressed = Vec::new();
+        {
+            use std::io::Write as _;
+            let mut enc =
+                flate2::write::DeflateEncoder::new(&mut compressed, flate2::Compression::fast());
+            enc.write_all(&plain).unwrap();
+            enc.finish().unwrap();
+        }
+        let articles = post("vol", "a.zip", &compressed, ARTICLE);
+        let server = LoopbackServer::start(articles.clone()).await.unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 4,
+                pipeline_depth: 4,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(32),
+        )
+        .unwrap();
+        let client = Arc::new(Client::new([Provider {
+            pool,
+            key: String::new(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let meta = FileMeta::Archive(ArchiveFile {
+            parts: vec![FilePart {
+                segments: segments_of(&articles, compressed.len(), ARTICLE),
+                offset: 0,
+                data: ByteRange {
+                    start: 0,
+                    end: compressed.len() as u64,
+                },
+                split_after: false,
+                proof: None,
+            }],
+            codec: Codec::Deflate,
+            plain: plain.len() as u64,
+        });
+        let budget = Budget::new(1 << 20);
+        let mut reader = Reader::new(
+            &meta,
+            None,
+            &client,
+            &budget,
+            None,
+            1 << 20,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(meta.size(), plain.len() as u64);
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        assert_eq!(all, plain, "deflate member decodes to its plaintext");
+
+        // A backward seek decodes from the member start; a forward read continues.
+        let at = 40_000usize;
+        reader.seek(SeekFrom::Start(at as u64)).await.unwrap();
+        let mut bytes = vec![0; 1_000];
+        reader.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(bytes, plain[at..at + 1_000]);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, plain[at + 1_000..]);
     }
 }

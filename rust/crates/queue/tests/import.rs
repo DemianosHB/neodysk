@@ -2448,3 +2448,132 @@ async fn an_inspection_follows_an_nzb_file_like_the_import() {
     };
     assert_eq!(set.access(), import::Access::PasswordValidated);
 }
+
+/// A minimal single-file ZIP with the given members: (name, method, payload, plain size).
+fn zip_archive(members: &[(&str, u16, Vec<u8>, u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+    for (name, method, payload, plain) in members {
+        let local_offset = u32::try_from(out.len()).unwrap();
+        out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&[0; 8]); // time, date, crc
+        out.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&plain.to_le_bytes());
+        out.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(payload);
+        cd.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        cd.extend_from_slice(&[0; 4]); // versions
+        cd.extend_from_slice(&0u16.to_le_bytes()); // flags
+        cd.extend_from_slice(&method.to_le_bytes());
+        cd.extend_from_slice(&[0; 8]); // time, date, crc
+        cd.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+        cd.extend_from_slice(&plain.to_le_bytes());
+        cd.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+        cd.extend_from_slice(&[0; 6]); // extra, comment, disk
+        cd.extend_from_slice(&[0; 6]); // attrs
+        cd.extend_from_slice(&local_offset.to_le_bytes());
+        cd.extend_from_slice(name.as_bytes());
+    }
+    let cd_offset = u32::try_from(out.len()).unwrap();
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+    out.extend_from_slice(&[0; 4]); // disks
+    out.extend_from_slice(&u16::try_from(members.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&u16::try_from(members.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&u32::try_from(cd.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn deflate(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut out = Vec::new();
+    let mut enc = flate2::write::DeflateEncoder::new(&mut out, flate2::Compression::fast());
+    enc.write_all(data).unwrap();
+    enc.finish().unwrap();
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zip_release_imports_with_stored_and_deflate_members_streamable() {
+    let video = mkv(300_000, 7);
+    let stored = mkv(50_000, 3);
+    let archive = zip_archive(&[
+        (
+            "Release.Name.mkv",
+            8,
+            deflate(&video),
+            u32::try_from(video.len()).unwrap(),
+        ),
+        (
+            "Release.Name.txt",
+            0,
+            stored.clone(),
+            u32::try_from(stored.len()).unwrap(),
+        ),
+    ]);
+    let articles = post("z", "release.zip", &archive, 16 << 10);
+    let xml = nzb(&[("release.zip", &articles, archive.len(), 16 << 10)]);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    drop(server);
+    let paths = published(&db).await;
+    let Some((_, video_size)) = paths
+        .iter()
+        .find(|(p, _)| p.to_ascii_lowercase().ends_with(".mkv"))
+    else {
+        panic!("video member published: {paths:?}");
+    };
+    assert_eq!(*video_size, video.len() as u64);
+    let Some(FileMeta::Archive(member)) = meta(
+        &db,
+        &format!(
+            "/content/tv/job/{}",
+            paths
+                .iter()
+                .find(|(p, _)| p.to_ascii_lowercase().ends_with(".mkv"))
+                .unwrap()
+                .0
+        ),
+    )
+    .await
+    else {
+        panic!("deflate member imports as an archive member");
+    };
+    assert_eq!(member.codec, infinidysk_core::Codec::Deflate);
+    assert_eq!(member.plain, video.len() as u64);
+    assert_eq!(
+        member.parts.iter().map(|p| p.data.len()).sum::<u64>(),
+        member
+            .parts
+            .iter()
+            .map(|p| p.data.end - p.data.start)
+            .sum::<u64>()
+    );
+    let sample = paths
+        .iter()
+        .find(|(p, _)| p.to_ascii_lowercase().ends_with(".txt"))
+        .map(|(p, _)| p.clone());
+    let Some(sample) = sample else {
+        panic!("sample member published: {paths:?}");
+    };
+    let Some(FileMeta::Multipart(stored_member)) =
+        meta(&db, &format!("/content/tv/job/{sample}")).await
+    else {
+        panic!("stored member imports as a plain multipart file");
+    };
+    assert_eq!(stored_member.size(), stored.len() as u64);
+}

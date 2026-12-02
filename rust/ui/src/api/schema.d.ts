@@ -2415,6 +2415,15 @@ export interface components {
             url: string;
         };
         /** @description v1 `grab.stall-failover-*` — abort a stalled play candidate and try the next one. */
+        /** @description Fork `archives.*` — streaming of archive-packed releases. */
+        Archives: {
+            /**
+             * @description Whether compressed archive members (ZIP deflate today) may stream on demand.
+             *     When off, they fail the import with the stored-only reason. Default true.
+             * @default true
+             */
+            streamCompressed: boolean;
+        };
         Grab: {
             /**
              * Format: int32
@@ -2644,7 +2653,7 @@ export interface components {
         /** @enum {string} */
         InspectAccess: "plain" | "password_required" | "password_validated" | "unsupported" | "unknown";
         /** @enum {string} */
-        InspectArchiveType: "rar4" | "rar5" | "7z" | "split";
+        InspectArchiveType: "rar4" | "rar5" | "7z" | "zip" | "split";
         InspectDiagnostics: {
             /**
              * Format: int64
@@ -5057,6 +5066,7 @@ export interface components {
              *       "stallFailoverWindowSeconds": 2
              *     }
              */
+            archives: components["schemas"]["Archives"];
             grab: components["schemas"]["Grab"];
             /**
              * @default {

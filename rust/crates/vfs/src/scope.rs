@@ -51,6 +51,11 @@ impl Scope {
                     add(&part.segments);
                 }
             }
+            FileMeta::Archive(file) => {
+                for part in &file.parts {
+                    add(&part.segments);
+                }
+            }
         }
     }
 }
@@ -76,6 +81,10 @@ impl Effects {
         match meta.as_ref() {
             FileMeta::Nzb(file) => file.segments.items.iter().any(|s| self.contains(&s.id)),
             FileMeta::Multipart(file) => file
+                .parts
+                .iter()
+                .any(|part| part.segments.items.iter().any(|s| self.contains(&s.id))),
+            FileMeta::Archive(file) => file
                 .parts
                 .iter()
                 .any(|part| part.segments.items.iter().any(|s| self.contains(&s.id))),
@@ -105,6 +114,11 @@ impl Effects {
         match meta.as_ref() {
             FileMeta::Nzb(file) => remember(&file.segments),
             FileMeta::Multipart(file) => {
+                for part in &file.parts {
+                    remember(&part.segments);
+                }
+            }
+            FileMeta::Archive(file) => {
                 for part in &file.parts {
                     remember(&part.segments);
                 }

@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use infinidysk_archive::crypt::{Derived, Encryption, Kdf};
-use infinidysk_archive::{Format, rar, sevenzip};
+use infinidysk_archive::{Format, rar, sevenzip, zip};
 use infinidysk_core::crypt::{BLOCK, Cipher, Crypt};
 use infinidysk_core::trace::{self, Causes, Probe, Trace};
 use infinidysk_core::{
-    BlobId, ByteRange, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof, Segment, Segments,
-    media, name::fold, repair::Omitted,
+    ArchiveFile, BlobId, ByteRange, Codec, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof,
+    Segment, Segments, media, name::fold, repair::Omitted,
 };
 use infinidysk_db::FirstCheck;
 use infinidysk_nntp::{ArticleFuture, Articles, Body, Client, Expect, Workload};
@@ -200,6 +200,9 @@ pub struct Rules {
     pub blocklist: Vec<String>,
     /// Media kinds the Arrs owning each lowercased category import.
     pub owners: HashMap<String, Vec<media::Kind>>,
+    /// Whether compressed archive members (ZIP deflate today) may stream; when off they
+    /// fail the import with the stored-only reason.
+    pub stream_compressed: bool,
 }
 
 impl Default for Rules {
@@ -208,6 +211,7 @@ impl Default for Rules {
             check_percent: media::SAMPLE_PERCENT,
             blocklist: Vec::new(),
             owners: HashMap::new(),
+            stream_compressed: true,
         }
     }
 }
@@ -338,6 +342,8 @@ struct Job {
     progress: Arc<Progress>,
     /// Extra filename globs to drop.
     blocklist: Vec<String>,
+    /// Whether compressed archive members may stream.
+    stream_compressed: bool,
     /// Validated bodies by message-id: first and last segments and archive headers, read
     /// again by later steps.
     bodies: Mutex<HashMap<String, Bytes>>,
@@ -476,6 +482,7 @@ fn job(
         repair,
         progress,
         blocklist: rules.blocklist.clone(),
+        stream_compressed: rules.stream_compressed,
         bodies: Mutex::default(),
         password: password.map(str::to_owned),
         keys: Mutex::default(),
@@ -554,18 +561,32 @@ async fn plan(
             let (kind, format) = match (names::classify(&name), first.as_ref()) {
                 (Kind::Par2, _) => (Kind::Par2, None),
                 (kind, None) => (kind, None),
-                (kind, Some(b)) => match (kind, infinidysk_archive::detect(&b.data)) {
-                    (kind @ Kind::Rar { .. }, f @ Some(Format::Rar4 | Format::Rar5)) => (kind, f),
-                    (Kind::Rar { .. }, _) => (Kind::Plain, None),
-                    (Kind::Plain, f @ Some(Format::Rar4 | Format::Rar5)) => (
-                        Kind::Rar {
-                            set: String::new(),
-                            volume: u32::MAX,
-                        },
-                        f,
-                    ),
-                    (kind, _) => (kind, None),
-                },
+                (kind, Some(b)) => {
+                    let detected = infinidysk_archive::detect(&b.data);
+                    // A volume keeps its kind when its signature confirms it.
+                    let keeps = |kind: &Kind, f: Option<Format>| {
+                        matches!(
+                            (kind, f),
+                            (Kind::Rar { .. }, Some(Format::Rar4 | Format::Rar5))
+                                | (Kind::Zip { .. }, Some(Format::Zip))
+                        )
+                    };
+                    match (kind, detected) {
+                        (kind, f) if keeps(&kind, f) => (kind, f),
+                        (Kind::Rar { .. } | Kind::Zip { .. }, _) => (Kind::Plain, None),
+                        (Kind::Plain, f @ Some(Format::Rar4 | Format::Rar5)) => (
+                            Kind::Rar {
+                                set: String::new(),
+                                volume: u32::MAX,
+                            },
+                            f,
+                        ),
+                        (Kind::Plain, f @ Some(Format::Zip)) => {
+                            (Kind::Zip { set: String::new() }, f)
+                        }
+                        (kind, _) => (kind, None),
+                    }
+                }
             };
             Input {
                 name,
@@ -667,6 +688,9 @@ async fn plan(
             Kind::SevenZip { set, volume } => {
                 sets.entry((1, set.clone())).or_default().push((*volume, i));
             }
+            Kind::Zip { set } => {
+                sets.entry((3, set.clone())).or_default().push((0, i));
+            }
             Kind::Split { set, volume } => {
                 sets.entry((2, set.clone())).or_default().push((*volume, i));
             }
@@ -702,12 +726,14 @@ async fn plan(
                 _ => ArchiveType::Rar5,
             },
             1 => ArchiveType::SevenZip,
+            3 => ArchiveType::Zip,
             _ => ArchiveType::Split,
         };
         let set = job.open_set(archive, 0, &[])?;
         let found = match kind {
             0 => rar_set(job, vols, set).await?,
             1 => sevenzip_set(job, vols, &numbers, set).await?,
+            3 => zip_set(job, vols, set).await?,
             _ => {
                 let origin = Origin {
                     source: sources[members[0].1],
@@ -1343,6 +1369,7 @@ impl Volume {
                 None,
             ),
             FileMeta::Multipart(m) => (m.parts.clone(), m.crypt.clone()),
+            FileMeta::Archive(m) => (m.parts.clone(), None),
         };
         Self {
             crypt,
@@ -2076,6 +2103,100 @@ async fn sevenzip_set(
     Ok(out)
 }
 
+/// Imports a single-file ZIP: reads the central directory from the archive's tail and
+/// maps every member onto the volume's segments. Stored members import like RAR's; deflate
+/// members import as [`FileMeta::Archive`] when `archives.stream_compressed` allows it.
+/// Encrypted members and unsupported methods keep the clear not-streamable reason.
+async fn zip_set(
+    job: &Job,
+    mut vols: Vec<Volume>,
+    set: Option<usize>,
+) -> Result<Vec<Output>, Error> {
+    let name = vols.first().map_or_default(|v| v.name.clone());
+    if vols.len() != 1 {
+        return Err(Error::Unsupported(format!(
+            "{name}: split ZIP archives (.zip.001, …) cannot be streamed yet"
+        )));
+    }
+    let vol = vols.pop().expect("one volume above");
+    let size = vol.size();
+    // The end-of-central-directory record and the directory sit at the archive's end;
+    // 2 MiB covers the directory of any realistic release within the inspect budget.
+    let tail_len = size.min(2 * 1024 * 1024);
+    let tail = vol.read(job, size - tail_len, tail_len).await?;
+    let entries = zip::central_directory(&tail, size).map_err(|e| archive_error(&name, &e))?;
+    job.note_set(set, ArchiveSet::scanned);
+    let mut out = Vec::new();
+    for e in &entries {
+        if job.blocks(&e.name) {
+            continue;
+        }
+        let path = path_of(&e.name);
+        if path.is_empty() {
+            continue;
+        }
+        if e.encrypted {
+            job.unreadable(
+                set,
+                Error::Unsupported(format!("{}: ZIP encryption cannot be streamed.", e.name)),
+                &e.name,
+                Some(e.size),
+            )?;
+            continue;
+        }
+        let local = vol.read(job, e.local_offset, zip::LOCAL_LEN as u64).await?;
+        let data_start = e
+            .data_offset(&local)
+            .map_err(|e| archive_error(&name, &e))?;
+        let data_end = data_start.saturating_add(e.compressed_size);
+        let parts = vol.part(data_start..data_end, false)?;
+        let meta = match e.method {
+            zip::Method::Stored => FileMeta::Multipart(MultipartFile { parts, crypt: None }),
+            zip::Method::Deflate if job.stream_compressed => FileMeta::Archive(ArchiveFile {
+                parts,
+                codec: Codec::Deflate,
+                plain: e.size,
+            }),
+            zip::Method::Deflate => {
+                job.unreadable(
+                    set,
+                    Error::Unsupported(format!(
+                        "{}: compressed ZIP archives cannot be streamed; \
+                         only stored (uncompressed) archive contents are supported \
+                         (archives.stream_compressed is off).",
+                        e.name
+                    )),
+                    &e.name,
+                    Some(e.size),
+                )?;
+                continue;
+            }
+            zip::Method::Other(method) => {
+                job.unreadable(
+                    set,
+                    Error::Unsupported(format!(
+                        "{}: ZIP compression method {method} cannot be streamed.",
+                        e.name
+                    )),
+                    &e.name,
+                    Some(e.size),
+                )?;
+                continue;
+            }
+        };
+        out.push(Output {
+            path,
+            meta,
+            origin: Origin {
+                source: NameSource::ArchiveHeader,
+                set,
+            },
+        });
+    }
+    job.note_set(set, ArchiveSet::checked);
+    Ok(out)
+}
+
 fn split_set(vols: Vec<Volume>, origin: Origin) -> Vec<Output> {
     let Some(first) = vols.first() else {
         return Vec::new();
@@ -2295,6 +2416,11 @@ fn segment_keys(meta: &FileMeta, source: Option<(BlobId, i64)>) -> Result<Vec<Ch
             .iter()
             .map(|p| (&p.segments, p.offset, p.proof.as_ref()))
             .collect(),
+        FileMeta::Archive(m) => m
+            .parts
+            .iter()
+            .map(|p| (&p.segments, p.offset, p.proof.as_ref()))
+            .collect(),
     };
     let mut keys = Vec::new();
     for (segments, mut at, proof) in spans {
@@ -2399,26 +2525,51 @@ async fn ready(job: &Arc<Job>, outputs: &[Output]) -> Result<(), Error> {
             .map(|o| {
                 let job = Arc::clone(job);
                 let file = Volume::of(o.path.join("/"), &o.meta);
-                async move { check_ready(&job, &file).await }
+                let meta = o.meta.clone();
+                async move { check_ready(&job, &file, &meta).await }
             }),
     )
     .await;
     checks.into_iter().collect()
 }
 
-async fn check_ready(job: &Job, file: &Volume) -> Result<(), Error> {
+async fn check_ready(job: &Job, file: &Volume, meta: &FileMeta) -> Result<(), Error> {
     let name = &file.name;
-    if let Some((need, valid)) = signature(name)
-        && !valid(&file.read(job, 0, need).await?)
-    {
-        let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
-        if file.crypt.is_some() {
-            return Err(failed(format!(
-                "Not a valid {ext} file after decryption; the archive password is likely \
-                 wrong: {name}"
-            )));
+    if let Some((need, valid)) = signature(name) {
+        // A compressed member's signature sits in its decoded plaintext, not in the
+        // compressed bytes the volume holds.
+        let head = match meta {
+            FileMeta::Archive(a) => {
+                let mut decomp = flate2::Decompress::new(false);
+                let mut out = vec![0u8; usize::try_from(need).unwrap_or(usize::MAX)];
+                let compressed = file
+                    .read(
+                        job,
+                        0,
+                        a.parts
+                            .iter()
+                            .map(|p| p.data.len())
+                            .sum::<u64>()
+                            .min(1 << 20),
+                    )
+                    .await?;
+                decomp
+                    .decompress(&compressed, &mut out, flate2::FlushDecompress::None)
+                    .map_err(|e| failed(format!("{name}: member does not decompress: {e}")))?;
+                out
+            }
+            _ => file.read(job, 0, need).await?,
+        };
+        if !valid(&head) {
+            let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+            if file.crypt.is_some() {
+                return Err(failed(format!(
+                    "Not a valid {ext} file after decryption; the archive password is likely \
+                     wrong: {name}"
+                )));
+            }
+            return Err(failed(format!("Not a valid {ext} file: {name}")));
         }
-        return Err(failed(format!("Not a valid {ext} file: {name}")));
     }
     let size = file.plain_size();
     if size > 0 {
@@ -2652,6 +2803,7 @@ mod tests {
             inspection: None,
             progress: Arc::new(Progress::default()),
             blocklist: vec![],
+            stream_compressed: true,
             bodies: Mutex::default(),
             password: None,
             keys: Mutex::default(),
@@ -2787,6 +2939,7 @@ mod tests {
             repair: false,
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
+            stream_compressed: true,
             bodies: Mutex::default(),
             password: None,
             keys: Mutex::default(),
@@ -2828,6 +2981,7 @@ mod tests {
             repair: false,
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
+            stream_compressed: true,
             bodies: Mutex::default(),
             password: Some("secret".to_owned()),
             keys: Mutex::default(),
@@ -2871,6 +3025,7 @@ mod tests {
             repair: false,
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
+            stream_compressed: true,
             bodies: Mutex::default(),
             password: Some("p".repeat(4096)),
             keys: Mutex::default(),
@@ -3095,6 +3250,7 @@ mod tests {
             repair: false,
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
+            stream_compressed: true,
             bodies: Mutex::default(),
             password: None,
             keys: Mutex::default(),

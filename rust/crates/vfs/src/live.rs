@@ -286,6 +286,7 @@ fn gaps(
     let parts = match meta {
         FileMeta::Nzb(file) => vec![&file.segments],
         FileMeta::Multipart(file) => file.parts.iter().map(|part| &part.segments).collect(),
+        FileMeta::Archive(file) => file.parts.iter().map(|part| &part.segments).collect(),
     };
     let (mut known, mut base) = (BTreeSet::new(), 0);
     for part in parts {

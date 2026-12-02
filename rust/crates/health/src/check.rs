@@ -193,6 +193,11 @@ pub(super) fn flatten(meta: &FileMeta) -> (Vec<Placed<'_>>, BTreeSet<usize>, BTr
             .iter()
             .map(|p| (p.offset, p.data.start..p.data.end, p.proof.as_ref()))
             .collect(),
+        FileMeta::Archive(f) => f
+            .parts
+            .iter()
+            .map(|p| (p.offset, p.data.start..p.data.end, p.proof.as_ref()))
+            .collect(),
     };
     let (mut all, mut missing, mut corrupt) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
     for (part, (start, data, proof)) in parts(meta).into_iter().zip(starts) {
@@ -216,6 +221,7 @@ fn parts(meta: &FileMeta) -> Vec<&Segments> {
     match meta {
         FileMeta::Nzb(f) => vec![&f.segments],
         FileMeta::Multipart(f) => f.parts.iter().map(|p| &p.segments).collect(),
+        FileMeta::Archive(f) => f.parts.iter().map(|p| &p.segments).collect(),
     }
 }
 
@@ -224,6 +230,7 @@ fn store(meta: &mut FileMeta, missing: &BTreeSet<usize>, corrupt: &BTreeSet<usiz
     let parts: Vec<&mut Segments> = match meta {
         FileMeta::Nzb(f) => vec![&mut f.segments],
         FileMeta::Multipart(f) => f.parts.iter_mut().map(|p| &mut p.segments).collect(),
+        FileMeta::Archive(f) => f.parts.iter_mut().map(|p| &mut p.segments).collect(),
     };
     let mut base = 0;
     for part in parts {
