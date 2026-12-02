@@ -13,6 +13,7 @@ pub mod failover;
 mod fetch;
 mod files;
 mod handoff;
+pub mod health_scan;
 pub mod healthcheck;
 pub mod instance;
 mod library;

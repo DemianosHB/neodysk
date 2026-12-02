@@ -1473,6 +1473,32 @@ impl Db {
         rows.into_iter().map(Item::try_from).collect()
     }
 
+    /// Up to `limit` files with stored metadata whose id sorts after `start`, by id —
+    /// the paging of a library-wide availability scan.
+    pub async fn scannable_files(&self, start: ItemId, limit: i64) -> Result<Vec<Item>, Error> {
+        let sql = select_items!(
+            "WHERE id > $1 AND kind <> $2 AND meta_blob IS NOT NULL ORDER BY id LIMIT $3"
+        );
+        let rows: Vec<ItemRow> = on!(self, pool => sqlx::query_as(sql)
+            .bind(start.0)
+            .bind(ItemKind::Directory as i16)
+            .bind(limit)
+            .fetch_all(pool)
+            .await?);
+        rows.into_iter().map(Item::try_from).collect()
+    }
+
+    /// How many files with stored metadata the library has, as a scan's progress total.
+    pub async fn scannable_count(&self) -> Result<u64, Error> {
+        let count: i64 = on!(self, pool => sqlx::query_scalar(
+            "SELECT COUNT(*) FROM items WHERE kind <> $1 AND meta_blob IS NOT NULL"
+        )
+        .bind(ItemKind::Directory as i16)
+        .fetch_one(pool)
+        .await?);
+        Ok(count.cast_unsigned())
+    }
+
     /// Children of `parent` that are the directory of a completed download, by name.
     pub async fn completed_dirs(&self, parent: ItemId) -> Result<Vec<Item>, Error> {
         let sql = select_items!(
