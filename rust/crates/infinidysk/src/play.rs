@@ -19,8 +19,12 @@
 //! (`stream_direct` + `Vfs::open_adhoc`), so playback starts after the first segments.
 //! Archive-packed releases get their RAR/7z headers inspected on the fly and a stored video
 //! member streams without queueing; compressed/encrypted archives fall back to the queue
-//! path, which `queue` mode always uses. Every fallback reason is logged at `debug` level
-//! under the `infinidysk::play` target. Direct streams keep the queue path's failure
+//! path, which `queue` mode always uses. Fallback reasons are logged at `debug` level
+//! under the `infinidysk::play` target, except an archive inspection that times out or
+//! fails, which logs at `info` with the cap, the remaining play budget and the declared
+//! NZB size. The inspection cap is `play.archive-inspect-timeout-seconds` plus
+//! `play.archive-inspect-timeout-seconds-per-gb` per declared GB, and never outlives the
+//! play request's total budget. Direct streams keep the queue path's failure
 //! handling: a 503 head marks the candidate failed and the batch tries the next one, a
 //! stalled read triggers `grab.stall-failover-*` via the session watch, and release failure
 //! at all providers swaps the open stream mid-stream (#61) through the in-memory `DirectLink`.
@@ -42,7 +46,7 @@ use serde::Serialize;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
-use tracing::debug;
+use tracing::{debug, info};
 
 use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments};
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
@@ -849,7 +853,8 @@ async fn leader_body(
         };
         // Fork `play.stream-mode = direct`: stream on demand instead of queueing.
         if play.stream_mode() == "direct"
-            && let Some(response) = stream_direct(state, &single, req, entry, settings).await
+            && let Some(response) =
+                stream_direct(state, &single, req, entry, settings, deadline, &total_ct).await
         {
             record_attempt(
                 state,
@@ -1364,7 +1369,7 @@ async fn run_batch(
             // without a streamable video file falls back to the queue commit.
             let mut streamed = false;
             let (action, reason, nzo) = if settings.play.stream_mode() == "direct" {
-                match stream_direct(state, &best, req, entry, settings).await {
+                match stream_direct(state, &best, req, entry, settings, deadline, total_ct).await {
                     Some(response) if response.status() != StatusCode::SERVICE_UNAVAILABLE => {
                         streamed = true;
                         (Some(response), CommitReason::Completed, None)
@@ -2053,8 +2058,8 @@ async fn commit(
 /// First body chunk read before the status line, so an unservable head yields a
 /// retryable 503 instead of a cut-short body (same as the `WebDAV` GET path).
 const FIRST_CHUNK: u64 = 64 * 1024;
-/// Cap for inspecting archive headers of an archive-packed release in direct mode.
-const ARCHIVE_INSPECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Decimal GB in bytes; sizes are decimal per project rules.
+const GB: u64 = 1_000_000_000;
 
 /// Fork `play.stream-mode = direct`: serve the winning candidate's video straight from
 /// Usenet over the play URL, without queueing a download first. Returns `None` when
@@ -2066,6 +2071,8 @@ async fn stream_direct(
     req: &DirectReq<'_>,
     entry: &Entry,
     settings: &Settings,
+    deadline: Instant,
+    total_ct: &CancellationToken,
 ) -> Option<Response> {
     let Some(bytes) = pv.nzb_bytes.as_deref() else {
         debug!(
@@ -2096,7 +2103,8 @@ async fn stream_direct(
             return None;
         }
     };
-    let (meta, name) = pick_stream_meta(state, pv, &doc, entry, settings).await?;
+    let (meta, name) =
+        pick_stream_meta(state, pv, &doc, entry, settings, deadline, total_ct).await?;
     let size = meta.size();
     if size == 0 {
         debug!(
@@ -2222,6 +2230,23 @@ async fn stream_direct(
     Some((status, out, body).into_response())
 }
 
+/// Total size the NZB declares for its segments (sum of per-segment `bytes`).
+fn nzb_declared_bytes(doc: &nzb::Nzb) -> u64 {
+    doc.files
+        .iter()
+        .flat_map(|f| &f.segments)
+        .fold(0u64, |acc, s| acc.saturating_add(u64::from(s.bytes)))
+}
+
+/// The archive inspect cap for an NZB of `declared_bytes`: the configured base plus the
+/// configured seconds per declared GB. The caller additionally bounds it by the remaining
+/// play budget, so inspection never exceeds `min(cap, remaining budget)`.
+fn archive_inspect_cap(settings: &Settings, declared_bytes: u64) -> Duration {
+    let base = u64::from(settings.play.archive_inspect_timeout_seconds());
+    let per_gb = u64::from(settings.play.archive_inspect_timeout_seconds_per_gb());
+    Duration::from_secs(base.saturating_add(per_gb.saturating_mul(declared_bytes / GB)))
+}
+
 /// What to stream for a candidate: a plain video file from the NZB, else the largest
 /// video member of an archive set whose headers are inspected on the fly. Only stored
 /// (uncompressed) archive members are streamable; compressed or encrypted ones make this
@@ -2232,6 +2257,8 @@ async fn pick_stream_meta(
     doc: &nzb::Nzb,
     entry: &Entry,
     settings: &Settings,
+    deadline: Instant,
+    total_ct: &CancellationToken,
 ) -> Option<(FileMeta, String)> {
     if let Some(file) = pick_stream_file(doc) {
         let name = file.name().to_owned();
@@ -2253,9 +2280,21 @@ async fn pick_stream_meta(
         check_percent: 0,
         ..Default::default()
     };
-    let inspected = match tokio::time::timeout(
-        ARCHIVE_INSPECT_TIMEOUT,
-        qimport::import(
+    let declared_bytes = nzb_declared_bytes(doc);
+    let cap = archive_inspect_cap(settings, declared_bytes);
+    let remaining_budget = || deadline.saturating_duration_since(Instant::now());
+    let inspected = tokio::select! {
+        () = total_ct.cancelled() => {
+            info!(
+                url = %pv.candidate.nzb_url,
+                timeout_s = cap.as_secs(),
+                remaining_budget_s = remaining_budget().as_secs(),
+                declared_bytes,
+                "play direct stream: archive inspection hit the total play budget; falling back to queue path"
+            );
+            return None;
+        }
+        res = tokio::time::timeout(cap, qimport::import(
             state.vfs.client(),
             doc,
             &pv.candidate.title,
@@ -2268,27 +2307,30 @@ async fn pick_stream_meta(
             None,
             None,
             false,
-        ),
-    )
-    .await
-    {
-        Err(_) => {
-            debug!(
-                url = %pv.candidate.nzb_url,
-                timeout_s = ARCHIVE_INSPECT_TIMEOUT.as_secs(),
-                "play direct stream: archive inspection timed out; falling back to queue path"
-            );
-            return None;
+        )) => match res {
+            Err(_) => {
+                info!(
+                    url = %pv.candidate.nzb_url,
+                    timeout_s = cap.as_secs(),
+                    remaining_budget_s = remaining_budget().as_secs(),
+                    declared_bytes,
+                    "play direct stream: archive inspection timed out; falling back to queue path"
+                );
+                return None;
+            }
+            Ok(Err(e)) => {
+                info!(
+                    url = %pv.candidate.nzb_url,
+                    error = %e,
+                    timeout_s = cap.as_secs(),
+                    remaining_budget_s = remaining_budget().as_secs(),
+                    declared_bytes,
+                    "play direct stream: archive inspection failed; falling back to queue path"
+                );
+                return None;
+            }
+            Ok(Ok(inspected)) => inspected,
         }
-        Ok(Err(e)) => {
-            debug!(
-                url = %pv.candidate.nzb_url,
-                error = %e,
-                "play direct stream: archive inspection failed; falling back to queue path"
-            );
-            return None;
-        }
-        Ok(Ok(inspected)) => inspected,
     };
     let outputs = match inspected {
         qimport::Imported::Files { outputs, .. } => outputs,
@@ -3095,6 +3137,86 @@ mod tests {
         );
         assert_eq!(format_age(jiff::SignedDuration::from_secs(3 * 3_600)), "3h");
         assert_eq!(format_age(jiff::SignedDuration::ZERO), "1m");
+    }
+
+    #[test]
+    fn archive_inspect_cap_scales_with_declared_size() {
+        let settings = Settings::default();
+        assert_eq!(
+            settings.play.archive_inspect_timeout_seconds(),
+            20,
+            "default base cap"
+        );
+        assert_eq!(
+            settings.play.archive_inspect_timeout_seconds_per_gb(),
+            2,
+            "default per-GB knob"
+        );
+        // Below 1 GB the cap is the flat base.
+        assert_eq!(
+            archive_inspect_cap(&settings, 999_999_999),
+            Duration::from_secs(20)
+        );
+        // Each declared GB adds the per-GB seconds; GB are decimal (10^9 bytes).
+        assert_eq!(
+            archive_inspect_cap(&settings, 10 * GB),
+            Duration::from_secs(40)
+        );
+        // The base and per-GB knobs clamp to their ranges.
+        let clamped = Settings {
+            play: crate::config::Play {
+                archive_inspect_timeout_seconds: 10_000,
+                archive_inspect_timeout_seconds_per_gb: 500,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(archive_inspect_cap(&clamped, GB).as_secs(), 600 + 60);
+        // Saturates instead of overflowing on absurd declared sizes.
+        assert_eq!(
+            archive_inspect_cap(&settings, u64::MAX),
+            Duration::from_secs(20u64.saturating_add(2u64.saturating_mul(u64::MAX / GB)))
+        );
+    }
+
+    #[test]
+    fn declared_bytes_sum_segments_saturating() {
+        let doc = nzb::Nzb {
+            meta: Vec::new(),
+            files: vec![
+                nzb::File {
+                    subject: "a".into(),
+                    date: None,
+                    segments: vec![
+                        nzb::Segment {
+                            id: "x".into(),
+                            bytes: 700_000_000,
+                            number: 1,
+                        },
+                        nzb::Segment {
+                            id: "y".into(),
+                            bytes: 700_000_000,
+                            number: 2,
+                        },
+                    ],
+                    gap: false,
+                },
+                nzb::File {
+                    subject: "b".into(),
+                    date: None,
+                    segments: vec![nzb::Segment {
+                        id: "z".into(),
+                        bytes: u32::MAX,
+                        number: 1,
+                    }],
+                    gap: false,
+                },
+            ],
+        };
+        assert_eq!(
+            nzb_declared_bytes(&doc),
+            1_400_000_000 + u64::from(u32::MAX)
+        );
     }
 
     #[test]

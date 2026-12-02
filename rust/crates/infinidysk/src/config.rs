@@ -285,6 +285,12 @@ pub struct Play {
     pub verify_sample_count: u32,
     /// v1 default 30, clamp 3..=180.
     pub total_budget_seconds: u32,
+    /// Cap for the on-the-fly archive header inspection in `direct` mode, default 20,
+    /// clamp 5..=600. Scales up with `archive_inspect_timeout_seconds_per_gb` and never
+    /// outlives `total_budget_seconds`.
+    pub archive_inspect_timeout_seconds: u32,
+    /// Extra archive inspect time per declared GB of the NZB, default 2, clamp 0..=60.
+    pub archive_inspect_timeout_seconds_per_gb: u32,
     /// v1 default 3, clamp 1..=30.
     pub hedge_delay_seconds: u32,
     /// v1 default 3, clamp 1..=10.
@@ -314,6 +320,8 @@ impl Default for Play {
             verify_mode: "none".to_owned(),
             verify_sample_count: 3,
             total_budget_seconds: 30,
+            archive_inspect_timeout_seconds: 20,
+            archive_inspect_timeout_seconds_per_gb: 2,
             hedge_delay_seconds: 3,
             max_candidates: 3,
             max_attempts: 10,
@@ -350,6 +358,14 @@ impl Play {
     #[must_use]
     pub fn total_budget_seconds(&self) -> u32 {
         self.total_budget_seconds.clamp(3, 180)
+    }
+    #[must_use]
+    pub fn archive_inspect_timeout_seconds(&self) -> u32 {
+        self.archive_inspect_timeout_seconds.clamp(5, 600)
+    }
+    #[must_use]
+    pub fn archive_inspect_timeout_seconds_per_gb(&self) -> u32 {
+        self.archive_inspect_timeout_seconds_per_gb.clamp(0, 60)
     }
     #[must_use]
     pub fn hedge_delay_seconds(&self) -> u32 {

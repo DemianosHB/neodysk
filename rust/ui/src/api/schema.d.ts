@@ -3816,6 +3816,20 @@ export interface components {
         Play: {
             /**
              * Format: int32
+             * @description Cap for the on-the-fly archive header inspection in `direct` mode, default 20,
+             *     clamp 5..=600. Scales up with `archive_inspect_timeout_seconds_per_gb` and never
+             *     outlives `total_budget_seconds`.
+             * @default 20
+             */
+            archiveInspectTimeoutSeconds: number;
+            /**
+             * Format: int32
+             * @description Extra archive inspect time per declared GB of the NZB, default 2, clamp 0..=60.
+             * @default 2
+             */
+            archiveInspectTimeoutSecondsPerGb: number;
+            /**
+             * Format: int32
              * @description v1 default 5 min, clamp 1..=1440.
              * @default 5
              */
@@ -5150,6 +5164,8 @@ export interface components {
             /**
              * @description v1 `play.*` — play/failover path.
              * @default {
+             *       "archiveInspectTimeoutSeconds": 20,
+             *       "archiveInspectTimeoutSecondsPerGb": 2,
              *       "candidateNegativeCacheMinutes": 5,
              *       "excludePatterns": "",
              *       "hedgeDelaySeconds": 3,
