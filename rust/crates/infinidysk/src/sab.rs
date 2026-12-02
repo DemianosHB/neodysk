@@ -736,10 +736,8 @@ async fn delete_queue(state: &Sab, p: &Params) -> Result<Value, Fail> {
     } else {
         job_ids(p.values())
     };
-    // Removing the job being imported cancels the attempt: the queue service watches the
-    // queue and stops the import, so its result is not dropped silently after a full download.
     for id in ids {
-        db.remove_job(id).await?;
+        state.queue.remove_job(id).await?;
     }
     Ok(json!({ "status": true, "error": null }))
 }
