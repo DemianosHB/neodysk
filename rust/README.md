@@ -129,6 +129,7 @@ Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 - Optional process-wide SOCKS5 outbound proxy for NNTP, indexer and NZB-fetch traffic, with a bypass list — **Settings → Network** (`proxy.socks5`, `proxy.socks5_bypass`), or via `INFINIDYSK__PROXY__SOCKS5` / `INFINIDYSK__PROXY__SOCKS5_BYPASS`
 - Health checks with media analysis, replacement through the Arr, and PAR2 repair as an experiment
 - Arr queue management, webhooks and a daily library reconciliation
+- Outbound notifications to Gotify, ntfy or any webhook receiver for health, repair, watchtower and import events — **Settings → Notifications** (`notifications.webhooks`), or via `INFINIDYSK__NOTIFICATIONS__*`
 - SQLite and PostgreSQL, with a move from SQLite to PostgreSQL in the UI
 - Accounts, single sign-on (OIDC) and optional sign-in bypass for local networks
 - Backup and restore for SQLite, scheduled maintenance jobs and Prometheus metrics

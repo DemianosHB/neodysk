@@ -1,0 +1,313 @@
+//! Loopback delivery tests for the outbound notifier (`notifications.webhooks`):
+//! payload shape, HMAC signature, secret-free bodies, SSRF refusals and the
+//! event-bus dispatch. These live under `tests/` so the `CodeQL` test-fixture
+//! exclusions apply (the loopback URLs and test secrets are intentional).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use infinidysk::config::{ConfigStore, Notifications, Secret, Settings, Webhook, WebhookFormat};
+use infinidysk::notifications::{EventKind, Notifier};
+use infinidysk_db::Db;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
+
+/// Serves one request on a loopback port, returning the port and a handle for the
+/// received request head and body.
+async fn receiver() -> (u16, tokio::task::JoinHandle<(String, Vec<u8>)>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener");
+    let port = listener.local_addr().expect("local addr").port();
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            socket.read_exact(&mut byte).await.expect("read head");
+            head.push(byte[0]);
+            if head.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let head = String::from_utf8_lossy(&head).into_owned();
+        let length = head
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        let mut body = vec![0u8; length];
+        socket.read_exact(&mut body).await.expect("read body");
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+            .await;
+        (head, body)
+    });
+    (port, handle)
+}
+
+/// A notifier over an in-memory db whose settings allow private fetch targets (the
+/// loopback receivers are private) and carry `webhooks`.
+async fn notifier(webhooks: Vec<Webhook>) -> Arc<Notifier> {
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    let mut store = ConfigStore::load(db.clone(), std::iter::empty())
+        .await
+        .expect("store");
+    let mut settings = Settings::default();
+    settings.network.fetch_allow_private = true;
+    settings.notifications = Notifications { webhooks };
+    store.save(settings).await.expect("save settings");
+    Arc::new(Notifier::new(Arc::new(RwLock::new(store)), db).expect("notifier"))
+}
+
+fn webhook(
+    id: &str,
+    port: u16,
+    format: WebhookFormat,
+    secret: Option<&str>,
+    events: &[EventKind],
+) -> Webhook {
+    Webhook {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        url: format!("http://127.0.0.1:{port}/hook"),
+        format,
+        enabled: true,
+        events: events.to_vec(),
+        secret: secret.map(|s| Secret(s.to_owned())),
+    }
+}
+
+fn header(head: &str, name: &str) -> Option<String> {
+    head.lines().find_map(|l| {
+        l.to_ascii_lowercase()
+            .strip_prefix(name)
+            .map(|v| v.trim().to_owned())
+    })
+}
+
+fn expected_signature(secret: &str, body: &[u8]) -> String {
+    use std::fmt::Write as _;
+    type HmacSha256 = Hmac<sha2::Sha256>;
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key length");
+    mac.update(body);
+    let mut out = String::from("sha256=");
+    for byte in mac.finalize().into_bytes() {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// A loopback delivery carries the documented payload shape and never the secret;
+/// with a secret set, the signature header verifies against the body.
+#[tokio::test]
+async fn loopback_delivery_has_payload_shape_and_signature() {
+    let (port, server) = receiver().await;
+    let secret = "test-signing-key";
+    let notifier = notifier(vec![webhook(
+        "hook-1",
+        port,
+        WebhookFormat::Generic,
+        Some(secret),
+        &[],
+    )])
+    .await;
+    notifier.test("hook-1").await.expect("delivery");
+    let (head, body) = server.await.expect("server");
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
+    assert_eq!(payload["event"], "health.repaired");
+    assert_eq!(payload["title"], "File repaired");
+    assert_eq!(
+        payload["message"],
+        "This is a test notification from neodysk."
+    );
+    assert!(payload["timestamp"].is_i64());
+    assert!(payload.get("item").is_none());
+    assert!(
+        !body.windows(secret.len()).any(|w| w == secret.as_bytes()),
+        "the secret must not appear in the payload"
+    );
+    let signature = header(&head, "x-signature:").expect("signature header");
+    assert_eq!(signature, expected_signature(secret, &body));
+}
+
+#[tokio::test]
+async fn loopback_delivery_without_secret_sends_no_signature() {
+    let (port, server) = receiver().await;
+    let notifier = notifier(vec![webhook(
+        "hook-1",
+        port,
+        WebhookFormat::Generic,
+        None,
+        &[],
+    )])
+    .await;
+    notifier.test("hook-1").await.expect("delivery");
+    let (head, body) = server.await.expect("server");
+    assert!(header(&head, "x-signature:").is_none());
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
+    assert_eq!(payload["event"], "health.repaired");
+}
+
+/// A refused endpoint yields a human-friendly reason, and the reason never contains
+/// the URL.
+#[tokio::test]
+async fn failed_delivery_reason_has_no_url() {
+    let notifier = notifier(vec![webhook(
+        "hook-1",
+        1,
+        WebhookFormat::Generic,
+        None,
+        &[],
+    )])
+    .await;
+    let reason = notifier.test("hook-1").await.expect_err("refused");
+    assert!(
+        !reason.contains("127.0.0.1"),
+        "reason must not contain the URL: {reason}"
+    );
+}
+
+/// Link-local and metadata targets are refused even though this notifier allows
+/// private addresses, exactly like NZB fetches.
+#[tokio::test]
+async fn ssrf_refusals_apply_to_webhooks() {
+    for (id, url) in [
+        ("meta", "http://169.254.169.254/latest/meta-data"),
+        ("linklocal", "http://[fe80::1]/hook"),
+    ] {
+        let mut w = webhook(id, 1, WebhookFormat::Generic, None, &[]);
+        w.url = url.to_owned();
+        let notifier = notifier(vec![w]).await;
+        let reason = notifier.test(id).await.expect_err("refused");
+        assert!(
+            reason.contains("link-local") || reason.contains("local or private"),
+            "{reason}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ntfy_sends_plain_body_and_bearer_not_signature() {
+    let (port, server) = receiver().await;
+    let token = "test-ntfy-token";
+    let notifier = notifier(vec![webhook(
+        "hook-1",
+        port,
+        WebhookFormat::Ntfy,
+        Some(token),
+        &[],
+    )])
+    .await;
+    notifier.test("hook-1").await.expect("delivery");
+    let (head, body) = server.await.expect("server");
+    assert_eq!(
+        body,
+        b"File repaired: This is a test notification from neodysk.".to_vec()
+    );
+    assert_eq!(
+        header(&head, "authorization:").map(|v| v.to_ascii_lowercase()),
+        Some(format!("bearer {token}"))
+    );
+    assert!(header(&head, "x-signature:").is_none());
+}
+
+#[tokio::test]
+async fn gotify_sends_title_message_priority() {
+    let (port, server) = receiver().await;
+    let notifier = notifier(vec![webhook(
+        "hook-1",
+        port,
+        WebhookFormat::Gotify,
+        None,
+        &[],
+    )])
+    .await;
+    notifier.test("hook-1").await.expect("delivery");
+    let (_, body) = server.await.expect("server");
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
+    assert_eq!(payload["title"], "File repaired");
+    assert_eq!(
+        payload["message"],
+        "This is a test notification from neodysk."
+    );
+    assert_eq!(payload["priority"], 5);
+    assert!(payload.get("event").is_none());
+}
+
+/// An emitted event reaches the webhooks subscribed to it (empty list = all) and
+/// skips the others; the last delivery is recorded per webhook.
+#[tokio::test]
+async fn emit_dispatches_only_to_subscribed_webhooks() {
+    let (port_a, server_a) = receiver().await;
+    let (port_b, server_b) = receiver().await;
+    let notifier = notifier(vec![
+        webhook(
+            "a",
+            port_a,
+            WebhookFormat::Generic,
+            None,
+            &[EventKind::QueueImportFailed],
+        ),
+        webhook(
+            "b",
+            port_b,
+            WebhookFormat::Generic,
+            None,
+            &[EventKind::HealthFailed],
+        ),
+    ])
+    .await;
+    let cancel = CancellationToken::new();
+    let task = {
+        let notifier = Arc::clone(&notifier);
+        let cancel = cancel.clone();
+        tokio::spawn(async move { notifier.run(cancel).await })
+    };
+    // Let the run task subscribe to the bus before emitting.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    notifier.emit(
+        EventKind::QueueImportFailed,
+        "Import failed: provider timed out",
+        Some("job-42".to_owned()),
+    );
+    let (_, body) = tokio::time::timeout(Duration::from_secs(5), server_a)
+        .await
+        .expect("subscribed webhook got the event")
+        .expect("server");
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
+    assert_eq!(payload["event"], "queue.import.failed");
+    assert_eq!(payload["item"], "job-42");
+    // The unsubscribed webhook got nothing.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), server_b)
+            .await
+            .is_err(),
+        "unsubscribed webhook must stay silent"
+    );
+    cancel.cancel();
+    task.abort();
+    // The delivery is recorded per webhook.
+    let status = notifier.status().await;
+    let a = status
+        .iter()
+        .find(|s| s.webhook.id == "a")
+        .expect("a listed");
+    let last = a.last.as_ref().expect("a has a delivery");
+    assert!(last.ok);
+    assert!(
+        status
+            .iter()
+            .find(|s| s.webhook.id == "b")
+            .expect("b listed")
+            .last
+            .is_none()
+    );
+}

@@ -21,8 +21,8 @@ use infinidysk_nntp::{
     Articles, Bandwidth, Client, Connections, Credentials, Downloads, Endpoint, Pool, PoolConfig,
     Provider, TlsMode, Workload,
 };
-use infinidysk_queue::Queue;
 use infinidysk_queue::import::{self, Output, Verifier};
+use infinidysk_queue::{Queue, QueueEvent};
 use infinidysk_stream::{Budget, Cache, CacheConfig, DiskConfig, Fault};
 use infinidysk_vfs::{ReadVersion, Tracing, Vfs};
 use infinidysk_webdav::{Access, Auth as DavAuth, WebDav};
@@ -592,6 +592,39 @@ pub async fn serve(
         handoff: Arc::clone(&handoff),
     };
     let config = Arc::new(RwLock::new(store));
+    let notifier = Arc::new(
+        crate::notifications::Notifier::new(Arc::clone(&config), db.clone())
+            .context("setting up notifications")?,
+    );
+    repairs.set_notifier(Arc::clone(&notifier));
+    queue.set_events({
+        let notifier = Arc::clone(&notifier);
+        Arc::new(move |event| match event {
+            QueueEvent::ImportFailed { job, reason } => notifier.emit(
+                crate::notifications::EventKind::QueueImportFailed,
+                format!("Import failed: {reason}"),
+                Some(job.to_string()),
+            ),
+        })
+    });
+    health.set_events({
+        let notifier = Arc::clone(&notifier);
+        Arc::new(move |event| {
+            use infinidysk_health::HealthEvent;
+            match event {
+                HealthEvent::Failed { item, reason } => notifier.emit(
+                    crate::notifications::EventKind::HealthFailed,
+                    format!("Health check failed: {reason}"),
+                    Some(item.to_string()),
+                ),
+                HealthEvent::Repaired { item } => notifier.emit(
+                    crate::notifications::EventKind::HealthRepaired,
+                    "A broken file was replaced.".to_owned(),
+                    Some(item.to_string()),
+                ),
+            }
+        })
+    });
     let auth = Arc::new(
         Auth::load(db.clone(), Arc::clone(&config))
             .await
@@ -666,6 +699,7 @@ pub async fn serve(
         Arc::clone(&search),
         Arc::clone(&preflight),
         Arc::clone(&warden),
+        Arc::clone(&notifier),
     )
     .await;
     let watchtower_task = tokio::spawn({
@@ -849,6 +883,11 @@ pub async fn serve(
         let cancel = cancel.clone();
         tokio::spawn(async move { updates.run(cancel).await })
     };
+    let notifier_task = {
+        let notifier = Arc::clone(&notifier);
+        let cancel = cancel.clone();
+        tokio::spawn(async move { notifier.run(cancel).await })
+    };
     let database = crate::database::Migrator::new(
         db.clone(),
         boot,
@@ -878,6 +917,7 @@ pub async fn serve(
         maintenance,
         backups,
         updates,
+        notifier,
         database: Arc::clone(&database),
         leftovers: Arc::new(crate::upgrade::leftovers::Leftovers::new(
             boot.config_dir.clone(),
@@ -942,6 +982,7 @@ pub async fn serve(
     library_task.abort();
     maintenance_task.abort();
     update_task.abort();
+    notifier_task.abort();
     warm_task.abort();
     optimize_task.abort();
     prowlarr_sync_task.abort();

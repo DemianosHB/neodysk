@@ -21,6 +21,7 @@ mod listener;
 pub mod logs;
 mod maintenance;
 pub mod metrics;
+pub mod notifications;
 pub mod nzb_fetch;
 mod oidc;
 pub mod play;

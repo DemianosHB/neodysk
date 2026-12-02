@@ -393,4 +393,7 @@ export type ForkDoc = {
     stallFailoverWindowSeconds: number;
     stallFailoverCeilingSeconds: number;
   };
+  notifications: {
+    webhooks: import("./notifications").NotificationWebhook[];
+  };
 };

@@ -56,6 +56,10 @@ jobs:
           # here; CodeQL CLI errors with "Rust does not support the manual
           # build mode ... instead: none", so analyze buildless.
           build-mode: none
+          # Excludes test-fixture paths and the hard-coded-cryptographic-value
+          # query, whose only findings here are test fixtures (real secrets are
+          # covered by the gitleaks secret scan).
+          config-file: .github/codeql/codeql-config.yml
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

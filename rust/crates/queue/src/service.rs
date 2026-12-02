@@ -148,6 +148,8 @@ pub struct Queue {
     rules: Mutex<Arc<import::Rules>>,
     handoff: OnceLock<Arc<dyn HandoffWriter>>,
     verifier: OnceLock<Arc<dyn Verifier>>,
+    /// Outbound event callback (user notifications); set once, before [`Queue::run`].
+    events: OnceLock<Arc<dyn Fn(QueueEvent) + Send + Sync>>,
     par2: AtomicBool,
     /// An inspection is running; one at a time.
     inspecting: AtomicBool,
@@ -228,6 +230,14 @@ const RETRIED: usize = 2;
 const BYTES: usize = 3;
 const IMPORT_MS: usize = 4;
 
+/// A queue occurrence an outbound notifier may care about. Carries ids, never
+/// release names or credentials.
+#[derive(Clone, Debug)]
+pub enum QueueEvent {
+    /// The job moved to failed history with `reason`.
+    ImportFailed { job: JobId, reason: String },
+}
+
 enum Outcome {
     Done {
         outputs: Vec<Output>,
@@ -291,6 +301,7 @@ impl Queue {
             rules: Mutex::default(),
             handoff: OnceLock::new(),
             verifier: OnceLock::new(),
+            events: OnceLock::new(),
             par2: AtomicBool::new(false),
             inspecting: AtomicBool::new(false),
         }
@@ -319,6 +330,13 @@ impl Queue {
     /// `verifier`. Set once, before [`Queue::run`].
     pub fn set_verifier(&self, verifier: Arc<dyn Verifier>) {
         let _ = self.verifier.set(verifier);
+    }
+
+    /// Calls `on_event` for queue occurrences (e.g. import failures) that outbound
+    /// notifiers may care about; without one, nothing is sent. Set once, before
+    /// [`Queue::run`].
+    pub fn set_events(&self, on_event: Arc<dyn Fn(QueueEvent) + Send + Sync>) {
+        let _ = self.events.set(on_event);
     }
 
     /// Overrides how long an attempt may go without progress, for tests.
@@ -768,6 +786,12 @@ impl Queue {
     /// Moves `job` to failed history; the caller holds `serial`.
     async fn fail(&self, job: &QueueEntry, started: Instant, reason: String) -> Result<(), Error> {
         tracing::warn!(job = %job.id, %reason, "import failed");
+        if let Some(on_event) = self.events.get() {
+            on_event(QueueEvent::ImportFailed {
+                job: job.id,
+                reason: reason.clone(),
+            });
+        }
         let history = history(job, started, JobStatus::Failed, Some(reason), None);
         if self.db.finish_job(&history, &[], &[], &[], &[]).await? {
             self.count(FAILED, 1);

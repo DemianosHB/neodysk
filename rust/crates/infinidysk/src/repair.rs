@@ -28,9 +28,31 @@ pub struct Repairs {
     lifecycle: Arc<tokio::sync::Mutex<()>>,
     known: Mutex<Known>,
     refresh: Arc<tokio::sync::Mutex<()>>,
+    /// Outbound notifier for repair outcomes; set once after startup.
+    notifier: Mutex<Option<Arc<crate::notifications::Notifier>>>,
     /// Held by tests to stop the worker before its next cancellation poll.
     #[cfg(test)]
     poll_gate: tokio::sync::Mutex<()>,
+}
+
+impl Repairs {
+    /// Publishes repair outcomes on `notifier`; without one, nothing is sent.
+    pub fn set_notifier(&self, notifier: Arc<crate::notifications::Notifier>) {
+        *self.notifier.lock().unwrap_or_else(PoisonError::into_inner) = Some(notifier);
+    }
+
+    /// One repair outcome worth notifying about; best-effort, never blocks repair.
+    pub(crate) fn notify(
+        &self,
+        kind: crate::notifications::EventKind,
+        message: String,
+        item: Option<String>,
+    ) {
+        let guard = self.notifier.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(notifier) = guard.as_ref() {
+            notifier.emit(kind, message, item);
+        }
+    }
 }
 
 /// Install once per client; publishers must retain this same service/store owner.
@@ -43,6 +65,7 @@ pub fn install(client: &Client, db: Db, path: PathBuf) -> Arc<Repairs> {
         lifecycle: Arc::new(tokio::sync::Mutex::new(())),
         known: Mutex::new(None),
         refresh: Arc::new(tokio::sync::Mutex::new(())),
+        notifier: Mutex::new(None),
         #[cfg(test)]
         poll_gate: tokio::sync::Mutex::new(()),
     });
