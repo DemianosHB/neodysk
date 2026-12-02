@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
-use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, JobId, blob, media};
+use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, JobId, blob, media, name::fold};
 use infinidysk_db::{
     Change, Db, FirstCheck, Handoff, HistoryEntry, Item, JobStatus, QueueEntry, now_ms,
 };
@@ -1168,7 +1168,7 @@ fn tree(
         };
         let mut parent = 0;
         for depth in 1..=parents.len() {
-            let key: Vec<String> = parents[..depth].iter().map(|p| p.to_lowercase()).collect();
+            let key: Vec<String> = parents[..depth].iter().map(|p| fold(p)).collect();
             parent = if let Some(&at) = dirs.get(&key) {
                 at
             } else {
