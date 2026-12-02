@@ -94,6 +94,34 @@ tree, so `stream_direct` registers the content-group link in memory (`Failover::
   process umask decides (1.x behavior, instead of the 2.x `0644`/`0755` regression), and
   the optional `imports.handoff_permissions` (3-4 octal digits, e.g. `"2775"`) chmods them
   exactly, whatever the umask. SAB clients see it as `misc.permissions` in `get_config`.
+- [infinidysk#2004](https://github.com/infinidysk/infinidysk/issues/2004) — STRM files and
+  symlinks carried over from a 1.x import are tied to their download history
+  (`handoff_files.job_id`), so cleanup removes them with the job's history row instead of
+  only when the file is gone. A one-time startup pass (`upgrade.handoff_jobs`) re-ties
+  handoffs an earlier build recorded without a job.
+- [infinidysk#2005](https://github.com/infinidysk/infinidysk/issues/2005) — deleting a queue
+  job that is downloading cancels the import at once (per-job `CancellationToken`), dropping
+  its downloads and freeing its slot, instead of letting it run to the end and discard the
+  result.
+- [infinidysk#2006](https://github.com/infinidysk/infinidysk/issues/2006) — the count of STRM
+  files still using the 1.x link form is saved once more at shutdown, so a restart no longer
+  resets it and the old form retires on schedule.
+- [infinidysk#2010](https://github.com/infinidysk/infinidysk/issues/2010) — case-insensitive
+  file search, name sorting and sibling-name checks fold names in Rust (full Unicode
+  folding), identical on SQLite and PostgreSQL; folded columns (`*_folded`, migration 0022)
+  are backfilled at startup.
+- [infinidysk#2012](https://github.com/infinidysk/infinidysk/issues/2012) — due confirming
+  re-checks of suspect files rank with due repairs and hidden follow-ups, before new imports.
+- [infinidysk#2013](https://github.com/infinidysk/infinidysk/issues/2013) — Explorer file
+  details stay readable on narrow screens (long paths and health messages wrap instead of
+  being cut off).
+- [infinidysk#2039](https://github.com/infinidysk/infinidysk/issues/2039) /
+  [infinidysk#2041](https://github.com/infinidysk/infinidysk/issues/2041) — dependency bumps:
+  `lucide-react` 1.84.0 in `ui/`, `ipnet` 2.12.3.
+- [infinidysk#2001](https://github.com/infinidysk/infinidysk/issues/2001) — repeated wrong
+  passwords slow down sign-in from that client: already implemented in this fork
+  (`LoginThrottle` in `crates/infinidysk/src/auth.rs`: per-client progressive lockout, global
+  lockout, HTTP 429 with `Retry-After`), no port needed.
 
 ## v1 config key → Rust setting mapping
 
