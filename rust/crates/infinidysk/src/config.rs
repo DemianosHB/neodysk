@@ -658,9 +658,67 @@ pub struct Settings {
     pub warden: Warden,
     /// v1 `watchtower.*` — automatic grabs.
     pub watchtower: Watchtower,
+    /// Outbound notification webhooks (`notifications.webhooks`), with env overrides
+    /// `INFINIDYSK__NOTIFICATIONS__*`.
+    pub notifications: Notifications,
     /// Experiments switched on, by name; they apply after a restart.
     #[serde(deserialize_with = "known_experiments")]
     pub experiments: Vec<String>,
+}
+
+/// Outbound notification endpoints. Empty by default: nothing is sent until a webhook
+/// is configured.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct Notifications {
+    pub webhooks: Vec<Webhook>,
+}
+
+/// One outbound notification endpoint and the events it is subscribed to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct Webhook {
+    /// Stable id, generated when the webhook is added; used to match delivery status.
+    pub id: String,
+    /// Free-form label shown in the UI.
+    pub name: String,
+    /// Endpoint URL. For `gotify` the message URL including its token, for `ntfy` the
+    /// topic URL; a `secret` is never put in the URL.
+    pub url: String,
+    pub format: WebhookFormat,
+    pub enabled: bool,
+    /// Events this webhook receives; empty means all events.
+    pub events: Vec<crate::notifications::EventKind>,
+    /// Signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for `ntfy`
+    /// it is sent as `Authorization: Bearer`. Never included in payloads or logs.
+    pub secret: Option<Secret>,
+}
+
+impl Default for Webhook {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            url: String::new(),
+            format: WebhookFormat::default(),
+            enabled: true,
+            events: Vec::new(),
+            secret: None,
+        }
+    }
+}
+
+/// The payload shape a webhook endpoint expects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WebhookFormat {
+    /// A generic JSON receiver: `{event, title, message, timestamp, item?}`.
+    #[default]
+    Generic,
+    /// A Gotify `message` endpoint: `{title, message, priority}`.
+    Gotify,
+    /// An ntfy topic: the message as plain text with a `Title` header.
+    Ntfy,
 }
 
 /// An unfinished change users may switch on while it is measured.
@@ -1817,6 +1875,11 @@ impl Settings {
         for a in &mut out.arr_instances {
             a.api_key = a.api_key.masked();
         }
+        for w in &mut out.notifications.webhooks {
+            if let Some(secret) = &mut w.secret {
+                *secret = secret.masked();
+            }
+        }
         out
     }
 
@@ -1843,6 +1906,15 @@ impl Settings {
         for a in &mut self.arr_instances {
             if let Some(c) = current.arr_instances.iter().find(|c| c.id == a.id) {
                 a.api_key.restore(&c.api_key);
+            }
+        }
+        for w in &mut self.notifications.webhooks {
+            if let (Some(secret), Some(c)) = (
+                &mut w.secret,
+                current.notifications.webhooks.iter().find(|c| c.id == w.id),
+            ) && let Some(current) = &c.secret
+            {
+                secret.restore(current);
             }
         }
     }

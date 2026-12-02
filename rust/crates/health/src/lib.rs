@@ -65,6 +65,18 @@ const MERGE_ATTEMPTS: u32 = 3;
 /// adoption ran.
 pub const BACKFILLED_KEY: &str = "reconcile.linked_at";
 
+/// A health outcome an outbound notifier may care about.
+#[derive(Clone, Debug)]
+pub enum HealthEvent {
+    /// Nothing could repair the file automatically.
+    Failed { item: ItemId, reason: String },
+    /// A replacement arrived and the broken file was deleted.
+    Repaired { item: ItemId },
+}
+
+/// The outbound event callback [`Health::set_events`] installs.
+pub type EventHook = Arc<dyn Fn(HealthEvent) + Send + Sync>;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("health storage failed")]
@@ -146,6 +158,8 @@ pub struct Health {
     streaming: Arc<dyn Fn() -> bool + Send + Sync>,
     in_use: Box<dyn Fn(ItemId) -> bool + Send + Sync>,
     analyzer: Option<Analyzer>,
+    /// Outbound event callback (user notifications); `None` sends nothing.
+    events: Mutex<Option<EventHook>>,
     http: reqwest::Client,
     arr_wait: Duration,
     counters: [AtomicU64; 4],
@@ -209,6 +223,7 @@ impl Health {
             streaming: Arc::new(|| false),
             in_use: Box::new(|_| false),
             analyzer: None,
+            events: Mutex::new(None),
             http,
             arr_wait: ARR_WAIT,
             counters: Default::default(),
@@ -267,6 +282,21 @@ impl Health {
     /// Whether media analysis is available.
     pub const fn analyzes(&self) -> bool {
         self.analyzer.is_some()
+    }
+
+    /// Calls `on_event` for health outcomes (failures, repairs), for outbound user
+    /// notifications. Without one, nothing is sent.
+    pub fn set_events(&self, on_event: EventHook) {
+        *self.events.lock().unwrap_or_else(PoisonError::into_inner) = Some(on_event);
+    }
+
+    /// One health occurrence worth notifying about. Carries the item id, never the
+    /// path (which names the release) or any credential.
+    fn notify(&self, event: HealthEvent) {
+        let guard = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(on_event) = guard.as_ref() {
+            on_event(event);
+        }
     }
 
     pub fn stats(&self) -> Stats {
@@ -1409,6 +1439,14 @@ impl Health {
         repair: Repair,
         message: &str,
     ) -> Result<(), Error> {
+        match (result, repair) {
+            (_, Repair::ActionNeeded) => self.notify(HealthEvent::Failed {
+                item: item.id,
+                reason: message.to_owned(),
+            }),
+            (_, Repair::Replaced) => self.notify(HealthEvent::Repaired { item: item.id }),
+            _ => {}
+        }
         let check = HealthCheck {
             created_at: now_ms(),
             item_id: item.id,

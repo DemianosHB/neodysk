@@ -78,6 +78,8 @@ pub struct Admin {
     pub library: Arc<crate::library::Library>,
     pub maintenance: Arc<crate::maintenance::Maintenance>,
     pub backups: Arc<crate::backup::Backups>,
+    /// Delivers outbound notification webhooks; emitters publish on its bus.
+    pub notifier: Arc<crate::notifications::Notifier>,
     pub updates: Arc<crate::update::Updates>,
     pub database: Arc<crate::database::Migrator>,
     pub leftovers: Arc<upgrade::leftovers::Leftovers>,
@@ -140,6 +142,8 @@ pub struct Admin {
         files::delete_file,
         files::post_link,
         get_events,
+        crate::notifications::get_notifications,
+        crate::notifications::post_notification_test,
         get_status,
         release_notes::get_release_notes,
         post_restart,
@@ -321,6 +325,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/files/{id}/reads", get(metrics::get_file_reads))
         .route("/api/v1/links", post(files::post_link))
         .route("/api/v1/events", get(get_events))
+        .merge(crate::notifications::router())
         .route("/api/v1/status", get(get_status))
         .route(
             "/api/v1/release-notes",

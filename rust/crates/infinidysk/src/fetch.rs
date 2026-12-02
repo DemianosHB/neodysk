@@ -128,7 +128,7 @@ impl Fetcher {
 
 /// Refuses other schemes and literal addresses the policy refuses; names are checked
 /// when they resolve.
-fn allowed(url: &Url, policy: Policy) -> Result<(), String> {
+pub(crate) fn allowed(url: &Url, policy: Policy) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Only http and https URLs can be fetched.".to_owned());
     }
@@ -217,7 +217,7 @@ fn is_cgnat(v4: Ipv4Addr) -> bool {
 /// Resolves names and refuses the whole answer if any address is refused, so the
 /// connection only ever uses addresses checked here: the answer is pinned, a later
 /// rebind cannot change what we connect to.
-struct Guard {
+pub(crate) struct Guard {
     allow_private: bool,
 }
 
@@ -248,6 +248,19 @@ fn client(guard: Guard) -> Result<Client, reqwest::Error> {
         .redirect(redirect::Policy::none())
         .no_proxy()
         .dns_resolver(guard)
+        .build()
+}
+
+/// A POST client for outbound webhooks under the same SSRF policy as NZB fetches:
+/// no redirects, no proxy environment, and every resolved address passes [`Guard`].
+pub(crate) fn webhook_client(policy: Policy) -> Result<Client, reqwest::Error> {
+    Client::builder()
+        .user_agent(concat!("neodysk/", env!("CARGO_PKG_VERSION")))
+        .redirect(redirect::Policy::none())
+        .no_proxy()
+        .dns_resolver(Guard {
+            allow_private: policy.allow_private,
+        })
         .build()
 }
 

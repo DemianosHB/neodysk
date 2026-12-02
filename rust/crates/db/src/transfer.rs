@@ -82,6 +82,8 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     // v1-fork #63 (migration 0020): persisted search hits and play-token groups.
     ("indexer_api_hits", Key::One("id")),
     ("nzb_resolution_groups", Key::One("id")),
+    // Outbound notification delivery status (migration 0022).
+    ("notification_deliveries", Key::One("webhook_id")),
 ];
 
 /// Tables a foreign key points at. Their deletes run after every upsert.

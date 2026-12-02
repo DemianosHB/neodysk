@@ -23,6 +23,7 @@ mod backup;
 pub mod hits;
 pub mod legacy_repairs;
 pub mod metrics;
+pub mod notifications;
 pub mod play;
 pub mod repair;
 pub mod repair_jobs;

@@ -918,6 +918,8 @@ pub struct Watchtower {
     pub warden: Arc<Warden>,
     pub enumerator: ListSourceEnumerator,
     pub episodes: EpisodeEnumerator,
+    /// Outbound notifier for finds and grab failures.
+    pub notifier: Arc<crate::notifications::Notifier>,
     /// Daily resolve budget counter (day key, count).
     budget: Mutex<(i64, u32)>,
 }
@@ -931,6 +933,7 @@ pub async fn build(
     search: Arc<Search>,
     preflight: Arc<Orchestrator>,
     warden: Arc<Warden>,
+    notifier: Arc<crate::notifications::Notifier>,
 ) -> Arc<Watchtower> {
     let max_bytes = config
         .read()
@@ -947,6 +950,7 @@ pub async fn build(
         warden,
         enumerator: ListSourceEnumerator::new(max_bytes),
         episodes: EpisodeEnumerator::new(),
+        notifier,
         budget: Mutex::new((-1, 0)),
     })
 }
@@ -1978,6 +1982,11 @@ impl Watchtower {
             }
             let Some(bytes) = self.fetch_nzb(&s, c, ct).await else {
                 grabs += 1;
+                self.notifier.emit(
+                    crate::notifications::EventKind::WatchtowerGrabFailed,
+                    format!("Could not fetch the NZB for {} from its indexer.", c.title),
+                    Some(item.key.clone()),
+                );
                 continue;
             };
             grabs += 1;
@@ -2039,6 +2048,17 @@ impl Watchtower {
             } else {
                 "No healthy release found".to_owned()
             });
+            if !filtered.is_empty() {
+                self.notifier.emit(
+                    crate::notifications::EventKind::WatchtowerGrabFailed,
+                    format!(
+                        "No healthy release found for {} ({} candidates).",
+                        item.title,
+                        filtered.len()
+                    ),
+                    Some(item.key.clone()),
+                );
+            }
             item.next_check_at = Some(now + i64::from(wt.unavailable_retry_seconds()));
             item.updated_at = now;
             debug!(key = %item.key, candidates = filtered.len(), known_dead, verified_dead, timed_out, "watchtower: unavailable");
@@ -2068,6 +2088,16 @@ impl Watchtower {
                 Duration::from_secs(u64::from(s.preflight.ttl_seconds())),
             );
             info!(key = %item.key, title = %shortlist[0].title, size = shortlist[0].size, count = shortlist.len(), "watchtower: ready");
+            self.notifier.emit(
+                crate::notifications::EventKind::WatchtowerFound,
+                format!(
+                    "Found a verified release: {} ({} bytes, {} candidates).",
+                    shortlist[0].title,
+                    shortlist[0].size,
+                    shortlist.len()
+                ),
+                Some(item.key.clone()),
+            );
         }
         Ok(())
     }

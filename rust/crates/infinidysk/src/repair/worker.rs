@@ -364,11 +364,28 @@ impl Repairs {
             Outcome::Available(epoch) | Outcome::Damaged(epoch) => Some(epoch),
             _ => None,
         };
+        let repaired = matches!(outcome, Outcome::Repaired { .. });
         let Some(finish) = outcome.finish(job.attempts, now_ms()) else {
             return;
         };
         if failed {
             tracing::warn!(job = %job.id, reason = %finish.reason, "repair did not finish");
+        }
+        // Final outcomes only: a retried attempt re-emits when it settles.
+        if finish.retry.is_none() {
+            if repaired {
+                self.notify(
+                    crate::notifications::EventKind::Par2RepairSucceeded,
+                    "PAR2 repaired the file.".to_owned(),
+                    job.item_id.map(|id| id.to_string()),
+                );
+            } else if failed {
+                self.notify(
+                    crate::notifications::EventKind::Par2RepairFailed,
+                    format!("PAR2 repair failed: {}", finish.reason),
+                    job.item_id.map(|id| id.to_string()),
+                );
+            }
         }
         let claim = job.claim();
         loop {

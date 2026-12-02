@@ -22,6 +22,7 @@ import { BackupsPanel } from "../backups";
 import { IndexersPanel, ProfilesPanel, ProwlarrPanel, WatchtowerSettings } from "./fork-settings";
 import { GrabSettings, PlaySettings, PreflightSettings, RepairSettings, SearchSettings } from "./v1-behavior-settings";
 import { WardenPanel } from "./warden";
+import { NotificationsPanel } from "./notifications";
 import { MaintenancePanel } from "../maintenance";
 import { DatabasePanel } from "../database";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
@@ -136,64 +137,64 @@ const categories = [
     description: "Add neodysk to Sonarr, Radarr and the other Arrs as a SABnzbd client with these details",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "watchtower",
     title: "Watchtower",
-    description: "Automatic grabs: list sources, expanders, resolve and keep-fresh (v1-only feature)",
+    description: "Automatic grabs: list sources, expanders, resolve and keep-fresh",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "indexers",
     title: "Indexers",
-    description: "Newznab/Prowlarr indexers used by search and profiles (v1-only feature)",
+    description: "Newznab/Prowlarr indexers used by search and profiles",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "profiles",
     title: "Profiles",
-    description: "Token-addressable search profiles exposed as Stremio/Newznab adapters (v1-only feature)",
+    description: "Token-addressable search profiles exposed as Stremio/Newznab adapters",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "prowlarr",
     title: "Prowlarr",
-    description: "Pull-sync of indexers from a Prowlarr server (v1-only feature)",
+    description: "Pull-sync of indexers from a Prowlarr server",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "warden",
     title: "Warden",
-    description: "Dead-release list shared from remote sources; dead releases are hidden from results (v1-only feature)",
+    description: "Dead-release list shared from remote sources; dead releases are hidden from results",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "repair",
     title: "Repairs",
-    description: "Read-ahead repair window for active streams; PAR2 itself stays an experiment (v1-fork feature)",
+    description: "Read-ahead repair window for active streams; PAR2 itself stays an experiment",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "search",
     title: "Search",
-    description: "Exclude patterns and user agents for NZB retrieval and indexer search (v1-fork feature)",
+    description: "Exclude patterns and user agents for NZB retrieval and indexer search",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "preflight",
     title: "Preflight",
-    description: "Background verification of candidates before playback (v1-fork feature)",
+    description: "Background verification of candidates before playback",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "play",
     title: "Playback",
-    description: "Candidate selection, verification and stall handling during playback (v1-fork feature)",
+    description: "Candidate selection, verification and stall handling during playback",
   },
   {
-    group: "v1 fork",
+    group: "Extras",
     slug: "grab",
     title: "Stall failover",
-    description: "Fail over to the next candidate when the chosen one stalls during playback (v1-fork feature)",
+    description: "Fail over to the next candidate when the chosen one stalls during playback",
   },
   {
     group: "System",
@@ -218,6 +219,12 @@ const categories = [
     slug: "backups",
     title: "Backups",
     description: "Copies of the library database you can download, upload and restore",
+  },
+  {
+    group: "System",
+    slug: "notifications",
+    title: "Notifications",
+    description: "Outbound webhooks (Gotify, ntfy or any JSON receiver) for health, repair, watchtower and import events",
   },
   {
     group: "System",
@@ -720,6 +727,7 @@ export function Settings() {
           {category.slug === "profiles" && <ProfilesPanel title={category.title} description={category.description} />}
           {category.slug === "prowlarr" && <ProwlarrPanel title={category.title} description={category.description} />}
           {category.slug === "warden" && <WardenPanel title={category.title} description={category.description} />}
+          {category.slug === "notifications" && <NotificationsPanel title={category.title} description={category.description} />}
           {category.slug === "repair" && <RepairSettings title={category.title} description={category.description} />}
           {category.slug === "search" && <SearchSettings title={category.title} description={category.description} />}
           {category.slug === "preflight" && <PreflightSettings title={category.title} description={category.description} />}
