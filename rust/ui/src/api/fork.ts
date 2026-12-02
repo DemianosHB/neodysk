@@ -377,6 +377,8 @@ export type ForkDoc = {
     verifyMode: string;
     verifySampleCount: number;
     totalBudgetSeconds: number;
+    archiveInspectTimeoutSeconds: number;
+    archiveInspectTimeoutSecondsPerGb: number;
     hedgeDelaySeconds: number;
     maxCandidates: number;
     maxAttempts: number;

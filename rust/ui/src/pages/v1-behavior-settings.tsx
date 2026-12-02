@@ -196,7 +196,7 @@ export function PlaySettings({ title, description }: SectionProps) {
   const patch = (next: Partial<typeof p>) =>
     save.mutate({ ...view.settings, play: { ...p, ...next } }, { onError: (e) => toast.error((e as Error).message) });
   const num =
-    (key: "verifySampleCount" | "totalBudgetSeconds" | "hedgeDelaySeconds" | "maxCandidates" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours", min: number, max: number) =>
+    (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "hedgeDelaySeconds" | "maxCandidates" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours", min: number, max: number) =>
     (e: React.ChangeEvent<HTMLInputElement>) =>
       patch({ [key]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } as Partial<typeof p>);
   const numField = (id: string, path: string, label: string, hint: string, key: Parameters<typeof num>[0], min: number, max: number, value: number) => (
@@ -235,6 +235,8 @@ export function PlaySettings({ title, description }: SectionProps) {
       </Field>
       {numField("play-verify-samples", "play.verifySampleCount", "Body samples per candidate", "1–10, default 3.", "verifySampleCount", 1, 10, p.verifySampleCount)}
       {numField("play-budget", "play.totalBudgetSeconds", "Total time budget (seconds)", "3–180, default 30.", "totalBudgetSeconds", 3, 180, p.totalBudgetSeconds)}
+      {numField("play-inspect-timeout", "play.archiveInspectTimeoutSeconds", "Archive inspect timeout (seconds)", "Cap for inspecting archive headers of an archive-packed release in on-demand mode: 5–600, default 20. Never outlives the total time budget.", "archiveInspectTimeoutSeconds", 5, 600, p.archiveInspectTimeoutSeconds)}
+      {numField("play-inspect-per-gb", "play.archiveInspectTimeoutSecondsPerGb", "Archive inspect seconds per GB", "Extra inspect time per declared GB of the NZB: 0–60, default 2.", "archiveInspectTimeoutSecondsPerGb", 0, 60, p.archiveInspectTimeoutSecondsPerGb)}
       {numField("play-hedge", "play.hedgeDelaySeconds", "Hedge delay (seconds)", "Start a second candidate after this delay: 1–30, default 3.", "hedgeDelaySeconds", 1, 30, p.hedgeDelaySeconds)}
       {numField("play-max-candidates", "play.maxCandidates", "Max candidates", "1–200, default 10.", "maxCandidates", 1, 200, p.maxCandidates)}
       {numField("play-max-attempts", "play.maxAttempts", "Max attempts", "1–10, default 3.", "maxAttempts", 1, 10, p.maxAttempts)}
