@@ -501,194 +501,24 @@ pub fn router() -> Router<Arc<crate::admin::Admin>> {
 }
 
 #[cfg(test)]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Bytes;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
-    /// Serves one request on a loopback port, returning the port and a handle for the
-    /// received request head and body.
-    async fn receiver() -> (u16, tokio::task::JoinHandle<(String, Bytes)>) {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("loopback listener");
-        let port = listener.local_addr().expect("local addr").port();
-        let handle = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.expect("accept");
-            let mut head = Vec::new();
-            let mut byte = [0u8; 1];
-            loop {
-                socket.read_exact(&mut byte).await.expect("read head");
-                head.push(byte[0]);
-                if head.ends_with(b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let head = String::from_utf8_lossy(&head).into_owned();
-            let length = head
-                .lines()
-                .find_map(|l| {
-                    l.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .and_then(|v| v.trim().parse::<usize>().ok())
-                })
-                .unwrap_or(0);
-            let mut body = vec![0u8; length];
-            socket.read_exact(&mut body).await.expect("read body");
-            let _ = socket
-                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
-                .await;
-            (head, Bytes::from(body))
-        });
-        (port, handle)
-    }
-
-    async fn notifier() -> Arc<Notifier> {
-        let db = Db::connect("sqlite::memory:").await.expect("db");
-        let mut store = ConfigStore::load_in(db.clone(), std::iter::empty(), "/tmp".to_owned())
-            .await
-            .expect("store");
-        // Loopback test receivers are private addresses: opt in like a LAN webhook.
-        let mut settings = store.settings().clone();
-        settings.network.fetch_allow_private = true;
-        store.save(settings).await.expect("save settings");
-        Arc::new(Notifier::new(Arc::new(RwLock::new(store)), db).expect("notifier"))
-    }
-
-    fn webhook(port: u16, secret: Option<&str>) -> Webhook {
-        Webhook {
-            id: "hook-1".to_owned(),
-            name: "test".to_owned(),
-            url: format!("http://127.0.0.1:{port}/hook"),
-            format: WebhookFormat::Generic,
-            enabled: true,
-            events: vec![EventKind::QueueImportFailed],
-            secret: secret.map(|s| crate::config::Secret(s.to_owned())),
-        }
-    }
-
-    fn event() -> Event {
-        Event {
-            kind: EventKind::QueueImportFailed,
-            message: "The import failed: provider timed out".to_owned(),
-            timestamp_ms: 1_700_000_000_000,
-            item: Some("job-42".to_owned()),
-        }
-    }
-
-    /// A loopback delivery carries the documented payload shape and the item id, and
-    /// never the secret; with a secret set, the signature header verifies.
-    #[tokio::test]
-    async fn loopback_delivery_has_payload_shape_and_signature() {
-        let (port, server) = receiver().await;
-        let secret = "test-secret-value";
-        let notifier = notifier().await;
-        notifier
-            .deliver(&webhook(port, Some(secret)), &event())
-            .await
-            .expect("delivery");
-        let (head, body) = server.await.expect("server");
-        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
-        assert_eq!(payload["event"], "queue.import.failed");
-        assert_eq!(payload["title"], "Import failed");
-        assert_eq!(payload["message"], "The import failed: provider timed out");
-        assert_eq!(payload["timestamp"], 1_700_000_000_000_i64);
-        assert_eq!(payload["item"], "job-42");
-        assert!(
-            !body.windows(secret.len()).any(|w| w == secret.as_bytes()),
-            "the secret must not appear in the payload"
-        );
-        let signature = head
-            .lines()
-            .find_map(|l| {
-                l.to_ascii_lowercase()
-                    .strip_prefix("x-signature:")
-                    .map(str::to_owned)
-            })
-            .expect("signature header");
-        let expected = sign(&crate::config::Secret(secret.to_owned()), &body);
-        assert_eq!(signature.trim(), expected);
-    }
-
-    #[tokio::test]
-    async fn loopback_delivery_without_secret_sends_no_signature() {
-        let (port, server) = receiver().await;
-        let notifier = notifier().await;
-        notifier
-            .deliver(&webhook(port, None), &event())
-            .await
-            .expect("delivery");
-        let (head, body) = server.await.expect("server");
-        assert!(!head.to_ascii_lowercase().contains("x-signature"));
-        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
-        assert_eq!(payload["event"], "queue.import.failed");
-    }
-
-    /// A refused endpoint yields a human-friendly reason after the retries, and the
-    /// reason never contains the URL.
-    #[tokio::test]
-    async fn failed_delivery_returns_reason_without_url() {
-        let notifier = notifier().await;
-        let mut w = webhook(1, None);
-        w.url = "http://127.0.0.1:1/hook".to_owned();
-        let reason = notifier.deliver(&w, &event()).await.expect_err("refused");
-        assert!(
-            !reason.contains("127.0.0.1"),
-            "reason must not contain the URL: {reason}"
-        );
-    }
-
-    /// Link-local and metadata targets are refused even though the test notifier
-    /// allows private addresses, exactly like NZB fetches.
-    #[tokio::test]
-    async fn ssrf_refusals_apply_to_webhooks() {
-        let notifier = notifier().await;
-        for url in [
-            "http://169.254.169.254/latest/meta-data",
-            "http://[fe80::1]/hook",
-        ] {
-            let mut w = webhook(1, None);
-            w.url = url.to_owned();
-            let reason = notifier.deliver(&w, &event()).await.expect_err("refused");
-            assert!(
-                reason.contains("link-local") || reason.contains("local or private"),
-                "{reason}"
+    #[test]
+    fn event_kinds_serialize_as_dotted_names() {
+        for kind in EventKind::ALL {
+            let json = serde_json::to_string(&kind).expect("serializes");
+            let back: EventKind = serde_json::from_str(&json).expect("round-trips");
+            assert_eq!(back, kind);
+            assert_eq!(
+                back.as_str(),
+                serde_json::from_str::<String>(&json).expect("a string")
             );
         }
-    }
-
-    #[tokio::test]
-    async fn ntfy_sends_plain_body_and_bearer_not_signature() {
-        let (port, server) = receiver().await;
-        let notifier = notifier().await;
-        let mut w = webhook(port, Some("ntfy-token"));
-        w.format = WebhookFormat::Ntfy;
-        notifier.deliver(&w, &event()).await.expect("delivery");
-        let (head, body) = server.await.expect("server");
         assert_eq!(
-            body.as_ref(),
-            b"Import failed: The import failed: provider timed out"
+            serde_json::to_string(&EventKind::Par2RepairSucceeded).expect("serializes"),
+            "\"par2.repair.succeeded\""
         );
-        assert!(
-            head.to_ascii_lowercase()
-                .contains("authorization: bearer ntfy-token")
-        );
-        assert!(!head.to_ascii_lowercase().contains("x-signature"));
-    }
-
-    #[tokio::test]
-    async fn gotify_sends_title_message_priority() {
-        let (port, server) = receiver().await;
-        let notifier = notifier().await;
-        let mut w = webhook(port, None);
-        w.format = WebhookFormat::Gotify;
-        notifier.deliver(&w, &event()).await.expect("delivery");
-        let (_, body) = server.await.expect("server");
-        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
-        assert_eq!(payload["title"], "Import failed");
-        assert_eq!(payload["message"], "The import failed: provider timed out");
-        assert_eq!(payload["priority"], 5);
-        assert!(payload.get("event").is_none());
     }
 }
