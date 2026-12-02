@@ -1,0 +1,70 @@
+    Checking infinidysk-stream v0.0.0 (/workspace/github__DemianosHB__neodysk/rust/crates/stream)
+warning: temporary with significant `Drop` can be early dropped
+   --> crates/stream/src/gaps.rs:181:13
+    |
+180 |       pub(crate) fn posted_expect(&self, index: usize) -> Option<Expect> {
+    |  ________________________________________________________________________-
+181 | |         let state = self.lock();
+    | |             ^^^^^
+182 | |         if let Some(&(offset, len)) = state.posted.get(&index) {
+183 | |             return Some(Expect::exact(
+...   |
+198 | |         ))
+199 | |     }
+    | |_____- temporary `state` is currently being dropped at the end of its contained scope
+    |
+    = note: this might lead to unnecessary resource contention
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#significant_drop_tightening
+    = note: requested on the command line with `-W clippy::significant-drop-tightening`
+help: drop the temporary after the end of its last usage
+    |
+188 ~         let uniform = state.uniform?;
+189 +         drop(state);
+    |
+
+warning: temporary with significant `Drop` can be early dropped
+   --> crates/stream/src/gaps.rs:218:13
+    |
+217 |       pub(crate) fn size(&self, index: usize, claimed: u64) -> u64 {
+    |  __________________________________________________________________-
+218 | |         let state = self.lock();
+    | |             ^^^^^
+219 | |         let Some(uniform) = state.uniform else {
+220 | |             return claimed;
+...   |
+228 | |     }
+    | |_____- temporary `state` is currently being dropped at the end of its contained scope
+    |
+    = note: this might lead to unnecessary resource contention
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#significant_drop_tightening
+help: drop the temporary after the end of its last usage
+    |
+221 ~         };
+222 +         drop(state);
+    |
+
+warning: temporary with significant `Drop` can be early dropped
+   --> crates/stream/src/gaps.rs:232:13
+    |
+231 |       pub(crate) fn locate(&self, offset: u64) -> Option<usize> {
+    |  _______________________________________________________________-
+232 | |         let state = self.lock();
+    | |             ^^^^^
+233 | |         let uniform = state.uniform?;
+234 | |         if uniform.part_len == 0 {
+...   |
+237 | |         Some(usize::try_from(offset / uniform.part_len).unwrap_or(usize::MAX))
+238 | |     }
+    | |_____- temporary `state` is currently being dropped at the end of its contained scope
+    |
+    = note: this might lead to unnecessary resource contention
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#significant_drop_tightening
+help: drop the temporary after the end of its last usage
+    |
+233 ~         let uniform = state.uniform?;
+234 +         drop(state);
+    |
+
+warning: `infinidysk-stream` (lib) generated 3 warnings
+warning: `infinidysk-stream` (lib test) generated 3 warnings (3 duplicates)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.66s

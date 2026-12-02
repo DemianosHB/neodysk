@@ -33,16 +33,6 @@ struct Uniform {
     segments: usize,
 }
 
-/// What a provider quorum measured about an untrusted layout, adopted so segments are
-/// expected where they are posted.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Adopted {
-    /// The whole run is posted uniformly; every segment's geometry is rewritten.
-    Uniform(Uniform),
-    /// Only this segment's copy is known to be posted elsewhere.
-    Segment { offset: u64, len: u64 },
-}
-
 #[derive(Debug, Default)]
 pub struct Gaps {
     state: Mutex<State>,
@@ -144,14 +134,9 @@ impl Gaps {
     /// segment `index` of a run of `segments` articles. A multipart article whose part
     /// tiles its posted offset (part p at (p-1)*len), with as many parts as segments and
     /// a consistent file size, measures the whole run.
-    pub(crate) fn adopt(
-        &self,
-        index: usize,
-        placement: &Placement,
-        segments: usize,
-    ) -> Option<Adopted> {
+    pub(crate) fn adopt(&self, index: usize, placement: &Placement, segments: usize) -> bool {
         if !placement.quorum() {
-            return None;
+            return false;
         }
         let (offset, len) = (placement.offset, placement.decoded.unwrap_or(placement.len));
         let mut state = self.lock();
@@ -180,28 +165,30 @@ impl Gaps {
         });
         if let Some(uniform) = uniform {
             state.uniform = Some(uniform);
-            Some(Adopted::Uniform(uniform))
-        } else {
-            Some(Adopted::Segment { offset, len })
         }
+        true
     }
 
     /// The posted geometry a quorum measured for segment `index`, when adopted.
     pub(crate) fn posted(&self, index: usize) -> Option<(u64, u64)> {
-        self.lock().posted.get(&index).copied()
+        let state = self.lock();
+        state.posted.get(&index).copied()
     }
 
     /// The expectation for segment `index` once its posted geometry was adopted: the
     /// segment's own copy, or the run's uniform geometry.
     pub(crate) fn posted_expect(&self, index: usize) -> Option<Expect> {
         let state = self.lock();
-        if let Some(&(offset, len)) = state.posted.get(&index) {
+        let posted = state.posted.get(&index).copied();
+        let uniform = state.uniform;
+        drop(state);
+        if let Some((offset, len)) = posted {
             return Some(Expect::exact(
                 offset,
                 u32::try_from(len).unwrap_or(u32::MAX),
             ));
         }
-        let uniform = state.uniform?;
+        let uniform = uniform?;
         let offset = uniform.part_len * u64::try_from(index).unwrap_or(u64::MAX);
         let len = if index + 1 >= uniform.segments {
             uniform.file_size.saturating_sub(offset)
@@ -216,12 +203,14 @@ impl Gaps {
 
     /// The file's posted length once a quorum measured the whole run.
     pub(crate) fn posted_len(&self) -> Option<u64> {
-        self.lock().uniform.map(|uniform| uniform.file_size)
+        let state = self.lock();
+        state.uniform.map(|uniform| uniform.file_size)
     }
 
     /// The posted start of segment `index` once the run was measured uniformly.
     pub(crate) fn start(&self, index: usize) -> Option<u64> {
-        self.lock()
+        let state = self.lock();
+        state
             .uniform
             .map(|uniform| uniform.part_len * u64::try_from(index).unwrap_or(u64::MAX))
     }
@@ -230,7 +219,9 @@ impl Gaps {
     /// segment holds the rest of the file.
     pub(crate) fn size(&self, index: usize, claimed: u64) -> u64 {
         let state = self.lock();
-        let Some(uniform) = state.uniform else {
+        let uniform = state.uniform;
+        drop(state);
+        let Some(uniform) = uniform else {
             return claimed;
         };
         let offset = uniform.part_len * u64::try_from(index).unwrap_or(0);
@@ -244,7 +235,9 @@ impl Gaps {
     /// The segment holding posted offset `offset` once the run was measured uniformly.
     pub(crate) fn locate(&self, offset: u64) -> Option<usize> {
         let state = self.lock();
-        let uniform = state.uniform?;
+        let uniform = state.uniform;
+        drop(state);
+        let uniform = uniform?;
         if uniform.part_len == 0 {
             return None;
         }
@@ -494,8 +487,7 @@ mod tests {
         let gaps = Gaps::default();
         // Ten segments claimed; part 3 is posted at 2000 with 1000 bytes, so the run is
         // uniform: part p at (p-1)*1000, ten parts, 10000 bytes in all.
-        let adopted = gaps.adopt(2, &placement(3, 10, 2000, 1000, 10_000, 2, true), 10);
-        assert!(matches!(adopted, Some(Adopted::Uniform(_))));
+        assert!(gaps.adopt(2, &placement(3, 10, 2000, 1000, 10_000, 2, true), 10));
         assert_eq!(gaps.posted_expect(2), Some(Expect::exact(2000, 1000)));
         assert_eq!(gaps.posted_expect(9), Some(Expect::exact(9000, 1000)));
         assert_eq!(gaps.start(5), Some(5000));
@@ -508,11 +500,11 @@ mod tests {
     fn a_placement_without_a_quorum_adopts_nothing() {
         let gaps = Gaps::default();
         for (providers, agree) in [(1, true), (2, false)] {
-            assert!(
-                gaps
-                    .adopt(2, &placement(3, 10, 2000, 1000, 10_000, providers, agree), 10)
-                    .is_none()
-            );
+            assert!(!gaps.adopt(
+                2,
+                &placement(3, 10, 2000, 1000, 10_000, providers, agree),
+                10
+            ));
         }
         assert_eq!(gaps.posted(2), None);
         assert_eq!(gaps.start(2), None);
@@ -523,14 +515,8 @@ mod tests {
     fn a_non_tiling_placement_adopts_only_the_segment() {
         let gaps = Gaps::default();
         // Part 3 posted at 2004: not (p-1)*len, so only this segment's geometry is known.
-        let adopted = gaps.adopt(2, &placement(3, 10, 2004, 1000, 10_000, 2, true), 10);
-        assert!(matches!(
-            adopted,
-            Some(Adopted::Segment {
-                offset: 2004,
-                len: 1000
-            })
-        ));
+        assert!(gaps.adopt(2, &placement(3, 10, 2004, 1000, 10_000, 2, true), 10));
+        assert_eq!(gaps.posted(2), Some((2004, 1000)));
         assert_eq!(gaps.posted_expect(2), Some(Expect::exact(2004, 1000)));
         assert_eq!(gaps.start(2), None, "the run was not measured");
         assert_eq!(gaps.size(2, 999), 999, "the claimed size stands");

@@ -195,11 +195,7 @@ async fn a_wrong_untrusted_size_without_a_quorum_is_checked_three_times_then_pla
     reader.read_to_end(&mut bytes).await.unwrap();
     drop(reader);
     assert_eq!(bytes, before);
-    assert_eq!(
-        a.body_commands(),
-        15,
-        "a read again asks once per segment"
-    );
+    assert_eq!(a.body_commands(), 15, "a read again asks once per segment");
     assert!(seen.lock().unwrap().is_empty());
 }
 
@@ -242,7 +238,13 @@ async fn a_walk_stops_at_a_quorum_of_misplaced_copies() {
     let client = client(&[&a, &b, &c]);
     // The layout claims 1004 bytes for the first segment; the article holds 1000.
     let result = client
-        .provider_body_with(&id(0), Workload::Stream, None, None, Some(Expect::exact(0, 1004)))
+        .provider_body_with(
+            &id(0),
+            Workload::Stream,
+            None,
+            None,
+            Some(Expect::exact(0, 1004)),
+        )
         .await;
     let placement = match result {
         Err(Error::Placement(placement)) => placement,

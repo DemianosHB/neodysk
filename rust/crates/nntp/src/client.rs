@@ -912,7 +912,7 @@ impl Client {
         let last_error = match (walk.last_error.take(), walk.placed.take()) {
             // A quorum posted the copy at the same place: conclusive, the layout and the
             // providers disagree, so the placement outranks any other error.
-            (last, Some((placement, stats))) if placement.quorum() => {
+            (_, Some((placement, stats))) if placement.quorum() => {
                 Some((Error::Placement(placement), stats))
             }
             (Some((error, _)), Some((placement, stats))) if error.is_bad_copy() => {
