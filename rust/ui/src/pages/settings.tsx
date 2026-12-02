@@ -1388,6 +1388,8 @@ export function Settings() {
                   onChange={(performance) => setDraft((d) => (d ? { ...d, performance } : d))}
                   limit={draft.network.download_limit_mb_per_s ?? null}
                   onLimit={(download_limit_mb_per_s) => patch("network", { download_limit_mb_per_s })}
+                  connections={draft.network.max_connections ?? null}
+                  onConnections={(max_connections) => patch("network", { max_connections })}
                 />
               </Section>
             )}

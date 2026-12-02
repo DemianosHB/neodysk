@@ -2834,7 +2834,7 @@ export interface components {
             dismissed: boolean;
             /** @description This install finished an import from 1.x; everything else is empty when not. */
             imported: boolean;
-            /** @description Why infinidysk still reads the 1.x data; absent once it no longer does. */
+            /** @description Always `None`: no one-time pass needs the 1.x data any more. */
             in_use?: string | null;
             /** @description Some 1.x data is still on disk; a quick check without sizes. */
             present: boolean;
@@ -3528,6 +3528,13 @@ export interface components {
              * @default false
              */
             fetch_allow_private: boolean;
+            /**
+             * Format: int32
+             * @description Cap on the total provider connections across all providers together; `None`
+             *     for no global cap. Each provider's own `max_connections` still applies on top.
+             * @default null
+             */
+            max_connections: number | null;
             /**
              * @description URL Arrs and browsers use to reach this app, such as the reverse-proxy address;
              *     empty when not set.
@@ -5056,6 +5063,7 @@ export interface components {
              * @default {
              *       "download_limit_mb_per_s": null,
              *       "fetch_allow_private": false,
+             *       "max_connections": null,
              *       "public_url": "",
              *       "trusted_proxies": [
              *         "127.0.0.0/8",

@@ -12,6 +12,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use crate::article::{Body, Expect};
 use crate::client::BodySink;
 use crate::connection::{ConnectionStats, Link, Phase, Timing, validate_message_id};
+use crate::connections::{ConnectionSlot, Connections};
 use crate::downloads::{Downloads, Permit};
 use crate::stats::{Stats, Workload, outcome};
 use crate::{Connection, Endpoint, Error, Progress, Usage};
@@ -60,6 +61,9 @@ pub struct Pool {
     endpoint: Endpoint,
     config: PoolConfig,
     downloads: Arc<Downloads>,
+    /// Global connection cap shared with the other providers' pools; uncapped when
+    /// the pool stands alone.
+    connections: Arc<Connections>,
     /// Requests holding a ticket.
     busy: Arc<AtomicUsize>,
     state: Arc<Mutex<State>>,
@@ -329,6 +333,7 @@ impl Pool {
             endpoint,
             config,
             downloads,
+            connections: Connections::new(None),
             busy: Arc::default(),
             state: Arc::default(),
             changed: Arc::default(),
@@ -353,6 +358,14 @@ impl Pool {
     #[must_use]
     pub const fn with_weight_large(mut self, on: bool) -> Self {
         self.weight_large = on;
+        self
+    }
+
+    /// Shares a global connection cap with the other providers' pools: this pool never
+    /// holds more of its slots than the cap allows across all of them.
+    #[must_use]
+    pub fn with_connections(mut self, connections: Arc<Connections>) -> Self {
+        self.connections = connections;
         self
     }
 
@@ -384,8 +397,9 @@ impl Pool {
 
     /// Opens connections concurrently until `connections` (capped at the limit) are open
     /// or connecting. Best effort: failures are left to the next request.
-    pub async fn prewarm(&self, connections: usize) {
-        let reserved = {
+    pub async fn prewarm(&self, want: usize) {
+        let mut globals = Vec::new();
+        {
             let mut state = self.lock();
             if state.closing {
                 return;
@@ -396,16 +410,28 @@ impl Pool {
                 && state
                     .failed_at
                     .is_some_and(|at| at.elapsed() < CONNECT_BACKOFF);
-            let reserved = if backoff || state.held(open).is_some() {
+            let wanted = if backoff || state.held(open).is_some() {
                 0
             } else {
-                connections.min(self.limit(&state)).saturating_sub(open)
+                want.min(self.limit(&state)).saturating_sub(open)
             };
-            state.reserve(reserved);
-            reserved
-        };
+            // The global cap bounds the total across every provider's pool.
+            let wanted = wanted.min(self.connections.free());
+            while globals.len() < wanted {
+                let Some(slot) = self.connections.try_acquire() else {
+                    break;
+                };
+                globals.push(slot);
+            }
+            state.reserve(globals.len());
+        }
         // Dropping a new connection's load leaves it idle in the pool.
-        join_all((0..reserved).map(|_| self.open(self.slot(), None))).await;
+        join_all(
+            globals
+                .into_iter()
+                .map(|global| self.open(self.slot(Some(global)), None)),
+        )
+        .await;
     }
 
     /// Ends every connection now, abandoning the requests on them.
@@ -643,6 +669,8 @@ impl Pool {
             }
             let mut changed = pin!(self.changed.notified());
             changed.as_mut().enable();
+            let mut global_changed = pin!(self.connections.notified());
+            global_changed.as_mut().enable();
             let (reserved, live, held) = {
                 let mut state = self.lock();
                 if state.closing {
@@ -660,7 +688,20 @@ impl Pool {
                         .count();
                     idle + limit.saturating_sub(open) <= 1
                 };
-                let spare = open < limit && !hold_headroom && held.is_none();
+                // The global cap's own headroom: with a cap of four or more, background
+                // work leaves one slot across all providers for playback, as it does
+                // within one pool.
+                let global_hold = !stream
+                    && self
+                        .connections
+                        .cap()
+                        .is_some_and(|cap| cap >= STREAM_HEADROOM_MIN_CONNECTIONS)
+                    && self.connections.free() <= 1;
+                let spare = open < limit
+                    && !hold_headroom
+                    && !global_hold
+                    && self.connections.free() > 0
+                    && held.is_none();
                 let live = !state.workers.is_empty();
                 let best = state
                     .workers
@@ -694,23 +735,26 @@ impl Pool {
                     {
                         return Err(Failure::Connect(Error::Unavailable));
                     }
-                    _ if spare => {
-                        state.reserve(1);
-                        true
-                    }
+                    _ if spare => match self.connections.try_acquire() {
+                        Some(slot) => {
+                            state.reserve(1);
+                            Some(slot)
+                        }
+                        None => None,
+                    },
                     // Every slot is still connecting.
-                    _ => false,
+                    _ => None,
                 };
                 drop(state);
                 (reserved, live, held)
             };
-            if reserved {
+            if let Some(global) = reserved {
                 let now = tokio::time::Instant::now();
                 // A detached connect keeps only the endpoint's own deadline.
                 let until = deadline
                     .filter(|_| !(stream && live))
                     .map(|deadline| deadline.max(now + STREAM_CONNECT_WAIT));
-                let mut open = Box::pin(self.open(self.slot(), until));
+                let mut open = Box::pin(self.open(self.slot(Some(global)), until));
                 let opened = if stream && live {
                     let mut patience = now + STREAM_CONNECT_WAIT.min(self.endpoint.timeout() / 2);
                     if let Some(deadline) = deadline {
@@ -738,9 +782,18 @@ impl Pool {
             };
             match wake {
                 Some(until) => {
-                    let _ = tokio::time::timeout_at(until, changed).await;
+                    tokio::select! {
+                        _ = tokio::time::timeout_at(until, &mut changed) => {}
+                        // Another provider's pool freed a global slot.
+                        () = &mut global_changed => {}
+                    }
                 }
-                None => changed.await,
+                None => {
+                    tokio::select! {
+                        () = &mut changed => {}
+                        () = &mut global_changed => {}
+                    }
+                }
             }
         }
     }
@@ -887,11 +940,13 @@ impl Pool {
     }
 
     /// Reserves nothing itself: the caller already counted the slot in `connecting`.
-    fn slot(&self) -> Slot {
+    /// `global` is the shared cap's slot this connection holds until it closes.
+    fn slot(&self, global: Option<ConnectionSlot>) -> Slot {
         Slot {
             state: Arc::clone(&self.state),
             changed: Arc::clone(&self.changed),
             connecting: true,
+            _global: global,
         }
     }
 
@@ -929,11 +984,13 @@ async fn dispatch(tx: &mpsc::Sender<Request>, mut request: Request) -> Option<Re
     response.await.ok()
 }
 
-/// One provider slot, owned first by the handshake and then by the worker.
+/// One provider slot, owned first by the handshake and then by the worker. Dropping it
+/// frees the pool's slot and its global-cap slot.
 struct Slot {
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
     connecting: bool,
+    _global: Option<ConnectionSlot>,
 }
 
 impl Slot {

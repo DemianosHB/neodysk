@@ -997,6 +997,9 @@ pub struct Network {
     /// Cap on the total download speed from all providers together; `None` for no
     /// limit. Serving files to players is not limited.
     pub download_limit_mb_per_s: Option<u32>,
+    /// Cap on the total provider connections across all providers together; `None`
+    /// for no global cap. Each provider's own `max_connections` still applies on top.
+    pub max_connections: Option<u16>,
     /// Server-side NZB fetches (`addurl`, queue-from-URL) refuse loopback, private and
     /// other non-public addresses unless this is on — the opt-in for indexer proxies on
     /// the LAN. Link-local and cloud-metadata addresses are always refused.
@@ -1020,6 +1023,7 @@ impl Default for Network {
             .into(),
             public_url: String::new(),
             download_limit_mb_per_s: None,
+            max_connections: None,
             fetch_allow_private: false,
         }
     }
@@ -1924,6 +1928,12 @@ impl Settings {
             reset_warning("network.download_limit_mb_per_s", &limit, &"no limit");
             self.network.download_limit_mb_per_s = None;
         }
+        if let Some(cap) = self.network.max_connections
+            && !MAX_CONNECTIONS.contains(&cap)
+        {
+            reset_warning("network.max_connections", &cap, &"no cap");
+            self.network.max_connections = None;
+        }
         let pd = Provider::default();
         for p in &mut self.providers {
             let f = format!("providers[{}].", p.label());
@@ -2203,6 +2213,14 @@ impl Settings {
                 "Download limit MB/s",
                 limit,
                 &DOWNLOAD_LIMIT_MB_PER_S,
+            )?;
+        }
+        if let Some(cap) = self.network.max_connections {
+            check(
+                "network.max_connections",
+                "Connection cap",
+                cap,
+                &MAX_CONNECTIONS,
             )?;
         }
         if self.imports.strategy == ImportStrategy::Strm && self.network.public_url.is_empty() {

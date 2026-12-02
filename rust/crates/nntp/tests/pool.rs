@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use infinidysk_nntp::{Downloads, Endpoint, Pool, PoolConfig, TlsMode, Usage};
+use infinidysk_nntp::{Connections, Downloads, Endpoint, Pool, PoolConfig, TlsMode, Usage};
 use infinidysk_testkit::{Corpus, Impairment, LoopbackServer};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -442,4 +442,72 @@ async fn cold_start_requests_wait_for_their_own_connection_rather_than_queue() {
         "one request queued behind the other: {:?}",
         started.elapsed()
     );
+}
+
+#[tokio::test]
+async fn a_shared_global_cap_bounds_connections_across_pools() {
+    let corpus = Arc::new(Corpus::generate(1025, 24, ARTICLE_SIZE));
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(DOWNLOADS);
+    let config = PoolConfig {
+        max_connections: 4,
+        pipeline_depth: 4,
+        idle_timeout: Duration::from_secs(5),
+        min_connections: 0,
+    };
+    let endpoint = || {
+        Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap()
+    };
+    // Two providers, each allowed four connections on its own, share a global cap of three.
+    let global = Connections::new(Some(3));
+    let first = Arc::new(
+        Pool::new(endpoint(), config, Arc::clone(&downloads))
+            .unwrap()
+            .with_connections(Arc::clone(&global)),
+    );
+    let second = Arc::new(
+        Pool::new(endpoint(), config, Arc::clone(&downloads))
+            .unwrap()
+            .with_connections(Arc::clone(&global)),
+    );
+
+    let mut tasks = JoinSet::new();
+    for pool in [&first, &second] {
+        let (pool, corpus) = (Arc::clone(pool), Arc::clone(&corpus));
+        tasks.spawn(async move { fetch_all(&pool, &corpus).await });
+    }
+    while let Some(task) = tasks.join_next().await {
+        task.unwrap();
+    }
+
+    assert!(
+        server.peak_connections() <= 3,
+        "the global cap, not the per-pool limits, bounds the total: {}",
+        server.peak_connections()
+    );
+    assert!(global.used() <= 3);
+    assert_eq!(downloads.available_permits(), DOWNLOADS, "no permit leaked");
+
+    // Lifting the cap live lets both pools use their own limits again.
+    global.set_cap(None);
+    let mut tasks = JoinSet::new();
+    for pool in [&first, &second] {
+        let (pool, corpus) = (Arc::clone(pool), Arc::clone(&corpus));
+        tasks.spawn(async move { fetch_all(&pool, &corpus).await });
+    }
+    while let Some(task) = tasks.join_next().await {
+        task.unwrap();
+    }
+    assert!(server.peak_connections() <= 8);
+    first.abort();
+    second.abort();
 }

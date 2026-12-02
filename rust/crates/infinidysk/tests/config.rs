@@ -914,6 +914,61 @@ async fn read_ahead_repair_env_overlay_applies_and_out_of_range_resets() {
     assert_eq!(store.settings().repair.readahead_window_seconds, 45);
 }
 
+#[tokio::test]
+async fn global_network_caps_load_from_env_and_reject_out_of_range_values() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+
+    let path =
+        std::env::temp_dir().join(format!("infinidysk-config-{}.sqlite", uuid::Uuid::now_v7()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    let env = [
+        (
+            "INFINIDYSK__NETWORK__DOWNLOAD_LIMIT_MB_PER_S".to_owned(),
+            "100".to_owned(),
+        ),
+        (
+            "INFINIDYSK__NETWORK__MAX_CONNECTIONS".to_owned(),
+            "12".to_owned(),
+        ),
+    ];
+    let store = ConfigStore::load(db.clone(), env).await.expect("load");
+    assert_eq!(store.settings().network.download_limit_mb_per_s, Some(100));
+    assert_eq!(store.settings().network.max_connections, Some(12));
+    let mut locked: Vec<_> = store.locked().collect();
+    locked.sort();
+    assert_eq!(
+        locked,
+        ["network.download_limit_mb_per_s", "network.max_connections"]
+    );
+
+    // Zero is out of range for both caps and loads as no cap, like a stored bad value.
+    let env = [
+        (
+            "INFINIDYSK__NETWORK__DOWNLOAD_LIMIT_MB_PER_S".to_owned(),
+            "0".to_owned(),
+        ),
+        (
+            "INFINIDYSK__NETWORK__MAX_CONNECTIONS".to_owned(),
+            "0".to_owned(),
+        ),
+    ];
+    let store = ConfigStore::load(db, env).await.expect("load");
+    assert_eq!(store.settings().network.download_limit_mb_per_s, None);
+    assert_eq!(store.settings().network.max_connections, None);
+
+    let mut settings = Settings::default();
+    settings.network.max_connections = Some(0);
+    assert_eq!(
+        settings
+            .validate()
+            .err()
+            .and_then(|e| e.path().map(str::to_owned)),
+        Some("network.max_connections".to_owned())
+    );
+}
+
 #[test]
 fn handoff_permissions_accept_octal_modes_and_reject_the_rest() {
     let path = |perms: Option<&str>| {
