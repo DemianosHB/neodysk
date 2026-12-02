@@ -30,10 +30,7 @@ async fn app() -> (Router, Arc<Warden>, Db) {
         .await
         .unwrap();
     db.warden_ensure_local_source().await.unwrap();
-    let env = [(
-        "INFINIDYSK__AUTH__API_KEY".to_owned(),
-        KEY.to_owned(),
-    )];
+    let env = [("INFINIDYSK__AUTH__API_KEY".to_owned(), KEY.to_owned())];
     let config = Arc::new(RwLock::new(
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
@@ -136,7 +133,11 @@ async fn source_lifecycle_over_http() {
         json!({"id": "local"}),
     )
     .await;
-    assert_eq!(code, StatusCode::BAD_REQUEST, "the local source is protected");
+    assert_eq!(
+        code,
+        StatusCode::BAD_REQUEST,
+        "the local source is protected"
+    );
 
     let (code, body) = send(&app, "POST", "/api/warden-source-remove", json!({"id": id})).await;
     assert_eq!(code, StatusCode::OK);
@@ -199,25 +200,54 @@ async fn dead_detection_uses_full_trust_quorum_and_the_cached_mirror() {
     assert!(!warden.is_dead_anywhere(Some("")).await);
 
     warden.mark_dead(Some("wd1:TOO-UPPERCASE")).await;
-    assert!(!warden.is_dead_cached(Some("wd1:TOO-UPPERCASE")), "invalid fps are never marked");
+    assert!(
+        !warden.is_dead_cached(Some("wd1:TOO-UPPERCASE")),
+        "invalid fps are never marked"
+    );
 
     warden.mark_dead(Some(&dead)).await;
-    assert!(warden.is_dead_cached(Some(&dead)), "the mirror follows local marks");
-    assert!(warden.is_dead_anywhere(Some(&dead)).await, "local source is full trust");
+    assert!(
+        warden.is_dead_cached(Some(&dead)),
+        "the mirror follows local marks"
+    );
+    assert!(
+        warden.is_dead_anywhere(Some(&dead)).await,
+        "local source is full trust"
+    );
     assert!(!warden.is_dead_anywhere(Some(&alive)).await);
 
-    db.warden_add_source("s1", "remote", "One", Some("https://s1.example/w"), "corroborate", 24)
-        .await
-        .unwrap();
-    db.warden_add_source("s2", "remote", "Two", Some("https://s2.example/w"), "corroborate", 24)
-        .await
-        .unwrap();
+    db.warden_add_source(
+        "s1",
+        "remote",
+        "One",
+        Some("https://s1.example/w"),
+        "corroborate",
+        24,
+    )
+    .await
+    .unwrap();
+    db.warden_add_source(
+        "s2",
+        "remote",
+        "Two",
+        Some("https://s2.example/w"),
+        "corroborate",
+        24,
+    )
+    .await
+    .unwrap();
     db.warden_set_source_entries("s1", &[(alive.clone(), 1, 1, "x".into())], 10, 1)
         .await
         .unwrap();
-    assert!(!warden.is_dead_anywhere(Some(&alive)).await, "one corroboration is below quorum 2");
+    assert!(
+        !warden.is_dead_anywhere(Some(&alive)).await,
+        "one corroboration is below quorum 2"
+    );
     db.warden_set_source_entries("s2", &[(alive.clone(), 1, 1, "x".into())], 10, 1)
         .await
         .unwrap();
-    assert!(warden.is_dead_anywhere(Some(&alive)).await, "two corroborations reach quorum");
+    assert!(
+        warden.is_dead_anywhere(Some(&alive)).await,
+        "two corroborations reach quorum"
+    );
 }
