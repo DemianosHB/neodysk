@@ -220,4 +220,23 @@ mod tests {
         p.pipeline_depth = 0;
         assert!(matches!(connect_check(p).await, Err(Fail::Bad(_))));
     }
+
+    /// A server that accepts the TCP connection but never sends the NNTP greeting must hit
+    /// [`CHECK_TIMEOUT`]; paused time makes the 15 s wait instant.
+    #[tokio::test(start_paused = true)]
+    async fn check_times_out_when_the_server_never_greets() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = socket;
+                    std::future::pending::<()>().await;
+                });
+            }
+        });
+        let mut p = provider();
+        p.port = port;
+        assert!(matches!(connect_check(p).await, Ok(check) if check.error.is_some()));
+    }
 }
