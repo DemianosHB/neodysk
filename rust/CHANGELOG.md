@@ -1,5 +1,52 @@
 # Changelog
 
+## [2.0.3](https://github.com/DemianosHB/neodysk/compare/v2.0.2...v2.0.3) (2026-12-02)
+
+
+### Features
+
+* **health:** manual library-wide availability scan ([241efa7](https://github.com/DemianosHB/neodysk/commit/241efa784744a7fb99b22283b4764b579316c3c9)), closes [#67](https://github.com/DemianosHB/neodysk/issues/67)
+* **health:** manual library-wide availability scan from the Health page ([d39570f](https://github.com/DemianosHB/neodysk/commit/d39570f51872f33a8c790aeb53f71c2cdade938e))
+* **network:** global bandwidth limit and global connection cap ([702fb70](https://github.com/DemianosHB/neodysk/commit/702fb7006337a27ae3621510c33653cbd7e719ea))
+* **network:** global bandwidth limit and global connection cap ([90a268b](https://github.com/DemianosHB/neodysk/commit/90a268b85c73485e9aa9383008fda176585e581f))
+* **notifications:** outbound webhooks (generic/Gotify/ntfy) for health, repair, watchtower and import events ([989fbd1](https://github.com/DemianosHB/neodysk/commit/989fbd193819e31c5ee3d8c13fd7d6b6d95ccdaa))
+* **notifications:** user notifications via webhooks, Gotify and ntfy for health, repair, watchtower and import events ([2602656](https://github.com/DemianosHB/neodysk/commit/2602656be2881be2042eb526e74da1078ab01328))
+* **proxy:** route NZB fetch through the outbound SOCKS5 proxy ([2f9b271](https://github.com/DemianosHB/neodysk/commit/2f9b2712c84e18b33d9da899ab87f0e378b9e5b0)), closes [#64](https://github.com/DemianosHB/neodysk/issues/64)
+
+
+### Bug Fixes
+
+* **db:** fold names in Rust for searches and sibling-name checks ([cfde02b](https://github.com/DemianosHB/neodysk/commit/cfde02b7e443f21cf881ac5a71a0020776f5b82f))
+* **db:** fold names in Rust for searches and sibling-name checks (upstream [#2010](https://github.com/DemianosHB/neodysk/issues/2010)) ([d841fd4](https://github.com/DemianosHB/neodysk/commit/d841fd48ab375c1ead090279a7e28ec84425e416))
+* **db:** renumber folded-names migration to 0023 (0022 taken by notification_deliveries) ([#223](https://github.com/DemianosHB/neodysk/issues/223)) ([fb18b3c](https://github.com/DemianosHB/neodysk/commit/fb18b3c5fd2372b8b8227561cedab57da58750cf))
+* **deps:** bump ipnet to 2.12.3 ([dc3b0af](https://github.com/DemianosHB/neodysk/commit/dc3b0afad6687fede9df04b172dd6f658c576648))
+* **deps:** bump ipnet to 2.12.3 (upstream [#2041](https://github.com/DemianosHB/neodysk/issues/2041)) ([3332e5e](https://github.com/DemianosHB/neodysk/commit/3332e5e6f7639f3d23ad71dff5eac7045d4e163b))
+* **deps:** bump lucide-react to 1.84.0 in ui ([bcffdc7](https://github.com/DemianosHB/neodysk/commit/bcffdc7de6a85280b5043250b877e473ab1b90bc))
+* **deps:** bump lucide-react to 1.84.0 in ui (upstream [#2039](https://github.com/DemianosHB/neodysk/issues/2039)) ([af8f0f4](https://github.com/DemianosHB/neodysk/commit/af8f0f4107b2aeb7476814e5f317c2919be61c80))
+* **health:** check suspect files before new imports once confirmation is due ([ce14299](https://github.com/DemianosHB/neodysk/commit/ce1429901b28cb9943bf05a6aa09fdf4624b00e3))
+* **health:** check suspect files before new imports once confirmation is due (upstream [#2012](https://github.com/DemianosHB/neodysk/issues/2012)) ([d4f845a](https://github.com/DemianosHB/neodysk/commit/d4f845a9db0894c07a7ee26d3fc56a82d0496fef))
+* honor sab queue sort/dir and align retention expiry with hourly discovery ([a6a960c](https://github.com/DemianosHB/neodysk/commit/a6a960c92196c2d7dc09e59ee1aa6f46e65efb51))
+* **import:** STRM files carried over from 1.x are cleaned up with their download history ([8654235](https://github.com/DemianosHB/neodysk/commit/8654235be7a7513ac6e38f2ac5026e501cc29230))
+* **import:** STRM files carried over from 1.x are cleaned up with their download history (upstream [#2004](https://github.com/DemianosHB/neodysk/issues/2004)) ([33a836f](https://github.com/DemianosHB/neodysk/commit/33a836f2f87eec0f13917013246ebc3debfb2529))
+* **queue:** deleting a job that is downloading stops it right away ([6c0cf95](https://github.com/DemianosHB/neodysk/commit/6c0cf9533b974e39d2f0f58cd39ba0bd372189e0))
+* **queue:** deleting a job that is downloading stops it right away (upstream [#2005](https://github.com/DemianosHB/neodysk/issues/2005)) ([f973f7b](https://github.com/DemianosHB/neodysk/commit/f973f7be6a7253c3f5133deede187f78f50b8a99))
+* **security:** add .gitleaks.toml allowlist for test fixtures ([9837406](https://github.com/DemianosHB/neodysk/commit/98374064ffeeb6af3e1357fbe4cca8c0c9278767))
+* **security:** add .gitleaks.toml allowlist for test fixtures ([a9a1d18](https://github.com/DemianosHB/neodysk/commit/a9a1d184fb08937b97440871261202fb6cf579f4))
+* **ui:** keep Explorer file details readable on narrow screens ([1ed9d4a](https://github.com/DemianosHB/neodysk/commit/1ed9d4a8c1731d1c0ae675dbb597ef80a60cbfc5))
+* **ui:** keep Explorer file details readable on narrow screens (upstream [#2013](https://github.com/DemianosHB/neodysk/issues/2013)) ([ca57006](https://github.com/DemianosHB/neodysk/commit/ca57006b2f352c32131b8043b7a2f780f96fd281))
+* **webdav:** a restart no longer loses the count of STRM files still using the 1.x link form ([3ca4b19](https://github.com/DemianosHB/neodysk/commit/3ca4b1999cb2e12c045a63a5ec642a991372512a))
+* **webdav:** a restart no longer loses the count of STRM files still using the 1.x link form (upstream [#2006](https://github.com/DemianosHB/neodysk/issues/2006)) ([6583d54](https://github.com/DemianosHB/neodysk/commit/6583d54c48af38d1a40df6e283f3e6936ca8356e))
+
+
+### Performance Improvements
+
+* **nntp:** drop per-request heap allocations in the streaming hot path ([f0d0d14](https://github.com/DemianosHB/neodysk/commit/f0d0d14d4f97cb9df9790b2dedade064e52453cc))
+* **nntp:** drop per-request heap allocations in the streaming hot path ([c82c28a](https://github.com/DemianosHB/neodysk/commit/c82c28a027b02098ed41d8c733f42cd5caf8b17e)), closes [#144](https://github.com/DemianosHB/neodysk/issues/144)
+* **stream:** serve streamed partial segment bodies with fewer copies ([3afedd2](https://github.com/DemianosHB/neodysk/commit/3afedd2921b76f3bfbf7745c2b4123b5a47d0358))
+* **stream:** serve streamed partial segment bodies with fewer copies ([47b3f63](https://github.com/DemianosHB/neodysk/commit/47b3f63f12e458e30b4ddfbfaa6d7e4920db4144)), closes [#146](https://github.com/DemianosHB/neodysk/issues/146)
+* **stream:** stop re-sorting latency samples on every hedge poll ([26148dc](https://github.com/DemianosHB/neodysk/commit/26148dc934615bf29acd2879b554de330dcf41c6))
+* **stream:** stop re-sorting latency samples on every hedge poll ([65846cc](https://github.com/DemianosHB/neodysk/commit/65846ccefc182e9b25482de77ca3d3f68adf4455)), closes [#147](https://github.com/DemianosHB/neodysk/issues/147)
+
 ## [2.0.2](https://github.com/DemianosHB/neodysk/compare/v2.0.1...v2.0.2) (2026-12-01)
 
 
