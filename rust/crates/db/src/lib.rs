@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use infinidysk_core::{BlobId, ItemId, ItemKind, JobId};
+use infinidysk_core::{BlobId, ItemId, ItemKind, JobId, name::fold};
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
@@ -20,6 +20,7 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast
 use uuid::Uuid;
 
 mod backup;
+mod fold;
 pub mod hits;
 pub mod legacy_repairs;
 pub mod metrics;
@@ -685,16 +686,16 @@ pub struct HealthFilter<'a> {
 
 /// `FROM … WHERE …` of [`Db::history_page`], then `$extra`; binds `$1`-`$4`.
 macro_rules! history_filter {
-    ($extra:expr, $lower_job:expr, $lower_file:expr) => {
+    ($extra:expr) => {
         format!(
             "FROM history h LEFT JOIN items i ON i.id = h.download_dir \
              WHERE ($1 IS NULL OR h.category = $1) \
-             AND ($2 IS NULL OR {} LIKE $2 ESCAPE '\\' \
-                  OR {} LIKE $2 ESCAPE '\\') \
+             AND ($2 IS NULL OR h.job_name_folded LIKE $2 ESCAPE '\\' \
+                  OR h.file_name_folded LIKE $2 ESCAPE '\\') \
              AND ($3 IS NULL \
                   OR (CASE WHEN h.status = 1 AND i.id IS NOT NULL THEN 1 ELSE 2 END) = $3) \
              AND ($4 IS NULL OR h.created_at >= $4 OR h.status <> 2){}",
-            $lower_job, $lower_file, $extra
+            $extra
         )
     };
 }
@@ -820,8 +821,8 @@ macro_rules! insert_rows {
         for item in $items {
             sqlx::query(
                 "INSERT INTO items (id, parent_id, name, path, kind, size, meta_blob, nzb_blob, \
-                 created_at, release_date, health_state, encrypted) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                 created_at, release_date, health_state, encrypted, name_folded, path_folded) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
             )
             .bind(item.id.0)
             .bind(item.parent.map(|p| p.0))
@@ -835,6 +836,8 @@ macro_rules! insert_rows {
             .bind(item.release_date)
             .bind(item.health_state as i16)
             .bind(i16::from(item.encrypted))
+            .bind(fold(&item.name))
+            .bind(fold(&item.path))
             .execute(&mut *$tx)
             .await?;
         }
@@ -864,9 +867,9 @@ macro_rules! insert_history_row {
         sqlx::query(
             "INSERT INTO history (id, created_at, file_name, job_name, category, status, \
              total_bytes, download_seconds, fail_message, download_dir, nzb_blob, storage, \
-             indexer_name, content_group_key) \
+             indexer_name, content_group_key, job_name_folded, file_name_folded) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-             (SELECT content_group_key FROM queue WHERE id = $1))",
+             (SELECT content_group_key FROM queue WHERE id = $1), $14, $15)",
         )
         .bind($h.id.0)
         .bind($h.created_at)
@@ -881,6 +884,8 @@ macro_rules! insert_history_row {
         .bind($h.nzb_blob.map(|b| b.0))
         .bind(&$h.storage)
         .bind(&$h.indexer_name)
+        .bind(fold(&$h.job_name))
+        .bind(fold(&$h.file_name))
         .execute(&mut *$tx)
         .await?;
         if let Some(dir) = $h.download_dir {
@@ -941,7 +946,7 @@ macro_rules! file_filter {
              AND ($1 IS NULL OR i.parent_id = $1) \
              AND (NOT $2 OR i.kind <> 1) \
              AND ($3 IS NULL OR i.kind = $3) \
-             AND ($4 IS NULL OR LOWER(i.path) LIKE $4 ESCAPE '\\') \
+             AND ($4 IS NULL OR i.path_folded LIKE $4 ESCAPE '\\') \
              AND ($5 IS NULL OR i.path LIKE $5 ESCAPE '\\') \
              AND ($6 IS NULL OR i.size >= $6) AND ($7 IS NULL OR i.size <= $7) \
              AND ($8 IS NULL OR i.created_at >= $8) AND ($9 IS NULL OR i.created_at < $9) \
@@ -1171,6 +1176,7 @@ impl Db {
             Pool::Sqlite(pool) => SQLITE_MIGRATOR.run(pool).await,
             Pool::Postgres(pool) => sqlx::migrate!("./migrations/postgres").run(pool).await,
         })?;
+        fold::backfill(&pool).await?;
         let repair_query = "SELECT EXISTS (SELECT 1 FROM repair_patches)";
         let repair_present: bool = match &pool {
             Pool::Sqlite(pool) => sqlx::query_scalar(repair_query).fetch_one(pool).await?,
@@ -1384,9 +1390,20 @@ impl Db {
         rows.into_iter().map(Item::try_from).collect()
     }
 
+    /// Whether `parent` has a child named `name`, compared case-insensitively with
+    /// [`fold`] as Windows clients do.
+    pub async fn has_child_named(&self, parent: ItemId, name: &str) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM items WHERE parent_id = $1 AND name_folded = $2)";
+        Ok(on!(self, pool => sqlx::query_scalar(sql)
+            .bind(parent.0)
+            .bind(fold(name))
+            .fetch_one(pool)
+            .await?))
+    }
+
     /// The folded names of `parent`'s children that match one of `candidates`
-    /// case-insensitively (ASCII-only, like the search paths): the taken candidates,
-    /// looked up through `items_parent_folded` instead of reading every sibling.
+    /// case-insensitively: the taken candidates, looked up through
+    /// `items_parent_folded` instead of reading every sibling.
     pub async fn taken_child_names(
         &self,
         parent: ItemId,
@@ -1396,12 +1413,9 @@ impl Db {
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
-        let folded: Vec<String> = candidates
-            .iter()
-            .map(|candidate| candidate.to_ascii_lowercase())
-            .collect();
-        let lower = self.lower_ascii("i.name");
-        let mut sql = format!("SELECT i.name FROM items i WHERE i.parent_id = $1 AND {lower} IN (");
+        let folded: Vec<String> = candidates.iter().map(|c| fold(c)).collect();
+        let mut sql =
+            "SELECT i.name FROM items i WHERE i.parent_id = $1 AND i.name_folded IN (".to_owned();
         for n in 0..folded.len() {
             if n > 0 {
                 sql.push_str(", ");
@@ -1416,10 +1430,7 @@ impl Db {
             }
             query.fetch_all(pool).await?
         });
-        Ok(rows
-            .into_iter()
-            .map(|name| name.to_ascii_lowercase())
-            .collect())
+        Ok(rows)
     }
 
     /// The Arr whose blocklist request is in flight for `id`, with the newest grab id read
@@ -1629,8 +1640,9 @@ impl Db {
                 sqlx::query(
                     "INSERT INTO items (id, parent_id, name, path, kind, size, meta_blob, \
                      nzb_blob, created_at, release_date, health_state, last_health_check, \
-                     next_health_check, encrypted) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                     next_health_check, encrypted, name_folded, path_folded) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
+                     $16)",
                 )
                 .bind(item.id.0)
                 .bind(item.parent.map(|p| p.0))
@@ -1646,6 +1658,8 @@ impl Db {
                 .bind(h.last_check)
                 .bind(h.next_check)
                 .bind(i16::from(item.encrypted))
+                .bind(fold(&item.name))
+                .bind(fold(&item.path))
                 .execute(&mut *tx)
                 .await?;
             }
@@ -1982,9 +1996,9 @@ impl Db {
                     .execute(&mut *tx)
                     .await?;
                     sqlx::query(
-                        "INSERT INTO health_checks (id, created_at, item_id, path, result, \
-                         repair, message) SELECT $1, $2, id, path, $3, $4, $5 FROM items \
-                         WHERE id = $6",
+                        "INSERT INTO health_checks (id, created_at, item_id, path, path_folded, \
+                         result, repair, message) SELECT $1, $2, id, path, path_folded, $3, $4, \
+                         $5 FROM items WHERE id = $6",
                     )
                     .bind(Uuid::now_v7())
                     .bind(at)
@@ -2125,17 +2139,6 @@ impl Db {
         Ok(self.history_page(&HistoryQuery::default()).await?.0)
     }
 
-    /// `LOWER(<expr>)` pinned to ASCII-only folding on both backends. SQLite's `LOWER`
-    /// folds ASCII only; PostgreSQL's follows the database locale, so the `C` collation
-    /// is pinned there. Search patterns fold the same way in Rust (`to_ascii_lowercase`),
-    /// which makes case-insensitive matching identical on SQLite and PostgreSQL.
-    fn lower_ascii(&self, expr: &str) -> String {
-        match &self.pool {
-            Pool::Sqlite(_) => format!("LOWER({expr})"),
-            Pool::Postgres(_) => format!("LOWER({expr} COLLATE \"C\")"),
-        }
-    }
-
     /// One page of finished jobs matching `q`, newest first, with the path of each
     /// download directory while it exists, and how many match in total.
     pub async fn history_page(
@@ -2143,22 +2146,16 @@ impl Db {
         q: &HistoryQuery<'_>,
     ) -> Result<(Vec<(HistoryEntry, Option<String>)>, u64), Error> {
         macro_rules! select {
-            ($extra:expr, $lower_job:expr, $lower_file:expr) => {
+            ($extra:expr) => {
                 format!(
                     "SELECT h.id, h.created_at, h.file_name, h.job_name, h.category, h.status, \
                      h.total_bytes, h.download_seconds, h.fail_message, h.download_dir, \
                      h.nzb_blob, h.storage, h.indexer_name, i.path AS dir_path {}",
-                    history_filter!($extra, $lower_job, $lower_file)
+                    history_filter!($extra)
                 )
             };
         }
-        let lower_job = self.lower_ascii("h.job_name");
-        let lower_file = self.lower_ascii("h.file_name");
-        // Case-insensitive search folds ASCII only, on both backends: the columns fold
-        // through `lower_ascii`, the pattern here.
-        let search = q
-            .search
-            .map(|s| format!("%{}%", like_escape(&s.to_ascii_lowercase())));
+        let search = q.search.map(|s| format!("%{}%", like_escape(&fold(s))));
         let status = q.status.map(|s| s as i16);
         let limit = q.limit.unwrap_or(usize::MAX);
         let (rows, total) = if let Some(ids) = q.ids {
@@ -2177,11 +2174,7 @@ impl Db {
                 format!(" AND h.id IN ({list})")
             };
             let mut rows: Vec<HistoryListRow> = on!(self, pool => {
-                let mut query = sqlx::query_as(sqlx::AssertSqlSafe(select!(
-                    extra,
-                    &lower_job,
-                    &lower_file
-                )))
+                let mut query = sqlx::query_as(sqlx::AssertSqlSafe(select!(extra)))
                 .bind(q.category)
                 .bind(search.as_deref())
                 .bind(status)
@@ -2198,15 +2191,8 @@ impl Db {
             let rows = rows.into_iter().skip(q.offset).take(limit).collect();
             (rows, total)
         } else {
-            let page = select!(
-                " ORDER BY h.created_at DESC, h.id LIMIT $5 OFFSET $6",
-                &lower_job,
-                &lower_file
-            );
-            let count = format!(
-                "SELECT COUNT(*) {}",
-                history_filter!("", &lower_job, &lower_file)
-            );
+            let page = select!(" ORDER BY h.created_at DESC, h.id LIMIT $5 OFFSET $6");
+            let count = format!("SELECT COUNT(*) {}", history_filter!(""));
             let (rows, total): (Vec<HistoryListRow>, i64) = on!(self, pool => {
                 let rows = sqlx::query_as(sqlx::AssertSqlSafe(page))
                     .bind(q.category)
@@ -2992,8 +2978,8 @@ impl Db {
     }
 
     pub async fn record_health_check(&self, check: &HealthCheck) -> Result<(), Error> {
-        let sql = "INSERT INTO health_checks (id, created_at, item_id, path, result, repair, message) \
-                   VALUES ($1, $2, $3, $4, $5, $6, $7)";
+        let sql = "INSERT INTO health_checks (id, created_at, item_id, path, result, repair, message, \
+                   path_folded) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
         on!(self, pool => sqlx::query(sql)
             .bind(Uuid::now_v7())
             .bind(check.created_at)
@@ -3002,6 +2988,7 @@ impl Db {
             .bind(check.result as i16)
             .bind(check.repair as i16)
             .bind(check.message.as_deref())
+            .bind(fold(&check.path))
             .execute(pool)
             .await?
             .rows_affected());
@@ -3017,18 +3004,14 @@ impl Db {
         limit: i64,
     ) -> Result<Vec<(HealthCheck, bool)>, Error> {
         type Row = (i64, Uuid, String, i16, i16, Option<String>, bool);
-        let sql = format!(
-            "SELECT c.created_at, c.item_id, c.path, c.result, c.repair, c.message, \
+        let sql = "SELECT c.created_at, c.item_id, c.path, c.result, c.repair, c.message, \
              i.id IS NOT NULL FROM health_checks c LEFT JOIN items i ON i.id = c.item_id \
-             WHERE ($1 IS NULL OR {} LIKE $1 ESCAPE '\\') \
+             WHERE ($1 IS NULL OR c.path_folded LIKE $1 ESCAPE '\\') \
              AND ($2 IS NULL OR c.result = $2) \
-             ORDER BY c.created_at DESC, c.id DESC LIMIT $3",
-            self.lower_ascii("c.path")
-        );
-        // Case-insensitive search folds ASCII only, on both backends (see `lower_ascii`).
+             ORDER BY c.created_at DESC, c.id DESC LIMIT $3";
         let search = filter
             .search
-            .map(|s| format!("%{}%", like_escape(&s.to_ascii_lowercase())));
+            .map(|s| format!("%{}%", like_escape(&fold(s))));
         let result = filter.result.map(|r| r as i16);
         let rows: Vec<Row> = on!(self, pool => sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(search.as_deref())
@@ -3529,7 +3512,7 @@ impl Db {
                      h.repair AS h_repair, h.message AS h_message FROM (\
                      SELECT i.id, i.parent_id, i.name, i.path, i.kind, i.size, i.meta_blob, \
                      i.nzb_blob, i.created_at, i.release_date, i.health_state, i.encrypted, \
-                     i.last_health_check, i.next_health_check ",
+                     i.last_health_check, i.next_health_check, i.name_folded ",
                     file_filter!(),
                     " ORDER BY CASE WHEN i.kind = 1 THEN 0 ELSE 1 END, ",
                     $order,
@@ -3541,16 +3524,14 @@ impl Db {
             };
         }
         let sql = match (q.sort, q.descending) {
-            (FileSort::Name, false) => sql!("LOWER(i.name), i.id"),
-            (FileSort::Name, true) => sql!("LOWER(i.name) DESC, i.id DESC"),
+            (FileSort::Name, false) => sql!("i.name_folded, i.id"),
+            (FileSort::Name, true) => sql!("i.name_folded DESC, i.id DESC"),
             (FileSort::Size, false) => sql!("COALESCE(i.size, 0), i.id"),
             (FileSort::Size, true) => sql!("COALESCE(i.size, 0) DESC, i.id DESC"),
             (FileSort::Added, false) => sql!("i.created_at, i.id"),
             (FileSort::Added, true) => sql!("i.created_at DESC, i.id DESC"),
         };
-        let search = q
-            .search
-            .map(|s| format!("%{}%", like_escape(&s.to_lowercase())));
+        let search = q.search.map(|s| format!("%{}%", like_escape(&fold(s))));
         let category = q.category.map(|c| format!("/content/{}/%", like_escape(c)));
         let count_sql = concat!("SELECT COUNT(*) ", file_filter!());
         let (rows, total): (Vec<FileRowRaw>, i64) = on!(self, pool => {
