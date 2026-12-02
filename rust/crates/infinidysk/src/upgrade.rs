@@ -1101,6 +1101,10 @@ const REPORT_SEEN_KEY: &str = "upgrade.report_seen";
 /// C#'s earlier form, and counts their use ([`LegacyStrm`]).
 pub const LEGACY_STRM_KEY: &str = "upgrade.legacy_strm";
 
+/// Config key set once a finished C# import has its STRM and symlink handoffs tied to
+/// their jobs.
+const HANDOFF_JOBS_KEY: &str = "upgrade.handoff_jobs";
+
 /// Use of C#'s earlier STRM key form, `hex(SHA-256(".ids/…_" + key))`, which retires
 /// once nothing uses it (`infinidysk-lab:docs/strm-support-proposal.md` §5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1296,6 +1300,16 @@ async fn import_with_progress(
         infinidysk_import::apply_with_progress(config, db, &client, &storage_root, progress)
             .await?;
     drop(client);
+    // A resumed import keeps the handoffs an earlier build recorded without a job, and
+    // `HANDOFF_JOBS_KEY` below stops the start-up pass from tying them later. Runs while
+    // the PostgreSQL copy is still staged.
+    let filled = infinidysk_import::fill_handoff_jobs(config, db).await?;
+    if filled > 0 {
+        tracing::info!(
+            files = filled,
+            "tied C# STRM files and symlinks to their jobs"
+        );
+    }
 
     let mut store =
         ConfigStore::load_in(db.clone(), std::iter::empty(), default_cache_dir.to_owned()).await?;
@@ -1327,6 +1341,7 @@ async fn import_with_progress(
             LEGACY_STRM_KEY,
             serde_json::to_string(&LegacyStrm::default())?,
         ),
+        (HANDOFF_JOBS_KEY, "true".to_owned()),
     ];
     if let Some(legacy) = legacy {
         set.push((WEBDAV_KEY, serde_json::to_string(&legacy)?));
@@ -1342,6 +1357,44 @@ async fn import_with_progress(
         "imported the C# install"
     );
     Ok(())
+}
+
+/// Ties the STRM files and symlinks an earlier C# import recorded without a job to their
+/// job, so cleanup removes them with the job's history row. Runs once; a run that fails
+/// runs again on the next start.
+// ponytail: remove with the importer; it only matters to installs imported before
+// handoffs carried their job.
+pub async fn fill_handoff_jobs_migrated(db: &Db, config: &Path) {
+    let stored = match db.config().await {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::warn!(reason = %error, "could not read the C# import state");
+            return;
+        }
+    };
+    let done = stored
+        .iter()
+        .any(|(k, v)| k == STATE_KEY && v == "\"done\"");
+    if !done || stored.iter().any(|(k, _)| k == HANDOFF_JOBS_KEY) {
+        return;
+    }
+    if config.join("db.sqlite").is_file() {
+        match infinidysk_import::fill_handoff_jobs(config, db).await {
+            Ok(n) => tracing::info!(files = n, "tied C# STRM files and symlinks to their jobs"),
+            Err(error) => {
+                tracing::warn!(reason = %error, "could not tie C# STRM files and symlinks to their jobs");
+                return;
+            }
+        }
+    } else {
+        tracing::warn!(
+            reason = "the C# database is gone",
+            "could not tie C# STRM files and symlinks to their jobs; they are removed with their file"
+        );
+    }
+    if let Err(error) = db.write_config(&[(HANDOFF_JOBS_KEY, "true")], &[]).await {
+        tracing::warn!(reason = %error, "could not record the C# handoff jobs");
+    }
 }
 
 /// Copies the 1.x PostgreSQL tables; fails when no progress is reported for `stall`.
