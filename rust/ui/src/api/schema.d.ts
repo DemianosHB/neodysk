@@ -705,6 +705,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/health/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The running or last library-wide scan, if one was started. */
+        get: operations["get_scan"];
+        put?: never;
+        /** Starts an availability pass over every library file. One scan runs at a time. */
+        post: operations["post_scan"];
+        /** Cancels the running scan. */
+        delete: operations["delete_scan"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health/schedule": {
         parameters: {
             query?: never;
@@ -4894,6 +4913,39 @@ export interface components {
             /** @description Still warming up; `mb_per_s` is then the rate since the start. */
             warming: boolean;
         };
+        /** @enum {string} */
+        ScanState: "running" | "done" | "cancelled" | "failed";
+        /** @description The running or last library-wide availability scan. */
+        ScanStatus: {
+            /** Format: int64 */
+            articles_checked: number;
+            /** Format: int64 */
+            available: number;
+            /** Format: int64 */
+            body_bytes: number;
+            /** Format: int64 */
+            damaged: number;
+            error?: string | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            finished_at?: number | null;
+            /** Format: int64 */
+            inconclusive: number;
+            /** Format: int64 */
+            items_done: number;
+            /** Format: int64 */
+            items_total: number;
+            /** Format: int64 */
+            skipped: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            started_at: number;
+            state: components["schemas"]["ScanState"];
+        };
         /** @description A file waiting for health work. */
         ScheduledCheck: {
             category?: string | null;
@@ -7199,6 +7251,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RejectedRelease"][];
+                };
+            };
+        };
+    };
+    get_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanStatus"] | null;
+                };
+            };
+        };
+    };
+    post_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanStatus"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_scan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

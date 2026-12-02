@@ -31,6 +31,7 @@ pub struct AvailabilityProgress {
     pub body_bytes: AtomicU64,
 }
 
+#[derive(Clone)]
 pub struct AvailabilityOptions {
     pub concurrency: usize,
     pub memory_bytes: usize,

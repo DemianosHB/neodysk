@@ -4,9 +4,11 @@
 
 mod availability;
 mod check;
+mod scan;
 mod structure;
 
 pub use availability::{Availability, AvailabilityOptions, AvailabilityProgress, Evidence};
+pub use scan::{ScanOutcome, ScanProgress, ScanSummary};
 
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;

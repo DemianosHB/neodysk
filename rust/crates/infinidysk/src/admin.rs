@@ -63,6 +63,8 @@ pub struct Admin {
     pub client: Arc<Client>,
     pub vfs: Arc<Vfs>,
     pub health: Arc<Health>,
+    /// The one manual library-wide availability scan that may run at a time.
+    pub scanner: Arc<crate::health_scan::Scanner>,
     /// The search service shared with the search routes; its hit tracker feeds the
     /// overview's indexer statistics.
     pub search: Arc<SearchService>,
@@ -118,6 +120,9 @@ pub struct Admin {
         get_health_summary,
         get_health_schedule,
         get_rejected_releases,
+        crate::health_scan::get_scan,
+        crate::health_scan::post_scan,
+        crate::health_scan::delete_scan,
         files::get_files,
         files::get_file,
         files::post_check,
@@ -293,6 +298,12 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         )
         .route("/api/v1/health/schedule", get(get_health_schedule))
         .route("/api/v1/health/rejected", get(get_rejected_releases))
+        .route(
+            "/api/v1/health/scan",
+            get(crate::health_scan::get_scan)
+                .post(crate::health_scan::post_scan)
+                .delete(crate::health_scan::delete_scan),
+        )
         .route("/api/v1/files", get(files::get_files))
         .route(
             "/api/v1/files/{id}",

@@ -1,10 +1,10 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
-import { Search, Stethoscope, TriangleAlert, Wrench } from "lucide-react";
+import { ScanSearch, Search, Square, Stethoscope, TriangleAlert, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
-import { ago, stamp } from "../format";
+import { ago, bytes, stamp } from "../format";
 import { useSettings } from "../settings";
 import { Par2Jobs } from "../par2";
 import { cn } from "@/lib/utils";
@@ -244,6 +244,103 @@ function Attention() {
   );
 }
 
+const SCAN_KEY = ["health", "scan"];
+
+/** The manual library-wide availability scan: start it, watch its progress, cancel it. */
+function ScanLibrary() {
+  const client = useQueryClient();
+  const scan = useQuery({
+    queryKey: SCAN_KEY,
+    queryFn: () => body(api.GET("/api/v1/health/scan")),
+    refetchInterval: (q) => (q.state.data?.state === "running" ? 1000 : 30_000),
+  });
+  const start = useMutation({
+    mutationFn: () => body(api.POST("/api/v1/health/scan")),
+    onSuccess: () => {
+      toast.success("Library scan started");
+      void client.invalidateQueries({ queryKey: SCAN_KEY });
+    },
+    onError: (error) => toast.error(error.message),
+  });
+  const cancel = useMutation({
+    mutationFn: () => body(api.DELETE("/api/v1/health/scan")),
+    onSuccess: () => {
+      toast.success("Library scan stopped");
+      void client.invalidateQueries({ queryKey: SCAN_KEY });
+    },
+  });
+  const view = scan.data ?? null;
+  const running = view?.state === "running";
+  const pending = start.isPending || cancel.isPending;
+
+  // Scan results land in the history through health events; refetch it once a scan ends.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) void client.invalidateQueries({ queryKey: ["health"] });
+    wasRunning.current = running;
+  }, [running, client]);
+
+  const done = view && view.items_total > 0 ? view.items_done / view.items_total : 0;
+  const summary =
+    view == null
+      ? null
+      : `${view.available.toLocaleString()} available, ${view.damaged.toLocaleString()} with missing articles, ${view.inconclusive.toLocaleString()} inconclusive` +
+        (view.skipped > 0 ? `, ${view.skipped.toLocaleString()} skipped` : "");
+
+  return (
+    <section className="mb-6">
+      <h2 className="mb-1 font-medium">Library scan</h2>
+      <p className="text-muted-foreground mb-3">
+        Checks every file&apos;s articles against your providers: small STAT requests plus first, middle and last body spot checks, never a
+        full download. Results land in the history below.
+      </p>
+      {view != null && (
+        <div className="mb-3">
+          {running && (
+            <>
+              <div
+                className="bg-muted h-1.5 w-full overflow-hidden rounded-full"
+                role="progressbar"
+                aria-label="Library scan progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(done * 100)}
+              >
+                <div className="bg-primary h-full transition-[width]" style={{ width: `${done * 100}%` }} />
+              </div>
+              <p className="text-muted-foreground mt-1 text-xs tabular-nums">
+                {view.items_done.toLocaleString()} of {view.items_total.toLocaleString()} files ·{" "}
+                {view.articles_checked.toLocaleString()} articles checked · {bytes(view.body_bytes)} read
+              </p>
+            </>
+          )}
+          {!running && (
+            <p className="text-muted-foreground text-xs">
+              {view.state === "done" && "Finished"}
+              {view.state === "cancelled" && "Stopped"}
+              {view.state === "failed" && "Failed"}
+              {view.finished_at != null && ` ${ago(view.finished_at)}`}
+              {summary != null && ` — ${summary}`}
+              {view.error != null && ` — ${view.error}`}
+            </p>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {running ? (
+          <Button variant="outline" size="sm" disabled={pending} onClick={() => cancel.mutate()}>
+            <Square /> Stop scan
+          </Button>
+        ) : (
+          <Button size="sm" disabled={pending} onClick={() => start.mutate()}>
+            <ScanSearch /> Scan library
+          </Button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 const REJECTED_ROWS = 10;
 
 /** Releases health asked an Arr to replace; matching NZBs fail to import until each expires. */
@@ -404,6 +501,7 @@ export function Health() {
       <Summary />
       <Reconcile />
       <Attention />
+      <ScanLibrary />
       <Schedule />
       <Par2Jobs />
       <Rejected />
