@@ -555,6 +555,7 @@ fn segment_stats(meta: &FileMeta) -> SegmentStats {
     let lists: Vec<_> = match meta {
         FileMeta::Nzb(f) => vec![&f.segments],
         FileMeta::Multipart(f) => f.parts.iter().map(|p| &p.segments).collect(),
+        FileMeta::Archive(f) => f.parts.iter().map(|p| &p.segments).collect(),
     };
     SegmentStats {
         segments: lists.iter().map(|s| s.items.len() as u64).sum(),

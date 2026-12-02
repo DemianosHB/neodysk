@@ -393,6 +393,30 @@ impl Play {
     }
 }
 
+/// Fork `archives.*` — streaming of archive-packed releases.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Archives {
+    /// Whether compressed archive members (ZIP deflate today) may stream on demand.
+    /// When off, they fail the import with the stored-only reason. Default true.
+    pub stream_compressed: bool,
+}
+
+impl Default for Archives {
+    fn default() -> Self {
+        Self {
+            stream_compressed: true,
+        }
+    }
+}
+
+impl Archives {
+    #[must_use]
+    pub fn stream_compressed(&self) -> bool {
+        self.stream_compressed
+    }
+}
+
 /// v1 `grab.stall-failover-*` — abort a stalled play candidate and try the next one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
@@ -668,6 +692,8 @@ pub struct Settings {
     pub preflight: Preflight,
     /// v1 `play.*` — play/failover path.
     pub play: Play,
+    /// Fork `archives.*` — streaming of archive-packed releases.
+    pub archives: Archives,
     /// v1 `grab.stall-failover-*` — stalled-candidate failover during play.
     pub grab: Grab,
     /// v1 `warden.*` — dead-release list.

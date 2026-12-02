@@ -206,6 +206,21 @@ pub fn refresh_metadata(
                 )
             })
             .collect(),
+        FileMeta::Archive(file) => file
+            .parts
+            .iter_mut()
+            .map(|part| {
+                let end = part.data.end;
+                refresh(
+                    &mut part.segments,
+                    &mut part.proof,
+                    part.offset,
+                    end,
+                    sources,
+                    false,
+                )
+            })
+            .collect(),
     };
     if meta.size() != old.size() {
         *meta = old;

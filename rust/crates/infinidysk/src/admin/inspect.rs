@@ -99,6 +99,7 @@ enum InspectArchiveType {
     Rar5,
     #[serde(rename = "7z")]
     SevenZip,
+    Zip,
     /// A raw byte split such as `video.mkv.001`.
     Split,
 }
@@ -219,6 +220,7 @@ fn archive(id: usize, set: &ArchiveSet) -> InspectedArchive {
             ArchiveType::Rar4 => InspectArchiveType::Rar4,
             ArchiveType::Rar5 => InspectArchiveType::Rar5,
             ArchiveType::SevenZip => InspectArchiveType::SevenZip,
+            ArchiveType::Zip => InspectArchiveType::Zip,
             ArchiveType::Split => InspectArchiveType::Split,
         },
         nesting_depth: set.depth,

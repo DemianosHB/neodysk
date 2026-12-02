@@ -12,6 +12,7 @@ publish.workspace = true
 bzip2.workspace = true
 bytes.workspace = true
 flate2.workspace = true
+lzma-rs.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 infinidysk-archive.workspace = true
 infinidysk-core.workspace = true

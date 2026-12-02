@@ -35,9 +35,28 @@ pub struct Entry {
     /// Byte range of the content when it is stored verbatim, or stored and encrypted
     /// (then the range holds whole cipher blocks); `None` when compressed.
     pub data: Option<Range<u64>>,
+    /// Byte range and codec when the content is compressed with a single-coder,
+    /// single-stream folder we can decode on the fly (LZMA/LZMA2); `None` otherwise.
+    pub packed: Option<Packed>,
     pub encrypted: bool,
     /// How to decrypt `data`.
     pub crypt: Option<Encryption>,
+}
+
+/// A compressed member's packed byte range in the archive stream and its codec.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Packed {
+    pub range: Range<u64>,
+    pub method: Method,
+}
+
+/// A compression method this crate can decode on the fly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Method {
+    /// LZMA with its 5 property bytes.
+    Lzma(Vec<u8>),
+    /// LZMA2; chunk headers carry their own properties.
+    Lzma2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +353,7 @@ type Stream = (
     u64,
     Option<u32>,
     Option<Range<u64>>,
+    Option<Packed>,
     bool,
     Option<Encryption>,
 );
@@ -737,12 +757,40 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
             let crypt = aes(f, c.offset)?;
             let fits = packed >= *size && packed % BLOCK as u64 == 0;
             let end = start.checked_add(packed).ok_or_else(overflow)?;
-            streams.push((*size, *crc, fits.then_some(start..end), true, crypt));
+            streams.push((*size, *crc, fits.then_some(start..end), None, true, crypt));
             continue;
         }
+        // A folder with one LZMA/LZMA2 coder, one packed stream and one file decodes
+        // standalone; anything else (solid multi-file folders, chains) is not streamable.
+        let packed = match f.coders.as_slice() {
+            [coder] if f.packed_streams == 1 && subs.len() == 1 => {
+                // LZMA2 is chunked and decodes chunk-wise on the fly; a solid LZMA1
+                // stream is not random-access enough to stream, so it stays unsupported.
+                let method = match coder.id.as_slice() {
+                    LZMA2 => Some(Method::Lzma2),
+                    _ => None,
+                };
+                method.and_then(|method| {
+                    let size = *s.pack_sizes.get(first_pack)?;
+                    let end = start.checked_add(size)?;
+                    Some(Packed {
+                        range: start..end,
+                        method,
+                    })
+                })
+            }
+            _ => None,
+        };
         for &(size, crc) in subs {
             let end = start.checked_add(size).ok_or_else(overflow)?;
-            streams.push((size, crc, f.stored().then_some(start..end), encrypted, None));
+            streams.push((
+                size,
+                crc,
+                f.stored().then_some(start..end),
+                packed.clone(),
+                encrypted,
+                None,
+            ));
             start = end;
         }
     }
@@ -752,18 +800,19 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
         if file.dir {
             continue;
         }
-        let (size, crc32, data, encrypted, crypt) = if file.has_stream {
+        let (size, crc32, data, packed, encrypted, crypt) = if file.has_stream {
             streams
                 .next()
                 .ok_or_else(|| c.corrupt("more files than streams"))?
         } else {
-            (0, None, Some(0..0), false, None)
+            (0, None, Some(0..0), None, false, None)
         };
         out.push(Entry {
             name: file.name,
             size,
             crc32,
             data,
+            packed,
             encrypted,
             crypt,
         });

@@ -390,6 +390,9 @@ export type ForkDoc = {
     resolutionCacheTtlHours: number;
     excludePatterns: string;
   };
+  archives: {
+    stream_compressed: boolean;
+  };
   grab: {
     stallFailoverEnabled: boolean;
     stallFailoverWindowSeconds: number;

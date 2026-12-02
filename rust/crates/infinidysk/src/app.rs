@@ -1030,6 +1030,7 @@ fn set_rules(queue: &Queue, settings: &Settings) {
     queue.update_rules(|r| {
         r.check_percent = settings.health.import_check_percent;
         r.blocklist.clone_from(&settings.queue.extra_blocklist);
+        r.stream_compressed = settings.archives.stream_compressed();
     });
 }
 

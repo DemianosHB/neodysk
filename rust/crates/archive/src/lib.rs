@@ -4,6 +4,7 @@
 pub mod crypt;
 pub mod rar;
 pub mod sevenzip;
+pub mod zip;
 
 /// Archive formats recognised from their leading bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +12,7 @@ pub enum Format {
     Rar4,
     Rar5,
     SevenZip,
+    Zip,
 }
 
 /// Identifies an archive from its first 8 bytes.
@@ -21,6 +23,8 @@ pub fn detect(prefix: &[u8]) -> Option<Format> {
         Some(Format::Rar4)
     } else if prefix.starts_with(sevenzip::SIGNATURE) {
         Some(Format::SevenZip)
+    } else if prefix.starts_with(zip::LOCAL_SIGNATURE_BYTES) {
+        Some(Format::Zip)
     } else {
         None
     }
@@ -36,6 +40,8 @@ pub enum Error {
     HeaderCrc(u64),
     #[error("corrupt header at offset {offset}: {reason}")]
     Corrupt { offset: u64, reason: &'static str },
+    #[error("unsupported archive feature: {0}")]
+    Unsupported(&'static str),
     #[error("key derivation was stopped")]
     Cancelled,
 }

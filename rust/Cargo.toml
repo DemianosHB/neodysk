@@ -30,7 +30,7 @@ httpdate = "1.0.3"
 infinidysk-fuse = { version = "0.11.0", features = ["tokio-runtime", "unprivileged"] }
 ipnet = "2.12.2"
 jiff = { version = "1.0.1", default-features = false, features = ["serde", "std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-always"] }
-lzma-rs = { version = "0.3.0", default-features = false }
+lzma-rs = { version = "0.3.0", default-features = false, features = ["raw_decoder"] }
 md-5 = "0.11.0"
 nix = { version = "0.32.0", default-features = false, features = ["mount", "user"] }
 openidconnect = { version = "4.1.0", default-features = false }

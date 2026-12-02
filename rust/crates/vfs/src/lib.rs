@@ -374,6 +374,7 @@ impl quick_cache::Weighter<(BlobId, u64), (i64, Arc<FileMeta>)> for BySegments {
         let segments = match &**meta {
             FileMeta::Nzb(f) => f.segments.items.len(),
             FileMeta::Multipart(f) => f.parts.iter().map(|p| p.segments.items.len()).sum(),
+            FileMeta::Archive(f) => f.parts.iter().map(|p| p.segments.items.len()).sum(),
         };
         (segments as u64 + 1) * SEGMENT_BYTES
     }
@@ -963,7 +964,7 @@ impl Vfs {
     pub fn open_adhoc(&self, meta: &FileMeta, name: &str, origin: Origin) -> Result<Handle, Error> {
         let kind = match meta {
             FileMeta::Nzb(_) => ItemKind::NzbFile,
-            FileMeta::Multipart(_) => ItemKind::Multipart,
+            FileMeta::Multipart(_) | FileMeta::Archive(_) => ItemKind::Multipart,
         };
         let item = Item {
             id: ItemId::new(),

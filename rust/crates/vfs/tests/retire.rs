@@ -125,6 +125,7 @@ async fn retirement_replaces_buffered_bytes_at_the_open_cursor() {
             let segments = match &mut meta {
                 FileMeta::Nzb(file) => &mut file.segments,
                 FileMeta::Multipart(file) => &mut file.parts[0].segments,
+                FileMeta::Archive(file) => &mut file.parts[0].segments,
             };
             segments.items[0].id = "replacement@test".into();
             db.update_blob(metadata, &blob::encode_meta(&meta).unwrap())

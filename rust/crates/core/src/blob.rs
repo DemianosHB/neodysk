@@ -20,8 +20,10 @@
 //! Metadata versions: 1 = no encryption; 2 = adds [`MultipartFile::crypt`]; 3 = v2 layout
 //! whose segments may have an empty id (an article the NZB never listed), so older readers
 //! refuse it instead of asking providers for ""; 4 = (v2 metadata, recovery-set IDs), with
-//! one optional ID per source file/volume. Writers emit the lowest version that holds
-//! the data, so files without newer features stay readable by older readers.
+//! one optional ID per source file/volume; 5 = adds [`FileMeta::Archive`] (compressed
+//! archive members), same (metadata, recovery-set IDs) layout. Writers emit the lowest
+//! version that holds the data, so files without newer features stay readable by older
+//! readers.
 
 use serde::{Deserialize, Serialize};
 use std::io::Read as _;
@@ -31,7 +33,7 @@ use crate::{FileMeta, FilePart, MultipartFile, NzbFile};
 const MAGIC: &[u8; 3] = b"IDB";
 const HEADER_LEN: usize = 6;
 /// Current metadata layout.
-pub const META_VERSION: u16 = 4;
+pub const META_VERSION: u16 = 5;
 /// Current NZB layout.
 pub const NZB_VERSION: u16 = 1;
 const ZSTD_LEVEL: i32 = 3;
@@ -122,9 +124,22 @@ pub fn encode_meta(meta: &FileMeta) -> Result<Vec<u8>, Error> {
             .iter()
             .map(|p| p.proof.as_ref().and_then(|p| p.set_id))
             .collect(),
+        FileMeta::Archive(file) => file
+            .parts
+            .iter()
+            .map(|p| p.proof.as_ref().and_then(|p| p.set_id))
+            .collect(),
     };
-    if sets.iter().any(Option::is_some) {
-        return encode(Kind::Meta, 4, &postcard::to_stdvec(&(meta, sets))?);
+    // v5 carries the Archive variant; v4 stays for metas an older reader can decode.
+    let version = if matches!(meta, FileMeta::Archive(_)) {
+        5
+    } else if sets.iter().any(Option::is_some) {
+        4
+    } else {
+        0
+    };
+    if version >= 4 {
+        return encode(Kind::Meta, version, &postcard::to_stdvec(&(meta, sets))?);
     }
     if meta.has_placeholders() {
         return encode(Kind::Meta, 3, &postcard::to_stdvec(meta)?);
@@ -134,7 +149,7 @@ pub fn encode_meta(meta: &FileMeta) -> Result<Vec<u8>, Error> {
         FileMeta::Multipart(MultipartFile { parts, crypt: None }) => Some(MetaV1::Multipart {
             parts: parts.clone(),
         }),
-        FileMeta::Multipart(_) => None,
+        FileMeta::Multipart(_) | FileMeta::Archive(_) => None,
     };
     match v1 {
         Some(v1) => encode(Kind::Meta, 1, &postcard::to_stdvec(&v1)?),
@@ -157,12 +172,13 @@ pub fn decode_meta_limited(bytes: &[u8], limit: usize) -> Result<FileMeta, Error
             }
         }),
         2 | 3 => Ok(postcard::from_bytes(&payload)?),
-        4 => {
+        4 | 5 => {
             let (mut meta, sets): (FileMeta, Vec<Option<[u8; 16]>>) =
                 postcard::from_bytes(&payload)?;
             let proofs: Vec<_> = match &mut meta {
                 FileMeta::Nzb(file) => vec![&mut file.proof],
                 FileMeta::Multipart(file) => file.parts.iter_mut().map(|p| &mut p.proof).collect(),
+                FileMeta::Archive(file) => file.parts.iter_mut().map(|p| &mut p.proof).collect(),
             };
             if proofs.len() != sets.len() {
                 return Err(Error::RecoverySets);

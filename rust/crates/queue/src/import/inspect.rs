@@ -116,6 +116,7 @@ pub enum ArchiveType {
     Rar4,
     Rar5,
     SevenZip,
+    Zip,
     /// A raw byte split, `video.mkv.001`, …
     Split,
 }

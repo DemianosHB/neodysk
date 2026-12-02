@@ -17,8 +17,9 @@
 //! Fork addition `play.stream-mode` (default `direct`, #123): instead of enqueue-and-wait,
 //! the play URL itself serves the winning candidate's video as an on-demand Usenet stream
 //! (`stream_direct` + `Vfs::open_adhoc`), so playback starts after the first segments.
-//! Archive-packed releases get their RAR/7z headers inspected on the fly and a stored video
-//! member streams without queueing; compressed/encrypted archives fall back to the queue
+//! Archive-packed releases get their RAR/7z/ZIP headers inspected on the fly and a stored or
+//! deflate-compressed video member streams without queueing; packed RAR, encrypted and other
+//! compressed archives fall back to the queue
 //! path, which `queue` mode always uses. Fallback reasons are logged at `debug` level
 //! under the `infinidysk::play` target, except an archive inspection that times out or
 //! fails, which logs at `info` with the cap, the remaining play budget and the declared
@@ -2278,8 +2279,13 @@ async fn pick_stream_meta(
     // No existence sampling: the stream zero-fills missing articles, as WebDAV does.
     let rules = qimport::Rules {
         check_percent: 0,
+        stream_compressed: settings.archives.stream_compressed(),
         ..Default::default()
     };
+    // The `{{password}}` convention from the candidate's NZB file name unlocks encrypted
+    // stored members; without a password they keep falling back to the queue path.
+    let nzb_file_name = search::to_nzb_file_name(&pv.candidate.title);
+    let password = infinidysk_queue::names::password(&nzb_file_name);
     let declared_bytes = nzb_declared_bytes(doc);
     let cap = archive_inspect_cap(settings, declared_bytes);
     let remaining_budget = || deadline.saturating_duration_since(Instant::now());
@@ -2300,9 +2306,7 @@ async fn pick_stream_meta(
             &pv.candidate.title,
             &category,
             &rules,
-            // The candidate carries no password string, so encrypted archives fail
-            // inspection here and fall back to the queue path.
-            None,
+            password,
             Arc::new(qimport::Progress::default()),
             None,
             None,

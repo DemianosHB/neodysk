@@ -1374,6 +1374,13 @@ impl Health {
                     .map(|s| s.id.clone())
                     .collect()
             }
+            Some((_, FileMeta::Archive(f))) => f
+                .parts
+                .iter()
+                .flat_map(|p| &p.segments.items)
+                .take(REJECT_IDS)
+                .map(|s| s.id.clone())
+                .collect(),
             None => Vec::new(),
         };
         let ids: Vec<&str> = ids

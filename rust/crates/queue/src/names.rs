@@ -14,6 +14,10 @@ pub enum Kind {
         set: String,
         volume: u32,
     },
+    /// A single-file `.zip` archive.
+    Zip {
+        set: String,
+    },
     /// Raw byte split of a video, `video.mkv.001`, …
     Split {
         set: String,
@@ -73,6 +77,11 @@ pub fn classify(name: &str) -> Kind {
         return Kind::SevenZip {
             set: lower,
             volume: 0,
+        };
+    }
+    if ext == "zip" {
+        return Kind::Zip {
+            set: stem.to_owned(),
         };
     }
     if let Some(n) = digits(ext) {

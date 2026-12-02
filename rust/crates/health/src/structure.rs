@@ -182,10 +182,19 @@ impl<'a> Bytes<'a> {
                     p.proof.as_ref(),
                 )
             }),
+            FileMeta::Archive(f) => f.parts.iter().all(|p| {
+                push(
+                    &p.segments,
+                    p.offset,
+                    p.data.start,
+                    p.data.end,
+                    p.proof.as_ref(),
+                )
+            }),
         };
         let crypt = match meta {
             FileMeta::Multipart(f) => f.crypt.as_ref(),
-            FileMeta::Nzb(_) => None,
+            FileMeta::Nzb(_) | FileMeta::Archive(_) => None,
         };
         if crypt.is_some_and(|c| c.size.next_multiple_of(BLOCK as u64) > len) {
             return None;
@@ -329,6 +338,17 @@ pub fn source(meta: &FileMeta) -> i64 {
     match meta {
         FileMeta::Nzb(f) => part(&f.segments, 0, 0, f.segments.size(), f.proof.as_ref()),
         FileMeta::Multipart(f) => {
+            for p in &f.parts {
+                part(
+                    &p.segments,
+                    p.offset,
+                    p.data.start,
+                    p.data.end,
+                    p.proof.as_ref(),
+                );
+            }
+        }
+        FileMeta::Archive(f) => {
             for p in &f.parts {
                 part(
                     &p.segments,
