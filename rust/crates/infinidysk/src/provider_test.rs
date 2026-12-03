@@ -563,9 +563,8 @@ impl Drop for Abort<'_> {
 
 /// Downloads `ids` round and round from `offset` through a pool of its own, with
 /// `connections × depth` requests in flight, for `warmup` then `window`. Handshakes are
-/// not timed. Fails once the provider's quota is used up.
-// ponytail: counts decoded bytes of whole articles, so yEnc overhead and the article cut
-// off by the window are left out; meter the socket if that skew ever matters. (#96)
+/// not timed. Rates meter the socket bytes read, so yEnc overhead and the article cut off
+/// by the window count too. Fails once the provider's quota is used up.
 #[allow(clippy::significant_drop_tightening)] // False positive: `_abort` borrows `pool` to the end.
 async fn sample(
     endpoint: Endpoint,
@@ -575,6 +574,10 @@ async fn sample(
     (offset, warmup, window): (usize, Duration, Duration),
     progress: &(dyn Fn(Sample) + Sync),
 ) -> Result<Sample, String> {
+    // The pool's own usage meter, so the sample counts this test's socket bytes only.
+    let usage = Arc::new(Usage::default());
+    usage.set_cap(endpoint.usage().and_then(|u| u.cap()));
+    let endpoint = endpoint.with_usage(Arc::clone(&usage));
     let config = PoolConfig {
         max_connections: connections,
         pipeline_depth: depth,
@@ -589,6 +592,7 @@ async fn sample(
         return used_up();
     }
     pool.prewarm(connections).await;
+    let wire_base = usage.used();
     let in_flight = connections * depth;
     let mut ids = ids.iter().cycle().skip(offset);
     let mut fetches = FuturesUnordered::new();
@@ -617,9 +621,8 @@ async fn sample(
             () = &mut deadline => break,
             Some(next) = fetches.next() => {
                 match next {
-                    Ok(body) => {
+                    Ok(_body) => {
                         sample.articles += 1;
-                        sample.bytes += body.data.len() as u64;
                     }
                     Err(NntpError::Unavailable) => {
                         return Err("cannot connect to the provider; the log has the reason".to_owned());
@@ -639,6 +642,7 @@ async fn sample(
             }
         }
         sample.elapsed_ms = millis(start.elapsed());
+        sample.bytes = usage.used() - wire_base;
         sample.mb_per_s = match base {
             None => rate(sample.bytes, start.elapsed()),
             Some(base) => rate(sample.bytes - base, warmed.elapsed()),
@@ -646,6 +650,7 @@ async fn sample(
         progress(sample);
     }
     sample.elapsed_ms = millis(start.elapsed());
+    sample.bytes = usage.used() - wire_base;
     sample.mb_per_s = rate(sample.bytes - base.unwrap_or(0), warmed.elapsed());
     if sample.articles == 0 || sample.failed * 10 > sample.articles + sample.failed {
         let reason = last_error.map_or_else(|| "no article arrived".to_owned(), |e| e.to_string());
