@@ -9,11 +9,23 @@ use std::time::{Duration, Instant};
 
 const TTL: Duration = Duration::from_secs(300);
 const MAX_ENTRIES: usize = 10_000;
+/// Shards of the map, so concurrent lookups on different articles do not queue on one
+/// lock at high connection fan-out. A power of two; the key is a hash, so the low bits
+/// spread evenly.
+const SHARDS: usize = 16;
 
-#[derive(Default)]
 pub(crate) struct Missing {
-    inner: Mutex<Inner>,
+    shards: [Mutex<Inner>; SHARDS],
     hits: AtomicU64,
+}
+
+impl Default for Missing {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| Mutex::new(Inner::default())),
+            hits: AtomicU64::new(0),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -39,10 +51,13 @@ fn key(group: &str, message_id: &str) -> u128 {
 impl Missing {
     pub(crate) fn contains(&self, group: &str, message_id: &str) -> bool {
         let now = Instant::now();
-        let hit = self
+        let key = key(group, message_id);
+        let shard = &self.shards[(key as usize) & (SHARDS - 1)];
+        let hit = shard
             .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .expires
-            .get(&key(group, message_id))
+            .get(&key)
             .is_some_and(|&at| at > now);
         if hit {
             self.hits.fetch_add(1, Ordering::Relaxed);
@@ -53,7 +68,8 @@ impl Missing {
     pub(crate) fn insert(&self, group: &str, message_id: &str) {
         let now = Instant::now();
         let key = key(group, message_id);
-        let mut inner = self.lock();
+        let shard = &self.shards[(key as usize) & (SHARDS - 1)];
+        let mut inner = shard.lock().unwrap_or_else(PoisonError::into_inner);
         while let Some((front, at)) = inner.order.front()
             && (*at <= now || inner.order.len() >= MAX_ENTRIES)
         {
@@ -72,9 +88,5 @@ impl Missing {
     /// Requests answered from here since start.
     pub(crate) fn hits(&self) -> u64 {
         self.hits.load(Ordering::Relaxed)
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

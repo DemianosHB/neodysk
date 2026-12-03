@@ -12,7 +12,7 @@ use std::io::SeekFrom;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -748,7 +748,8 @@ async fn get(
     };
     let session = reader.session().cloned();
     let mut reader = reader.take(end - start);
-    let first = match body::chunk(&mut reader, fence.as_ref()).await {
+    let pool = Arc::new(Mutex::new(Vec::new()));
+    let first = match body::chunk(&mut reader, fence.as_ref(), &pool).await {
         Ok(first) => first,
         Err(error) => {
             tracing::warn!(reason = %error, "webdav read failed before the response started");
@@ -760,13 +761,13 @@ async fn get(
         }
     };
     let chunks = stream::try_unfold(
-        (reader, fence, first),
-        |(mut reader, fence, first)| async move {
+        (reader, fence, first, pool),
+        |(mut reader, fence, first, pool)| async move {
             let next = match first {
                 Some(data) => Some(data),
-                None => body::chunk(&mut reader, fence.as_ref()).await?,
+                None => body::chunk(&mut reader, fence.as_ref(), &pool).await?,
             };
-            Ok::<_, std::io::Error>(next.map(|data| (data, (reader, fence, None))))
+            Ok::<_, std::io::Error>(next.map(|data| (data, (reader, fence, None, pool))))
         },
     )
     .inspect_err(|error| {

@@ -93,7 +93,11 @@ pub struct Cache {
     disk: RwLock<Option<Arc<Disk>>>,
     /// The directory and reason the configured disk tier did not start.
     disk_failure: Mutex<Option<(PathBuf, String)>>,
-    inflight: Mutex<Inflight>,
+    /// Sharded by article, so concurrent body calls on different articles do not queue
+    /// on one lock at high connection fan-out.
+    inflight: [Mutex<HashMap<Arc<str>, WeakFlight>>; INFLIGHT_SHARDS],
+    /// Bumped for every new flight, so a landing can tell whether it is still current.
+    generation: AtomicU64,
     memory_hits: AtomicU64,
     disk_hits: AtomicU64,
     joined: AtomicU64,
@@ -174,15 +178,21 @@ impl Scheduler {
     }
 }
 
-#[derive(Default)]
-struct Inflight {
-    generation: u64,
-    /// Weak, so a fetch every reader abandoned is dropped (and its request cancelled).
-    flights: HashMap<Arc<str>, WeakFlight>,
+/// In-flight shards; a power of two, the article hash spreads over them.
+const INFLIGHT_SHARDS: usize = 64;
+
+/// The shard an article's in-flight entry lives in.
+fn inflight_shard(key: &str) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    let mask = u64::try_from(INFLIGHT_SHARDS - 1).unwrap_or(0);
+    usize::try_from(hasher.finish() & mask).unwrap_or(0)
 }
 
 /// A flight's generation, future, leader wait, starting workload and the expectation
-/// it fetches with.
+/// it fetches with. The future is weak, so a fetch every reader abandoned is dropped
+/// (and its request cancelled).
 type WeakFlight = (
     u64,
     WeakShared<BoxFuture<'static, Landed>>,
@@ -254,7 +264,8 @@ impl Cache {
             pause: Mutex::default(),
             disk: RwLock::default(),
             disk_failure: Mutex::default(),
-            inflight: Mutex::default(),
+            inflight: std::array::from_fn(|_| Mutex::default()),
+            generation: AtomicU64::new(0),
             memory_hits: AtomicU64::new(0),
             disk_hits: AtomicU64::new(0),
             joined: AtomicU64::new(0),
@@ -580,9 +591,10 @@ impl Cache {
         probe: Option<&Probe>,
         progress: Option<Progress>,
     ) -> (Flight, Option<Joined>) {
-        let mut inflight = self.inflight.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((generation, flight, leader, theirs)) = inflight
-            .flights
+        let mut flights = self.inflight[inflight_shard(message_id)]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((generation, flight, leader, theirs)) = flights
             .get(message_id)
             .filter(|(_, _, _, started, _)| {
                 workload != Workload::Stream || *started == Workload::Stream
@@ -591,7 +603,7 @@ impl Cache {
                 Some((*generation, weak.upgrade()?, leader.clone(), *theirs))
             })
         {
-            drop(inflight);
+            drop(flights);
             if let Some(probe) = probe {
                 probe.step(Step::Joined { flight: generation });
                 if let (Some(wait), Some(leader)) = (&probe.wait, leader) {
@@ -600,8 +612,7 @@ impl Cache {
             }
             return (flight, Some(Joined { expect: theirs }));
         }
-        inflight.generation += 1;
-        let generation = inflight.generation;
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         let leader = probe.and_then(|p| p.wait.clone());
         if let Some(wait) = &leader {
             wait.lead(generation);
@@ -645,12 +656,12 @@ impl Cache {
         .boxed()
         .shared();
         if let Some(weak) = flight.downgrade() {
-            inflight.flights.insert(
+            flights.insert(
                 message_id.into(),
                 (generation, weak, leader, workload, expect),
             );
         }
-        drop(inflight);
+        drop(flights);
         (flight, None)
     }
 }
@@ -673,16 +684,14 @@ impl Drop for Landing {
         let Some(cache) = self.cache.upgrade() else {
             return;
         };
-        let mut inflight = cache
-            .inflight
+        let mut flights = cache.inflight[inflight_shard(&self.key)]
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if inflight
-            .flights
+        if flights
             .get(&self.key)
             .is_some_and(|(generation, _, _, _, _)| *generation == self.generation)
         {
-            inflight.flights.remove(&self.key);
+            flights.remove(&self.key);
         }
     }
 }
@@ -736,7 +745,12 @@ mod tests {
                 "background can join playback"
             );
             drop(playback);
-            assert!(cache.inflight.lock().unwrap().flights.is_empty());
+            assert!(
+                cache
+                    .inflight
+                    .iter()
+                    .all(|shard| shard.lock().unwrap().is_empty())
+            );
         }
     }
 
