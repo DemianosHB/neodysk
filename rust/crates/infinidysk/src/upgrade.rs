@@ -1119,9 +1119,9 @@ const LEGACY_STRM_SAVE_EVERY: Duration = Duration::from_secs(60);
 
 /// On an install imported from C#, the counter `/view` bumps for each STRM key in C#'s
 /// earlier form, with a task adding its uses to [`LEGACY_STRM_KEY`] every minute and once
-/// more at shutdown ([`LegacyStrmSaver::finish`]).
-// ponytail: a crash loses the uses since the last save, at most a minute of them; the
-// count only decides when the form retires.
+/// more at shutdown ([`LegacyStrmSaver::finish`]). A crash loses the uses since the last
+/// save, at most a minute of them: the count is only shown in the UI, while retirement
+/// keys off `last_used_ms`, so an accepted ceiling, not a ponytail.
 pub async fn legacy_strm(db: &Db) -> Option<(Arc<AtomicU64>, LegacyStrmSaver)> {
     let config = match db.config().await {
         Ok(config) => config,
