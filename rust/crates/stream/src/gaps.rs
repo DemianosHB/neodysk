@@ -54,6 +54,9 @@ struct State {
     posted: HashMap<usize, (u64, u64)>,
     /// The run's posted geometry, once a tiling article measured the whole file.
     uniform: Option<Uniform>,
+    /// How many times a provider quorum adopted posted geometry; readers switch their
+    /// coordinates when this changes.
+    generation: u64,
     /// Damage is capped as health caps a `degraded` file.
     budget: bool,
     in_a_row: Vec<Instant>,
@@ -143,6 +146,7 @@ impl Gaps {
         state.expire();
         state.posted.insert(index, (offset, len));
         state.last_event = Some(Instant::now());
+        state.generation = state.generation.wrapping_add(1);
         let uniform = placement.part.and_then(|part| {
             let total = placement.total?;
             let part_len = len;
@@ -205,6 +209,11 @@ impl Gaps {
     pub(crate) fn posted_len(&self) -> Option<u64> {
         let state = self.lock();
         state.uniform.map(|uniform| uniform.file_size)
+    }
+
+    /// How many times a quorum adopted posted geometry since the file opened.
+    pub(crate) fn generation(&self) -> u64 {
+        self.lock().generation
     }
 
     /// The posted start of segment `index` once the run was measured uniformly.
