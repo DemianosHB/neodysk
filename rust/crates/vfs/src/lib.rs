@@ -8,6 +8,7 @@
 //! - `/README`.
 
 mod fence;
+mod hide;
 mod live;
 pub mod rar;
 mod reader;
@@ -19,7 +20,7 @@ use std::hash::RandomState;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob};
 use infinidysk_db::{Db, HealthState, Item, QueueEntry, now_ms};
@@ -205,121 +206,6 @@ impl Node {
 /// 2000-01-01 UTC. Constant so media servers never see fixed folders as changed.
 const FIXED_MODIFIED: i64 = 946_684_800_000;
 
-/// How often a hidden entry's history row is re-checked while the hide holds.
-const DELETE_HIDE: Duration = Duration::from_secs(30);
-
-/// `/completed-symlinks` entries apps deleted, by content path. A hide lifts when its job's
-/// history row goes — the download is gone for good then. Nothing stored changes meanwhile;
-/// in memory only, so a restart shows the entries again until the row goes.
-#[derive(Default)]
-struct Deleted {
-    hidden: Mutex<HashMap<String, Hide>>,
-    hides: AtomicU64,
-}
-
-/// One hide: when it was last asked for (that only schedules the re-check; it never shows
-/// the entry again on its own), the hide that set it, and the job folder the hidden path
-/// belongs to.
-#[derive(Clone)]
-struct Hide {
-    until: Instant,
-    id: u64,
-    job: ItemId,
-}
-
-/// Where a hide stands when its re-check fires.
-#[derive(Debug, PartialEq, Eq)]
-enum Expiry {
-    /// The history row is gone; the entry shows again.
-    Shown,
-    /// A read or the row re-check kept it hidden until then.
-    Later(Instant),
-    /// A newer hide of the same path took over.
-    Replaced,
-}
-
-impl Deleted {
-    /// Hides `path` of job `job`; [`Self::expire`] takes the returned hide.
-    fn hide(&self, path: &str, job: ItemId, now: Instant) -> u64 {
-        let hide = self.hides.fetch_add(1, Ordering::Relaxed);
-        let mut all = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
-        all.insert(
-            path.to_owned(),
-            Hide {
-                until: now + DELETE_HIDE,
-                id: hide,
-                job,
-            },
-        );
-        hide
-    }
-
-    /// The current hide of `path`, if any.
-    fn peek(&self, path: &str) -> Option<Hide> {
-        self.hidden
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(path)
-            .cloned()
-    }
-
-    /// Keeps `path` hidden until `until` when the hide `id` still owns it.
-    fn touch(&self, path: &str, id: u64, until: Instant) {
-        let mut all = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(hide) = all.get_mut(path)
-            && hide.id == id
-        {
-            hide.until = until;
-        }
-    }
-
-    /// Drops `path`'s hide when the hide `id` still owns it.
-    fn remove_if(&self, path: &str, id: u64) {
-        let mut all = self.hidden.lock().unwrap_or_else(PoisonError::into_inner);
-        if all.get(path).is_some_and(|hide| hide.id == id) {
-            all.remove(path);
-        }
-    }
-
-    /// Whether `path` is hidden: a hide holds while its job's history row exists, so a
-    /// deleted link stays hidden for good until the download leaves history. Asking keeps
-    /// the re-check scheduled for another [`DELETE_HIDE`].
-    async fn hides(&self, db: &Db, path: &str, now: Instant) -> bool {
-        let Some(hide) = self.peek(path) else {
-            return false;
-        };
-        if db.is_completed_dir(hide.job).await.unwrap_or(true) {
-            self.touch(path, hide.id, now + DELETE_HIDE);
-            true
-        } else {
-            self.remove_if(path, hide.id);
-            false
-        }
-    }
-
-    /// Re-checks `hide` of `path` at `now`: the hide holds while the history row exists,
-    /// so the entry shows again only once the row is gone.
-    async fn expire(&self, db: &Db, path: &str, hide: u64, now: Instant) -> Expiry {
-        let Some(current) = self.peek(path) else {
-            return Expiry::Shown;
-        };
-        if current.id != hide {
-            return Expiry::Replaced;
-        }
-        if current.until > now {
-            return Expiry::Later(current.until);
-        }
-        if db.is_completed_dir(current.job).await.unwrap_or(true) {
-            let until = now + DELETE_HIDE;
-            self.touch(path, hide, until);
-            Expiry::Later(until)
-        } else {
-            self.remove_if(path, hide);
-            Expiry::Shown
-        }
-    }
-}
-
 /// Told which segment (flat index across parts) of which file playback zero-filled.
 /// The version is `None` for a read no repair publication coordinates.
 pub type FaultReport = Arc<dyn Fn(ItemId, Option<ReadVersion>, usize, Fault) + Send + Sync>;
@@ -360,7 +246,7 @@ pub struct Vfs {
     /// Decoded metadata by blob and [`Db::blob_epoch`], so reopening a file skips
     /// fetching and decoding it.
     metas: Metas,
-    deleted: Arc<Deleted>,
+    deleted: Arc<hide::Deleted>,
 }
 
 /// Default decoded-metadata cache: about 570k segments; `performance.meta_cache_mb`
@@ -672,11 +558,7 @@ impl Vfs {
         let now = Instant::now();
         let mut hidden = false;
         for n in 2..=rest.len() {
-            if self
-                .deleted
-                .hides(&self.db, &content_path(&rest[..n]), now)
-                .await
-            {
+            if self.deleted.hides(&content_path(&rest[..n]), now) {
                 hidden = true;
                 break;
             }
@@ -715,7 +597,7 @@ impl Vfs {
 
     /// Accepts an app deleting a download's links or folders under
     /// `/completed-symlinks/<category>/` after it imported them: hides `node` until the
-    /// job's history row goes. `false` for anything else, which stays read-only.
+    /// download's history row goes. `false` for anything else, which stays read-only.
     pub async fn delete_link(&self, node: &Node) -> bool {
         let (Node::Links(Some(item)) | Node::Link { item, .. }) = node else {
             return false;
@@ -723,44 +605,19 @@ impl Vfs {
         if item.parent == Some(ItemId::CONTENT) {
             return false;
         }
-        // The job folder the deleted path belongs to; its history row decides when the
-        // hide lifts.
-        let job = match job_path(&item.path) {
-            Some(path) if path == item.path => item.id,
-            Some(path) => match self.db.item_by_path(path).await {
-                Ok(Some(job)) => job.id,
-                _ => return false,
-            },
-            None => return false,
-        };
-        let now = Instant::now();
-        let hide = self.deleted.hide(&item.path, job, now);
-        if !self.db.listings_heard() {
-            return true;
-        }
-        self.db
-            .listing_changed(|| ListingChange::Link(item.path.clone()));
-        let (deleted, db, path) = (
-            Arc::clone(&self.deleted),
-            self.db.clone(),
-            item.path.clone(),
-        );
-        // Re-checks the hide while the history row exists, so a listing read while it was
-        // hidden is not kept; announces the end only once the row is gone.
-        tokio::spawn(async move {
-            let mut until = now + DELETE_HIDE;
-            loop {
-                tokio::time::sleep_until(until.into()).await;
-                match deleted.expire(&db, &path, hide, Instant::now()).await {
-                    Expiry::Later(later) => until = later,
-                    Expiry::Replaced => return,
-                    Expiry::Shown => {
-                        db.listing_changed(|| ListingChange::Link(path));
-                        return;
-                    }
-                }
+        // Without the job the entry still hides, while it is asked for.
+        let job = match self.db.job_at(hide::job_dir(&item.path)).await {
+            Ok(job) => job.map(|(id, _)| id),
+            Err(e) => {
+                tracing::warn!(
+                    reason = %e,
+                    "could not look up the download of a deleted completed link; \
+                     it shows again once apps stop asking for it"
+                );
+                None
             }
-        });
+        };
+        hide::hide(&self.deleted, &self.db, &item.path, job);
         true
     }
 
@@ -849,7 +706,7 @@ impl Vfs {
                 let now = Instant::now();
                 let mut out = Vec::new();
                 for i in self.db.completed_dirs(dir.id).await? {
-                    if !self.deleted.hides(&self.db, &i.path, now).await {
+                    if !self.deleted.hides(&i.path, now) {
                         out.push(Node::Links(Some(i)));
                     }
                 }
@@ -859,7 +716,7 @@ impl Vfs {
                 let now = Instant::now();
                 let mut out = Vec::new();
                 for i in self.db.children(dir.id).await? {
-                    if visible(&i) && !self.deleted.hides(&self.db, &i.path, now).await {
+                    if visible(&i) && !self.deleted.hides(&i.path, now) {
                         out.push(match i.kind {
                             ItemKind::Directory => Node::Links(Some(i)),
                             _ => self.link(i),
@@ -1175,25 +1032,6 @@ fn content_path(rest: &[&str]) -> String {
     path
 }
 
-/// The job folder `/content/<category>/<job>` a content path belongs to.
-fn job_path(path: &str) -> Option<&str> {
-    if !path.starts_with("/content/") {
-        return None;
-    }
-    let mut end = path.len();
-    let mut slashes = 0;
-    for (i, b) in path.bytes().enumerate() {
-        if b == b'/' {
-            slashes += 1;
-            if slashes == 4 {
-                end = i;
-                break;
-            }
-        }
-    }
-    (slashes == 3 || slashes == 4).then_some(&path[..end])
-}
-
 /// Ids starting with the hex `prefix`, as `start..end` (`None` = unbounded).
 fn id_range(prefix: &str) -> Result<(ItemId, Option<ItemId>), Error> {
     let bits = 4 * u32::try_from(prefix.len()).map_err(|_| Error::Corrupt("shard prefix"))?;
@@ -1216,86 +1054,5 @@ mod tests {
         assert_eq!(start.0, Uuid::from_u128(0xabcde << 108));
         assert_eq!(end.map(|e| e.0), Some(Uuid::from_u128(0xabcdf << 108)));
         assert_eq!(id_range("fffff").map(|r| r.1).ok(), Some(None));
-    }
-
-    #[tokio::test]
-    async fn a_hide_holds_while_the_history_row_exists_and_lifts_when_it_goes() {
-        use infinidysk_core::JobId;
-        use infinidysk_db::{HistoryEntry, JobStatus};
-
-        let path = std::env::temp_dir().join(format!("infinidysk-vfs-{}.sqlite", ItemId::new()));
-        let db = Db::connect(&format!("sqlite:{}", path.display()))
-            .await
-            .unwrap();
-        let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
-        let tv = Item::child(&content, "tv", ItemKind::Directory).unwrap();
-        let job = Item::child(&tv, "job", ItemKind::Directory).unwrap();
-        db.insert(std::slice::from_ref(&tv), &[]).await.unwrap();
-        let history = HistoryEntry {
-            id: JobId::new(),
-            created_at: 1,
-            file_name: "job.nzb".to_owned(),
-            job_name: "job".to_owned(),
-            category: "tv".to_owned(),
-            status: JobStatus::Completed,
-            total_bytes: 0,
-            download_seconds: 0,
-            fail_message: None,
-            download_dir: Some(job.id),
-            nzb_blob: None,
-            storage: None,
-            indexer_name: None,
-        };
-        db.add_history(&history, std::slice::from_ref(&job), &[])
-            .await
-            .unwrap();
-
-        let deleted = Deleted::default();
-        let start = Instant::now();
-        let at = |secs| start + Duration::from_secs(secs);
-        let a = "/content/tv/job/a.mkv";
-        let hide = deleted.hide(a, job.id, start);
-        assert!(!deleted.hides(&db, "/content/tv/job/b.mkv", at(1)).await);
-        assert!(deleted.hides(&db, a, at(1)).await);
-
-        // The re-check does not show the entry again while the history row exists.
-        assert!(deleted.hides(&db, a, at(29)).await);
-        assert_eq!(
-            deleted.expire(&db, a, hide, at(30)).await,
-            Expiry::Later(at(59))
-        );
-        assert_eq!(
-            deleted.expire(&db, a, hide, at(60)).await,
-            Expiry::Later(at(90))
-        );
-        assert!(deleted.hides(&db, a, at(89)).await);
-        assert_eq!(
-            deleted.expire(&db, a, hide, at(120)).await,
-            Expiry::Later(at(150))
-        );
-
-        // A newer hide of the same path owns its end.
-        let old = deleted.hide("/content/tv/old", job.id, at(100));
-        let new = deleted.hide("/content/tv/old", job.id, at(110));
-        assert_eq!(
-            deleted.expire(&db, "/content/tv/old", old, at(150)).await,
-            Expiry::Replaced
-        );
-        assert_eq!(
-            deleted.expire(&db, "/content/tv/old", new, at(200)).await,
-            Expiry::Later(at(230))
-        );
-
-        // When the history row goes, the hide lifts and the entry is dropped.
-        db.delete_history(&[history.id]).await.unwrap();
-        assert_eq!(deleted.expire(&db, a, hide, at(160)).await, Expiry::Shown);
-        assert!(!deleted.hides(&db, a, at(200)).await);
-        assert!(
-            !deleted
-                .hidden
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains_key(a)
-        );
     }
 }
