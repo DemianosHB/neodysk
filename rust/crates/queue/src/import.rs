@@ -22,6 +22,7 @@ use infinidysk_core::{
 };
 use infinidysk_db::FirstCheck;
 use infinidysk_nntp::{ArticleFuture, Articles, Body, Client, Expect, Workload};
+use tokio::io::AsyncReadExt as _;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -1785,7 +1786,14 @@ async fn rar_set(
         if m.encrypted {
             job.note_set(set, |s| s.seen(Encrypted::Data));
         }
-        if let Err(error) = streamable(&m.name, "RAR", m.stored, m.encrypted && m.crypt.is_none()) {
+        // An unencrypted packed member streams through unrar-rs over the whole set.
+        let rar_packed = !m.stored && !m.encrypted && job.stream_compressed && m.size.is_some();
+        if let Err(error) = streamable(
+            &m.name,
+            "RAR",
+            m.stored || rar_packed,
+            m.encrypted && m.crypt.is_none(),
+        ) {
             job.unreadable(set, error, &m.name, m.size)?;
             continue;
         }
@@ -1853,18 +1861,44 @@ async fn rar_set(
             Some(_) => size.next_multiple_of(BLOCK as u64),
             None => size,
         };
-        if (m.encrypted && crypt.is_none()) || m.size.is_some_and(|size| posted(size) != len) {
+        if !rar_packed
+            && ((m.encrypted && crypt.is_none()) || m.size.is_some_and(|size| posted(size) != len))
+        {
             return Err(Error::Missing(format!(
                 "{}: RAR volumes are missing or inconsistent",
                 m.name
             )));
         }
-        let meta = MultipartFile {
-            parts: m.parts,
-            crypt,
-        };
         let path = path_of(&m.name);
         if !path.is_empty() {
+            if rar_packed {
+                // The member decodes from the whole set, so its parts cover every
+                // volume in set order, not just the member's packed ranges.
+                let mut parts = Vec::new();
+                for (vol, _, _) in &scans {
+                    parts.extend(vol.part(0..vol.size(), false)?);
+                }
+                out.push(Output {
+                    path,
+                    meta: FileMeta::Archive(ArchiveFile {
+                        parts,
+                        codec: Codec::Rar {
+                            name: m.name.clone(),
+                            password: job.password.clone(),
+                        },
+                        plain: m.size.unwrap_or(0),
+                    }),
+                    origin: Origin {
+                        source: NameSource::ArchiveHeader,
+                        set,
+                    },
+                });
+                continue;
+            }
+            let meta = MultipartFile {
+                parts: m.parts,
+                crypt,
+            };
             out.push(Output {
                 path,
                 meta: FileMeta::Multipart(meta),
@@ -2646,6 +2680,8 @@ fn decode_head(codec: &Codec, compressed: &[u8], need: usize) -> Result<Vec<u8>,
             let n = need.min(decoded.len());
             out[..n].copy_from_slice(&decoded[..n]);
         }
+        // RAR members are checked through the volume reader in `check_ready`.
+        Codec::Rar { .. } => return Err("RAR members decode over the whole volume set".to_owned()),
     }
     Ok(out)
 }
@@ -2657,23 +2693,36 @@ async fn check_ready(job: &Job, file: &Volume, meta: &FileMeta) -> Result<(), Er
         // compressed bytes the volume holds.
         let head = match meta {
             FileMeta::Archive(a) => {
-                let compressed = file
-                    .read(
-                        job,
-                        0,
-                        a.parts
-                            .iter()
-                            .map(|p| p.data.len())
-                            .sum::<u64>()
-                            .min(1 << 20),
+                if matches!(a.codec, Codec::Rar { .. }) {
+                    // A RAR member decodes from the whole volume set; read its head
+                    // through the same reader the player uses.
+                    let mut reader = infinidysk_vfs::open_with_client(meta, &job.client)
+                        .map_err(|e| failed(format!("{name}: RAR member does not open: {e}")))?;
+                    let mut head = vec![0u8; usize::try_from(need).unwrap_or(usize::MAX)];
+                    reader
+                        .read_exact(&mut head)
+                        .await
+                        .map_err(|e| failed(format!("{name}: RAR member does not decode: {e}")))?;
+                    head
+                } else {
+                    let compressed = file
+                        .read(
+                            job,
+                            0,
+                            a.parts
+                                .iter()
+                                .map(|p| p.data.len())
+                                .sum::<u64>()
+                                .min(1 << 20),
+                        )
+                        .await?;
+                    decode_head(
+                        &a.codec,
+                        &compressed,
+                        usize::try_from(need).unwrap_or(usize::MAX),
                     )
-                    .await?;
-                decode_head(
-                    &a.codec,
-                    &compressed,
-                    usize::try_from(need).unwrap_or(usize::MAX),
-                )
-                .map_err(|e| failed(format!("{name}: member does not decompress: {e}")))?
+                    .map_err(|e| failed(format!("{name}: member does not decompress: {e}")))?
+                }
             }
             _ => file.read(job, 0, need).await?,
         };

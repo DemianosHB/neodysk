@@ -2668,3 +2668,47 @@ async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
         .collect();
     assert_eq!(mapped, packed, "member parts hold the lzma2 payload");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rar_release_imports_with_a_packed_member_streamable() {
+    let archive = fixture("archive/tests/fixtures/Rar4.packed.rar");
+    let articles = post("r", "release.part01.rar", &archive, 16 << 10);
+    let xml = nzb(&[("release.part01.rar", &articles, archive.len(), 16 << 10)]);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    drop(server);
+    let paths = published(&db).await;
+    let Some((wav, size)) = paths
+        .iter()
+        .find(|(p, _)| p.to_ascii_lowercase().ends_with(".wav"))
+    else {
+        panic!("packed member published: {paths:?}");
+    };
+    assert_eq!(*size, 56_464, "the packed member's plaintext size");
+    let Some(FileMeta::Archive(member)) = meta(&db, &format!("/content/tv/job/{wav}")).await else {
+        panic!("packed RAR member imports as an archive member");
+    };
+    assert_eq!(
+        member.codec,
+        infinidysk_core::Codec::Rar {
+            name: "BoatModernEnglish.wav".to_owned(),
+            password: None,
+        }
+    );
+    assert_eq!(member.plain, 56_464);
+    // The member decodes from the whole set: its parts cover the entire volume.
+    let covered: u64 = member.parts.iter().map(|p| p.data.len()).sum();
+    assert_eq!(covered, archive.len() as u64);
+    let Some(FileMeta::Multipart(stored_member)) = meta(&db, "/content/tv/job/LICENSE.txt").await
+    else {
+        panic!("stored member imports as a plain multipart file");
+    };
+    assert_eq!(stored_member.size(), 107);
+}

@@ -86,6 +86,13 @@ pub enum Codec {
     Lzma(Vec<u8>),
     /// 7z LZMA2 (chunk headers carry their own properties).
     Lzma2,
+    /// A RAR-packed member, extracted by name from the set's volumes: the
+    /// [`ArchiveFile`]'s parts cover whole volumes in set order. `password` is the
+    /// archive password when the NZB name carried one; it is never logged.
+    Rar {
+        name: String,
+        password: Option<String>,
+    },
 }
 
 /// The slice of one volume that belongs to a multipart file.

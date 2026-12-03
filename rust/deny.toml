@@ -33,6 +33,16 @@ allow = [
 confidence-threshold = 0.9
 unused-allowed-license = "allow"
 
+# unrar-rs declares its license via license-file (Apache-2.0 plus the UnRAR
+# restriction, which permits read-only handling of RAR archives). A copy of the
+# file ships in the image as licenses/unrar-rs-LICENSE.
+[[licenses.clarifications]]
+crate = "unrar-rs"
+expression = "Apache-2.0"
+license-files = [
+    { path = "LICENSE", hash = "97dfd1950dfb0901afbf6e51cae496e12281e97f670fdb2a2aab3252d2561086" },
+]
+
 [licenses.private]
 ignore = true
 

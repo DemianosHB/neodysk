@@ -21,19 +21,19 @@
 //! whose segments may have an empty id (an article the NZB never listed), so older readers
 //! refuse it instead of asking providers for ""; 4 = (v2 metadata, recovery-set IDs), with
 //! one optional ID per source file/volume; 5 = adds [`FileMeta::Archive`] (compressed
-//! archive members), same (metadata, recovery-set IDs) layout. Writers emit the lowest
-//! version that holds the data, so files without newer features stay readable by older
-//! readers.
+//! archive members), same (metadata, recovery-set IDs) layout; 6 = adds
+//! [`Codec::Rar`]. Writers emit the lowest version that holds the data, so files
+//! without newer features stay readable by older readers.
 
 use serde::{Deserialize, Serialize};
 use std::io::Read as _;
 
-use crate::{FileMeta, FilePart, MultipartFile, NzbFile};
+use crate::{Codec, FileMeta, FilePart, MultipartFile, NzbFile};
 
 const MAGIC: &[u8; 3] = b"IDB";
 const HEADER_LEN: usize = 6;
 /// Current metadata layout.
-pub const META_VERSION: u16 = 5;
+pub const META_VERSION: u16 = 6;
 /// Current NZB layout.
 pub const NZB_VERSION: u16 = 1;
 const ZSTD_LEVEL: i32 = 3;
@@ -130,8 +130,14 @@ pub fn encode_meta(meta: &FileMeta) -> Result<Vec<u8>, Error> {
             .map(|p| p.proof.as_ref().and_then(|p| p.set_id))
             .collect(),
     };
-    // v5 carries the Archive variant; v4 stays for metas an older reader can decode.
-    let version = if matches!(meta, FileMeta::Archive(_)) {
+    // v6 adds Codec::Rar, v5 the Archive variant; v4 stays for metas an older reader
+    // can decode.
+    let version = if matches!(
+        meta,
+        FileMeta::Archive(file) if matches!(file.codec, Codec::Rar { .. })
+    ) {
+        6
+    } else if matches!(meta, FileMeta::Archive(_)) {
         5
     } else if sets.iter().any(Option::is_some) {
         4
@@ -172,7 +178,7 @@ pub fn decode_meta_limited(bytes: &[u8], limit: usize) -> Result<FileMeta, Error
             }
         }),
         2 | 3 => Ok(postcard::from_bytes(&payload)?),
-        4 | 5 => {
+        4..=6 => {
             let (mut meta, sets): (FileMeta, Vec<Option<[u8; 16]>>) =
                 postcard::from_bytes(&payload)?;
             let proofs: Vec<_> = match &mut meta {

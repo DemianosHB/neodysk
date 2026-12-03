@@ -17,6 +17,7 @@ use infinidysk_stream::{
 use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 
 use crate::Error;
+use crate::rar;
 
 /// [`AsyncRead`] + [`AsyncSeek`] over one file of the tree.
 pub enum Reader {
@@ -147,10 +148,23 @@ impl Reader {
             }
             FileMeta::Archive(file) => {
                 let parts = build_parts(&file.parts, segments, omitted)?;
-                Self::Decode(Box::new(DecodeReader::new(
+                // A RAR member decodes from the whole set, so its parts cover whole
+                // volumes in set order; remember each volume's offset and length.
+                let mut vol_at = Vec::new();
+                let mut vols = Vec::new();
+                let mut at = 0u64;
+                for part in &file.parts {
+                    vol_at.push(at);
+                    let span = part.segments.size();
+                    vols.push(span);
+                    at += span;
+                }
+                Self::Decode(Box::new(DecodeReader::new_with_volumes(
                     parts,
                     file.codec.clone(),
                     file.plain,
+                    vol_at,
+                    vols,
                 )))
             }
         })
@@ -425,6 +439,19 @@ pub struct PartsReader {
     inner_pos: u64,
 }
 
+impl rar::RarSource for PartsReader {
+    fn poll_seek(&mut self, cx: &mut Context<'_>, pos: u64) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self).start_seek(SeekFrom::Start(pos))?;
+        Pin::new(&mut *self)
+            .poll_complete(cx)
+            .map(|r| r.map(|_| ()))
+    }
+
+    fn poll_read(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self).poll_read(cx, buf)
+    }
+}
+
 impl AsyncRead for PartsReader {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -653,6 +680,13 @@ pub struct DecodeReader {
     /// Chunked codecs decode whole chunks, which can exceed the caller's buffer.
     stage: Vec<u8>,
     stage_pos: usize,
+    /// RAR members decode on a bridge thread over the whole volume set; `None` until
+    /// the first read spawns it.
+    rar: Option<rar::RarState>,
+    /// Volume `v`'s offset in the concatenated stream of all parts (RAR only).
+    rar_vol_at: Vec<u64>,
+    /// Volume `v`'s byte length (RAR only).
+    rar_vols: Vec<u64>,
 }
 
 /// Stateful member decoder; recreated on a backward seek.
@@ -696,7 +730,23 @@ impl DecodeReader {
             scratch: Vec::new(),
             stage: Vec::new(),
             stage_pos: 0,
+            rar: None,
+            rar_vol_at: Vec::new(),
+            rar_vols: Vec::new(),
         }
+    }
+
+    fn new_with_volumes(
+        inner: PartsReader,
+        codec: Codec,
+        plain: u64,
+        vol_at: Vec<u64>,
+        vols: Vec<u64>,
+    ) -> Self {
+        let mut reader = Self::new(inner, codec, plain);
+        reader.rar_vol_at = vol_at;
+        reader.rar_vols = vols;
+        reader
     }
 
     fn new_decoder(codec: &Codec, plain: u64) -> Decoder {
@@ -725,6 +775,10 @@ impl DecodeReader {
                 }
             }
             Codec::Lzma2 => Decoder::Lzma2(lzma_rs::decompress::raw::Lzma2Decoder::new()),
+            // RAR members never go through this decoder; they pump on the bridge.
+            Codec::Rar { .. } => {
+                Decoder::Failed("RAR members decode on the volume bridge".to_owned())
+            }
         }
     }
 
@@ -735,6 +789,22 @@ impl DecodeReader {
     /// Restarts decoding from the member's first compressed byte. When the whole
     /// member is already decoded and staged, a backward seek just rewinds the stage.
     fn reset(&mut self) -> io::Result<()> {
+        if matches!(self.codec, Codec::Rar { .. }) {
+            if let Some(rar) = &mut self.rar {
+                let Codec::Rar { name, password } = &self.codec else {
+                    unreachable!("checked above")
+                };
+                rar.reset(
+                    rar::RarSpec {
+                        name: name.clone(),
+                        password: password.clone(),
+                    },
+                    self.rar_vols.clone(),
+                );
+            }
+            self.pos = 0;
+            return Ok(());
+        }
         if !self.stage.is_empty() && self.stage.len() as u64 == self.plain {
             self.stage_pos = 0;
             self.pos = 0;
@@ -903,7 +973,54 @@ impl DecodeReader {
         Ok(written)
     }
 
+    /// Spawns the RAR decoder thread on first use.
+    fn rar_start(&mut self) {
+        if self.rar.is_none()
+            && let Codec::Rar { name, password } = &self.codec
+        {
+            self.rar = Some(rar::RarState::start(
+                rar::RarSpec {
+                    name: name.clone(),
+                    password: password.clone(),
+                },
+                self.rar_vols.clone(),
+            ));
+        }
+    }
+
+    fn rar_read_into(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.rar_start();
+        while self.pos < self.end.min(self.plain) && buf.remaining() > 0 {
+            let Self {
+                rar,
+                inner,
+                rar_vol_at,
+                pos,
+                ..
+            } = self;
+            let done = ready!(rar::poll_pump(
+                inner,
+                rar_vol_at,
+                rar.as_mut().expect("started above"),
+                pos,
+                cx,
+                buf,
+            ))?;
+            if done {
+                break;
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+
     fn read_into(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        if matches!(self.codec, Codec::Rar { .. }) {
+            return self.rar_read_into(cx, buf);
+        }
         while self.pos < self.end.min(self.plain) && buf.remaining() > 0 {
             ready!(self.fill(cx))?;
             let remaining = buf.remaining();
@@ -923,6 +1040,36 @@ impl DecodeReader {
     /// Decodes up to `target` plaintext bytes, discarding what passed `pos` already
     /// consumed; used to resolve a seek.
     fn decode_until(&mut self, target: u64, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if matches!(self.codec, Codec::Rar { .. }) {
+            self.rar_start();
+            while self.pos < target {
+                let want = usize::try_from(target - self.pos).unwrap_or(usize::MAX);
+                let mut scratch = vec![0u8; want.min(64 * 1024)];
+                let mut buf = ReadBuf::new(&mut scratch);
+                let Self {
+                    rar,
+                    inner,
+                    rar_vol_at,
+                    pos,
+                    ..
+                } = self;
+                let done = ready!(rar::poll_pump(
+                    inner,
+                    rar_vol_at,
+                    rar.as_mut().expect("started above"),
+                    pos,
+                    cx,
+                    &mut buf,
+                ))?;
+                if done && *pos < target {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "RAR member ends before the seek target",
+                    )));
+                }
+            }
+            return Poll::Ready(Ok(()));
+        }
         while self.pos < target {
             ready!(self.fill(cx))?;
             if self.scratch.is_empty() {
@@ -975,8 +1122,10 @@ impl AsyncSeek for DecodeReader {
     }
 
     fn poll_complete(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
-        if let Some(target) = self.seek_to.take() {
+        // Keep `seek_to` until the seek resolves: a Pending here must not lose it.
+        if let Some(target) = self.seek_to {
             ready!(self.decode_until(target, cx))?;
+            self.seek_to = None;
         }
         Poll::Ready(Ok(self.pos))
     }
@@ -1432,5 +1581,96 @@ mod tests {
         let mut bytes = vec![0; 1_000];
         reader.read_exact(&mut bytes).await.unwrap();
         assert_eq!(bytes, plain[at..at + 1_000]);
+    }
+
+    #[tokio::test]
+    async fn a_rar_packed_member_decodes_on_read_and_seeks_by_decoding_from_the_start() {
+        use infinidysk_core::{ArchiveFile, Codec};
+        const ARTICLE: usize = 4096;
+        let archive = std::fs::read(format!(
+            "{}/../archive/tests/fixtures/Rar4.packed.rar",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        // The reference plaintext of the fixture's packed member, via unrar-rs.
+        let plain = {
+            let mut rar = unrar_rs::RarArchive::open(Cursor::new(archive.clone())).unwrap();
+            let index = rar.find_member_sanitized("BoatModernEnglish.wav").unwrap();
+            let mut out = Vec::new();
+            rar.by_index(index).unwrap().copy_to(&mut out).unwrap();
+            out
+        };
+        let articles = post("vol", "a.rar", &archive, ARTICLE);
+        let server = LoopbackServer::start(articles.clone()).await.unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 4,
+                pipeline_depth: 4,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(32),
+        )
+        .unwrap();
+        let client = Arc::new(Client::new([Provider {
+            pool,
+            key: String::new(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let meta = FileMeta::Archive(ArchiveFile {
+            parts: vec![FilePart {
+                segments: segments_of(&articles, archive.len(), ARTICLE),
+                offset: 0,
+                data: ByteRange {
+                    start: 0,
+                    end: archive.len() as u64,
+                },
+                split_after: false,
+                proof: None,
+            }],
+            codec: Codec::Rar {
+                name: "BoatModernEnglish.wav".to_owned(),
+                password: None,
+            },
+            plain: plain.len() as u64,
+        });
+        let budget = Budget::new(1 << 20);
+        let mut reader = Reader::new(
+            &meta,
+            None,
+            &client,
+            &budget,
+            None,
+            1 << 20,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(meta.size(), plain.len() as u64);
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        assert_eq!(all, plain, "RAR member decodes to its plaintext");
+
+        // A backward seek restarts the decoder and decodes forward to the target.
+        let at = 30_000usize;
+        reader.seek(SeekFrom::Start(at as u64)).await.unwrap();
+        let mut bytes = vec![0; 1_000];
+        reader.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(bytes, plain[at..at + 1_000]);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, plain[at + 1_000..]);
     }
 }

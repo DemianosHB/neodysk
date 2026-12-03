@@ -15,6 +15,7 @@ flate2.workspace = true
 lzma-rs.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 infinidysk-archive.workspace = true
+infinidysk-vfs.workspace = true
 infinidysk-core.workspace = true
 infinidysk-db.workspace = true
 infinidysk-nntp.workspace = true
