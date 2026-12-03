@@ -1413,28 +1413,24 @@ impl SegmentReader {
             .pos
             .checked_sub(start)
             .filter(|offset| *offset < data.len() as u64);
-        match offset {
-            Some(offset) => {
-                let offset = usize::try_from(offset).expect("offset fits a segment in memory");
-                let n = buf.remaining().min(data.len() - offset);
-                buf.put_slice(&data[offset..offset + n]);
-                self.pos += n as u64;
-                Poll::Ready(Ok(()))
-            }
-            None => {
-                let relocated = self.locate(self.pos);
-                if relocated != index {
-                    // The run healed while this segment was fetched, so the posted
-                    // geometry moved it: re-locate `pos` and serve from there instead.
-                    self.current = None;
-                    self.previous = None;
-                    self.align(relocated);
-                    self.schedule(relocated);
-                    return self.read_into(cx, buf);
-                }
-                Poll::Ready(Ok(()))
-            }
+        if let Some(offset) = offset {
+            let offset = usize::try_from(offset).expect("offset fits a segment in memory");
+            let n = buf.remaining().min(data.len() - offset);
+            buf.put_slice(&data[offset..offset + n]);
+            self.pos += n as u64;
+            return Poll::Ready(Ok(()));
         }
+        let relocated = self.locate(self.pos);
+        if relocated != index {
+            // The run healed while this segment was fetched, so the posted
+            // geometry moved it: re-locate `pos` and serve from there instead.
+            self.current = None;
+            self.previous = None;
+            self.align(relocated);
+            self.schedule(relocated);
+            return self.read_into(cx, buf);
+        }
+        Poll::Ready(Ok(()))
     }
 
     /// Serves the head segment's bytes already received; `false` when none are new.
