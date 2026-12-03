@@ -47,6 +47,8 @@ struct Idp {
     no_methods: AtomicBool,
     /// Issues ID tokens that expired an hour ago.
     expired: AtomicBool,
+    /// The `roles` claim of issued ID tokens; `None` omits it.
+    roles: Mutex<Option<Vec<String>>>,
     authorization_endpoint: Option<String>,
     arrived: Notify,
     gate: watch::Sender<bool>,
@@ -64,6 +66,7 @@ async fn idp(key: &str, authorization_endpoint: Option<&str>) -> Arc<Idp> {
         basic_only: AtomicBool::new(false),
         no_methods: AtomicBool::new(false),
         expired: AtomicBool::new(false),
+        roles: Mutex::new(Some(vec!["admin".to_owned()])),
         authorization_endpoint: authorization_endpoint.map(str::to_owned),
         arrived: Notify::new(),
         gate: watch::Sender::new(true),
@@ -162,7 +165,7 @@ async fn token(
     } else {
         now()
     };
-    let claims = b64(&serde_json::to_vec(&json!({
+    let mut claims = json!({
         "iss": idp.base,
         "aud": CLIENT,
         "sub": "user-1",
@@ -171,8 +174,11 @@ async fn token(
         "nonce": nonce,
         "iat": issued,
         "exp": issued + 300,
-    }))
-    .unwrap());
+    });
+    if let Some(roles) = idp.roles.lock().unwrap().clone() {
+        claims["roles"] = json!(roles);
+    }
+    let claims = b64(&serde_json::to_vec(&claims).unwrap());
     let mut mac = Hmac::<Sha256>::new_from_slice(idp.key.as_bytes()).unwrap();
     mac.update(format!("{header}.{claims}").as_bytes());
     let jwt = format!("{header}.{claims}.{}", b64(&mac.finalize().into_bytes()));
@@ -234,6 +240,8 @@ fn sso_on(issuer: &str) -> impl Fn(&mut Settings) {
         s.auth.oidc.client_secret = Secret(SECRET.into());
         s.auth.oidc.redirect_uri.clear();
         "name_id".clone_into(&mut s.auth.oidc.username_claim);
+        "roles".clone_into(&mut s.auth.oidc.role_claim);
+        "admin".clone_into(&mut s.auth.oidc.admin_role);
         "http://dysk.test".clone_into(&mut s.network.public_url);
     }
 }
@@ -669,6 +677,33 @@ async fn changing_the_password_keeps_the_sso_session() {
     assert_eq!(r.code, StatusCode::NO_CONTENT);
     assert!(r.set_cookie("infinidysk_session").is_none());
     assert_eq!(dysk.status(Some(&session), None).await["method"], "sso");
+}
+
+#[tokio::test]
+async fn sso_without_a_matching_role_claim_signs_in_read_only() {
+    let idp = idp(SECRET, None).await;
+    // The provider sends no roles claim: fail closed to read-only.
+    *idp.roles.lock().unwrap() = None;
+    let dysk = dysk(Arc::clone(&idp), false, &[]).await;
+    let r = dysk
+        .call("POST", "/api/v1/auth/setup", None, None, SETUP)
+        .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    dysk.save(sso_on(&idp.base)).await;
+    let session = dysk.sign_in().await;
+    let s = dysk.status(Some(&session), None).await;
+    assert_eq!(
+        (&s["method"], &s["role"]),
+        (&json!("sso"), &json!("read_only"))
+    );
+    // Read routes accept the session; mutating routes refuse it.
+    let r = dysk.call("GET", "/probe", Some(&session), None, "").await;
+    assert_eq!(r.code, StatusCode::OK);
+    let change = r#"{"current_password":"password1","password":"password2"}"#;
+    let r = dysk
+        .call("PUT", "/api/v1/auth/password", Some(&session), None, change)
+        .await;
+    assert_eq!(r.code, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
