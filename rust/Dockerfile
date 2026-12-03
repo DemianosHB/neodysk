@@ -47,7 +47,7 @@ FROM ubuntu:26.04
 # to that user (a mounted /config volume must be writable by uid 1000). The base image
 # already ships a uid-1000 user, so remove it first or useradd fails with "UID not unique".
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates ffmpeg fuse3 \
+    && apt-get install -y --no-install-recommends ca-certificates ffmpeg fuse3 postgresql-client \
     && rm -rf /var/lib/apt/lists/* \
     && { getent passwd 1000 >/dev/null 2>&1 && userdel --remove "$(getent passwd 1000 | cut -d: -f1)"; true; } \
     && useradd --uid 1000 --user-group --create-home --shell /usr/sbin/nologin infinidysk \
