@@ -438,6 +438,7 @@ pub async fn serve(
         vfs
     });
     vfs.set_gap_tolerance(settings.health.degraded_tolerance);
+    vfs.restore_deleted().await;
     // Read-ahead repair needs PAR2 repair (v1: `repair.par2-enabled`).
     vfs.set_read_ahead_repair(
         (settings.repair.readahead_enabled && infinidysk_core::experiment("par2-repair"))

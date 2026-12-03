@@ -336,6 +336,12 @@ impl Vfs {
         &self.client
     }
 
+    /// Loads the deleted completed links a previous run stored, so a restart keeps them
+    /// hidden until their job's history row goes.
+    pub async fn restore_deleted(&self) {
+        hide::restore(&self.deleted, &self.db).await;
+    }
+
     /// Lets [`Self::begin_publication`] replace bytes under open readers.
     #[must_use]
     pub const fn with_repair_publisher(mut self) -> Self {
@@ -625,7 +631,7 @@ impl Vfs {
                 None
             }
         };
-        hide::hide(&self.deleted, &self.db, &item.path, job);
+        hide::hide(&self.deleted, &self.db, &item.path, job).await;
         true
     }
 
