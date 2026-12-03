@@ -1,0 +1,20 @@
+# Contributing
+
+PRs target the **`rust`** branch (1.x bug fixes go to `v1`). Read [`rust/AGENTS.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/AGENTS.md) first — it is binding for humans and AI agents alike.
+
+## PR rules
+
+- **Conventional Commits** for commits and the PR title: `<type>(<scope>): <short imperative description>`. The PR title describes the change for end users; commit messages carry the technical detail. Docs/CI/tooling work is `chore(<scope>)`, never bare `docs`/`ci`/`test`. Breaking changes use `!`. Never edit `CHANGELOG.md` by hand.
+- Run the local checks for your change (`cargo fmt --all --check` plus the smallest test that exercises the behavior; skip builds for docs-only changes) and state in the PR what passed locally and what is left to CI.
+- **Every PR must check the documentation and update it when needed:** the root [`README.md`](https://github.com/DemianosHB/neodysk/blob/rust/README.md) (and `rust/README.md` for changes under `rust/`) **and the wiki pages affected by the change** (this wiki). This applies to every PR — including code-only PRs that change user-facing behavior, settings, routes, config keys or images. The checklist in [`.github/PULL_REQUEST_TEMPLATE.md`](https://github.com/DemianosHB/neodysk/blob/rust/.github/PULL_REQUEST_TEMPLATE.md) enforces this item. If a change makes a wiki page stale, update the page in the same PR (wiki edits go to [github.com/DemianosHB/neodysk/wiki](https://github.com/DemianosHB/neodysk/wiki)).
+- Never write media/release titles anywhere (commits, PRs, issues, code, tests, docs, logs): redact as `<release-name>`.
+- Never post provider passwords or API keys in issues, PRs or logs.
+- Agents never merge PRs; opening the PR and reporting its URL ends the handoff. Never force-push shared branches.
+
+## Reporting bugs
+
+Open an issue at [DemianosHB/neodysk/issues](https://github.com/DemianosHB/neodysk/issues) — see [Troubleshooting](Troubleshooting) for what to include (image tag, support pack, read trace for playback problems).
+
+## Legal
+
+By contributing you agree the project may use your contribution under the MIT license, and you confirm you have the rights to what you submit. See [Security and responsible use](Security-and-Responsible-Use).

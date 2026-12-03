@@ -1,0 +1,36 @@
+# Features
+
+Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com/infinidysk/infinidysk) `main`), plus the v1-only features this fork ports back on top in Rust. See [Fork vs upstream](Fork-vs-Upstream) for the comparison table and [Porting status](Porting-Status) for per-feature detail.
+
+## Upstream 2.x base
+
+- Streaming over the built-in **FUSE mount** and **WebDAV**, one shared memory/disk segment cache for both
+- **SABnzbd-compatible API** for Sonarr, Radarr, Lidarr, Whisparr, Sportarr, Chaptarr
+- Symlink or STRM import; NZBs with plain files, multipart files and archive members that stream on demand: stored RAR4/RAR5/7z members, deflate-compressed ZIP members, LZMA2-compressed 7z members and **packed (compressed) RAR4/RAR5 members** via unrar-rs — including password-protected members when the NZB name carries the `{{password}}`. Only encrypted members and unsupported archive methods (solid/LZMA1 7z, split ZIPs) cannot be streamed and are rejected with a clear reason. Toggle with `archives.stream_compressed` (default on, env `INFINIDYSK__ARCHIVES__STREAM_COMPRESSED`).
+- Provider catalog with backbones, priority levels, speed limits, quotas
+- Health checks with media analysis, replacement through the Arr, PAR2 repair (experiment); this fork adds a manual library-wide availability scan (**Scan library** on the Health page) on top
+- Arr queue management, webhooks, daily library reconciliation
+- SQLite + PostgreSQL, accounts, OIDC SSO, optional local-network sign-in bypass
+- Backup/restore (SQLite), scheduled maintenance, Prometheus metrics, read traces, support packs
+- One-time import of a 1.x config/library/history
+- Outbound notifications to Gotify, ntfy or any webhook (health, repair, watchtower, import events) — Settings → Notifications
+
+## Ported by this fork (not planned upstream)
+
+| Feature | Where |
+|---|---|
+| Indexer search over Newznab (`/api/search-indexers`) | `crates/indexer`, `crates/profiles` |
+| Prowlarr pull-sync of indexers and profiles | `crates/indexer` (`prowlarr.rs`, `sync.rs`) |
+| Search profiles (quality/language sorting, exclude patterns, strict matching, fallback queries, external-ID resolvers) | `crates/search`, `crates/profiles` |
+| Stremio addon + Newznab adapter routes (`/adapters/…`) and play routes (`/api/search/…/nzb/….nzb`, `play/….mkv`) — see [Stremio addons](Stremio‐Addons) | `crates/infinidysk` (`search.rs`, `play.rs`) |
+| On-demand play streaming (`play.stream_mode=direct`): serves the verified winner straight from Usenet, range-capable, with stall failover. Archive-packed releases get their RAR/7z headers inspected on the fly; the inspection cap is `play.archive_inspect_timeout_seconds` (default 20, clamp 5–600) plus `play.archive_inspect_timeout_seconds_per_gb` (default 2, clamp 0–60) per declared GB, never outliving `play.total_budget_seconds` | `crates/infinidysk/src/play.rs` |
+ZIP members with deflate compression stream too (`archives.stream_compressed`, default on; env `INFINIDYSK__ARCHIVES__STREAM_COMPRESSED`); RAR-packed, encrypted and other compressed archives still fail with a clear reason.
+| Watchtower, Preflight, Warden and the Watchdog log behind them | `crates/db` + routes, UI pages `watchtower`, `watchdog`, `warden` |
+| SOCKS5 outbound proxy with bypass list for NNTP and indexer HTTP | `crates/proxy`, config `proxy.socks5` / `proxy.socks5_bypass` |
+| Read-ahead PAR2 repair (repair first, failover second) while streaming | `crates/stream/src/readahead.rs` |
+| STRM handoff file permissions fixed to `0666`/`0777` (upstream regression [infinidysk#1969](https://github.com/infinidysk/infinidysk/issues/1969)); optional `imports.handoff_permissions` | import path |
+| Smaller v1 parity items: WebDAV idle timeout on streamed reads, play URLs built from the request host, unread-download tracking | various |
+
+## Web UI pages
+
+The UI (`rust/ui/`) has pages for overview, explorer, queue, providers, health, stats/performance/traces, arr, search, watchtower, watchdog, warden, settings (incl. fork and v1-behavior sections), system, player and notifications.

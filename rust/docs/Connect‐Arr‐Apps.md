@@ -1,0 +1,43 @@
+# Connect Arr apps (Sonarr, Radarr & Co.)
+
+neodysk speaks the SABnzbd API on port `3000` (`/api?mode=…`), so every Arr app adds it as a plain **SABnzbd download client** — no plugin needed. Supported Arrs: Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr. Readarr is no longer supported.
+
+## 1. Add neodysk as a download client in the Arr
+
+In each Arr, add a **SABnzbd** download client (Settings → Download Clients → Add → SABnzbd):
+
+| Field | Value |
+|---|---|
+| Host | The neodysk host, e.g. the container name `neodysk` |
+| Port | `3000` |
+| API key | The API key shown in neodysk under **Settings → Automation → Download client → Connection → API key** |
+| Category | One of the categories under **Settings → Automation → Download client → Categories** in neodysk, e.g. `tv` or `movies` |
+
+There is **no path field**: neodysk tells the Arr where each completed download is — as a symlink in the mount, or as a STRM file in the STRM folder, depending on the import mode. The Arr must see that folder: use the same path as inside neodysk, or add a Remote Path Mapping in the Arr.
+
+Set the Arr's **root folder** to a normal folder, e.g. `/data/media/tv` — never a folder inside the neodysk mount.
+
+## 2. Add the Arr in neodysk
+
+Add each Arr under **Settings → Automation → Arr instances** with its URL and API key. Pick the type (Sonarr, Radarr, Lidarr, Chaptarr, Whisparr or Sportarr); there is one list for all of them.
+
+neodysk then reads which categories each Arr owns from its download clients — you do not map categories by hand. The instance shows what was found.
+
+With an Arr connected, neodysk:
+
+- tells the Arr to check its queue as soon as a job completes or fails;
+- registers a webhook in the Arr, so it knows which library file came from which download;
+- clears stuck queue entries the Arr cannot import (already imported, not an upgrade, sample, needs extraction) and, where it helps, blocklists the release and searches again;
+- asks the Arr for a replacement when health checks find a broken file.
+
+Queue clearing is on by default. To handle stuck entries yourself, turn off **Clear stuck imports** under **Settings → Automation → Imports → Arr queue**.
+
+### Behind a reverse proxy
+
+If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Settings → Network / public address), so webhooks and play URLs are built with the address the Arrs can reach.
+
+## Special cases
+
+- **Lidarr and Chaptarr** always hand off as symlinks, so they and your media server must see the mount. In Lidarr, set **Write Metadata to Audio Files** to **Never** (Settings → Metadata) — files on the mount are read-only. neodysk only reads this setting, it never changes it, and shows a warning on the Arr instance while it is on.
+- **Chaptarr** has two category fields (audiobooks and ebooks). Give each its own category (e.g. `audiobooks` and `books`) and add both under Download client → Categories first, so neodysk knows which kind of book each download holds.
+- **Very long Arr queues**: queue clearing reads the first 10,000 entries of each Arr's queue. When a queue is longer, the Queue page shows a notice and stuck entries past the limit are not cleared until the backlog is shorter.
