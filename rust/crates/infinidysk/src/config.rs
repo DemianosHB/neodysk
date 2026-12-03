@@ -1335,6 +1335,11 @@ pub struct Oidc {
     pub scopes: String,
     /// ID-token claim shown as the username; then `preferred_username`, `email`, `sub`.
     pub username_claim: String,
+    /// ID-token claim that decides the role: a string or a list of strings matching
+    /// `admin_role` signs in as admin. Empty, or no match, signs in read-only (fail closed).
+    pub role_claim: String,
+    /// The `role_claim` value that means admin.
+    pub admin_role: String,
     /// Shown on the sign-in page as "Sign in with <name>"; empty shows `SSO`.
     pub display_name: String,
 }
@@ -1348,6 +1353,8 @@ impl Default for Oidc {
             redirect_uri: String::new(),
             scopes: "openid profile email".to_owned(),
             username_claim: "preferred_username".to_owned(),
+            role_claim: String::new(),
+            admin_role: String::new(),
             display_name: String::new(),
         }
     }
@@ -1376,6 +1383,8 @@ impl Oidc {
         self.client_id = self.client_id.trim().to_owned();
         self.redirect_uri = self.redirect_uri.trim().to_owned();
         self.username_claim = self.username_claim.trim().to_owned();
+        self.role_claim = self.role_claim.trim().to_owned();
+        self.admin_role = self.admin_role.trim().to_owned();
         self.display_name = self
             .display_name
             .split_whitespace()
@@ -1462,6 +1471,10 @@ pub enum AuthMode {
 pub struct WebDav {
     pub user: String,
     pub password: Secret,
+    /// Second, read-only login accepted only on the `WebDAV` router: it may browse and
+    /// stream but never `PUT`/`DELETE`. Empty user turns it off.
+    pub read_only_user: String,
+    pub read_only_password: Secret,
     /// `downloadKey` that `/view` links must carry.
     pub download_key: Secret,
     /// Seconds a streamed response may go unconsumed before the read is closed and its
@@ -1474,6 +1487,8 @@ impl Default for WebDav {
         Self {
             user: "admin".to_owned(),
             password: Secret::default(),
+            read_only_user: String::new(),
+            read_only_password: Secret::default(),
             download_key: Secret::default(),
             idle_timeout_seconds: 60,
         }
@@ -1924,6 +1939,7 @@ impl Settings {
         out.auth.session_key = out.auth.session_key.masked();
         out.auth.oidc.client_secret = out.auth.oidc.client_secret.masked();
         out.webdav.password = out.webdav.password.masked();
+        out.webdav.read_only_password = out.webdav.read_only_password.masked();
         out.webdav.download_key = out.webdav.download_key.masked();
         out.rclone_rc.password = out.rclone_rc.password.masked();
         out.imports.strm_key = out.imports.strm_key.masked();
@@ -1951,6 +1967,9 @@ impl Settings {
             .client_secret
             .restore(&current.auth.oidc.client_secret);
         self.webdav.password.restore(&current.webdav.password);
+        self.webdav
+            .read_only_password
+            .restore(&current.webdav.read_only_password);
         self.webdav
             .download_key
             .restore(&current.webdav.download_key);
@@ -2128,6 +2147,20 @@ impl Settings {
                 "webdav.user",
                 "WebDAV user must not be empty".to_owned(),
             ));
+        }
+        if !self.webdav.read_only_user.trim().is_empty() {
+            if self.webdav.read_only_password.0.is_empty() {
+                return Err(invalid(
+                    "webdav.read_only_password",
+                    "The read-only WebDAV user needs a password".to_owned(),
+                ));
+            }
+            if self.webdav.read_only_user.trim() == self.webdav.user.trim() {
+                return Err(invalid(
+                    "webdav.read_only_user",
+                    "The read-only WebDAV user must differ from the admin WebDAV user".to_owned(),
+                ));
+            }
         }
         check(
             "webdav.idle_timeout_seconds",

@@ -356,3 +356,190 @@ async fn session_cookie_is_secure_when_the_public_url_is_https() {
         r.set_cookie.as_deref().unwrap()
     );
 }
+
+#[tokio::test]
+async fn read_only_account_browses_but_never_mutates() {
+    let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let env = [
+        (
+            "INFINIDYSK__AUTH__API_KEY".to_owned(),
+            "adminkey".to_owned(),
+        ),
+        (
+            "INFINIDYSK__AUTH__SESSION_KEY".to_owned(),
+            "signing".to_owned(),
+        ),
+    ];
+    let config = Arc::new(RwLock::new(
+        ConfigStore::load(db.clone(), env).await.unwrap(),
+    ));
+    let auth = Arc::new(Auth::load(db.clone(), config).await.unwrap());
+    // A tiny stand-in for the admin router, to exercise the middleware's method split.
+    let guarded = Router::new()
+        .route("/read", axum::routing::get(|| async { "ok" }))
+        .route("/write", axum::routing::put(|| async { "ok" }))
+        .route(
+            "/api/v1/settings/keys/x",
+            axum::routing::get(|| async { "secret" }),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&auth),
+            infinidysk::auth::require,
+        ))
+        .with_state(Arc::clone(&auth));
+    let app = router(auth);
+
+    let setup = r#"{"username":"admin","password":"password1"}"#;
+    let r = send(&app, "POST", "/api/v1/auth/setup", None, setup).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let admin = r.cookie.unwrap();
+
+    // Only an admin can manage accounts; a read-only role is the default and the only
+    // role that can be created.
+    let create = r#"{"username":"reader","password":"password2"}"#;
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/auth/users",
+        Some(("cookie", &admin)),
+        create,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let as_admin = r#"{"username":"other","password":"password3","role":"admin"}"#;
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/v1/auth/users",
+            Some(("cookie", &admin)),
+            as_admin,
+        )
+        .await
+        .code,
+        StatusCode::BAD_REQUEST
+    );
+    let r = send(
+        &app,
+        "GET",
+        "/api/v1/auth/users",
+        Some(("cookie", &admin)),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK);
+    assert_eq!(r.body[0]["role"], "admin");
+    assert_eq!(r.body[1]["username"], "reader");
+    assert_eq!(r.body[1]["role"], "read_only");
+    assert!(r.body[1].get("password_hash").is_none(), "no hashes leak");
+
+    // The read-only account signs in and gets a read-only session.
+    let login = r#"{"username":"reader","password":"password2"}"#;
+    let r = send(&app, "POST", "/api/v1/auth/login", None, login).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let reader = r.cookie.unwrap();
+    let r = send(&app, "GET", "/api/v1/auth", Some(("cookie", &reader)), "").await;
+    assert_eq!(r.body["user"], "reader");
+    assert_eq!(r.body["role"], "read_only");
+
+    // Read routes accept the read-only session; mutating routes and the user management
+    // API refuse it with 403; the admin API key stays full admin.
+    let req = Request::builder()
+        .method("GET")
+        .uri("/read")
+        .header(header::COOKIE, &reader)
+        .body(Body::empty())
+        .unwrap();
+    let res = guarded.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    for (method, uri) in [
+        ("PUT", "/write"),
+        ("GET", "/api/v1/settings/keys/x"),
+        ("PUT", "/api/v1/auth/password"),
+        ("POST", "/api/v1/auth/users"),
+        ("GET", "/api/v1/auth/users"),
+        ("DELETE", "/api/v1/auth/users/reader"),
+    ] {
+        let app = if uri.starts_with("/api/v1/auth") {
+            app.clone()
+        } else {
+            guarded.clone()
+        };
+        let body = if uri == "/api/v1/auth/password" {
+            r#"{"current_password":"password2","password":"password9"}"#
+        } else if uri == "/api/v1/auth/users" {
+            create
+        } else {
+            ""
+        };
+        let r = send(&app, method, uri, Some(("cookie", &reader)), body).await;
+        assert_eq!(r.code, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    let r = send(&guarded, "PUT", "/write", Some(("cookie", &admin)), "").await;
+    assert_eq!(r.code, StatusCode::OK);
+    let r = send(
+        &guarded,
+        "PUT",
+        "/write",
+        Some(("x-api-key", "adminkey")),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK);
+    let r = send(&guarded, "GET", "/read", None, "").await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+
+    // Deleting the account ends its sessions: the cookie no longer resolves (fail closed).
+    let r = send(
+        &app,
+        "DELETE",
+        "/api/v1/auth/users/reader",
+        Some(("cookie", &admin)),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let r = send(&app, "GET", "/api/v1/auth", Some(("cookie", &reader)), "").await;
+    assert!(r.body["user"].is_null());
+    // The admin account cannot be deleted or recreated as a user.
+    assert_eq!(
+        send(
+            &app,
+            "DELETE",
+            "/api/v1/auth/users/admin",
+            Some(("cookie", &admin)),
+            ""
+        )
+        .await
+        .code,
+        StatusCode::BAD_REQUEST
+    );
+    let again = r#"{"username":"reader","password":"password2"}"#;
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/v1/auth/users",
+            Some(("cookie", &admin)),
+            again,
+        )
+        .await
+        .code,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(
+            &app,
+            "POST",
+            "/api/v1/auth/users",
+            Some(("cookie", &admin)),
+            again,
+        )
+        .await
+        .code,
+        StatusCode::CONFLICT
+    );
+}

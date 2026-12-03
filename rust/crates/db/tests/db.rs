@@ -1835,6 +1835,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          ALTER TABLE health_checks DROP COLUMN path_folded; \
          ALTER TABLE items DROP COLUMN blocklist_arr; \
          ALTER TABLE items DROP COLUMN blocklist_since; \
+         ALTER TABLE accounts DROP COLUMN role; \
          DELETE FROM _sqlx_migrations WHERE version >= 23;",
     )
     .execute(&pool)

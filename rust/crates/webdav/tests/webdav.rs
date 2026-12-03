@@ -163,10 +163,16 @@ async fn setup_published(
         queue: Arc::new(Queue::new(db, client)),
         idle_timeout_secs: AtomicU64::new(0),
         access: RwLock::new(Access {
-            auth: Auth::Basic {
-                user: "user".into(),
-                password: "pass".into(),
-            },
+            auth: Auth::Basic(infinidysk_webdav::Basic {
+                admin: infinidysk_webdav::Credential {
+                    user: "user".into(),
+                    password: "pass".into(),
+                },
+                read_only: Some(infinidysk_webdav::Credential {
+                    user: "reader".into(),
+                    password: "read".into(),
+                }),
+            }),
             download_key: Some("key".into()),
             link_key: Some("link".into()),
             strm_key: Some("strm".into()),
@@ -712,4 +718,69 @@ async fn a_stalled_client_keeps_its_read_open_while_the_timeout_is_disabled() {
         until_reads_closed(&vfs).await,
         "dropping the response ends the read"
     );
+}
+
+#[tokio::test]
+async fn read_only_credential_reads_but_never_mutates() {
+    let data: Vec<u8> = (0..ARTICLE)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let (_server, app, _file, _counters, _vfs, _dav) = setup(&data).await;
+    // base64 of reader:read, the read-only credential from the test setup.
+    let reader = [("authorization", "Basic cmVhZGVyOnJlYWQ=")];
+    let admin = [("authorization", BASIC)];
+
+    // Read methods work with the read-only credential.
+    let r = send(&app, "OPTIONS", "/", &reader, Vec::new()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let r = send(
+        &app,
+        "PROPFIND",
+        "/",
+        &[reader[0], ("depth", "1")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::MULTI_STATUS);
+    let r = send(&app, "GET", "/content", &reader, Vec::new()).await;
+    assert_ne!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // Mutating methods are refused for it, allowed for the admin credential.
+    let nzb: Vec<u8> = br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file poster="p" name="x.nzb" subject="s"><groups><group>g</group></groups><segments><segment bytes="1" number="1">a@b</segment></segments></file></nzb>"#.to_vec();
+    for (method, uri) in [
+        ("PUT", "/nzbs/movies/x.nzb"),
+        ("DELETE", "/nzbs/movies/x.nzb"),
+        ("MKCOL", "/content/new"),
+    ] {
+        let r = send(&app, method, uri, &reader, nzb.clone()).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    let r = send(&app, "PUT", "/nzbs/movies/x.nzb", &admin, nzb.clone()).await;
+    assert_ne!(
+        r.status(),
+        StatusCode::FORBIDDEN,
+        "admin credential still queues"
+    );
+
+    // Unknown credentials stay unauthorized.
+    let r = send(
+        &app,
+        "PROPFIND",
+        "/",
+        &[("authorization", "Basic cmVhZGVyOndyb25n")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
+    // `/view` keeps working with the download key alone, no Basic credential involved.
+    let r = send(
+        &app,
+        "GET",
+        "/view/content/tv/my%20job/a.mkv?downloadKey=key",
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
 }

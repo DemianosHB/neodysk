@@ -194,6 +194,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_users"];
+        put?: never;
+        post: operations["create_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/users/{username}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["reset_user_password"];
+        post?: never;
+        delete: operations["delete_user"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/backups": {
         parameters: {
             query?: never;
@@ -1087,6 +1119,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the configured webhooks with their last delivery status. */
+        get: operations["get_notifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sends a test notification to one webhook and reports the outcome. */
+        post: operations["post_notification_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/nzb/inspect": {
         parameters: {
             query?: never;
@@ -1746,6 +1812,15 @@ export interface components {
             /** Format: int64 */
             served: number;
         };
+        /** @description Fork `archives.*` — streaming of archive-packed releases. */
+        Archives: {
+            /**
+             * @description Whether compressed archive members (ZIP deflate today) may stream on demand.
+             *     When off, they fail the import with the stored-only reason. Default true.
+             * @default true
+             */
+            streamCompressed: boolean;
+        };
         /**
          * @description Whether a download client is this installation.
          * @enum {string}
@@ -1869,11 +1944,13 @@ export interface components {
             /**
              * @description Single sign-on through one OIDC provider.
              * @default {
+             *       "admin_role": "",
              *       "client_id": "",
              *       "client_secret": "",
              *       "display_name": "",
              *       "issuer": "",
              *       "redirect_uri": "",
+             *       "role_claim": "",
              *       "scopes": "openid profile email",
              *       "username_claim": "preferred_username"
              *     }
@@ -1895,6 +1972,7 @@ export interface components {
             password_login: boolean;
             /** @description This client must sign in; `false` when `auth.mode` exempts it. */
             required: boolean;
+            role?: components["schemas"]["Role"] | null;
             /** @description No admin account exists and SSO is off; `POST /api/v1/auth/setup` creates it. */
             setup_required: boolean;
             /** @description The sign-in page offers Sign in with SSO. */
@@ -2272,6 +2350,16 @@ export interface components {
              */
             seen_at: number;
         };
+        /** @description The last delivery attempt of one webhook. */
+        DeliveryStatus: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            at_ms: number;
+            error?: string | null;
+            ok: boolean;
+        };
         /** @enum {string} */
         DeliveryView: "fuse" | "webdav";
         /** @description Sizes are bytes; counters are since the disk cache started. */
@@ -2344,6 +2432,11 @@ export interface components {
         };
         /** @enum {string} */
         EntryKind: "directory" | "file" | "symlink";
+        /**
+         * @description What happened. Serialized as the dotted name webhooks are subscribed to.
+         * @enum {string}
+         */
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "provider.unreachable" | "takedown";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -2432,15 +2525,6 @@ export interface components {
             url: string;
         };
         /** @description v1 `grab.stall-failover-*` — abort a stalled play candidate and try the next one. */
-        /** @description Fork `archives.*` — streaming of archive-packed releases. */
-        Archives: {
-            /**
-             * @description Whether compressed archive members (ZIP deflate today) may stream on demand.
-             *     When off, they fail the import with the stored-only reason. Default true.
-             * @default true
-             */
-            streamCompressed: boolean;
-        };
         Grab: {
             /**
              * Format: int32
@@ -3609,6 +3693,24 @@ export interface components {
             /** @description Keeps the current username when absent. */
             username?: string | null;
         };
+        NewUser: {
+            /** @description At least 8 characters. */
+            password: string;
+            role?: components["schemas"]["Role"] | null;
+            username: string;
+        };
+        /**
+         * @description Outbound notification endpoints. Empty by default: nothing is sent until a webhook
+         *     is configured.
+         */
+        Notifications: {
+            /** @default [] */
+            webhooks: components["schemas"]["Webhook"][];
+        };
+        /** @description The `GET /api/v1/notifications` answer. */
+        NotificationsView: {
+            webhooks: components["schemas"]["WebhookStatus"][];
+        };
         NzbInspection: {
             archives: components["schemas"]["InspectedArchive"][];
             diagnostics: components["schemas"]["InspectDiagnostics"];
@@ -3622,6 +3724,11 @@ export interface components {
         };
         /** @description SSO through one OIDC provider; on while `issuer` is set. */
         Oidc: {
+            /**
+             * @description The `role_claim` value that means admin.
+             * @default
+             */
+            admin_role: string;
             /** @default  */
             client_id: string;
             /** @default  */
@@ -3642,6 +3749,12 @@ export interface components {
              * @default
              */
             redirect_uri: string;
+            /**
+             * @description ID-token claim that decides the role: a string or a list of strings matching
+             *     `admin_role` signs in as admin. Empty, or no match, signs in read-only (fail closed).
+             * @default
+             */
+            role_claim: string;
             /**
              * @description Space-separated; `openid` is always requested.
              * @default openid profile email
@@ -4228,7 +4341,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a22852-e9e7-71d1-98fd-1392f1054020
+             * @default 01a23bfa-7ff2-751e-a333-24cd264b8c50
              */
             id: string;
             /**
@@ -4883,6 +4996,11 @@ export interface components {
         RevealedKey: {
             value: string;
         };
+        /**
+         * @description An account's role, as sessions and the API see it. Mirrors `infinidysk_db::Role`.
+         * @enum {string}
+         */
+        Role: "admin" | "read_only";
         /** @description One provider's part of a job. */
         Run: {
             /** @description Whether `recommended_depth` was saved. */
@@ -5045,6 +5163,13 @@ export interface components {
         };
         Settings: {
             /**
+             * @description Fork `archives.*` — streaming of archive-packed releases.
+             * @default {
+             *       "streamCompressed": true
+             *     }
+             */
+            archives: components["schemas"]["Archives"];
+            /**
              * @default {
              *       "queue_management": true
              *     }
@@ -5058,11 +5183,13 @@ export interface components {
              *       "local_login": true,
              *       "mode": "required",
              *       "oidc": {
+             *         "admin_role": "",
              *         "client_id": "",
              *         "client_secret": "",
              *         "display_name": "",
              *         "issuer": "",
              *         "redirect_uri": "",
+             *         "role_claim": "",
              *         "scopes": "openid profile email",
              *         "username_claim": "preferred_username"
              *       },
@@ -5083,7 +5210,6 @@ export interface components {
              *       "stallFailoverWindowSeconds": 2
              *     }
              */
-            archives: components["schemas"]["Archives"];
             grab: components["schemas"]["Grab"];
             /**
              * @default {
@@ -5171,6 +5297,14 @@ export interface components {
              *     }
              */
             network: components["schemas"]["Network"];
+            /**
+             * @description Outbound notification webhooks (`notifications.webhooks`), with env overrides
+             *     `INFINIDYSK__NOTIFICATIONS__*`.
+             * @default {
+             *       "webhooks": []
+             *     }
+             */
+            notifications: components["schemas"]["Notifications"];
             /**
              * @default {
              *       "disk_cache_dir": null,
@@ -5345,6 +5479,8 @@ export interface components {
              *       "download_key": "",
              *       "idle_timeout_seconds": 60,
              *       "password": "",
+             *       "read_only_password": "",
+             *       "read_only_user": "",
              *       "user": "admin"
              *     }
              */
@@ -5417,6 +5553,14 @@ export interface components {
             finished_ms: number;
             name: string;
             reason: string;
+        };
+        TestRequest: {
+            id: string;
+        };
+        /** @description One test delivery result. */
+        TestResult: {
+            error?: string | null;
+            ok: boolean;
         };
         TestStatus: {
             job?: components["schemas"]["Job"] | null;
@@ -5632,6 +5776,15 @@ export interface components {
                 [key: string]: components["schemas"]["ProviderUsage"];
             };
         };
+        /** @description An account as the user list reports it; never the hash. */
+        UserInfo: {
+            role: components["schemas"]["Role"];
+            username: string;
+        };
+        UserPassword: {
+            /** @description At least 8 characters. */
+            password: string;
+        };
         /** @description v1 `warden.*` — the dead-release list (Phase 3). */
         Warden: {
             /**
@@ -5815,8 +5968,56 @@ export interface components {
             idle_timeout_seconds: number;
             /** @default  */
             password: components["schemas"]["Secret"];
+            /** @default  */
+            read_only_password: components["schemas"]["Secret"];
+            /**
+             * @description Second, read-only login accepted only on the WebDAV router: it may browse and
+             *     stream but never `PUT`/`DELETE`. Empty user turns it off.
+             * @default
+             */
+            read_only_user: string;
             /** @default admin */
             user: string;
+        };
+        /** @description One outbound notification endpoint and the events it is subscribed to. */
+        Webhook: {
+            /** @default true */
+            enabled: boolean;
+            /**
+             * @description Events this webhook receives; empty means all events.
+             * @default []
+             */
+            events: components["schemas"]["EventKind"][];
+            /** @default generic */
+            format: components["schemas"]["WebhookFormat"];
+            /**
+             * @description Stable id, generated when the webhook is added; used to match delivery status.
+             * @default
+             */
+            id: string;
+            /**
+             * @description Free-form label shown in the UI.
+             * @default
+             */
+            name: string;
+            /** @default null */
+            secret: components["schemas"]["Secret"] | null;
+            /**
+             * @description Endpoint URL. For `gotify` the message URL including its token, for `ntfy` the
+             *     topic URL; a `secret` is never put in the URL.
+             * @default
+             */
+            url: string;
+        };
+        /**
+         * @description The payload shape a webhook endpoint expects.
+         * @enum {string}
+         */
+        WebhookFormat: "generic" | "gotify" | "ntfy";
+        /** @description One webhook as the UI sees it: config (secrets masked) plus the last delivery. */
+        WebhookStatus: {
+            last?: components["schemas"]["DeliveryStatus"] | null;
+            webhook: components["schemas"]["Webhook"];
         };
         /**
          * @description How far back the overview looks.
@@ -6154,6 +6355,141 @@ export interface operations {
             };
             /** @description An admin account already exists */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_users: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserInfo"][];
+                };
+            };
+        };
+    };
+    create_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewUser"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The username is taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    reset_user_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserPassword"];
+            };
+        };
+        responses: {
+            /** @description Password changed; the account's sessions end */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The admin account cannot be deleted */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7967,6 +8303,57 @@ export interface operations {
             };
             /** @description a job is running */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_notifications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationsView"];
+                };
+            };
+        };
+    };
+    post_notification_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestResult"];
+                };
+            };
+            /** @description Unknown webhook id */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

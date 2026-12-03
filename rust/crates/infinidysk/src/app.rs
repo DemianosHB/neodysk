@@ -25,7 +25,7 @@ use infinidysk_queue::import::{self, Output, Verifier};
 use infinidysk_queue::{Queue, QueueEvent};
 use infinidysk_stream::{Budget, Cache, CacheConfig, DiskConfig, Fault};
 use infinidysk_vfs::{ReadVersion, Tracing, Vfs};
-use infinidysk_webdav::{Access, Auth as DavAuth, WebDav};
+use infinidysk_webdav::{Access, Auth as DavAuth, Basic, Credential, WebDav};
 use jiff::Span;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, RwLock, mpsc, watch};
@@ -1317,11 +1317,20 @@ fn cache_config(tuning: &Tuning) -> CacheConfig {
 
 fn access(settings: &Settings) -> Access {
     let webdav = &settings.webdav;
+    let read_only = (!webdav.read_only_user.trim().is_empty()
+        && !webdav.read_only_password.0.is_empty())
+    .then(|| Credential {
+        user: webdav.read_only_user.clone(),
+        password: webdav.read_only_password.0.clone(),
+    });
     Access {
-        auth: DavAuth::Basic {
-            user: webdav.user.clone(),
-            password: webdav.password.0.clone(),
-        },
+        auth: DavAuth::Basic(Basic {
+            admin: Credential {
+                user: webdav.user.clone(),
+                password: webdav.password.0.clone(),
+            },
+            read_only,
+        }),
         download_key: Some(webdav.download_key.0.clone()),
         link_key: Some(settings.auth.session_key.0.clone()).filter(|k| !k.is_empty()),
         strm_key: Some(settings.imports.strm_key.0.clone()).filter(|k| !k.is_empty()),
