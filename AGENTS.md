@@ -9,7 +9,7 @@ Every PR must check `README.md` and the [wiki](https://github.com/DemianosHB/neo
 and update the wiki pages the change affects **in the same PR** — this is mandatory
 for every PR, not optional; the checklist in
 [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) enforces this.
-Wiki pages that are synced from `rust/docs/` (see
-`.github/workflows/rust-wiki-sync.yml`) are updated by editing the source file under
-`rust/docs/` in the PR; the sync publishes them to the wiki on merge to `rust`.
-Hand-written wiki pages are edited directly in the wiki.
+All wiki pages live in [`rust/docs/`](rust/docs) in this branch and are published to
+the wiki by [`.github/workflows/rust-wiki-sync.yml`](.github/workflows/rust-wiki-sync.yml)
+on merge to `rust` — update them by editing the file under `rust/docs/` in the PR,
+never directly in the wiki UI.

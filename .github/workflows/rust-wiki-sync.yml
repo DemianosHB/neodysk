@@ -1,13 +1,14 @@
 name: Rust wiki sync
 
 # Mirrors rust/docs/**/*.md into this repository's GitHub wiki
-# (https://github.com/DemianosHB/neodysk/wiki): pages are added, updated and
-# removed as files under rust/docs change. Hand-written wiki pages (Home,
-# _Sidebar, _Footer, Quick-Start, ...) are never touched; a synced page that
+# (https://github.com/DemianosHB/neodysk/wiki): the wiki is fully owned by
+# this branch — pages (including Home, _Sidebar and _Footer) are added,
+# updated and removed as files under rust/docs change. A page that
 # disappears from rust/docs is deleted from the wiki, tracked via the
 # .synced-pages manifest (a dotfile, so it is not rendered as a wiki page).
 # Subdirectories of rust/docs are flattened into the wiki root, because the
-# wiki UI does not list pages in subfolders.
+# wiki UI does not list pages in subfolders. Edit wiki pages only via
+# rust/docs in a PR, never directly in the wiki UI.
 #
 # The wiki is a separate git repository (<owner>/<repo>.wiki.git), so the
 # job's GITHUB_TOKEN cannot push to it. A classic PAT with the `repo` scope
@@ -54,19 +55,10 @@ jobs:
           set -euo pipefail
           docs_dir="../rust/docs"
 
-          is_reserved() {
-            case "$1" in Home.md|_Sidebar.md|_Footer.md) return 0 ;; esac
-            return 1
-          }
-
           touch .synced-pages
           declare -A keep=()
           while IFS= read -r f; do
             base=$(basename "$f")
-            if is_reserved "$base"; then
-              echo "skipping reserved page name: $base"
-              continue
-            fi
             cp "$f" "$base"
             keep["$base"]=1
             grep -qxF "$base" .synced-pages || echo "$base" >> .synced-pages
