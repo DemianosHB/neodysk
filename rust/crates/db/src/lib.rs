@@ -199,6 +199,8 @@ fn migrated(result: Result<(), sqlx::migrate::MigrateError>) -> Result<(), Error
 #[derive(Clone, Debug)]
 pub struct Db {
     pool: Pool,
+    /// The `connect` URL; carries credentials, so it is never logged.
+    url: String,
     changes: broadcast::Sender<Change>,
     listings: broadcast::Sender<ListingChange>,
     /// See [`Db::set_nzb_retention_days`].
@@ -1205,6 +1207,7 @@ impl Db {
         };
         Ok(Self {
             pool,
+            url: url.to_owned(),
             changes: broadcast::channel(CHANGES).0,
             listings: broadcast::channel(LISTING_EVENTS).0,
             nzb_retention_ms: Arc::new(AtomicI64::new(30 * DAY_MS)),
@@ -1248,6 +1251,28 @@ impl Db {
         match &self.pool {
             Pool::Sqlite(pool) => sqlite_stats(pool).await.map(Some),
             Pool::Postgres(_) => Ok(None),
+        }
+    }
+
+    /// The [`Db::connect`] URL, exactly as given. Carries credentials: never log it.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Bytes the database itself uses: used pages of the SQLite file, or
+    /// `pg_database_size` on PostgreSQL. For size estimates, like one backup's.
+    pub async fn database_size_bytes(&self) -> Result<u64, Error> {
+        match &self.pool {
+            Pool::Sqlite(pool) => {
+                let stats = sqlite_stats(pool).await?;
+                Ok(stats.size_bytes.saturating_sub(stats.free_bytes))
+            }
+            Pool::Postgres(pool) => {
+                let bytes: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())")
+                    .fetch_one(pool)
+                    .await?;
+                Ok(u64::try_from(bytes).unwrap_or(0))
+            }
         }
     }
 
