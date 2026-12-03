@@ -1612,6 +1612,7 @@ name = "infinidysk-bench"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "flate2",
  "http-body-util",
  "infinidysk-core",
  "infinidysk-db",
@@ -1620,12 +1621,16 @@ dependencies = [
  "infinidysk-queue",
  "infinidysk-stream",
  "infinidysk-testkit",
+ "infinidysk-vfs",
+ "infinidysk-yenc",
+ "lzma-rs",
  "nix 0.32.0",
  "serde_json",
  "sqlx",
  "tokio",
  "tokio-util",
  "tower",
+ "unrar-rs",
 ]
 
 [[package]]

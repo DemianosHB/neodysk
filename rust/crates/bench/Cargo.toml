@@ -19,6 +19,11 @@ infinidysk-nntp.workspace = true
 infinidysk-queue.workspace = true
 infinidysk-stream.workspace = true
 infinidysk-testkit.workspace = true
+infinidysk-vfs.workspace = true
+infinidysk-yenc.workspace = true
+flate2.workspace = true
+lzma-rs.workspace = true
+unrar-rs.workspace = true
 nix = { workspace = true, features = ["resource"] }
 serde_json.workspace = true
 sqlx.workspace = true

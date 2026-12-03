@@ -24,6 +24,11 @@ cargo run --release --locked -p infinidysk-bench -- --scenario seek-8mb-w4
 # failed repairs, plus verify and availability. Needs `par2` on PATH; the benchmark
 # uses it to generate the fixture before timing:
 cargo run --release --locked -p infinidysk-bench -- --scenario par2- --json par2.json
+
+# Archive member decoding vs a plain file (same vfs reader, unimpaired loopback, so the
+# numbers isolate decode cost; `plain` is the unpacked comparison, `rar` uses a small
+# fixture so compare its cpuMsPerMb, not throughput):
+cargo run --release --locked -p infinidysk-bench -- --scenario archive- --json archive.json
 ```
 
 The `sustained-plain-buffered-*` scenarios read a 1 GiB corpus and need roughly 4 GiB of

@@ -42,13 +42,22 @@ pub use session::{
 /// A reader for `meta` over `client` with a fresh budget: for import-time checks that
 /// only read a file's head, like the signature check on a compressed archive member.
 pub fn open_with_client(meta: &FileMeta, client: &Arc<Client>) -> Result<Reader, Error> {
+    open_with_client_window(meta, client, 1 << 20)
+}
+
+/// Like [`open_with_client`], with a caller-chosen read window in bytes (benchmarks).
+pub fn open_with_client_window(
+    meta: &FileMeta,
+    client: &Arc<Client>,
+    window: u64,
+) -> Result<Reader, Error> {
     Ok(Reader::new(
         meta,
         None,
         client,
-        &Budget::new(1 << 20),
+        &Budget::new(usize::try_from(window).unwrap_or(usize::MAX)),
         None,
-        0,
+        window,
         None,
         None,
         None,
