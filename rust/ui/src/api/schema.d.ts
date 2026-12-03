@@ -1908,8 +1908,18 @@ export interface components {
         };
         /** @enum {string} */
         Backend: "sqlite" | "postgres";
+        /**
+         * @description Which database a backup holds: a SQLite file, or a PostgreSQL dump plus its `repairs/` pair.
+         * @enum {string}
+         */
+        BackupBackend: "sqlite" | "postgres";
         /** @enum {string} */
         BackupKind: "scheduled" | "manual" | "uploaded" | "added";
+        /**
+         * @description How a PostgreSQL database is backed up. SQLite backups are always built in.
+         * @enum {string}
+         */
+        PostgresBackupMode: "pg_dump" | "off";
         BackupPatch: {
             /** @description Trimmed; at most 500 characters. */
             note?: string | null;
@@ -1936,7 +1946,7 @@ export interface components {
         /** @description Where backups go and how many the backup job keeps. */
         BackupSettings: {
             /**
-             * @description Absolute folder; empty means `backups` beside the database.
+             * @description Absolute folder; empty means `backups` beside the database, or in the config folder on PostgreSQL.
              * @default
              */
             dir: string;
@@ -1946,6 +1956,8 @@ export interface components {
              * @default 3
              */
             keep: number;
+            /** @description How PostgreSQL backups are taken; only PostgreSQL reads this. */
+            postgres: components["schemas"]["PostgresBackupMode"];
         };
         BackupView: {
             app_version?: string | null;
@@ -1955,6 +1967,7 @@ export interface components {
             incomplete: boolean;
             /** Format: int64 */
             items?: number | null;
+            backend: components["schemas"]["BackupBackend"];
             kind: components["schemas"]["BackupKind"];
             name: string;
             /** @description Made by a newer infinidysk; restore is refused. */
@@ -1973,6 +1986,8 @@ export interface components {
         };
         BackupsView: {
             attempt?: components["schemas"]["Attempt"] | null;
+            /** @description The live database's backend. */
+            backend: components["schemas"]["BackupBackend"];
             /** @description Newest first. */
             backups: components["schemas"]["BackupView"][];
             /**
@@ -1991,7 +2006,9 @@ export interface components {
             last_restore?: components["schemas"]["LastRestore"] | null;
             legacy?: components["schemas"]["LegacyBackups"] | null;
             task?: components["schemas"]["TaskResult"] | null;
-            /** @description Why backups are unavailable (PostgreSQL); the rest is empty then. */
+            /**
+             * @description Why backups are unavailable (PostgreSQL with pg_dump backups off); the rest is empty then.
+             */
             unavailable_reason?: string | null;
             undo?: components["schemas"]["UndoView"] | null;
         };
@@ -6394,7 +6411,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/vnd.sqlite3": number[];
+                    "application/octet-stream": number[];
                 };
             };
             206: {
@@ -6402,7 +6419,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/vnd.sqlite3": number[];
+                    "application/octet-stream": number[];
                 };
             };
             404: {
