@@ -849,10 +849,13 @@ pub const UNREAD_DAYS: RangeInclusive<u32> = 7..=365;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct BackupSettings {
-    /// Absolute folder; empty means `backups` beside the database.
+    /// Absolute folder; empty means `backups` beside the database, or in the config folder
+    /// on PostgreSQL.
     pub dir: String,
     /// Scheduled and manual backups kept; pinned, uploaded and added ones are extra.
     pub keep: u16,
+    /// How PostgreSQL backups are taken; only PostgreSQL reads this.
+    pub postgres: PostgresBackupMode,
 }
 
 impl Default for BackupSettings {
@@ -860,8 +863,21 @@ impl Default for BackupSettings {
         Self {
             dir: String::new(),
             keep: 3,
+            postgres: PostgresBackupMode::default(),
         }
     }
+}
+
+/// How a PostgreSQL database is backed up. SQLite backups are always built in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PostgresBackupMode {
+    /// `pg_dump` (and `psql` for restore) from the image; each backup is the dump plus a
+    /// copy of the `repairs/` folder as a matched pair.
+    #[default]
+    PgDump,
+    /// Off: the README's manual `pg_dump` instructions apply.
+    Off,
 }
 
 pub const BACKUP_KEEP: RangeInclusive<u16> = 1..=100;

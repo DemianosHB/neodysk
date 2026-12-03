@@ -395,12 +395,12 @@ impl Maintenance {
             .map_or_default(|w| w.done);
         // Compacting blocks writes, so it never starts under an import.
         let importing = !self.parts.queue.active().is_empty();
+        let backup_off = self.parts.backups.unavailable().await.is_some();
         let job = MaintenanceJob::ALL.into_iter().find(|j| {
             (j.always_scheduled() || settings.maintenance.scheduled.contains(j))
                 && !done.contains(j)
                 && !(importing && *j == MaintenanceJob::CompactDatabase)
-                && !(*j == MaintenanceJob::BackupDatabase
-                    && self.parts.backups.unavailable().is_some())
+                && !(*j == MaintenanceJob::BackupDatabase && backup_off)
         })?;
         Some((job, start_ms, end_ms))
     }
@@ -1250,14 +1250,13 @@ impl Maintenance {
                 end_local: local(end_ms),
                 active,
             });
+        let backup_unavailable = self.parts.backups.unavailable().await.map(str::to_owned);
         let state = self.lock();
         let jobs = MaintenanceJob::ALL
             .into_iter()
             .map(|job| {
                 let unavailable_reason = match job {
-                    MaintenanceJob::BackupDatabase => {
-                        self.parts.backups.unavailable().map(str::to_owned)
-                    }
+                    MaintenanceJob::BackupDatabase => backup_unavailable.clone(),
                     MaintenanceJob::RemoveUnlinked | MaintenanceJob::RemoveDeadLinks => settings
                         .imports
                         .library_dirs

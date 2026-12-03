@@ -18,10 +18,10 @@ use tokio_util::io::ReaderStream;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::files::{self, Kind, Manifest, Part};
+use super::files::{self, Backend, Kind, Manifest, Part};
 use super::{
     AttemptAction, AttemptState, BackupView, BackupsView, NOTE_MAX, POSTGRES, TaskAction,
-    UNFINISHED, boot,
+    UNFINISHED, boot, pg,
 };
 use crate::admin::{Admin, ApiError, Fail};
 
@@ -60,8 +60,8 @@ pub async fn get_backups(State(admin): State<Arc<Admin>>) -> Json<BackupsView> {
 #[utoipa::path(get, path = "/api/v1/backups/{name}/file", tag = "backups",
     operation_id = "get_backup_file",
     params(("name" = String, Path)),
-    responses((status = 200, content_type = "application/vnd.sqlite3", body = Vec<u8>),
-        (status = 206, content_type = "application/vnd.sqlite3", body = Vec<u8>),
+    responses((status = 200, content_type = "application/octet-stream", body = Vec<u8>),
+        (status = 206, content_type = "application/octet-stream", body = Vec<u8>),
         (status = 404, body = ApiError), (status = 416)))]
 pub async fn get_file(
     State(admin): State<Arc<Admin>>,
@@ -111,10 +111,11 @@ pub async fn get_file(
             return Ok((StatusCode::RANGE_NOT_SATISFIABLE, out).into_response());
         }
     };
-    out.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/vnd.sqlite3"),
-    );
+    let content_type = match entry.backend() {
+        Backend::Sqlite => "application/vnd.sqlite3",
+        Backend::Postgres => "application/sql",
+    };
+    out.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     // The name rule keeps the name safe inside quotes.
     if let Ok(value) = HeaderValue::try_from(format!("attachment; filename=\"{}\"", entry.name)) {
         out.insert(header::CONTENT_DISPOSITION, value);
@@ -252,6 +253,9 @@ pub async fn post_restore(
 ) -> Result<(StatusCode, Json<AttemptId>), Fail> {
     check_name(&name)?;
     let backups = &admin.backups;
+    if backups.parts.live.is_none() {
+        return post_restore_pg(admin, name).await;
+    }
     let paths = backups
         .paths()
         .ok_or_else(|| Fail::Conflict(POSTGRES.to_owned()))?;
@@ -308,6 +312,56 @@ pub async fn post_restore(
     Ok((StatusCode::ACCEPTED, Json(AttemptId { attempt: id })))
 }
 
+/// PostgreSQL: verifies the dump and its repairs pair, writes the request, restarts.
+async fn post_restore_pg(
+    admin: Arc<Admin>,
+    name: String,
+) -> Result<(StatusCode, Json<AttemptId>), Fail> {
+    let backups = &admin.backups;
+    if let Some(reason) = backups.unavailable().await {
+        return Err(Fail::Conflict(reason.to_owned()));
+    }
+    let dir = backups.dir().await.map_err(Fail::Conflict)?;
+    let entry = {
+        let (dir, name) = (dir.clone(), name.clone());
+        files::blocking(move || files::find(&dir, &name))
+            .await
+            .map_err(|e| io_fail(&e))?
+    };
+    if entry.backend() != Backend::Postgres {
+        return Err(Fail::Conflict(pg::NOT_A_PG_BACKUP.to_owned()));
+    }
+    if entry.incomplete {
+        return Err(Fail::Conflict("This backup is incomplete.".to_owned()));
+    }
+    if pg::intent_pending(&backups.parts.config_dir) {
+        return Err(Fail::Conflict(UNFINISHED.to_owned()));
+    }
+    let (slot, _cancel) = admin.maintenance.claim("Restoring: checking the backup")?;
+    let id = Uuid::new_v4();
+    backups.set_attempt(id, AttemptAction::Restore, AttemptState::Staging, None);
+    let staged = pg::stage(backups, &dir, Some(entry), boot::Action::Restore, id).await;
+    drop(slot);
+    match staged {
+        Ok(()) => {
+            backups.set_attempt(id, AttemptAction::Restore, AttemptState::Restarting, None);
+            tracing::info!(backup = %name, "restore ready; restarting");
+            restart(&admin);
+            Ok((StatusCode::ACCEPTED, Json(AttemptId { attempt: id })))
+        }
+        Err(reason) => {
+            backups.set_attempt(
+                id,
+                AttemptAction::Restore,
+                AttemptState::Failed,
+                Some(reason.clone()),
+            );
+            backups.fail_task(TaskAction::Restore, &name, &reason);
+            Err(Fail::Conflict(reason))
+        }
+    }
+}
+
 /// Puts back the database the last restore replaced, at the next start.
 #[utoipa::path(post, path = "/api/v1/backups/undo", tag = "backups",
     responses((status = 202, body = AttemptId), (status = 409, body = ApiError),
@@ -316,6 +370,40 @@ pub async fn post_undo(
     State(admin): State<Arc<Admin>>,
 ) -> Result<(StatusCode, Json<AttemptId>), Fail> {
     let backups = &admin.backups;
+    if backups.parts.live.is_none() {
+        if let Some(reason) = backups.unavailable().await {
+            return Err(Fail::Conflict(reason.to_owned()));
+        }
+        if pg::intent_pending(&backups.parts.config_dir) {
+            return Err(Fail::Conflict(UNFINISHED.to_owned()));
+        }
+        if pg::undo_size(&backups.parts.config_dir).is_none() {
+            return Err(Fail::Conflict("There is no undo copy.".to_owned()));
+        }
+        let (slot, _cancel) = admin.maintenance.claim("Undoing the restore")?;
+        let dir = backups.resolve_dir().await.unwrap_or_default();
+        let id = Uuid::new_v4();
+        let staged = pg::stage(backups, &dir, None, boot::Action::Undo, id).await;
+        drop(slot);
+        return match staged {
+            Ok(()) => {
+                backups.set_attempt(id, AttemptAction::Undo, AttemptState::Restarting, None);
+                tracing::info!("undo ready; restarting");
+                restart(&admin);
+                Ok((StatusCode::ACCEPTED, Json(AttemptId { attempt: id })))
+            }
+            Err(reason) => {
+                backups.set_attempt(
+                    id,
+                    AttemptAction::Undo,
+                    AttemptState::Failed,
+                    Some(reason.clone()),
+                );
+                backups.fail_task(TaskAction::Undo, "", &reason);
+                Err(Fail::Failed(reason))
+            }
+        };
+    }
     let paths = backups
         .paths()
         .ok_or_else(|| Fail::Conflict(POSTGRES.to_owned()))?;
@@ -353,6 +441,25 @@ pub async fn post_undo(
 #[utoipa::path(delete, path = "/api/v1/backups/undo", tag = "backups",
     responses((status = 204), (status = 409, body = ApiError)))]
 pub async fn delete_undo(State(admin): State<Arc<Admin>>) -> Result<StatusCode, Fail> {
+    if admin.backups.parts.live.is_none() {
+        let config_dir = admin.backups.parts.config_dir.clone();
+        let (slot, _cancel) = admin.maintenance.claim("Deleting the undo copy")?;
+        if pg::intent_pending(&config_dir) {
+            return Err(Fail::Conflict(UNFINISHED.to_owned()));
+        }
+        files::blocking(move || {
+            files::remove(&config_dir.join("pg-undo.sql"))?;
+            let repairs = config_dir.join("pg-undo.repairs");
+            if repairs.exists() {
+                std::fs::remove_dir_all(&repairs)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| io_fail(&e))?;
+        drop(slot);
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let paths = admin
         .backups
         .paths()
@@ -409,8 +516,15 @@ pub async fn put_upload(
     body: Body,
 ) -> Result<(StatusCode, Json<BackupView>), Fail> {
     let backups = &admin.backups;
-    if let Some(reason) = backups.unavailable() {
+    if let Some(reason) = backups.unavailable().await {
         return Err(Fail::Conflict(reason.to_owned()));
+    }
+    if backups.parts.live.is_none() {
+        return Err(Fail::Conflict(
+            "Upload is for SQLite database files; on PostgreSQL, use the backup job or copy a \
+             dump with its .repairs folder into the backup folder."
+                .to_owned(),
+        ));
     }
     let _flag = backups
         .start_upload()
@@ -428,7 +542,7 @@ pub async fn put_upload(
         "Delete old backups or free some space.",
     )
     .map_err(Fail::Conflict)?;
-    let name = files::new_name(&dir, Kind::Uploaded);
+    let name = files::new_name(&dir, Kind::Uploaded, Backend::Sqlite);
     let (part, file) = Part::create(dir.join(format!(".{name}.part"))).map_err(|e| io_fail(&e))?;
     let mut file = tokio::fs::File::from_std(file);
     let mut hasher = Sha256::new();

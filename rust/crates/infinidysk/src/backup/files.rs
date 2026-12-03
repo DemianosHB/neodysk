@@ -1,7 +1,7 @@
 //! Backup files on disk: private part files, atomic writes, manifests and the listing.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -194,6 +194,27 @@ impl Kind {
     }
 }
 
+/// Which database a backup holds: a SQLite file, or a PostgreSQL dump plus its
+/// `repairs/` pair.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = BackupBackend)]
+pub enum Backend {
+    #[default]
+    Sqlite,
+    Postgres,
+}
+
+impl Backend {
+    /// The file suffix of the backup's main file.
+    pub(super) const fn suffix(self) -> &'static str {
+        match self {
+            Self::Sqlite => ".sqlite",
+            Self::Postgres => ".sql",
+        }
+    }
+}
+
 /// What a backup's `<name>.json` says about it. Readers default every field, so later
 /// formats only add fields.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,12 +222,17 @@ impl Kind {
 pub(super) struct Manifest {
     pub format: u32,
     pub kind: Kind,
+    /// `sqlite` for a database file; `postgres` for a dump. Older manifests have none.
+    pub backend: Backend,
     pub created_ms: i64,
     pub app_version: Option<String>,
     pub schema_version: Option<i64>,
     pub items: Option<u64>,
     pub size_bytes: Option<u64>,
     pub sha256: Option<String>,
+    /// PostgreSQL only: the `repairs/` copy beside the dump, hashed as a tree.
+    pub repairs_sha256: Option<String>,
+    pub repairs_bytes: Option<u64>,
     pub pinned: bool,
     pub note: String,
     pub verified_ms: Option<i64>,
@@ -246,6 +272,14 @@ impl Entry {
         self.manifest.as_ref().map_or(Kind::Added, |m| m.kind)
     }
 
+    /// The manifest's backend, or the one the file suffix implies for a hand-added file.
+    pub(super) fn backend(&self) -> Backend {
+        self.manifest.as_ref().map_or_else(
+            || name_backend(&self.name).unwrap_or(Backend::Sqlite),
+            |m| m.backend,
+        )
+    }
+
     pub(super) fn created_ms(&self) -> i64 {
         self.manifest
             .as_ref()
@@ -255,6 +289,37 @@ impl Entry {
     pub(super) fn pinned(&self) -> bool {
         self.manifest.as_ref().is_some_and(|m| m.pinned)
     }
+}
+
+/// The `repairs/` copy paired with a PostgreSQL dump `<name>.sql`: `<stem>.repairs`.
+pub(super) fn repairs_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!(
+        "{}.repairs",
+        name.strip_suffix(".sql").unwrap_or(name)
+    ))
+}
+
+/// The footer a complete plain `pg_dump` file ends with.
+const PG_FOOTER: &str = "-- PostgreSQL database dump complete";
+
+/// Whether the first bytes look like a plain `pg_dump` header.
+pub(super) fn is_pg_dump(bytes: &[u8]) -> bool {
+    const HEADER: &[u8] = b"-- PostgreSQL database dump";
+    bytes.starts_with(b"--") && bytes.windows(HEADER.len()).any(|w| w == HEADER)
+}
+
+/// Whether the last bytes of a plain `pg_dump` file hold its completion footer.
+pub(super) fn pg_dump_complete(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(false);
+    }
+    let tail = len.min(64 * 1024);
+    file.seek(io::SeekFrom::Start(len - tail))?;
+    let mut buf = vec![0u8; tail as usize];
+    file.read_exact(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).contains(PG_FOOTER))
 }
 
 /// Page size and in-header page count of a SQLite file; `None` when it is not one. The
@@ -283,29 +348,39 @@ pub(super) fn is_sqlite(bytes: &[u8]) -> bool {
     bytes.starts_with(SQLITE_MAGIC)
 }
 
-/// Whether `name` follows the name rule.
+/// Whether `name` follows the name rule: a backup file's name, `.sqlite` (SQLite) or
+/// `.sql` (PostgreSQL dump).
 pub(super) fn valid_name(name: &str) -> bool {
+    let suffix = name_backend(name).map(Backend::suffix);
     name.len() <= NAME_MAX
-        && name.len() > ".sqlite".len()
-        && name.ends_with(".sqlite")
+        && suffix.is_some_and(|s| name.len() > s.len() && name.ends_with(s))
         && !name.starts_with('.')
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-'))
 }
 
-/// A free name `infinidysk-<stamp>-<kind>[-n].sqlite` in `dir`.
-pub(super) fn new_name(dir: &Path, kind: Kind) -> String {
+/// The backend a backup file name implies; `None` when the suffix is not a backup's.
+pub(super) fn name_backend(name: &str) -> Option<Backend> {
+    match name.rsplit_once('.') {
+        Some((_, "sqlite")) => Some(Backend::Sqlite),
+        Some((_, "sql")) => Some(Backend::Postgres),
+        _ => None,
+    }
+}
+
+/// A free name `infinidysk-<stamp>-<kind>[-n]<suffix>` in `dir`.
+pub(super) fn new_name(dir: &Path, kind: Kind, backend: Backend) -> String {
     let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     let base = format!("infinidysk-{stamp}-{}", kind.id());
     let taken = |name: &str| {
         dir.join(name).symlink_metadata().is_ok()
             || dir.join(format!(".{name}.part")).symlink_metadata().is_ok()
     };
-    let mut name = format!("{base}.sqlite");
+    let mut name = format!("{base}{}", backend.suffix());
     let mut n = 2;
     while taken(&name) {
-        name = format!("{base}-{n}.sqlite");
+        name = format!("{base}-{n}{}", backend.suffix());
         n += 1;
     }
     name
@@ -380,10 +455,15 @@ fn entry(dir: &Path, name: &str) -> io::Result<Entry> {
         }
     }
     let size_bytes = meta.len();
-    let incomplete = (read == head.len())
-        .then(|| header(&head))
-        .flatten()
-        .is_some_and(|(page, pages)| pages > 0 && size_bytes < page.saturating_mul(pages));
+    let incomplete = match name_backend(name) {
+        Some(Backend::Sqlite) => (read == head.len())
+            .then(|| header(&head))
+            .flatten()
+            .is_some_and(|(page, pages)| pages > 0 && size_bytes < page.saturating_mul(pages)),
+        // A dump cut off before its footer is incomplete.
+        Some(Backend::Postgres) => !pg_dump_complete(&path)?,
+        None => true,
+    };
     Ok(Entry {
         name: name.to_owned(),
         path,
@@ -446,8 +526,82 @@ pub(super) fn clean_up(dir: &Path) -> io::Result<()> {
         if leftover && item.file_type()?.is_file() {
             remove(&item.path())?;
         }
+        // A repairs pair whose dump is gone, and unfinished repairs copies.
+        let orphan = |stem: &str| {
+            let stem = stem.strip_prefix('.').unwrap_or(stem);
+            !dir.join(format!("{stem}.sql")).exists()
+        };
+        let repairs_leftover = name.strip_suffix(".repairs").is_some_and(&orphan)
+            || name.strip_suffix(".repairs.part").is_some_and(&orphan);
+        if repairs_leftover && item.file_type()?.is_dir() {
+            fs::remove_dir_all(item.path())?;
+        }
     }
     Ok(())
+}
+
+/// Recursively copies `src` into `dst` (which must not exist), preserving modes.
+pub(super) fn copy_dir(src: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::create_dir(dst)?;
+    let mode = fs::metadata(src)?.permissions().mode() & 0o777;
+    fs::set_permissions(dst, fs::Permissions::from_mode(mode))?;
+    for item in fs::read_dir(src)? {
+        let item = item?;
+        let to = dst.join(item.file_name());
+        let meta = item.metadata()?;
+        if meta.is_dir() {
+            copy_dir(&item.path(), &to)?;
+        } else if meta.is_file() {
+            fs::copy(item.path(), &to)?;
+            fs::set_permissions(
+                &to,
+                fs::Permissions::from_mode(meta.permissions().mode() & 0o777),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Walks `dir`, returning `(sha256 over sorted relative paths and file bytes, total bytes)`.
+pub(super) fn dir_hash(dir: &Path) -> io::Result<([u8; 32], u64)> {
+    let mut files: Vec<(PathBuf, u64)> = Vec::new();
+    let mut stack = vec![(dir.to_owned(), PathBuf::new())];
+    while let Some((abs, rel)) = stack.pop() {
+        for item in fs::read_dir(&abs)? {
+            let item = item?;
+            let rel = rel.join(item.file_name());
+            let meta = item.metadata()?;
+            if meta.is_dir() {
+                stack.push((item.path(), rel));
+            } else if meta.is_file() {
+                files.push((rel, meta.len()));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buf = vec![0u8; CHUNK];
+    for (rel, len) in files {
+        hasher.update(rel.as_os_str().as_encoded_bytes());
+        hasher.update([0]);
+        let mut file = File::open(dir.join(&rel))?;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        bytes = bytes.saturating_add(len);
+    }
+    Ok((hasher.finalize().into(), bytes))
+}
+
+/// Total bytes of the files under `dir`; 0 when it does not exist.
+pub(super) fn dir_bytes(dir: &Path) -> u64 {
+    dir_hash(dir).map_or(0, |(_, bytes)| bytes)
 }
 
 /// Makes a finished `part` a listed backup: under the lock, writes `name`'s manifest,
@@ -473,6 +627,51 @@ pub(super) async fn publish(
             return Err(e);
         }
         part.keep();
+        sync_dir(&dir)
+    })
+    .await
+}
+
+/// Like [`publish`], for a PostgreSQL backup: also renames the repairs part directory to
+/// `<name>.repairs` after the dump, all under the lock.
+pub(super) async fn publish_pg(
+    lock: &tokio::sync::Mutex<()>,
+    dir: &Path,
+    part: Part,
+    repairs_part: PathBuf,
+    name: &str,
+    manifest: &Manifest,
+) -> io::Result<()> {
+    let _held = lock.lock().await;
+    let (dir, name, manifest, repairs_part) = (
+        dir.to_owned(),
+        name.to_owned(),
+        manifest.clone(),
+        repairs_part,
+    );
+    blocking(move || {
+        let path = dir.join(&name);
+        if path.symlink_metadata().is_ok() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        write_manifest(&dir, &name, &manifest)?;
+        let rename_repairs = || {
+            let repairs = repairs_path(&dir, &name);
+            if repairs.exists() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(&repairs_part, &repairs)
+        };
+        if let Err(e) = fs::rename(part.path(), &path) {
+            let _ = fs::remove_file(manifest_path(&dir, &name));
+            return Err(e);
+        }
+        part.keep();
+        if let Err(e) = rename_repairs() {
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_file(manifest_path(&dir, &name));
+            return Err(e);
+        }
         sync_dir(&dir)
     })
     .await
@@ -515,7 +714,14 @@ pub(super) async fn delete(
     blocking(move || {
         let entry = find(&dir, &name)?;
         fs::remove_file(&entry.path)?;
-        remove(&manifest_path(&dir, &name))
+        remove(&manifest_path(&dir, &name))?;
+        if entry.backend() == Backend::Postgres {
+            let repairs = repairs_path(&dir, &entry.name);
+            if repairs.exists() {
+                fs::remove_dir_all(&repairs)?;
+            }
+        }
+        Ok(())
     })
     .await
 }
@@ -540,6 +746,12 @@ pub(super) async fn prune(
             }
             fs::remove_file(&entry.path)?;
             remove(&manifest_path(&dir, &entry.name))?;
+            if entry.backend() == Backend::Postgres {
+                let repairs = repairs_path(&dir, &entry.name);
+                if repairs.exists() {
+                    fs::remove_dir_all(&repairs)?;
+                }
+            }
             count += 1;
             bytes += entry.size_bytes;
         }

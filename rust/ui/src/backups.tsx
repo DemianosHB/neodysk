@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -31,6 +32,7 @@ type Backup = Schemas["BackupView"];
 type Live = Schemas["LiveMaintenance"];
 
 const kinds: Record<Schemas["BackupKind"], string> = { scheduled: "Scheduled", manual: "Manual", uploaded: "Uploaded", added: "Added" };
+const backends: Record<Schemas["BackupBackend"], string> = { sqlite: "SQLite", postgres: "PostgreSQL" };
 
 const NOTE_MAX = 500;
 
@@ -51,7 +53,8 @@ function useBackups(fast: boolean) {
 }
 
 function check(b: Backup): [string, Tone, string | undefined] {
-  if (b.incomplete) return ["Incomplete", "warning", "The file is shorter than its header says."];
+  if (b.incomplete)
+    return ["Incomplete", "warning", b.backend === "postgres" ? "The dump is cut off before its completion footer." : "The file is shorter than its header says."];
   if (b.newer) return ["Newer version", "warning", "A newer neodysk wrote it; this version cannot restore it."];
   if (b.verify_error) return ["Check failed", "destructive", b.verify_error];
   if (b.verified_ms != null) return [`Checked ${ago(b.verified_ms)}`, "success", stamp(b.verified_ms)];
@@ -130,7 +133,7 @@ export function BackupsPanel({
   const upload = useUpload(busy, done);
 
   return (
-    <SettingsSection title={title} description={description} actions={!v?.unavailable_reason && upload.button}>
+    <SettingsSection title={title} description={description} actions={v?.backend !== "postgres" && !v?.unavailable_reason && upload.button}>
       {v?.unavailable_reason ? (
         <Empty title="No backups for this database">{v.unavailable_reason}</Empty>
       ) : (
@@ -281,6 +284,21 @@ export function BackupsPanel({
           </section>
 
           <SettingsPanel title="Storage">
+            {v?.backend === "postgres" && (
+              <Field
+                id="backup-postgres-mode"
+                layout="row"
+                label="pg_dump backups"
+                hint="Each backup is a pg_dump file plus a copy of the repairs/ folder as a matched pair, stamped and rotated like SQLite backups. Off: follow the manual pg_dump steps in the README. The image ships postgresql-client; without it the backup job reports that pg_dump is missing."
+              >
+                <Switch
+                  id="backup-postgres-mode"
+                  disabled={locked("maintenance.backup.postgres")}
+                  checked={value.postgres === "pg_dump"}
+                  onCheckedChange={(on) => setBackup({ postgres: on ? "pg_dump" : "off" })}
+                />
+              </Field>
+            )}
             <Field
               id="backup-keep"
               layout="row"
@@ -308,7 +326,11 @@ export function BackupsPanel({
               id="backup-dir"
               label="Backup folder"
               error={v?.dir_error}
-              hint="Changing the folder does not move existing backups. Files you copy in must end in .sqlite and use letters, digits, spaces, dots, dashes or underscores; they then show up in the list."
+              hint={
+                v?.backend === "postgres"
+                  ? "Changing the folder does not move existing backups. Dump files you copy in must end in .sql (with their matching .repairs folder beside them) and use letters, digits, spaces, dots, dashes or underscores; they then show up in the list."
+                  : "Changing the folder does not move existing backups. Files you copy in must end in .sqlite and use letters, digits, spaces, dots, dashes or underscores; they then show up in the list."
+              }
             >
               <Input
                 id="backup-dir"
@@ -352,6 +374,7 @@ function BackupList({
           <TableHeader>
             <TableRow>
               <TableHead>Created</TableHead>
+              <TableHead className="hidden xl:table-cell">Database</TableHead>
               <TableHead className="hidden xl:table-cell">Kind</TableHead>
               <TableHead className="hidden text-right xl:table-cell">Size</TableHead>
               <TableHead className="hidden text-right xl:table-cell">Items</TableHead>
@@ -378,12 +401,16 @@ function BackupList({
                     </div>
                     {b.note && <div className="text-muted-foreground text-xs break-words">{b.note}</div>}
                     <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs xl:hidden">
+                      <Badge variant="outline">{backends[b.backend]}</Badge>
                       <Badge variant="outline">{kinds[b.kind]}</Badge>
                       <span>{bytes(b.size_bytes)}</span>
                       <span title={tip}>
                         <Status tone={tone}>{label}</Status>
                       </span>
                     </div>
+                  </TableCell>
+                  <TableCell className="hidden xl:table-cell">
+                    <Badge variant="outline">{backends[b.backend]}</Badge>
                   </TableCell>
                   <TableCell className="hidden xl:table-cell">
                     <Badge variant="outline">{kinds[b.kind]}</Badge>

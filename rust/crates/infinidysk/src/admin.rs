@@ -1666,13 +1666,16 @@ async fn get_status(State(admin): State<Arc<Admin>>) -> Json<Status> {
         }),
         (None, None) => None,
     };
-    let backup_warning = admin.backups.warning(
-        admin.config.read().await.settings(),
-        admin
-            .maintenance
-            .last_run(config::MaintenanceJob::BackupDatabase)
-            .as_ref(),
-    );
+    let backup_warning = admin
+        .backups
+        .warning(
+            admin.config.read().await.settings(),
+            admin
+                .maintenance
+                .last_run(config::MaintenanceJob::BackupDatabase)
+                .as_ref(),
+        )
+        .await;
     Json(Status {
         version: crate::update::VERSION,
         commit: crate::update::COMMIT,

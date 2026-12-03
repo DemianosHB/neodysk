@@ -16,21 +16,22 @@ use tracing::warn;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::config::{ConfigStore, MaintenanceJob, Settings};
+use crate::config::{ConfigStore, MaintenanceJob, PostgresBackupMode, Settings};
 use crate::maintenance::{MaintenanceRun, RunOutcome, Stop, Tracker};
 
 pub mod api;
 pub mod boot;
 mod files;
+pub(crate) mod pg;
 
+pub use files::{Backend, Kind, LegacyView};
 use files::{Entry, Manifest, Part};
-pub use files::{Kind, LegacyView};
 
 const STALE_AFTER_MS: i64 = 3 * DAY_MS;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const NOTE_MAX: usize = 500;
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
-pub const POSTGRES: &str = "Built-in backup and restore supports SQLite only. For PostgreSQL, stop infinidysk, take a database dump with pg_dump and copy the repair directory in your config folder (/config/repairs by default) as a matched pair. To restore, load the dump into a new, empty database, check that the import finished without errors, then put that database and the matching repair directory back in place before restarting infinidysk. A dump alone cannot recover the repair bytes. Startup flags missing repairs for recheck.";
+pub const POSTGRES: &str = "PostgreSQL backups are off. To back up, stop infinidysk, take a database dump with pg_dump and copy the repair directory in your config folder (/config/repairs by default) as a matched pair. To restore, load the dump into a new, empty database, check that the import finished without errors, then put that database and the matching repair directory back in place before restarting infinidysk. A dump alone cannot recover the repair bytes. Startup flags missing repairs for recheck. Turn on pg_dump backups to have infinidysk do this in the backup job.";
 const CHANGED: &str = "The file changed since it was made (checksum differs); it may be damaged.";
 const STAGED_CHANGED: &str =
     "The backup file changed since it was made (checksum differs); it may be damaged.";
@@ -137,8 +138,11 @@ impl BackupReport {
 
 #[derive(Serialize, ToSchema)]
 pub struct BackupsView {
-    /// Why backups are unavailable (PostgreSQL); the rest is empty then.
+    /// Why backups are unavailable (PostgreSQL with `pg_dump` backups off); the rest is
+    /// empty then.
     unavailable_reason: Option<String>,
+    /// The live database's backend.
+    backend: Backend,
     /// The resolved folder.
     dir: String,
     /// Why the folder cannot be used; backups fail until it is fixed.
@@ -164,6 +168,7 @@ pub struct BackupsView {
 pub struct BackupView {
     name: String,
     kind: Kind,
+    backend: Backend,
     created_ms: i64,
     size_bytes: u64,
     /// Shorter than its header says: still being copied, or cut off.
@@ -204,6 +209,7 @@ impl BackupView {
         Self {
             name: e.name.clone(),
             kind: e.kind(),
+            backend: e.backend(),
             created_ms: e.created_ms(),
             size_bytes: e.size_bytes,
             incomplete: e.incomplete,
@@ -276,19 +282,34 @@ impl Backups {
         self.parts.config.read().await.settings().clone()
     }
 
-    /// Why backups cannot run: the database is PostgreSQL.
-    pub fn unavailable(&self) -> Option<&'static str> {
-        self.parts.live.is_none().then_some(POSTGRES)
+    /// Why backups cannot run: PostgreSQL with `pg_dump` backups off.
+    pub async fn unavailable(&self) -> Option<&'static str> {
+        let settings = self.settings().await;
+        (self.parts.live.is_none()
+            && settings.maintenance.backup.postgres != PostgresBackupMode::PgDump)
+            .then_some(POSTGRES)
+    }
+
+    /// The live database's backend.
+    pub fn backend(&self) -> Backend {
+        if self.parts.live.is_some() {
+            Backend::Sqlite
+        } else {
+            Backend::Postgres
+        }
     }
 
     /// The configured or default folder, not created.
     pub(crate) async fn resolve_dir(&self) -> Result<PathBuf, String> {
-        let live = self.parts.live.as_deref().ok_or(POSTGRES)?;
         let dir = self.settings().await.maintenance.backup.dir;
         Ok(if dir.is_empty() {
-            live.parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("backups")
+            match self.parts.live.as_deref() {
+                Some(live) => live
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("backups"),
+                None => self.parts.config_dir.join("backups"),
+            }
         } else {
             PathBuf::from(dir)
         })
@@ -304,8 +325,7 @@ impl Backups {
             .live
             .as_deref()
             .and_then(Path::parent)
-            .unwrap_or_else(|| Path::new("."))
-            .to_owned();
+            .map_or_else(|| self.parts.config_dir.clone(), Path::to_path_buf);
         let owner = self.parts.owner;
         let shown = dir.display().to_string();
         files::blocking(move || {
@@ -330,10 +350,13 @@ impl Backups {
     }
 
     pub async fn view(&self) -> BackupsView {
-        let keep = self.settings().await.maintenance.backup.keep;
-        if self.parts.live.is_none() {
+        let settings = self.settings().await;
+        let keep = settings.maintenance.backup.keep;
+        let backend = self.backend();
+        if let Some(reason) = self.unavailable().await {
             return BackupsView {
-                unavailable_reason: Some(POSTGRES.to_owned()),
+                unavailable_reason: Some(reason.to_owned()),
+                backend,
                 dir: String::new(),
                 dir_error: None,
                 free_bytes: None,
@@ -351,13 +374,13 @@ impl Backups {
             Ok(dir) => (dir, None),
             Err(e) => (self.resolve_dir().await.unwrap_or_default(), Some(e)),
         };
-        let database_bytes = match self.parts.db.sqlite_stats().await {
-            Ok(Some(s)) => s.size_bytes.saturating_sub(s.free_bytes),
-            _ => 0,
-        };
+        let database_bytes = self.parts.db.database_size_bytes().await.unwrap_or(0);
         let (listed, free_bytes, legacy, undo) = {
             let (dir, config_dir) = (dir.clone(), self.parts.config_dir.clone());
             let paths = self.paths();
+            let pg_undo = (backend == Backend::Postgres)
+                .then(|| pg::undo_size(&config_dir))
+                .flatten();
             // Held so `newest_ms` below matches the folder even if a backup publishes now.
             let _held = self.manifests.lock().await;
             let found = tokio::task::spawn_blocking(move || {
@@ -365,7 +388,7 @@ impl Backups {
                     files::entries(&dir),
                     infinidysk_stream::free_space(&dir),
                     files::legacy(&config_dir),
-                    paths.and_then(|p| undo_size(&p)),
+                    paths.and_then(|p| undo_size(&p)).or(pg_undo),
                 )
             })
             .await
@@ -385,6 +408,7 @@ impl Backups {
         let last_restore = last_restore(&self.parts.db).await;
         BackupsView {
             unavailable_reason: None,
+            backend,
             dir: dir.display().to_string(),
             dir_error,
             free_bytes,
@@ -563,6 +587,12 @@ impl Backups {
         kind: Kind,
         cancel: &CancellationToken,
     ) -> Result<BackupReport, Stop> {
+        if self.parts.live.is_none() {
+            if self.unavailable().await.is_some() {
+                return Err(Stop::Reason(POSTGRES.to_owned()));
+            }
+            return self.create_pg(kind, cancel).await;
+        }
         let started = Instant::now();
         let live = &self.parts.tracker;
         live.step("Checking free space", None);
@@ -588,7 +618,7 @@ impl Backups {
             "Delete old backups or lower Copies to keep.",
         )
         .map_err(Stop::Reason)?;
-        let name = files::new_name(&dir, kind);
+        let name = files::new_name(&dir, kind, Backend::Sqlite);
         let (part, file) = Part::create(dir.join(format!(".{name}.part")))
             .map_err(|e| Stop::Reason(format!("Could not create the backup file: {e}")))?;
         drop(file);
@@ -688,6 +718,9 @@ impl Backups {
                 .await
                 .map_err(|_| "This backup is gone.".to_owned())?
         };
+        if entry.backend() == Backend::Postgres {
+            return self.verify_pg(&dir, &entry, cancel).await;
+        }
         self.parts
             .tracker
             .step("Computing the checksum", Some(entry.size_bytes));
@@ -738,13 +771,13 @@ impl Backups {
         });
     }
 
-    /// The Overview warning; `None` when backups are not scheduled or on PostgreSQL.
-    pub fn warning(
+    /// The Overview warning; `None` when backups are unavailable or not scheduled.
+    pub async fn warning(
         &self,
         settings: &Settings,
         last_run: Option<&MaintenanceRun>,
     ) -> Option<String> {
-        if self.parts.live.is_none()
+        if self.unavailable().await.is_some()
             || !settings
                 .maintenance
                 .scheduled
