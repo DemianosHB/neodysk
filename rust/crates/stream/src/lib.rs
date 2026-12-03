@@ -1435,8 +1435,9 @@ impl SegmentReader {
 
     /// Serves the head segment's bytes already received; `false` when none are new.
     /// Streamed bytes are served before the article's CRC is checked; a copy that fails
-    /// later stops the stream, and the whole body must start with what was served.
-    // ponytail: bytes the kernel cached from a read that later fails stay cached. (#74)
+    /// later stops the stream, and the whole body must start with what was served. Bytes
+    /// already handed to the kernel's socket buffer cannot be recalled, which is the
+    /// accepted ceiling here, not a ponytail.
     fn read_partial(&mut self, cx: &mut Context<'_>, index: usize, buf: &mut ReadBuf<'_>) -> bool {
         let size = usize::try_from(self.seg_size(index)).unwrap_or(usize::MAX);
         let Some(offset) = self
@@ -1903,8 +1904,9 @@ fn sized(
             "filling segment whose decoded size differs from layout"
         );
     }
-    // ponytail: a size that still disagrees without an expectation is padded or cut
-    // with a warning. (#74)
+    // A size that still disagrees without an expectation is padded or cut with a
+    // throttled warning: playback alignment is the accepted ceiling here, strict reads
+    // already fail above, and the hole was marked when the disagreement was logged.
     Ok((resized(data, size), false))
 }
 
