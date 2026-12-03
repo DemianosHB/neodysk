@@ -22,11 +22,11 @@ while IFS=: read -r file line text; do
 done < <(grep -rn "ponytail:" "$ROOT/rust" --include="*.rs" 2>/dev/null || true)
 
 # On a pull request, no added line introduces an unlinked marker; the link may sit on
-# the next added line.
+# the next added line. HEAD is the merge commit: the head branch itself is not checked
+# out on the runner.
 base=${GITHUB_BASE_REF:-}
-head=${GITHUB_HEAD_REF:-}
-if [[ -n "$base" && -n "$head" ]]; then
-  git -C "$ROOT" diff --unified=1 "origin/$base...$head" -- 'rust/*.rs' 2>/dev/null \
+if [[ -n "$base" && -n "${GITHUB_HEAD_REF:-}" ]]; then
+  git -C "$ROOT" diff --unified=1 "origin/$base...HEAD" -- 'rust/*.rs' 2>/dev/null \
     | awk '
       /^\+.*ponytail:/ {
         line = $0
