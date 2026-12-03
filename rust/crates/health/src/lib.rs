@@ -10,7 +10,7 @@ mod structure;
 pub use availability::{Availability, AvailabilityOptions, AvailabilityProgress, Evidence};
 pub use scan::{ScanOutcome, ScanProgress, ScanSummary};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,8 +21,8 @@ use futures_util::future::BoxFuture;
 use infinidysk_arr as arr;
 use infinidysk_core::{BlobId, FileMeta, ItemId, JobId, blob, media};
 use infinidysk_db::{
-    Db, Defect, FirstCheck, HealthCheck, HealthResult, HealthState, HealthStatus, Item, MediaProbe,
-    ProbeAttempt, ProbeOutcome, Recheck, Repair, now_ms,
+    Blocklisted, Db, Defect, FirstCheck, HealthCheck, HealthResult, HealthState, HealthStatus,
+    Item, MediaProbe, ProbeAttempt, ProbeOutcome, Recheck, Repair, now_ms,
 };
 use infinidysk_nntp::{Articles, Client};
 use tokio::sync::{Notify, OwnedRwLockReadGuard, watch};
@@ -347,10 +347,9 @@ impl Health {
     }
 
     /// Drops the inconclusive streaks of items deleted since they were recorded. Item ids
-    /// are never reused, so a missing item is gone for good. (The blocklist marker is a
-    /// column on the item row, so deleting the item drops it with the row.)
+    /// are never reused, so a missing item is gone for good.
     async fn forget_deleted(&self) {
-        let ids: HashSet<ItemId> = self
+        let ids: Vec<ItemId> = self
             .inconclusive
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -882,7 +881,8 @@ impl Health {
         Ok(if settled { 7 * DAY_MS } else { DAY_MS })
     }
 
-    /// One step of §7.1 for a `repairing` file.
+    /// One step of §7.1 for a `repairing` file. `status` may be older than a reset of the
+    /// file, so its blocklist marker is never written back; see [`Db::set_blocklisted`].
     async fn repair(
         &self,
         item: &Item,
@@ -1005,27 +1005,42 @@ impl Health {
             return Ok(());
         }
         let job_id = job.map(|j| j.to_string());
-        // A previous attempt already blocklisted: resume from its grab id instead of
-        // blocklisting again. The marker is a column on the item, so a restart keeps it.
-        let mut resume = self
-            .db
-            .search_marker(item.id)
-            .await?
-            .and_then(|(id, since)| (id == arr.id).then_some(since));
-        let replaced = arr::replace(
-            &self.http,
-            &arr,
-            job_id.as_deref(),
-            &owner,
-            self.arr_wait,
-            &mut resume,
-        );
-        let replaced = self.released(writing, replaced).await;
-        if let Some(since) = resume {
-            self.db
-                .set_search_marker(item.id, Some((arr.id, since)))
+        let resume = status
+            .blocklisted
+            .and_then(|b| (b.arr == arr.id).then_some(b.since));
+        let mut stored = Ok(false);
+        let replaced = self
+            .released(writing, async {
+                let replacement = arr::Replacement::open(
+                    &self.http,
+                    &arr,
+                    job_id.as_deref(),
+                    &owner,
+                    self.arr_wait,
+                )
                 .await?;
-        }
+                let since = match replacement.blocklist(resume).await? {
+                    arr::Blocklist::Replacing => return Ok(()),
+                    arr::Blocklist::Blocklisted { since } => Some(since),
+                    arr::Blocklist::Search => None,
+                };
+                if since != resume {
+                    // Stored before the wait, so a restart during it does not blocklist again.
+                    // The permit is held for this write only. A publish or patch eviction
+                    // since `status` was read has reset the repair; the write then stores
+                    // nothing, so the reset stands.
+                    let marker = since.map(|since| Blocklisted { arr: arr.id, since });
+                    let _writing = self.db.write_permit().await;
+                    stored = self.db.set_blocklisted(item.id, marker).await;
+                    if stored.is_err() {
+                        // Returned below, before the result counts.
+                        return Ok(());
+                    }
+                }
+                replacement.finish(since).await
+            })
+            .await;
+        stored?;
         match replaced {
             Ok(()) => {
                 self.reject(item, &job_name).await?;
@@ -1047,7 +1062,6 @@ impl Health {
                     ..status
                 };
                 self.db.set_health(item.id, &next, status.recheck).await?;
-                self.db.set_search_marker(item.id, None).await?;
                 Ok(())
             }
             Err(error) => {
@@ -1107,7 +1121,6 @@ impl Health {
             ..status
         };
         self.db.set_health(item.id, &next, status.recheck).await?;
-        self.db.set_search_marker(item.id, None).await?;
         Ok(())
     }
 
@@ -1637,11 +1650,6 @@ mod tests {
         let health = Health::new(db, Arc::new(Client::new([])), arr, settings).unwrap();
         for id in [kept.id, gone.id] {
             health.inconclusive.lock().unwrap().insert(id, 1);
-            health
-                .db
-                .set_search_marker(id, Some((uuid::Uuid::nil(), 0)))
-                .await
-                .unwrap();
         }
 
         health.forget_deleted().await;
@@ -1654,16 +1662,6 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(inconclusive, [kept.id]);
-        assert_eq!(
-            health.db.search_marker(kept.id).await.unwrap(),
-            Some((uuid::Uuid::nil(), 0)),
-            "a live repair marker stays"
-        );
-        assert_eq!(
-            health.db.search_marker(gone.id).await.unwrap(),
-            None,
-            "deleting the item drops its marker"
-        );
         assert!(!health.request_analysis(gone.id).await.unwrap());
         assert!(health.request_analysis(kept.id).await.unwrap());
     }
