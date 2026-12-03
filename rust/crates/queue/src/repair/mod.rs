@@ -6,6 +6,7 @@ mod layout;
 mod metadata;
 
 pub use execute::{Execution, execute};
+pub use infinidysk_par2::MAX_PADDING_BYTES;
 pub use metadata::{VerifiedSource, refresh_metadata};
 
 /// Discover verified PAR2 packets without depending on displayed NZB filenames.
@@ -244,6 +245,8 @@ pub struct Limits {
     pub comparisons: u64,
     /// Persistent output allowance, including a conservative descriptor/header reserve.
     pub retained_bytes: u64,
+    /// Padding-work budget for implicit zero hashing during verify and repair.
+    pub padding_bytes: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -885,8 +888,13 @@ async fn observe(
                             && let Some(source) = identity.proven()
                         {
                             let file = &sources[source];
-                            let mut check =
-                                Verifier::new(file.length, file.hash, size as u64, &[])?;
+                            let mut check = Verifier::with_padding_budget(
+                                file.length,
+                                file.hash,
+                                size as u64,
+                                &[],
+                                budget.limits.padding_bytes,
+                            )?;
                             if check
                                 .push(&prefix, || budget.cancel.is_cancelled())
                                 .is_err()
@@ -1002,6 +1010,7 @@ mod tests {
                 memory_bytes: memory,
                 comparisons: 0,
                 retained_bytes: 0,
+                padding_bytes: crate::repair::MAX_PADDING_BYTES,
             },
             scratch: 0,
             cancel: CancellationToken::new(),

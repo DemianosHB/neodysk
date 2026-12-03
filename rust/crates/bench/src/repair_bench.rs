@@ -42,6 +42,7 @@ const LIMITS: repair::Limits = repair::Limits {
     memory_bytes: 160_000_000,
     comparisons: 10_000_000,
     retained_bytes: 1_000_000,
+    padding_bytes: repair::MAX_PADDING_BYTES,
 };
 
 struct Scratch(PathBuf);

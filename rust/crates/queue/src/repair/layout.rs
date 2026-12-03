@@ -219,6 +219,7 @@ mod tests {
                 memory_bytes: 10_000_000,
                 comparisons: 100,
                 retained_bytes: 0,
+                padding_bytes: crate::repair::MAX_PADDING_BYTES,
             },
             scratch: 0,
             cancel: CancellationToken::new(),

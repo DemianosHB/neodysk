@@ -30,6 +30,24 @@ pub struct Verifier<'a> {
 impl<'a> Verifier<'a> {
     /// With no slice checksums, verify only length and whole-file MD5.
     pub fn new(length: u64, hash: Id, slice_size: u64, slices: &'a [Slice]) -> Result<Self, Error> {
+        Self::with_padding_budget(
+            length,
+            hash,
+            slice_size,
+            slices,
+            crate::repair::MAX_PADDING_BYTES,
+        )
+    }
+
+    /// Like [`Verifier::new`], with the caller's padding-work budget for implicit zero
+    /// hashing instead of the default cap.
+    pub fn with_padding_budget(
+        length: u64,
+        hash: Id,
+        slice_size: u64,
+        slices: &'a [Slice],
+        max_padding_bytes: u64,
+    ) -> Result<Self, Error> {
         if !slices.is_empty()
             && (slice_size == 0
                 || !slice_size.is_multiple_of(4)
@@ -40,7 +58,7 @@ impl<'a> Verifier<'a> {
         }
         if !slices.is_empty()
             && !length.is_multiple_of(slice_size)
-            && slice_size - length % slice_size > crate::repair::MAX_PADDING_BYTES
+            && slice_size - length % slice_size > max_padding_bytes
         {
             return Err(Error::Invalid("checksum padding exceeds limit"));
         }

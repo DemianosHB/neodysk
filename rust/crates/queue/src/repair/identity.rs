@@ -229,6 +229,7 @@ mod tests {
                 memory_bytes: 1_000_000,
                 comparisons: 1_000,
                 retained_bytes: 0,
+                padding_bytes: crate::repair::MAX_PADDING_BYTES,
             },
             scratch: 0,
             cancel: tokio_util::sync::CancellationToken::new(),

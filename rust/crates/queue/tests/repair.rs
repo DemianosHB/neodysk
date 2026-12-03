@@ -86,6 +86,7 @@ fn limits() -> Limits {
         memory_bytes: 64_000_000,
         comparisons: 1_000_000,
         retained_bytes: 1_000_000,
+        padding_bytes: infinidysk_queue::repair::MAX_PADDING_BYTES,
     }
 }
 

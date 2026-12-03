@@ -5,8 +5,9 @@ use md5::{Digest, Md5};
 use crate::field::FIELD;
 use crate::{HEADER, Id, MAGIC, RECOVERY, Slice};
 
-// ponytail: cap implicit zero hashing at 256 MiB until callers admit a padding-work budget. (#96)
-pub(super) const MAX_PADDING_BYTES: u64 = 256 * 1024 * 1024;
+/// Default cap on implicit zero hashing (checksum padding); callers admit their own
+/// padding-work budget via [`Repair::with_padding_budget`].
+pub const MAX_PADDING_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -118,6 +119,28 @@ impl<'a> Repair<'a> {
         workspace_bytes: usize,
         cancelled: impl Fn() -> bool,
     ) -> Result<Self, Error> {
+        Self::with_padding_budget(
+            slice_size,
+            inputs,
+            missing,
+            recovery,
+            workspace_bytes,
+            MAX_PADDING_BYTES,
+            cancelled,
+        )
+    }
+
+    /// Like [`Repair::new`], with the caller's padding-work budget for implicit zero
+    /// hashing instead of [`MAX_PADDING_BYTES`].
+    pub fn with_padding_budget(
+        slice_size: usize,
+        inputs: &'a [Input],
+        missing: &'a [usize],
+        recovery: &[Recovery<'_>],
+        workspace_bytes: usize,
+        max_padding_bytes: u64,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self, Error> {
         check_cancel(&cancelled)?;
         if slice_size == 0 || !slice_size.is_multiple_of(4) || inputs.len() > 32_768 {
             return Err(Error::Invalid("slice size or input count"));
@@ -130,7 +153,7 @@ impl<'a> Repair<'a> {
         {
             return Err(Error::Invalid("input lengths or missing indices"));
         }
-        let mut padding_left = MAX_PADDING_BYTES;
+        let mut padding_left = max_padding_bytes;
         for input in inputs {
             padding_left = padding_left
                 .checked_sub((slice_size - input.length) as u64)

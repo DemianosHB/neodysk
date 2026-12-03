@@ -641,6 +641,7 @@ impl Repairs {
                 memory_bytes,
                 comparisons: 10_000_000,
                 retained_bytes,
+                padding_bytes: repair::MAX_PADDING_BYTES,
             };
             let (reader, limits, _) = runtime
                 .block_on(repair::discover_with_context(
