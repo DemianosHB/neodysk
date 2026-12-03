@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use infinidysk_core::trace::{Probe, Step};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
@@ -32,6 +33,9 @@ pub(crate) struct Posted {
 }
 /// Writes waiting for the writer; more are dropped, the cache is best effort.
 const QUEUED_WRITES: usize = 64;
+/// Replacements waiting for room in the queue at once; past it a replacement is
+/// dropped like an offer, so a busy writer cannot pile up one task per replacement.
+const WAITING_REPLACEMENTS: usize = 8;
 /// Eviction frees down to this share of the size limit, so it runs in batches.
 const EVICT_TO_PERCENT: u64 = 90;
 /// Left free on the volume no matter the size limit.
@@ -63,6 +67,8 @@ pub(crate) struct Disk {
     max_age_secs: AtomicU64,
     index: Mutex<Index>,
     writes: mpsc::Sender<Write>,
+    /// Bounds the replacements waiting for room in the queue.
+    waiting: Arc<Semaphore>,
     /// Ends this run's unfinished writes, which the scan running alongside must keep.
     tmp_suffix: String,
     indexing: AtomicBool,
@@ -159,6 +165,7 @@ impl Disk {
                 max_age_secs: AtomicU64::new(max_age_secs),
                 index: Mutex::default(),
                 writes,
+                waiting: Arc::new(Semaphore::new(WAITING_REPLACEMENTS)),
                 tmp_suffix,
                 indexing: AtomicBool::new(true),
                 written: AtomicU64::new(0),
@@ -239,13 +246,19 @@ impl Disk {
     /// The single writer orders it with offers for the same article: an offer queued
     /// before it is overwritten, and one queued after it finds the file and is dropped.
     /// When the writer is behind, the replacement waits for room instead of being
-    /// dropped. Removing the file here instead would race the writer.
+    /// dropped, up to [`WAITING_REPLACEMENTS`] at once. Removing the file here instead
+    /// would race the writer.
     pub(crate) fn replace(&self, message_id: &str, posted: Posted, data: Bytes) {
         if let Err(TrySendError::Full(write)) = self.queue(message_id, posted, data, true) {
+            let Ok(permit) = self.waiting.clone().try_acquire_owned() else {
+                self.skipped.fetch_add(1, Ordering::Relaxed);
+                return;
+            };
             let writes = self.writes.clone();
-            // ponytail: one task per replacement while the writer is behind; replacements
-            // follow a passed-over copy, so they are rare. (#74)
-            tokio::spawn(async move { writes.send(write).await.ok() });
+            tokio::spawn(async move {
+                writes.send(write).await.ok();
+                drop(permit);
+            });
         }
     }
 
