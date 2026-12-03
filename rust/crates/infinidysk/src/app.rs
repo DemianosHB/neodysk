@@ -1222,6 +1222,9 @@ impl Live {
         self.dav
             .vfs
             .set_read_ahead(u64::from(tuning.read_ahead_mb) * MB);
+        self.dav.vfs.set_budget(
+            usize::try_from(u64::from(tuning.read_ahead_memory_mb) * MB).unwrap_or(usize::MAX),
+        );
         self.dav.vfs.set_read_ahead_repair(
             (settings.repair.readahead_enabled && infinidysk_core::experiment("par2-repair"))
                 .then_some(settings.repair.readahead_window_seconds),
@@ -1233,14 +1236,14 @@ impl Live {
         Ok(())
     }
 
-    // ponytail: the shared read-ahead budget and FUSE knobs are fixed at startup;
-    // resize them live if restarts for tuning become a nuisance. (#96)
+    /// Whether applying `settings` needs a restart. The per-file read-ahead, the shared
+    /// read-ahead budget, the repair read-ahead window and the gap tolerance resize live;
+    /// the metadata cache capacity and the FUSE knobs are fixed at startup.
     pub fn restart_required(&self, settings: &Settings) -> bool {
         let tuning = settings.performance.effective();
         settings.mount.dir != self.mount_dir
             || settings.mount.fuse != self.fuse
             || settings.mount.epoch_times != self.epoch_times
-            || tuning.read_ahead_memory_mb != self.tuning.read_ahead_memory_mb
             || tuning.meta_cache_mb != self.tuning.meta_cache_mb
             || tuning.fuse_max_readahead_kb != self.tuning.fuse_max_readahead_kb
             || tuning.fuse_max_background != self.tuning.fuse_max_background
