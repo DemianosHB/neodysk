@@ -580,6 +580,7 @@ mod tests {
             reader: tokio::sync::Mutex::new(Some(file)),
             pos: super::super::AtomicU64::new(0),
             waiting: Mutex::default(),
+            bufs: std::sync::Arc::new(Mutex::default()),
             order_span: 0,
             moved: Notify::new(),
         });

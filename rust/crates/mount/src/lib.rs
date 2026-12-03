@@ -593,6 +593,8 @@ struct OpenFile<R = File> {
     pos: AtomicU64,
     /// Offsets of reads not yet holding the reader.
     waiting: Mutex<Vec<u64>>,
+    /// Read buffers of finished replies, reused by later reads on this handle.
+    bufs: Arc<Mutex<Vec<BytesMut>>>,
     order_span: u64,
     /// Fires when a read ends.
     moved: Notify,
@@ -600,27 +602,47 @@ struct OpenFile<R = File> {
     session: Option<Arc<infinidysk_vfs::Session>>,
 }
 
+/// Read buffers kept per handle, at most; a buffer goes back when its reply is done,
+/// so a handle reuses one allocation per outstanding read instead of one per read.
+const MAX_BUFS: usize = 4;
+
+/// Owns a read's buffer while the FUSE reply holds its bytes; the buffer returns to the
+/// handle's pool when the last clone of the reply is dropped.
 struct ReplyBytes {
-    data: Bytes,
-    _lease: ReadLease,
+    buf: BytesMut,
+    len: usize,
+    home: Arc<Mutex<Vec<BytesMut>>>,
+    _lease: Option<ReadLease>,
 }
 
 impl AsRef<[u8]> for ReplyBytes {
     fn as_ref(&self) -> &[u8] {
-        &self.data
+        &self.buf[..self.len]
     }
 }
 
-fn data_reply(buf: BytesMut, lease: Option<ReadLease>) -> ReplyData {
-    let data = buf.freeze();
+impl Drop for ReplyBytes {
+    fn drop(&mut self) {
+        let mut home = lock(&self.home);
+        if home.len() < MAX_BUFS {
+            home.push(std::mem::take(&mut self.buf));
+        }
+    }
+}
+
+fn data_reply(
+    buf: BytesMut,
+    lease: Option<ReadLease>,
+    home: Arc<Mutex<Vec<BytesMut>>>,
+) -> ReplyData {
+    let len = buf.len();
     // fuse3 borrows these bytes through its awaited response write, including clones.
-    let data = match lease {
-        Some(lease) => Bytes::from_owner(ReplyBytes {
-            data,
-            _lease: lease,
-        }),
-        None => data,
-    };
+    let data = Bytes::from_owner(ReplyBytes {
+        buf,
+        len,
+        home,
+        _lease: lease,
+    });
     ReplyData { data }
 }
 
@@ -667,7 +689,7 @@ impl<R: AsyncRead + AsyncSeek + Unpin> OpenFile<R> {
         if let Some(listed) = listed {
             listed.end(result.as_ref().ok().map(BytesMut::len));
         }
-        result.map(|buf| data_reply(buf, lease))
+        result.map(|buf| data_reply(buf, lease, Arc::clone(&self.bufs)))
     }
 
     async fn read_listed(
@@ -715,7 +737,11 @@ impl<R: AsyncRead + AsyncSeek + Unpin> OpenFile<R> {
             .swap(offset.saturating_add(u64::from(size)), Ordering::AcqRel);
         drop(turn);
         let size = size as usize;
-        let mut buf = BytesMut::with_capacity(size);
+        let mut buf = lock(&self.bufs)
+            .pop()
+            .unwrap_or_else(|| BytesMut::with_capacity(size));
+        buf.clear();
+        buf.reserve(size);
         let result = async {
             if at != offset {
                 reader.seek(SeekFrom::Start(offset)).await?;
@@ -738,7 +764,14 @@ impl<R: AsyncRead + AsyncSeek + Unpin> OpenFile<R> {
         self.pos.store(end, Ordering::Release);
         *slot = Some(reader);
         drop(slot);
-        result?;
+        if let Err(error) = result {
+            let mut bufs = lock(&self.bufs);
+            if bufs.len() < MAX_BUFS {
+                bufs.push(buf);
+            }
+            drop(bufs);
+            return Err(error);
+        }
         Ok(buf)
     }
 }
@@ -1446,6 +1479,7 @@ impl Filesystem for Fs {
                     reader: tokio::sync::Mutex::new(Some(reader)),
                     pos: AtomicU64::new(0),
                     waiting: Mutex::new(Vec::new()),
+                    bufs: Arc::new(Mutex::new(Vec::new())),
                     order_span: self.order_span,
                     moved: Notify::new(),
                 },
@@ -1677,6 +1711,7 @@ mod tests {
             reader: tokio::sync::Mutex::new(Some(std::io::Cursor::new(b"read bytes".to_vec()))),
             pos: AtomicU64::new(0),
             waiting: Mutex::new(Vec::new()),
+            bufs: Arc::new(Mutex::new(Vec::new())),
             order_span: 1 << 20,
             moved: Notify::new(),
             session: None,
@@ -2141,6 +2176,7 @@ mod tests {
             reader: tokio::sync::Mutex::new(Some(std::io::Cursor::new(vec![7_u8; 8192]))),
             pos: AtomicU64::new(0),
             waiting: Mutex::new(Vec::new()),
+            bufs: Arc::new(Mutex::new(Vec::new())),
             order_span: 1 << 20,
             moved: Notify::new(),
             session: None,
