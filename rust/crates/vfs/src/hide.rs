@@ -1,5 +1,6 @@
-//! `/completed-symlinks` entries apps deleted, hidden in memory. Nothing stored changes;
-//! the history row decides when a download goes for good.
+//! `/completed-symlinks` entries apps deleted, hidden in memory and stored in the
+//! database so a restart keeps them hidden. Nothing stored changes; the history row
+//! decides when a download goes for good.
 //!
 //! A hide of a known job holds until that job's history row goes or a newer job takes
 //! its folder over. One watcher task per tree lifts those hides when history changes and
@@ -28,6 +29,8 @@ const HELD: Duration = Duration::from_hours(6);
 /// Entries hidden at most, about 2 MB of paths; past it the one that would show first
 /// shows now.
 const CAP: usize = 10_000;
+/// Config key holding the hides across restarts.
+const STORE_KEY: &str = "vfs.deleted_links";
 
 #[derive(Clone, Copy, Debug)]
 struct Hide {
@@ -70,7 +73,6 @@ pub(crate) struct Hidden {
     pub watch: bool,
 }
 
-// ponytail: in memory, so a restart shows a job's deleted links again until its history row goes. Store hides in the database if apps trip on that.
 #[derive(Default)]
 pub(crate) struct Deleted {
     state: Mutex<State>,
@@ -133,6 +135,31 @@ impl Deleted {
         }
     }
 
+    /// Stores the current hides, so a restart keeps them hidden until they run out or
+    /// their job's history row goes.
+    async fn persist(&self, db: &Db) {
+        let now = Instant::now();
+        let stored = {
+            let state = self.state();
+            state
+                .hidden
+                .iter()
+                .map(|(path, hide)| {
+                    let job = match hide.job {
+                        Some(job) => job.to_string(),
+                        None => "-".to_owned(),
+                    };
+                    let for_ms = hide.until.saturating_duration_since(now).as_millis();
+                    format!("{} {} {}:{}", for_ms, job, path.len(), path)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        if let Err(error) = db.write_config(&[(STORE_KEY, &stored)], &[]).await {
+            tracing::warn!(reason = %error, "could not store the deleted completed links");
+        }
+    }
+
     /// Ends the hides that are over at `now`; returns them and when the next one ends.
     /// `None` once nothing is hidden: the watcher stops.
     fn expire(&self, now: Instant) -> (Vec<String>, Option<Instant>) {
@@ -191,15 +218,69 @@ fn announce(db: &Db, paths: Vec<String>) {
     }
 }
 
-/// Hides the deleted `path` of `job`, looked up before, and announces it; starts the
-/// watcher when none runs. The watcher checks `job` after this, so a history row that
-/// went since the lookup still lifts the hide.
-pub(crate) fn hide(deleted: &Arc<Deleted>, db: &Db, path: &str, job: Option<JobId>) {
+/// Hides the deleted `path` of `job`, looked up before, stores the hides and announces
+/// the change; starts the watcher when none runs. The watcher checks `job` after this,
+/// so a history row that went since the lookup still lifts the hide.
+pub(crate) async fn hide(deleted: &Arc<Deleted>, db: &Db, path: &str, job: Option<JobId>) {
     let hidden = deleted.hide(path, job, Instant::now());
+    deleted.persist(db).await;
     db.listing_changed(|| ListingChange::Link(path.to_owned()));
     announce(db, hidden.shown);
     if hidden.watch {
         watch(deleted, db.clone());
+    }
+}
+
+/// Loads the hides a previous run stored; entries that ran out while down stay shown.
+/// The watcher checks their jobs once it starts, so a history row that went while down
+/// still lifts them.
+pub(crate) async fn restore(deleted: &Arc<Deleted>, db: &Db) {
+    let Ok(config) = db.config().await else {
+        return;
+    };
+    let Some((_, stored)) = config.into_iter().find(|(k, _)| k == STORE_KEY) else {
+        return;
+    };
+    let now = Instant::now();
+    let mut entries = Vec::new();
+    let mut rest = stored.as_str();
+    while !rest.is_empty() {
+        let Some(at) = rest.find(' ') else { break };
+        let Ok(for_ms) = rest[..at].parse::<u128>() else {
+            break;
+        };
+        rest = &rest[at + 1..];
+        let Some(at) = rest.find(' ') else { break };
+        let job = match &rest[..at] {
+            "-" => None,
+            id => id.parse::<JobId>().ok(),
+        };
+        rest = &rest[at + 1..];
+        let Some(at) = rest.find(':') else { break };
+        let Ok(len) = rest[..at].parse::<usize>() else {
+            break;
+        };
+        rest = &rest[at + 1..];
+        if rest.len() < len {
+            break;
+        }
+        let (path, tail) = rest.split_at(len);
+        entries.push((path.to_owned(), job, for_ms));
+        rest = tail.strip_prefix('\n').unwrap_or(tail);
+    }
+    let mut state = deleted.state();
+    for (path, job, for_ms) in entries {
+        if for_ms == 0 {
+            continue;
+        }
+        let until = now + Duration::from_millis(u64::try_from(for_ms).unwrap_or(u64::MAX));
+        state.hidden.insert(path, Hide { until, job });
+        state.unchecked.extend(job);
+    }
+    let watch = !std::mem::replace(&mut state.watching, true);
+    drop(state);
+    if !watch {
+        deleted.wake.notify_one();
     }
 }
 
@@ -411,7 +492,7 @@ mod tests {
         db.delete_history(&[entry.id]).await.unwrap();
         let mut listings = db.subscribe_listings();
         let deleted = Arc::new(Deleted::default());
-        hide(&deleted, &db, path, job);
+        hide(&deleted, &db, path, job).await;
         assert!(deleted.hides(path, Instant::now()));
 
         let mut changes = Vec::new();
@@ -430,5 +511,25 @@ mod tests {
     fn job_dirs_are_three_levels_deep() {
         assert_eq!(job_dir("/content/tv/job"), "/content/tv/job");
         assert_eq!(job_dir("/content/tv/job/sub/a.mkv"), "/content/tv/job");
+    }
+
+    #[tokio::test]
+    async fn stored_hides_come_back_after_a_restart() {
+        use infinidysk_core::ItemId;
+        let file = std::env::temp_dir().join(format!("infinidysk-vfs-{}.sqlite", ItemId::new()));
+        let db = Db::connect(&format!("sqlite:{}", file.display()))
+            .await
+            .unwrap();
+        let deleted = Arc::new(Deleted::default());
+        let job = JobId::new();
+        hide(&deleted, &db, "/content/tv/job/a.mkv", Some(job)).await;
+        hide(&deleted, &db, "/content/tv/other/b.mkv", None).await;
+
+        let restarted = Arc::new(Deleted::default());
+        restore(&restarted, &db).await;
+        let now = Instant::now();
+        assert!(restarted.hides("/content/tv/job/a.mkv", now));
+        assert!(restarted.hides("/content/tv/other/b.mkv", now));
+        assert!(!restarted.hides("/content/tv/job/gone.mkv", now));
     }
 }
