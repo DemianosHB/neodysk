@@ -56,8 +56,6 @@ const ROOT: Inode = 1;
 const FOPEN_KEEP_CACHE: u32 = 1 << 1;
 /// `st_blksize`; stdio and copy tools size their reads from it.
 const BLOCK_SIZE: u32 = 1 << 20;
-/// The kernel's own default for `max_background`, used until config is applied.
-const DEFAULT_MAX_BACKGROUND: u16 = 12;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// `/proc/<pid>/status` is a few KB; never read more.
 const MAX_PROC: u64 = 16 * 1024;
@@ -406,9 +404,10 @@ async fn unmount_stale(dir: &Path) -> bool {
     }
 }
 
-/// Applies readahead and background limits through sysfs. Best effort: a
-/// container's read-only `/sys` keeps the kernel's readahead. Returns what the kernel
-/// ended up with.
+/// Applies readahead through sysfs. Best effort: a container's read-only `/sys` keeps
+/// the kernel's readahead. The background limits came with INIT; fusectl only reads them
+/// back. Returns what the kernel ended up with and warns when the background limits are
+/// not the ones INIT asked for.
 async fn tune(config: &Config) -> Kernel {
     let dev = match tokio::fs::metadata(&config.mount_dir).await {
         Ok(meta) => meta.dev(),
@@ -441,19 +440,10 @@ async fn tune(config: &Config) -> Kernel {
         connection.join("max_background"),
         connection.join("congestion_threshold"),
     );
-    let written = async {
-        tokio::fs::write(&background, config.max_background.to_string()).await?;
-        let threshold = u32::from(config.max_background) * 3 / 4;
-        tokio::fs::write(&congestion, threshold.to_string()).await
-    };
-    if let Err(error) = written.await {
-        warn!(
-            reason = %error,
-            "FUSE background limits could not all be set from this process; fusectl must be \
-             accessible and writable; in rootful Docker use `cap_add: [SYS_ADMIN]`; \
-             rootless Docker may need host-side tuning by an administrator"
-        );
-    }
+    let requested = (
+        config.max_background,
+        congestion_threshold(config.max_background),
+    );
     let kernel = Kernel {
         read_ahead_kb: read_number(Path::new(&readahead)).await,
         max_background: read_number(&background).await,
@@ -461,12 +451,53 @@ async fn tune(config: &Config) -> Kernel {
         connection: Some(connection),
     };
     info!(
-        read_ahead_kb = kernel.read_ahead_kb,
-        max_background = kernel.max_background,
-        congestion_threshold = kernel.congestion_threshold,
+        read_ahead_kb = %known(kernel.read_ahead_kb),
+        max_background = %known(kernel.max_background),
+        congestion_threshold = %known(kernel.congestion_threshold),
+        requested_max_background = requested.0,
+        requested_congestion_threshold = requested.1,
         "FUSE kernel limits"
     );
+    if let (Some(background), Some(congestion)) =
+        (kernel.max_background, kernel.congestion_threshold)
+        && (background != u32::from(requested.0) || congestion != u32::from(requested.1))
+    {
+        let caps = (
+            read_number::<u32>(Path::new("/sys/module/fuse/parameters/max_user_bgreq")).await,
+            read_number::<u32>(Path::new("/sys/module/fuse/parameters/max_user_congthresh")).await,
+        );
+        let capped = caps.0.is_some_and(|cap| cap < u32::from(requested.0))
+            || caps.1.is_some_and(|cap| cap < u32::from(requested.1));
+        let reason = if capped {
+            "without CAP_SYS_ADMIN the kernel caps them at the `fuse.max_user_bgreq` and \
+             `fuse.max_user_congthresh` module parameters; raise those on the host \
+             (/sys/module/fuse/parameters), or in rootful Docker use `cap_add: [SYS_ADMIN]`"
+        } else {
+            "the kernel kept other limits"
+        };
+        warn!(
+            requested_max_background = requested.0,
+            requested_congestion_threshold = requested.1,
+            max_background = background,
+            congestion_threshold = congestion,
+            reason,
+            "FUSE background limits are not the configured ones, which can slow playback"
+        );
+    }
     kernel
+}
+
+/// The kernel starts throttling background requests at three quarters of the limit, and
+/// at least at 1: Linux ignores a threshold of 0 in INIT and keeps its default of 9, above
+/// a limit of 1.
+fn congestion_threshold(max_background: u16) -> u16 {
+    u16::try_from(u32::from(max_background) * 3 / 4)
+        .expect("three quarters of a u16 is at most u16::MAX")
+        .max(1)
+}
+
+fn known<T: std::fmt::Display>(value: Option<T>) -> String {
+    value.map_or_else(|| "unknown".to_owned(), |v| v.to_string())
 }
 
 async fn read_number<T: std::str::FromStr>(path: &Path) -> Option<T> {
@@ -492,7 +523,7 @@ fn page_size() -> Option<u64> {
 }
 
 /// A container's `/sys` lacks the FUSE control filesystem, but with `SYS_ADMIN` it can
-/// mount its own, which accepts the background limits.
+/// mount its own, which shows the background limits.
 fn connection_dir(id: u64) -> PathBuf {
     let host = PathBuf::from(format!("/sys/fs/fuse/connections/{id}"));
     if host.exists() || !nix::unistd::geteuid().is_root() {
@@ -529,7 +560,7 @@ struct Fs {
     /// How far ahead of its handle a read waits for the reads before it.
     order_span: u64,
     epoch_times: bool,
-    /// Kernel background-request limit applied through `ReplyInit` at INIT.
+    /// Background requests the INIT reply asks the kernel to keep in flight.
     max_background: u16,
 }
 
@@ -1010,7 +1041,8 @@ impl Fs {
             stopping,
             order_span: 0,
             epoch_times: false,
-            max_background: DEFAULT_MAX_BACKGROUND,
+            // The kernel's own default until the mount sets the configured limit.
+            max_background: 12,
         }
     }
 
@@ -1190,12 +1222,13 @@ impl Filesystem for Fs {
     }
     async fn init(&self, _req: Request) -> Result<ReplyInit> {
         // Writes always fail, so the write size is moot; any valid value will do.
-        // Both background limits go through `ReplyInit`, so they apply from the first
-        // request on, even when fusectl is unwritable; readahead stays in sysfs.
         let mut reply = ReplyInit::new(NonZeroU32::MIN.saturating_add(128 * 1024 - 1));
+        // The kernel takes the limits from INIT, so they hold from the first read and
+        // need no writable fusectl. Without CAP_SYS_ADMIN it caps them at the
+        // `fuse.max_user_bgreq` and `fuse.max_user_congthresh` module parameters, the same
+        // caps a fusectl write gets.
         reply.max_background = Some(self.max_background);
-        reply.congestion_threshold =
-            Some(u16::try_from(u32::from(self.max_background) * 3 / 4).unwrap_or(u16::MAX));
+        reply.congestion_threshold = Some(congestion_threshold(self.max_background));
         Ok(reply)
     }
 
@@ -1747,11 +1780,19 @@ mod tests {
     #[tokio::test]
     async fn init_and_batch_forget_preserve_limits_and_live_lookups() {
         let mut fs = test_fs().await;
-        fs.max_background = 40;
+        fs.max_background = 64;
         let reply = fs.init(Request::default()).await.unwrap();
         assert_eq!(reply.max_write.get(), 128 * 1024);
-        assert_eq!(reply.max_background, Some(40));
-        assert_eq!(reply.congestion_threshold, Some(30));
+        assert_eq!(reply.max_background, Some(64));
+        assert_eq!(reply.congestion_threshold, Some(48));
+        fs.max_background = 1;
+        let reply = fs.init(Request::default()).await.unwrap();
+        assert_eq!(reply.max_background, Some(1));
+        assert_eq!(
+            reply.congestion_threshold,
+            Some(1),
+            "Linux ignores 0 and keeps 9"
+        );
 
         let (retained, forgotten) = {
             let mut table = lock(&fs.inodes);
