@@ -122,6 +122,36 @@ tree, so `stream_direct` registers the content-group link in memory (`Failover::
   passwords slow down sign-in from that client: already implemented in this fork
   (`LoginThrottle` in `crates/infinidysk/src/auth.rs`: per-client progressive lockout, global
   lockout, HTTP 429 with `Retry-After`), no port needed.
+- [infinidysk#2007](https://github.com/infinidysk/infinidysk/issues/2007) — a restart no longer
+  blocklists a repair's release again in its Arr: the blocklist marker moved from the fork's
+  `search_arr`/`search_since` columns to upstream's `blocklist_arr`/`blocklist_since` columns
+  (migration 0024), stored while the repair waits for the Arr's grab.
+- [infinidysk#2008](https://github.com/infinidysk/infinidysk/issues/2008) — links an Arr deleted
+  from completed downloads no longer come back during a long import: the hide moved into
+  `crates/vfs/src/hide.rs` with a watcher on history changes; a known job's hide holds until its
+  history row goes.
+- [infinidysk#2009](https://github.com/infinidysk/infinidysk/issues/2009) — an import stuck on
+  hung provider requests is retried even with a small connection limit: queue probes now carry
+  the count of held download slots, and the stall detector counts a full queue only while the
+  job's own hung requests hold every slot.
+- [infinidysk#2020](https://github.com/infinidysk/infinidysk/issues/2020) — dependency bump:
+  `infinidysk-fuse` 0.12.0. [infinidysk#2046](https://github.com/infinidysk/infinidysk/issues/2046)
+  (`cross-spawn` 7.1.2 in `ui/`) was already satisfied by the fork's lockfile.
+- [infinidysk#2023](https://github.com/infinidysk/infinidysk/issues/2023) — a playback problem no
+  longer erases damage a health check had just recorded: playback holes are merged into the
+  metadata with a generation-checked write (`save_holes`), never replacing a newer write.
+- [infinidysk#2024](https://github.com/infinidysk/infinidysk/issues/2024) — bzip2-compressed and
+  UTF-16 NZBs now import: bzip2 0.6 multi-stream decompression and declared-encoding decoding
+  via `encoding_rs` with SABnzbd's Python-alias label table; undeclared non-UTF-8 still reads as
+  Latin-1.
+- [infinidysk#2025](https://github.com/infinidysk/infinidysk/issues/2025) — an NZB with a
+  duplicate article listed early now imports: unevenly split files are placed by decoded offset,
+  not by listing order.
+- [infinidysk#2027](https://github.com/infinidysk/infinidysk/issues/2027) — warn about a private
+  parent mount on Kubernetes and other containers (container detection via `KUBERNETES_SERVICE_HOST`,
+  marker files and init's environment).
+- [infinidysk#2030](https://github.com/infinidysk/infinidysk/issues/2030) — the mount background
+  request setting now applies in rootless containers and from the first read, via the INIT reply.
 
 ## v1 config key → Rust setting mapping
 
