@@ -24,6 +24,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Fork vs upstream](Fork-vs-Upstream) — feature comparison table
 - [Architecture](Architecture) — workspace crates and how a read flows through the system
 - [Porting status](Porting-Status) — v1 → Rust port status per feature
+- [Performance](performance) — measured figures vs the 1.x (C#) baselines, refreshed per release
 - [Development](Development) — local setup, build, test, UI development
 - [Contributing](Contributing) — PR rules (including the wiki/README documentation rule)
 - [Upgrade from 1.x](Upgrade-from-1x) — migration and the one-time importer

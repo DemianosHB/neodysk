@@ -9,6 +9,7 @@
 - [Fork vs upstream](Fork-vs-Upstream)
 - [Architecture](Architecture)
 - [Porting status](Porting-Status)
+- [Performance](performance)
 - [Development](Development)
 - [Contributing](Contributing)
 - [Upgrade from 1.x](Upgrade-from-1x)

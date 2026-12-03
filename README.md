@@ -120,6 +120,7 @@ The [GitHub wiki](https://github.com/DemianosHB/neodysk/wiki) holds the user and
 | [Fork vs upstream](https://github.com/DemianosHB/neodysk/wiki/Fork-vs-Upstream) | Feature comparison, images, branches |
 | [Architecture](https://github.com/DemianosHB/neodysk/wiki/Architecture) | Workspace crates and the read path |
 | [Porting status](https://github.com/DemianosHB/neodysk/wiki/Porting-Status) | v1 → Rust port status per feature |
+| [Performance](https://github.com/DemianosHB/neodysk/wiki/performance) | Measured performance vs the 1.x (C#) baselines, refreshed per release |
 | [Development](https://github.com/DemianosHB/neodysk/wiki/Development) | Local setup, build, tests, UI development |
 | [Contributing](https://github.com/DemianosHB/neodysk/wiki/Contributing) | PR rules — every PR checks README + wiki |
 | [Upgrade from 1.x](https://github.com/DemianosHB/neodysk/wiki/Upgrade-from-1x) | Migration and the one-time importer |
