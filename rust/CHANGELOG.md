@@ -1,5 +1,43 @@
 # Changelog
 
+## [2.0.5](https://github.com/DemianosHB/neodysk/compare/v2.0.4...v2.0.5) (2026-12-03)
+
+
+### Features
+
+* **auth:** roles plus a dedicated read-only WebDAV credential ([#254](https://github.com/DemianosHB/neodysk/issues/254)) ([891a289](https://github.com/DemianosHB/neodysk/commit/891a289ba9f50b61d5b5c26a5def92f45d60c5bb))
+* **backup:** automated backup and restore for PostgreSQL ([#255](https://github.com/DemianosHB/neodysk/issues/255)) ([1f1a0d0](https://github.com/DemianosHB/neodysk/commit/1f1a0d04b658b4e39a3ab81126af38922806df61))
+
+
+### Bug Fixes
+
+* **deps:** update infinidysk-fuse to 0.12.0 (upstream [#2020](https://github.com/DemianosHB/neodysk/issues/2020)) ([#246](https://github.com/DemianosHB/neodysk/issues/246)) ([3c17212](https://github.com/DemianosHB/neodysk/commit/3c172121c6def7f886856c74d54579fcdd947e7e))
+* **health:** port upstream repair-blocklist and playback-damage fixes [#2007](https://github.com/DemianosHB/neodysk/issues/2007), [#2023](https://github.com/DemianosHB/neodysk/issues/2023) ([#248](https://github.com/DemianosHB/neodysk/issues/248)) ([ee80034](https://github.com/DemianosHB/neodysk/commit/ee80034f2e1ecbf63253e74a31f508f34bc60ae0))
+* **health:** retry saving playback holes from a fresh read ([#261](https://github.com/DemianosHB/neodysk/issues/261)) ([d99b423](https://github.com/DemianosHB/neodysk/commit/d99b4238275ffee3b664f4c30339cbb6b1f67b47))
+* **mount:** port upstream container-warning and background-request fixes [#2027](https://github.com/DemianosHB/neodysk/issues/2027), [#2030](https://github.com/DemianosHB/neodysk/issues/2030) ([#250](https://github.com/DemianosHB/neodysk/issues/250)) ([4103418](https://github.com/DemianosHB/neodysk/commit/4103418a169e7e39ddc46f0e8201b5d54bf964b1))
+* **queue:** document the whole-body read at import as the accepted ceiling ([#267](https://github.com/DemianosHB/neodysk/issues/267)) ([03d2d32](https://github.com/DemianosHB/neodysk/commit/03d2d328703ba792c386489322ff8a1898fb00eb))
+* **queue:** port upstream NZB import and stall-detector fixes [#2025](https://github.com/DemianosHB/neodysk/issues/2025), [#2024](https://github.com/DemianosHB/neodysk/issues/2024), [#2009](https://github.com/DemianosHB/neodysk/issues/2009) ([#247](https://github.com/DemianosHB/neodysk/issues/247)) ([92fc99e](https://github.com/DemianosHB/neodysk/commit/92fc99eac4d752071110c8a764c51e1dd4056dd0))
+* **rust:** accept the legacy STRM use-count loss window as the ceiling ([#260](https://github.com/DemianosHB/neodysk/issues/260)) ([50c9173](https://github.com/DemianosHB/neodysk/commit/50c9173eeaf8c163c9cd9f180401a6e40c9e7916))
+* **rust:** close the remaining [#96](https://github.com/DemianosHB/neodysk/issues/96) ponytail markers in eight pieces ([#257](https://github.com/DemianosHB/neodysk/issues/257)) ([0cc9dd9](https://github.com/DemianosHB/neodysk/commit/0cc9dd9fad94e890dc2c1bb54f0adc07873c5eae))
+* **rust:** drop the one-shot handoff-jobs migration at start-up ([#259](https://github.com/DemianosHB/neodysk/issues/259)) ([053f1ce](https://github.com/DemianosHB/neodysk/commit/053f1ce36504cd6f9ce77fc10c89feff5f3abee4))
+* **stream:** bound replacements waiting for a busy disk writer ([#258](https://github.com/DemianosHB/neodysk/issues/258)) ([139297f](https://github.com/DemianosHB/neodysk/commit/139297fdc8cccf0d12abc6cad1753a3605d77e71))
+* **stream:** document the two accepted streaming ceilings ([#263](https://github.com/DemianosHB/neodysk/issues/263)) ([357cbfe](https://github.com/DemianosHB/neodysk/commit/357cbfef18454455c6e2b2dbff8d16dea8aa2de3))
+* **stream:** resuming playback on a not-yet-healed file serves the posted bytes from the resume point ([#253](https://github.com/DemianosHB/neodysk/issues/253)) ([f8f41a2](https://github.com/DemianosHB/neodysk/commit/f8f41a2a823ff00df77617158ebedc2dd2c0bc47))
+* **vfs:** store deleted completed links in the database ([#264](https://github.com/DemianosHB/neodysk/issues/264)) ([ebf309a](https://github.com/DemianosHB/neodysk/commit/ebf309acd613c85df7d775e844c037e70fe0c124))
+* **webdav:** links an Arr deleted from completed downloads no longer come back during a long import (upstream [#2008](https://github.com/DemianosHB/neodysk/issues/2008)) ([#249](https://github.com/DemianosHB/neodysk/issues/249)) ([91da1ac](https://github.com/DemianosHB/neodysk/commit/91da1ac23bacd82ad9366cdb686bc5f5bf23fb32))
+
+
+### Performance Improvements
+
+* lower CPU per streamed MB at high connection counts ([#256](https://github.com/DemianosHB/neodysk/issues/256)) ([f18f5f0](https://github.com/DemianosHB/neodysk/commit/f18f5f0aea84ec650abe7a8de365e9a162ef519b))
+* **nntp:** shard hot-path locks and reuse read buffers in the delivery hot path ([f18f5f0](https://github.com/DemianosHB/neodysk/commit/f18f5f0aea84ec650abe7a8de365e9a162ef519b))
+
+
+### Documentation
+
+* **arr:** record the Sportarr API facts behind the missing repair shape ([#268](https://github.com/DemianosHB/neodysk/issues/268)) ([45bf309](https://github.com/DemianosHB/neodysk/commit/45bf3097255d6360643faa3200123a5a7edf4a76))
+* **readme:** list the Connect-Arr-Apps and Stremio-Addons wiki pages ([#262](https://github.com/DemianosHB/neodysk/issues/262)) ([804b69b](https://github.com/DemianosHB/neodysk/commit/804b69b0e09fb670f368a073aff6c3c13f8fb3bf))
+
 ## [2.0.4](https://github.com/DemianosHB/neodysk/compare/v2.0.3...v2.0.4) (2026-12-03)
 
 
