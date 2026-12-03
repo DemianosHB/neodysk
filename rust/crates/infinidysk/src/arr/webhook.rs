@@ -52,11 +52,14 @@ async fn receive(
         .api_key
         .0
         .clone();
-    let auth = infinidysk_webdav::Auth::Basic {
-        user: USER.to_owned(),
-        password: key,
-    };
-    if !infinidysk_webdav::authorized(&auth, &headers) {
+    let auth = infinidysk_webdav::Auth::Basic(infinidysk_webdav::Basic {
+        admin: infinidysk_webdav::Credential {
+            user: USER.to_owned(),
+            password: key,
+        },
+        read_only: None,
+    });
+    if infinidysk_webdav::authorized(&auth, &headers).is_none() {
         return StatusCode::UNAUTHORIZED;
     }
     if !discovery.lock().contains_key(&id) {

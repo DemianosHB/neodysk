@@ -1,9 +1,10 @@
 //! Admin login: one account (argon2id) or single sign-on, HMAC-signed session cookies, and
 //! the admin API key.
 //!
-//! A password session cookie is `<expiry>.<mac>`, signed over the expiry and the current
-//! password hash, so changing the password or `auth.session_key` ends every password
-//! session. An SSO session is signed over the issuer and client ID instead.
+//! A password session cookie is `<expiry>.<username>.<mac>`, signed over the expiry, the
+//! account's password hash and username, so changing the password or `auth.session_key`
+//! ends every password session of that account. An SSO session also carries the role the
+//! claim mapping granted and is signed over it, the issuer and the client ID instead.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -32,9 +33,13 @@ use crate::config::{self, AuthMode, ConfigStore, Settings};
 use crate::sab::same;
 
 pub(crate) const COOKIE: &str = "infinidysk_session";
-/// Marks a session started through SSO: `sso.<expiry>.<username>.<settings>.<mac>`. A
-/// password session is `<expiry>.<mac>` and starts with a digit.
+/// Marks a session started through SSO: `sso.<expiry>.<username>.<role>.<settings>.<mac>`
+/// (before roles: `sso.<expiry>.<username>.<settings>.<mac>`). A password session is
+/// `<expiry>.<username>.<mac>` and starts with a digit.
 const SSO: &str = "sso.";
+/// A hash verified against when the username matches no account, so a wrong username
+/// costs the same as a wrong password.
+const DUMMY_HASH: &str = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const SESSION_SECS: u64 = 30 * 24 * 60 * 60;
 const MIN_PASSWORD: usize = 8;
 const MAX_FIELD: usize = 1024;
@@ -49,10 +54,38 @@ const LOCKOUT_MAX: Duration = Duration::from_mins(15);
 /// Cap on remembered client addresses, so a scan cannot grow the map without bound.
 const MAX_REMEMBERED_IPS: usize = 4096;
 
+/// A sign-in account: the single admin plus any number of read-only users.
 #[derive(Clone)]
-struct Admin {
+struct Account {
     username: String,
     hash: String,
+    role: Role,
+}
+
+/// An account's role, as sessions and the API see it. Mirrors `infinidysk_db::Role`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Role {
+    Admin,
+    ReadOnly,
+}
+
+impl From<infinidysk_db::Role> for Role {
+    fn from(role: infinidysk_db::Role) -> Self {
+        match role {
+            infinidysk_db::Role::Admin => Self::Admin,
+            infinidysk_db::Role::ReadOnly => Self::ReadOnly,
+        }
+    }
+}
+
+impl From<Role> for infinidysk_db::Role {
+    fn from(role: Role) -> Self {
+        match role {
+            Role::Admin => Self::Admin,
+            Role::ReadOnly => Self::ReadOnly,
+        }
+    }
 }
 
 /// How a session was started.
@@ -66,6 +99,7 @@ pub(crate) enum Method {
 pub(crate) struct Session {
     user: String,
     method: Method,
+    role: Role,
     /// An SSO session started under the saved SSO settings.
     current: bool,
 }
@@ -81,7 +115,9 @@ pub enum LoadError {
 pub struct Auth {
     db: Db,
     config: Arc<RwLock<ConfigStore>>,
-    admin: RwLock<Option<Admin>>,
+    admin: RwLock<Option<Account>>,
+    /// The additional (read-only) sign-in accounts.
+    users: RwLock<Vec<Account>>,
     /// One password hash at a time, so login attempts cannot starve streaming of CPU.
     hashing: Semaphore,
     /// Failed sign-ins per client address and overall, with progressive lockout.
@@ -91,10 +127,20 @@ pub struct Auth {
 
 impl Auth {
     pub async fn load(db: Db, config: Arc<RwLock<ConfigStore>>) -> Result<Self, LoadError> {
-        let admin = db
-            .admin()
-            .await?
-            .map(|(username, hash)| Admin { username, hash });
+        let mut admin = None;
+        let mut users = Vec::new();
+        for (username, hash, role) in db.accounts().await? {
+            let account = Account {
+                role: Role::from(role),
+                username,
+                hash,
+            };
+            if account.role == Role::Admin {
+                admin = Some(account);
+            } else {
+                users.push(account);
+            }
+        }
         let mode = config.read().await.settings().auth.mode;
         if mode != AuthMode::Required {
             tracing::warn!(
@@ -106,10 +152,43 @@ impl Auth {
             db,
             config,
             admin: RwLock::new(admin),
+            users: RwLock::new(users),
             hashing: Semaphore::new(1),
             throttle: Mutex::new(LoginThrottle::default()),
             sso: crate::oidc::Sso::new()?,
         })
+    }
+
+    /// Reloads the additional accounts from the store after a change.
+    async fn reload_users(&self) -> Result<(), Fail> {
+        let mut users = Vec::new();
+        for (username, hash, role) in self.db.accounts().await? {
+            if role != infinidysk_db::Role::Admin {
+                users.push(Account {
+                    role: Role::from(role),
+                    username,
+                    hash,
+                });
+            }
+        }
+        *self.users.write().await = users;
+        Ok(())
+    }
+
+    /// The account with this username, admin or read-only; case-insensitive, as in C#.
+    async fn account(&self, username: &str) -> Option<Account> {
+        let lower = username.to_lowercase();
+        if let Some(admin) = self.admin.read().await.clone()
+            && same(admin.username.to_lowercase().as_bytes(), lower.as_bytes())
+        {
+            return Some(admin);
+        }
+        self.users
+            .read()
+            .await
+            .iter()
+            .find(|u| same(u.username.to_lowercase().as_bytes(), lower.as_bytes()))
+            .cloned()
     }
 
     pub(crate) async fn settings(&self) -> Settings {
@@ -145,25 +224,41 @@ impl Auth {
             let saved = sso_settings(&key, settings);
             drop(config);
             let mut parts = rest.split('.');
-            let (Some(expiry), Some(user), Some(proven), Some(mac), None) = (
+            let (expiry, user, role, proven, mac) = match (
                 parts.next(),
                 parts.next(),
                 parts.next(),
                 parts.next(),
                 parts.next(),
-            ) else {
-                return None;
+                parts.next(),
+            ) {
+                // `sso.<expiry>.<user>.<role>.<proven>.<mac>`
+                (Some(exp), Some(usr), Some(rol), Some(prv), Some(mac), None) => {
+                    (exp, usr, Some(rol), prv, mac)
+                }
+                // Before roles existed every SSO session was admin: `sso.<expiry>.<user>.<proven>.<mac>`.
+                (Some(exp), Some(usr), Some(prv), Some(mac), None, None) => {
+                    (exp, usr, None, prv, mac)
+                }
+                _ => return None,
             };
             if expiry.parse::<u64>().ok()? <= now() {
                 return None;
             }
+            let role = match role {
+                // A pre-roles cookie was issued when every SSO user was admin.
+                Some("admin") | None => Role::Admin,
+                Some("read_only") => Role::ReadOnly,
+                _ => return None,
+            };
             let mac = URL_SAFE_NO_PAD.decode(mac).ok()?;
-            sign_sso(&key, expiry, user, proven, &issuer, &client_id)
+            sign_sso(&key, expiry, user, role, proven, &issuer, &client_id)
                 .verify_slice(&mac)
                 .ok()?;
             return Some(Session {
                 user: String::from_utf8(URL_SAFE_NO_PAD.decode(user).ok()?).ok()?,
                 method: Method::Sso,
+                role,
                 current: same(proven.as_bytes(), saved.as_bytes()),
             });
         }
@@ -172,23 +267,70 @@ impl Auth {
         if !password {
             return None;
         }
-        let (expiry, mac) = token.split_once('.')?;
+        let (expiry, rest) = token.split_once('.')?;
         if expiry.parse::<u64>().ok()? <= now() {
             return None;
         }
-        let mac = URL_SAFE_NO_PAD.decode(mac).ok()?;
+        if let Some((user, mac)) = rest.split_once('.') {
+            // `<expiry>.<user>.<mac>`, signed over the account's hash and username.
+            let user = String::from_utf8(URL_SAFE_NO_PAD.decode(user).ok()?).ok()?;
+            let account = self.account(&user).await?;
+            let mac = URL_SAFE_NO_PAD.decode(mac).ok()?;
+            sign(&key, expiry, &account).verify_slice(&mac).ok()?;
+            return Some(Session {
+                user: account.username,
+                method: Method::Password,
+                role: account.role,
+                current: false,
+            });
+        }
+        // Before accounts carried a username the cookie was `<expiry>.<mac>` over the
+        // single admin's hash; it stays valid as an admin session.
         let admin = self.admin.read().await.clone()?;
+        let mac = URL_SAFE_NO_PAD.decode(rest).ok()?;
         sign(&key, expiry, &admin).verify_slice(&mac).ok()?;
         Some(Session {
             user: admin.username,
             method: Method::Password,
+            role: admin.role,
             current: false,
         })
+    }
+
+    /// The role a request carries: the local-network bypass and the admin API key are
+    /// admin; a session carries its own role. `None` when the request has no credential.
+    pub(crate) async fn clearance(
+        &self,
+        headers: &HeaderMap,
+        extensions: &Extensions,
+    ) -> Option<Role> {
+        if self.exempt(headers, extensions).await {
+            return Some(Role::Admin);
+        }
+        let bearer = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "));
+        if let Some(given) = headers
+            .get("x-api-key")
+            .map(header::HeaderValue::as_bytes)
+            .or(bearer)
+        {
+            let key = self.config.read().await.settings().auth.api_key.0.clone();
+            if !key.is_empty() && same(given, key.as_bytes()) {
+                return Some(Role::Admin);
+            }
+        }
+        self.session(headers).await.map(|s| s.role)
     }
 
     /// A valid session cookie, or `X-Api-Key` / `Authorization: Bearer` equal to
     /// `auth.api_key` (scrapers can only send the latter).
     pub(crate) async fn allowed(&self, headers: &HeaderMap) -> bool {
+        self.session(headers).await.is_some() || self.api_key(headers).await
+    }
+
+    /// `X-Api-Key` / `Authorization: Bearer` equal to `auth.api_key`.
+    async fn api_key(&self, headers: &HeaderMap) -> bool {
         let bearer = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "));
@@ -200,7 +342,7 @@ impl Auth {
             let key = self.config.read().await.settings().auth.api_key.0.clone();
             return !key.is_empty() && same(given, key.as_bytes());
         }
-        self.session(headers).await.is_some()
+        false
     }
 
     /// Whether `auth.mode` lets this client in without signing in.
@@ -226,12 +368,16 @@ impl Auth {
         &self,
         headers: &HeaderMap,
         extensions: &Extensions,
-        admin: &Admin,
+        account: &Account,
     ) -> [(header::HeaderName, String); 1] {
         let secure = secure_cookie(&self.settings().await, headers, extensions);
         let expiry = (now() + SESSION_SECS).to_string();
-        let mac = sign(&self.session_key().await, &expiry, admin).finalize();
-        let token = format!("{expiry}.{}", URL_SAFE_NO_PAD.encode(mac.into_bytes()));
+        let user = URL_SAFE_NO_PAD.encode(&account.username);
+        let mac = sign(&self.session_key().await, &expiry, account).finalize();
+        let token = format!(
+            "{expiry}.{user}.{}",
+            URL_SAFE_NO_PAD.encode(mac.into_bytes())
+        );
         set_cookie(secure, &token, SESSION_SECS)
     }
 
@@ -264,19 +410,50 @@ impl Auth {
     }
 }
 
-/// Gates admin routes on a session cookie or the admin API key.
+/// Gates routes on a valid credential. Safe methods and read paths accept any role
+/// (read-only accounts browse the UI); mutating methods and the secret-revealing
+/// `/api/v1/settings/keys/` are admin only.
 pub async fn require(State(auth): State<Arc<Auth>>, request: Request, next: Next) -> Response {
-    if auth.exempt(request.headers(), request.extensions()).await
-        || auth.allowed(request.headers()).await
+    let mutating = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
+    let admin_only_path = request.uri().path().starts_with("/api/v1/settings/keys/");
+    match auth
+        .clearance(request.headers(), request.extensions())
+        .await
     {
-        next.run(request).await
-    } else {
-        Fail::Unauthorized.into_response()
+        Some(_) if !mutating && !admin_only_path => next.run(request).await,
+        Some(Role::Admin) => next.run(request).await,
+        Some(_) => Fail::Forbidden("this needs an admin account").into_response(),
+        None => Fail::Unauthorized.into_response(),
+    }
+}
+
+/// Gates routes on an admin session, the admin API key, or the local-network bypass.
+pub async fn require_admin(
+    State(auth): State<Arc<Auth>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match auth
+        .clearance(request.headers(), request.extensions())
+        .await
+    {
+        Some(Role::Admin) => next.run(request).await,
+        Some(_) => Fail::Forbidden("this needs an admin account").into_response(),
+        None => Fail::Unauthorized.into_response(),
     }
 }
 
 pub fn router(auth: Arc<Auth>) -> Router {
     Router::new()
+        .route("/api/v1/auth/users", get(list_users).post(create_user))
+        .route(
+            "/api/v1/auth/users/{username}",
+            axum::routing::put(reset_user_password).delete(delete_user),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&auth),
+            require_admin,
+        ))
         .route("/api/v1/auth/password", put(change_password))
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&auth),
@@ -295,6 +472,7 @@ pub(crate) enum Fail {
     Bad(&'static str),
     Unauthorized,
     Forbidden(&'static str),
+    NotFound(&'static str),
     WrongLogin,
     /// Too many failed sign-ins; the `Retry-After` holds how long the lockout lasts.
     TooMany(Duration),
@@ -315,6 +493,7 @@ impl IntoResponse for Fail {
             Self::Bad(msg) => (StatusCode::BAD_REQUEST, msg, None),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "not signed in", None),
             Self::Forbidden(msg) => (StatusCode::FORBIDDEN, msg, None),
+            Self::NotFound(msg) => (StatusCode::NOT_FOUND, msg, None),
             Self::WrongLogin => (StatusCode::UNAUTHORIZED, "wrong username or password", None),
             Self::TooMany(retry) => (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -370,6 +549,8 @@ pub(crate) struct AuthStatus {
     sso_name: String,
     /// The signed-in username.
     user: Option<String>,
+    /// The signed-in account's role.
+    role: Option<Role>,
     /// How `user` signed in.
     method: Option<Method>,
     /// The SSO session was started under the saved SSO settings, so it proves they work.
@@ -411,6 +592,7 @@ pub(crate) async fn status(
         sso_current: session
             .as_ref()
             .is_some_and(|s| s.method == Method::Sso && s.current),
+        role: session.as_ref().map(|s| s.role),
         user: session.map(|s| s.user),
     })
 }
@@ -445,9 +627,10 @@ pub(crate) async fn setup(
         return Err(Fail::Conflict);
     }
     let hash = auth.hash(body.password).await?;
-    let admin = Admin {
+    let admin = Account {
         username: body.username,
         hash,
+        role: Role::Admin,
     };
     let mut current = auth.admin.write().await;
     if current.is_some() || !auth.db.create_admin(&admin.username, &admin.hash).await? {
@@ -492,48 +675,35 @@ pub(crate) async fn login(
         tracing::warn!(%ip, retry_after = retry.as_secs(), "admin login throttled");
         return Err(Fail::TooMany(retry));
     }
-    let Some(admin) = auth.admin.read().await.clone() else {
-        return Err(Fail::Unauthorized);
-    };
     // Hash first so a wrong username costs the same as a wrong password.
-    let ok = auth
-        .verify(body.password.clone(), admin.hash.clone())
-        .await?
-        // Case-insensitive, as in C#, which stored usernames lowercased.
-        && same(
-            body.username.to_lowercase().as_bytes(),
-            admin.username.to_lowercase().as_bytes(),
-        );
+    let account = auth.account(&body.username).await;
+    let hash = account
+        .as_ref()
+        .map_or_else(|| DUMMY_HASH.to_owned(), |a| a.hash.clone());
+    let ok = auth.verify(body.password.clone(), hash).await? && account.is_some();
     if !ok {
         auth.throttle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .failure(ip, now);
-        tracing::warn!(
-            reason = "wrong username or password",
-            "admin login rejected"
-        );
+        tracing::warn!(reason = "wrong username or password", "login rejected");
         return Err(Fail::WrongLogin);
     }
     auth.throttle
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .success(ip);
-    let admin = if infinidysk_import::is_legacy(&admin.hash) {
-        let admin = Admin {
-            hash: auth.hash(body.password).await?,
-            ..admin
-        };
-        auth.db.set_admin(&admin.username, &admin.hash).await?;
-        *auth.admin.write().await = Some(admin.clone());
+    let mut account = account.expect("checked above");
+    // A C# admin password is rehashed on first sign-in, ending its other sessions.
+    if account.role == Role::Admin && infinidysk_import::is_legacy(&account.hash) {
+        account.hash = auth.hash(body.password).await?;
+        auth.db.set_admin(&account.username, &account.hash).await?;
+        *auth.admin.write().await = Some(account.clone());
         tracing::info!("admin password carried over from the C# install");
-        admin
-    } else {
-        admin
-    };
+    }
     Ok((
         StatusCode::NO_CONTENT,
-        auth.issue(&headers, &extensions, &admin).await,
+        auth.issue(&headers, &extensions, &account).await,
     )
         .into_response())
 }
@@ -571,9 +741,10 @@ pub(crate) async fn change_password(
     if !auth.verify(body.current_password, current.hash).await? {
         return Err(Fail::Bad("current password is wrong"));
     }
-    let admin = Admin {
+    let admin = Account {
         hash: auth.hash(body.password).await?,
         username,
+        role: Role::Admin,
     };
     auth.db.set_admin(&admin.username, &admin.hash).await?;
     *auth.admin.write().await = Some(admin.clone());
@@ -588,10 +759,133 @@ pub(crate) async fn change_password(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-fn sign(key: &str, expiry: &str, admin: &Admin) -> Hmac<Sha256> {
+/// An account as the user list reports it; never the hash.
+#[derive(Serialize, ToSchema)]
+pub(crate) struct UserInfo {
+    username: String,
+    role: Role,
+}
+
+#[utoipa::path(get, path = "/api/v1/auth/users", tag = "auth",
+    responses((status = 200, body = Vec<UserInfo>)))]
+async fn list_users(State(auth): State<Arc<Auth>>) -> Result<Json<Vec<UserInfo>>, Fail> {
+    let mut users = Vec::new();
+    if let Some(admin) = auth.admin.read().await.clone() {
+        users.push(UserInfo {
+            username: admin.username,
+            role: admin.role,
+        });
+    }
+    users.extend(auth.users.read().await.iter().map(|u| UserInfo {
+        username: u.username.clone(),
+        role: u.role,
+    }));
+    Ok(Json(users))
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct NewUser {
+    username: String,
+    /// At least 8 characters.
+    password: String,
+    /// Only `read_only` can be created; the single admin account is not.
+    role: Option<Role>,
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/users", tag = "auth", request_body = NewUser,
+    responses(
+        (status = 204, description = "Created"),
+        (status = 400, body = ApiError),
+        (status = 409, body = ApiError, description = "The username is taken"),
+    ))]
+async fn create_user(
+    State(auth): State<Arc<Auth>>,
+    Json(body): Json<NewUser>,
+) -> Result<StatusCode, Fail> {
+    check(&body.username, &body.password)?;
+    let role = body.role.unwrap_or(Role::ReadOnly);
+    if role == Role::Admin {
+        return Err(Fail::Bad(
+            "only read-only accounts can be added; the admin account changes through its password",
+        ));
+    }
+    if auth.account(&body.username).await.is_some() {
+        return Err(Fail::Conflict);
+    }
+    let hash = auth.hash(body.password).await?;
+    if !auth
+        .db
+        .create_user(&body.username, &hash, role.into())
+        .await?
+    {
+        return Err(Fail::Conflict);
+    }
+    auth.reload_users().await?;
+    tracing::info!(user = %body.username, "read-only account created");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(delete, path = "/api/v1/auth/users/{username}", tag = "auth",
+    params(("username" = String, Path)),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 400, body = ApiError, description = "The admin account cannot be deleted"),
+        (status = 404, body = ApiError),
+    ))]
+async fn delete_user(
+    State(auth): State<Arc<Auth>>,
+    axum::extract::Path(username): axum::extract::Path<String>,
+) -> Result<StatusCode, Fail> {
+    if auth.admin.read().await.as_ref().is_some_and(|a| {
+        same(
+            a.username.to_lowercase().as_bytes(),
+            username.to_lowercase().as_bytes(),
+        )
+    }) {
+        return Err(Fail::Bad("the admin account cannot be deleted"));
+    }
+    if !auth.db.delete_user(&username).await? {
+        return Err(Fail::NotFound("no such account"));
+    }
+    auth.reload_users().await?;
+    tracing::info!(user = %username, "account deleted; its sessions end with the hash");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct UserPassword {
+    /// At least 8 characters.
+    password: String,
+}
+
+#[utoipa::path(put, path = "/api/v1/auth/users/{username}", tag = "auth",
+    params(("username" = String, Path)), request_body = UserPassword,
+    responses(
+        (status = 204, description = "Password changed; the account's sessions end"),
+        (status = 400, body = ApiError),
+        (status = 404, body = ApiError),
+    ))]
+async fn reset_user_password(
+    State(auth): State<Arc<Auth>>,
+    axum::extract::Path(username): axum::extract::Path<String>,
+    Json(body): Json<UserPassword>,
+) -> Result<StatusCode, Fail> {
+    if body.password.chars().count() < MIN_PASSWORD || body.password.len() > MAX_FIELD {
+        return Err(Fail::Bad("password must be at least 8 characters"));
+    }
+    let hash = auth.hash(body.password).await?;
+    if !auth.db.set_user_password(&username, &hash).await? {
+        return Err(Fail::NotFound("no such account"));
+    }
+    auth.reload_users().await?;
+    tracing::info!(user = %username, "account password changed; its sessions end");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn sign(key: &str, expiry: &str, account: &Account) -> Hmac<Sha256> {
     let mut mac =
         Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC accepts keys of any length");
-    for part in [expiry, "\0", &admin.hash, "\0", &admin.username] {
+    for part in [expiry, "\0", &account.hash, "\0", &account.username] {
         mac.update(part.as_bytes());
     }
     mac
@@ -601,14 +895,19 @@ fn sign_sso(
     key: &str,
     expiry: &str,
     user: &str,
+    role: Role,
     settings: &str,
     issuer: &str,
     client_id: &str,
 ) -> Hmac<Sha256> {
+    let role = match role {
+        Role::Admin => "admin",
+        Role::ReadOnly => "read_only",
+    };
     let mut mac =
         Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC accepts keys of any length");
     for part in [
-        "sso", "\0", expiry, "\0", user, "\0", settings, "\0", issuer, "\0", client_id,
+        "sso", "\0", expiry, "\0", user, "\0", role, "\0", settings, "\0", issuer, "\0", client_id,
     ] {
         mac.update(part.as_bytes());
     }
@@ -643,22 +942,37 @@ pub(crate) fn sso_settings(key: &str, settings: &Settings) -> String {
         &oidc.scopes,
         "\0",
         &oidc.username_claim,
+        "\0",
+        &oidc.role_claim,
+        "\0",
+        &oidc.admin_role,
     ] {
         mac.update(part.as_bytes());
     }
     URL_SAFE_NO_PAD.encode(&mac.finalize().into_bytes()[..16])
 }
 
-/// The `Set-Cookie` value for a session `user` started through SSO under the settings
-/// fingerprint `proven`.
-pub(crate) fn sso_session(secure: bool, auth: &config::Auth, user: &str, proven: &str) -> String {
+/// The `Set-Cookie` value for a session `user` with `role`, started through SSO under the
+/// settings fingerprint `proven`.
+pub(crate) fn sso_session(
+    secure: bool,
+    auth: &config::Auth,
+    user: &str,
+    role: Role,
+    proven: &str,
+) -> String {
     let key = &auth.session_key.0;
     let expiry = (now() + SESSION_SECS).to_string();
     let user = URL_SAFE_NO_PAD.encode(user);
+    let role_str = match role {
+        Role::Admin => "admin",
+        Role::ReadOnly => "read_only",
+    };
     let mac = sign_sso(
         key,
         &expiry,
         &user,
+        role,
         proven,
         &auth.oidc.issuer,
         &auth.oidc.client_id,
@@ -666,7 +980,7 @@ pub(crate) fn sso_session(secure: bool, auth: &config::Auth, user: &str, proven:
     .finalize()
     .into_bytes();
     let token = format!(
-        "{SSO}{expiry}.{user}.{proven}.{}",
+        "{SSO}{expiry}.{user}.{role_str}.{proven}.{}",
         URL_SAFE_NO_PAD.encode(mac)
     );
     cookie_header(secure, COOKIE, &token, SESSION_SECS, "Strict")

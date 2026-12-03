@@ -353,13 +353,13 @@ impl Sso {
         ))
     }
 
-    /// Exchanges `code`, checks the ID token and returns the username.
+    /// Exchanges `code`, checks the ID token and returns the username and its role.
     async fn finish(
         &self,
         oidc: &config::Oidc,
         flow: Flow,
         code: String,
-    ) -> Result<String, SsoError> {
+    ) -> Result<(String, crate::auth::Role), SsoError> {
         let metadata = self.metadata(&oidc.issuer).await?;
         let algs: Vec<CoreJwsSigningAlgorithm> = metadata
             .id_token_signing_alg_values_supported()
@@ -394,7 +394,26 @@ impl Sso {
         if user.len() > MAX_USER {
             return Err(SsoError::UsernameTooLong);
         }
-        Ok(user)
+        let role = role(&claims, oidc);
+        Ok((user, role))
+    }
+}
+
+/// The role the ID token's claims grant: `admin` when `role_claim` (a string or a list of
+/// strings) holds `admin_role`; read-only otherwise — including when no mapping is
+/// configured, so SSO fails closed.
+fn role(claims: &Map<String, Value>, oidc: &config::Oidc) -> crate::auth::Role {
+    if oidc.role_claim.is_empty() || oidc.admin_role.is_empty() {
+        return crate::auth::Role::ReadOnly;
+    }
+    let is_admin = |value: &Value| value.as_str().is_some_and(|v| v.trim() == oidc.admin_role);
+    let granted = claims
+        .get(&oidc.role_claim)
+        .is_some_and(|v| is_admin(v) || v.as_array().is_some_and(|a| a.iter().any(is_admin)));
+    if granted {
+        crate::auth::Role::Admin
+    } else {
+        crate::auth::Role::ReadOnly
     }
 }
 
@@ -622,9 +641,9 @@ pub(crate) async fn callback(
         Err(_) => Err(SsoError::BadCallback),
     };
     match checked {
-        Ok((user, proven)) => {
-            tracing::info!("signed in with SSO");
-            let session = crate::auth::sso_session(secure, &settings.auth, &user, &proven);
+        Ok((user, role, proven)) => {
+            tracing::info!(role = ?role, "signed in with SSO");
+            let session = crate::auth::sso_session(secure, &settings.auth, &user, role, &proven);
             found("/", [clear, session])
         }
         Err(error) => {
@@ -634,13 +653,13 @@ pub(crate) async fn callback(
     }
 }
 
-/// The username, and the settings fingerprint the sign-in proved.
+/// The username, its role, and the settings fingerprint the sign-in proved.
 async fn check(
     auth: &Auth,
     settings: &Settings,
     headers: &HeaderMap,
     answer: Answer,
-) -> Result<(String, String), SsoError> {
+) -> Result<(String, crate::auth::Role, String), SsoError> {
     let oidc = &settings.auth.oidc;
     let key = &settings.auth.session_key.0;
     if !oidc.enabled() {
@@ -663,8 +682,8 @@ async fn check(
         return Err(SsoError::SettingsChanged);
     }
     let code = answer.code.ok_or(SsoError::NoCode)?;
-    let user = auth.sso.finish(oidc, flow, code).await?;
-    Ok((user, current))
+    let (user, role) = auth.sso.finish(oidc, flow, code).await?;
+    Ok((user, role, current))
 }
 
 #[cfg(test)]
@@ -695,6 +714,44 @@ mod tests {
         assert_eq!(username(&sub, "preferred_username").as_deref(), Some("s1"));
         let number = claims(serde_json::json!({ "preferred_username": 7, "sub": "s1" }));
         assert_eq!(username(&number, "").as_deref(), Some("s1"));
+    }
+
+    #[test]
+    fn role_claim_maps_to_admin_only_on_a_match_and_fails_closed() {
+        use crate::auth::Role;
+        let mut oidc = config::Oidc::default();
+        let claims = |v: Value| v.as_object().cloned().expect("an object");
+        // No mapping configured: read-only even when the claim says admin.
+        assert_eq!(
+            role(&claims(serde_json::json!({"roles": ["admin"]})), &oidc),
+            Role::ReadOnly
+        );
+        oidc.role_claim = "roles".to_owned();
+        oidc.admin_role = "admins".to_owned();
+        // Claim missing or not matching: read-only.
+        assert_eq!(role(&claims(serde_json::json!({})), &oidc), Role::ReadOnly);
+        assert_eq!(
+            role(&claims(serde_json::json!({"roles": ["users"]})), &oidc),
+            Role::ReadOnly
+        );
+        // String or list match: admin.
+        assert_eq!(
+            role(&claims(serde_json::json!({"roles": "admins"})), &oidc),
+            Role::Admin
+        );
+        assert_eq!(
+            role(
+                &claims(serde_json::json!({"roles": ["users", " admins "]})),
+                &oidc
+            ),
+            Role::Admin
+        );
+        // Empty admin_role: fail closed even on a textual match.
+        oidc.admin_role = String::new();
+        assert_eq!(
+            role(&claims(serde_json::json!({"roles": [""]})), &oidc),
+            Role::ReadOnly
+        );
     }
 
     #[test]
