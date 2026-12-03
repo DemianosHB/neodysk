@@ -2723,6 +2723,67 @@ impl Db {
         Ok(())
     }
 
+    /// All accounts as `(username, password_hash, role)`, admin first.
+    pub async fn accounts(&self) -> Result<Vec<(String, String, Role)>, Error> {
+        let sql = "SELECT username, password_hash, role FROM accounts ORDER BY kind, username";
+        let rows: Vec<(String, String, i16)> =
+            on!(self, pool => sqlx::query_as(sql).fetch_all(pool).await?);
+        rows.into_iter()
+            .map(|(username, hash, role)| Role::try_from(role).map(|role| (username, hash, role)))
+            .collect()
+    }
+
+    /// Creates an additional sign-in account (kind = 1) unless the username is taken;
+    /// `false` if it was. The single admin (kind = 0) is never touched here.
+    pub async fn create_user(
+        &self,
+        username: &str,
+        password_hash: &str,
+        role: Role,
+    ) -> Result<bool, Error> {
+        let sql = "INSERT INTO accounts (kind, username, password_hash, role) \
+                   VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING";
+        let done = on!(self, pool => sqlx::query(sql)
+            .bind(USER)
+            .bind(username)
+            .bind(password_hash)
+            .bind(role as i16)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(done == 1)
+    }
+
+    /// Deletes an additional account (kind = 1) by username; `false` when there is none,
+    /// so the admin login can never be removed this way.
+    pub async fn delete_user(&self, username: &str) -> Result<bool, Error> {
+        let sql = "DELETE FROM accounts WHERE kind = $1 AND username = $2";
+        let done = on!(self, pool => sqlx::query(sql)
+            .bind(USER)
+            .bind(username)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(done == 1)
+    }
+
+    /// Sets the password of an additional account (kind = 1); `false` when there is none.
+    pub async fn set_user_password(
+        &self,
+        username: &str,
+        password_hash: &str,
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE accounts SET password_hash = $2 WHERE kind = $1 AND username = $3";
+        let done = on!(self, pool => sqlx::query(sql)
+            .bind(USER)
+            .bind(password_hash)
+            .bind(username)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(done == 1)
+    }
+
     /// Up to `limit` items with health work due at `now`, most urgent first: playback
     /// reports; due confirming re-checks of `suspect` files, repairs and hidden
     /// follow-ups; never checked; user rechecks; then by schedule (newest release on
@@ -3852,6 +3913,31 @@ pub struct RejectedRelease {
 
 /// `accounts.kind` of the single admin login.
 const ADMIN: i16 = 0;
+/// `accounts.kind` of the additional (read-only) sign-in accounts.
+const USER: i16 = 1;
+
+/// An account's role, stored as `accounts.role` (`SMALLINT`; values must never change).
+/// Existing accounts were migrated with the default `Admin`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i16)]
+pub enum Role {
+    /// Full access: settings, queue, health and admin routes.
+    Admin = 0,
+    /// Browses the UI and the read-only `WebDAV` paths; mutating routes are refused.
+    ReadOnly = 1,
+}
+
+impl TryFrom<i16> for Role {
+    type Error = Error;
+
+    fn try_from(v: i16) -> Result<Self, Error> {
+        match v {
+            0 => Ok(Self::Admin),
+            1 => Ok(Self::ReadOnly),
+            _ => Err(Error::Corrupt("unknown account role")),
+        }
+    }
+}
 
 /// What the latest media analysis of a file found. Stored as `SMALLINT`; values must
 /// never change.
