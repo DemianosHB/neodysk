@@ -2,7 +2,7 @@
 //! with secrets removed.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Cursor, Write as _};
+use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -131,12 +131,22 @@ pub(super) async fn post_support_pack(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     let stamp = Stamp::of(now.as_secs(), now.as_millis());
-    let pack = build(&admin, note, request.include_traces, stamp).await?;
-    tracing::info!(
-        bytes = pack.len(),
-        traces = request.include_traces,
-        "built a support pack"
-    );
+    let (pack, redactor) = build(&admin, note, request.include_traces).await?;
+    tracing::info!(traces = request.include_traces, "built a support pack");
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
+    let errors = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = write(
+            ChunkWriter { tx },
+            pack,
+            redactor,
+            request.include_traces,
+            stamp,
+        ) {
+            let _ = errors.blocking_send(Err(std::io::Error::other(error)));
+        }
+    });
+    let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
     let file = format!("attachment; filename=\"infinidysk-support-{VERSION}-{stamp}.zip\"");
     Ok((
         [
@@ -144,9 +154,30 @@ pub(super) async fn post_support_pack(
             (header::CONTENT_DISPOSITION, file),
             (header::CACHE_CONTROL, "no-store".to_owned()),
         ],
-        pack,
+        axum::body::Body::from_stream(stream),
     )
         .into_response())
+}
+
+/// Forwards ZIP bytes to the response body as they are written, so the pack is never
+/// held in memory whole.
+struct ChunkWriter {
+    tx: tokio::sync::mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
+}
+
+impl std::io::Write for ChunkWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.tx
+            .blocking_send(Ok(axum::body::Bytes::copy_from_slice(buf)))
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the client is gone")
+            })?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// A UTC time of day, for the file name and ZIP entry times.
@@ -262,14 +293,12 @@ impl Pack {
     }
 }
 
-// ponytail: the pack is built in memory; retained traces set the ceiling. Stream it with
-// `ZipWriter::new_stream` if packs grow too large. (#96)
+/// Gathers the pack's sections; the ZIP itself is streamed to the client as it is written.
 async fn build(
     admin: &Arc<Admin>,
     note: Option<String>,
     include_traces: bool,
-    stamp: Stamp,
-) -> Result<Vec<u8>, Fail> {
+) -> Result<(Pack, Redactor), Fail> {
     let state = || State(admin.clone());
     let mut pack = Pack::default();
     pack.add("README.txt", README.to_owned());
@@ -377,16 +406,7 @@ async fn build(
         }
     }
 
-    tokio::task::spawn_blocking(move || write(pack, redactor, include_traces, stamp))
-        .await
-        .map_err(|e| {
-            tracing::warn!(reason = %e, "building a support pack failed");
-            Fail::Internal
-        })?
-        .map_err(|e| {
-            tracing::warn!(reason = %e, "writing a support pack failed");
-            Fail::Internal
-        })
+    Ok((pack, redactor))
 }
 
 /// Settings with secrets, usernames and the rclone RC destination masked.
@@ -522,16 +542,17 @@ fn system(admin: &Admin) -> Value {
     })
 }
 
-fn write(
+fn write<W: std::io::Write>(
+    out: W,
     pack: Pack,
     mut redactor: Redactor,
     include_traces: bool,
     stamp: Stamp,
-) -> zip::result::ZipResult<Vec<u8>> {
+) -> zip::result::ZipResult<()> {
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .last_modified_time(stamp.zip_time());
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut zip = zip::ZipWriter::new_stream(out);
     let mut names = Vec::with_capacity(pack.entries.len());
     for (name, body) in pack.entries {
         zip.start_file(name.as_str(), options)?;
@@ -555,7 +576,8 @@ fn write(
     });
     zip.start_file("manifest.json", options)?;
     zip.write_all(format!("{manifest:#}").as_bytes())?;
-    Ok(zip.finish()?.into_inner())
+    zip.finish()?;
+    Ok(())
 }
 
 /// URL query values, URL logins and `Authorization` values.

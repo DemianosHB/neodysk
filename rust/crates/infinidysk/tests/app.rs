@@ -785,7 +785,17 @@ async fn support_pack_holds_diagnostics_without_secrets() {
     assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
     assert!(head.contains("application/zip"));
 
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&response[split + 4..])).unwrap();
+    // The pack is streamed, so the body arrives chunked.
+    let body = &response[split + 4..];
+    let body = if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        dechunk(body)
+    } else {
+        body.to_vec()
+    };
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&body)).unwrap();
     let mut all = String::new();
     for i in 0..zip.len() {
         zip.by_index(i).unwrap().read_to_string(&mut all).unwrap();
@@ -833,6 +843,22 @@ async fn support_pack_holds_diagnostics_without_secrets() {
     assert_eq!(status(addr, &request).await, "HTTP/1.1 400 Bad Request");
     cancel.cancel();
     server.await.unwrap().unwrap();
+}
+
+/// Decodes a chunked transfer-encoded body.
+fn dechunk(mut raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let end = raw.windows(2).position(|w| w == b"\r\n").unwrap();
+        let size = usize::from_str_radix(std::str::from_utf8(&raw[..end]).unwrap(), 16).unwrap();
+        raw = &raw[end + 2..];
+        if size == 0 {
+            break;
+        }
+        out.extend_from_slice(&raw[..size]);
+        raw = &raw[size + 2..];
+    }
+    out
 }
 
 /// Refresh commands the fake Sonarr received.
