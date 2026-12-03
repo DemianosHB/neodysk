@@ -8,6 +8,11 @@ name: Fork Docker build and push
 #   - push to feat/preferred-audio-languages or v1 -> rolling "lang-dev" image
 #   - push of a tag starting with "v"               -> versioned image (e.g. v1.7.1-lang1)
 # Both also push ":latest". GITHUB_TOKEN with packages:write is enough for GHCR.
+# On tag pushes the workflow additionally creates (or updates) the GitHub
+# release for that tag and appends a "Docker" section with the pull command
+# and image digest, so the release always links its image. The section is
+# marked with an HTML comment and replaced on re-runs; notes written manually
+# in the UI above the marker are preserved.
 
 on:
   workflow_dispatch:
@@ -36,7 +41,8 @@ jobs:
     name: Build and push (amd64 + arm64)
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # contents:write is needed only by the release-linking step on tag pushes.
+      contents: write
       packages: write
     steps:
       - name: Checkout repository
@@ -91,3 +97,37 @@ jobs:
             REPO_URL=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Link the Docker image in the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${{ github.ref_name }}"
+          image="${{ steps.vars.outputs.image }}:${{ steps.vars.outputs.tag }}"
+          digest="${{ steps.build.outputs.digest }}"
+          marker="<!-- docker-image -->"
+
+          {
+            echo "$marker"
+            echo "## Docker"
+            echo
+            echo '```sh'
+            echo "docker pull ${image}"
+            echo '```'
+            echo
+            echo "Image digest: \`${image}@${digest}\`"
+          } > /tmp/docker-section.md
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release view "$tag" --json body --jq .body > /tmp/body.md
+            if grep -qF "$marker" /tmp/body.md; then
+              sed -i "/$marker/,\$d" /tmp/body.md
+            fi
+            printf '\n' >> /tmp/body.md
+            cat /tmp/body.md /tmp/docker-section.md > /tmp/notes.md
+            gh release edit "$tag" --notes-file /tmp/notes.md
+          else
+            gh release create "$tag" --title "$tag" --notes-file /tmp/docker-section.md
+          fi
