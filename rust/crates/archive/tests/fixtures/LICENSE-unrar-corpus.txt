@@ -1,0 +1,5 @@
+Rar4.packed.rar comes from the public fuzz corpus of the unrar-rs project
+(github.com/scryer-media/rarpar, crates/unrar-rs/fuzz/corpus), a RAR 2.0 archive
+originally distributed with the unRAR sources for read testing. The UnRAR
+license permits using and handling RAR archives free of charge; it restricts
+re-creating the RAR compression algorithm, which this project does not do.

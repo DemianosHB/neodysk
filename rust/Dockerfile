@@ -36,8 +36,10 @@ RUN INFINIDYSK_VERSION="$VERSION" INFINIDYSK_COMMIT="$COMMIT" cargo build --rele
     && cp target/release/infinidysk /usr/local/bin/infinidysk
 
 # Only the binary, for the release archives (`--target binary --output type=local,dest=<dir>`).
+# The unrar-rs license file must ship with binary distributions (UnRAR restriction).
 FROM scratch AS binary
 COPY --from=build /usr/local/bin/infinidysk /infinidysk
+COPY licenses/unrar-rs-LICENSE /usr/share/doc/infinidysk/unrar-rs-LICENSE
 
 FROM ubuntu:26.04
 # The app runs as a non-root user: FUSE mounts through fusermount3 with `user_allow_other`,
@@ -53,6 +55,8 @@ RUN apt-get update \
     && chown infinidysk:infinidysk /config /mnt/infinidysk \
     && printf 'user_allow_other\n' >> /etc/fuse.conf
 COPY --from=build /usr/local/bin/infinidysk /usr/local/bin/infinidysk
+# The unrar-rs license file must ship with binary distributions (UnRAR restriction).
+COPY licenses/unrar-rs-LICENSE /usr/share/doc/infinidysk/unrar-rs-LICENSE
 # Declared after the layers above so a new commit does not rebuild them.
 ARG COMMIT=""
 ARG VERSION=""

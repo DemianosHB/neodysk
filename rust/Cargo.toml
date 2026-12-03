@@ -37,6 +37,9 @@ openidconnect = { version = "4.1.0", default-features = false }
 percent-encoding = "2.3.2"
 postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }
 quick-xml = { version = "0.42.0", features = ["encoding"] }
+# Read-only RAR extraction; crypto-rust avoids the aws-lc-rs build. The crate's
+# license file is Apache-2.0 plus the UnRAR restriction (allowed in deny.toml).
+unrar-rs = { version = "0.16.10", default-features = false, features = ["crypto-rust"] }
 quick_cache = { version = "0.7.0", default-features = false }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
 regex = "1.13.1"

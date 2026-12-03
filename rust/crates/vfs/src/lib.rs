@@ -9,6 +9,7 @@
 
 mod fence;
 mod live;
+pub mod rar;
 mod reader;
 mod scope;
 mod session;
@@ -31,11 +32,38 @@ pub use fence::{
     ArmedWrites, Publication, ReadFence, ReadLease, ReadVersion, RetiredWrites, WriteLease, Writers,
 };
 pub use infinidysk_db::ListingChange;
+pub use rar::{RarSource, RarSpec, RarState, poll_pump};
 pub use reader::{PartsReader, Reader};
 pub use session::{
     Delivery, FuseOp, FuseOps, Handle, OpInFlight, Origin, PendingOp, PendingRead, ReadHook,
     ReadStage, Request, Session, Sessions, Tracing,
 };
+
+/// A reader for `meta` over `client` with a fresh budget: for import-time checks that
+/// only read a file's head, like the signature check on a compressed archive member.
+pub fn open_with_client(meta: &FileMeta, client: &Arc<Client>) -> Result<Reader, Error> {
+    open_with_client_window(meta, client, 1 << 20)
+}
+
+/// Like [`open_with_client`], with a caller-chosen read window in bytes (benchmarks).
+pub fn open_with_client_window(
+    meta: &FileMeta,
+    client: &Arc<Client>,
+    window: u64,
+) -> Result<Reader, Error> {
+    Ok(Reader::new(
+        meta,
+        None,
+        client,
+        &Budget::new(usize::try_from(window).unwrap_or(usize::MAX)),
+        None,
+        window,
+        None,
+        None,
+        None,
+    )?
+    .into_strict())
+}
 
 /// What the kernel applied to the FUSE mount, read back after tuning; `None` where
 /// unreadable.
