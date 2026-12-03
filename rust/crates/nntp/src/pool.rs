@@ -290,9 +290,30 @@ impl Drop for Request {
 
 /// Held for exactly the life of one request; dropping it is the completion.
 struct Ticket {
+    // Before `_download`, so the count drops before the slots go to the next waiter.
+    _held: Option<Held>,
     _download: Permit,
     _load: Load,
     _busy: Load,
+}
+
+/// A permit's slots counted in its requester's [`Probe::held`] for as long as it holds
+/// them, so the count cannot drift from the permits.
+struct Held(Arc<AtomicUsize>, usize);
+
+impl Held {
+    fn count(probe: Option<&Probe>, download: &Permit) -> Option<Self> {
+        let held = probe?.held.as_ref()?;
+        let slots = download.slots();
+        held.fetch_add(slots, Ordering::Relaxed);
+        Some(Self(Arc::clone(held), slots))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::Relaxed);
+    }
 }
 
 pub(crate) struct Load(Arc<AtomicUsize>, Option<Arc<Notify>>);
@@ -522,9 +543,14 @@ impl Pool {
         self.downloads.available_permits()
     }
 
-    /// All download permits, held and free, across every pool sharing them.
+    /// Download permits in all, across every pool sharing them.
     pub(crate) fn total_permits(&self) -> usize {
         self.downloads.total_permits()
+    }
+
+    /// The budget this pool shares with the others.
+    pub(crate) const fn downloads(&self) -> &Arc<Downloads> {
+        &self.downloads
     }
 
     /// In-flight requests per mille of capacity.
@@ -605,6 +631,7 @@ impl Pool {
                 None => acquire.await,
             }
             .ok_or(Failure::Request(Error::Closed))?;
+            let held = Held::count(tag.probe.as_ref(), &download);
             tag.step(Step::Permitted { provider });
             let (tx, load, ahead, connection) = self.worker(stream, tag.fresh, deadline).await?;
             budget = budget.saturating_sub(admitted.elapsed());
@@ -614,6 +641,7 @@ impl Pool {
                 connection,
             });
             let ticket = Ticket {
+                _held: held,
                 _download: download,
                 _load: load,
                 _busy: Load::acquire(&self.busy),

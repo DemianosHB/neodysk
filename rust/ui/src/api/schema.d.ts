@@ -2710,7 +2710,7 @@ export interface components {
             name?: string | null;
             /**
              * Format: binary
-             * @description Plain or gzip, with the size limit of a queue upload.
+             * @description Plain, gzip or bzip2, with the size limit of a queue upload.
              */
             nzb: string;
             /**

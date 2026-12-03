@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 bzip2.workspace = true
 bytes.workspace = true
+encoding_rs.workspace = true
 flate2.workspace = true
 lzma-rs.workspace = true
 futures-util = { workspace = true, features = ["std"] }
