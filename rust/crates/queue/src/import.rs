@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::ops::Range;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -112,6 +112,8 @@ pub struct Progress {
     started: Instant,
     answered: AtomicU64,
     issued: AtomicU64,
+    /// Global download slots this attempt's requests hold right now.
+    held: Arc<AtomicUsize>,
     expected: AtomicU64,
     step: AtomicU8,
     /// Highest percent reported, so the shown value never goes back.
@@ -124,6 +126,7 @@ impl Default for Progress {
             started: Instant::now(),
             answered: AtomicU64::new(0),
             issued: AtomicU64::new(0),
+            held: Arc::default(),
             expected: AtomicU64::new(0),
             step: AtomicU8::new(Step::Starting as u8),
             shown: AtomicU8::new(0),
@@ -152,6 +155,12 @@ impl Progress {
         self.issued
             .load(Ordering::Relaxed)
             .saturating_sub(self.answered.load(Ordering::Relaxed))
+    }
+
+    /// Global download slots held by requests in flight; a request still waiting for a
+    /// slot holds none.
+    pub fn held(&self) -> usize {
+        self.held.load(Ordering::Relaxed)
     }
 
     fn request(&self) {
@@ -370,7 +379,7 @@ impl Job {
     /// Traces a request from now until [`Job::done`]. Its slot is taken by the transport
     /// ticket inside the client, not here, so it outlives a cancelled attempt while the
     /// request drains.
-    fn slot() -> Probe {
+    fn slot(progress: &Progress) -> Probe {
         let probe = Probe {
             trace: Some(Arc::new(Trace::new(REQUEST_EVENTS))),
             wait: None,
@@ -378,6 +387,7 @@ impl Job {
             segment: 0,
             hedge: false,
             size: 0,
+            held: Some(Arc::clone(&progress.held)),
         };
         probe.step(trace::Step::Queued);
         probe.step(trace::Step::Budgeted);
@@ -400,7 +410,7 @@ impl Job {
 impl Articles for Job {
     fn stat<'a>(&'a self, id: &'a str) -> ArticleFuture<'a, ()> {
         Box::pin(async move {
-            let probe = Self::slot();
+            let probe = Self::slot(&self.progress);
             self.progress.request();
             let found = self.client.stat(id, Workload::Queue, Some(&probe)).await;
             self.progress.answer();
@@ -419,7 +429,7 @@ impl Articles for Job {
             {
                 return Ok(data.clone());
             }
-            let probe = Self::slot();
+            let probe = Self::slot(&self.progress);
             self.progress.request();
             let body = async {
                 if let Some(body) = self.client.repaired(id, expect).await? {
@@ -455,7 +465,7 @@ impl Articles for Job {
             if self.source != Some((key.nzb, key.generation)) {
                 return Err(infinidysk_nntp::Error::NotFound);
             }
-            let probe = Self::slot();
+            let probe = Self::slot(&self.progress);
             self.progress.request();
             let body = self.client.repaired_omitted(key).await;
             self.progress.answer();
@@ -939,7 +949,7 @@ where
 async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, Error> {
     use infinidysk_nntp::Error as E;
     let expect = begin.map(Expect::at);
-    let probe = Job::slot();
+    let probe = Job::slot(&job.progress);
     // After the slot: only the requests in flight can pass the budget.
     job.charge()?;
     job.charge_declared(id)?;
@@ -975,36 +985,10 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
     }
 }
 
-/// A segment's yEnc header only: no body is decoded or kept, just its `=ybegin`/`=ypart`
-/// range (`announced`). `None` when every provider lacks it or holds it corrupt. With
-/// `begin`, an article for another part of the posted file counts as corrupt.
-async fn fetch_head(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, Error> {
-    use infinidysk_nntp::Error as E;
-    let probe = Job::slot();
-    // After the slot: only the requests in flight can pass the budget.
-    job.charge()?;
-    job.progress.request();
-    let body = job
-        .client
-        .body_head(id, Workload::Queue, Some(&probe), begin)
-        .await;
-    job.progress.answer();
-    job.done(&probe);
-    match body {
-        Ok(body) => Ok(Some(body)),
-        Err(E::NotFound) => {
-            job.missed(id);
-            Ok(None)
-        }
-        Err(E::CrcMismatch { .. } | E::Yenc(_) | E::TooLarge | E::InvalidArgument(_)) => Ok(None),
-        Err(error) => Err(Error::Retry(error)),
-    }
-}
-
 /// Whether any provider has the article; inconclusive answers are retried.
 async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
     use infinidysk_nntp::Error as E;
-    let probe = Job::slot();
+    let probe = Job::slot(&job.progress);
     let mut attempt = 0;
     let found = loop {
         job.progress.request();
