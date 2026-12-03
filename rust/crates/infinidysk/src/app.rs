@@ -305,7 +305,6 @@ pub async fn serve(
         crate::upgrade::serve_import(listener, &db, &boot.config_dir, &default_cache_dir, &cancel)
             .await
             .context("serving the C# import")?;
-    crate::upgrade::fill_handoff_jobs_migrated(&db, &boot.config_dir).await;
     if cancel.is_cancelled() {
         db.close().await;
         return Ok(Exit::Stopped);
