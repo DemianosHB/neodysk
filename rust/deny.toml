@@ -40,7 +40,7 @@ unused-allowed-license = "allow"
 crate = "unrar-rs"
 expression = "Apache-2.0"
 license-files = [
-    { path = "LICENSE", hash = "97dfd1950dfb0901afbf6e51cae496e12281e97f670fdb2a2aab3252d2561086" },
+    { path = "LICENSE", hash = 0x9fb21b36 },
 ]
 
 [licenses.private]
