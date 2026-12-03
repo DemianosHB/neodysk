@@ -81,8 +81,11 @@ impl Profile {
     }
 
     /// Health repair can ask it for a replacement.
-    // ponytail: Sportarr (own API, no download ids in history) has no repair; add a
-    // `repair::Shape` for it. (#93)
+    // ponytail: Sportarr has no repair; add a `repair::Shape` for it. (#93) Its
+    // `/api/v3/history` is Sonarr-shaped but ignores a `downloadId` filter and its import
+    // records carry no `downloadId`/`importedPath`; blocklisting is the custom
+    // `/api/blocklist` and searching is `POST /api/event/{id}/automatic-search`, so a
+    // shape needs client-side history paging plus those custom calls, not the shared one.
     #[must_use]
     pub const fn repairs(self) -> bool {
         matches!(
