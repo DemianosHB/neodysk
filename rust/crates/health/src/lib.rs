@@ -10,7 +10,7 @@ mod structure;
 pub use availability::{Availability, AvailabilityOptions, AvailabilityProgress, Evidence};
 pub use scan::{ScanOutcome, ScanProgress, ScanSummary};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,8 +21,8 @@ use futures_util::future::BoxFuture;
 use infinidysk_arr as arr;
 use infinidysk_core::{BlobId, FileMeta, ItemId, JobId, blob, media};
 use infinidysk_db::{
-    Db, Defect, FirstCheck, HealthCheck, HealthResult, HealthState, HealthStatus, Item, MediaProbe,
-    ProbeAttempt, ProbeOutcome, Recheck, Repair, now_ms,
+    Blocklisted, Db, Defect, FirstCheck, HealthCheck, HealthResult, HealthState, HealthStatus,
+    Item, MediaProbe, ProbeAttempt, ProbeOutcome, Recheck, Repair, now_ms,
 };
 use infinidysk_nntp::{Articles, Client};
 use tokio::sync::{Notify, OwnedRwLockReadGuard, watch};
@@ -58,9 +58,8 @@ const REJECT_IDS: usize = 200;
 /// Identical `action_needed` results before checks go weekly.
 const ACTION_NEEDED_SETTLE: i64 = 3;
 const RETENTION_MS: i64 = 30 * DAY_MS;
-/// Read-and-conditional-write attempts of one playback report before it gives up; the
-/// next playback reports the holes again.
-const MERGE_ATTEMPTS: u32 = 3;
+/// Tries at recording playback's holes while other writes of the same metadata win.
+const REPORT_ATTEMPTS: u32 = 4;
 /// Config key set once every enabled Arr was reconciled, so its owner backfill and link
 /// adoption ran.
 pub const BACKFILLED_KEY: &str = "reconcile.linked_at";
@@ -347,10 +346,9 @@ impl Health {
     }
 
     /// Drops the inconclusive streaks of items deleted since they were recorded. Item ids
-    /// are never reused, so a missing item is gone for good. (The blocklist marker is a
-    /// column on the item row, so deleting the item drops it with the row.)
+    /// are never reused, so a missing item is gone for good.
     async fn forget_deleted(&self) {
-        let ids: HashSet<ItemId> = self
+        let ids: Vec<ItemId> = self
             .inconclusive
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -541,33 +539,30 @@ impl Health {
 
     /// Records segments playback found `missing` or `corrupt` (flat indices across parts)
     /// as the first confirmed miss of `id`, and checks it next.
+    ///
+    /// The holes are merged into the metadata and never replace a newer write of it. If
+    /// other writes win every attempt, the miss still counts without them: the check may
+    /// then not probe those segments, and the next playback reports them again.
     pub async fn report(
         &self,
         id: ItemId,
         missing: &[usize],
         corrupt: &[usize],
     ) -> Result<(), Error> {
-        let Some((item, mut status)) = self.db.health(id).await? else {
+        let Some((item, _)) = self.db.health(id).await? else {
             return Ok(());
         };
-        // The holes merge into the newest stored metadata: the write lands only on the
-        // bytes it was computed from, so a check or another report writing meanwhile
-        // keeps its own holes, and a conflict re-reads and retries.
-        for _ in 0..MERGE_ATTEMPTS {
-            let Some((blob_id, generation, mut meta)) = self.meta_generation(&item).await? else {
-                break;
-            };
-            if !check::mark(&mut meta, missing, corrupt) {
-                break;
-            }
-            if self
-                .db
-                .update_blob_if(blob_id, generation, &blob::encode_meta(&meta)?)
-                .await?
-            {
-                break;
-            }
+        let read = self.meta_generation(&item).await?;
+        if !self.save_holes(&item, read, missing, corrupt).await? {
+            // ponytail: after REPORT_ATTEMPTS lost writes the holes are dropped and the item
+            // is still marked suspect. Upgrade: retry later from a fresh read, or keep holes
+            // outside the metadata blob so they need no generation-checked write.
+            tracing::warn!(item = %item.id, path = %item.path, reason = "its stored metadata kept changing", "could not record the segments playback found damaged");
         }
+        // Read after the holes are saved, which a check may have delayed.
+        let Some((_, mut status)) = self.db.health(id).await? else {
+            return Ok(());
+        };
         if matches!(
             status.state,
             HealthState::Unchecked | HealthState::Healthy | HealthState::Degraded
@@ -590,6 +585,37 @@ impl Health {
             self.wake.notify_one();
         }
         Ok(())
+    }
+
+    /// Adds holes to the metadata `read` from `item`, writing only over the bytes they
+    /// were added to and reading again when another write got there first. `false` when
+    /// every attempt lost.
+    async fn save_holes(
+        &self,
+        item: &Item,
+        mut read: Option<(BlobId, i64, FileMeta)>,
+        missing: &[usize],
+        corrupt: &[usize],
+    ) -> Result<bool, Error> {
+        for attempt in 1..=REPORT_ATTEMPTS {
+            let Some((blob_id, generation, mut meta)) = read else {
+                return Ok(true);
+            };
+            if !check::mark(&mut meta, missing, corrupt)
+                || self
+                    .db
+                    .update_blob_if(blob_id, generation, &blob::encode_meta(&meta)?)
+                    .await?
+            {
+                return Ok(true);
+            }
+            // A failed read after the last lost write must not skip the caller's fallback.
+            if attempt == REPORT_ATTEMPTS {
+                break;
+            }
+            read = self.meta_generation(item).await?;
+        }
+        Ok(false)
     }
 
     async fn check(
@@ -882,7 +908,8 @@ impl Health {
         Ok(if settled { 7 * DAY_MS } else { DAY_MS })
     }
 
-    /// One step of §7.1 for a `repairing` file.
+    /// One step of §7.1 for a `repairing` file. `status` may be older than a reset of the
+    /// file, so its blocklist marker is never written back; see [`Db::set_blocklisted`].
     async fn repair(
         &self,
         item: &Item,
@@ -1005,27 +1032,42 @@ impl Health {
             return Ok(());
         }
         let job_id = job.map(|j| j.to_string());
-        // A previous attempt already blocklisted: resume from its grab id instead of
-        // blocklisting again. The marker is a column on the item, so a restart keeps it.
-        let mut resume = self
-            .db
-            .search_marker(item.id)
-            .await?
-            .and_then(|(id, since)| (id == arr.id).then_some(since));
-        let replaced = arr::replace(
-            &self.http,
-            &arr,
-            job_id.as_deref(),
-            &owner,
-            self.arr_wait,
-            &mut resume,
-        );
-        let replaced = self.released(writing, replaced).await;
-        if let Some(since) = resume {
-            self.db
-                .set_search_marker(item.id, Some((arr.id, since)))
+        let resume = status
+            .blocklisted
+            .and_then(|b| (b.arr == arr.id).then_some(b.since));
+        let mut stored = Ok(false);
+        let replaced = self
+            .released(writing, async {
+                let replacement = arr::Replacement::open(
+                    &self.http,
+                    &arr,
+                    job_id.as_deref(),
+                    &owner,
+                    self.arr_wait,
+                )
                 .await?;
-        }
+                let since = match replacement.blocklist(resume).await? {
+                    arr::Blocklist::Replacing => return Ok(()),
+                    arr::Blocklist::Blocklisted { since } => Some(since),
+                    arr::Blocklist::Search => None,
+                };
+                if since != resume {
+                    // Stored before the wait, so a restart during it does not blocklist again.
+                    // The permit is held for this write only. A publish or patch eviction
+                    // since `status` was read has reset the repair; the write then stores
+                    // nothing, so the reset stands.
+                    let marker = since.map(|since| Blocklisted { arr: arr.id, since });
+                    let _writing = self.db.write_permit().await;
+                    stored = self.db.set_blocklisted(item.id, marker).await;
+                    if stored.is_err() {
+                        // Returned below, before the result counts.
+                        return Ok(());
+                    }
+                }
+                replacement.finish(since).await
+            })
+            .await;
+        stored?;
         match replaced {
             Ok(()) => {
                 self.reject(item, &job_name).await?;
@@ -1047,7 +1089,6 @@ impl Health {
                     ..status
                 };
                 self.db.set_health(item.id, &next, status.recheck).await?;
-                self.db.set_search_marker(item.id, None).await?;
                 Ok(())
             }
             Err(error) => {
@@ -1107,7 +1148,6 @@ impl Health {
             ..status
         };
         self.db.set_health(item.id, &next, status.recheck).await?;
-        self.db.set_search_marker(item.id, None).await?;
         Ok(())
     }
 
@@ -1637,11 +1677,6 @@ mod tests {
         let health = Health::new(db, Arc::new(Client::new([])), arr, settings).unwrap();
         for id in [kept.id, gone.id] {
             health.inconclusive.lock().unwrap().insert(id, 1);
-            health
-                .db
-                .set_search_marker(id, Some((uuid::Uuid::nil(), 0)))
-                .await
-                .unwrap();
         }
 
         health.forget_deleted().await;
@@ -1654,16 +1689,6 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(inconclusive, [kept.id]);
-        assert_eq!(
-            health.db.search_marker(kept.id).await.unwrap(),
-            Some((uuid::Uuid::nil(), 0)),
-            "a live repair marker stays"
-        );
-        assert_eq!(
-            health.db.search_marker(gone.id).await.unwrap(),
-            None,
-            "deleting the item drops its marker"
-        );
         assert!(!health.request_analysis(gone.id).await.unwrap());
         assert!(health.request_analysis(kept.id).await.unwrap());
     }
@@ -1675,5 +1700,59 @@ mod tests {
         assert!((9 * DAY_MS..=11 * DAY_MS).contains(&next));
         assert!(cadence(0, now) - now <= CADENCE_CAP_MS * 11 / 10);
         assert!(cadence(now, now) - now >= HOUR_MS * 9 / 10);
+    }
+
+    #[tokio::test]
+    async fn a_playback_report_keeps_holes_a_check_saved_after_the_report_read() {
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+        let mut item = Item::child(&content, "a.mkv", ItemKind::NzbFile).unwrap();
+        let blob_id = BlobId::new();
+        item.meta_blob = Some(blob_id);
+        let segment = infinidysk_core::Segment {
+            id: "a@loopback".into(),
+            size: 1,
+            fallbacks: Vec::new(),
+        };
+        let meta = FileMeta::Nzb(infinidysk_core::NzbFile {
+            segments: infinidysk_core::Segments {
+                items: vec![segment; 3],
+                sizes_trusted: true,
+                missing: Vec::new(),
+                corrupt: Vec::new(),
+            },
+            proof: None,
+        });
+        let encoded = blob::encode_meta(&meta).unwrap();
+        db.insert(std::slice::from_ref(&item), &[(blob_id, &encoded)])
+            .await
+            .unwrap();
+        let (_arr, arr) = watch::channel(Vec::new());
+        let (_settings, settings) = watch::channel(Settings::default());
+        let health = Health::new(db.clone(), Arc::new(Client::new([])), arr, settings).unwrap();
+
+        let report_read = health.meta_generation(&item).await.unwrap();
+        // A check saves its own hole between the report's read and its write.
+        let (_, generation, mut checked) = health.meta_generation(&item).await.unwrap().unwrap();
+        assert!(check::mark(&mut checked, &[0], &[]));
+        let checked = blob::encode_meta(&checked).unwrap();
+        assert!(
+            db.update_blob_if(blob_id, generation, &checked)
+                .await
+                .unwrap()
+        );
+        assert!(
+            health
+                .save_holes(&item, report_read, &[1], &[2])
+                .await
+                .unwrap()
+        );
+
+        let (_, _, FileMeta::Nzb(saved)) = health.meta_generation(&item).await.unwrap().unwrap()
+        else {
+            panic!("a plain file")
+        };
+        assert_eq!(saved.segments.missing, [0, 1]);
+        assert_eq!(saved.segments.corrupt, [2]);
     }
 }
