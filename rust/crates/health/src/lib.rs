@@ -60,6 +60,11 @@ const ACTION_NEEDED_SETTLE: i64 = 3;
 const RETENTION_MS: i64 = 30 * DAY_MS;
 /// Tries at recording playback's holes while other writes of the same metadata win.
 const REPORT_ATTEMPTS: u32 = 4;
+/// Rounds of saving holes from a fresh read when every write of a round lost to a newer
+/// metadata write.
+const REPORT_ROUNDS: u32 = 2;
+/// Pause between those rounds, so the competing writer can finish.
+const REPORT_ROUND_PAUSE: Duration = Duration::from_millis(250);
 /// Config key set once every enabled Arr was reconciled, so its owner backfill and link
 /// adoption ran.
 pub const BACKFILLED_KEY: &str = "reconcile.linked_at";
@@ -552,11 +557,18 @@ impl Health {
         let Some((item, _)) = self.db.health(id).await? else {
             return Ok(());
         };
-        let read = self.meta_generation(&item).await?;
-        if !self.save_holes(&item, read, missing, corrupt).await? {
-            // ponytail: after REPORT_ATTEMPTS lost writes the holes are dropped and the item
-            // is still marked suspect. Upgrade: retry later from a fresh read, or keep holes
-            // outside the metadata blob so they need no generation-checked write.
+        let mut saved = false;
+        for round in 1..=REPORT_ROUNDS {
+            let read = self.meta_generation(&item).await?;
+            if self.save_holes(&item, read, missing, corrupt).await? {
+                saved = true;
+                break;
+            }
+            if round < REPORT_ROUNDS {
+                tokio::time::sleep(REPORT_ROUND_PAUSE).await;
+            }
+        }
+        if !saved {
             tracing::warn!(item = %item.id, path = %item.path, reason = "its stored metadata kept changing", "could not record the segments playback found damaged");
         }
         // Read after the holes are saved, which a check may have delayed.
