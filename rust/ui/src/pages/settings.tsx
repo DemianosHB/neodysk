@@ -46,6 +46,7 @@ import { Slider } from "@/components/ui/slider";
 import { TagInput } from "@/components/ui/tag-input";
 import {
   choiceCard,
+  ConfirmButton,
   DiscardDialog,
   Failure,
   Field,
@@ -1233,6 +1234,32 @@ export function Settings() {
                     onChange={(password) => patch("webdav", { password })}
                   />
                 </SettingsPanel>
+                <SettingsPanel title="Read-only login">
+                  <Field
+                    id="dav-ro-user"
+                    layout="row"
+                    label={label("Username", "webdav.read_only_user")}
+                    hint="A second WebDAV login that can browse and stream but never upload or delete. Empty turns it off."
+                    error={invalid("webdav.read_only_user")}
+                  >
+                    <Input
+                      id="dav-ro-user"
+                      autoComplete="off"
+                      disabled={locked("webdav.read_only_user")}
+                      value={draft.webdav.read_only_user}
+                      onChange={(e) => patch("webdav", { read_only_user: e.target.value })}
+                    />
+                  </Field>
+                  <SecretField
+                    id="dav-ro-password"
+                    label="Password"
+                    value={draft.webdav.read_only_password}
+                    locked={locked("webdav.read_only_password")}
+                    noAutofill
+                    error={invalid("webdav.read_only_password")}
+                    onChange={(read_only_password) => patch("webdav", { read_only_password })}
+                  />
+                </SettingsPanel>
                 <SettingsPanel title="Download links">
                   <SecretField
                     id="dav-download-key"
@@ -1436,6 +1463,11 @@ export function Settings() {
                   </div>
                   <Password />
                 </SettingsPanel>
+                {auth.data?.role === "admin" && (
+                  <SettingsPanel title="Users">
+                    <UsersPanel />
+                  </SettingsPanel>
+                )}
                 <SettingsPanel title="Single sign-on">
                   <Field
                     id="oidc-display-name"
@@ -1532,6 +1564,35 @@ export function Settings() {
                       disabled={locked("auth.oidc.username_claim")}
                       value={draft.auth.oidc.username_claim}
                       onChange={(e) => oidc({ username_claim: e.target.value })}
+                    />
+                  </Field>
+                  <Field
+                    id="oidc-role-claim"
+                    label={label("Role claim", "auth.oidc.role_claim")}
+                    hint="ID-token claim that decides the role: a string or a list of strings. Empty signs everyone in read-only."
+                    error={invalid("auth.oidc.role_claim")}
+                  >
+                    <Input
+                      id="oidc-role-claim"
+                      className="font-mono"
+                      placeholder="roles"
+                      disabled={locked("auth.oidc.role_claim")}
+                      value={draft.auth.oidc.role_claim}
+                      onChange={(e) => oidc({ role_claim: e.target.value })}
+                    />
+                  </Field>
+                  <Field
+                    id="oidc-admin-role"
+                    label={label("Admin role", "auth.oidc.admin_role")}
+                    hint="The role claim value that signs in as admin; any other value is read-only."
+                    error={invalid("auth.oidc.admin_role")}
+                  >
+                    <Input
+                      id="oidc-admin-role"
+                      className="font-mono"
+                      disabled={locked("auth.oidc.admin_role")}
+                      value={draft.auth.oidc.admin_role}
+                      onChange={(e) => oidc({ admin_role: e.target.value })}
                     />
                   </Field>
                   {auth.data?.account && (
@@ -1876,6 +1937,103 @@ function Password() {
         </DialogContent>
       </Dialog>
       {guard.dialog}
+    </div>
+  );
+}
+
+/** The sign-in accounts and their roles. Admin-only: read-only accounts cannot list or change users. */
+function UsersPanel() {
+  const client = useQueryClient();
+  const users = useQuery({
+    queryKey: ["auth", "users"],
+    queryFn: () => body(api.GET("/api/v1/auth/users")),
+  });
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const invalidate = () => void client.invalidateQueries({ queryKey: ["auth", "users"] });
+  const add = useMutation({
+    mutationFn: () => body(api.POST("/api/v1/auth/users", { body: { username, password } })),
+    onSuccess: () => {
+      setUsername("");
+      setPassword("");
+      toast.success("Read-only account created");
+      invalidate();
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (name: string) =>
+      body(api.DELETE("/api/v1/auth/users/{username}", { params: { path: { username: name } } })),
+    onSuccess: () => {
+      toast.success("Account deleted; its sessions end");
+      invalidate();
+    },
+  });
+  return (
+    <div className="space-y-4">
+      {users.isPending && <Loading />}
+      {users.isError && <Failure error={users.error} />}
+      {users.data && (
+        <ul className="divide-border divide-y">
+          {users.data.map((u) => (
+            <li key={u.username} className="flex items-center gap-3 py-2">
+              <span className="min-w-0 flex-1 truncate font-mono text-sm">{u.username}</span>
+              <Badge variant={u.role === "admin" ? "default" : "secondary"}>{u.role === "admin" ? "Admin" : "Read-only"}</Badge>
+              {u.role !== "admin" && (
+                <ConfirmButton
+                  label={`Delete ${u.username}`}
+                  icon={<Trash2 />}
+                  variant="destructive"
+                  size="icon-sm"
+                  title={`Delete ${u.username}?`}
+                  message="Its sessions end immediately; it cannot be undone."
+                  confirm="Delete"
+                  onConfirm={() => remove.mutate(u.username)}
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]"
+        onSubmit={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          add.mutate();
+        }}
+      >
+        <Field id="new-user-name" label="New read-only user">
+          <Input
+            id="new-user-name"
+            autoComplete="off"
+            required
+            placeholder="Username"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+          />
+        </Field>
+        <Field id="new-user-password" label="Password" hint="At least 8 characters.">
+          <Input
+            id="new-user-password"
+            type="password"
+            autoComplete="new-password"
+            minLength={8}
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </Field>
+        <div className="flex items-end">
+          <Button type="submit" variant="outline" disabled={add.isPending}>
+            {add.isPending ? <Loader2 className="animate-spin" /> : <Plus />}
+            Add read-only user
+          </Button>
+        </div>
+      </form>
+      {(add.isError || remove.isError) && <Failure error={(add.error ?? remove.error) as Error} />}
+      <p className="text-muted-foreground text-xs">
+        Read-only accounts browse the UI and stream over WebDAV, but cannot change settings, the queue, health or users.
+      </p>
     </div>
   );
 }
