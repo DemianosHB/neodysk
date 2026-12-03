@@ -113,6 +113,8 @@ The [GitHub wiki](https://github.com/DemianosHB/neodysk/wiki) holds the user and
 | Page | Content |
 |---|---|
 | [Quick start](https://github.com/DemianosHB/neodysk/wiki/Quick-Start) | Docker install, first run, providers, Arr apps |
+| [Connect Arr apps](https://github.com/DemianosHB/neodysk/wiki/Connect-Arr-Apps) | Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks |
+| [Stremio addons](https://github.com/DemianosHB/neodysk/wiki/Stremio-Addons) | Nuvio, Streamio, AiOstreams via the search-profile addon manifest |
 | [Configuration](https://github.com/DemianosHB/neodysk/wiki/Configuration) | Config directory, env vars, providers, proxy, experiments |
 | [Features](https://github.com/DemianosHB/neodysk/wiki/Features) | What the fork adds on top of upstream 2.x |
 | [Fork vs upstream](https://github.com/DemianosHB/neodysk/wiki/Fork-vs-Upstream) | Feature comparison, images, branches |
