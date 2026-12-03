@@ -339,14 +339,32 @@ fn redact(text: &str, url: &str) -> String {
                 out = out
                     .replace(&format!(":{p}@"), &format!(":{MASK}@"))
                     .replace(&format!("={p}"), &format!("={MASK}"));
-                // ponytail: a bare short password is left alone, replacing it would
-                // garble the message; sqlx quotes it only inside the URL. (#96)
-                if p.len() >= 8 {
-                    out = out.replace(p, MASK);
-                }
+                out = mask_standalone(&out, p);
             }
         }
     }
+    out
+}
+
+/// Replaces standalone occurrences of `p` — not ones inside a longer word — so a short
+/// password is masked too without garbling text that merely contains it.
+fn mask_standalone(text: &str, p: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(p) {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + p.len()..].chars().next();
+        let standalone = before.is_none_or(|c| !c.is_alphanumeric())
+            && after.is_none_or(|c| !c.is_alphanumeric());
+        out.push_str(&rest[..at]);
+        if standalone {
+            out.push_str(MASK);
+        } else {
+            out.push_str(p);
+        }
+        rest = &rest[at + p.len()..];
+    }
+    out.push_str(rest);
     out
 }
 
@@ -1386,6 +1404,29 @@ mod tests {
     fn owner() -> (u32, u32) {
         let meta = fs::metadata(std::env::temp_dir()).expect("temp dir");
         (meta.uid(), meta.gid())
+    }
+
+    #[test]
+    fn redact_masks_url_and_password_in_all_positions() {
+        let url = "postgres://user:secret-pw@host:5432/db";
+        let text = format!("connect to {url} failed: :secret-pw@ and =secret-pw and secret-pw end");
+        let out = redact(&text, url);
+        assert!(!out.contains("secret-pw"), "{out}");
+        assert!(out.contains(MASK), "{out}");
+    }
+
+    #[test]
+    fn redact_masks_short_standalone_password_without_garbling_words() {
+        let url = "postgres://user:abc@host/db";
+        let out = redact("auth failed for abc, abcdef stays", url);
+        assert_eq!(out, format!("auth failed for {MASK}, abcdef stays"));
+    }
+
+    #[test]
+    fn redact_masks_percent_decoded_password() {
+        let url = "postgres://user:p%40ss@host/db";
+        let out = redact("leaked p@ss here", url);
+        assert_eq!(out, format!("leaked {MASK} here"));
     }
 
     fn cutover() -> BootFile {
