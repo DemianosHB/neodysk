@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.0.4](https://github.com/DemianosHB/neodysk/compare/v2.0.3...v2.0.4) (2026-12-03)
+
+
+### Features
+
+* **archive:** stream packed RAR members via unrar-rs ([#190](https://github.com/DemianosHB/neodysk/issues/190), part 3) ([#235](https://github.com/DemianosHB/neodysk/issues/235)) ([55e5591](https://github.com/DemianosHB/neodysk/commit/55e5591452dae264175b2ad543a46585ae0cc590))
+* **archive:** stream ZIP releases with stored or deflate-compressed members directly ([#232](https://github.com/DemianosHB/neodysk/issues/232)) ([d75ff66](https://github.com/DemianosHB/neodysk/commit/d75ff6661eca785534b07de044d3e697d01a71a4))
+* **play:** stream archive-packed releases directly when header inspection fits the play budget ([#229](https://github.com/DemianosHB/neodysk/issues/229)) ([808e9eb](https://github.com/DemianosHB/neodysk/commit/808e9eb0a0b05f8f7efb031418585ee2b3895459))
+
+
+### Bug Fixes
+
+* **stream:** heal an untrusted layout from a provider quorum's posted geometry ([#234](https://github.com/DemianosHB/neodysk/issues/234)) ([dbd1aa3](https://github.com/DemianosHB/neodysk/commit/dbd1aa3f52e00742ff88834c60590e3bc28a2ac1))
+* **ui:** make "Add webhook" work on plain-HTTP LAN addresses ([#231](https://github.com/DemianosHB/neodysk/issues/231)) ([4cce05d](https://github.com/DemianosHB/neodysk/commit/4cce05d36330f8254e4eb84d88dfaf6bf7166360))
+
 ## [2.0.3](https://github.com/DemianosHB/neodysk/compare/v2.0.2...v2.0.3) (2026-12-02)
 
 
