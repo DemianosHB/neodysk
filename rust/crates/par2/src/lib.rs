@@ -15,7 +15,7 @@ mod repair;
 mod verify;
 
 pub use plan::{RepairSet, Source};
-pub use repair::{Error, Input, Rank, Recovered, Recovery, Repair};
+pub use repair::{Error, Input, MAX_PADDING_BYTES, Rank, Recovered, Recovery, Repair};
 pub use verify::{Verified, Verifier};
 
 const MAGIC: &[u8; 8] = b"PAR2\0PKT";

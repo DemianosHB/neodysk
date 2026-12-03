@@ -106,11 +106,12 @@ async fn run(
             .iter()
             .filter(|source| source.file.length == 0)
         {
-            Verifier::new(
+            Verifier::with_padding_budget(
                 0,
                 source.file.hash,
                 set.slice_size() as u64,
                 &source.file.slices,
+                limits.padding_bytes,
             )?
             .finish(|| cancel.is_cancelled())?;
         }
@@ -308,12 +309,13 @@ async fn run(
         };
         drop(rank);
         budget.limits.memory_bytes += rank_bytes;
-        let mut solver = Repair::new(
+        let mut solver = Repair::with_padding_budget(
             set.slice_size(),
             inputs,
             &missing,
             recovery,
             budget.limits.memory_bytes,
+            limits.padding_bytes,
             || cancel.is_cancelled(),
         )?;
         budget.metadata(solver.workspace_bytes())?;
@@ -349,11 +351,12 @@ async fn run(
     let mut verified_bytes = 0;
     for source in set.sources() {
         let file = &source.file;
-        let mut verifier = Verifier::new(
+        let mut verifier = Verifier::with_padding_budget(
             file.length,
             file.hash,
             set.slice_size() as u64,
             &file.slices,
+            limits.padding_bytes,
         )?;
         if source.slices.is_empty() && file.length > 0 {
             let layout = layouts

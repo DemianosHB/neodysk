@@ -129,7 +129,12 @@ fn adoptable<'a>(
     imports
         .iter()
         .filter_map(|import| {
-            let file_id = *library.get(import.imported.as_str())?;
+            // A file renamed since import is found by the Arr file id the history named.
+            let file_id = library.get(import.imported.as_str()).copied().or_else(|| {
+                import
+                    .file_id
+                    .filter(|id| files.iter().any(|f| f.id == *id))
+            })?;
             let job = Uuid::parse_str(&import.download_id).ok().map(JobId);
             (!imported_elsewhere(importers, file_id, job)).then_some((import, file_id, job))
         })
@@ -318,8 +323,7 @@ impl Discovery {
     /// recorded, or whose webhook we missed, from its import history; returns how many.
     /// The item's job must be the download imported, unless the item predates job
     /// records; a file the history shows another download imported is not adopted.
-    /// ponytail: files renamed since import are skipped; following the
-    /// history's rename events would adopt them too. (#96)
+    /// Files renamed since import are adopted too, matched by the Arr file id.
     async fn backfill_owners(
         &self,
         arr: &Arr,
@@ -346,7 +350,11 @@ impl Discovery {
                 {
                     break;
                 }
-                db.record_owner(arr.id, item.id, Some(file_id), &import.imported, job)
+                let path = files
+                    .iter()
+                    .find(|f| f.id == file_id)
+                    .map_or(import.imported.as_str(), |f| f.path.as_str());
+                db.record_owner(arr.id, item.id, Some(file_id), path, job)
                     .await
                     .map_err(|e| e.to_string())?;
                 owned_items.insert(item.id);
@@ -649,6 +657,33 @@ mod tests {
         );
         // Records of other files, such as the rest of a pack, do not count.
         assert!(!imported_elsewhere(&by_file, 8, Some(ours)));
+    }
+
+    /// A file renamed since import is adoptable by the Arr file id the history named.
+    #[test]
+    fn a_renamed_file_is_adoptable_by_its_history_file_id() {
+        let job = JobId(Uuid::new_v4());
+        let import = Import {
+            download_id: job.0.to_string(),
+            dropped: "/dl/a.mkv".to_owned(),
+            imported: "/lib/old-name.mkv".to_owned(),
+            file_id: Some(7),
+        };
+        let files = [LibraryFile {
+            id: 7,
+            path: "/lib/new-name.mkv".to_owned(),
+        }];
+        let history = [import];
+        let found = adoptable(&history, &files, &HashMap::new());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1, 7);
+        assert_eq!(found[0].2, Some(job));
+        // A history file id the library does not hold is not adopted.
+        let other = [Import {
+            file_id: Some(8),
+            ..history[0].clone()
+        }];
+        assert_eq!(adoptable(&other, &files, &HashMap::new()), []);
     }
 
     /// Our item at `/lib/2.mkv` was file 2; the Arr now holds file 9 there.

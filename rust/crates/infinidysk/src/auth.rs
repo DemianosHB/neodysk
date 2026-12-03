@@ -110,6 +110,8 @@ pub enum LoadError {
     Db(#[from] infinidysk_db::Error),
     #[error("building the SSO HTTP client failed")]
     Http(#[from] reqwest::Error),
+    #[error("invalid admin credentials in the environment: {0}")]
+    Env(String),
 }
 
 pub struct Auth {
@@ -148,7 +150,7 @@ impl Auth {
                 "admin authentication is not required for every client"
             );
         }
-        Ok(Self {
+        let auth = Self {
             db,
             config,
             admin: RwLock::new(admin),
@@ -156,7 +158,50 @@ impl Auth {
             hashing: Semaphore::new(1),
             throttle: Mutex::new(LoginThrottle::default()),
             sso: crate::oidc::Sso::new()?,
-        })
+        };
+        auth.provision_admin_from_env().await?;
+        Ok(auth)
+    }
+
+    /// Creates the admin account from `INFINIDYSK_ADMIN_USERNAME` and
+    /// `INFINIDYSK_ADMIN_PASSWORD` when no admin exists yet, so an exposed fresh install
+    /// cannot be claimed by whoever reaches it first.
+    async fn provision_admin_from_env(&self) -> Result<(), LoadError> {
+        let username = std::env::var("INFINIDYSK_ADMIN_USERNAME").ok();
+        let password = std::env::var("INFINIDYSK_ADMIN_PASSWORD").ok();
+        match (username, password) {
+            (Some(username), Some(password)) => {
+                if self.admin.read().await.is_some() {
+                    tracing::warn!(
+                        "INFINIDYSK_ADMIN_USERNAME is set but an admin account already exists; ignoring it"
+                    );
+                    return Ok(());
+                }
+                if let Err(Fail::Bad(msg)) = check(&username, &password) {
+                    return Err(LoadError::Env(msg.to_string()));
+                }
+                let hash = self
+                    .hash(password)
+                    .await
+                    .map_err(|_| LoadError::Env("password hashing failed".to_owned()))?;
+                if !self.db.create_admin(&username, &hash).await? {
+                    return Ok(());
+                }
+                *self.admin.write().await = Some(Account {
+                    username,
+                    hash,
+                    role: Role::Admin,
+                });
+                tracing::info!("created the admin account from the environment");
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                tracing::warn!(
+                    "INFINIDYSK_ADMIN_USERNAME and INFINIDYSK_ADMIN_PASSWORD must be set together; ignoring them"
+                );
+            }
+            (None, None) => {}
+        }
+        Ok(())
     }
 
     /// Reloads the additional accounts from the store after a change.
@@ -601,9 +646,9 @@ async fn sso_on(auth: &Auth) -> bool {
     auth.config.read().await.settings().auth.oidc.enabled()
 }
 
-/// Creates the admin account and signs in; only while none exists.
-// ponytail: whoever reaches a fresh install first claims it; an env-provisioned admin is
-// the upgrade path if exposed first runs become a problem. (#96)
+/// Creates the admin account and signs in; only while none exists. On a fresh install,
+/// `INFINIDYSK_ADMIN_USERNAME`/`INFINIDYSK_ADMIN_PASSWORD` can provision the admin at boot
+/// instead, so an exposed first run is not claimed by whoever reaches it first.
 #[utoipa::path(post, path = "/api/v1/auth/setup", tag = "auth", security(()), request_body = Login,
     responses(
         (status = 204, description = "Signed in; sets the session cookie"),

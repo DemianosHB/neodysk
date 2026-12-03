@@ -294,7 +294,7 @@ impl Endpoint {
         self.port
     }
 
-    pub(crate) const fn usage(&self) -> Option<&Arc<Usage>> {
+    pub const fn usage(&self) -> Option<&Arc<Usage>> {
         self.usage.as_ref()
     }
 

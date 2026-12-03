@@ -14,10 +14,9 @@ const NOTES: &str = "release-notes.build.md";
 fn main() -> Result<(), Box<dyn Error>> {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let dist = manifest.join("../../ui/dist");
-    // ponytail: writes into the gitignored source tree so the embed path stays fixed; a Vite
+    // Writes into the gitignored source tree so the embed path stays fixed; a Vite
     // build replaces the placeholder. Watching a missing path would rerun this every build.
-    // (rust-embed only accepts a literal `#[folder]`, so an OUT_DIR embed is not available;
-    // tracked in neodysk#96.)
+    // (rust-embed only accepts a literal `#[folder]`, so an OUT_DIR embed is not available.)
     fs::create_dir_all(&dist)?;
     let index = dist.join("index.html");
     if !index.is_file() {

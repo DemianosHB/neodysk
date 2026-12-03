@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::hash::RandomState;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob};
@@ -224,7 +224,7 @@ struct Opening {
 pub struct Vfs {
     db: Db,
     client: Arc<Client>,
-    budget: Budget,
+    budget: RwLock<Budget>,
     cache: Option<Arc<Cache>>,
     report: Option<FaultReport>,
     fences: fence::Fences,
@@ -306,7 +306,7 @@ impl Vfs {
         Self {
             db,
             client,
-            budget,
+            budget: RwLock::new(budget),
             cache: None,
             report: None,
             fences: fence::Fences::default(),
@@ -457,8 +457,16 @@ impl Vfs {
     }
 
     /// Decoded bytes all readers may hold together.
-    pub const fn budget(&self) -> &Budget {
-        &self.budget
+    pub fn budget(&self) -> Budget {
+        self.budget
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Resizes the shared read-ahead budget; readers already open keep their own copy.
+    pub fn set_budget(&self, bytes: usize) {
+        *self.budget.write().unwrap_or_else(PoisonError::into_inner) = Budget::new(bytes);
     }
 
     pub const fn db(&self) -> &Db {
@@ -760,7 +768,7 @@ impl Vfs {
                     db: self.db.clone(),
                     item: current,
                     client: Arc::clone(&self.client),
-                    budget: self.budget.clone(),
+                    budget: self.budget(),
                     cache: self.cache.clone(),
                     read_ahead: self.read_ahead.load(Ordering::Relaxed),
                     read_ahead_repair: {
@@ -798,7 +806,7 @@ impl Vfs {
             db: self.db.clone(),
             item,
             client: Arc::clone(&self.client),
-            budget: self.budget.clone(),
+            budget: self.budget(),
             cache: self.cache.clone(),
             read_ahead: 0,
             read_ahead_repair: None,
@@ -829,18 +837,11 @@ impl Vfs {
 
     /// Like [`open_analysis`](Self::open_analysis), but uncached, for a file not stored yet.
     pub fn open_meta(&self, meta: &FileMeta) -> Result<Reader, Error> {
-        Ok(Reader::new(
-            meta,
-            None,
-            &self.client,
-            &self.budget,
-            None,
-            0,
-            None,
-            None,
-            None,
-        )?
-        .into_strict())
+        let budget = self.budget();
+        Ok(
+            Reader::new(meta, None, &self.client, &budget, None, 0, None, None, None)?
+                .into_strict(),
+        )
     }
 
     /// Opens a file that is not in the tree — e.g. a play candidate streamed straight from
@@ -876,7 +877,7 @@ impl Vfs {
             db: self.db.clone(),
             item,
             client: Arc::clone(&self.client),
-            budget: self.budget.clone(),
+            budget: self.budget(),
             cache: self.cache.clone(),
             read_ahead: self.read_ahead.load(Ordering::Relaxed),
             read_ahead_repair: {
