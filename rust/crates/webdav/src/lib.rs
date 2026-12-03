@@ -1,8 +1,9 @@
 //! `WebDAV` over the virtual tree, plus `/view/<path>` downloads keyed by query string.
 //!
 //! Read-only except `/nzbs/<category>/<file>`, where `PUT` queues an NZB and `DELETE`
-//! drops a queued one. Links under `/completed-symlinks` appear as `<name>.rclonelink`
-//! files whose body is the link target.
+//! drops a queued one — and only for the admin credential; the optional read-only
+//! credential gets 403 on mutating methods. Links under `/completed-symlinks` appear as
+//! `<name>.rclonelink` files whose body is the link target.
 
 mod body;
 
@@ -55,13 +56,32 @@ const PATH: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
+/// One Basic credential.
+pub struct Credential {
+    pub user: String,
+    pub password: String,
+}
+
+/// The credentials accepted on the router.
+pub struct Basic {
+    pub admin: Credential,
+    /// Also accepted, but only for the read methods (`OPTIONS`, `PROPFIND`, `GET`, `HEAD`).
+    pub read_only: Option<Credential>,
+}
+
 pub enum Auth {
     /// HTTP Basic with these credentials.
-    Basic {
-        user: String,
-        password: String,
-    },
+    Basic(Basic),
     Disabled,
+}
+
+/// What a request's credentials grant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clearance {
+    /// Every method, including `PUT`/`DELETE`.
+    Admin,
+    /// Read methods only; mutating methods get 403.
+    ReadOnly,
 }
 
 pub struct WebDav {
@@ -289,16 +309,24 @@ async fn view(
 }
 
 async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
-    if !authorized(&dav.access().auth, request.headers()) {
+    let Some(clearance) = authorized(&dav.access().auth, request.headers()) else {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Basic realm=\"infinidysk\"")],
         )
             .into_response();
-    }
+    };
     let Some(path) = decode(request.uri().path()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
+    if clearance == Clearance::ReadOnly
+        && !matches!(
+            request.method().as_str(),
+            "OPTIONS" | "PROPFIND" | "GET" | "HEAD"
+        )
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let path = normalize(&path);
     let method = request.method().clone();
     let result = match method.as_str() {
@@ -427,30 +455,40 @@ fn failed(error: &infinidysk_vfs::Error) -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
-/// Whether `headers` carry the credentials `auth` asks for.
-pub fn authorized(auth: &Auth, headers: &HeaderMap) -> bool {
-    let Auth::Basic { user, password } = auth else {
-        return true;
+/// Whether `headers` carry one of `auth`'s credentials, and the clearance it grants.
+pub fn authorized(auth: &Auth, headers: &HeaderMap) -> Option<Clearance> {
+    let Auth::Basic(basic) = auth else {
+        return Some(Clearance::Admin);
     };
-    let Some(encoded) = headers
+    let (user, password) = basic_credentials(headers)?;
+    if matches(&basic.admin, &user, &password) {
+        return Some(Clearance::Admin);
+    }
+    if let Some(read_only) = &basic.read_only
+        && matches(read_only, &user, &password)
+    {
+        return Some(Clearance::ReadOnly);
+    }
+    None
+}
+
+/// The `Authorization: Basic …` credentials of `headers` as `(user, password)`.
+fn basic_credentials(headers: &HeaderMap) -> Option<(Vec<u8>, Vec<u8>)> {
+    let encoded = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
-        .map(|(_, rest)| rest.trim())
-    else {
-        return false;
-    };
-    let Ok(decoded) = STANDARD.decode(encoded) else {
-        return false;
-    };
-    let Some(colon) = decoded.iter().position(|&b| b == b':') else {
-        return false;
-    };
-    // Both compared in full so timing does not reveal which one was wrong.
-    let user_ok = same(&decoded[..colon], user.as_bytes());
-    let password_ok = same(&decoded[colon + 1..], password.as_bytes());
-    user_ok & password_ok
+        .map(|(_, rest)| rest.trim())?;
+    let decoded = STANDARD.decode(encoded).ok()?;
+    let colon = decoded.iter().position(|&b| b == b':')?;
+    Some((decoded[..colon].to_vec(), decoded[colon + 1..].to_vec()))
+}
+
+/// Whether `credential` matches, both parts compared in full so timing does not reveal
+/// which one was wrong.
+fn matches(credential: &Credential, user: &[u8], password: &[u8]) -> bool {
+    same(user, credential.user.as_bytes()) & same(password, credential.password.as_bytes())
 }
 
 /// Constant-time for equal lengths.
