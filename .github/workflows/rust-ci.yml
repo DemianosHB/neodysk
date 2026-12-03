@@ -42,6 +42,21 @@ jobs:
         run: bash .github/scripts/test-stamp-release-notes.sh
       - name: Verify the upstream-check fixtures
         run: bash .github/scripts/test-upstream-check.sh
+      - name: Verify the ponytail-check fixtures
+        run: bash .github/scripts/test-ponytail-check.sh
+
+  ponytail:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fetch the base branch for the marker diff
+        if: github.event_name == 'pull_request'
+        run: git fetch origin "$GITHUB_BASE_REF"
+      - name: Every ponytail marker links its tracking issue
+        run: bash .github/scripts/check-ponytails.sh
 
   fmt:
     runs-on: ubuntu-latest
