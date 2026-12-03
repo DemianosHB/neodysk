@@ -20,8 +20,8 @@ pub use meta::{
     ArchiveFile, Codec, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof, Segment, Segments,
 };
 
-// ponytail: temporary A/B switches so one image runs every benchmark arm; each is
-// deleted once its winner becomes the default. (#96)
+// Temporary A/B switches so one image runs every benchmark arm; each is
+// deleted once its winner becomes the default.
 static EXPERIMENTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// Experiments switched on by `INFINIDYSK_EXPERIMENTS` (comma list).

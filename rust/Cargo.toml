@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-# ponytail: crate versions stay 0.0.0; release-please owns the product version in version.txt. (#96)
+# Crate versions stay 0.0.0 by design; release-please owns the product version in version.txt.
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.99"
