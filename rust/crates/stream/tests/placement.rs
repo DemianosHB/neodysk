@@ -230,6 +230,36 @@ async fn a_provider_quorum_heals_an_untrusted_layout() {
 }
 
 #[tokio::test]
+async fn a_non_zero_start_on_a_cold_untrusted_layout_serves_the_posted_bytes() {
+    let (data, articles) = file(6);
+    // Three providers on distinct backbones hold the same correctly posted articles.
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    let c = LoopbackServer::start(articles).await.unwrap();
+    // One claimed size is 4 bytes too long, so the layout's guessed offsets are wrong.
+    let sizes = [1000, 1004, 1000, 1000, 1000, 1000];
+    let gaps = Arc::new(Gaps::default());
+    let mut reader = SegmentReader::new(client(&[&a, &b, &c]), layout(&sizes, false, 0..6004), 1)
+        .with_gaps(Arc::clone(&gaps));
+    // The player resumes mid-file before any read healed the layout: the first fetch
+    // heals the run, and the read must re-locate under the posted geometry.
+    reader
+        .seek(std::io::SeekFrom::Start(3 * SIZE as u64))
+        .await
+        .unwrap();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    drop(reader);
+    assert_eq!(
+        bytes,
+        &data[3 * SIZE..],
+        "the posted bytes from the resume point play"
+    );
+    assert_eq!(c.body_commands(), 0, "the walk stopped at the quorum");
+    assert_eq!(b.body_commands(), 1, "two providers measured the placement");
+}
+
+#[tokio::test]
 async fn a_walk_stops_at_a_quorum_of_misplaced_copies() {
     let (_data, articles) = file(4);
     let a = LoopbackServer::start(articles.clone()).await.unwrap();

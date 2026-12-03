@@ -457,6 +457,8 @@ pub struct SegmentReader {
     cache: Option<Arc<Cache>>,
     /// Segments from here on are fetched only when read: the caller's range ends before.
     end: usize,
+    /// The caller's range end in bytes, so `end` can be recomputed if the run heals.
+    end_at: u64,
     /// The caller's range ends before the file does, so it is read whole: the window
     /// opens fully at once.
     bounded: bool,
@@ -492,6 +494,8 @@ pub struct SegmentReader {
     /// the layout offsets are the file's own.
     fill_map: Option<Arc<dyn Fn(u64) -> u64 + Send + Sync>>,
     gaps: Option<Arc<Gaps>>,
+    /// The [`Gaps`] generation the reader's coordinates are in; a heal switches them.
+    geometry: u64,
     /// The library item read, for warnings.
     item: Option<Arc<str>>,
     /// Segment the reader has been waiting for, and since when; traced reads only.
@@ -530,6 +534,7 @@ impl SegmentReader {
             budget: None,
             cache: None,
             end,
+            end_at: u64::MAX,
             bounded: false,
             acquired: None,
             pos: 0,
@@ -552,6 +557,7 @@ impl SegmentReader {
             filler: Filler::Zeros,
             fill_map: None,
             gaps: None,
+            geometry: 0,
             item: None,
             waiting: None,
             sampled: None,
@@ -614,9 +620,16 @@ impl SegmentReader {
     /// Limits read-ahead to bytes before `end`, where the caller's range stops. Reads
     /// past it still work, one segment at a time.
     pub fn set_end(&mut self, end: u64) {
+        self.end_at = end;
+        self.sync_end();
+    }
+
+    /// Recomputes the range end in segment indices under the current geometry: a healed
+    /// run's posted length can shrink the file after [`Self::set_end`] was called.
+    fn sync_end(&mut self) {
         let len = self.file_len();
-        self.bounded = end < len;
-        self.end = match end.min(len) {
+        self.bounded = self.end_at < len;
+        self.end = match self.end_at.min(len) {
             0 => 0,
             end => self.locate(end - 1) + 1,
         };
@@ -678,6 +691,7 @@ impl SegmentReader {
     /// asking providers, and reads fail once [`Gaps`] says the damage is too much.
     #[must_use]
     pub fn with_gaps(mut self, gaps: Arc<Gaps>) -> Self {
+        self.geometry = gaps.generation();
         self.gaps = Some(gaps);
         self
     }
@@ -1297,6 +1311,12 @@ impl SegmentReader {
         if self.pos >= self.file_len() || buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
+        let generation = self.gaps.as_ref().map_or(0, |gaps| gaps.generation());
+        if generation != self.geometry {
+            // A provider quorum healed the run: coordinates are posted ones now.
+            self.geometry = generation;
+            self.sync_end();
+        }
         self.sample();
         let index = self.locate(self.pos);
         let data = match (&self.current, &self.previous) {
@@ -1388,12 +1408,33 @@ impl SegmentReader {
                 &self.current.as_ref().expect("held segment set above").1.0
             }
         };
-        let offset = usize::try_from(self.pos - self.seg_start(index))
-            .expect("offset lies within a segment held in memory");
-        let n = buf.remaining().min(data.len() - offset);
-        buf.put_slice(&data[offset..offset + n]);
-        self.pos += n as u64;
-        Poll::Ready(Ok(()))
+        let start = self.seg_start(index);
+        let offset = self
+            .pos
+            .checked_sub(start)
+            .filter(|offset| *offset < data.len() as u64);
+        match offset {
+            Some(offset) => {
+                let offset = usize::try_from(offset).expect("offset fits a segment in memory");
+                let n = buf.remaining().min(data.len() - offset);
+                buf.put_slice(&data[offset..offset + n]);
+                self.pos += n as u64;
+                Poll::Ready(Ok(()))
+            }
+            None => {
+                let relocated = self.locate(self.pos);
+                if relocated != index {
+                    // The run healed while this segment was fetched, so the posted
+                    // geometry moved it: re-locate `pos` and serve from there instead.
+                    self.current = None;
+                    self.previous = None;
+                    self.align(relocated);
+                    self.schedule(relocated);
+                    return self.read_into(cx, buf);
+                }
+                Poll::Ready(Ok(()))
+            }
+        }
     }
 
     /// Serves the head segment's bytes already received; `false` when none are new.
@@ -1402,8 +1443,13 @@ impl SegmentReader {
     // ponytail: bytes the kernel cached from a read that later fails stay cached. (#74)
     fn read_partial(&mut self, cx: &mut Context<'_>, index: usize, buf: &mut ReadBuf<'_>) -> bool {
         let size = usize::try_from(self.seg_size(index)).unwrap_or(usize::MAX);
-        let offset = usize::try_from(self.pos - self.seg_start(index))
-            .expect("offset lies within a segment held in memory");
+        let Some(offset) = self
+            .pos
+            .checked_sub(self.seg_start(index))
+            .and_then(|offset| usize::try_from(offset).ok())
+        else {
+            return false;
+        };
         let Some(partial) = self.pending.front_mut().and_then(|f| f.partial.as_mut()) else {
             return false;
         };
