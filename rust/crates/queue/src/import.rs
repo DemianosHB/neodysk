@@ -1236,8 +1236,10 @@ async fn layout(
 /// decoded offsets, not by the listing. Entries whose bytes others already hold (reposts,
 /// extra entries), found or missing, are dropped: SABnzbd writes articles by offset and
 /// ignores them too.
-// ponytail: downloads every body of an unevenly split file once at import; read only the
-// yEnc headers (or probe lazily while streaming) if such posts turn out to be common.
+///
+/// Every body is downloaded once here: NNTP's BODY returns the whole article and the yEnc
+/// offset lives in its body, so there is no header-only read to save. Accepted ceiling;
+/// if unevenly split posts turn out to be common, probe lazily while streaming instead.
 async fn measure(
     job: &Arc<Job>,
     name: &str,
