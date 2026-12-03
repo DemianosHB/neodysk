@@ -668,3 +668,177 @@ async fn restore_rejects_unknown_and_unsafe_names() {
     stop(server, &cancel).await;
     fs::remove_dir_all(root).unwrap();
 }
+
+async fn launch_pg(root: &Path, url: &str) -> (SocketAddr, Server, CancellationToken) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let boot = Boot {
+        listen: addr,
+        database_url: url.to_owned(),
+        database_source: infinidysk::database::Source::Env,
+        uid: 0,
+        gid: 0,
+        trace_minutes: 0,
+        metrics_path: root.join("metrics.sqlite"),
+        log_dir: root.join("logs"),
+        home: root.to_owned(),
+        config_dir: root.to_owned(),
+        ffprobe: "ffprobe".to_owned(),
+    };
+    let mut vars = vec![(
+        "INFINIDYSK__AUTH__API_KEY".to_owned(),
+        "adminkey".to_owned(),
+    )];
+    vars.extend(closed_window());
+    vars.push((
+        "INFINIDYSK__MOUNT__DIR".to_owned(),
+        root.join("mnt").display().to_string(),
+    ));
+    let cancel = CancellationToken::new();
+    #[expect(
+        clippy::large_futures,
+        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
+    )]
+    let server_fut = {
+        let cancel = cancel.clone();
+        async move { serve(listener, &boot, vars, cancel).await }
+    };
+    (addr, tokio::spawn(server_fut), cancel)
+}
+async fn pg_add(url: &str, folder: &str) {
+    let db = Db::connect(url).await.unwrap();
+    add(&db, folder).await;
+    db.close().await;
+}
+async fn pg_has(url: &str, folder: &str) -> bool {
+    let db = Db::connect(url).await.unwrap();
+    let found = db
+        .item_by_path(&format!("/content/tv/{folder}"))
+        .await
+        .unwrap()
+        .is_some();
+    db.close().await;
+    found
+}
+
+/// The PostgreSQL round trip, when `INFINIDYSK_TEST_POSTGRES_URL` points at a server whose
+/// user may create databases and `pg_dump`/`psql` are on PATH: backup (dump plus repairs
+/// pair), verify, a dump/repairs mismatch, restore into the database, and undo.
+#[tokio::test]
+async fn postgres_backs_up_restores_and_undoes() {
+    let Ok(admin_url) = std::env::var("INFINIDYSK_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: INFINIDYSK_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let has_tools = ["pg_dump", "psql"].iter().all(|tool| {
+        std::env::var_os("PATH")
+            .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(tool).is_file()))
+    });
+    if !has_tools {
+        eprintln!("skipped: pg_dump/psql are not on PATH");
+        return;
+    }
+    let name = format!("infinidysk_e2e_{}", ItemId::new().0.simple());
+    let pg_admin = sqlx::PgPool::connect(&admin_url)
+        .await
+        .expect("connect admin");
+    let create = sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}"));
+    sqlx::query(create)
+        .execute(&pg_admin)
+        .await
+        .expect("create");
+    let (base, _) = admin_url.rsplit_once('/').expect("url has a database path");
+    let url = format!("{base}/{name}");
+
+    let root = root();
+    let (addr, server, _) = launch_pg(&root, &url).await;
+    backups(addr).await;
+    pg_add(&url, "a").await;
+    // Repair bytes on disk, to prove the pair round-trips with the dump.
+    let repairs = root.join("repairs");
+    fs::create_dir_all(&repairs).unwrap();
+    fs::write(repairs.join("patch.bin"), b"repair-bytes").unwrap();
+    let backup_name = back_up(addr).await;
+    let stem = backup_name
+        .strip_suffix(".sql")
+        .unwrap_or_else(|| panic!("not a dump name: {backup_name}"));
+    let dump = fs::read_to_string(root.join("backups").join(&backup_name)).unwrap();
+    assert!(dump.contains("PostgreSQL database dump"), "dump header");
+    assert_eq!(
+        fs::read(
+            root.join("backups")
+                .join(format!("{stem}.repairs"))
+                .join("patch.bin")
+        )
+        .unwrap(),
+        b"repair-bytes"
+    );
+    let view = backups(addr).await;
+    assert_eq!(view["backend"], "postgres");
+    assert!(view["unavailable_reason"].is_null(), "{view}");
+    let listed = &view["backups"][0];
+    assert_eq!(listed["backend"], "postgres");
+    assert_eq!(listed["kind"], "manual");
+    assert!(listed["sha256"].is_string() && listed["verified_ms"].is_i64());
+
+    // A dump whose repairs pair is gone verifies with one clear reason and a next step.
+    fs::remove_dir_all(root.join("backups").join(format!("{stem}.repairs"))).unwrap();
+    let reply = admin(
+        addr,
+        "POST",
+        &format!("/api/v1/backups/{backup_name}/verify"),
+        "",
+    )
+    .await;
+    assert_eq!(reply.code, 202, "{}", reply.json());
+    let mut mismatch = serde_json::Value::Null;
+    for _ in 0..50 {
+        let view = backups(addr).await;
+        if let Some(error) = view["backups"][0]["verify_error"].as_str() {
+            mismatch = error.into();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mismatch = mismatch.as_str().expect("verify recorded an error");
+    assert!(mismatch.contains("repairs"), "{mismatch}");
+    assert!(mismatch.contains(".repairs"), "{mismatch}");
+    // Put the pair back so the restore can proceed.
+    fs::create_dir(root.join("backups").join(format!("{stem}.repairs"))).unwrap();
+    fs::write(
+        root.join("backups")
+            .join(format!("{stem}.repairs"))
+            .join("patch.bin"),
+        b"repair-bytes",
+    )
+    .unwrap();
+
+    pg_add(&url, "b").await;
+    let attempt = restore(addr, server, &backup_name).await;
+    let (addr, server, _) = launch_pg(&root, &url).await;
+    let view = backups(addr).await;
+    assert!(pg_has(&url, "a").await && !pg_has(&url, "b").await);
+    assert_eq!(view["last_restore"]["attempt"], attempt.as_str(), "{view}");
+    assert_eq!(view["last_restore"]["backup"], backup_name.as_str());
+    assert!(view["last_restore"]["failed"].is_null(), "{view}");
+    assert_eq!(
+        fs::read(root.join("repairs").join("patch.bin")).unwrap(),
+        b"repair-bytes",
+        "the repairs pair came back with the restore"
+    );
+    assert!(view["undo"]["size_bytes"].as_u64().unwrap() > 0, "{view}");
+
+    undo(addr, server).await;
+    let (addr, server, cancel) = launch_pg(&root, &url).await;
+    let view = backups(addr).await;
+    assert!(pg_has(&url, "b").await, "undo brought the later state back");
+    assert!(
+        view["undo"].is_null() && view["last_restore"].is_null(),
+        "{view}"
+    );
+    stop(server, &cancel).await;
+
+    let drop = sqlx::AssertSqlSafe(format!("DROP DATABASE {name}"));
+    sqlx::query(drop).execute(&pg_admin).await.expect("drop");
+    fs::remove_dir_all(root).unwrap();
+}

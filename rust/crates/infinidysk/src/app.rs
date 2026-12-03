@@ -245,6 +245,7 @@ pub async fn serve(
     cancel: CancellationToken,
 ) -> anyhow::Result<Exit> {
     let pending = crate::backup::boot::apply_pending(boot)?;
+    let pg_pending = crate::backup::pg::apply_pending(boot).await?;
     let vars: Vec<(String, String)> = vars.into_iter().collect();
     let default_cache_dir = boot.home.join("cache").display().to_string();
     let db = match Db::connect(&boot.database_url).await {
@@ -253,6 +254,18 @@ pub async fn serve(
             let reason = format!("{:#}", anyhow::Error::from(error));
             warn!(%reason, "the restored database did not open; putting the previous one back");
             crate::backup::boot::begin_roll_back(boot, pending, &reason)?;
+            return Ok(Exit::Restart);
+        }
+        Err(error)
+            if pg_pending
+                .as_ref()
+                .is_some_and(crate::backup::pg::PgPending::restored) =>
+        {
+            let reason = format!("{:#}", anyhow::Error::from(error));
+            warn!(%reason, "the restored database did not open; putting the previous one back");
+            // The match guard checked the pending restore is in `restored`.
+            let pending = pg_pending.expect("the guard checked it is restored");
+            crate::backup::pg::begin_roll_back(boot, pending, &reason).await?;
             return Ok(Exit::Restart);
         }
         Err(error) => return Err(anyhow::Error::from(error).context("opening the database")),
@@ -272,6 +285,7 @@ pub async fn serve(
         return Ok(Exit::Restart);
     }
     crate::backup::boot::finish(&db, boot, pending).await?;
+    crate::backup::pg::finish(&db, boot, pg_pending).await?;
     let booted = crate::database::serve_cutover(
         listener,
         db,

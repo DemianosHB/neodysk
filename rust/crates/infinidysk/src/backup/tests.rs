@@ -798,3 +798,128 @@ fn leftovers_without_an_intent_are_removed() {
     assert_eq!(text(&p.live).as_deref(), Some("old"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn dump_names_follow_the_rule() {
+    assert!(valid_name("infinidysk-20261103T030012Z-manual.sql"));
+    assert!(valid_name("my dump.sql"));
+    assert!(!valid_name("x.sqlite3"));
+    assert!(!valid_name(".sql"));
+    assert_eq!(name_backend("a.sqlite"), Some(Backend::Sqlite));
+    assert_eq!(name_backend("a.sql"), Some(Backend::Postgres));
+    assert_eq!(name_backend("a.txt"), None);
+    let dir = scratch();
+    let name = new_name(&dir, Kind::Manual, Backend::Postgres);
+    assert!(name.ends_with("-manual.sql"), "{name}");
+    let name = new_name(&dir, Kind::Manual, Backend::Sqlite);
+    assert!(name.ends_with("-manual.sqlite"), "{name}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn pg_dump_footer_marks_a_complete_dump() {
+    let dir = scratch();
+    let path = dir.join("a.sql");
+    fs::write(&path, "--\n-- PostgreSQL database dump\n--\n\nCREATE TABLE t (x int);\n\n-- PostgreSQL database dump complete\n").unwrap();
+    assert!(pg_dump_complete(&path).unwrap());
+    assert!(is_pg_dump(b"--\n-- PostgreSQL database dump\n"));
+    fs::write(&path, "CREATE TABLE t (x int);\n").unwrap();
+    assert!(!pg_dump_complete(&path).unwrap());
+    fs::write(&path, "").unwrap();
+    assert!(!pg_dump_complete(&path).unwrap());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn repairs_pairs_copy_and_hash() {
+    let dir = scratch();
+    let src = dir.join("repairs");
+    fs::create_dir_all(src.join("nested")).unwrap();
+    fs::write(src.join("a.bin"), b"alpha").unwrap();
+    fs::write(src.join("nested").join("b.bin"), b"beta").unwrap();
+    let dst = dir.join("copy.repairs");
+    copy_dir(&src, &dst).unwrap();
+    assert_eq!(fs::read(dst.join("a.bin")).unwrap(), b"alpha");
+    assert_eq!(fs::read(dst.join("nested").join("b.bin")).unwrap(), b"beta");
+    let (sha1, bytes1) = dir_hash(&src).unwrap();
+    let (sha2, bytes2) = dir_hash(&dst).unwrap();
+    assert_eq!(sha1, sha2);
+    assert_eq!(bytes1, bytes2);
+    assert_eq!(bytes1, 9);
+    fs::write(dst.join("a.bin"), b"ALPHA").unwrap();
+    let (sha3, _) = dir_hash(&dst).unwrap();
+    assert_ne!(sha1, sha3, "a changed repairs tree hashes differently");
+    assert_eq!(
+        repairs_path(&dir, "infinidysk-x-manual.sql")
+            .file_name()
+            .unwrap(),
+        "infinidysk-x-manual.repairs"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn old_manifests_default_to_sqlite() {
+    let m: Manifest =
+        serde_json::from_str(r#"{"format":1,"kind":"manual","created_ms":5}"#).unwrap();
+    assert_eq!(m.backend, Backend::Sqlite);
+    let m: Manifest = serde_json::from_str(
+        r#"{"format":1,"kind":"scheduled","backend":"postgres","repairs_sha256":"ab","repairs_bytes":3}"#,
+    )
+    .unwrap();
+    assert_eq!(m.backend, Backend::Postgres);
+    assert_eq!(m.repairs_bytes, Some(3));
+}
+
+#[tokio::test]
+async fn prune_and_clean_up_take_the_repairs_pair_with_the_dump() {
+    let dir = scratch();
+    for (name, kind, created) in [
+        ("a.sql", Kind::Scheduled, 1),
+        ("b.sql", Kind::Scheduled, 2),
+        ("c.sql", Kind::Manual, 3),
+    ] {
+        fs::write(dir.join(name), "-- PostgreSQL database dump complete\n").unwrap();
+        let stem = name.strip_suffix(".sql").unwrap();
+        let repairs = dir.join(format!("{stem}.repairs"));
+        fs::create_dir(&repairs).unwrap();
+        fs::write(repairs.join("f.bin"), b"x").unwrap();
+        write_manifest_for(
+            &dir,
+            name,
+            &Manifest {
+                backend: Backend::Postgres,
+                ..manifest(kind, created)
+            },
+        );
+    }
+    // An orphan repairs dir and an unfinished part go away; a kept pair stays.
+    let orphan = dir.join("gone.repairs");
+    fs::create_dir(&orphan).unwrap();
+    fs::write(orphan.join("f.bin"), b"x").unwrap();
+    fs::create_dir(dir.join(".d.repairs.part")).unwrap();
+    clean_up(&dir).unwrap();
+    assert!(!orphan.exists());
+    assert!(!dir.join(".d.repairs.part").exists());
+    let lock = tokio::sync::Mutex::new(());
+    let (count, _) = prune(&lock, &dir, 1, "c.sql").await.unwrap();
+    assert_eq!(
+        count, 2,
+        "keep 1 of 3 scheduled/manual; c.sql is the written one"
+    );
+    assert!(!dir.join("a.sql").exists() && !dir.join("a.repairs").exists());
+    assert!(!dir.join("b.sql").exists() && !dir.join("b.repairs").exists());
+    assert!(dir.join("c.sql").exists() && dir.join("c.repairs").exists());
+    delete(&lock, &dir, "c.sql").await.unwrap();
+    assert!(
+        !dir.join("c.sql").exists()
+            && !dir.join("c.repairs").exists()
+            && !dir.join("c.sql.json").exists()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn write_manifest_for(dir: &Path, name: &str, m: &Manifest) {
+    let bytes = serde_json::to_vec_pretty(m).unwrap();
+    fs::write(dir.join(format!("{name}.json")), bytes).unwrap();
+}
