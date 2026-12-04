@@ -810,7 +810,13 @@ pub struct Maintenance {
     #[serde(deserialize_with = "known_jobs")]
     pub scheduled: Vec<MaintenanceJob>,
     pub backup: BackupSettings,
-    pub unread: UnreadSettings,
+    /// Remove unread downloads: a download goes once none of its files was read through
+    /// FUSE or `WebDAV` for this many days.
+    pub unread_days: u16,
+    /// Remove unread downloads: the category folders under `/content` it may remove from,
+    /// matched case-insensitively as literal folder names; empty means every folder no Arr
+    /// downloads into.
+    pub unread_categories: Vec<String>,
 }
 
 impl Default for Maintenance {
@@ -819,31 +825,13 @@ impl Default for Maintenance {
             window: MaintenanceWindow::default(),
             scheduled: vec![MaintenanceJob::RemoveDeadLinks],
             backup: BackupSettings::default(),
-            unread: UnreadSettings::default(),
+            unread_days: 30,
+            unread_categories: Vec::new(),
         }
     }
 }
 
-/// Removing completed downloads in unowned categories that nobody has read for a while.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(default)]
-pub struct UnreadSettings {
-    /// Whether the remove-unread job may run.
-    pub enabled: bool,
-    /// Days without a read after which a completed download in an unowned category goes.
-    pub days: u32,
-}
-
-impl Default for UnreadSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            days: 30,
-        }
-    }
-}
-
-pub const UNREAD_DAYS: RangeInclusive<u32> = 7..=365;
+pub const UNREAD_DAYS: RangeInclusive<u16> = 7..=u16::MAX;
 
 /// Where backups go and how many the backup job keeps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -927,12 +915,12 @@ pub enum MaintenanceJob {
     BackupDatabase,
     /// Deletes downloads nothing in the library folders points to.
     RemoveUnlinked,
+    /// Deletes downloads in category folders no Arr uses whose files nobody read for a
+    /// while.
+    RemoveUnreadDownloads,
     /// Removes library links and STRM files whose download is gone, and has the Arr
     /// search for it again.
     RemoveDeadLinks,
-    /// Deletes completed downloads in unowned categories that nothing has read for N days,
-    /// the history row together with the content.
-    RemoveUnread,
     /// Rewrites the SQLite databases without their unused space; always scheduled.
     CompactDatabase,
 }
@@ -941,8 +929,8 @@ impl MaintenanceJob {
     pub const ALL: [Self; 5] = [
         Self::BackupDatabase,
         Self::RemoveUnlinked,
+        Self::RemoveUnreadDownloads,
         Self::RemoveDeadLinks,
-        Self::RemoveUnread,
         Self::CompactDatabase,
     ];
 
@@ -951,8 +939,8 @@ impl MaintenanceJob {
         match self {
             Self::BackupDatabase => "backup-database",
             Self::RemoveUnlinked => "remove-unlinked",
+            Self::RemoveUnreadDownloads => "remove-unread-downloads",
             Self::RemoveDeadLinks => "remove-dead-links",
-            Self::RemoveUnread => "remove-unread",
             Self::CompactDatabase => "compact-database",
         }
     }
@@ -967,7 +955,7 @@ impl MaintenanceJob {
     pub const fn has_dry_run(self) -> bool {
         matches!(
             self,
-            Self::RemoveUnlinked | Self::RemoveDeadLinks | Self::RemoveUnread
+            Self::RemoveUnlinked | Self::RemoveUnreadDownloads | Self::RemoveDeadLinks
         )
     }
 }
@@ -2057,19 +2045,11 @@ impl Settings {
             d.maintenance.backup.keep,
         );
         reset(
-            "maintenance.unread.days",
-            &mut self.maintenance.unread.days,
+            "maintenance.unread_days",
+            &mut self.maintenance.unread_days,
             &UNREAD_DAYS,
-            d.maintenance.unread.days,
+            d.maintenance.unread_days,
         );
-        if !PROWLARR_SYNC_INTERVAL_MINUTES.contains(&self.prowlarr.sync_interval_minutes) {
-            reset_warning(
-                "prowlarr.sync_interval_minutes",
-                &self.prowlarr.sync_interval_minutes,
-                &DEFAULT_PROWLARR_SYNC_INTERVAL_MINUTES,
-            );
-            self.prowlarr.sync_interval_minutes = DEFAULT_PROWLARR_SYNC_INTERVAL_MINUTES;
-        }
         self.performance.reset_invalid();
         if let Some(limit) = self.network.download_limit_mb_per_s
             && !DOWNLOAD_LIMIT_MB_PER_S.contains(&limit)
@@ -2238,6 +2218,27 @@ impl Settings {
             }
         }
         self.maintenance.backup.dir = backup_dir.to_owned();
+        check(
+            "maintenance.unread_days",
+            "Unread for (days)",
+            self.maintenance.unread_days,
+            &UNREAD_DAYS,
+        )?;
+        // Each entry is one literal folder name: checked before duplicates go, never split.
+        for (index, name) in self.maintenance.unread_categories.iter_mut().enumerate() {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(invalid(
+                    "maintenance.unread_categories",
+                    format!("Category {} must not be empty", index + 1),
+                ));
+            }
+            *name = trimmed.to_owned();
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.maintenance
+            .unread_categories
+            .retain(|name| seen.insert(name.to_lowercase()));
         let strm_dir = self.imports.strm_dir.trim();
         if !strm_dir.starts_with('/') {
             return Err(invalid(
@@ -2556,6 +2557,8 @@ pub struct ConfigStore {
     default_cache_dir: String,
     /// Wakes subscribers (e.g. the Prowlarr sync loop) after a successful save.
     changed: Arc<tokio::sync::Notify>,
+    /// Changes on every load and save, so a conditional write sees any write between.
+    revision: Uuid,
 }
 
 impl ConfigStore {
@@ -2628,11 +2631,16 @@ impl ConfigStore {
             settings,
             default_cache_dir,
             changed: Arc::new(tokio::sync::Notify::new()),
+            revision: Uuid::new_v4(),
         })
     }
 
     pub const fn settings(&self) -> &Settings {
         &self.settings
+    }
+    /// The token of the settings as they are now; a successful save replaces it.
+    pub const fn revision(&self) -> Uuid {
+        self.revision
     }
 
     /// Fills every empty server secret (API keys, session key, `WebDAV` password and
@@ -2797,6 +2805,7 @@ impl ConfigStore {
         self.settings = effective(&next, &self.env, &self.default_cache_dir)?;
         publish_proxy(&self.settings);
         self.stored = next;
+        self.revision = Uuid::new_v4();
         self.changed.notify_waiters();
         Ok(())
     }

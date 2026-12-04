@@ -223,6 +223,19 @@ async fn add(db: &Db, folder: &str) {
     db.add_history(&history, &[dir, file], &[]).await.unwrap();
 }
 
+const FLOOR_KEY: &str = "maintenance.unread_observed_since_ms";
+
+/// When the live database says read recording started.
+async fn floor(root: &Path) -> Option<i64> {
+    let db = Db::connect(&db_url(root)).await.unwrap();
+    let config = db.config().await.unwrap();
+    db.close().await;
+    config
+        .into_iter()
+        .find(|(k, _)| k == FLOOR_KEY)
+        .and_then(|(_, v)| v.parse().ok())
+}
+
 async fn has(root: &Path, folder: &str) -> bool {
     let db = Db::connect(&db_url(root)).await.unwrap();
     let found = db
@@ -264,6 +277,11 @@ async fn backs_up_downloads_restores_and_undoes() {
     let root = root();
     let (addr, server, _) = start(&root).await;
     download(&root, "a").await;
+    // An old floor in the copy would let remove unread downloads trust reads the restored
+    // database never saw.
+    let db = Db::connect(&db_url(&root)).await.unwrap();
+    db.write_config(&[(FLOOR_KEY, "1")], &[]).await.unwrap();
+    db.close().await;
     let name = back_up(addr).await;
     let file = root.join("backups").join(&name);
     assert_eq!(mode(&file), 0o600);
@@ -299,6 +317,10 @@ async fn backs_up_downloads_restores_and_undoes() {
     assert_eq!(view["last_restore"]["backup"], name.as_str());
     assert!(view["undo"]["size_bytes"].as_u64().unwrap() > 0);
     assert!(intent(&root).is_none());
+    assert!(
+        floor(&root).await.is_some_and(|f| f > 1),
+        "a restore starts over"
+    );
 
     undo(addr, server).await;
     let (addr, server, cancel) = start(&root).await;
@@ -307,6 +329,10 @@ async fn backs_up_downloads_restores_and_undoes() {
     assert!(
         view["undo"].is_null() && view["last_restore"].is_null(),
         "{view}"
+    );
+    assert!(
+        floor(&root).await.is_some_and(|f| f > 1),
+        "an undo starts over"
     );
     stop(server, &cancel).await;
     fs::remove_dir_all(root).unwrap();
