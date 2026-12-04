@@ -32,5 +32,4 @@ Back up the config directory (`/config`, including `repairs/`) before upgrading.
 ## Getting help
 
 - [Issues](https://github.com/DemianosHB/neodysk/issues)
-- Discord: [discord.gg/DAya7W6QMa](https://discord.gg/DAya7W6QMa)
 - Upstream help docs: [infinidysk.com/v2/help](https://www.infinidysk.com/v2/help/)

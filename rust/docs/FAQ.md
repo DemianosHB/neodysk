@@ -1,0 +1,44 @@
+# FAQ — frequently asked questions
+
+## Basics
+
+**Does neodysk download everything to my disk?**
+No. Media files are streamed from your Usenet providers on demand and never stored. Only small bookkeeping data lives in `/config` (see [System requirements](System-Requirements)).
+
+**Do I need Sonarr or Radarr?**
+No. They are the convenient way to request content automatically ([Connect Arr apps](Connect‐Arr‐Apps)), but you can also search and queue releases directly on neodysk's Search page — that needs an indexer ([Prerequisites](Prerequisites)).
+
+**Which media servers work?**
+Plex, Jellyfin, Emby, Kodi and anything else that can read a FUSE mount or WebDAV share. Plex and apps on the mount host use symlinks; Emby/Jellyfin/Kodi typically use STRM files.
+
+**What does it cost?**
+neodysk itself is free (MIT). You pay for your own Usenet provider account (required); indexers are often free. See [Prerequisites](Prerequisites).
+
+**Can several people use it at once?**
+Yes — create one account per person and give each the right role ([Accounts and access](Accounts-and-Access)). Multiple streams can play simultaneously, limited by your bandwidth and provider connections.
+
+## Playback
+
+**Why does playback buffer at the start or after seeking?**
+The file streams from Usenet in real time. Give it a moment to ramp up; the read trace on the Traces page shows exactly where a stream stalled if problems persist ([Troubleshooting](Troubleshooting)).
+
+**A file shows as damaged/missing. What happens?**
+Scheduled health checks detect it, ask the Arr for a replacement if possible, and otherwise repair it with PAR2. You can also trigger a full **Scan library** on the Health page.
+
+**Can I watch something outside my home network?**
+Yes, safely via VPN or HTTPS reverse proxy — see [Remote access](Remote-Access). Never expose port 3000 with plain HTTP.
+
+## Setup
+
+**Why does the container need `/dev/fuse`, `SYS_ADMIN` and `apparmor:unconfined`?**
+Those permissions let neodysk create the virtual mount your media server reads. The [Quick start](Quick-Start) compose file includes them; [System requirements](System-Requirements) explains each line.
+
+**How do I update?**
+Back up `/config`, pull the new image, recreate the container with the same config volume. Step by step: [Updates and backups](Updates-and-Backups).
+
+**I moved from 1.x — where did my library go?**
+The one-time importer carries config, library and history over. See [Upgrade from 1.x](Upgrade-from-1x).
+
+## Still stuck?
+
+See [Troubleshooting](Troubleshooting) for what to include in a bug report, or [Support](Support) for where to ask.

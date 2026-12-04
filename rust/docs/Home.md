@@ -16,21 +16,41 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 
 ## Wiki pages
 
+**Getting started**
+- [What is neodysk?](What-is-neodysk) — the idea in plain language, and why use it
+- [Prerequisites](Prerequisites) — Docker host, Usenet provider, indexers, typical costs
+- [System requirements](System-Requirements) — hardware, disk, bandwidth, required permissions
 - [Quick start](Quick-Start) — install with Docker, first run, providers, Arr apps
+- [Upgrade from 1.x](Upgrade-from-1x) — migration and the one-time importer
+
+**Using neodysk**
 - [Connect Arr apps](Connect‐Arr‐Apps) — Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks
 - [Stremio addons](Stremio‐Addons) — Nuvio, Streamio, AiOstreams via the search-profile addon manifest
+- [Everyday usage](Everyday-Usage) — watching, requesting, searching, library health
 - [Configuration](Configuration) — config directory, environment variables, proxy, experiments
+- [Accounts and access](Accounts-and-Access) — users, roles, API keys, read-only WebDAV credential
+- [Remote access](Remote-Access) — VPN and HTTPS reverse proxy for safe access from anywhere
+- [Notifications](Notifications) — Gotify, ntfy and webhook alerts for health/repair/grab events
+- [Updates and backups](Updates-and-Backups) — upgrading safely, backups, restore
 - [Features](Features) — what the fork adds on top of upstream 2.x
+
+**Help**
+- [FAQ](FAQ) — frequently asked questions
+- [Troubleshooting](Troubleshooting) — how to report problems, support packs, read traces
+- [Support](Support) — where to get help and what to include in a report
+- [What's new](Whats-New) — release highlights and versioning
 - [Roadmap](Roadmap) — community feature research (Dec 2026): prioritized wishlist with issue links
+
+**About the project**
 - [Fork vs upstream](Fork-vs-Upstream) — feature comparison table
-- [Architecture](Architecture) — workspace crates and how a read flows through the system
 - [Porting status](Porting-Status) — v1 → Rust port status per feature
+- [Architecture](Architecture) — workspace crates and how a read flows through the system
 - [Performance](performance) — measured figures vs the 1.x (C#) baselines, refreshed per release
+- [Security and responsible use](Security-and-Responsible-Use) — legal notes
+
+**Developers**
 - [Development](Development) — local setup, build, test, UI development
 - [Contributing](Contributing) — PR rules (including the wiki/README documentation rule)
-- [Upgrade from 1.x](Upgrade-from-1x) — migration and the one-time importer
-- [Troubleshooting](Troubleshooting) — how to report problems, support packs, read traces
-- [Security and responsible use](Security-and-Responsible-Use) — legal notes
 
 ## Links
 
