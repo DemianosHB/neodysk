@@ -2287,8 +2287,10 @@ async fn pick_stream_meta(
     let nzb_file_name = search::to_nzb_file_name(&pv.candidate.title);
     let password = infinidysk_queue::names::password(&nzb_file_name);
     let declared_bytes = nzb_declared_bytes(doc);
-    let cap = archive_inspect_cap(settings, declared_bytes);
     let remaining_budget = || deadline.saturating_duration_since(Instant::now());
+    // Also bounded by the remaining play budget, so the queue fallback still fits after
+    // an inspection that times out at the cap.
+    let cap = archive_inspect_cap(settings, declared_bytes).min(remaining_budget());
     let inspected = tokio::select! {
         () = total_ct.cancelled() => {
             info!(
