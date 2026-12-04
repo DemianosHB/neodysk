@@ -135,7 +135,7 @@ async fn a_refused_postgres_login_stops_startup_without_the_password() {
         config_dir: path.join("csharp"),
         ffprobe: "ffprobe".to_owned(),
     };
-    let result = serve(listener, &boot, Vec::new(), CancellationToken::new()).await;
+    let result = Box::pin(serve(listener, &boot, Vec::new(), CancellationToken::new())).await;
     let _ = std::fs::remove_dir_all(&path);
     let error = result.expect_err("the login is refused");
     // `main` prints the Debug form.
