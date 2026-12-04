@@ -944,6 +944,7 @@ async fn links_to_files_a_finished_import_skipped_wait_for_review() {
 /// Starts the install in `root`, whose import from 1.x is done and whose remove dead
 /// links waits for review, and checks that one dead link in 21 is held until confirmed.
 async fn dead_links_wait_for_review(root: &Path) {
+    const KEYS: &str = "library.previous_keys";
     let (lib, mount) = (root.join("lib"), root.join("mnt"));
     let show = lib.join("Show");
     fs::create_dir_all(&show).unwrap();
@@ -1040,7 +1041,6 @@ async fn dead_links_wait_for_review(root: &Path) {
 
     // Without the saved STRM keys, links that use an older key would not count as ours
     // and could end the review unseen: a run that cannot read them stops instead.
-    const KEYS: &str = "library.previous_keys";
     let saved = db
         .config()
         .await
