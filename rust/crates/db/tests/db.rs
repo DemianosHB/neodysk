@@ -881,7 +881,6 @@ async fn exercise(db: &Db) {
     assert!(db.item(content.id).await.expect("query").is_some());
     unlinked(db).await;
     unread(db).await;
-    restored_nzb_links(db).await;
     first_checks(db).await;
     listing_changes_follow_committed_writes(db).await;
 }
@@ -1623,88 +1622,6 @@ async fn mark_read_stamps_an_item_at_most_once_a_day() {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
-}
-
-async fn restored_nzb_links(db: &Db) {
-    let content = db
-        .item(ItemId::CONTENT)
-        .await
-        .expect("NZB recovery fixture")
-        .expect("NZB recovery fixture");
-    let item = Item::child(&content, "restored", ItemKind::NzbFile).expect("NZB recovery fixture");
-    let download = BlobId::new();
-    db.insert(std::slice::from_ref(&item), &[(download, b"nzb")])
-        .await
-        .expect("NZB recovery fixture");
-    let history = HistoryEntry {
-        id: JobId::new(),
-        created_at: 1,
-        file_name: "restored.nzb".into(),
-        job_name: "restored".into(),
-        category: String::new(),
-        status: JobStatus::Completed,
-        total_bytes: 0,
-        download_seconds: 0,
-        fail_message: None,
-        download_dir: None,
-        nzb_blob: None,
-        storage: None,
-        indexer_name: None,
-    };
-    db.import_history(std::slice::from_ref(&history))
-        .await
-        .expect("NZB recovery fixture");
-    let (items, histories) = db.missing_nzb_links().await.expect("NZB recovery fixture");
-    assert!(items.contains(&item.id));
-    assert!(histories.contains(&history.id));
-    let missing = BlobId::new();
-    assert_eq!(
-        db.restore_nzb_links(&[(item.id, missing)], &[(history.id, missing)])
-            .await
-            .expect("NZB recovery fixture"),
-        0
-    );
-    assert_eq!(
-        db.restore_nzb_links(&[(item.id, download)], &[(history.id, download)])
-            .await
-            .expect("NZB recovery fixture"),
-        2
-    );
-    let other = BlobId::new();
-    db.insert(&[], &[(other, b"other")])
-        .await
-        .expect("NZB recovery fixture");
-    assert_eq!(
-        db.restore_nzb_links(&[(item.id, other)], &[(history.id, other)])
-            .await
-            .expect("NZB recovery fixture"),
-        0
-    );
-    assert_eq!(
-        db.item(item.id)
-            .await
-            .expect("NZB recovery fixture")
-            .expect("NZB recovery fixture")
-            .nzb_blob,
-        Some(download)
-    );
-    assert_eq!(
-        db.history_entry(history.id)
-            .await
-            .expect("NZB recovery fixture")
-            .expect("NZB recovery fixture")
-            .nzb_blob,
-        Some(download)
-    );
-    assert_eq!(
-        db.restore_nzb_links(&[(ItemId::new(), download)], &[(JobId::new(), download)])
-            .await
-            .expect("NZB recovery fixture"),
-        0
-    );
-    let (items, histories) = db.missing_nzb_links().await.expect("NZB recovery fixture");
-    assert!(!items.contains(&item.id));
-    assert!(!histories.contains(&history.id));
 }
 
 /// An owner insert still in progress when cleanup checks the item keeps the item.

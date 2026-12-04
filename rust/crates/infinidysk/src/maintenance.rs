@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use crate::admin::{Admin, ApiError, Fail};
 use crate::arr::Discovery;
-use crate::config::{ConfigStore, MaintenanceJob, Settings, UNREAD_DAYS};
+use crate::config::{ConfigStore, LibraryDir, MaintenanceJob, Settings, UNREAD_DAYS};
 use crate::handoff::{self, MAX_STRM_BYTES};
 use crate::library::{self, Library};
 
@@ -74,6 +74,8 @@ struct DeadLinkNotice {
     file: MediaFile,
     ids: Vec<i64>,
 }
+const DEAD_LINKS_REVIEW: &str = "Some may point at files the import from 1.x skipped, so nothing \
+                                 is removed until you review the list.";
 const PAGE_MAX: usize = 1000;
 const NO_LIBRARY: &str = "Set your library folders under Imports first.";
 const UNREAD_OFF: &str = "Remove unread downloads is turned off in the settings.";
@@ -91,6 +93,12 @@ const PAUSE_WAIT: Duration = Duration::from_mins(2);
 
 /// Config key set once remove dead links was scheduled; turning it off afterwards sticks.
 const DEAD_LINKS_SCHEDULED_KEY: &str = "maintenance.dead_links_scheduled";
+/// Config key set while remove dead links holds every dead link it finds for review.
+/// An import from 1.x that skips files sets it with its done state, and migration 0015
+/// sets it on installs whose import skipped files or never finished bringing them back:
+/// library links to those files look dead, and removing them would delete the Arr's
+/// records and search for the media again.
+pub(crate) const DEAD_LINKS_REVIEW_KEY: &str = "maintenance.dead_links_review";
 
 /// Schedules remove dead links once on installs that saved their own job list before
 /// it existed; new installs have it by default.
@@ -265,6 +273,7 @@ pub struct MaintenanceReport {
     at_ms: i64,
     finished_ms: i64,
     outcome: RunOutcome,
+    /// Why the run stopped, or why a held run waits for review.
     reason: Option<String>,
     /// Problems a real run would stop on.
     warnings: Vec<String>,
@@ -898,6 +907,20 @@ impl Maintenance {
         if !run.dry_run {
             self.replay_dead_link_notices(&settings).await;
         }
+        let review = self
+            .parts
+            .db
+            .config()
+            .await?
+            .iter()
+            .any(|(k, _)| k == DEAD_LINKS_REVIEW_KEY);
+        // An unmounted volume often leaves an empty folder behind. Finding no links there
+        // would end the review, and the links would come back unreviewed with the volume.
+        if review && let Some(empty) = empty_folder(dirs).await {
+            return Err(Stop::Reason(format!(
+                "library folder {empty} is empty; dead links wait for review until it has files"
+            )));
+        }
 
         live.step("Reading library folders", None);
         let links = self
@@ -911,18 +934,24 @@ impl Maintenance {
             return Err(Stop::Cancelled);
         }
         let items: HashSet<ItemId> = self.parts.db.item_ids().await?.into_iter().collect();
-        let dead: Vec<library::Found> = links
+        let (dead, unseen): (Vec<library::Found>, Vec<library::Found>) = links
             .into_iter()
             .filter(|l| !items.contains(&l.item))
-            .filter(|l| {
+            .partition(|l| {
                 run.only
                     .as_ref()
                     .is_none_or(|only| only.contains(&(l.item, l.path.display().to_string())))
-            })
-            .collect();
+            });
+        // A confirmed run ends the review only when no dead link it did not list is left;
+        // otherwise a later run would remove links no one reviewed.
+        let review_ends = review && unseen.is_empty();
         report.unlinked = dead.len() as u64;
         if dead.is_empty() {
-            return Ok(());
+            return if run.dry_run {
+                Ok(())
+            } else {
+                self.end_review(review_ends).await
+            };
         }
 
         live.step("Reading the Arr libraries", None);
@@ -959,6 +988,10 @@ impl Maintenance {
                     .collect(),
             })
             .collect();
+        if run.only.is_none() && review {
+            report.reason = Some(DEAD_LINKS_REVIEW.to_owned());
+            return Err(Stop::Held);
+        }
         if run.only.is_none() && report.unlinked * 100 > report.checked * DEAD_HOLD_PERCENT {
             return Err(Stop::Held);
         }
@@ -1064,6 +1097,20 @@ impl Maintenance {
                 pending.retain(|n| !confirmed.contains(&(n.arr, n.file.id)));
                 self.store(DEAD_LINKS_KEY, &pending).await;
             }
+        }
+        self.end_review(review_ends).await
+    }
+
+    /// Lets remove dead links act on its own again after a run the admin reviewed, or
+    /// one that found nothing dead. `review` is whether [`DEAD_LINKS_REVIEW_KEY`] was set
+    /// and no dead link outside the run's list is left.
+    async fn end_review(&self, review: bool) -> Result<(), Stop> {
+        if review {
+            self.parts
+                .db
+                .write_config(&[], &[DEAD_LINKS_REVIEW_KEY])
+                .await?;
+            info!("dead library links no longer wait for review");
         }
         Ok(())
     }
@@ -1671,9 +1718,23 @@ impl Pointers {
     }
 }
 
+/// The first library folder that reads as empty, as configured. One that cannot be read
+/// is left to the walk, which stops on it.
+async fn empty_folder(dirs: &[LibraryDir]) -> Option<String> {
+    let paths: Vec<String> = dirs.iter().map(|d| d.path.clone()).collect();
+    tokio::task::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .find(|p| fs::read_dir(p).is_ok_and(|mut entries| entries.next().is_none()))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Walks the library folders and the STRM folder for pointers. Stops on any read
 /// error, an empty or missing library folder, or one inside the mount.
-pub fn read_folders(
+fn read_folders(
     roots: &[PathBuf],
     strm_dir: &Path,
     mounts: &[PathBuf],

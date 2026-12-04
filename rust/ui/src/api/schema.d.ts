@@ -3411,6 +3411,7 @@ export interface components {
              */
             newly_unlinked: number;
             outcome: components["schemas"]["RunOutcome"];
+            /** @description Why the run stopped, or why a held run waits for review. */
             reason?: string | null;
             /** Format: int64 */
             removed: number;

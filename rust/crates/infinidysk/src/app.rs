@@ -309,6 +309,7 @@ pub async fn serve(
         db.close().await;
         return Ok(Exit::Stopped);
     }
+    crate::upgrade::fill_handoff_jobs_migrated(&db, &boot.config_dir).await;
     let mut store = ConfigStore::load_in(db.clone(), vars, default_cache_dir.clone())
         .await
         .context("loading settings")?;

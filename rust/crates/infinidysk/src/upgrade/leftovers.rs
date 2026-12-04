@@ -14,7 +14,7 @@ use infinidysk_import::Source;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use super::STATE_KEY;
+use super::{HANDOFF_JOBS_KEY, STATE_KEY};
 use crate::admin::{Admin, Fail};
 
 /// Config key, set once the admin has dismissed the Overview notice.
@@ -378,6 +378,15 @@ fn source(config_dir: &Path) -> LeftoverSource {
     }
 }
 
+/// Why the one-time pass after the import still needs the 1.x data.
+fn in_use(has: impl Fn(&str) -> bool) -> Option<String> {
+    (!has(HANDOFF_JOBS_KEY)).then(|| {
+        "Tying 1.x STRM files and symlinks to their downloads has not finished; it runs again \
+         at the next start."
+            .to_owned()
+    })
+}
+
 async fn view(admin: &Admin, measure: bool) -> Result<LeftoversView, Fail> {
     let config = admin.queue.db().config().await?;
     let has = |key: &str| config.iter().any(|(k, _)| k == key);
@@ -414,7 +423,7 @@ async fn view(admin: &Admin, measure: bool) -> Result<LeftoversView, Fail> {
                 .await
                 .unwrap_or(LeftoverSource::Unknown),
         ),
-        in_use: None,
+        in_use: in_use(has),
         present,
         dismissed: has(DISMISSED_KEY),
         scan,
@@ -644,6 +653,13 @@ mod tests {
         assert!(scan.gone);
         assert_eq!(scan.bytes, 0);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_pending_pass_says_why() {
+        assert!(in_use(|_| true).is_none());
+        let why = in_use(|k| k != HANDOFF_JOBS_KEY).unwrap();
+        assert!(why.contains("STRM"));
     }
 
     #[test]
