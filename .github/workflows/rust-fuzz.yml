@@ -41,7 +41,7 @@ jobs:
           workspaces: rust/fuzz
       - name: cargo fuzz run (10 min per target, bounded memory; fuzz/Cargo.lock is committed)
         working-directory: rust/fuzz
-        run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=600 -rss_limit_mb=4096
+        run: cargo +nightly fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu -- -max_total_time=600 -rss_limit_mb=4096
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
