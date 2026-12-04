@@ -3090,6 +3090,7 @@ async fn import_encrypted_7z(
 }
 
 /// A VFS over `db` that reads from `server`.
+#[allow(dead_code)]
 fn vfs_on(server: &LoopbackServer, db: &Db) -> infinidysk_vfs::Vfs {
     let endpoint = Endpoint::new(
         "127.0.0.1",
@@ -3126,6 +3127,7 @@ fn vfs_on(server: &LoopbackServer, db: &Db) -> infinidysk_vfs::Vfs {
     )
 }
 
+#[allow(dead_code)]
 async fn open(
     vfs: &infinidysk_vfs::Vfs,
     path: &str,
