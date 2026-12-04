@@ -1326,7 +1326,7 @@ fn cache_config(tuning: &Tuning) -> CacheConfig {
     }
 }
 
-fn access(settings: &Settings) -> Access {
+pub(crate) fn access(settings: &Settings) -> Access {
     let webdav = &settings.webdav;
     let read_only = (!webdav.read_only_user.trim().is_empty()
         && !webdav.read_only_password.0.is_empty())
