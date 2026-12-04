@@ -2411,7 +2411,7 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
                 continue;
             };
             // ponytail: archives inside encrypted members stay files; mapping their
-            // members needs reads of decrypted volumes threaded through `Volume::part`.
+            // members needs reads of decrypted volumes threaded through `Volume::part`. (#344)
             if matches!(&o.meta, FileMeta::Multipart(m) if m.crypt.is_some())
                 || matches!(&o.meta, FileMeta::Sliced(_))
             {

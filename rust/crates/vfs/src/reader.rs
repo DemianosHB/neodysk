@@ -274,7 +274,7 @@ impl Spans {
 /// Read-ahead ceiling in segments: `read_ahead` bytes' worth, at least 2. The
 /// `win-floor` experiment passes the first level's connections as `floor`, so articles
 /// of 2,097,152 bytes or more can grow to twice that many in flight.
-// ponytail: A/B switch; deleted or made the default once its arm is decided.
+// ponytail: A/B switch; deleted or made the default once its arm is decided. (#108)
 fn prefetch(read_ahead: u64, size: u64, floor: Option<usize>) -> usize {
     let prefetch = usize::try_from(read_ahead / size)
         .unwrap_or(usize::MAX)

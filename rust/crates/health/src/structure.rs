@@ -175,7 +175,7 @@ impl<'a> Bytes<'a> {
             FileMeta::Multipart(f) => f.crypt.as_ref(),
             FileMeta::Nzb(_) | FileMeta::Archive(_) => None,
             // ponytail: the walk decrypts one CBC chain, so a file of several is not
-            // assessed and keeps its evidence; give `Bytes` one chain per slice to walk it.
+            // assessed and keeps its evidence; give `Bytes` one chain per slice to walk it. (#344)
             FileMeta::Sliced(_) => return None,
         };
         let ok = meta
