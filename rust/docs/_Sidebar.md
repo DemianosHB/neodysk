@@ -6,6 +6,7 @@
 - [Stremio addons](Stremio‐Addons)
 - [Configuration](Configuration)
 - [Features](Features)
+- [Roadmap](Roadmap)
 - [Fork vs upstream](Fork-vs-Upstream)
 - [Architecture](Architecture)
 - [Porting status](Porting-Status)

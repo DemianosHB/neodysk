@@ -21,6 +21,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Stremio addons](Stremio‐Addons) — Nuvio, Streamio, AiOstreams via the search-profile addon manifest
 - [Configuration](Configuration) — config directory, environment variables, proxy, experiments
 - [Features](Features) — what the fork adds on top of upstream 2.x
+- [Roadmap](Roadmap) — community feature research (Dec 2026): prioritized wishlist with issue links
 - [Fork vs upstream](Fork-vs-Upstream) — feature comparison table
 - [Architecture](Architecture) — workspace crates and how a read flows through the system
 - [Porting status](Porting-Status) — v1 → Rust port status per feature
