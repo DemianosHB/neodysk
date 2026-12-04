@@ -60,7 +60,7 @@ export const jobCopy: Record<Job, { title: string; blurb: string; tip: string; c
     confirm: "Dead links it finds are removed and the Arrs search for their media again. Run a dry run first to see the list.",
     noun: "link",
   },
-  "remove-unread": {
+  "remove-unread-downloads": {
     title: "Remove unread downloads",
     blurb: "Deletes completed downloads in categories no Arr owns that nobody has played for a while.",
     tip: "A download goes when its category is not owned by any Arr, nothing has read it for the set number of days (counted from the later of finishing and the last WebDAV or FUSE read), and no symlink or STRM file in your library points to it — the last check only runs when library folders are set, so streaming add-on installs without them work. The history row is deleted together with the content, so a later play imports the job again as new and the NZB stays under NZB retention. Files with an open read are left for the next run, and one run removes at most 100 downloads. Arr-owned categories are never touched. A dry run lists what would go without deleting anything.",
@@ -144,7 +144,7 @@ function summary(r: Report): string {
     if (r.skipped_open) parts.push(`${plural(r.skipped_open, "link")} left for a later run: searched too often lately`);
     return `${parts.join(", ")}.`;
   }
-  if (r.job === "remove-unread") {
+  if (r.job === "remove-unread-downloads") {
     if (r.dry_run) return r.unlinked ? `Would remove ${plural(r.unlinked, "download")} (${bytes(r.unlinked_bytes)}).` : "Nothing to remove.";
     const parts = [r.removed ? `Removed ${plural(r.removed, "download")} (${bytes(r.removed_bytes)})` : "Removed nothing"];
     if (r.skipped_open) parts.push(`${plural(r.skipped_open, "download")} left for next time: still being read`);

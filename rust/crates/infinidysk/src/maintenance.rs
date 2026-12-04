@@ -1105,7 +1105,7 @@ impl Maintenance {
                 break;
             }
             let ids: HashSet<ItemId> = members.iter().map(|m| m.id).collect();
-            // ponytail: a file opened between this check and the delete's commit loses
+            // ponytail (#341): a file opened between this check and the delete's commit loses
             // its download under the reader, the same check-then-act as remove unlinked
             // and health's `in_use`. The window is one transaction. Upgrade path: a
             // reservation in `Sessions` that opens wait on while a delete holds it.
@@ -1832,7 +1832,6 @@ enum Last {
 }
 
 /// A library folder `last` walked that is no longer set, as a reason to hold.
-
 fn removed_dir(last: &UnlinkedBaseline, dirs: &[crate::config::LibraryDir]) -> Option<String> {
     let gone = last
         .library_dirs
