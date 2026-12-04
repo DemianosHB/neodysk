@@ -2207,7 +2207,7 @@ async fn postgres_unlinked_deletes_skip_busy_rows() {
         .execute(&mut *a)
         .await
         .expect("history");
-        let deleted = tokio::time::timeout(WAIT, db.delete_unlinked(file.id, before))
+        let deleted = tokio::time::timeout(WAIT, db.delete_unlinked(file.id, before, before))
             .await
             .expect("the cleanup does not wait on the history")
             .expect("delete");
@@ -2218,7 +2218,10 @@ async fn postgres_unlinked_deletes_skip_busy_rows() {
         } else {
             a.rollback().await.expect("rollback");
         }
-        let deleted = db.delete_unlinked(file.id, before).await.expect("delete");
+        let deleted = db
+            .delete_unlinked(file.id, before, before)
+            .await
+            .expect("delete");
         assert_eq!(deleted, !commit, "commit={commit}");
         assert_eq!(
             db.item(file.id).await.expect("query").is_some(),
@@ -2235,13 +2238,16 @@ async fn postgres_unlinked_deletes_skip_busy_rows() {
         .await
         .expect("insert");
     let before = infinidysk_db::now_ms() + 1;
+    db.note_unlinked(&[file.id], &[file.id], before, 0)
+        .await
+        .expect("note");
     let mut a = raw.begin().await.expect("begin");
     sqlx::query("SELECT 1 FROM items WHERE id = $1 FOR UPDATE")
         .bind(file.id.0)
         .execute(&mut *a)
         .await
         .expect("lock file");
-    let deleted = tokio::time::timeout(WAIT, db.delete_unlinked(file.id, before))
+    let deleted = tokio::time::timeout(WAIT, db.delete_unlinked(file.id, before, before))
         .await
         .expect("the cleanup does not wait on the file")
         .expect("delete");
