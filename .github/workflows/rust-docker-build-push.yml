@@ -11,6 +11,11 @@ name: Rust Docker build and push
 # Triggers (tag-only: branch pushes to rust do not build, to save runner time):
 #   - push of a tag starting "v2*" -> versioned image named after the tag (plus "latest")
 #   - manual dispatch              -> optional tag/ref inputs (empty tag on a branch = "rust-dev")
+# On tag pushes the manifest job additionally appends a "Docker" section (pull command +
+# image digest) to the GitHub release of that tag, creating the release if it does not
+# exist yet. The section is delimited by an `<!-- docker-image -->` marker and replaced
+# on re-runs, so notes written above the marker are preserved (ported from the v1-line
+# PR DemianosHB/neodysk#269).
 # GITHUB_TOKEN with packages:write is enough for GHCR.
 
 on:
@@ -135,7 +140,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # contents:write is needed only by the release-linking step on tag pushes.
+      contents: write
       packages: write
     steps:
       - name: Resolve image name, tag and version
@@ -177,3 +183,38 @@ jobs:
             --annotation "index:org.opencontainers.image.revision=${GITHUB_SHA}" \
             --annotation "index:org.opencontainers.image.version=${VERSION}" \
             -t "$IMAGE:$TAG" -t "$IMAGE:latest" "${refs[@]}"
+
+      - name: Link the Docker image in the release
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ steps.vars.outputs.image }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="${IMAGE}:${TAG}"
+          digest="$(docker buildx imagetools inspect "${image}" | awk '/^Digest:/ {print $2; exit}')"
+          marker='<!-- docker-image -->'
+
+          {
+            echo "$marker"
+            echo "## Docker"
+            echo
+            echo '```sh'
+            echo "docker pull ${image}"
+            echo '```'
+            echo
+            echo "Image digest: \`${image}@${digest}\`"
+          } > /tmp/docker-section.md
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > /tmp/body.md
+            if grep -qF "$marker" /tmp/body.md; then
+              sed -i "/$marker/,\$d" /tmp/body.md
+            fi
+            printf '\n' >> /tmp/body.md
+            cat /tmp/body.md /tmp/docker-section.md > /tmp/notes.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/notes.md
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file /tmp/docker-section.md
+          fi
