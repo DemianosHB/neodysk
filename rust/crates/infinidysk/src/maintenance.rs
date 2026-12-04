@@ -64,6 +64,9 @@ const UNLINKED_BASELINE_KEY: &str = "maintenance.unlinked_baseline";
 const DEAD_HOLD_PERCENT: u64 = 5;
 /// Journal of Arr record removals started but not confirmed, replayed after a restart.
 const DEAD_LINKS_KEY: &str = "maintenance.dead_links";
+pub(crate) const DEAD_LINKS_REVIEW_KEY: &str = "maintenance.dead_links_review";
+const DEAD_LINKS_REVIEW: &str = "Some may point at files the import from 1.x skipped, so nothing \\
+                                 is removed until you review the list.";
 
 /// One Arr record removal journaled after its link was removed but before the Arr ran
 /// it, so a crash in between cannot leave the media in the Arr's Missing list without a
@@ -320,6 +323,10 @@ pub struct MaintenanceFile {
     /// The download's item; for dead links, the missing item the link names.
     id: Uuid,
     path: String,
+    /// `path` as the filesystem has it; `path` may have replaced bytes that are not
+    /// UTF-8. Review runs match on this.
+    #[serde(skip)]
+    exact: PathBuf,
     size_bytes: u64,
     /// Unix milliseconds.
     created_ms: i64,
@@ -373,7 +380,7 @@ struct Order {
     trigger: RunTrigger,
     /// Review runs remove only these `(item, path)` pairs, so a file or link the report
     /// did not list stays, even when it shares an item with one it did.
-    only: Option<HashSet<(ItemId, String)>>,
+    only: Option<HashSet<(ItemId, PathBuf)>>,
     /// Review runs remove only files that were due at the reviewed report's time, so the
     /// count the review showed is what goes; the rest keep waiting.
     due_by: Option<i64>,
@@ -764,10 +771,11 @@ impl Maintenance {
             .filter(|f| {
                 run.only
                     .as_ref()
-                    .is_none_or(|only| only.contains(&(f.id, f.path.clone())))
+                    .is_none_or(|only| only.contains(&(f.id, PathBuf::from(&f.path))))
             })
             .map(|f| MaintenanceFile {
                 id: f.id.0,
+                exact: PathBuf::from(&f.path),
                 path: f.path.clone(),
                 size_bytes: f.size.unwrap_or(0),
                 created_ms: f.created_at,
@@ -926,7 +934,9 @@ impl Maintenance {
         let links = self
             .parts
             .library
-            .pointers(&settings)
+            // A pointer skipped while dead links wait for review could end the review
+            // and come back unreviewed once it reads again.
+            .pointers(&settings, review)
             .await
             .map_err(Stop::Reason)?;
         report.checked = links.len() as u64;
@@ -940,7 +950,7 @@ impl Maintenance {
             .partition(|l| {
                 run.only
                     .as_ref()
-                    .is_none_or(|only| only.contains(&(l.item, l.path.display().to_string())))
+                    .is_none_or(|only| only.contains(&(l.item, l.path.clone())))
             });
         // A confirmed run ends the review only when no dead link it did not list is left;
         // otherwise a later run would remove links no one reviewed.
@@ -976,6 +986,7 @@ impl Maintenance {
             .map(|l| MaintenanceFile {
                 id: l.item.0,
                 path: l.path.display().to_string(),
+                exact: l.path.clone(),
                 size_bytes: 0,
                 created_ms: 0,
                 removed: false,
@@ -1194,7 +1205,7 @@ impl Maintenance {
         downloads.retain(|d| {
             run.only
                 .as_ref()
-                .is_none_or(|only| only.contains(&(d.dir, d.dir_path.clone())))
+                .is_none_or(|only| only.contains(&(d.dir, PathBuf::from(&d.dir_path))))
         });
 
         // Library pointers guard the check only when library folders are set; an
@@ -1237,6 +1248,7 @@ impl Maintenance {
             .iter()
             .map(|d| MaintenanceFile {
                 id: d.dir.0,
+                exact: PathBuf::from(&d.dir_path),
                 path: d.dir_path.clone(),
                 size_bytes: bytes(d),
                 created_ms: d.created_at,
@@ -1271,6 +1283,20 @@ impl Maintenance {
             live.done(n);
         }
         self.parts.handoff.sweep(&self.parts.db).await;
+        Ok(())
+    }
+
+    /// Lets remove dead links act on its own again after a run the admin reviewed, or
+    /// one that found nothing dead. `review` is whether [`DEAD_LINKS_REVIEW_KEY`] was set
+    /// and no dead link outside the run's list is left.
+    async fn end_review(&self, review: bool) -> Result<(), Stop> {
+        if review {
+            self.parts
+                .db
+                .write_config(&[], &[DEAD_LINKS_REVIEW_KEY])
+                .await?;
+            info!("dead library links no longer wait for review");
+        }
         Ok(())
     }
 
@@ -1632,6 +1658,18 @@ enum Last {
 }
 
 /// A library folder `last` walked that is no longer set, as a reason to hold.
+async fn empty_folder(dirs: &[crate::config::LibraryDir]) -> Option<String> {
+    let paths: Vec<String> = dirs.iter().map(|d| d.path.clone()).collect();
+    tokio::task::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .find(|p| fs::read_dir(p).is_ok_and(|mut entries| entries.next().is_none()))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 fn removed_dir(last: &UnlinkedBaseline, dirs: &[crate::config::LibraryDir]) -> Option<String> {
     let gone = last
         .library_dirs
@@ -2002,7 +2040,7 @@ pub async fn post_confirm(
     let only = report
         .files
         .iter()
-        .map(|f| (ItemId(f.id), f.path.clone()))
+        .map(|f| (ItemId(f.id), f.exact.clone()))
         .collect();
     admin.maintenance.start(Order {
         job,
