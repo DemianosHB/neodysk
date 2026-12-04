@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 use crate::admin::{Admin, ApiError, Fail};
 use crate::arr::Discovery;
-use crate::config::{ConfigStore, LibraryDir, MaintenanceJob, Settings, UNREAD_DAYS};
+use crate::config::{ConfigStore, MaintenanceJob, Settings, UNREAD_DAYS};
 use crate::handoff::{self, MAX_STRM_BYTES};
 use crate::library::{self, Library};
 
@@ -64,6 +64,11 @@ const UNLINKED_BASELINE_KEY: &str = "maintenance.unlinked_baseline";
 const DEAD_HOLD_PERCENT: u64 = 5;
 /// Journal of Arr record removals started but not confirmed, replayed after a restart.
 const DEAD_LINKS_KEY: &str = "maintenance.dead_links";
+/// Config key set while remove dead links holds every dead link it finds for review.
+/// An import from 1.x that skips files sets it with its done state, and migration 0027
+/// sets it on installs whose import skipped files or never finished bringing them back:
+/// library links to those files look dead, and removing them would delete the Arr's
+/// records and search for the media again.
 pub(crate) const DEAD_LINKS_REVIEW_KEY: &str = "maintenance.dead_links_review";
 const DEAD_LINKS_REVIEW: &str = "Some may point at files the import from 1.x skipped, so nothing \\
                                  is removed until you review the list.";
@@ -77,8 +82,6 @@ struct DeadLinkNotice {
     file: MediaFile,
     ids: Vec<i64>,
 }
-const DEAD_LINKS_REVIEW: &str = "Some may point at files the import from 1.x skipped, so nothing \
-                                 is removed until you review the list.";
 const PAGE_MAX: usize = 1000;
 const NO_LIBRARY: &str = "Set your library folders under Imports first.";
 const UNREAD_OFF: &str = "Remove unread downloads is turned off in the settings.";
@@ -96,13 +99,6 @@ const PAUSE_WAIT: Duration = Duration::from_mins(2);
 
 /// Config key set once remove dead links was scheduled; turning it off afterwards sticks.
 const DEAD_LINKS_SCHEDULED_KEY: &str = "maintenance.dead_links_scheduled";
-/// Config key set while remove dead links holds every dead link it finds for review.
-/// An import from 1.x that skips files sets it with its done state, and migration 0015
-/// sets it on installs whose import skipped files or never finished bringing them back:
-/// library links to those files look dead, and removing them would delete the Arr's
-/// records and search for the media again.
-pub(crate) const DEAD_LINKS_REVIEW_KEY: &str = "maintenance.dead_links_review";
-
 /// Schedules remove dead links once on installs that saved their own job list before
 /// it existed; new installs have it by default.
 pub async fn schedule_dead_links(db: &Db, store: &mut ConfigStore) {
@@ -1286,20 +1282,6 @@ impl Maintenance {
         Ok(())
     }
 
-    /// Lets remove dead links act on its own again after a run the admin reviewed, or
-    /// one that found nothing dead. `review` is whether [`DEAD_LINKS_REVIEW_KEY`] was set
-    /// and no dead link outside the run's list is left.
-    async fn end_review(&self, review: bool) -> Result<(), Stop> {
-        if review {
-            self.parts
-                .db
-                .write_config(&[], &[DEAD_LINKS_REVIEW_KEY])
-                .await?;
-            info!("dead library links no longer wait for review");
-        }
-        Ok(())
-    }
-
     /// `VACUUM`s the library database (SQLite only) and the metrics store when enough of
     /// them is unused and the disks have room for the copy.
     async fn compact_database(
@@ -1754,20 +1736,6 @@ impl Pointers {
             }
         }
     }
-}
-
-/// The first library folder that reads as empty, as configured. One that cannot be read
-/// is left to the walk, which stops on it.
-async fn empty_folder(dirs: &[LibraryDir]) -> Option<String> {
-    let paths: Vec<String> = dirs.iter().map(|d| d.path.clone()).collect();
-    tokio::task::spawn_blocking(move || {
-        paths
-            .into_iter()
-            .find(|p| fs::read_dir(p).is_ok_and(|mut entries| entries.next().is_none()))
-    })
-    .await
-    .ok()
-    .flatten()
 }
 
 /// Walks the library folders and the STRM folder for pointers. Stops on any read
