@@ -3,7 +3,7 @@ name: rust Auto-delete merged branch
 # Mirror of v1-auto-delete-merged-branch.yml on the v1 line: after a PR is merged
 # into the `rust` branch, delete its head branch automatically. No-op for
 # closed-unmerged PRs, for PRs from other forks, and when the head branch is
-# `rust` itself. The repo default branch is v1, so the base check compares
+# `rust` itself. The repo default branch is `rust`, so the base check compares
 # against the literal 'rust', not github.event.repository.default_branch.
 # Note: GitHub also offers the built-in repo setting "Automatically delete head
 # branches" (Settings -> General); this workflow enforces the same in code.
