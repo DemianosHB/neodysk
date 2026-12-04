@@ -40,19 +40,28 @@ const DAY_NS: u64 = 86_400_000_000_000;
 pub enum Delivery {
     Fuse,
     WebDav,
+    /// The play URL (`/adapters/.../play/…`, `/api/search/.../play/…`) in direct mode.
+    Play,
 }
 
 impl Delivery {
-    pub const ALL: [Self; 2] = [Self::Fuse, Self::WebDav];
+    pub const ALL: [Self; 3] = [Self::Fuse, Self::WebDav, Self::Play];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Fuse => "fuse",
             Self::WebDav => "webdav",
+            Self::Play => "play",
         }
     }
 }
+
+// `Sessions::served` is indexed by `delivery as usize`; keep the array in sync with `ALL`.
+const _: () = assert!(
+    Delivery::ALL.len() == 3,
+    "served array size must match Delivery::ALL"
+);
 
 /// Called with an item when an external read served bytes and the item's last read is at
 /// least a day old; the app persists that as the item's durable last-read.
@@ -408,7 +417,7 @@ impl FuseOps {
 pub struct Sessions {
     next: AtomicU64,
     /// Bytes served since start, indexed like [`Delivery::ALL`].
-    served: [AtomicU64; 2],
+    served: [AtomicU64; 3],
     /// A tracing window was set, so metadata calls take the lock to be noted.
     traced: AtomicBool,
     /// Fired when an external read is worth persisting again.
