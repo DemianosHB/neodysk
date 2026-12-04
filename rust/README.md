@@ -103,6 +103,8 @@ versions stay `0.0.0`; release-please owns only the product version in `version.
 
 Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 
+- **Bump rules are standard SemVer** (`versioning: default` in the config): `feat` commits bump
+  minor (`v2.1.0`), `fix`/`perf` bump patch (`v2.0.6`), a `BREAKING CHANGE` (or `!`) bumps major.
 - **Tags are semver:** stable `v2.0.2`, `v2.0.3`, …, and pre-releases `v2.0.2-beta.0`,
   `v2.0.2-beta.1`, … (release-please `prerelease-type: beta`; the GitHub release is marked
   pre-release automatically). The short `v2-beta.NN` tags and `v2.0.0-beta.11-DemianosN`
