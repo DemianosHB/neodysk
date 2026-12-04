@@ -251,7 +251,8 @@ pub async fn serve(
     let db = match Db::connect(&boot.database_url).await {
         Ok(db) => db,
         Err(error) if pending.swapped() => {
-            let reason = format!("{:#}", anyhow::Error::from(error));
+            // Only text leaves here: the URL can hold a password.
+            let reason = crate::database::reason(&error.into(), &boot.database_url);
             warn!(%reason, "the restored database did not open; putting the previous one back");
             crate::backup::boot::begin_roll_back(boot, pending, &reason)?;
             return Ok(Exit::Restart);
@@ -261,7 +262,8 @@ pub async fn serve(
                 .as_ref()
                 .is_some_and(crate::backup::pg::PgPending::restored) =>
         {
-            let reason = format!("{:#}", anyhow::Error::from(error));
+            // Only text leaves here: the URL can hold a password.
+            let reason = crate::database::reason(&error.into(), &boot.database_url);
             warn!(%reason, "the restored database did not open; putting the previous one back");
             // The match guard checked the pending restore is in `restored`.
             let pending = pg_pending.expect("the guard checked it is restored");

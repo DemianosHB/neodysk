@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use infinidysk_core::{BlobId, ItemId, ItemKind, JobId, name::fold};
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
@@ -20,6 +20,7 @@ use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast
 use uuid::Uuid;
 
 mod backup;
+mod connect;
 mod fold;
 pub mod hits;
 pub mod legacy_repairs;
@@ -35,6 +36,7 @@ pub mod watchdog;
 pub mod watchtower;
 
 pub use backup::{FileCheck, check_file, latest_sqlite_schema};
+pub use connect::ConnectFailure;
 
 /// The SQLite migrations; [`check_file`] compares a backup's history with them.
 static SQLITE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -132,10 +134,20 @@ fn under(folder: &str) -> String {
 pub enum Error {
     /// Shows what the driver reported (e.g. `(code: 517) database is locked`,
     /// `pool timed out …`); a fixed text hid the cause from logs and run reports.
+    /// `From<sqlx::Error>` never puts a configuration error here (see [`Error::Settings`]).
+    /// Build this variant directly only for SQLite, whose settings hold no password.
     #[error(transparent)]
-    Sqlx(#[from] sqlx::Error),
+    Sqlx(sqlx::Error),
+    /// The driver refused its settings. Its text stays out: the driver builds it from
+    /// the settings, which hold the password.
+    #[error("the database driver refused its settings")]
+    Settings,
+    /// A PostgreSQL connection failed. Holds no driver text; see [`ConnectFailure`].
+    #[error("{0}")]
+    PostgresConnect(ConnectFailure),
+    /// `From<MigrateError>` never puts a configuration error here.
     #[error("database migration failed")]
-    Migrate(#[from] sqlx::migrate::MigrateError),
+    Migrate(#[source] sqlx::migrate::MigrateError),
     #[error(
         "the database was created by another build: one from an earlier pre-release must be \
          recreated (back it up first), one from a newer version needs that version"
@@ -143,6 +155,12 @@ pub enum Error {
     OtherSchema(#[source] sqlx::migrate::MigrateError),
     #[error("database url must start with sqlite: or postgres:")]
     UnsupportedUrl,
+    #[error(
+        "database url has a query parameter infinidysk does not support; use only sslmode, \
+         sslrootcert, sslcert, sslkey, statement-cache-capacity, host, hostaddr, port, \
+         dbname, user, password, application_name and options"
+    )]
+    UnsupportedUrlParameter,
     #[error("invalid item name {0:?}")]
     InvalidName(String),
     #[error("stored row is invalid: {0}")]
@@ -171,7 +189,38 @@ pub enum Error {
     RepairConflict,
 }
 
+impl From<sqlx::Error> for Error {
+    fn from(error: sqlx::Error) -> Self {
+        match error {
+            // A pool can open a connection at any query, so a login refused by SASLprep
+            // can surface here too.
+            sqlx::Error::Configuration(e) => match ConnectFailure::configuration(&e.to_string()) {
+                ConnectFailure::NotSaslprep => Self::PostgresConnect(ConnectFailure::NotSaslprep),
+                _ => Self::Settings,
+            },
+            error => Self::Sqlx(error),
+        }
+    }
+}
+
+impl From<sqlx::migrate::MigrateError> for Error {
+    fn from(error: sqlx::migrate::MigrateError) -> Self {
+        use sqlx::migrate::MigrateError;
+        match error {
+            // A configuration error keeps its text out, as in `From<sqlx::Error>`.
+            MigrateError::Execute(e @ sqlx::Error::Configuration(_))
+            | MigrateError::ExecuteMigration(e @ sqlx::Error::Configuration(_), _) => e.into(),
+            error => Self::Migrate(error),
+        }
+    }
+}
+
 impl Error {
+    /// A failed PostgreSQL connection attempt, as a fixed text.
+    fn postgres_connect(error: &sqlx::Error) -> Self {
+        Self::PostgresConnect(ConnectFailure::from(error))
+    }
+
     /// The target may differ from SQLite in a way only a full copy repairs.
     #[must_use]
     pub fn needs_full_copy(&self) -> bool {
@@ -1194,11 +1243,62 @@ macro_rules! delete_subtree {
     }};
 }
 
+const POSTGRES_PARAMETERS: [&str; 18] = [
+    "sslmode",
+    "ssl-mode",
+    "sslrootcert",
+    "ssl-root-cert",
+    "ssl-ca",
+    "sslcert",
+    "ssl-cert",
+    "sslkey",
+    "ssl-key",
+    "statement-cache-capacity",
+    "host",
+    "hostaddr",
+    "port",
+    "dbname",
+    "user",
+    "password",
+    "application_name",
+    "options",
+];
+
+/// Refuses a `postgres:` URL with a query parameter the driver does not read. The driver
+/// logs such a parameter's name and value as a warning, and a mistyped `password` would
+/// put the password in the log. Every caller that hands a URL to the driver checks first.
+/// Other URLs pass unchanged.
+pub fn check_postgres_url(url: &str) -> Result<(), Error> {
+    if !(url.starts_with("postgres:") || url.starts_with("postgresql:")) {
+        return Ok(());
+    }
+    // As the URL parser reads it: the query runs from the first `?` to the fragment,
+    // pairs split on `&`, and names decode `+` and percent escapes.
+    let before_fragment = url.split('#').next().unwrap_or_default();
+    let Some((_, query)) = before_fragment.split_once('?') else {
+        return Ok(());
+    };
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let name = pair.split_once('=').map_or(pair, |(name, _)| name);
+        let name = name.replace('+', " ");
+        let name = percent_encoding::percent_decode_str(&name).decode_utf8_lossy();
+        let known = POSTGRES_PARAMETERS.contains(&&*name)
+            || (name.starts_with("options[") && name.ends_with(']'));
+        if !known {
+            return Err(Error::UnsupportedUrlParameter);
+        }
+    }
+    Ok(())
+}
+
 impl Db {
     /// Opens `sqlite:<path>` (created if missing) or `postgres://…` and applies migrations.
     pub async fn connect(url: &str) -> Result<Self, Error> {
+        check_postgres_url(url)?;
         let pool = if url.starts_with("sqlite:") {
-            let options = SqliteConnectOptions::from_str(url)?
+            // A SQLite URL holds no password, so its driver text stays.
+            let options = SqliteConnectOptions::from_str(url)
+                .map_err(Error::Sqlx)?
                 .create_if_missing(true)
                 .journal_mode(SqliteJournalMode::Wal)
                 .synchronous(SqliteSynchronous::Normal)
@@ -1213,7 +1313,17 @@ impl Db {
                     .await?,
             )
         } else if url.starts_with("postgres:") || url.starts_with("postgresql:") {
-            Pool::Postgres(PgPoolOptions::new().connect(url).await?)
+            let options = PgConnectOptions::from_str(url)
+                .map_err(|_| Error::PostgresConnect(ConnectFailure::InvalidUrl))?;
+            // The pool returns connect errors without logging them. With `min_connections`
+            // set, sqlx's maintenance task would log raw connect errors (at debug), which
+            // can hold a character of the password.
+            Pool::Postgres(
+                PgPoolOptions::new()
+                    .connect_with(options)
+                    .await
+                    .map_err(|e| Error::postgres_connect(&e))?,
+            )
         } else {
             return Err(Error::UnsupportedUrl);
         };
