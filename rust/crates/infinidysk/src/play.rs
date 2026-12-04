@@ -611,13 +611,22 @@ async fn wait_for_in_flight(
 
 // --- Coalescer (v1 PlayResolutionCoalescer, simplified leader/follower) ---
 
+/// What a leader published for its content group: a queue job to wait on, or the winner
+/// NZB URL of a direct stream a follower can serve from the preflight cache without
+/// re-running the pre-verify batch.
+#[derive(Clone, Debug)]
+enum Published {
+    Queue(JobId),
+    Stream(String),
+}
+
 struct CoalesceSlot {
     /// `None` = not published yet; `Some(None)` = published with no winner.
     #[expect(
         clippy::option_option,
         reason = "distinguishes pending from published-without-winner"
     )]
-    result: Mutex<Option<Option<JobId>>>,
+    result: Mutex<Option<Option<Published>>>,
     done: tokio::sync::Notify,
 }
 
@@ -670,16 +679,16 @@ impl Play {
 }
 
 impl Lease {
-    async fn wait(&self, ct: &CancellationToken) -> Option<JobId> {
+    async fn wait(&self, ct: &CancellationToken) -> Option<Published> {
         tokio::select! {
             () = ct.cancelled() => None,
             () = self.slot.done.notified() => {
-                self.slot.result.lock().expect("lock").flatten()
+                self.slot.result.lock().expect("lock").clone().flatten()
             }
         }
     }
 
-    fn publish(self, state: &Play, value: Option<JobId>) {
+    fn publish(self, state: &Play, value: Option<Published>) {
         {
             let mut result = self.slot.result.lock().expect("lock");
             if result.is_none() {
@@ -689,6 +698,41 @@ impl Lease {
         self.slot.done.notify_waiters();
         state.coalescer.lock().expect("lock").remove(&self.key);
     }
+}
+
+/// Serves a direct stream for the leader's published winner `nzb_url` from the preflight
+/// cache: no new NZB fetch, no hedged pre-verify batch. `None` when the cache has no
+/// verified bytes for it, so the caller falls back to the full body.
+async fn follower_stream(
+    state: &Arc<Play>,
+    nzb_url: &str,
+    entry: &Entry,
+    settings: &Settings,
+    req: &DirectReq<'_>,
+) -> Option<Response> {
+    if settings.play.stream_mode() != "direct" {
+        return None;
+    }
+    let hit = state.preflight.cache.get(nzb_url)?;
+    if hit.verdict != Verdict::Available || hit.nzb_bytes.is_none() {
+        return None;
+    }
+    let candidate = entry
+        .candidates
+        .iter()
+        .find(|c| c.nzb_url == nzb_url)?
+        .clone();
+    let pv = PreVerifyResult {
+        candidate,
+        nzb_bytes: hit.nzb_bytes.clone(),
+        verdict: hit.verdict,
+        responder_host: hit.responder_host,
+        has_sidecar_subs: false,
+    };
+    let deadline =
+        Instant::now() + Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+    let ct = CancellationToken::new();
+    stream_direct(state, &pv, req, entry, settings, deadline, &ct).await
 }
 
 /// v1 `ResolveAndCommitAsync`.
@@ -712,10 +756,25 @@ async fn resolve_and_commit(
             tokio::time::sleep(budget).await;
             watcher.cancel();
         });
-        if let Some(id) = lease.wait(&wait_ct).await
-            && let Some(redirect) = wait_for_in_flight(state, id, &entry, settings, prefix).await
-        {
-            return redirect;
+        if let Some(published) = lease.wait(&wait_ct).await {
+            match published {
+                Published::Queue(id) => {
+                    if let Some(redirect) =
+                        wait_for_in_flight(state, id, &entry, settings, prefix).await
+                    {
+                        return redirect;
+                    }
+                }
+                // The leader streamed this candidate directly; serve it from the preflight
+                // cache instead of re-running the whole pre-verify batch.
+                Published::Stream(url) => {
+                    if let Some(response) =
+                        follower_stream(state, &url, &entry, settings, req).await
+                    {
+                        return response;
+                    }
+                }
+            }
         }
         if let Some(redirect) = try_resolve_existing(state, &entry, settings, prefix).await {
             return redirect;
@@ -771,8 +830,8 @@ enum CommitReason {
 
 #[derive(Debug)]
 enum BatchOutcome {
-    Winner(Response, Option<JobId>),
-    Cancelled(Option<JobId>),
+    Winner(Response, Option<Published>),
+    Cancelled(Option<Published>),
     BudgetTimeout,
     AllFailed,
 }
@@ -792,7 +851,7 @@ async fn leader_body(
     entry: &Entry,
     settings: &Settings,
     prefix: &str,
-    resolved: Option<&mut Option<JobId>>,
+    resolved: Option<&mut Option<Published>>,
     req: &DirectReq<'_>,
 ) -> Response {
     let play = &settings.play;
@@ -874,6 +933,9 @@ async fn leader_body(
                     None,
                     None,
                 );
+                if let Some(r) = resolved {
+                    *r = Some(Published::Stream(primary.nzb_url.clone()));
+                }
                 return response;
             }
             // An unservable head is not a stream: fall through to the queue commit, as the
@@ -905,7 +967,7 @@ async fn leader_body(
         if reason == CommitReason::Completed
             && let Some(r) = resolved
         {
-            *r = new_nzo;
+            *r = new_nzo.map(Published::Queue);
         }
         if reason == CommitReason::BudgetTimeout
             && let Some(id) = new_nzo
@@ -1082,15 +1144,15 @@ async fn leader_body(
         )
         .await;
         match outcome {
-            BatchOutcome::Winner(response, nzo) => {
+            BatchOutcome::Winner(response, published) => {
                 if let Some(r) = resolved {
-                    *r = nzo;
+                    *r = published;
                 }
                 return response;
             }
-            BatchOutcome::Cancelled(nzo) => {
+            BatchOutcome::Cancelled(published) => {
                 if let Some(r) = resolved {
-                    *r = nzo;
+                    *r = published;
                 }
                 return StatusCode::OK.into_response();
             }
@@ -1427,6 +1489,11 @@ async fn run_batch(
                 best.responder_host.clone(),
                 nzo,
             );
+            let published = if streamed {
+                Some(Published::Stream(best.candidate.nzb_url.clone()))
+            } else {
+                nzo.map(Published::Queue)
+            };
             match reason {
                 CommitReason::Completed => {
                     cancel_remaining_and_record(
@@ -1445,7 +1512,7 @@ async fn run_batch(
                         "Winner found; loser cancelled to free provider connections",
                         cgk,
                     );
-                    return BatchOutcome::Winner(action.expect("winner has a response"), nzo);
+                    return BatchOutcome::Winner(action.expect("winner has a response"), published);
                 }
                 CommitReason::Aborted => {
                     if mark_stalled {
@@ -1481,7 +1548,7 @@ async fn run_batch(
                         "Client disconnected; loser cancelled",
                         cgk,
                     );
-                    return BatchOutcome::Cancelled(nzo);
+                    return BatchOutcome::Cancelled(published);
                 }
                 CommitReason::BudgetTimeout => {
                     if let Some(id) = nzo {
