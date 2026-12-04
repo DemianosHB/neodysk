@@ -1,5 +1,55 @@
 # Changelog
 
+## [2.1.0](https://github.com/DemianosHB/neodysk/compare/v2.0.5...v2.1.0) (2026-12-04)
+
+
+### Features
+
+* **api:** coalesce followers of a direct-streamed play link onto the leader's winner ([7a84b12](https://github.com/DemianosHB/neodysk/commit/7a84b127ab8206271612767bdbfd8d2ddb9bfa02))
+* **api:** count direct play streams as their own delivery kind ([6a738a1](https://github.com/DemianosHB/neodysk/commit/6a738a1f08681f57fc810b06e0bfb64045e8b93f))
+* **api:** direct play streams show up as their own delivery kind in reads and stats ([#310](https://github.com/DemianosHB/neodysk/issues/310)) ([6a738a1](https://github.com/DemianosHB/neodysk/commit/6a738a1f08681f57fc810b06e0bfb64045e8b93f))
+* **api:** double-clicks on a play link no longer re-run the whole candidate verification ([#308](https://github.com/DemianosHB/neodysk/issues/308)) ([7a84b12](https://github.com/DemianosHB/neodysk/commit/7a84b127ab8206271612767bdbfd8d2ddb9bfa02))
+* **api:** watchtower lists with tvdb/tmdb/mal/anilist ids now expand and resolve like IMDb ids ([#313](https://github.com/DemianosHB/neodysk/issues/313)) ([f16461b](https://github.com/DemianosHB/neodysk/commit/f16461bf7352dcd1a49b534f52e61b9a5ea3c05a))
+* **api:** watchtower resolves non-IMDb content ids via Wikidata before episode enumeration ([#80](https://github.com/DemianosHB/neodysk/issues/80)) ([f16461b](https://github.com/DemianosHB/neodysk/commit/f16461bf7352dcd1a49b534f52e61b9a5ea3c05a))
+* **providers:** pause background work during tests and add per-provider "Tune connections" ([#319](https://github.com/DemianosHB/neodysk/issues/319)) ([a105cf0](https://github.com/DemianosHB/neodysk/commit/a105cf0375ada0133247b7dd75fab48ff65360a4))
+* **providers:** wire the benchmark gate and add per-provider connection tuning ([a105cf0](https://github.com/DemianosHB/neodysk/commit/a105cf0375ada0133247b7dd75fab48ff65360a4))
+* **ui:** port upstream Explorer row-menu delete [#2014](https://github.com/DemianosHB/neodysk/issues/2014) ([#287](https://github.com/DemianosHB/neodysk/issues/287)) ([7ee978c](https://github.com/DemianosHB/neodysk/commit/7ee978c5c58716787b0885a33a0fb11dbc566efe))
+
+
+### Bug Fixes
+
+* **api:** answer a retryable 503 when the direct-play first chunk hits EOF ([fff45c1](https://github.com/DemianosHB/neodysk/commit/fff45c182215cc01b534b977c63d4fa19327a592))
+* **api:** archive inspection in direct play now respects the remaining play budget ([#306](https://github.com/DemianosHB/neodysk/issues/306)) ([d4e0c3c](https://github.com/DemianosHB/neodysk/commit/d4e0c3cf7876c74738809a2a3a06af1ad9d95d9c))
+* **api:** bound the direct-play archive inspect cap by the remaining play budget ([d4e0c3c](https://github.com/DemianosHB/neodysk/commit/d4e0c3cf7876c74738809a2a3a06af1ad9d95d9c))
+* **api:** direct play falls back to queueing when the head read fails and watchdog is off ([#302](https://github.com/DemianosHB/neodysk/issues/302)) ([9809aa8](https://github.com/DemianosHB/neodysk/commit/9809aa80e24895d1437e742c209a4ed8ac031efa))
+* **api:** direct play no longer sends a zero-filled first chunk on an unservable head ([#301](https://github.com/DemianosHB/neodysk/issues/301)) ([fff45c1](https://github.com/DemianosHB/neodysk/commit/fff45c182215cc01b534b977c63d4fa19327a592))
+* **api:** direct-play stall watcher ends with the play budget instead of running forever ([#305](https://github.com/DemianosHB/neodysk/issues/305)) ([b800032](https://github.com/DemianosHB/neodysk/commit/b8000327076b1fd45d3a467f86e03e74f58ffbf7))
+* **api:** end the direct-stream stall watch when the play budget elapses ([b800032](https://github.com/DemianosHB/neodysk/commit/b8000327076b1fd45d3a467f86e03e74f58ffbf7))
+* **api:** failover item state no longer accumulates for ended reads ([#303](https://github.com/DemianosHB/neodysk/issues/303)) ([f662910](https://github.com/DemianosHB/neodysk/commit/f6629106444545c159a5c4fa3354d1d299dbc01d))
+* **api:** fall back to the queue commit when the direct-play head read fails in the watchdog-off flow ([9809aa8](https://github.com/DemianosHB/neodysk/commit/9809aa80e24895d1437e742c209a4ed8ac031efa))
+* **api:** port upstream support-bundle API-key leak fix [#2003](https://github.com/DemianosHB/neodysk/issues/2003) ([#283](https://github.com/DemianosHB/neodysk/issues/283)) ([d9487c6](https://github.com/DemianosHB/neodysk/commit/d9487c655844b867a7636b6928ea4a010d6eedbe))
+* **api:** validate warden import bodies against CodeQL unsafe-deserialization ([6cb9f76](https://github.com/DemianosHB/neodysk/commit/6cb9f76387a776a9b887dea78701b1302178f93b))
+* **api:** warden imports now reject wrong versions and invalid source entries ([#311](https://github.com/DemianosHB/neodysk/issues/311)) ([6cb9f76](https://github.com/DemianosHB/neodysk/commit/6cb9f76387a776a9b887dea78701b1302178f93b))
+* **arr:** port upstream queue-length reporting fix [#2031](https://github.com/DemianosHB/neodysk/issues/2031) ([#300](https://github.com/DemianosHB/neodysk/issues/300)) ([1b3b947](https://github.com/DemianosHB/neodysk/commit/1b3b94780d9a09bb0c10beeebd930b8460abda90))
+* **db:** port upstream PostgreSQL unlinked-delete lock fix [#2017](https://github.com/DemianosHB/neodysk/issues/2017) ([#288](https://github.com/DemianosHB/neodysk/issues/288)) ([0c9fa29](https://github.com/DemianosHB/neodysk/commit/0c9fa291a3d94416165b399b4fa13147d3d19502))
+* **import:** port upstream 1.x upgrade link-loss fix [#2011](https://github.com/DemianosHB/neodysk/issues/2011) ([#286](https://github.com/DemianosHB/neodysk/issues/286)) ([320e2e4](https://github.com/DemianosHB/neodysk/commit/320e2e4875901ce969318663399689c9c8efa698))
+* **maintenance:** port upstream dead-link review fix [#2048](https://github.com/DemianosHB/neodysk/issues/2048) ([#289](https://github.com/DemianosHB/neodysk/issues/289)) ([29d03c6](https://github.com/DemianosHB/neodysk/commit/29d03c60797c735f0c83a0551ca7897751793e8c))
+* **maintenance:** port upstream remove-unlinked-files two-run grace fixes [#2015](https://github.com/DemianosHB/neodysk/issues/2015), [#2016](https://github.com/DemianosHB/neodysk/issues/2016) ([#284](https://github.com/DemianosHB/neodysk/issues/284)) ([7a36715](https://github.com/DemianosHB/neodysk/commit/7a3671551ebeccf76a78b88cc4dd29f084367459))
+* **sab:** port upstream addurl NZB-name fix [#2028](https://github.com/DemianosHB/neodysk/issues/2028) ([#299](https://github.com/DemianosHB/neodysk/issues/299)) ([335a63e](https://github.com/DemianosHB/neodysk/commit/335a63e081d8ffcb01bbc6639cc1eb60e427a555))
+
+
+### Performance Improvements
+
+* **api:** direct-play archive inspection no longer queues behind background work ([#304](https://github.com/DemianosHB/neodysk/issues/304)) ([8308d4b](https://github.com/DemianosHB/neodysk/commit/8308d4be7194208ddc150afa9c34729441063edf))
+* **api:** run the direct-play archive inspection as stream work ([8308d4b](https://github.com/DemianosHB/neodysk/commit/8308d4be7194208ddc150afa9c34729441063edf))
+
+
+### Documentation
+
+* add Roadmap wiki page with the prioritized community feature wishlist (issues [#314](https://github.com/DemianosHB/neodysk/issues/314)-[#329](https://github.com/DemianosHB/neodysk/issues/329)) ([#330](https://github.com/DemianosHB/neodysk/issues/330)) ([05c6446](https://github.com/DemianosHB/neodysk/commit/05c64468c3223d15824e7a2f367a187ce934921a))
+* mark the 1.x line as archived (v1-archive tag) ([#271](https://github.com/DemianosHB/neodysk/issues/271)) ([85f1d4d](https://github.com/DemianosHB/neodysk/commit/85f1d4d8b65aff1a4f6ac31d70d7321f6863991c))
+* **workflows:** fix stale v1-branch references in workflow comments ([#309](https://github.com/DemianosHB/neodysk/issues/309)) ([9f2427e](https://github.com/DemianosHB/neodysk/commit/9f2427e8927a65936c6f0262adb2aeed9f93684d))
+
 ## [2.0.5](https://github.com/DemianosHB/neodysk/compare/v2.0.4...v2.0.5) (2026-12-03)
 
 
