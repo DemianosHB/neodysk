@@ -1297,8 +1297,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Measures pipeline depths 1, 4, 8 and 16 on every enabled provider in turn and saves
-         *     each provider's best depth.
+         * Measures pipeline depths 1, 4, 8 and 16 and port/security/connections combos on every
+         *     enabled provider in turn and saves each provider's best depth.
          */
         post: operations["post_tune_pipeline"];
         delete?: never;
@@ -1318,6 +1318,27 @@ export interface paths {
         put?: never;
         /** Starts a speed test of one saved provider, enabled or not, at its saved settings. */
         post: operations["post_speed_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{id}/tune-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sweeps port/security combos and connection counts of one saved provider, enabled or
+         *     not, then pipeline depths at the winning connection count. The best depth is saved;
+         *     the best combo is reported for the settings' apply.
+         */
+        post: operations["post_tune_connections"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2193,6 +2214,16 @@ export interface components {
         CheckRepair: "none" | "replacement_requested" | "replaced" | "action_needed" | "deleted";
         /** @enum {string} */
         CheckResult: "healthy" | "missing" | "degraded" | "inconclusive" | "damaged";
+        Combo: {
+            articles: number;
+            connections: number;
+            failed: number;
+            /** Format: double */
+            mb_per_s: number;
+            /** Format: int32 */
+            port: number;
+            tls: boolean;
+        };
         /** @description Ported from `IndexerConfig.ConnectionDetails`. */
         ConnectionDetails: {
             /** @default  */
@@ -4797,6 +4828,13 @@ export interface components {
             /** Format: int64 */
             stalls: number;
         };
+        Recommended: {
+            /** Format: int32 */
+            connections: number;
+            /** Format: int32 */
+            port: number;
+            tls: boolean;
+        };
         Reconciled: {
             /** @description Items deleted; reviewed files the Arr has again, or whose item changed, stay. */
             deleted: number;
@@ -5043,6 +5081,8 @@ export interface components {
         Run: {
             /** @description Whether `recommended_depth` was saved. */
             applied: boolean;
+            /** @description Auto-tune connections: one measurement per port/security/connections combo tried. */
+            combos: components["schemas"]["Combo"][];
             /** @description Connections the test opens. */
             connections: number;
             /** Format: int32 */
@@ -5055,6 +5095,7 @@ export interface components {
             phase: string;
             /** Format: uuid */
             provider_id: string;
+            recommended?: components["schemas"]["Recommended"] | null;
             /** Format: int32 */
             recommended_depth?: number | null;
             sample?: components["schemas"]["Sample"] | null;
@@ -8600,6 +8641,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderStatus"][];
+                };
+            };
+        };
+    };
+    post_tune_connections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Started"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A test is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

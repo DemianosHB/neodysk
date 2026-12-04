@@ -13,7 +13,7 @@ import {
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, Ellipsis, Gauge, GripVertical, Info, Loader2, Pencil, Plus, RotateCcw, Trash2, Zap } from "lucide-react";
+import { ArrowDown, Ellipsis, Gauge, GripVertical, Info, Loader2, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, Zap } from "lucide-react";
 import {
   type CSSProperties,
   type FormEvent,
@@ -197,7 +197,7 @@ export function Providers({ title, description }: { title: string; description: 
             <Button
               variant="outline"
               disabled={locked || !providers.some((p) => p.enabled)}
-              onClick={() => setTesting({ id: null })}
+              onClick={() => setTesting({ id: null, kind: "tune" })}
             >
               <Zap />
               Auto-tune pipeline
@@ -280,9 +280,16 @@ export function Providers({ title, description }: { title: string; description: 
                         <IconButton
                           label={`Speed test ${p.name}`}
                           disabled={busy}
-                          onClick={() => setTesting({ id: p.id, name: p.name })}
+                          onClick={() => setTesting({ id: p.id, name: p.name, kind: "speed" })}
                         >
                           <Gauge />
+                        </IconButton>
+                        <IconButton
+                          label={`Tune connections ${p.name}`}
+                          disabled={busy}
+                          onClick={() => setTesting({ id: p.id, name: p.name, kind: "tune" })}
+                        >
+                          <SlidersHorizontal />
                         </IconButton>
                         <IconButton
                           label={`Edit ${p.name}`}
