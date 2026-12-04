@@ -10,7 +10,8 @@
 //! (`CycleLifetime`) is replaced by a plain 15-minute per-cycle timeout; EF change-tracker
 //! detach semantics become read-modify-write under `Db::write_permit`; the benchmark-gate
 //! pause is not wired (no speed-test gate exists yet); episode enumeration hits TVmaze/Kitsu
-//! directly (v1's Wikidata path for non-IMDb ids is not ported — `IMDb` and kitsu: ids only).
+//! directly, with non-IMDb content ids (`tvdb:`/`tmdb:`/`mal:`/`anilist:`) first mapped to an
+//! `IMDb` id through the shared external-ID resolvers (v1's Wikidata path, #80).
 
 // The v1 controllers answer with a ready axum `Response` in the `Err` variant so handlers
 // stay terse and the rejection response is built once at the rejection site.
@@ -258,6 +259,21 @@ fn canonical_imdb(content_id: &str) -> String {
 
 fn is_imdb_id(content_id: &str) -> bool {
     normalize_imdb(content_id).is_some()
+}
+
+/// True for non-IMDb, non-kitsu content ids the external-ID resolvers can map to an `IMDb` id
+/// (`tvdb:`/`tmdb:`/`mal:`/`anilist:`).
+fn is_external_content_id(content_id: &str) -> bool {
+    let Some((prefix, rest)) = content_id.split_once(':') else {
+        return false;
+    };
+    if rest.is_empty() {
+        return false;
+    }
+    matches!(
+        prefix.to_ascii_lowercase().as_str(),
+        "tvdb" | "tmdb" | "mal" | "anilist"
+    )
 }
 
 /// True when a stored title is just a raw-id fallback (empty, equal to the content id,
@@ -1052,16 +1068,32 @@ impl Watchtower {
 
     /// Resolves a display title for an imdb-shaped content id via the shared
     /// `ImdbTitleResolver` (`TVmaze`/`Wikidata`, cached), composing `SxxEyy` suffixes.
+    /// Non-IMDb ids (`tvdb:`/`tmdb:`/`mal:`/`anilist:`) are first mapped to an `IMDb` id via
+    /// the shared external-ID resolvers (v1's Wikidata path, fail-open).
     async fn resolve_content_title(
         self: &Arc<Self>,
         r#type: &str,
         content_id: &str,
         ct: &CancellationToken,
     ) -> Option<String> {
-        if !is_imdb_id(content_id) {
+        let (imdb, composed_id) = if is_imdb_id(content_id) {
+            (canonical_imdb(content_id), content_id.to_owned())
+        } else if is_external_content_id(content_id) {
+            let imdb = self
+                .search
+                .service
+                .resolvers()
+                .imdb_for_external_id(r#type, content_id, ct)
+                .await?;
+            let rest = content_id.split_once(':')?.1;
+            let composed = match rest.split_once(':') {
+                Some((_, suffix)) => format!("{imdb}:{suffix}"),
+                None => imdb.clone(),
+            };
+            (imdb, composed)
+        } else {
             return None;
-        }
-        let imdb = canonical_imdb(content_id);
+        };
         let base_type = if r#type == "movie" { "movie" } else { "series" };
         let base = self
             .search
@@ -1073,7 +1105,7 @@ impl Watchtower {
         if base.trim().is_empty() {
             return None;
         }
-        Some(compose_imdb_title(&base, content_id))
+        Some(compose_imdb_title(&base, &composed_id))
     }
 
     /// Replaces a raw-id title on `item` with the resolved display title, if any.
@@ -1403,12 +1435,25 @@ impl Watchtower {
     ) -> Result<Option<HashMap<String, (String, String, String)>>, String> {
         let s = self.settings().await;
         let cfg = &s.watchtower;
-        if is_imdb_id(&expander.content_id) {
-            let episodes = self.episodes.enumerate_imdb(&expander.content_id, ct).await;
+        // v1's Wikidata path for non-IMDb ids: map `tvdb:`/`tmdb:`/`mal:`/`anilist:` to an
+        // IMDb id via the shared resolvers, then enumerate like an IMDb id. Fail-open: an
+        // unresolvable id yields no expansion this cycle and the expander is retried later.
+        let imdb = if is_imdb_id(&expander.content_id) {
+            Some(canonical_imdb(&expander.content_id))
+        } else if is_external_content_id(&expander.content_id) {
+            self.search
+                .service
+                .resolvers()
+                .imdb_for_external_id(&expander.r#type, &expander.content_id, ct)
+                .await
+        } else {
+            None
+        };
+        if let Some(imdb) = imdb {
+            let episodes = self.episodes.enumerate_imdb(&imdb, ct).await;
             if episodes.is_empty() {
                 return Ok(None);
             }
-            let imdb = canonical_imdb(&expander.content_id);
             let parked = if cfg.season_bundle_fallback {
                 self.parked_fallback_seasons(&imdb).await
             } else {
@@ -3868,6 +3913,20 @@ mod tests {
     }
 
     #[test]
+    fn external_content_id_detection() {
+        assert!(is_external_content_id("tvdb:81189"));
+        assert!(is_external_content_id("tmdb:1399"));
+        assert!(is_external_content_id("mal:1"));
+        assert!(is_external_content_id("anilist:2"));
+        assert!(is_external_content_id("TVDB:81189:2:1"));
+        assert!(!is_external_content_id("kitsu:99"));
+        assert!(!is_external_content_id("tt0000001"));
+        assert!(!is_external_content_id("tvdb:"));
+        assert!(!is_external_content_id("bogus:1"));
+        assert!(!is_external_content_id("noprefix"));
+    }
+
+    #[test]
     fn anime_desired_rows_recent_scope() {
         let mut c = cfg();
         c.series_recent_count = 2;
@@ -3998,6 +4057,35 @@ mod tests {
         assert!(
             lower.contains("accept: application/json"),
             "request lacked an Accept header: {request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn external_content_id_maps_to_imdb_via_loopback_wikidata() {
+        // The expand path maps non-IMDb ids through the shared resolvers before enumerating.
+        let payload = br#"{"results":{"bindings":[{"imdb":{"value":"tt0944947"}}]}}"#;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/sparql-results+json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            payload.len()
+        );
+        let mut response = head.into_bytes();
+        response.extend_from_slice(payload);
+        let (url, mut rx) = serve_once(response).await;
+        let resolvers = infinidysk_profiles::resolvers::Resolvers::new(
+            infinidysk_profiles::resolvers::ResolverConfig {
+                wikidata_base: url,
+                ..Default::default()
+            },
+        );
+        let ct = CancellationToken::new();
+        let imdb = resolvers
+            .imdb_for_external_id("series", "tvdb:81189", &ct)
+            .await;
+        assert_eq!(imdb.as_deref(), Some("tt0944947"));
+        let request = rx.recv().await.unwrap();
+        assert!(
+            request.contains("P4835"),
+            "SPARQL should query P4835: {request}"
         );
     }
 }

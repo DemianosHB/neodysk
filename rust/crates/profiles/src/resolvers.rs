@@ -994,21 +994,27 @@ impl ExternalIdResolver {
             return cached;
         }
         let mut mapping = if self.cfg.enabled {
-            let source_id = match provider {
-                "kitsu" => Some(external_id),
-                "mal" => {
-                    self.lookup_source_id("myanimelist/anime", external_id, ct)
-                        .await
+            if provider.eq_ignore_ascii_case("tvdb") {
+                // tvdb id → imdb id straight via Wikidata (P4835 → P345), the reverse of
+                // `TvdbIdResolver`; the anime-lists dataset has no tvdb key.
+                self.fetch_tvdb_imdb(external_id, ct).await
+            } else {
+                let source_id = match provider {
+                    "kitsu" => Some(external_id),
+                    "mal" => {
+                        self.lookup_source_id("myanimelist/anime", external_id, ct)
+                            .await
+                    }
+                    "anilist" => {
+                        self.lookup_source_id("anilist/anime", external_id, ct)
+                            .await
+                    }
+                    _ => None,
+                };
+                match source_id {
+                    Some(s) => self.fetch_mapping(s, ct).await,
+                    None => None,
                 }
-                "anilist" => {
-                    self.lookup_source_id("anilist/anime", external_id, ct)
-                        .await
-                }
-                _ => None,
-            };
-            match source_id {
-                Some(s) => self.fetch_mapping(s, ct).await,
-                None => None,
             }
         } else {
             None
@@ -1017,6 +1023,7 @@ impl ExternalIdResolver {
         // Kitsu's own mapping table is incomplete; when it yields no cross-id, consult the
         // community anime-lists dataset.
         if self.cfg.enabled
+            && !provider.eq_ignore_ascii_case("tvdb")
             && (mapping.is_none()
                 || mapping
                     .as_ref()
@@ -1078,6 +1085,39 @@ impl ExternalIdResolver {
         );
         let root = fetch_json(&url, None, EXTERNAL_TIMEOUT, 1 << 20, ct).await?;
         parse_kitsu_anime(&root)
+    }
+
+    /// tvdb id → imdb id via Wikidata (P4835 → P345), the reverse of `TvdbIdResolver`.
+    async fn fetch_tvdb_imdb(&self, tvdb_id: i64, ct: &CancellationToken) -> Option<IdMapping> {
+        let query = format!(
+            "SELECT ?imdb WHERE {{ ?item wdt:P4835 \"{tvdb_id}\" . ?item wdt:P345 ?imdb . }} LIMIT 1"
+        );
+        let url = format!("{}?query={}", self.cfg.wikidata_base, escape(&query));
+        let root = fetch_json(
+            &url,
+            Some("application/sparql-results+json"),
+            LOOKUP_TIMEOUT,
+            1 << 20,
+            ct,
+        )
+        .await?;
+        let bindings = sparql_bindings(&root)?;
+        let imdb = bindings.first()?.get("imdb")?.get("value")?.as_str()?;
+        if imdb.trim().is_empty() {
+            return None;
+        }
+        let imdb_id = if imdb.starts_with("tt") {
+            imdb.to_owned()
+        } else {
+            format!("tt{imdb}")
+        };
+        Some(IdMapping {
+            is_movie: false,
+            tvdb_id: i32::try_from(tvdb_id).ok(),
+            imdb_id: Some(imdb_id),
+            season: 1,
+            title: None,
+        })
     }
 }
 
@@ -1190,6 +1230,44 @@ impl Resolvers {
             tmdb: TmdbIdResolver::new(cfg.clone()),
             title: ImdbTitleResolver::new(cfg.clone()),
             external: ExternalIdResolver::new(cfg, anime_lists),
+        }
+    }
+
+    /// Maps a non-IMDb content id (`tvdb:`, `tmdb:`, `mal:`, `anilist:`) to an `IMDb` id via
+    /// the external-ID resolvers (Wikidata SPARQL for tvdb/tmdb, Kitsu + anime-lists for
+    /// mal/anilist with a tvdb-to-imdb fallback). Fail-open: unresolvable or unknown ids
+    /// return `None` without failing the caller.
+    pub async fn imdb_for_external_id(
+        &self,
+        r#type: &str,
+        content_id: &str,
+        ct: &CancellationToken,
+    ) -> Option<String> {
+        let (provider, rest) = content_id.split_once(':')?;
+        let provider = provider.to_ascii_lowercase();
+        let id = rest.trim();
+        if id.is_empty() {
+            return None;
+        }
+        match provider.as_str() {
+            "tmdb" => self.tmdb.get_imdb_id(r#type, id, ct).await,
+            "tvdb" => {
+                let tvdb: i64 = id.parse().ok()?;
+                self.external.resolve("tvdb", tvdb, ct).await?.imdb_id
+            }
+            "mal" | "anilist" => {
+                let external_id: i64 = id.parse().ok()?;
+                let mapping = self.external.resolve(&provider, external_id, ct).await?;
+                if let Some(imdb) = mapping.imdb_id {
+                    return Some(imdb);
+                }
+                let tvdb = mapping.tvdb_id?;
+                self.external
+                    .resolve("tvdb", i64::from(tvdb), ct)
+                    .await?
+                    .imdb_id
+            }
+            _ => None,
         }
     }
 }
@@ -1395,5 +1473,144 @@ mod tests {
                 .is_none()
         );
         assert!(resolvers.external.resolve("kitsu", 1, &ct).await.is_none());
+        assert!(
+            resolvers
+                .imdb_for_external_id("series", "tvdb:81189", &ct)
+                .await
+                .is_none()
+        );
+    }
+
+    /// Minimal loopback HTTP server: answers each connection with the next queued body and
+    /// reports the request head, so tests can assert on the SPARQL query and count requests.
+    async fn serve_http(bodies: Vec<String>) -> (String, tokio::sync::mpsc::Receiver<String>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel::<String>(bodies.len().max(1));
+        tokio::spawn(async move {
+            for body in bodies {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        let n = sock.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        request.extend_from_slice(&chunk[..n]);
+                        if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let _ = tx.send(String::from_utf8_lossy(&request).to_string()).await;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/sparql-results+json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), rx)
+    }
+
+    fn sparql_imdb(value: &str) -> String {
+        json!({"results":{"bindings":[{"imdb":{"value":value}}]}}).to_string()
+    }
+
+    #[tokio::test]
+    async fn tvdb_content_id_resolves_to_imdb_via_loopback_wikidata() {
+        let (base, mut rx) = serve_http(vec![sparql_imdb("0944947")]).await;
+        let cfg = ResolverConfig {
+            wikidata_base: base,
+            ..Default::default()
+        };
+        let resolvers = Resolvers::new(cfg);
+        let ct = CancellationToken::new();
+        let imdb = resolvers
+            .imdb_for_external_id("series", "tvdb:81189", &ct)
+            .await;
+        assert_eq!(imdb.as_deref(), Some("tt0944947"));
+        let request = rx.recv().await.unwrap();
+        assert!(
+            request.contains("P4835"),
+            "SPARQL should query P4835: {request}"
+        );
+        // Positive results are cached 24 h: the second lookup must not hit the server.
+        let again = resolvers
+            .imdb_for_external_id("series", "tvdb:81189", &ct)
+            .await;
+        assert_eq!(again.as_deref(), Some("tt0944947"));
+        assert!(
+            rx.try_recv().is_err(),
+            "second lookup must come from the cache"
+        );
+    }
+
+    #[tokio::test]
+    async fn tmdb_content_id_resolves_to_imdb_via_loopback_wikidata() {
+        let (base, mut rx) = serve_http(vec![sparql_imdb("tt0944947")]).await;
+        let cfg = ResolverConfig {
+            wikidata_base: base,
+            ..Default::default()
+        };
+        let resolvers = Resolvers::new(cfg);
+        let ct = CancellationToken::new();
+        let imdb = resolvers
+            .imdb_for_external_id("series", "tmdb:1399", &ct)
+            .await;
+        assert_eq!(imdb.as_deref(), Some("tt0944947"));
+        let request = rx.recv().await.unwrap();
+        assert!(
+            request.contains("P4983"),
+            "series tmdb id should query P4983: {request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unresolvable_external_id_fails_open_and_caches_negative() {
+        let empty = json!({"results":{"bindings":[]}}).to_string();
+        let (base, mut rx) = serve_http(vec![empty]).await;
+        let cfg = ResolverConfig {
+            wikidata_base: base,
+            ..Default::default()
+        };
+        let resolvers = Resolvers::new(cfg);
+        let ct = CancellationToken::new();
+        assert_eq!(
+            resolvers
+                .imdb_for_external_id("series", "tvdb:999999", &ct)
+                .await,
+            None
+        );
+        assert!(rx.recv().await.is_some());
+        // Negative results are cached 15 min: no second request.
+        assert_eq!(
+            resolvers
+                .imdb_for_external_id("series", "tvdb:999999", &ct)
+                .await,
+            None
+        );
+        assert!(rx.try_recv().is_err(), "negative result must be cached");
+        // Unknown providers and bare imdb ids never do I/O.
+        assert_eq!(
+            resolvers
+                .imdb_for_external_id("series", "bogus:1", &ct)
+                .await,
+            None
+        );
+        assert_eq!(
+            resolvers
+                .imdb_for_external_id("series", "tt0944947", &ct)
+                .await,
+            None
+        );
+        assert!(rx.try_recv().is_err());
     }
 }
