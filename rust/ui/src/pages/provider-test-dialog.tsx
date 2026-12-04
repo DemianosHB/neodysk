@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { Loader2, TriangleAlert } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
 import { bytes } from "../format";
 import { useSaveSettings, useSettings } from "../settings";
@@ -94,7 +94,7 @@ export function ProviderTestDialog({ target, onClose }: { target: TestTarget | n
           </DialogTitle>
           <DialogDescription>
             {tune
-              ? "Sweeps port/security combos (SSL 563/443/993, plain 119) x connection counts (4/8/16/32, capped by the account) and then pipeline depths 1, 4, 8 and 16, 13 seconds per measurement, and saves the fastest depth. The best combo is applied from the results. Stops if playback starts."
+              ? "Sweeps port/security combos (SSL 563/443/993, plain 119) x connection counts (4/8/16/32, capped by the account) and then pipeline depths 1, 4, 8 and 16, 13 seconds per measurement; ports the provider does not support are skipped. Saves the fastest depth; the best combo is applied only when you choose Apply. Stops if playback starts."
               : "Downloads test articles at the provider's saved settings: 5 seconds to warm up, then 20 measured. Stops if playback starts."}{" "}
             The data counts against a provider's quota; a fast line can use several GB.
           </DialogDescription>
@@ -241,7 +241,7 @@ function ComboChart({ run }: { run: Run }) {
                 style={{ width: `${(c.mb_per_s / top) * 100}%` }}
               />
             </div>
-            <span className={cn("text-right tabular-nums", best && "font-medium")}>{mbps(c.mb_per_s)}</span>
+            <span className={cn("text-right tabular-nums", best && "font-medium")}>{c.articles === 0 ? "failed" : mbps(c.mb_per_s)}</span>
           </div>
         );
       })}
@@ -275,9 +275,17 @@ function ApplyRecommendation({ run }: { run: Run }) {
     save.mutate({ ...settings.data.settings, providers });
   };
   return (
-    <Button size="sm" variant="outline" disabled={save.isPending} onClick={apply}>
-      {save.isPending && <Loader2 className="animate-spin" />}
-      Apply port {recommended.port} ({recommended.tls ? "SSL" : "plain"}) · {recommended.connections} connections
-    </Button>
+    <div className="space-y-1.5">
+      {!recommended.tls && (
+        <p className="text-warning-text flex items-center gap-1.5 text-xs">
+          <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
+          Plain connection without TLS: the login and all article data are sent unencrypted.
+        </p>
+      )}
+      <Button size="sm" variant="outline" disabled={save.isPending} onClick={apply}>
+        {save.isPending && <Loader2 className="animate-spin" />}
+        Apply port {recommended.port} ({recommended.tls ? "SSL" : "plain"}) · {recommended.connections} connections
+      </Button>
+    </div>
   );
 }
