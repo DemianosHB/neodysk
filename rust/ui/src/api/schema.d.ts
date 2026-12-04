@@ -2371,7 +2371,7 @@ export interface components {
             ok: boolean;
         };
         /** @enum {string} */
-        DeliveryView: "fuse" | "webdav";
+        DeliveryView: "fuse" | "webdav" | "play";
         /** @description Sizes are bytes; counters are since the disk cache started. */
         DiskCacheStatus: {
             /**

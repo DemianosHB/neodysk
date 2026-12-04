@@ -2122,7 +2122,7 @@ async fn stream_direct(
         .unwrap_or("play")
         .to_owned();
     let origin = Origin {
-        delivery: Delivery::WebDav,
+        delivery: Delivery::Play,
         client,
         player: None,
     };

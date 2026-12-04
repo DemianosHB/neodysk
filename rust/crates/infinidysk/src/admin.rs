@@ -1836,6 +1836,7 @@ const MAX_TRACE_MINUTES: u32 = 24 * 60;
 enum DeliveryView {
     Fuse,
     Webdav,
+    Play,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1896,6 +1897,7 @@ fn read_view(session: &Session, now: Instant) -> ReadView {
         delivery: match session.delivery {
             Delivery::Fuse => DeliveryView::Fuse,
             Delivery::WebDav => DeliveryView::Webdav,
+            Delivery::Play => DeliveryView::Play,
         },
         client: session.client.clone(),
         opened_at: unix_ms(session.opened_at),
@@ -2152,8 +2154,10 @@ fn trace_coverage(session: &Session, dropped: u64) -> Vec<&'static str> {
                 notes.push("No open reply was recorded: the open failed, or is still running.");
             }
         }
-        Delivery::WebDav => {
-            notes.push("WebDAV reads are not timed per request; only stream events are recorded.");
+        Delivery::WebDav | Delivery::Play => {
+            notes.push(
+                "WebDAV and play reads are not timed per request; only stream events are recorded.",
+            );
         }
     }
     if dropped > 0 {

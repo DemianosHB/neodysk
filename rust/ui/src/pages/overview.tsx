@@ -455,7 +455,7 @@ function Now({ live }: { live: Live }) {
                     <ReleaseName name={displayName(r.path)} />
                   </div>
                   <div className="text-muted-foreground text-xs whitespace-normal wrap-anywhere">
-                    {r.delivery === "fuse" ? "FUSE" : "WebDAV"} · <Client client={r.client} /> · opened {ago(r.opened_at)}
+                    {r.delivery === "fuse" ? "FUSE" : r.delivery === "play" ? "Play" : "WebDAV"} · <Client client={r.client} /> · opened {ago(r.opened_at)}
                   </div>
                   <Sources sources={r.sources} />
                 </TableCell>

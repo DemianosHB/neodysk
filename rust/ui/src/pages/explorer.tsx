@@ -406,7 +406,7 @@ function ReadHistory({ id }: { id: string }) {
                   {ago(r.closed_at)}
                 </span>
                 <span className="min-w-0 truncate" title={r.client}>
-                  {r.delivery === "fuse" ? "FUSE" : "WebDAV"} · {bytes(r.served)}
+                  {r.delivery === "fuse" ? "FUSE" : r.delivery === "play" ? "Play" : "WebDAV"} · {bytes(r.served)}
                   {r.first_byte_ms != null && ` · ${firstByte(r.first_byte_ms)}`}
                   {r.stalls > 0 && ` · ${stallCount(r.stalls)}`}
                   {r.end_reason === "eof" && " · to the end"}
