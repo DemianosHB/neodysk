@@ -489,14 +489,21 @@ async fn add_url(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
         drop(store);
         out
     };
+    let given = given.map(nzb_file_name).transpose().map_err(bad)?;
     let fetched = state.fetcher.fetch(url, policy).await;
-    let fallback = format!("Unnamed NZB {}", now_ms());
-    let name = given
-        .map(str::to_owned)
-        .or_else(|| fetched.as_ref().ok().and_then(|f| f.file_name.clone()));
-    let name = match name {
+    // An explicit `nzbname` wins; then the first name the response suggests that is
+    // valid. An invalid suggestion is skipped, never an error. Otherwise the job is
+    // named by time.
+    let suggested = given.or_else(|| {
+        let names = fetched.as_ref().ok().map(|f| f.names.as_slice());
+        names
+            .unwrap_or_default()
+            .iter()
+            .find_map(|name| nzb_file_name(name).ok())
+    });
+    // No name anywhere: the NZB's own meta name names the job.
+    let file_name = match suggested {
         Some(name) => name,
-        // No name anywhere: the NZB's own meta name names the job.
         None => match &fetched {
             Ok(f) => {
                 let body = f.body.clone();
@@ -504,12 +511,12 @@ async fn add_url(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
                     .await
                     .ok()
                     .flatten()
-                    .unwrap_or(fallback)
+                    .unwrap_or_else(|| format!("Unnamed NZB {}.nzb", now_ms()))
             }
-            Err(_) => fallback,
+            Err(_) => format!("Unnamed NZB {}.nzb", now_ms()),
         },
     };
-    let file_name = nzb_file_name(&name).map_err(bad)?;
+    let file_name = nzb_file_name(&file_name).map_err(bad)?;
     // v1 `AddUrlRequest`: an NZB URL served by a configured indexer attributes the grab
     // to it (and counts a download hit), like the search-page "queue" action.
     let indexer_name = indexers.match_enabled_by_host(url).map(|x| x.name.clone());

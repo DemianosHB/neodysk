@@ -894,7 +894,7 @@ async fn post_queue_from_url(
     let name = form
         .nzbname
         .filter(|n| !n.trim().is_empty())
-        .or_else(|| fetched.as_ref().ok().and_then(|f| f.file_name.clone()))
+        .or_else(|| fetched.as_ref().ok().and_then(|f| f.names.first().cloned()))
         .unwrap_or(fallback);
     let file_name = sab::nzb_file_name(&name).map_err(|e| Fail::Bad(e.to_owned()))?;
     // v1 attributes an addurl grab to the indexer whose host serves the NZB URL.
