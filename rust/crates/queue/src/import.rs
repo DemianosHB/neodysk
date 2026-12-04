@@ -213,6 +213,10 @@ pub struct Rules {
     /// Whether compressed archive members (ZIP deflate today) may stream; when off they
     /// fail the import with the stored-only reason.
     pub stream_compressed: bool,
+    /// Workload the import's provider requests run under; the on-the-fly archive
+    /// inspection of a direct play sets `Workload::Stream` so it is not starved by
+    /// background work.
+    pub workload: Workload,
 }
 
 impl Default for Rules {
@@ -222,6 +226,7 @@ impl Default for Rules {
             blocklist: Vec::new(),
             owners: HashMap::new(),
             stream_compressed: true,
+            workload: Workload::Queue,
         }
     }
 }
@@ -354,6 +359,8 @@ struct Job {
     blocklist: Vec<String>,
     /// Whether compressed archive members may stream.
     stream_compressed: bool,
+    /// Workload the job's provider requests run under.
+    workload: Workload,
     /// Validated bodies by message-id: first and last segments and archive headers, read
     /// again by later steps.
     bodies: Mutex<HashMap<String, Bytes>>,
@@ -412,7 +419,7 @@ impl Articles for Job {
         Box::pin(async move {
             let probe = Self::slot(&self.progress);
             self.progress.request();
-            let found = self.client.stat(id, Workload::Queue, Some(&probe)).await;
+            let found = self.client.stat(id, self.workload, Some(&probe)).await;
             self.progress.answer();
             self.done(&probe);
             found
@@ -440,11 +447,11 @@ impl Articles for Job {
                 }
                 let body = if self.inspected() {
                     self.client
-                        .body_unremembered(id, Workload::Queue, Some(&probe), expect)
+                        .body_unremembered(id, self.workload, Some(&probe), expect)
                         .await?
                 } else {
                     self.client
-                        .provider_body_with(id, Workload::Queue, Some(&probe), None, expect)
+                        .provider_body_with(id, self.workload, Some(&probe), None, expect)
                         .await?
                 };
                 Ok(body.data)
@@ -494,6 +501,7 @@ fn job(
         progress,
         blocklist: rules.blocklist.clone(),
         stream_compressed: rules.stream_compressed,
+        workload: rules.workload,
         bodies: Mutex::default(),
         password: password.map(str::to_owned),
         keys: Mutex::default(),
@@ -956,11 +964,11 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
     job.progress.request();
     let body = if job.inspected() {
         job.client
-            .body_unremembered(id, Workload::Queue, Some(&probe), expect)
+            .body_unremembered(id, job.workload, Some(&probe), expect)
             .await
     } else {
         job.client
-            .body_with(id, Workload::Queue, Some(&probe), None, expect)
+            .body_with(id, job.workload, Some(&probe), None, expect)
             .await
     };
     job.progress.answer();
@@ -992,7 +1000,7 @@ async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
     let mut attempt = 0;
     let found = loop {
         job.progress.request();
-        let found = job.client.stat(id, Workload::Queue, Some(&probe)).await;
+        let found = job.client.stat(id, job.workload, Some(&probe)).await;
         job.progress.answer();
         match found {
             Ok(()) => break Ok(true),
@@ -2978,6 +2986,7 @@ mod tests {
             progress: Arc::new(Progress::default()),
             blocklist: vec![],
             stream_compressed: true,
+            workload: Workload::Queue,
             bodies: Mutex::default(),
             password: None,
             keys: Mutex::default(),
@@ -3114,6 +3123,7 @@ mod tests {
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             stream_compressed: true,
+            workload: Workload::Queue,
             bodies: Mutex::default(),
             password: None,
             keys: Mutex::default(),
@@ -3156,6 +3166,7 @@ mod tests {
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             stream_compressed: true,
+            workload: Workload::Queue,
             bodies: Mutex::default(),
             password: Some("secret".to_owned()),
             keys: Mutex::default(),
@@ -3200,6 +3211,7 @@ mod tests {
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             stream_compressed: true,
+            workload: Workload::Queue,
             bodies: Mutex::default(),
             password: Some("p".repeat(4096)),
             keys: Mutex::default(),
@@ -3425,6 +3437,7 @@ mod tests {
             progress: Arc::new(Progress::default()),
             blocklist: Vec::new(),
             stream_compressed: true,
+            workload: Workload::Queue,
             bodies: Mutex::default(),
             password: None,
             keys: Mutex::default(),
