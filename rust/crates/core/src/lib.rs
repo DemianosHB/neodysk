@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub use meta::{
-    ArchiveFile, Codec, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof, Segment, Segments,
+    ArchiveFile, Codec, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof, Run, Segment,
+    Segments, Slice, SlicedFile,
 };
 
 // Temporary A/B switches so one image runs every benchmark arm; each is
