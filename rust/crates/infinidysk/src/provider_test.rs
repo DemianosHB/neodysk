@@ -3,6 +3,7 @@
 //! work, and stop when playback starts.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -598,6 +599,23 @@ enum Measured {
     Inconclusive,
 }
 
+/// Why a [`sample`] run ended without a measurement.
+enum SampleError {
+    /// The provider's download quota is used up; the whole test must stop.
+    Quota,
+    /// Connect, auth or article failures; the caller decides what to do with them.
+    Failed(String),
+}
+
+impl fmt::Display for SampleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Quota => f.write_str("the provider's download quota is used up"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// What a tune run found: the best pipeline depth and the best port/connections combo.
 struct TuneResult {
     depth: u8,
@@ -631,10 +649,14 @@ async fn measure(
             let timing = (0, SPEED_WARMUP, SPEED_WINDOW);
             sample(endpoint, connections, depth, ids, timing, progress)
                 .await
+                .map_err(|e| e.to_string())
                 .map(Measured::Speed)
         }
         Kind::Tune => {
             let depth = provider.pipeline_depth.into();
+            // Baseline and combo runs report through `on_combo`; their progress must
+            // not land in `depths`, which charts the pipeline-depth sweep only.
+            let none = |_: Sample| {};
             // Baseline: the provider's saved port, security and connection count.
             phase("measuring the saved settings".to_owned());
             let baseline = sample(
@@ -643,9 +665,10 @@ async fn measure(
                 depth,
                 ids,
                 (0, TUNE_WARMUP, TUNE_WINDOW),
-                progress,
+                &none,
             )
-            .await?;
+            .await
+            .map_err(|e| e.to_string())?;
             let current = Recommended {
                 tls: provider.tls,
                 port: provider.port,
@@ -681,9 +704,30 @@ async fn measure(
                     .with_usage(Arc::clone(&usage));
                     // Each combo starts on other articles than the last.
                     let timing = (tried * ids.len() / total, TUNE_WARMUP, TUNE_WINDOW);
-                    let measured =
-                        sample(combo_endpoint, count, depth, ids, timing, progress).await?;
                     tried += 1;
+                    let measured = match sample(combo_endpoint, count, depth, ids, timing, &none)
+                        .await
+                    {
+                        Ok(measured) => measured,
+                        // The quota is gone: stop the whole tune.
+                        Err(SampleError::Quota) => return Err(SampleError::Quota.to_string()),
+                        // The provider does not support this port: mark the combo as
+                        // failed and keep sweeping the rest.
+                        Err(SampleError::Failed(reason)) => {
+                            tracing::info!(port, tls, %reason, "tune combo failed; skipping it");
+                            let combo = Combo {
+                                tls,
+                                port,
+                                connections: count,
+                                mb_per_s: 0.0,
+                                articles: 0,
+                                failed: 1,
+                            };
+                            on_combo(combo);
+                            combos.push(combo);
+                            continue;
+                        }
+                    };
                     let combo = Combo::new(tls, port, count, &measured);
                     on_combo(combo);
                     combos.push(combo);
@@ -705,7 +749,8 @@ async fn measure(
                     timing,
                     progress,
                 )
-                .await?;
+                .await
+                .map_err(|e| e.to_string())?;
                 samples.push(sample);
             }
             Ok(best_depth(&samples)
@@ -729,7 +774,8 @@ impl Drop for Abort<'_> {
 /// Downloads `ids` round and round from `offset` through a pool of its own, with
 /// `connections × depth` requests in flight, for `warmup` then `window`. Handshakes are
 /// not timed. Rates meter the socket bytes read, so yEnc overhead and the article cut off
-/// by the window count too. Fails once the provider's quota is used up.
+/// by the window count too. Fails with [`SampleError::Quota`] once the provider's quota
+/// is used up.
 #[allow(clippy::significant_drop_tightening)] // False positive: `_abort` borrows `pool` to the end.
 async fn sample(
     endpoint: Endpoint,
@@ -738,7 +784,7 @@ async fn sample(
     ids: &[String],
     (offset, warmup, window): (usize, Duration, Duration),
     progress: &(dyn Fn(Sample) + Sync),
-) -> Result<Sample, String> {
+) -> Result<Sample, SampleError> {
     // The pool's own usage meter, so the sample counts this test's socket bytes only.
     let usage = Arc::new(Usage::default());
     usage.set_cap(endpoint.usage().and_then(|u| u.cap()));
@@ -750,9 +796,9 @@ async fn sample(
         min_connections: connections,
     };
     let pool = Pool::new(endpoint, config, Downloads::new(connections * depth))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| SampleError::Failed(e.to_string()))?;
     let _abort = Abort(&pool);
-    let used_up = || Err("the provider's download quota is used up".to_owned());
+    let used_up = || Err(SampleError::Quota);
     if pool.exhausted() {
         return used_up();
     }
@@ -790,9 +836,13 @@ async fn sample(
                         sample.articles += 1;
                     }
                     Err(NntpError::Unavailable) => {
-                        return Err("cannot connect to the provider; the log has the reason".to_owned());
+                        return Err(SampleError::Failed(
+                            "cannot connect to the provider; the log has the reason".to_owned(),
+                        ));
                     }
-                    Err(error @ NntpError::AuthRejected { .. }) => return Err(error.to_string()),
+                    Err(error @ NntpError::AuthRejected { .. }) => {
+                        return Err(SampleError::Failed(error.to_string()));
+                    }
                     Err(error) => {
                         sample.failed += 1;
                         last_error = Some(error);
@@ -819,11 +869,11 @@ async fn sample(
     sample.mb_per_s = rate(sample.bytes - base.unwrap_or(0), warmed.elapsed());
     if sample.articles == 0 || sample.failed * 10 > sample.articles + sample.failed {
         let reason = last_error.map_or_else(|| "no article arrived".to_owned(), |e| e.to_string());
-        return Err(format!(
+        return Err(SampleError::Failed(format!(
             "{} of {} test articles failed: {reason}",
             sample.failed,
             sample.articles + sample.failed
-        ));
+        )));
     }
     Ok(sample)
 }
@@ -986,6 +1036,25 @@ mod tests {
         // An unmeasurable baseline recommends no change.
         assert_eq!(
             best_combo(&[combo(true, 443, 16, 30.0)], current, 0.0),
+            current
+        );
+        // A combo that could not be measured (unsupported port) never wins.
+        assert_eq!(
+            best_combo(
+                &[
+                    combo(true, 563, 10, 10.0),
+                    Combo {
+                        tls: false,
+                        port: 119,
+                        connections: 32,
+                        mb_per_s: 0.0,
+                        articles: 0,
+                        failed: 1
+                    }
+                ],
+                current,
+                10.0
+            ),
             current
         );
     }
