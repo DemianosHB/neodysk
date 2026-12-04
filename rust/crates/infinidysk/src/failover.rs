@@ -29,6 +29,11 @@ use crate::play::{self, Play};
 /// segment is repair territory, not a failover.
 const FAULT_MIN_SEGMENTS: usize = 2;
 
+/// How long fault state for an item that is no longer open is kept: a mid-stream failover
+/// chain reports faults under the swap target's item id, which is not the open session's
+/// item, so closed entries are pruned by age, not immediately. Bounds the map.
+const CLOSED_STATE_RETENTION_MS: i64 = 15 * 60 * 1000;
+
 /// Play linkage of a direct (`play.stream-mode = direct`) stream: the adhoc item is not in
 /// the tree, so the queue-job lookup cannot find it — play registers it here instead.
 #[derive(Clone)]
@@ -85,8 +90,19 @@ pub fn build(play: Arc<Play>, vfs: Arc<Vfs>, db: Db) -> Arc<Failover> {
 impl Failover {
     /// Records playback damage for `item`; cheap on the hot path, the decision runs
     /// in a spawned task once enough segments faulted.
+    /// Drops state for reads that ended long ago, so the map cannot grow for the process
+    /// lifetime when entries are never claimed by [`Failover::track`].
+    fn prune_closed(&self, items: &mut HashMap<ItemId, ItemState>) {
+        let now = now_ms();
+        let open: HashSet<ItemId> = self.vfs.sessions().open().iter().map(|s| s.item).collect();
+        items.retain(|id, state| {
+            open.contains(id) || now.saturating_sub(state.last_fault_at) < CLOSED_STATE_RETENTION_MS
+        });
+    }
+
     pub fn observe(self: &Arc<Self>, item: ItemId, missing: &[usize], corrupt: &[usize]) {
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        self.prune_closed(&mut items);
         let now = now_ms();
         let state = items.entry(item).or_insert_with(|| ItemState::new(now));
         state.last_fault_at = now;
@@ -103,8 +119,7 @@ impl Failover {
     /// Registers the play linkage of a direct stream so a mid-stream failure can swap it (#61).
     pub fn track(self: &Arc<Self>, item: ItemId, link: DirectLink) {
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-        let open: HashSet<ItemId> = self.vfs.sessions().open().iter().map(|s| s.item).collect();
-        items.retain(|id, _| open.contains(id));
+        self.prune_closed(&mut items);
         items
             .entry(item)
             .or_insert_with(|| ItemState::new(now_ms()))
