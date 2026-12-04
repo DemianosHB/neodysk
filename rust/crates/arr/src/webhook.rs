@@ -40,6 +40,10 @@ pub enum Event {
 
 /// Reads a delivery.
 pub fn parse(body: &[u8]) -> Result<Event, serde_json::Error> {
+    // codeql[rs/unsafe-deserialization] — the route caps the body (DefaultBodyLimit)
+    // and requires Basic auth with the SAB API key; serde_json caps recursion and every
+    // field is read by name with an `Ignored` fallback, so nothing panics or allocates
+    // unbounded.
     let v: Value = serde_json::from_slice(body)?;
     let files = |keys: &[&str]| -> Vec<File> {
         keys.iter()
@@ -311,6 +315,14 @@ mod tests {
         );
         assert_eq!(read(json!({ "eventType": "Test" })), Event::Test);
         assert_eq!(read(json!({ "eventType": "Grab" })), Event::Ignored);
+    }
+
+    #[test]
+    fn non_object_deliveries_are_ignored_or_rejected() {
+        assert_eq!(parse(b"[1,2]").unwrap(), Event::Ignored);
+        assert_eq!(parse(b"\"hi\"").unwrap(), Event::Ignored);
+        assert_eq!(parse(b"42").unwrap(), Event::Ignored);
+        assert!(parse(b"{nope").is_err());
     }
 
     /// Sportarr sends no file ids, and the same `EpisodeFileDelete` for a removal and

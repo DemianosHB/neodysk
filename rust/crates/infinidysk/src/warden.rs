@@ -30,6 +30,8 @@ use crate::search::api_key_allowed;
 pub const MAX_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_RECORD_CHARS: usize = 64 * 1024;
 pub const MAX_RECORDS: usize = 4_000_000;
+const MAX_SOURCES: usize = 1_000;
+const MAX_SOURCE_NAME: usize = 200;
 
 /// v1 fingerprint shape: `wd1:` + 32 hex chars.
 #[must_use]
@@ -547,6 +549,9 @@ async fn export(State(state): State<Arc<Warden>>) -> Response {
 }
 
 async fn import(State(state): State<Arc<Warden>>, body: axum::body::Bytes) -> Response {
+    // codeql[rs/unsafe-deserialization] — API-key gated route, body capped by axum's
+    // DefaultBodyLimit, serde_json caps recursion; the doc is version-checked and its
+    // entries are count/size capped and fingerprint-filtered below.
     let doc: Result<WardenBackup, _> = serde_json::from_slice(&body);
     let Ok(doc) = doc else {
         return (
@@ -555,7 +560,17 @@ async fn import(State(state): State<Arc<Warden>>, body: axum::body::Bytes) -> Re
         )
             .into_response();
     };
-    if doc.entries.len() > MAX_RECORDS || body.len() > MAX_RECORD_CHARS * 64 {
+    if doc.version != 1 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"status": false, "error": "unsupported backup version"})),
+        )
+            .into_response();
+    }
+    if doc.sources.len() > MAX_SOURCES
+        || doc.entries.len() > MAX_RECORDS
+        || body.len() > MAX_RECORD_CHARS * 64
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"status": false, "error": "backup too large"})),
@@ -629,6 +644,9 @@ async fn sources_export() -> Response {
 }
 
 async fn sources_import(State(state): State<Arc<Warden>>, body: axum::body::Bytes) -> Response {
+    // codeql[rs/unsafe-deserialization] — API-key gated route, body capped by axum's
+    // DefaultBodyLimit, serde_json caps recursion; the doc is version-checked and every
+    // source is name/URL validated below.
     let doc: Result<SourcesBundle, _> = serde_json::from_slice(&body);
     let Ok(doc) = doc else {
         return (
@@ -637,29 +655,45 @@ async fn sources_import(State(state): State<Arc<Warden>>, body: axum::body::Byte
         )
             .into_response();
     };
-    if doc.sources.len() > 1000 {
+    if doc.version != 1 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"status": false, "error": "unsupported bundle version"})),
+        )
+            .into_response();
+    }
+    if doc.sources.len() > MAX_SOURCES {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"status": false, "error": "too many sources"})),
         )
             .into_response();
     }
-    let specs: Vec<(String, String, Option<String>, String, i32)> = doc
-        .sources
-        .into_iter()
-        .map(|s| {
-            (
-                format!(
-                    "src_{}",
-                    uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
-                ),
-                s.name,
-                Some(s.url),
-                normalize_trust(s.trust.as_deref()),
-                clamp_refresh_hours(s.refresh_hours),
+    let mut specs: Vec<(String, String, Option<String>, String, i32)> =
+        Vec::with_capacity(doc.sources.len());
+    for s in doc.sources {
+        let name = s.name.trim();
+        let url = s.url.trim();
+        let valid_url = reqwest::Url::parse(url)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+        if name.is_empty() || name.len() > MAX_SOURCE_NAME || !valid_url {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"status": false, "error": "invalid source"})),
             )
-        })
-        .collect();
+                .into_response();
+        }
+        specs.push((
+            format!(
+                "src_{}",
+                uuid::Uuid::new_v4().simple().to_string()[..12].to_owned()
+            ),
+            name.to_owned(),
+            Some(url.to_owned()),
+            normalize_trust(s.trust.as_deref()),
+            clamp_refresh_hours(s.refresh_hours),
+        ));
+    }
     match state.db.warden_import_remote_sources(&specs).await {
         Ok((added, skipped)) => {
             Json(serde_json::json!({"status": true, "added": added, "skipped": skipped}))
