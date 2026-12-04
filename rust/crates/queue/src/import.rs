@@ -1657,8 +1657,6 @@ impl Volume {
         }))
     }
 
-    /// The parts covering volume bytes `range`, each cut to the segments it needs.
-
     /// The parts covering volume bytes `range`, each cut to the segments it needs. For an
     /// encrypted volume, `range` is a plaintext range; the parts cover the ciphertext
     /// blocks holding it, so a reader can decrypt from a block boundary.
@@ -2537,9 +2535,9 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
                 Kind::SevenZip { set, volume } => Some((1, set, volume)),
                 _ => None,
             };
-            // ponytail: of the archives inside encrypted members, only RAR volumes that
+            // ponytail (#344): of the archives inside encrypted members, only RAR volumes that
             // are each one CBC chain open (their members become slices); 7z sets and
-            // archives inside sliced files stay files. (#344)
+            // archives inside sliced files stay files.
             if encrypted
                 && (matches!(&o.meta, FileMeta::Sliced(_)) || !matches!(key, Some((0, ..))))
             {
@@ -2562,19 +2560,16 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
                 }
                 key => (key, None),
             };
-            match key {
-                Some((kind, set, n)) => {
-                    sets.entry((kind, dir.to_vec(), set))
-                        .or_default()
-                        .push((n, volume, format));
+            if let Some((kind, set, n)) = key {
+                sets.entry((kind, dir.to_vec(), set))
+                    .or_default()
+                    .push((n, volume, format));
+            } else {
+                // An encrypted RAR name without the signature, e.g. a wrong password.
+                if encrypted {
+                    job.opaque(std::slice::from_ref(&o));
                 }
-                None => {
-                    // An encrypted RAR name without the signature, e.g. a wrong password.
-                    if encrypted {
-                        job.opaque(std::slice::from_ref(&o));
-                    }
-                    out.push(o);
-                }
+                out.push(o);
             }
         }
         for ((kind, dir, _), mut members) in sets {
