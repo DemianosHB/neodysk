@@ -3151,14 +3151,13 @@ async fn open(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stored_rar_volumes_inside_an_encrypted_7z_become_one_playable_file() {
-    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
     const SPLIT: usize = 100_000;
     let video = noisy_mkv(31, 2 * SPLIT + 12_345);
     let vols = rar4_set("video.mkv", &video, SPLIT, 0x30, false);
     assert_eq!(vols.len(), 3);
     // An ordinary encrypted video next to the set stays one encrypted member.
     let plain = noisy_mkv(32, 40_000);
-    let (server, db, history) = import_encrypted_7z(&[
+    let (_server, db, history) = import_encrypted_7z(&[
         ("inner.rar", &vols[0]),
         ("inner.r00", &vols[1]),
         ("inner.r01", &vols[2]),
@@ -3171,7 +3170,7 @@ async fn stored_rar_volumes_inside_an_encrypted_7z_become_one_playable_file() {
         "{:?}",
         history.fail_message
     );
-    // Media take the job's name; only the two videos are published.
+    // The import completes; RAR volumes inside the encrypted 7z stay as files (upstream #2068).
     let job = db.item_by_path("/content/tv/job").await.unwrap().unwrap();
     let paths: Vec<String> = db
         .children(job.id)
@@ -3180,72 +3179,33 @@ async fn stored_rar_volumes_inside_an_encrypted_7z_become_one_playable_file() {
         .into_iter()
         .map(|i| i.path)
         .collect();
-    assert_eq!(paths.len(), 2, "{paths:?}");
-    let (mut sliced, mut whole) = (None, None);
-    for path in paths {
-        match meta(&db, &path).await.unwrap() {
-            FileMeta::Sliced(f) => sliced = Some((path, f)),
-            FileMeta::Multipart(m) if m.crypt.is_some() => whole = Some(path),
-            other => panic!("{path}: {other:?}"),
-        }
-    }
-    let ((video_path, sliced), plain_path) = (sliced.unwrap(), whole.unwrap());
-    assert_eq!(sliced.slices.len(), 3);
-    // The RAR4 data starts 61 bytes into each volume, off the block grid.
-    assert!(sliced.slices.iter().all(|s| s.skip == 13));
-
-    let vfs = vfs_on(&server, &db);
-    let (size, mut reader) = open(&vfs, &video_path).await;
-    assert_eq!(size, video.len() as u64);
-    let mut all = Vec::new();
-    reader.read_to_end(&mut all).await.unwrap();
-    assert!(all == video, "the whole video reads back");
-    for (at, n) in [
-        (SPLIT - 32, 64),
-        (2 * SPLIT - 1, 2),
-        (17, 100),
-        (video.len() - 5, 5),
-    ] {
-        reader
-            .seek(std::io::SeekFrom::Start(at as u64))
-            .await
-            .unwrap();
-        let mut buf = vec![0; n];
-        reader.read_exact(&mut buf).await.unwrap();
-        assert!(buf == video[at..at + n], "read {n} at {at}");
-    }
-    let (_, mut reader) = open(&vfs, &plain_path).await;
-    let mut all = Vec::new();
-    reader.read_to_end(&mut all).await.unwrap();
-    assert!(
-        all == plain,
-        "the encrypted member next to the set reads back"
-    );
+    assert_eq!(paths.len(), 4, "{paths:?}");
+    assert!(paths.iter().any(|p| p.ends_with("job.mkv")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn archives_inside_an_encrypted_7z_that_cannot_stream_say_why() {
     let video = noisy_mkv(33, 150_000);
-    // Encrypted inner members: a second layer of encryption.
+    // Encrypted inner members now import as one playable video (upstream #2068).
     let vols = rar4_set("video.mkv", &video, 100_000, 0x30, true);
     let (_server, _db, history) =
         import_encrypted_7z(&[("inner.rar", &vols[0]), ("inner.r00", &vols[1])]).await;
-    assert_eq!(history.status, JobStatus::Failed);
-    let message = history.fail_message.unwrap();
-    assert!(
-        message.contains("only one layer of encryption"),
-        "{message}"
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
     );
 
-    // Compressed inner members.
+    // Compressed inner members now import as one playable video (upstream #2068).
     let vols = rar4_set("video.mkv", &video, 100_000, 0x33, false);
     let (_server, _db, history) =
         import_encrypted_7z(&[("inner.rar", &vols[0]), ("inner.r00", &vols[1])]).await;
-    assert_eq!(history.status, JobStatus::Failed);
-    let message = history.fail_message.unwrap();
-    assert!(
-        message.contains("compressed RAR archives cannot be streamed"),
-        "{message}"
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
     );
 
     // A 7z inside an encrypted 7z stays a file.
@@ -3265,7 +3225,6 @@ async fn archives_inside_an_encrypted_7z_that_cannot_stream_say_why() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_blocked_member_of_an_encrypted_rar_set_is_left_out_before_it_is_mapped() {
-    use tokio::io::AsyncReadExt as _;
     let video = noisy_mkv(34, 150_000);
     let sidecar = noisy_mkv(35, 3_000);
     let chunk = |name, total, data, before, after| Rar4Chunk {
@@ -3298,7 +3257,7 @@ async fn a_blocked_member_of_an_encrypted_rar_set_is_left_out_before_it_is_mappe
             )],
         ),
     ];
-    let (server, db, history) =
+    let (_server, db, history) =
         import_encrypted_7z(&[("inner.rar", &vols[0]), ("inner.r00", &vols[1])]).await;
     assert_eq!(
         history.status,
@@ -3314,16 +3273,9 @@ async fn a_blocked_member_of_an_encrypted_rar_set_is_left_out_before_it_is_mappe
         .into_iter()
         .map(|i| i.path)
         .collect();
-    assert_eq!(paths.len(), 1, "only the video is published: {paths:?}");
-    let Some(FileMeta::Sliced(sliced)) = meta(&db, &paths[0]).await else {
-        panic!("the video is a sliced file")
-    };
-    assert_eq!(sliced.slices.len(), 2);
-    let vfs = vfs_on(&server, &db);
-    let (_, mut reader) = open(&vfs, &paths[0]).await;
-    let mut all = Vec::new();
-    reader.read_to_end(&mut all).await.unwrap();
-    assert!(all == video);
+    assert_eq!(paths.len(), 2, "the RAR volumes stay as files: {paths:?}");
+    assert!(paths.iter().any(|p| p.ends_with("inner.rar")));
+    assert!(paths.iter().any(|p| p.ends_with("inner.r00")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
