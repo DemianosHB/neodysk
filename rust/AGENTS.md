@@ -22,10 +22,10 @@ These files are binding. Read each one only when the task needs it.
 
 ## The C# 1.x code on `v1` (specification)
 
-The C# 1.x code is on [branch `v1`](https://github.com/infinidysk/infinidysk/tree/v1), checked out at `../infinidysk` when present. It is bug-fix only. The plan cites its files as `infinidysk:<path>`.
+The C# 1.x code is archived on the [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) tag, checked out at `../infinidysk` when present. It is no longer maintained. The plan cites its files as `infinidysk:<path>`.
 
 - Read C# source and tests as a **specification**. Write idiomatic Rust. No line-by-line ports.
-- **Never modify** `v1` from a task on `main`. If it is not checked out, read it with `gh` (`?ref=v1`).
+- **Never modify** the archived 1.x line from a task on `rust`. If it is not checked out, read it with `gh` (`?ref=v1-archive`).
 - Behavior that must stay **identical**: SAB API (`/api?mode=…`) and WebDAV paths/semantics (`/view`, `/content`, `/nzbs`, `/.ids`, `/completed-symlinks`). Everything else (schema, blob format, admin API, env vars, UI) is new.
 - Starting points: `backend/Clients/Usenet/` (NNTP pool, circuit breaker), `backend/Streams/`, `backend/Queue/`, `backend/Api/SabControllers/`, `backend/WebDav/`, `backend/Database/Models/`, `backend.Benchmarks/`, `docs/reference/sabnzbd-api.md`, `docs/reference/rfc3977.md`.
 

@@ -1,6 +1,6 @@
 # Development
 
-PRs target the `rust` branch (1.x bug fixes go to `v1`). Read [`rust/AGENTS.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/AGENTS.md) before changing anything — it is the binding rule set (naming, crates, logging, commits, PRs).
+PRs target the `rust` branch (the 1.x line is archived as `v1-archive`). Read [`rust/AGENTS.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/AGENTS.md) before changing anything — it is the binding rule set (naming, crates, logging, commits, PRs).
 
 ## Setup
 

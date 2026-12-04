@@ -2,14 +2,14 @@
 
 **neodysk** is the DemianosHB fork of [infinidysk](https://github.com/infinidysk/infinidysk): a Usenet-backed virtual filesystem. Sonarr, Radarr and other Arr apps add it as a SABnzbd download client; your media server reads the files over a native FUSE mount or WebDAV while neodysk streams them from your Usenet providers on demand — nothing is downloaded to disk first.
 
-This repository has two lines:
+This repository has one active line; the 1.x line is archived:
 
-| Branch | Line | Status |
+| Ref | Line | Status |
 |---|---|---|
 | [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) | Rust 2.x — the active development line, target for PRs | active |
-| [`v1`](https://github.com/DemianosHB/neodysk/tree/v1) | C# 1.x | maintenance-only (bug fixes) |
+| [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) (tag) | C# 1.x | archived |
 
-The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust` (semver tags (v2.X.X stable, v2.X.X-beta.0 pre-releases via prerelease-type: beta)), the 1.x line publishes `ghcr.io/demianoshb/neodysk`.
+The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust` (semver tags (v2.X.X stable, v2.X.X-beta.0 pre-releases via prerelease-type: beta)), the archived 1.x line published `ghcr.io/demianoshb/neodysk`.
 
 > [!IMPORTANT]
 > **This fork is vibe-coded.** It is developed with AI coding agents (Mistral Vibe), not hand-written commit by commit. Expect the code, commits and review depth to differ from upstream — use it at your own risk and please report issues you find.

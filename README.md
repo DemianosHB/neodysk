@@ -26,14 +26,14 @@
 
 neodysk is a Usenet-backed virtual filesystem. Sonarr, Radarr and other Arr apps add it as a SABnzbd download client; your media server then reads the files over a native FUSE mount or WebDAV while neodysk streams them from your Usenet providers on demand — nothing is downloaded to disk first.
 
-This repository is the **DemianosHB fork** of [infinidysk/infinidysk](https://github.com/infinidysk/infinidysk). The `rust` branch (the branch you are reading) is the fork's **Rust 2.x line**: upstream's 2.x rewrite, with the v1-only features ported back on top in Rust. The C# 1.x line lives on the [`v1`](https://github.com/DemianosHB/neodysk/tree/v1) branch and is maintenance-only.
+This repository is the **DemianosHB fork** of [infinidysk/infinidysk](https://github.com/infinidysk/infinidysk). The `rust` branch (the branch you are reading) is the fork's **Rust 2.x line**: upstream's 2.x rewrite, with the v1-only features ported back on top in Rust. The C# 1.x line is archived as the [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) tag.
 
 > [!IMPORTANT]
 > **This fork is vibe-coded.** It is developed with AI coding agents (Mistral Vibe), not hand-written commit by commit. Expect the code, commits and review depth to differ from upstream — use it at your own risk and please report issues you find.
 
 ## Fork vs upstream
 
-The 2.x base is vendored from upstream `main` at `89db517` (with the `rapidyenc` submodule content inlined, so the tree builds standalone). On top, this fork ports the features upstream 2.x explicitly does not plan (see its [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison)); the C# code on branch `v1` is the specification for them.
+The 2.x base is vendored from upstream `main` at `89db517` (with the `rapidyenc` submodule content inlined, so the tree builds standalone). On top, this fork ports the features upstream 2.x explicitly does not plan (see its [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison)); the archived C# code (tag `v1-archive`) is the specification for them.
 
 | Area | Upstream infinidysk 2.x | This fork (`rust` branch) |
 |---|---|---|
@@ -90,10 +90,10 @@ Full walkthrough, mount and tag details: [rust/README.md](rust/README.md#quick-s
 
 ## Branches
 
-| Branch | Line | Image |
+| Ref | Line | Image |
 |---|---|---|
 | [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) (this branch) | Rust 2.x — active development, target for PRs | `ghcr.io/demianoshb/neodysk-rust` |
-| [`v1`](https://github.com/DemianosHB/neodysk/tree/v1) | C# 1.x — bug fixes only | `ghcr.io/demianoshb/neodysk` |
+| [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) (tag) | C# 1.x — archived | `ghcr.io/demianoshb/neodysk` |
 
 ## Inside this branch
 
@@ -129,7 +129,7 @@ The [GitHub wiki](https://github.com/DemianosHB/neodysk/wiki) holds the user and
 
 ## Development
 
-PRs target `rust` (1.x bug fixes go to `v1`); CI is the *Rust CI* workflow (`.github/workflows/rust-ci.yml`). Read [rust/AGENTS.md](rust/AGENTS.md) before changing anything — it also defines the commit conventions.
+PRs target `rust` (the 1.x line is archived as `v1-archive` and no longer receives fixes); CI is the *Rust CI* workflow (`.github/workflows/rust-ci.yml`). Read [rust/AGENTS.md](rust/AGENTS.md) before changing anything — it also defines the commit conventions.
 
 **Every PR must check `README.md` and the [wiki](https://github.com/DemianosHB/neodysk/wiki) pages the change affects and update them when needed** — the checklist in [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md) enforces this. Wiki guides: [Development](https://github.com/DemianosHB/neodysk/wiki/Development) · [Contributing](https://github.com/DemianosHB/neodysk/wiki/Contributing).
 

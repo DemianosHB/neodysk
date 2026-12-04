@@ -47,7 +47,7 @@ free memory. On a smaller machine, run them one at a time
   `maxRssBytes`; the repair scenarios add `repairMs`, `repairProviderBytes`,
   `sourcePassEquivalent`, `verifiedBytes`, `verificationMs`, `verifiedMbPerS`,
   `availabilityMs`, `permitsRestored`. Speeds are decimal MB/s (10⁶ bytes/s).
-- 1.x baselines come from `backend.Benchmarks/Baselines/*.json` on branch `v1`, matched
+- 1.x baselines come from `backend.Benchmarks/Baselines/*.json` on the archived `v1` line (tag `v1-archive`), matched
   by scenario and metric name. The 1.x sustained-suite numbers are placeholders
   (30 MB/s), so they are not used as baselines here.
 
