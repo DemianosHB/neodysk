@@ -2539,7 +2539,7 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
             };
             // ponytail: of the archives inside encrypted members, only RAR volumes that
             // are each one CBC chain open (their members become slices); 7z sets and
-            // archives inside sliced files stay files.
+            // archives inside sliced files stay files. (#344)
             if encrypted
                 && (matches!(&o.meta, FileMeta::Sliced(_)) || !matches!(key, Some((0, ..))))
             {
