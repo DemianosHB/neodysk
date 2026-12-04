@@ -1385,7 +1385,7 @@ const HANDOFF_JOBS_KEY: &str = "upgrade.handoff_jobs";
 /// job, so cleanup removes them with the job's history row. Runs once; a run that fails
 /// runs again on the next start.
 // ponytail: remove with the importer; it only matters to installs imported before
-// handoffs carried their job.
+// handoffs carried their job. Tracks DemianosHB/infinidysk#272.
 pub async fn fill_handoff_jobs_migrated(db: &Db, config: &Path) {
     let stored = match db.config().await {
         Ok(stored) => stored,
