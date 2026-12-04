@@ -2167,9 +2167,15 @@ async fn stream_direct(
             let nzb_url = pv.candidate.nzb_url.clone();
             let window =
                 Duration::from_secs(u64::from(settings.grab.stall_failover_window_seconds()));
+            let budget_ct = total_ct.clone();
             tokio::spawn(async move {
                 loop {
-                    tokio::time::sleep(POLL_INTERVAL).await;
+                    tokio::select! {
+                        // The watch must not outlive the play budget, even when the idle
+                        // reaper is off and the session stays open.
+                        () = budget_ct.cancelled() => return,
+                        () = tokio::time::sleep(POLL_INTERVAL) => {}
+                    }
                     let Some(session) = sessions.open().into_iter().find(|s| s.item == item) else {
                         return;
                     };
