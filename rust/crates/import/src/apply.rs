@@ -1709,7 +1709,7 @@ fn range(r: LongRange) -> Option<ByteRange> {
 /// agrees on (a file's Arr download id, else its NZB's id). C# kept no history for many
 /// folders, and without a download no Arr can be asked to replace a broken file. Returns
 /// how many folders were stamped.
-pub async fn stamp_download_ids(config: &Path, db: &Db) -> Result<u64, Error> {
+async fn stamp_download_ids(config: &Path, db: &Db) -> Result<u64, Error> {
     let mut cs = open(config).await?;
     let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('DavItems')")
         .fetch_all(&mut cs)

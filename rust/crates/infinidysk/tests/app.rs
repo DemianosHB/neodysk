@@ -210,15 +210,20 @@ async fn lists_1x_data_left_after_the_import() {
     let view: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(view["imported"], true);
     assert_eq!(view["present"], true);
-    assert!(view["in_use"].is_null());
+    assert!(view["in_use"].is_string());
     assert!(view["scan"].is_null());
 
+    db.write_config(&[("upgrade.handoff_jobs", "true")], &[])
+        .await
+        .unwrap();
+    let (_, body) = send(addr, &get).await;
+    let view: Value = serde_json::from_str(&body).unwrap();
+    assert!(view["in_use"].is_null());
     db.close().await;
     let scan = admin_request("POST", "/api/v1/upgrade/leftovers/scan", "");
     let (code, body) = send(addr, &scan).await;
     assert_eq!(code, "HTTP/1.1 200 OK");
     let view: Value = serde_json::from_str(&body).unwrap();
-    assert!(view["in_use"].is_null());
     assert_eq!(view["scan"]["gone"], false);
     assert!(view["scan"]["bytes"].as_u64().unwrap() > 0);
 
