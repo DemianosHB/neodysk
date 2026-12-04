@@ -2195,6 +2195,9 @@ async fn postgres_unlinked_deletes_skip_busy_rows() {
             .await
             .expect("insert");
         let before = infinidysk_db::now_ms() + 1;
+        db.note_unlinked(&[file.id], &[file.id], before, 0)
+            .await
+            .expect("note");
 
         let mut a = raw.begin().await.expect("begin");
         sqlx::query(
