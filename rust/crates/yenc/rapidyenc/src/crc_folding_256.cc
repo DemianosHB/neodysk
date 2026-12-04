@@ -139,7 +139,9 @@ static uint32_t crc_fold(const unsigned char *src, long len, uint32_t initial) {
 		}
 		
 		if(len != 0) {
-			partial_fold(len, &crc0, &crc1, _mm256_load_si256((__m256i *)src));
+			__m256i crc_part = _mm256_setzero_si256();
+			memcpy(&crc_part, src, len);
+			partial_fold(len, &crc0, &crc1, crc_part);
 		}
 	}
 	

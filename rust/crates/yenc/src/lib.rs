@@ -178,6 +178,18 @@ mod tests {
     }
 
     #[test]
+    fn crc32_matches_reference_for_every_tail_length() {
+        let data: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+        for len in 0..=512usize {
+            assert_eq!(
+                crc32(0, &data[..len]),
+                crc32fast::hash(&data[..len]),
+                "len {len}"
+            );
+        }
+    }
+
+    #[test]
     fn decode_carries_state_across_chunk_splits() {
         let data: Vec<u8> = (0..=255u8).cycle().take(2048).collect();
         let encoded = encode(&data, 128);
