@@ -857,22 +857,30 @@ async fn leader_body(
             && let Some(response) =
                 stream_direct(state, &single, req, entry, settings, deadline, &total_ct).await
         {
-            record_attempt(
-                state,
-                &click_id,
-                &primary,
-                &content_type,
-                &requested_title,
-                0,
-                WatchdogOutcome::Streamed,
-                None,
-                &starts_at,
-                true,
-                cgk.as_deref(),
-                None,
-                None,
+            if response.status() != StatusCode::SERVICE_UNAVAILABLE {
+                record_attempt(
+                    state,
+                    &click_id,
+                    &primary,
+                    &content_type,
+                    &requested_title,
+                    0,
+                    WatchdogOutcome::Streamed,
+                    None,
+                    &starts_at,
+                    true,
+                    cgk.as_deref(),
+                    None,
+                    None,
+                );
+                return response;
+            }
+            // An unservable head is not a stream: fall through to the queue commit, as the
+            // batch path does, instead of handing a hard 503 to the player.
+            debug!(
+                url = %primary.nzb_url,
+                "play direct stream: head read failed (503); falling back to the queue path"
             );
-            return response;
         }
         let (result, reason, new_nzo) = commit(
             state, nzb_token, &single, entry, settings, prefix, deadline, &total_ct,
