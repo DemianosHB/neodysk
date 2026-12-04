@@ -529,7 +529,7 @@ pub struct Library {
     /// Targets this process wrote for a conversion whose journal row is still open. Only
     /// these are taken back: a target that was already there, or one an earlier process
     /// may have written, could be the only pointer left.
-    // ponytail: kept in memory, so after a restart no target is taken back and a stray
+    // ponytail (#337): kept in memory, so after a restart no target is taken back and a stray
     // pointer can stay beside a replaced source; a journal column would carry it across.
     wrote: Arc<Mutex<HashSet<PathBuf>>>,
     /// Held while the saved run is written. `start` and `cancel` save under it and then
