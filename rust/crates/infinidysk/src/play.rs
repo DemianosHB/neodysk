@@ -2207,9 +2207,9 @@ async fn stream_direct(
     let mut body = handle.take(remaining);
     let mut first = vec![0u8; usize::try_from(remaining.min(FIRST_CHUNK)).unwrap_or(usize::MAX)];
     match body.read(&mut first).await {
-        Ok(0) => {}
-        Ok(n) => first.truncate(n),
-        Err(_) => {
+        // The streamable file has size > 0, so an immediate EOF means nothing could be
+        // served: same retryable 503 as a failed read, never the zero-filled buffer.
+        Ok(0) | Err(_) => {
             return Some(
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -2218,6 +2218,7 @@ async fn stream_direct(
                     .into_response(),
             );
         }
+        Ok(n) => first.truncate(n),
     }
     let stream =
         futures_util::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(first)) })
