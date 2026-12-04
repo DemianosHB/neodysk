@@ -1,6 +1,6 @@
 # Fork vs upstream
 
-The 2.x base is vendored from upstream `main` at `89db517` (with the `rapidyenc` submodule content inlined, so the tree builds standalone). On top, this fork ports the features upstream 2.x explicitly does not plan (see upstream's [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison)); the C# code on branch [`v1`](https://github.com/DemianosHB/neodysk/tree/v1) is the specification for them.
+The 2.x base is vendored from upstream `main` at `89db517` (with the `rapidyenc` submodule content inlined, so the tree builds standalone). On top, this fork ports the features upstream 2.x explicitly does not plan (see upstream's [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison)); the C# code archived on tag [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) is the specification for them.
 
 New feat/fix commits on upstream main are scanned automatically by the Rust upstream check workflow ([.github/workflows/rust-upstream-check.yml](https://github.com/DemianosHB/neodysk/blob/rust/.github/workflows/rust-upstream-check.yml), daily): commits that affect files under rust/ and are not ported yet are filed as issues with the upstream label.
 
@@ -22,9 +22,9 @@ This fork publishes **`ghcr.io/demianoshb/neodysk-rust`**: pre-releases `v2-beta
 
 ## Branches
 
-| Branch | Line | Image |
+| Ref | Line | Image |
 |---|---|---|
 | [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) | Rust 2.x — active development, target for PRs | `ghcr.io/demianoshb/neodysk-rust` |
-| [`v1`](https://github.com/DemianosHB/neodysk/tree/v1) | C# 1.x — bug fixes only | `ghcr.io/demianoshb/neodysk` |
+| [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) (tag) | C# 1.x — archived | `ghcr.io/demianoshb/neodysk` |
 
 Per-feature port status — what is done and where it deviates from v1: [rust/PORTING.md](https://github.com/DemianosHB/neodysk/blob/rust/rust/PORTING.md) and [Porting status](Porting-Status) in this wiki.

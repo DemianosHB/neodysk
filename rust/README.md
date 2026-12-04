@@ -1,8 +1,8 @@
 > [!NOTE]
 > **This is NeoDysk**, the DemianosHB fork of [infinidysk/infinidysk](https://github.com/infinidysk/infinidysk).
 > This tree is the fork's Rust 2.x line, vendored from upstream `main` and developed further here —
-> see [PORTING.md](PORTING.md) for the porting plan and status. The 1.x (C#) line lives on this repo's
-> [`v1`](https://github.com/DemianosHB/neodysk/tree/v1) branch and is maintenance-only.
+> see [PORTING.md](PORTING.md) for the porting plan and status. The 1.x (C#) line is archived on this repo's
+> [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) tag.
 
 <p align="center">
   <img src="ui/public/logo.svg" width="128" alt="neodysk logo" />
@@ -193,7 +193,7 @@ cd ui && npm ci && npm run dev
 
 ## Looking for 1.x?
 
-1.x (the C# version) lives on this repo's [`v1`](https://github.com/DemianosHB/neodysk/tree/v1) branch and publishes `ghcr.io/demianoshb/neodysk`. It gets bug fixes only (maintenance). Upstream 1.x docs are at [infinidysk.com/v1](https://www.infinidysk.com/v1/).
+1.x (the C# version) is archived on this repo's [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) tag and published `ghcr.io/demianoshb/neodysk`. Upstream 1.x docs are at [infinidysk.com/v1](https://www.infinidysk.com/v1/).
 
 ## License
 

@@ -4,7 +4,7 @@ This tree is the Rust port base of the DemianosHB fork: the 2.x workspace vendor
 [infinidysk/infinidysk](https://github.com/infinidysk/infinidysk) `main` at
 `89db51738ba6517c72f7972fbc3f7d6d68c13008` (with the `rapidyenc` submodule content inlined at
 its pinned commit, so the tree builds standalone). The fork's v1-only features are ported
-into this workspace on top, one unit at a time. The C#/.NET code on branch `v1` is the
+into this workspace on top, one unit at a time. The C#/.NET code archived on tag `v1-archive` is the
 **specification**: read it and its tests as the behavior to reproduce, write idiomatic
 Rust, no line-by-line ports. Behavior that must stay identical: the SABnzbd API
 (`/api?mode=…`) and the WebDAV paths/semantics (`/view`, `/content`, `/nzbs`, `/.ids`,
@@ -59,7 +59,7 @@ cargo clippy --workspace --all-targets -- -D warnings   # full gate, or per PR C
 
 Search, indexers and Prowlarr; Watchtower, Preflight and Warden; Addon routes — all
 "not planned" in upstream 2.x (see its AGENTS.md scope rule and the feature comparison).
-The v1 C# code on branch `v1` is the only specification for them:
+The v1 C# code archived on tag `v1-archive` is the only specification for them:
 `backend/Api/Controllers/SearchIndexers`, `Profiles`, `ProwlarrSync`,
 `backend/Services/SearchProfileService.cs`, `ProwlarrIndexerSync.cs`,
 `backend/Services/Preflight*`, `Warden*`, `Watchtower/`, and the addon routes under

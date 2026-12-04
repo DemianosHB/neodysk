@@ -1,6 +1,6 @@
 # Contributing
 
-PRs target the **`rust`** branch (1.x bug fixes go to `v1`). Read [`rust/AGENTS.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/AGENTS.md) first — it is binding for humans and AI agents alike.
+PRs target the **`rust`** branch (the 1.x line is archived as `v1-archive`). Read [`rust/AGENTS.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/AGENTS.md) first — it is binding for humans and AI agents alike.
 
 ## PR rules
 

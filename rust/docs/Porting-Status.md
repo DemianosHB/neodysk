@@ -1,6 +1,6 @@
 # Porting status
 
-The fork ports the v1-only features from the C# 1.x line (branch [`v1`](https://github.com/DemianosHB/neodysk/tree/v1)) into the Rust 2.x workspace, one unit at a time. The C# code is the **specification**: read it and its tests as the behavior to reproduce; write idiomatic Rust, no line-by-line ports. Behavior that must stay identical: the SABnzbd API (`/api?mode=…`) and the WebDAV paths/semantics (`/view`, `/content`, `/nzbs`, `/.ids`, `/completed-symlinks`).
+The fork ports the v1-only features from the C# 1.x line (archived on tag [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive)) into the Rust 2.x workspace, one unit at a time. The C# code is the **specification**: read it and its tests as the behavior to reproduce; write idiomatic Rust, no line-by-line ports. Behavior that must stay identical: the SABnzbd API (`/api?mode=…`) and the WebDAV paths/semantics (`/view`, `/content`, `/nzbs`, `/.ids`, `/completed-symlinks`).
 
 The full, up-to-date per-feature table with v1 source references and documented deviations lives in [`rust/PORTING.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/PORTING.md) — treat that file as the source of truth.
 
