@@ -103,6 +103,17 @@ Local checks verify the change. PR CI verifies the workspace.
 - Leave workspace-wide Clippy, the full test suite, dependency checks, and production builds to PR CI. Run a broader check locally only when the maintainer asks, when diagnosing a specific failure, or when CI does not cover the behavior you need to verify. PR CI runs the full suite via `cargo nextest run --workspace --locked` and publishes an `llvm-cov` lcov coverage artifact (see the `coverage` job in `.github/workflows/rust-ci.yml`); locally, plain `cargo test` remains the tool.
 - In the PR test plan, distinguish checks passed locally from checks left to CI. Do not report pending checks as passed.
 
+### Fuzzing
+
+The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, indexer XML, yEnc, archive headers) have cargo-fuzz targets in `fuzz/`, a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
+
+```sh
+cd rust/fuzz
+cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
+```
+
+Targets: `nzb_parse`, `nzb_bz2`, `indexer_xml`, `yenc_decode`, `archive_sniff`. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (`fuzz-build` in `.github/workflows/rust-ci.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer.
+
 ## Never write media titles
 
 We cannot verify which media is public domain. **Never** write movie, show, episode, album, book, or release/NZB names in commits, PRs, issues, comments, code, test names, fixtures, docs, or pasted logs. Redact as `<release-name>` and describe generically ("stored RAR5 episode", "obfuscated 7z season pack").

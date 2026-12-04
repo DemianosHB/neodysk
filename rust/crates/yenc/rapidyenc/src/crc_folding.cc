@@ -221,7 +221,8 @@ static uint32_t crc_fold(const unsigned char *src, long len, uint32_t initial) {
         if (len == 0)
             goto done;
 
-        xmm_crc_part = _mm_load_si128((__m128i *)src + 3);
+        xmm_crc_part = _mm_setzero_si128();
+        memcpy(&xmm_crc_part, src + 3, len);
     } else if (len >= 32) {
         len -= 32;
 
@@ -245,7 +246,8 @@ static uint32_t crc_fold(const unsigned char *src, long len, uint32_t initial) {
         if (len == 0)
             goto done;
 
-        xmm_crc_part = _mm_load_si128((__m128i *)src + 2);
+        xmm_crc_part = _mm_setzero_si128();
+        memcpy(&xmm_crc_part, src + 2, len);
     } else if (len >= 16) {
         len -= 16;
 
@@ -264,11 +266,13 @@ static uint32_t crc_fold(const unsigned char *src, long len, uint32_t initial) {
         if (len == 0)
             goto done;
 
-        xmm_crc_part = _mm_load_si128((__m128i *)src + 1);
+        xmm_crc_part = _mm_setzero_si128();
+        memcpy(&xmm_crc_part, src + 1, len);
     } else {
         if (len == 0)
             goto done;
-        xmm_crc_part = _mm_load_si128((__m128i *)src);
+        xmm_crc_part = _mm_setzero_si128();
+        memcpy(&xmm_crc_part, src, len);
     }
 
 partial:

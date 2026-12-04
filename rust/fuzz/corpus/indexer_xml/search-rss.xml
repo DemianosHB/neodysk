@@ -1,0 +1,1 @@
+<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://www.newzbin.com/DTD/2010/feeds/attributes/"><channel><item><title>Example release</title><guid>g1</guid><link>http://nzb.example/a.nzb</link><enclosure url="http://nzb.example/a.nzb" length="10"/><newznab:attr name="category" value="5000"/><newznab:attr name="size" value="10"/></item></channel></rss>

@@ -8,3 +8,6 @@
 *.001 binary
 *.002 binary
 *.003 binary
+
+# Fuzz seed corpus — byte-exact inputs (yEnc bodies carry CRLF, bz2 streams are compressed)
+fuzz/corpus/** binary
