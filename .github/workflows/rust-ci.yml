@@ -212,3 +212,30 @@ jobs:
       - name: cargo build --release --locked
         working-directory: rust
         run: cargo build --release --locked
+
+  fuzz-build:
+    # Builds the cargo-fuzz targets in rust/fuzz (a separate workspace built with
+    # nightly + sanitizers) so a target that no longer compiles fails the PR.
+    # Actual fuzzing runs nightly in .github/workflows/rust-fuzz.yml.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - name: cargo fmt --check (fuzz workspace)
+        working-directory: rust/fuzz
+        run: cargo fmt --check
+      - name: Install nightly with rust-src (cargo-fuzz rebuilds std with sanitizers)
+        run: rustup toolchain install nightly --component rust-src
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/fuzz
+      - name: cargo fuzz build
+        working-directory: rust/fuzz
+        run: cargo +nightly fuzz build --locked

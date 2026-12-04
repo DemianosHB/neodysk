@@ -1,0 +1,50 @@
+name: Rust fuzz
+
+# Nightly adversarial fuzzing of the untrusted-input parsers (neodysk#76): the
+# cargo-fuzz targets in rust/fuzz (NZB parser, bzip2 NZB, indexer XML, yEnc,
+# archive sniffing). PRs only build the targets (the fuzz-build job in
+# rust-ci.yml); this workflow runs each target for a fixed duration and fails on
+# any crash, uploading the reproducer as an artifact for a manual issue.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-fuzz-${{ github.event_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [nzb_parse, nzb_bz2, indexer_xml, yenc_decode, archive_sniff]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nightly with rust-src (cargo-fuzz rebuilds std with sanitizers)
+        run: rustup toolchain install nightly --component rust-src
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/fuzz
+      - name: cargo fuzz run (10 min per target, bounded memory)
+        working-directory: rust/fuzz
+        run: cargo +nightly fuzz run ${{ matrix.target }} --locked -- -max_total_time=600 -rss_limit_mb=4096
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: rust/fuzz/artifacts/${{ matrix.target }}/
+          retention-days: 30

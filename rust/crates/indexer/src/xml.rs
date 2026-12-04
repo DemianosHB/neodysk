@@ -18,7 +18,7 @@ pub(crate) const NEWZNAB_NS: &str = "http://www.newznab.com/DTD/2010/feeds/attri
 /// One XML element: local name, resolved namespace, attributes (local name, value),
 /// child elements, and concatenated text content.
 #[derive(Debug, Clone)]
-pub(crate) struct Element {
+pub struct Element {
     pub local: String,
     pub ns: Option<String>,
     pub attrs: Vec<(String, String)>,
@@ -109,7 +109,7 @@ fn split_name(raw: &str) -> (Option<&str>, &str) {
 
 /// Parses the body into the root element. Any XML error or a DOCTYPE fails with the
 /// byte offset of the error in the body; no body content is ever included.
-pub(crate) fn parse(body: &[u8]) -> Result<Element, u64> {
+pub fn parse(body: &[u8]) -> Result<Element, u64> {
     let mut reader = Reader::from_reader(body);
     let mut stack: Vec<Element> = Vec::new();
     let mut frames: Vec<Bindings> = Vec::new();

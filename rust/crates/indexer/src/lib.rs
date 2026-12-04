@@ -24,7 +24,9 @@ pub mod http;
 pub mod models;
 pub mod prowlarr;
 pub mod sync;
-mod xml;
+/// The quick-xml mini-DOM parser, public so the cargo-fuzz targets in `fuzz/` can
+/// drive it with untrusted bytes.
+pub mod xml;
 
 pub use client::NewznabClient;
 pub use prowlarr::{ProwlarrClient, ProwlarrField, ProwlarrIndexer, ProwlarrSystemStatus};
