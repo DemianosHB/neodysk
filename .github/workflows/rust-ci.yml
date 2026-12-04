@@ -1,7 +1,8 @@
 name: Rust CI
 
 # The Rust port of this fork lives on the `rust` branch under rust/ (see rust/PORTING.md);
-# the v1 (.NET) line keeps its own v1-* workflows. The workflow is path-filtered on
+# the v1 (.NET) line is archived (tag v1-archive) with its own v1-* workflows.
+# The workflow is path-filtered on
 # purpose and is NOT a required check: .NET-only PRs must not be blocked when it skips.
 # It triggers on rust/** changes plus the workflow scripts under .github/, so CI-only
 # PRs on a branch without the workspace never start it; run it manually via
