@@ -52,6 +52,7 @@ use tracing::{debug, info};
 use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments};
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
 use infinidysk_db::{Db, Item, JobStatus};
+use infinidysk_nntp::Workload;
 use infinidysk_profiles::cache::{Candidate, Entry};
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
@@ -2277,9 +2278,11 @@ async fn pick_stream_meta(
         entry.r#type.clone()
     };
     // No existence sampling: the stream zero-fills missing articles, as WebDAV does.
+    // The inspection gates the play request, so it runs as stream work, not queue work.
     let rules = qimport::Rules {
         check_percent: 0,
         stream_compressed: settings.archives.stream_compressed(),
+        workload: Workload::Stream,
         ..Default::default()
     };
     // The `{{password}}` convention from the candidate's NZB file name unlocks encrypted
