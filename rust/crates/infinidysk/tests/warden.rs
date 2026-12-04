@@ -163,6 +163,16 @@ async fn export_import_roundtrip_and_rejections() {
     assert_eq!(code, StatusCode::BAD_REQUEST);
     assert_eq!(body["status"], json!(false));
 
+    let (code, body) = send(
+        &app,
+        "POST",
+        "/api/warden-import",
+        json!({"version": 2, "exportedAt": 0, "sources": [], "entries": []}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert_eq!(body["status"], json!(false));
+
     let (_, bundle) = send(&app, "GET", "/api/warden-sources-export", Value::Null).await;
     assert_eq!(bundle["version"], 1);
     assert_eq!(bundle["sources"].as_array().unwrap().len(), 0);
@@ -186,6 +196,41 @@ async fn export_import_roundtrip_and_rejections() {
     assert_eq!(body["skipped"], json!(1));
 
     let (code, _) = send(&app, "POST", "/api/warden-sources-import", json!([])).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+
+    let (code, _) = send(
+        &app,
+        "POST",
+        "/api/warden-sources-import",
+        json!({"version": 2, "sources": []}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+
+    for bad in [
+        json!({"name": "", "url": "https://one.example/w"}),
+        json!({"name": "One", "url": "not a url"}),
+        json!({"name": "One", "url": "ftp://one.example/w"}),
+        json!({"name": "One"}),
+    ] {
+        let (code, body) = send(
+            &app,
+            "POST",
+            "/api/warden-sources-import",
+            json!({"version": 1, "sources": [bad]}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        assert_eq!(body["status"], json!(false));
+    }
+
+    let too_many = json!({
+        "version": 1,
+        "sources": (0..1001)
+            .map(|i| json!({"name": format!("S{i}"), "url": "https://one.example/w"}))
+            .collect::<Vec<_>>()
+    });
+    let (code, _) = send(&app, "POST", "/api/warden-sources-import", too_many).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
 }
 
