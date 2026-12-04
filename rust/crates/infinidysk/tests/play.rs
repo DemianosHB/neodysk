@@ -815,6 +815,57 @@ async fn play_streams_on_demand_by_default() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_direct_range_seek_fetches_only_the_covered_segments() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 10;
+    let corpus = Corpus::generate(45, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel4", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel4.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt558",
+        Timestamp::now(),
+    );
+
+    // One segment of a ten-article file, starting exactly on a segment boundary: the
+    // seek resolves the segment arithmetically from the NZB layout (untrusted sizes are
+    // healed by the read, not probed per seek), so only the covered segment is fetched.
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[(
+            "range",
+            &format!("bytes={}-{}", 2 * ARTICLE, 3 * ARTICLE - 1),
+        )],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::PARTIAL_CONTENT, "{}", r.text());
+    assert_eq!(r.body, data[2 * ARTICLE..3 * ARTICLE].to_vec());
+    let bodies = server.body_commands();
+    assert!(
+        bodies <= 2,
+        "a one-segment range seek fetched {bodies} bodies of {ARTICLES} articles"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn play_direct_stream_is_reaped_after_the_idle_timeout() {
     const ARTICLE: usize = 700;
     // Larger than the first-chunk read, so the rest of the body only flows when polled.
