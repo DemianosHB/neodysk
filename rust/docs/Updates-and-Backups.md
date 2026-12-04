@@ -1,0 +1,35 @@
+# Updates and backups
+
+Plain-language guide to keeping neodysk current and safe.
+
+## Back up before every upgrade
+
+Everything neodysk stores lives in the **config directory** (`/config` in the container, `./config` in the quick-start compose file): the database, settings, download history, backups, logs and the `repairs/` folder. **Back up the whole directory before every upgrade.** Moving to a new machine means copying this directory — nothing else.
+
+You can also let neodysk back itself up: scheduled backups are configured under Settings → Maintenance and cover the database (SQLite file copy or `pg_dump` for PostgreSQL, each paired with the `repairs/` folder). Restores run from the UI and verify the backup before touching the current data. See [Configuration](Configuration) → Database.
+
+## Updating the container
+
+1. Back up `/config` (copy it, or use a built-in backup).
+2. Pull the new image, e.g. `docker pull ghcr.io/demianoshb/neodysk-rust:latest` — or change the tag in your compose file to a specific version (`v2.x.y`, or a pre-release `v2.x.y-beta.N`).
+3. Recreate the container with the **same** config volume and settings:
+   `docker compose up -d` after editing the file, or your usual compose workflow.
+4. Open the UI and check the System page: it shows the running version, and the release notes of what changed.
+
+Your library, history and settings carry over automatically — the config directory is the source of truth.
+
+## Choosing a version
+
+- `latest` — the newest published stable `v2*` release. Recommended for most users.
+- `v2.x.y` — a specific version, useful to pin or to roll back.
+- `v2.x.y-beta.N` / `v2-beta.NN` — pre-releases with newer features; expect rough edges.
+- `rust-dev` — development builds straight from the `rust` branch; for testing only.
+
+See [What's new](Whats-New) for the plain-language highlights of each release.
+
+## Restoring
+
+- From a **manual copy**: stop the container, replace `/config` with your backup, start again.
+- From a **built-in backup**: use the restore action in Settings → Maintenance. For PostgreSQL this reloads the matching `pg_dump` + `repairs/` pair; the current state is kept as an undo copy first.
+
+Coming from 1.x instead of updating? That is a migration, not an update — see [Upgrade from 1.x](Upgrade-from-1x).

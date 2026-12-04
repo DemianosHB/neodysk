@@ -1,21 +1,41 @@
 **neodysk wiki**
 
+**Getting started**
 - [Home](Home)
+- [What is neodysk?](What-is-neodysk)
+- [Prerequisites](Prerequisites)
+- [System requirements](System-Requirements)
 - [Quick start](Quick-Start)
+- [Upgrade from 1.x](Upgrade-from-1x)
+
+**Using neodysk**
 - [Connect Arr apps](Connect‐Arr‐Apps)
 - [Stremio addons](Stremio‐Addons)
+- [Everyday usage](Everyday-Usage)
 - [Configuration](Configuration)
+- [Accounts and access](Accounts-and-Access)
+- [Remote access](Remote-Access)
+- [Notifications](Notifications)
+- [Updates and backups](Updates-and-Backups)
 - [Features](Features)
+
+**Help**
+- [FAQ](FAQ)
+- [Troubleshooting](Troubleshooting)
+- [Support](Support)
+- [What's new](Whats-New)
 - [Roadmap](Roadmap)
+
+**About the project**
 - [Fork vs upstream](Fork-vs-Upstream)
-- [Architecture](Architecture)
 - [Porting status](Porting-Status)
+- [Architecture](Architecture)
 - [Performance](performance)
+- [Security and responsible use](Security-and-Responsible-Use)
+
+**Developers**
 - [Development](Development)
 - [Contributing](Contributing)
-- [Upgrade from 1.x](Upgrade-from-1x)
-- [Troubleshooting](Troubleshooting)
-- [Security and responsible use](Security-and-Responsible-Use)
 
 ---
 [Repository](https://github.com/DemianosHB/neodysk) · [Issues](https://github.com/DemianosHB/neodysk/issues) · [Upstream docs](https://www.infinidysk.com/)

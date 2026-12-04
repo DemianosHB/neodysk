@@ -2,6 +2,8 @@
 
 A new install of the Rust 2.x line (branch `rust`). Coming from 1.x? See [Upgrade from 1.x](Upgrade-from-1x) instead.
 
+Not sure what you need first (accounts, hardware, costs)? See [Prerequisites](Prerequisites) and [System requirements](System-Requirements). New to the terms? The [Glossary](Glossary) explains them.
+
 ## 1. Run the container
 
 ```yaml
@@ -30,6 +32,20 @@ services:
 
 Available tags: `latest` (last published `v2*` tag), `v2-beta.NN` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64.
 
+### What each part of the file above does
+
+| Line | What it means in plain words |
+|---|---|
+| `image: ghcr.io/demianoshb/neodysk-rust:latest` | The neodysk program, downloaded from the public image registry |
+| `restart: unless-stopped` | Docker starts neodysk automatically after a reboot |
+| `PUID` / `PGID` | Owner IDs for files neodysk creates (use your user's IDs, `id -u` / `id -g`) |
+| `TZ` | Your time zone; the nightly maintenance window follows it |
+| `ports: "3000:3000"` | Makes the web UI reachable at `http://<host>:3000` (UI, download-client API and file share all use this port) |
+| `./config:/config` | neodysk's settings and database live here on your disk — back this folder up (see [Updates and backups](Updates-and-Backups)) |
+| `/mnt:/mnt:rshared` | Lets the virtual library folder be visible to the host and other containers |
+| `/sys/devices/virtual/bdi` | Kernel tuning for smooth streaming |
+| `devices: /dev/fuse` + `cap_add: SYS_ADMIN` + `apparmor:unconfined` | Permissions required to create the virtual mount |
+
 | | |
 |---|---|
 | **Port** | `3000`, shared by the UI, the SABnzbd API and WebDAV |
@@ -55,6 +71,7 @@ Files are streamed from your providers on first read; playback starts without wa
 
 ## Next steps
 
+- Day-to-day use (watching, requesting, searching): [Everyday usage](Everyday-Usage)
 - Providers and priorities: [Configuration](Configuration) and the upstream [provider docs](https://www.infinidysk.com/v2/install/providers/)
 - Connect Arr apps: [Connect Arr apps](Connect‐Arr‐Apps) and the upstream [connect-arr docs](https://www.infinidysk.com/v2/install/connect-arr/)
 - Play via Stremio-based addons (Nuvio, Streamio, AiOstreams): [Stremio addons](Stremio‐Addons)
