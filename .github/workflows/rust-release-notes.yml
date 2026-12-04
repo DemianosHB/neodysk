@@ -1,0 +1,52 @@
+name: Rust release notes (plain language)
+
+# Complements the release-please GitHub release (created when a release PR merges) with a
+# plain-language "Highlights" section: one bullet per merged PR whose body carries a
+# "Release note (plain language)" section (see .github/PULL_REQUEST_TEMPLATE.md), excluding
+# PRs labeled `release-notes: skip` or with an empty/N-A note. release-please stays the
+# source of truth for the technical changelog (rust/CHANGELOG.md); this workflow only
+# prepends the friendly section to the published release and leaves it untouched when no PR
+# qualifies.
+#
+# The release is created with the repo's own GitHub App token (see rust-release-please.yml),
+# so this `release` event is not GITHUB_TOKEN-caused and the workflow runs; it edits the
+# release with the default GITHUB_TOKEN (contents: write).
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rust-release-notes-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  plain-notes:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepend the plain-language highlights to the release
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh pr list --repo "$REPO" --state merged --base rust --limit 1000 \
+            --json number,title,url,body,mergedAt,labels \
+            | bash .github/scripts/user-release-notes.sh --repo "$REPO" --tag "$TAG" --out /tmp/highlights.md
+          if [[ ! -s /tmp/highlights.md ]]; then
+            echo "no plain-language release notes for $TAG; leaving the release unchanged"
+            exit 0
+          fi
+          gh release view "$TAG" --repo "$REPO" --json body --jq .body > /tmp/release-body.md
+          cat /tmp/highlights.md > /tmp/combined.md
+          printf '\n\n---\n\n' >> /tmp/combined.md
+          cat /tmp/release-body.md >> /tmp/combined.md
+          gh release edit "$TAG" --repo "$REPO" --notes-file /tmp/combined.md

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+export TZ=UTC
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+SCRIPT="$ROOT/.github/scripts/user-release-notes.sh"
+REPO="DemianosHB/neodysk"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+# A scratch clone with two v2* tags; the annotated tag dates drive the interval of --tag.
+gitdir="$TMP/repo"
+mkdir "$gitdir"
+cd "$gitdir"
+git init -q
+git config user.email test@example.com
+git config user.name Test
+git config commit.gpgsign false
+git config tag.gpgsign false
+git commit -q --allow-empty -m init
+GIT_COMMITTER_DATE="2026-11-20T12:00:00+00:00" git commit -q --allow-empty -m c1
+GIT_COMMITTER_DATE="2026-11-20T12:00:00+00:00" git tag -a -m t1 v2.0.0
+GIT_COMMITTER_DATE="2026-11-27T12:00:00+00:00" git commit -q --allow-empty -m c2
+GIT_COMMITTER_DATE="2026-11-27T12:00:00+00:00" git tag -a -m t2 v2.1.0
+
+# Bodies mimic the PR template: a "Release note (plain language)" section per PR.
+# #12 and #54 qualify for v2.1.0; #55 is label-skipped, #56 says N/A, #57 has no section,
+# #60 merged after the v2.1.0 tag. mergedAt is deliberately unsorted (Z-suffixed like gh).
+cat > "$TMP/prs.json" <<'EOF'
+[
+  {"number": 60, "title": "feat(api): merged after v2.1.0", "url": "https://github.com/DemianosHB/neodysk/pull/60", "mergedAt": "2026-11-28T00:00:00Z", "labels": [],
+   "body": "## Summary\n\nx\n\n### Release note (plain language)\n\nMust not appear: merged after the tag."},
+  {"number": 55, "title": "feat(providers): tune connections", "url": "https://github.com/DemianosHB/neodysk/pull/55", "mergedAt": "2026-11-26T20:00:00Z", "labels": [{"name": "release-notes: skip"}],
+   "body": "### Release note (plain language)\n\nSkipped by label."},
+  {"number": 56, "title": "fix(api): retryable 503", "url": "https://github.com/DemianosHB/neodysk/pull/56", "mergedAt": "2026-11-26T10:00:00Z", "labels": [],
+   "body": "### Release note (plain language)\n\nN/A"},
+  {"number": 57, "title": "chore(ci): pin action", "url": "https://github.com/DemianosHB/neodysk/pull/57", "mergedAt": "2026-11-26T09:00:00Z", "labels": [],
+   "body": "## Summary\n\nNo release-note section at all."},
+  {"number": 54, "title": "fix(api): double-click on a play link", "url": "https://github.com/DemianosHB/neodysk/pull/54", "mergedAt": "2026-11-25T13:00:00Z", "labels": [{"name": "bug"}],
+   "body": "## Summary\n\nfix\n\n### Release note (plain language)\n\nClicking a play link twice now answers\nimmediately instead of re-checking everything.\n\n## Checklist\n\n- [ ] done"},
+  {"number": 12, "title": "feat(ui): watchtower non-IMDb ids", "url": "https://github.com/DemianosHB/neodysk/pull/12", "mergedAt": "2026-11-21T09:00:00Z", "labels": [],
+   "body": "### Release note (plain language)\n\nWatchlists with TVDb, TMDB or AniList IDs now work like IMDb ones."}
+]
+EOF
+
+cat > "$TMP/expected.md" <<EOF
+## Highlights in 2.1.0
+
+* Watchlists with TVDb, TMDB or AniList IDs now work like IMDb ones. ([#12](https://github.com/$REPO/pull/12))
+* Clicking a play link twice now answers immediately instead of re-checking everything. ([#54](https://github.com/$REPO/pull/54))
+
+_The [full changelog](https://github.com/$REPO/blob/v2.1.0/rust/CHANGELOG.md) lists every merged change with technical details._
+EOF
+
+bash "$SCRIPT" --repo "$REPO" --tag v2.1.0 < "$TMP/prs.json" > "$TMP/actual.md"
+diff -u "$TMP/expected.md" "$TMP/actual.md"
+
+# --out writes the same notes to the file instead of stdout.
+bash "$SCRIPT" --repo "$REPO" --tag v2.1.0 --out "$TMP/highlights.md" < "$TMP/prs.json"
+diff -u "$TMP/expected.md" "$TMP/highlights.md"
+
+# The first tag has no prior v2* tag, so every earlier PR belongs to it; here none qualify,
+# and the output file must be empty (not even a newline).
+bash "$SCRIPT" --repo "$REPO" --tag v2.0.0 --out "$TMP/empty.md" < "$TMP/prs.json"
+if [[ -s "$TMP/empty.md" ]]; then
+  echo "expected empty output for v2.0.0, got:" >&2
+  cat "$TMP/empty.md" >&2
+  exit 1
+fi
+
+# An unknown tag is an error, not empty output.
+if bash "$SCRIPT" --repo "$REPO" --tag v9.9.9 < "$TMP/prs.json" > /dev/null 2>&1; then
+  echo "expected a failure for unknown tag v9.9.9" >&2
+  exit 1
+fi
+
+echo "user-release-notes.sh: all fixtures passed"

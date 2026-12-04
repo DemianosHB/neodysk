@@ -41,6 +41,8 @@ jobs:
           persist-credentials: false
       - name: Verify the release-notes stamp fixtures
         run: bash .github/scripts/test-stamp-release-notes.sh
+      - name: Verify the plain-language release-notes fixtures
+        run: bash .github/scripts/test-user-release-notes.sh
       - name: Verify the upstream-check fixtures
         run: bash .github/scripts/test-upstream-check.sh
       - name: Verify the ponytail-check fixtures
