@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
 import { bytes } from "../format";
+import { useSaveSettings, useSettings } from "../settings";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -22,18 +23,20 @@ export function useProviderTests() {
   });
 }
 
-/** A speed test of one provider, or auto-tune of every enabled one when `id` is null; `view` shows the running test. */
-export type TestTarget = { id: string | null; name?: string; view?: boolean };
+/** A speed test or connection tune of one provider, or auto-tune of every enabled one when `id` is null; `view` shows the running test. */
+export type TestTarget = { id: string | null; name?: string; kind?: "speed" | "tune"; view?: boolean };
 
-/** Starts a speed test of one provider, or auto-tune of every enabled one when `id` is null. */
+/** Starts the test `target` describes: a speed test or connection tune of one provider, or auto-tune of every enabled one when `id` is null. */
 function useStartTest() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: (id: string | null) =>
+    mutationFn: (target: TestTarget) =>
       body(
-        id === null
-          ? api.POST("/api/v1/providers/tune-pipeline")
-          : api.POST("/api/v1/providers/{id}/speed-test", { params: { path: { id } } }),
+        target.kind === "tune"
+          ? target.id === null
+            ? api.POST("/api/v1/providers/tune-pipeline")
+            : api.POST("/api/v1/providers/{id}/tune-connections", { params: { path: { id: target.id } } })
+          : api.POST("/api/v1/providers/{id}/speed-test", { params: { path: { id: target.id ?? "" } } }),
       ),
     onSuccess: () => client.invalidateQueries({ queryKey: KEY }),
   });
@@ -61,7 +64,7 @@ export function ProviderTestDialog({ target, onClose }: { target: TestTarget | n
   const ready = target !== null && !target.view && !start.isSuccess;
   const job = ready ? null : (tests.data?.job ?? null);
   const running = job?.state === "running";
-  const tune = ready ? target.id === null : job?.kind === "tune";
+  const tune = ready ? target.kind === "tune" || target.id === null : job?.kind === "tune";
 
   // Saved depths change the settings; refresh them once the job ends.
   const wasRunning = useRef(false);
@@ -80,10 +83,18 @@ export function ProviderTestDialog({ target, onClose }: { target: TestTarget | n
     <Dialog open={target !== null} onOpenChange={(next) => !next && close()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{tune ? "Auto-tune pipeline" : ready && target.name ? `Speed test ${target.name}` : "Speed test"}</DialogTitle>
+          <DialogTitle>
+            {tune
+              ? target?.id
+                ? `Tune connections ${target.name ?? ""} `.trim()
+                : "Auto-tune pipeline"
+              : ready && target.name
+                ? `Speed test ${target.name}`
+                : "Speed test"}
+          </DialogTitle>
           <DialogDescription>
             {tune
-              ? "Measures pipeline depths 1, 4, 8 and 16 on 4 connections per enabled provider for 13 seconds each and saves the fastest. Stops if playback starts."
+              ? "Sweeps port/security combos (SSL 563/443/993, plain 119) x connection counts (4/8/16/32, capped by the account) and then pipeline depths 1, 4, 8 and 16, 13 seconds per measurement, and saves the fastest depth. The best combo is applied from the results. Stops if playback starts."
               : "Downloads test articles at the provider's saved settings: 5 seconds to warm up, then 20 measured. Stops if playback starts."}{" "}
             The data counts against a provider's quota; a fast line can use several GB.
           </DialogDescription>
@@ -109,9 +120,9 @@ export function ProviderTestDialog({ target, onClose }: { target: TestTarget | n
               <Button variant="outline" onClick={close}>
                 Cancel
               </Button>
-              <Button disabled={start.isPending} onClick={() => start.mutate(target.id)}>
+              <Button disabled={start.isPending} onClick={() => start.mutate(target)}>
                 {start.isPending && <Loader2 className="animate-spin" />}
-                {tune ? "Start auto-tune" : "Start speed test"}
+                {tune ? (target.id === null ? "Start auto-tune" : "Start tune") : "Start speed test"}
               </Button>
             </>
           ) : running ? (
@@ -138,7 +149,15 @@ function RunView({ job, run }: { job: Job; run: Run }) {
       <p className="text-muted-foreground min-h-4 text-xs" aria-live="polite">
         {run.phase}
       </p>
-      {job.kind === "speed" ? <SpeedResult run={run} /> : <DepthChart run={run} />}
+      {job.kind === "speed" ? (
+        <SpeedResult run={run} />
+      ) : (
+        <>
+          <ComboChart run={run} />
+          <DepthChart run={run} />
+          <ApplyRecommendation run={run} />
+        </>
+      )}
       {run.error && <p className="text-destructive text-sm">{run.error}</p>}
     </li>
   );
@@ -194,5 +213,71 @@ function DepthChart({ run }: { run: Run }) {
       )}
       <p className="text-muted-foreground text-xs">{run.connections} connections while testing</p>
     </div>
+  );
+}
+
+/** The port/security/connections combos a tune measured, fastest first. */
+function ComboChart({ run }: { run: Run }) {
+  const recommended = run.recommended;
+  const combos = [...run.combos].sort((a, b) => b.mb_per_s - a.mb_per_s);
+  if (combos.length === 0) return null;
+  const top = Math.max(1, ...combos.map((c) => c.mb_per_s));
+  return (
+    <div className="space-y-1.5">
+      {combos.slice(0, 8).map((c) => {
+        const best =
+          recommended != null &&
+          recommended.tls === c.tls &&
+          recommended.port === c.port &&
+          recommended.connections === c.connections;
+        return (
+          <div key={`${c.tls}-${c.port}-${c.connections}`} className="grid grid-cols-[7.5rem_1fr_6rem] items-center gap-2 text-xs">
+            <span className="text-muted-foreground">
+              {c.port} {c.tls ? "SSL" : "plain"} · {c.connections}
+            </span>
+            <div className="bg-muted h-2 overflow-hidden rounded-full">
+              <div
+                className={cn("h-full rounded-full transition-[width]", best ? "bg-success" : "bg-primary/70")}
+                style={{ width: `${(c.mb_per_s / top) * 100}%` }}
+              />
+            </div>
+            <span className={cn("text-right tabular-nums", best && "font-medium")}>{mbps(c.mb_per_s)}</span>
+          </div>
+        );
+      })}
+      {combos.length > 8 && <p className="text-muted-foreground text-xs">{combos.length - 8} more combos measured</p>}
+    </div>
+  );
+}
+
+/** Saves a tune run's recommended port/security/connections into the provider settings. */
+function ApplyRecommendation({ run }: { run: Run }) {
+  const settings = useSettings();
+  const save = useSaveSettings();
+  const recommended = run.recommended;
+  if (recommended == null || !settings.data) return null;
+  const current = settings.data.settings.providers.find((p) => p.id === run.provider_id);
+  const unchanged =
+    current != null &&
+    current.port === recommended.port &&
+    current.tls === recommended.tls &&
+    current.max_connections === recommended.connections;
+  if (unchanged) {
+    return <p className="text-muted-foreground text-xs">The saved settings already match the best combo.</p>;
+  }
+  const apply = () => {
+    if (!settings.data) return;
+    const providers = settings.data.settings.providers.map((p) =>
+      p.id === run.provider_id
+        ? { ...p, port: recommended.port, tls: recommended.tls, max_connections: recommended.connections }
+        : p,
+    );
+    save.mutate({ ...settings.data.settings, providers });
+  };
+  return (
+    <Button size="sm" variant="outline" disabled={save.isPending} onClick={apply}>
+      {save.isPending && <Loader2 className="animate-spin" />}
+      Apply port {recommended.port} ({recommended.tls ? "SSL" : "plain"}) · {recommended.connections} connections
+    </Button>
   );
 }

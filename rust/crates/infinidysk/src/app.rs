@@ -395,7 +395,9 @@ pub async fn serve(
             }
         }));
     }
+    let benchmark = infinidysk_core::gate::BenchmarkGate::new();
     let queue = Arc::new(Queue::new(db.clone(), Arc::clone(&client)));
+    queue.set_benchmark_gate(benchmark.clone());
     queue.restore().await.context("loading the queue pause")?;
     queue.set_concurrency(settings.queue.concurrency.into());
     db.set_nzb_retention_days(settings.queue.nzb_retention_days);
@@ -493,7 +495,8 @@ pub async fn serve(
     let mut health = Health::new(db.clone(), Arc::clone(&client), arr_rx, health_rx)
         .context("setting up health checks")?
         .with_gates(importing.clone(), streaming.clone())
-        .with_in_use(in_use);
+        .with_in_use(in_use)
+        .with_benchmark_gate(benchmark.clone());
     let busy = {
         let (importing, streaming) = (importing.clone(), streaming.clone());
         move || importing() || streaming()
@@ -715,6 +718,7 @@ pub async fn serve(
         Arc::clone(&preflight),
         Arc::clone(&warden),
         Arc::clone(&notifier),
+        benchmark.clone(),
     )
     .await;
     let watchtower_task = tokio::spawn({
@@ -927,6 +931,7 @@ pub async fn serve(
         tests: crate::provider_test::Tests::load(db.clone())
             .await
             .context("loading provider speeds")?,
+        benchmark,
         mount: mount_rx,
         library,
         maintenance,

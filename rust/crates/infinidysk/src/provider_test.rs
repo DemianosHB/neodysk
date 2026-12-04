@@ -1,5 +1,6 @@
-//! Provider speed tests and pipeline auto-tuning. Both download a public test NZB from
-//! one provider while nothing else uses the providers, and stop when playback starts.
+//! Provider speed tests and connection/pipeline auto-tuning. Both download a public test
+//! NZB from one provider while the benchmark gate pauses queue, health and watchtower
+//! work, and stop when playback starts.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,9 +35,14 @@ const SPEED_WARMUP: Duration = Duration::from_secs(5);
 const SPEED_WINDOW: Duration = Duration::from_secs(20);
 const DEPTHS: [usize; 4] = [1, 4, 8, 16];
 const TUNE_CONNECTIONS: usize = 4;
+/// Candidate port/security combos a tune sweeps: SSL 563/443/993, plain 119.
+const PORTS: [(bool, u16); 4] = [(true, 563), (true, 443), (true, 993), (false, 119)];
+/// Candidate connection counts a tune sweeps, capped by the account's max connections.
+const CONNECTIONS: [u16; 4] = [4, 8, 16, 32];
 const TUNE_WARMUP: Duration = Duration::from_secs(3);
 const TUNE_WINDOW: Duration = Duration::from_secs(10);
-/// A deeper pipeline must beat depth 1 by this much to be picked.
+/// A deeper pipeline or a different combo must beat the saved settings by this much to
+/// be picked.
 const TUNE_GAIN: f64 = 1.10;
 /// Config key of the latest speed per provider; not part of [`config::Settings`], so
 /// recording one never rebuilds the provider pools.
@@ -84,9 +90,45 @@ pub struct Run {
     depths: Vec<Sample>,
     current_depth: u8,
     recommended_depth: Option<u8>,
+    /// Auto-tune connections: one measurement per port/security/connections combo tried.
+    combos: Vec<Combo>,
+    /// The winning port/security/connections combo; applying it stays with the settings.
+    recommended: Option<Recommended>,
     /// Whether `recommended_depth` was saved.
     applied: bool,
     error: Option<String>,
+}
+
+/// One port/security/connections combo measured during a tune.
+#[derive(Clone, Copy, Serialize, ToSchema)]
+pub struct Combo {
+    tls: bool,
+    port: u16,
+    connections: usize,
+    mb_per_s: f64,
+    articles: usize,
+    failed: usize,
+}
+
+impl Combo {
+    fn new(tls: bool, port: u16, connections: usize, sample: &Sample) -> Self {
+        Self {
+            tls,
+            port,
+            connections,
+            mb_per_s: sample.mb_per_s,
+            articles: sample.articles,
+            failed: sample.failed,
+        }
+    }
+}
+
+/// The winning port/security/connections combo of a tune run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Recommended {
+    tls: bool,
+    port: u16,
+    connections: u16,
 }
 
 /// Decoded article data downloaded in a timed run: a warm-up, then the measured window.
@@ -265,8 +307,8 @@ pub async fn post_speed_test(
     start(&admin, Kind::Speed, vec![provider])
 }
 
-/// Measures pipeline depths 1, 4, 8 and 16 on every enabled provider in turn and saves
-/// each provider's best depth.
+/// Measures pipeline depths 1, 4, 8 and 16 and port/security/connections combos on every
+/// enabled provider in turn and saves each provider's best depth.
 #[utoipa::path(post, path = "/api/v1/providers/tune-pipeline", tag = "settings",
     responses((status = 202, body = Started), (status = 400, body = ApiError),
         (status = 409, body = ApiError, description = "A test is already running")))]
@@ -295,6 +337,38 @@ pub async fn post_tune_pipeline(
         ));
     }
     start(&admin, Kind::Tune, providers)
+}
+
+/// Sweeps port/security combos and connection counts of one saved provider, enabled or
+/// not, then pipeline depths at the winning connection count. The best depth is saved;
+/// the best combo is reported for the settings' apply.
+#[utoipa::path(post, path = "/api/v1/providers/{id}/tune-connections", tag = "settings",
+    params(("id" = Uuid, Path)),
+    responses((status = 202, body = Started), (status = 404, body = ApiError),
+        (status = 409, body = ApiError, description = "A test is already running")))]
+pub async fn post_tune_connections(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<Uuid>,
+) -> Result<(StatusCode, Json<Started>), Fail> {
+    let provider = admin
+        .config
+        .read()
+        .await
+        .settings()
+        .providers
+        .iter()
+        .find(|p| p.id == id)
+        .cloned()
+        .ok_or(Fail::NotFound)?;
+    if infinidysk_core::experiments()
+        .iter()
+        .any(|e| e.starts_with("pipe"))
+    {
+        return Err(Fail::Bad(
+            "a pipeline experiment overrides the depth; turn it off first".to_owned(),
+        ));
+    }
+    start(&admin, Kind::Tune, vec![provider])
 }
 
 /// The running or last test job and the latest speed of each provider.
@@ -361,6 +435,8 @@ fn start(
                 depths: Vec::new(),
                 current_depth: p.pipeline_depth,
                 recommended_depth: None,
+                combos: Vec::new(),
+                recommended: None,
                 applied: false,
                 error: None,
             })
@@ -384,6 +460,9 @@ async fn run(
     providers: Vec<config::Provider>,
 ) {
     let edit = |index: usize, f: &dyn Fn(&mut Run)| f(&mut lock(&job).providers[index]);
+    // Hold the benchmark gate for the whole job, so queue, health and watchtower do not
+    // start new provider work while a test runs. In-memory: a crash or restart clears it.
+    let _gate = admin.benchmark.enter();
     edit(0, &|r| "downloading the test NZB".clone_into(&mut r.phase));
     let ids = tokio::select! {
         ids = admin.tests.manifest() => ids,
@@ -441,8 +520,18 @@ async fn run(
                     });
                 };
                 let phase = |text: String| edit(index, &|r| r.phase.clone_from(&text));
+                let on_combo = |combo: Combo| {
+                    edit(index, &|r| match r.combos.iter_mut().find(|c| {
+                        c.tls == combo.tls
+                            && c.port == combo.port
+                            && c.connections == combo.connections
+                    }) {
+                        Some(c) => *c = combo,
+                        None => r.combos.push(combo),
+                    });
+                };
                 let usage = admin.live.quotas().usage(provider.id);
-                let measured = measure(kind, provider, usage, &ids, &progress, &phase);
+                let measured = measure(kind, provider, usage, &ids, &progress, &on_combo, &phase);
                 tokio::select! {
                     result = measured => result.map_err(Stop::Failed),
                     reason = stopped(&cancel, &lease) => Err(reason),
@@ -454,9 +543,12 @@ async fn run(
                 admin.tests.record(provider.id, sample.mb_per_s).await;
                 Ok(())
             }
-            Ok(Measured::Depth(depth)) => {
-                edit(index, &|r| r.recommended_depth = Some(depth));
-                match save_depth(&admin, provider, depth).await {
+            Ok(Measured::Tune(tune)) => {
+                edit(index, &|r| {
+                    r.recommended_depth = Some(tune.depth);
+                    r.recommended = Some(tune.recommended);
+                });
+                match save_depth(&admin, provider, tune.depth).await {
                     Ok(()) => {
                         edit(index, &|r| r.applied = true);
                         Ok(())
@@ -502,8 +594,14 @@ enum Stop {
 
 enum Measured {
     Speed(Sample),
-    Depth(u8),
+    Tune(TuneResult),
     Inconclusive,
+}
+
+/// What a tune run found: the best pipeline depth and the best port/connections combo.
+struct TuneResult {
+    depth: u8,
+    recommended: Recommended,
 }
 
 async fn stopped(cancel: &CancellationToken, lease: &Lease) -> Stop {
@@ -519,11 +617,12 @@ async fn measure(
     usage: Arc<Usage>,
     ids: &[String],
     progress: &(dyn Fn(Sample) + Sync),
+    on_combo: &(dyn Fn(Combo) + Sync),
     phase: &(dyn Fn(String) + Sync),
 ) -> Result<Measured, String> {
     let endpoint = app::endpoint(provider)
         .map_err(|e| e.to_string())?
-        .with_usage(usage);
+        .with_usage(Arc::clone(&usage));
     let connections = usize::from(provider.max_connections);
     match kind {
         Kind::Speed => {
@@ -535,19 +634,85 @@ async fn measure(
                 .map(Measured::Speed)
         }
         Kind::Tune => {
+            let depth = provider.pipeline_depth.into();
+            // Baseline: the provider's saved port, security and connection count.
+            phase("measuring the saved settings".to_owned());
+            let baseline = sample(
+                endpoint.clone(),
+                connections,
+                depth,
+                ids,
+                (0, TUNE_WARMUP, TUNE_WINDOW),
+                progress,
+            )
+            .await?;
+            let current = Recommended {
+                tls: provider.tls,
+                port: provider.port,
+                connections: provider.max_connections,
+            };
+            let mut combos = vec![Combo::new(
+                provider.tls,
+                provider.port,
+                connections,
+                &baseline,
+            )];
+            let total = PORTS.len() * CONNECTIONS.len() + 1;
+            let mut tried = 1usize;
+            for &(tls, port) in &PORTS {
+                for &count in &CONNECTIONS {
+                    let count = usize::from(count).min(connections);
+                    if combos
+                        .iter()
+                        .any(|c| c.tls == tls && c.port == port && c.connections == count)
+                    {
+                        continue;
+                    }
+                    phase(format!(
+                        "testing port {port} ({}) with {count} connections",
+                        if tls { "SSL" } else { "plain" }
+                    ));
+                    let combo_endpoint = app::endpoint(&config::Provider {
+                        port,
+                        tls,
+                        ..provider.clone()
+                    })
+                    .map_err(|e| e.to_string())?
+                    .with_usage(Arc::clone(&usage));
+                    // Each combo starts on other articles than the last.
+                    let timing = (tried * ids.len() / total, TUNE_WARMUP, TUNE_WINDOW);
+                    let measured =
+                        sample(combo_endpoint, count, depth, ids, timing, progress).await?;
+                    tried += 1;
+                    let combo = Combo::new(tls, port, count, &measured);
+                    on_combo(combo);
+                    combos.push(combo);
+                }
+            }
+            let recommended = best_combo(&combos, current, baseline.mb_per_s);
+            // Depth sweep at the winning connection count.
+            let tune_connections = usize::from(recommended.connections);
             let mut samples = Vec::with_capacity(DEPTHS.len());
             for (i, depth) in DEPTHS.into_iter().enumerate() {
                 phase(format!("testing pipeline depth {depth}"));
-                let connections = TUNE_CONNECTIONS.min(connections);
                 // Each depth starts on other articles than the last.
                 let timing = (i * ids.len() / DEPTHS.len(), TUNE_WARMUP, TUNE_WINDOW);
-                let sample =
-                    sample(endpoint.clone(), connections, depth, ids, timing, progress).await?;
+                let sample = sample(
+                    endpoint.clone(),
+                    tune_connections,
+                    depth,
+                    ids,
+                    timing,
+                    progress,
+                )
+                .await?;
                 samples.push(sample);
             }
             Ok(best_depth(&samples)
                 .and_then(|d| u8::try_from(d).ok())
-                .map_or(Measured::Inconclusive, Measured::Depth))
+                .map_or(Measured::Inconclusive, |depth| {
+                    Measured::Tune(TuneResult { depth, recommended })
+                }))
         }
     }
 }
@@ -702,6 +867,23 @@ fn best_depth(samples: &[Sample]) -> Option<usize> {
     )
 }
 
+/// The fastest combo, but recommended only when it beats the saved settings `current`
+/// (measured at `current_rate`) by [`TUNE_GAIN`]; otherwise the saved settings win.
+fn best_combo(combos: &[Combo], current: Recommended, current_rate: f64) -> Recommended {
+    if current_rate <= 0.0 {
+        return current;
+    }
+    combos
+        .iter()
+        .filter(|c| c.mb_per_s >= current_rate * TUNE_GAIN)
+        .max_by(|a, b| a.mb_per_s.total_cmp(&b.mb_per_s))
+        .map_or(current, |c| Recommended {
+            tls: c.tls,
+            port: c.port,
+            connections: u16::try_from(c.connections).unwrap_or(u16::MAX),
+        })
+}
+
 /// Saves `depth` for `provider` unless its connection settings changed meanwhile.
 async fn save_depth(admin: &Admin, provider: &config::Provider, depth: u8) -> Result<(), String> {
     let mut store = admin.config.write().await;
@@ -758,5 +940,53 @@ mod tests {
         assert_eq!(best_depth(&samples(&[10.0, 30.0, 20.0, 25.0])), Some(4));
         assert_eq!(best_depth(&samples(&[0.0, 30.0, 20.0, 25.0])), None);
         assert_eq!(best_depth(&samples(&[])), None);
+    }
+
+    #[test]
+    fn best_combo_needs_a_ten_percent_gain_and_picks_the_fastest() {
+        let current = Recommended {
+            tls: true,
+            port: 563,
+            connections: 10,
+        };
+        let combo = |tls: bool, port: u16, connections: usize, mb_per_s: f64| Combo {
+            tls,
+            port,
+            connections,
+            mb_per_s,
+            articles: 1,
+            failed: 0,
+        };
+        // No combo beats the saved settings by 10 %: keep them.
+        assert_eq!(
+            best_combo(
+                &[combo(true, 563, 10, 10.0), combo(true, 443, 16, 10.9)],
+                current,
+                10.0
+            ),
+            current
+        );
+        // The fastest combo with a clear gain wins.
+        assert_eq!(
+            best_combo(
+                &[
+                    combo(true, 563, 10, 10.0),
+                    combo(false, 119, 32, 12.0),
+                    combo(true, 993, 8, 13.0)
+                ],
+                current,
+                10.0
+            ),
+            Recommended {
+                tls: true,
+                port: 993,
+                connections: 8
+            }
+        );
+        // An unmeasurable baseline recommends no change.
+        assert_eq!(
+            best_combo(&[combo(true, 443, 16, 30.0)], current, 0.0),
+            current
+        );
     }
 }

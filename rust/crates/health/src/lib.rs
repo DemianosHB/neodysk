@@ -19,7 +19,7 @@ use std::time::Duration;
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use infinidysk_arr as arr;
-use infinidysk_core::{BlobId, FileMeta, ItemId, JobId, blob, media};
+use infinidysk_core::{BlobId, FileMeta, ItemId, JobId, blob, gate::BenchmarkGate, media};
 use infinidysk_db::{
     Blocklisted, Db, Defect, FirstCheck, HealthCheck, HealthResult, HealthState, HealthStatus,
     Item, MediaProbe, ProbeAttempt, ProbeOutcome, Recheck, Repair, now_ms,
@@ -34,6 +34,8 @@ use structure::Verdict;
 /// Lets the mount and the first streams settle before checks compete for connections.
 const STARTUP_DELAY: Duration = Duration::from_secs(20);
 const IDLE_POLL: Duration = Duration::from_secs(60);
+/// How often a paused health loop rechecks the benchmark gate.
+const BENCHMARK_POLL: Duration = Duration::from_secs(5);
 const MINUTE_MS: i64 = 60 * 1000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
@@ -170,6 +172,9 @@ pub struct Health {
     inconclusive: Mutex<HashMap<ItemId, u32>>,
     wake: Notify,
     par2: bool,
+    /// Pauses new health work while a provider test runs, so the test gets the full
+    /// connection budget; a check already running finishes.
+    benchmark: BenchmarkGate,
 }
 
 /// Checks since start, by result.
@@ -234,7 +239,16 @@ impl Health {
             inconclusive: Mutex::default(),
             wake: Notify::new(),
             par2: false,
+            benchmark: BenchmarkGate::new(),
         })
+    }
+
+    /// Shares the benchmark gate with the provider tests; while one holds it, no new
+    /// health work starts.
+    #[must_use]
+    pub fn with_benchmark_gate(mut self, gate: BenchmarkGate) -> Self {
+        self.benchmark = gate;
+        self
     }
 
     /// Pauses health work while `importing` and lowers probe concurrency while
@@ -331,6 +345,10 @@ impl Health {
         // Checked every turn, so a steady stream of due work cannot hold it off.
         let mut reconcile_at = tokio::time::Instant::now();
         loop {
+            if self.benchmark.is_paused() {
+                tokio::time::sleep(BENCHMARK_POLL).await;
+                continue;
+            }
             if tokio::time::Instant::now() >= reconcile_at {
                 self.forget_deleted().await;
                 reconcile_at = tokio::time::Instant::now() + IDLE_POLL;

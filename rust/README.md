@@ -127,7 +127,7 @@ Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 - SABnzbd API for Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr
 - Symlink or STRM import: symlinks for Plex and other apps on the mount host, STRM files for Emby, Jellyfin and Kodi without the mount
 - NZBs with plain files, multipart files and stored RAR4, RAR5 and 7z members, including encrypted members when the NZB name or metadata carries the password
-- Providers picked from a built-in catalog with backbones, priority levels, a download speed limit and per-provider quotas
+- Providers picked from a built-in catalog with backbones, priority levels, a download speed limit and per-provider quotas, plus per-provider speed tests and connection/pipeline auto-tune (port/security and connection sweep) that pause queue, health and watchtower work while they run
 - Optional process-wide SOCKS5 outbound proxy for NNTP, indexer and NZB-fetch traffic, with a bypass list — **Settings → Network** (`proxy.socks5`, `proxy.socks5_bypass`), or via `INFINIDYSK__PROXY__SOCKS5` / `INFINIDYSK__PROXY__SOCKS5_BYPASS`
 - Health checks with media analysis, replacement through the Arr, and PAR2 repair as an experiment
 - Arr queue management, webhooks and a daily library reconciliation

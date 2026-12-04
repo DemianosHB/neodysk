@@ -14,6 +14,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::stream;
 use infinidysk_core::JobId;
+use infinidysk_core::gate::BenchmarkGate;
 use infinidysk_core::trace::Summary;
 use infinidysk_db::{
     Change, HealthCheck, HealthFilter, HealthResult, HealthState, HistoryQuery, JobStatus, Recheck,
@@ -73,6 +74,8 @@ pub struct Admin {
     pub metrics: Arc<Metrics>,
     pub arr: Arc<arr::Discovery>,
     pub tests: provider_test::Tests,
+    /// Pauses queue, health and watchtower work while a provider test holds it.
+    pub benchmark: BenchmarkGate,
     /// `Ok` while FUSE is mounted, otherwise why not.
     pub mount: watch::Receiver<Result<infinidysk_vfs::Kernel, String>>,
     pub library: Arc<crate::library::Library>,
@@ -101,6 +104,7 @@ pub struct Admin {
         provider_status::get_provider_status,
         provider_test::post_speed_test,
         provider_test::post_tune_pipeline,
+        provider_test::post_tune_connections,
         provider_test::get_provider_tests,
         provider_test::delete_provider_tests,
         quota::get_provider_usage,
@@ -255,6 +259,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/providers/tune-pipeline",
             post(provider_test::post_tune_pipeline),
+        )
+        .route(
+            "/api/v1/providers/{id}/tune-connections",
+            post(provider_test::post_tune_connections),
         )
         .route(
             "/api/v1/provider-tests",

@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt;
-use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, JobId, blob, media, name::fold};
+use infinidysk_core::{
+    BlobId, FileMeta, ItemId, ItemKind, JobId, blob, gate::BenchmarkGate, media, name::fold,
+};
 use infinidysk_db::{
     Change, Db, FirstCheck, Handoff, HistoryEntry, Item, JobStatus, QueueEntry, now_ms,
 };
@@ -156,6 +158,9 @@ pub struct Queue {
     par2: AtomicBool,
     /// An inspection is running; one at a time.
     inspecting: AtomicBool,
+    /// Pauses new imports while a provider test runs, so the test gets the full
+    /// connection budget; running imports finish.
+    benchmark: OnceLock<BenchmarkGate>,
 }
 
 /// The one inspection that may run; dropping it admits the next.
@@ -330,7 +335,19 @@ impl Queue {
             events: OnceLock::new(),
             par2: AtomicBool::new(false),
             inspecting: AtomicBool::new(false),
+            benchmark: OnceLock::new(),
         }
+    }
+
+    /// Shares the benchmark gate with the provider tests; while one holds it, no new
+    /// import starts. Set once, before [`Queue::run`].
+    pub fn set_benchmark_gate(&self, gate: BenchmarkGate) {
+        let _ = self.benchmark.set(gate);
+    }
+
+    /// The benchmark gate, or a private never-paused one when none was set.
+    fn benchmark(&self) -> &BenchmarkGate {
+        self.benchmark.get_or_init(BenchmarkGate::new)
     }
 
     /// Takes the inspection slot; `None` while another inspection holds it.
@@ -676,7 +693,7 @@ impl Queue {
     /// The next due job not already importing, marked active; none while paused.
     async fn claim(&self) -> Option<(QueueEntry, Running)> {
         let _serial = self.serial.lock().await;
-        if self.is_paused() {
+        if self.is_paused() || self.benchmark().is_paused() {
             return None;
         }
         let active = self.active();

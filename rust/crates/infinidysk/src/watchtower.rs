@@ -8,9 +8,9 @@
 //!
 //! Deviations from v1 (documented in `PORTING.md`): the `ActiveCycle` supervision machinery
 //! (`CycleLifetime`) is replaced by a plain 15-minute per-cycle timeout; EF change-tracker
-//! detach semantics become read-modify-write under `Db::write_permit`; the benchmark-gate
-//! pause is not wired (no speed-test gate exists yet); episode enumeration hits TVmaze/Kitsu
-//! directly (v1's Wikidata path for non-IMDb ids is not ported — `IMDb` and kitsu: ids only).
+//! detach semantics become read-modify-write under `Db::write_permit`; episode enumeration
+//! hits TVmaze/Kitsu directly (v1's Wikidata path for non-IMDb ids is not ported — `IMDb`
+//! and kitsu: ids only).
 
 // The v1 controllers answer with a ready axum `Response` in the `Err` variant so handlers
 // stay terse and the rejection response is built once at the rejection site.
@@ -18,6 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+use infinidysk_core::gate::BenchmarkGate;
 use infinidysk_db::Db;
 use infinidysk_db::watchtower::{
     self, KIND_MANUAL, KIND_STREMIO_CATALOG, KIND_URL_LIST, ListSourceRow, STATE_EXPANDER,
@@ -56,6 +58,8 @@ const CYCLE_INTERVAL: Duration = Duration::from_secs(20);
 const ADMISSION_POLL: Duration = Duration::from_secs(10);
 /// v1 `WatchtowerService.CycleWatchdogTimeout`.
 const CYCLE_WATCHDOG: Duration = Duration::from_mins(15);
+/// How often a paused watchtower loop rechecks the benchmark gate.
+const GATE_POLL: Duration = Duration::from_millis(500);
 /// v1 `WatchtowerService.NzbFetchTimeout`.
 const NZB_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 /// v1 `ListSourceEnumerator.FetchTimeout`.
@@ -920,11 +924,18 @@ pub struct Watchtower {
     pub episodes: EpisodeEnumerator,
     /// Outbound notifier for finds and grab failures.
     pub notifier: Arc<crate::notifications::Notifier>,
+    /// Pauses cycles while a provider test runs, so the test gets the full connection
+    /// budget.
+    pub benchmark: BenchmarkGate,
     /// Daily resolve budget counter (day key, count).
     budget: Mutex<(i64, u32)>,
+    /// Cycles started since start.
+    cycles: AtomicU64,
 }
 
 /// Builds the Watchtower service (and its enumerators) from the current settings.
+// One wiring site in `app.rs`; a `Parts` struct would only rename the same eight handles.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub async fn build(
     db: Db,
@@ -934,6 +945,7 @@ pub async fn build(
     preflight: Arc<Orchestrator>,
     warden: Arc<Warden>,
     notifier: Arc<crate::notifications::Notifier>,
+    benchmark: BenchmarkGate,
 ) -> Arc<Watchtower> {
     let max_bytes = config
         .read()
@@ -951,7 +963,9 @@ pub async fn build(
         enumerator: ListSourceEnumerator::new(max_bytes),
         episodes: EpisodeEnumerator::new(),
         notifier,
+        benchmark,
         budget: Mutex::new((-1, 0)),
+        cycles: AtomicU64::new(0),
     })
 }
 
@@ -978,6 +992,14 @@ impl Watchtower {
                 }
                 continue;
             }
+            if self.benchmark.is_paused() {
+                debug!("watchtower: paused while a provider test runs");
+                tokio::select! {
+                    () = cancel.cancelled() => return,
+                    () = tokio::time::sleep(GATE_POLL) => {}
+                }
+                continue;
+            }
             let this = Arc::clone(&self);
             let result = tokio::select! {
                 () = cancel.cancelled() => return,
@@ -997,6 +1019,7 @@ impl Watchtower {
 
     /// v1 `RunCycleAsync` (one pass): sources, expanders, resolve, keep-fresh.
     async fn cycle(self: &Arc<Self>, ct: &CancellationToken) {
+        self.cycles.fetch_add(1, Ordering::Relaxed);
         if let Err(e) = self.sync_due_sources(ct).await {
             debug!(error = %e, "watchtower: source sync failed");
         }
@@ -3999,5 +4022,86 @@ mod tests {
             lower.contains("accept: application/json"),
             "request lacked an Accept header: {request}"
         );
+    }
+
+    #[tokio::test]
+    async fn cycles_pause_while_the_benchmark_gate_is_held() {
+        let path = std::env::temp_dir().join(format!(
+            "infinidysk-watchtower-gate-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .expect("connect");
+        let config = Arc::new(RwLock::new(
+            ConfigStore::load(db.clone(), std::iter::empty::<(String, String)>())
+                .await
+                .expect("config"),
+        ));
+        let mut store = config.write().await;
+        let mut settings = store.settings().clone();
+        settings.watchtower.enabled = true;
+        store.save(settings).await.expect("save");
+        drop(store);
+        let auth = Arc::new(
+            Auth::load(db.clone(), Arc::clone(&config))
+                .await
+                .expect("auth"),
+        );
+        let service = Arc::new(crate::search::service_from_settings(
+            config.read().await.settings(),
+        ));
+        let search =
+            crate::search::build_with_service(Arc::clone(&config), Arc::clone(&auth), service);
+        let warden = crate::warden::build(db.clone(), Arc::clone(&config), Arc::clone(&auth));
+        let preflight = crate::preflight::Orchestrator::new(crate::preflight::Parts {
+            config: Arc::clone(&config),
+            cache: Arc::new(crate::preflight::PreflightCache::new()),
+            sessions: Arc::new(crate::preflight::SessionRegistry::new()),
+            verifier: Arc::new(crate::preflight::FastVerifier::new(Arc::new(
+                infinidysk_nntp::Client::new([]),
+            ))),
+            coalescer: Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
+            warden: Arc::clone(&warden),
+            negative: Arc::new(crate::preflight::CandidateNegativeCache::new()),
+            search: Arc::clone(&search.service),
+        });
+        let notifier = Arc::new(
+            crate::notifications::Notifier::new(Arc::clone(&config), db.clone()).expect("notifier"),
+        );
+        let gate = BenchmarkGate::new();
+        let watchtower = build(
+            db.clone(),
+            config,
+            auth,
+            search,
+            preflight,
+            warden,
+            notifier,
+            gate.clone(),
+        )
+        .await;
+        let cancel = CancellationToken::new();
+        let guard = gate.enter();
+        let task = tokio::spawn(Arc::clone(&watchtower).run(cancel.clone()));
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(
+            watchtower.cycles.load(Ordering::Relaxed),
+            0,
+            "cycles ran while the benchmark gate was held"
+        );
+        drop(guard);
+        let mut resumed = false;
+        for _ in 0..50 {
+            if watchtower.cycles.load(Ordering::Relaxed) > 0 {
+                resumed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(resumed, "no cycle ran after the gate was released");
+        cancel.cancel();
+        let _ = task.await;
+        db.close().await;
     }
 }

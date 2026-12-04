@@ -3,6 +3,7 @@
 
 pub mod blob;
 pub mod crypt;
+pub mod gate;
 pub mod media;
 mod meta;
 pub mod name;
