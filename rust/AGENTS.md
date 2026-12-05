@@ -29,6 +29,17 @@ The C# 1.x code is archived on the [`v1-archive`](https://github.com/DemianosHB/
 - Behavior that must stay **identical**: SAB API (`/api?mode=…`) and WebDAV paths/semantics (`/view`, `/content`, `/nzbs`, `/.ids`, `/completed-symlinks`). Everything else (schema, blob format, admin API, env vars, UI) is new.
 - Starting points: `backend/Clients/Usenet/` (NNTP pool, circuit breaker), `backend/Streams/`, `backend/Queue/`, `backend/Api/SabControllers/`, `backend/WebDav/`, `backend/Database/Models/`, `backend.Benchmarks/`, `docs/reference/sabnzbd-api.md`, `docs/reference/rfc3977.md`.
 
+## Upstream ports (infinidysk/infinidysk `main`)
+
+Port upstream features and bugfixes **idiomatically, never 1:1**. After the 2.x split the `rust` branch diverged from upstream `main`: the health crate grew its own scan module, benchmark gate, event notifications, streaming-triggered PAR2 repairs and aging media analysis; the db crate has fork-only tables and APIs (watchtower, unlinked files, …); the UI schema is larger than upstream's. A mechanical `git apply -3` of an upstream patch therefore clobbers fork code — #356/#357 showed fork `pub fn`s and UI endpoints vanishing and merge joins breaking syntax.
+
+When porting an upstream-check issue (label `upstream`):
+
+- Port the **behavior** per file, adapted to the fork's structures; every fork change in a touched region stays.
+- Migrations take the fork's next free number (upstream's are taken), and new tables go into `transfer.rs`'s `TABLES`/`PARENTS`.
+- Keep the fork's tests for touched code and port upstream tests where they fit the fork's helpers; upstream tests are a specification, not a file to copy.
+- Verify locally with `cargo fmt --all --check` and the affected crates' tests before pushing.
+
 ## Companion repo and scratch space
 
 Policies, plans, research, benchmark results and the maintainer workflow live in the private [`infinidysk/infinidysk-lab`](https://github.com/infinidysk/infinidysk-lab) at `../infinidysk-lab`, cited as `infinidysk-lab:<path>`. When it is present, read its `AGENTS.md` too. Contributors without access can ignore those references.
