@@ -2,12 +2,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use infinidysk_core::media::{self, Exceeded};
 use infinidysk_nntp::{Expect, Placement};
 use tokio::time::Instant;
+
+use crate::geometry::{GeometryCache, HealedGeometry};
 
 /// Fills in a row that fail the read in a file without a damage budget.
 const MAX_IN_A_ROW: usize = 2;
@@ -23,15 +25,6 @@ const LOG_EVERY: Duration = Duration::from_secs(60);
 /// provider quorum measuring the posted geometry heals the layout before that (see
 /// [`Gaps::adopt`]), so this stays the fallback when no quorum forms.
 const PAUSE_AFTER: usize = 3;
-
-/// A run posted uniformly: every article `part_len` bytes, the whole file `file_size`.
-#[derive(Clone, Copy, Debug)]
-struct Uniform {
-    part_len: u64,
-    file_size: u64,
-    /// Segments in the run.
-    segments: usize,
-}
 
 #[derive(Debug, Default)]
 pub struct Gaps {
@@ -53,7 +46,11 @@ struct State {
     /// Posted geometry a provider quorum measured, by segment index: `(offset, len)`.
     posted: HashMap<usize, (u64, u64)>,
     /// The run's posted geometry, once a tiling article measured the whole file.
-    uniform: Option<Uniform>,
+    uniform: Option<HealedGeometry>,
+    /// A process-wide geometry cache and this file's key in it: seeded at open and
+    /// written through when a quorum measures the run, so the next reader of the same
+    /// file (direct play's ephemeral adhoc item) starts healed (#358).
+    shared: Option<(Arc<GeometryCache>, String)>,
     /// How many times a provider quorum adopted posted geometry; readers switch their
     /// coordinates when this changes.
     generation: u64,
@@ -133,6 +130,21 @@ impl Gaps {
         before < PAUSE_AFTER && state.unresolved.len() == PAUSE_AFTER
     }
 
+    /// Seeds the run's posted geometry from `cache` under `key` and shares this file's
+    /// later quorum measurements back into it, so the next reader of the same file
+    /// (direct play's ephemeral adhoc item, a new UUID per request) starts healed
+    /// instead of re-paying the provider walk (#358, #360).
+    pub fn share_geometry(&self, cache: &Arc<GeometryCache>, key: &str) {
+        let mut state = self.lock();
+        state.expire();
+        state.shared = Some((Arc::clone(cache), key.to_owned()));
+        if let Some(geometry) = cache.get(key) {
+            state.uniform = Some(geometry);
+            state.generation = state.generation.wrapping_add(1);
+            state.last_event = Some(Instant::now());
+        }
+    }
+
     /// Adopts the posted geometry of `placement` when a quorum of providers measured it:
     /// segment `index` of a run of `segments` articles. A multipart article whose part
     /// tiles its posted offset (part p at (p-1)*len), with as many parts as segments and
@@ -147,28 +159,11 @@ impl Gaps {
         state.posted.insert(index, (offset, len));
         state.last_event = Some(Instant::now());
         state.generation = state.generation.wrapping_add(1);
-        let uniform = placement.part.and_then(|part| {
-            let total = placement.total?;
-            let part_len = len;
-            let ordinal = u64::from(part.checked_sub(1)?);
-            let parts = u64::from(total);
-            if part_len == 0
-                || total == 0
-                || parts != u64::try_from(segments).ok()?
-                || offset != ordinal * part_len
-                || placement.file_size <= (parts - 1) * part_len
-                || placement.file_size > parts * part_len
-            {
-                return None;
-            }
-            Some(Uniform {
-                part_len,
-                file_size: placement.file_size,
-                segments,
-            })
-        });
-        if let Some(uniform) = uniform {
+        if let Some(uniform) = HealedGeometry::from_placement(placement, segments) {
             state.uniform = Some(uniform);
+            if let Some((cache, key)) = &state.shared {
+                cache.store(key, uniform);
+            }
         }
         true
     }
@@ -347,7 +342,7 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const SIZES: fn() -> Vec<u64> = || vec![10; 10_000];
@@ -469,7 +464,7 @@ mod tests {
         );
     }
 
-    fn placement(
+    pub(crate) fn placement(
         part: u32,
         total: u32,
         offset: u64,
@@ -529,6 +524,40 @@ mod tests {
         assert_eq!(gaps.posted_expect(2), Some(Expect::exact(2004, 1000)));
         assert_eq!(gaps.start(2), None, "the run was not measured");
         assert_eq!(gaps.size(2, 999), 999, "the claimed size stands");
+    }
+
+    #[test]
+    fn a_shared_geometry_cache_seeds_and_receives_a_quorum_measurement() {
+        let cache = Arc::new(GeometryCache::new(Duration::from_secs(60)));
+        let gaps = Gaps::default();
+        gaps.share_geometry(&cache, "file-key");
+        assert_eq!(gaps.start(5), None, "an empty cache seeds nothing");
+
+        // A quorum measures a uniform run: written through to the shared cache.
+        assert!(gaps.adopt(2, &placement(3, 10, 2000, 1000, 10_000, 2, true), 10));
+        assert_eq!(
+            cache.get("file-key"),
+            Some(HealedGeometry {
+                part_len: 1000,
+                file_size: 10_000,
+                segments: 10,
+            })
+        );
+
+        // A fresh reader of the same file (a new adhoc item) starts healed.
+        let next = Gaps::default();
+        next.share_geometry(&cache, "file-key");
+        assert_eq!(next.posted_expect(0), Some(Expect::exact(0, 1000)));
+        assert_eq!(next.posted_expect(9), Some(Expect::exact(9000, 1000)));
+        assert_eq!(next.posted_len(), Some(10_000));
+        assert_eq!(next.start(5), Some(5000));
+        assert_eq!(next.locate(5500), Some(5));
+
+        // A placement without a quorum is not shared.
+        let other = Gaps::default();
+        other.share_geometry(&cache, "other-key");
+        assert!(!other.adopt(2, &placement(3, 10, 2000, 1000, 10_000, 1, true), 10));
+        assert_eq!(cache.get("other-key"), None);
     }
 
     #[tokio::test(start_paused = true)]
