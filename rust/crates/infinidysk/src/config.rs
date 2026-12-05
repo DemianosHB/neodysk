@@ -309,6 +309,9 @@ pub struct Play {
     pub candidate_negative_cache_minutes: u32,
     /// v1 default 168 h, clamp 1..=720.
     pub resolution_cache_ttl_hours: u32,
+    /// Fork: how long a posted geometry a provider quorum measured stays cached per file
+    /// for direct play (#358, #360), default 3600 s, clamp 60..=86400.
+    pub geometry_cache_ttl_seconds: u32,
     /// v1 `play.exclude-patterns`, fallback `search.exclude-patterns`.
     pub exclude_patterns: String,
 }
@@ -331,6 +334,7 @@ impl Default for Play {
             stall_negative_marking_minutes: 15,
             candidate_negative_cache_minutes: 5,
             resolution_cache_ttl_hours: 168,
+            geometry_cache_ttl_seconds: 3600,
             exclude_patterns: String::new(),
         }
     }
@@ -390,6 +394,10 @@ impl Play {
     #[must_use]
     pub fn resolution_cache_ttl_hours(&self) -> u32 {
         self.resolution_cache_ttl_hours.clamp(1, 720)
+    }
+    #[must_use]
+    pub fn geometry_cache_ttl_seconds(&self) -> u32 {
+        self.geometry_cache_ttl_seconds.clamp(60, 86_400)
     }
 }
 

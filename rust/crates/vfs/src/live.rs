@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob, media, trace::Trace, wait::Watch};
 use infinidysk_db::{Db, Item};
 use infinidysk_nntp::Client;
-use infinidysk_stream::{Access, Budget, Cache, Gaps, Report};
+use infinidysk_stream::{Access, Budget, Cache, Gaps, GeometryCache, Report};
 
 use crate::{Error, FaultReport, GapEntries, ReadVersion, Reader};
 
@@ -52,6 +52,8 @@ pub(crate) struct Opened {
     pub trace: Option<Arc<Trace>>,
     pub report: Option<FaultReport>,
     pub gaps: Option<(GapEntries, bool)>,
+    /// The healed-geometry cache and this file's key in it; only adhoc opens set it.
+    pub geometry: Option<(Arc<GeometryCache>, String)>,
     pub watch: Option<Arc<Watch>>,
     pub fences: crate::fence::Fences,
     pub failover: Option<watch::Receiver<Option<ItemId>>>,
@@ -96,6 +98,12 @@ impl Opened {
         };
         let reader = if let Some((entries, tolerance)) = &self.gaps {
             let gaps = gaps(entries, &self.item, meta, version, *tolerance);
+            if let Some((cache, key)) = &self.geometry {
+                // Seed the posted geometry measured for this file before, and share
+                // this reader's quorum measurements back, so the next adhoc open of
+                // the same file starts healed (#358, #360).
+                gaps.share_geometry(cache, key);
+            }
             reader
                 .with_filler(meta, &self.item.name)
                 .with_gaps(gaps)

@@ -445,6 +445,9 @@ pub async fn serve(
         vfs
     });
     vfs.set_gap_tolerance(settings.health.degraded_tolerance);
+    vfs.set_geometry_ttl(Duration::from_secs(u64::from(
+        settings.play.geometry_cache_ttl_seconds(),
+    )));
     vfs.restore_deleted().await;
     // Read-ahead repair needs PAR2 repair (v1: `repair.par2-enabled`).
     vfs.set_read_ahead_repair(
@@ -739,6 +742,7 @@ pub async fn serve(
         Arc::clone(&auth),
         Arc::clone(&search),
         Arc::clone(&preflight),
+        Arc::clone(vfs.geometry()),
         Arc::clone(&warden),
         Arc::clone(&notifier),
         benchmark.clone(),
@@ -1275,6 +1279,9 @@ impl Live {
         self.dav
             .vfs
             .set_gap_tolerance(settings.health.degraded_tolerance);
+        self.dav.vfs.set_geometry_ttl(Duration::from_secs(u64::from(
+            settings.play.geometry_cache_ttl_seconds(),
+        )));
         self.cache.configure(&cache_config(&tuning)).await;
         Ok(())
     }

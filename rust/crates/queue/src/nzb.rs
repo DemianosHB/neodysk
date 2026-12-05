@@ -68,29 +68,41 @@ impl Nzb {
     /// Hex SHA-256 over the message-ids, deduplicated and sorted, each length-prefixed so
     /// no two id sets hash the same input. Names and grouping do not count.
     pub fn content_hash(&self) -> String {
-        use sha2::Digest as _;
-        let ids: std::collections::BTreeSet<&str> = self
-            .files
-            .iter()
-            .flat_map(|f| &f.segments)
-            .map(|s| s.id.as_str())
-            .collect();
-        let mut hash = sha2::Sha256::new();
-        for id in ids {
-            hash.update((id.len() as u64).to_le_bytes());
-            hash.update(id);
-        }
-        hash.finalize()
-            .iter()
-            .fold(String::with_capacity(64), |mut s, b| {
-                use std::fmt::Write as _;
-                let _ = write!(s, "{b:02x}");
-                s
-            })
+        hash_ids(
+            self.files
+                .iter()
+                .flat_map(|f| &f.segments)
+                .map(|s| s.id.as_str()),
+        )
     }
 }
 
+/// Hex SHA-256 over the message-ids, deduplicated and sorted, each length-prefixed so
+/// no two id sets hash the same input.
+fn hash_ids<'a>(ids: impl Iterator<Item = &'a str>) -> String {
+    use sha2::Digest as _;
+    let ids: std::collections::BTreeSet<&str> = ids.collect();
+    let mut hash = sha2::Sha256::new();
+    for id in ids {
+        hash.update((id.len() as u64).to_le_bytes());
+        hash.update(id);
+    }
+    hash.finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            use std::fmt::Write as _;
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
 impl File {
+    /// Hex SHA-256 over this file's message-ids only: the key under which the posted
+    /// geometry measured for this file is cached (#358).
+    pub fn content_hash(&self) -> String {
+        hash_ids(self.segments.iter().map(|s| s.id.as_str()))
+    }
+
     pub fn bytes(&self) -> u64 {
         self.segments.iter().map(|s| u64::from(s.bytes)).sum()
     }

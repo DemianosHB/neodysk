@@ -25,7 +25,7 @@ use std::time::Instant;
 use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob};
 use infinidysk_db::{Db, HealthState, Item, QueueEntry, now_ms};
 use infinidysk_nntp::Client;
-use infinidysk_stream::{Budget, Cache, Fault, Gaps};
+use infinidysk_stream::{Budget, Cache, Fault, Gaps, GeometryCache};
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
@@ -238,6 +238,9 @@ pub struct Vfs {
     gap_tolerance: AtomicBool,
     /// Holes of recently read files, shared by all their readers.
     gaps: GapEntries,
+    /// Posted geometry provider quorums measured, keyed by a file's content hash, so an
+    /// ephemeral adhoc reader starts healed (#358, #360).
+    geometry: Arc<GeometryCache>,
     /// Mid-stream release failover (#61): per open item, the inbox a swap target arrives on.
     failovers: Mutex<HashMap<ItemId, watch::Sender<Option<ItemId>>>>,
     /// Where the tree is mounted for the apps that follow links; link targets start here.
@@ -252,6 +255,8 @@ pub struct Vfs {
 /// Default decoded-metadata cache: about 570k segments; `performance.meta_cache_mb`
 /// overrides it.
 const META_CACHE_BYTES: u64 = 64_000_000;
+/// Default healed-geometry cache TTL; `play.geometry-cache-ttl-seconds` overrides it.
+const DEFAULT_GEOMETRY_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 /// Rough decoded size of one segment: its message id and fields.
 const SEGMENT_BYTES: u64 = 112;
 
@@ -311,6 +316,7 @@ impl Vfs {
             read_ahead_repair: AtomicU32::new(0),
             gap_tolerance: AtomicBool::new(true),
             gaps: Arc::default(),
+            geometry: Arc::new(GeometryCache::new(DEFAULT_GEOMETRY_TTL)),
             failovers: Mutex::new(HashMap::new()),
             mount_dir: mount_dir.trim_end_matches('/').to_owned(),
             sessions: Arc::default(),
@@ -456,6 +462,16 @@ impl Vfs {
     /// Whether gap-tolerant media may play past damage up to the health caps.
     pub fn set_gap_tolerance(&self, on: bool) {
         self.gap_tolerance.store(on, Ordering::Relaxed);
+    }
+
+    /// The cache of posted geometry provider quorums measured, keyed by file content hash.
+    pub fn geometry(&self) -> &Arc<GeometryCache> {
+        &self.geometry
+    }
+
+    /// How long a measured geometry stays cached for (`play.geometry-cache-ttl-seconds`).
+    pub fn set_geometry_ttl(&self, ttl: std::time::Duration) {
+        self.geometry.set_ttl(ttl);
     }
 
     /// Decoded bytes all readers may hold together.
@@ -783,6 +799,7 @@ impl Vfs {
                         Arc::clone(&self.gaps),
                         self.gap_tolerance.load(Ordering::Relaxed),
                     )),
+                    geometry: None,
                     watch: Some(session.watch()),
                     fences: self.fences.clone(),
                     failover: Some(self.failover_inbox(item.id)),
@@ -815,6 +832,7 @@ impl Vfs {
             trace: None,
             report: None,
             gaps: None,
+            geometry: None,
             watch: None,
             fences: self.fences.clone(),
             failover: None,
@@ -849,7 +867,16 @@ impl Vfs {
     /// Opens a file that is not in the tree — e.g. a play candidate streamed straight from
     /// its NZB — with the full playback options: shared budget and cache, read-ahead, and
     /// a session so live read tracking sees it. `name` only labels traces and gap reports.
-    pub fn open_adhoc(&self, meta: &FileMeta, name: &str, origin: Origin) -> Result<Handle, Error> {
+    /// `geometry_key`, when given, is the file's content hash: the reader starts with the
+    /// posted geometry a provider quorum measured for that file before, and shares its own
+    /// measurements back (#358, #360).
+    pub fn open_adhoc(
+        &self,
+        meta: &FileMeta,
+        name: &str,
+        origin: Origin,
+        geometry_key: Option<&str>,
+    ) -> Result<Handle, Error> {
         let kind = match meta {
             FileMeta::Nzb(_) => ItemKind::NzbFile,
             FileMeta::Multipart(_) | FileMeta::Archive(_) | FileMeta::Sliced(_) => {
@@ -894,6 +921,7 @@ impl Vfs {
                 Arc::clone(&self.gaps),
                 self.gap_tolerance.load(Ordering::Relaxed),
             )),
+            geometry: geometry_key.map(|key| (Arc::clone(&self.geometry), key.to_owned())),
             watch: Some(session.watch()),
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(item_id)),

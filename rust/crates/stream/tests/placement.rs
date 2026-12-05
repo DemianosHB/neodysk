@@ -220,7 +220,11 @@ async fn a_provider_quorum_heals_an_untrusted_layout() {
         "the posted bytes play in order once the layout heals"
     );
     assert!(seen.lock().unwrap().is_empty(), "nothing is reported");
-    assert_eq!(c.body_commands(), 0, "the walk stopped at the quorum");
+    assert_eq!(
+        c.body_commands(),
+        1,
+        "the heal round asks the remaining providers in parallel"
+    );
     assert_eq!(b.body_commands(), 1, "two providers measured the placement");
     assert_eq!(
         a.body_commands(),
@@ -255,7 +259,7 @@ async fn a_non_zero_start_on_a_cold_untrusted_layout_serves_the_posted_bytes() {
         &data[3 * SIZE..],
         "the posted bytes from the resume point play"
     );
-    assert_eq!(c.body_commands(), 0, "the walk stopped at the quorum");
+    assert_eq!(c.body_commands(), 1, "the heal round asks in parallel");
     assert_eq!(b.body_commands(), 1, "two providers measured the placement");
 }
 
@@ -280,12 +284,48 @@ async fn a_walk_stops_at_a_quorum_of_misplaced_copies() {
         Err(Error::Placement(placement)) => placement,
         other => panic!("expected a placement error, got {other:?}"),
     };
-    assert!(placement.quorum(), "two agreeing providers are a quorum");
-    assert_eq!(placement.providers, 2);
+    assert!(placement.quorum(), "agreeing providers are a quorum");
+    assert!(placement.providers >= 2);
     assert_eq!(placement.offset, 0);
     assert_eq!(placement.len, 1000);
-    assert_eq!(c.body_commands(), 0, "the third provider was never asked");
+    assert_eq!(
+        c.body_commands(),
+        1,
+        "the third provider was asked in the same parallel round"
+    );
     assert_eq!(b.body_commands(), 1);
+}
+
+#[tokio::test]
+async fn a_heal_round_folds_a_missing_provider_and_still_forms_the_quorum() {
+    let (_data, articles) = file(4);
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    // The middle provider lacks every article: asked in the parallel round, its miss is
+    // folded, and the quorum forms from the other two.
+    let b = LoopbackServer::start(Vec::new()).await.unwrap();
+    let c = LoopbackServer::start(articles).await.unwrap();
+    let client = client(&[&a, &b, &c]);
+    // The layout claims 1004 bytes for the first segment; the article holds 1000.
+    let result = client
+        .provider_body_with(
+            &id(0),
+            Workload::Stream,
+            None,
+            None,
+            Some(Expect::exact(0, 1004)),
+        )
+        .await;
+    let placement = match result {
+        Err(Error::Placement(placement)) => placement,
+        other => panic!("expected a placement error, got {other:?}"),
+    };
+    assert!(placement.quorum(), "two agreeing providers are a quorum");
+    assert_eq!(
+        placement.providers, 2,
+        "only providers with the article count"
+    );
+    assert_eq!(b.body_commands(), 1, "asked in parallel, answered a miss");
+    assert_eq!(c.body_commands(), 1);
 }
 
 #[tokio::test]

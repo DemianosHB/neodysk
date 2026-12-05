@@ -45,6 +45,7 @@ use infinidysk_db::watchtower::{
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
+use infinidysk_stream::GeometryCache;
 
 use crate::auth::Auth;
 use crate::config::{ConfigStore, Settings};
@@ -935,6 +936,9 @@ pub struct Watchtower {
     pub db: Db,
     pub search: Arc<Search>,
     pub preflight: Arc<Orchestrator>,
+    /// Posted geometry provider quorums measured, keyed by file content hash; shared
+    /// with the vfs so direct play's adhoc opens start pre-healed (#358, #360).
+    pub geometry: Arc<GeometryCache>,
     pub warden: Arc<Warden>,
     pub enumerator: ListSourceEnumerator,
     pub episodes: EpisodeEnumerator,
@@ -959,6 +963,7 @@ pub async fn build(
     auth: Arc<Auth>,
     search: Arc<Search>,
     preflight: Arc<Orchestrator>,
+    geometry: Arc<GeometryCache>,
     warden: Arc<Warden>,
     notifier: Arc<crate::notifications::Notifier>,
     benchmark: BenchmarkGate,
@@ -975,6 +980,7 @@ pub async fn build(
         db,
         search,
         preflight,
+        geometry,
         warden,
         enumerator: ListSourceEnumerator::new(max_bytes),
         episodes: EpisodeEnumerator::new(),
@@ -2148,6 +2154,9 @@ impl Watchtower {
                 .update_wanted(&item)
                 .await
                 .map_err(|e| e.to_string())?;
+            if let Some(bytes) = &winner_bytes {
+                self.spawn_geometry_measure(bytes, verify_timeout, ct);
+            }
             self.preflight.cache.set_verified(
                 &shortlist[0].nzb_url,
                 winner_bytes,
@@ -2514,6 +2523,35 @@ impl Watchtower {
         }
     }
 
+    /// Measures an NZB's posted geometry in the background (one BODY of the streamable
+    /// file's first segment; a provider quorum's placement measures the whole run) and
+    /// caches it per file content hash, so the next direct play of the release starts
+    /// pre-healed instead of re-paying the quorum walk (#358, #360).
+    fn spawn_geometry_measure(&self, nzb_bytes: &[u8], timeout: Duration, ct: &CancellationToken) {
+        let Some(key) = crate::preflight::geometry_key(nzb_bytes) else {
+            return;
+        };
+        if self.geometry.get(&key).is_some() {
+            return;
+        }
+        let verifier = Arc::clone(&self.preflight.verifier);
+        let geometry = Arc::clone(&self.geometry);
+        let bytes = nzb_bytes.to_vec();
+        let ct = ct.clone();
+        tokio::spawn(async move {
+            if let Some((key, healed)) = verifier.measure_geometry(&bytes, timeout, &ct).await {
+                geometry.store(&key, healed);
+                debug!(
+                    key,
+                    part_len = healed.part_len,
+                    file_size = healed.file_size,
+                    segments = healed.segments,
+                    "watchtower: pre-healed posted geometry"
+                );
+            }
+        });
+    }
+
     /// v1 `WatchtowerStore.TryWarmCacheAsync`: warm the preflight cache from a ready
     /// wanted item (also the bare-series season key).
     pub async fn try_warm_cache(&self, r#type: &str, content_id: &str) {
@@ -2544,6 +2582,12 @@ impl Watchtower {
         };
         if winner.verdict != "available" {
             return false;
+        }
+        if let Some(bytes) = &item.winner_nzb {
+            let timeout = Duration::from_secs(u64::from(
+                self.settings().await.watchtower.verify_timeout_seconds(),
+            ));
+            self.spawn_geometry_measure(bytes, timeout, &CancellationToken::new());
         }
         self.preflight.cache.set_verified(
             &winner.nzb_url,
@@ -4135,6 +4179,7 @@ mod tests {
             auth,
             search,
             preflight,
+            Arc::new(GeometryCache::new(Duration::from_secs(60))),
             warden,
             notifier,
             gate.clone(),

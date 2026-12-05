@@ -18,14 +18,15 @@ use infinidysk::preflight::{
 };
 use infinidysk::search::{self, Search};
 use infinidysk::warden;
-use infinidysk_core::{ItemId, ItemKind, JobId};
+use infinidysk_core::{FileMeta, ItemId, ItemKind, JobId, NzbFile, Segment, Segments};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus};
 use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_queue::Queue;
-use infinidysk_stream::Budget;
+use infinidysk_queue::nzb;
+use infinidysk_stream::{Budget, HealedGeometry};
 use infinidysk_testkit::{Article, Corpus, LoopbackServer, post};
-use infinidysk_vfs::Vfs;
+use infinidysk_vfs::{Delivery, Origin, Vfs};
 use jiff::Timestamp;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -812,6 +813,94 @@ async fn play_streams_on_demand_by_default() {
         &format!("bytes 10-19/{}", data.len())
     );
     assert_eq!(r.body, data[10..20].to_vec());
+}
+
+/// An adhoc direct-play open whose file has a cached quorum-measured geometry starts
+/// pre-healed: every segment is expected where it is posted, so each is fetched once
+/// (#358, #360). Without the cache entry the wrong claimed size pays the placement walk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    let corpus = Corpus::generate(77, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel7", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (_app, play, _db) = build_app_with_client(
+        "http://127.0.0.1:9/api",
+        PROFILES,
+        &[],
+        loopback_client(&server),
+    )
+    .await;
+
+    // The NZB claims segment 0 holds 4 bytes fewer than posted: an untrusted layout.
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+    let file = &doc.files[0];
+    let key = file.content_hash();
+    let mut claimed: Vec<u32> = file.segments.iter().map(|s| s.bytes).collect();
+    claimed[0] -= 4;
+    let meta = FileMeta::Nzb(NzbFile {
+        segments: Segments {
+            items: file
+                .segments
+                .iter()
+                .zip(&claimed)
+                .map(|(s, &bytes)| Segment {
+                    id: s.id.clone(),
+                    size: bytes,
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            sizes_trusted: false,
+            ..Segments::default()
+        },
+        proof: None,
+    });
+    let origin = || Origin {
+        delivery: Delivery::Play,
+        client: "test".into(),
+        player: None,
+    };
+
+    // Without a cached geometry the wrong claim costs a walk: the copy does not fit the
+    // guess, no quorum forms on one provider, and the segment is fetched again.
+    let mut plain = play
+        .vfs
+        .open_adhoc(&meta, "release-name.mkv", origin(), None)
+        .unwrap();
+    let mut buf = Vec::new();
+    plain.read_to_end(&mut buf).await.unwrap();
+    drop(plain);
+    let walked = server.body_commands();
+    assert!(
+        walked > ARTICLES,
+        "the unhealed open re-fetched segments, got {walked} body commands"
+    );
+
+    // With the geometry cached under the file's content hash, the same open is healed.
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: ARTICLE as u64,
+            file_size: data.len() as u64,
+            segments: ARTICLES,
+        },
+    );
+    let mut healed = play
+        .vfs
+        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key))
+        .unwrap();
+    let mut buf = Vec::new();
+    healed.read_to_end(&mut buf).await.unwrap();
+    drop(healed);
+    assert_eq!(buf, data, "the pre-healed open serves the posted bytes");
+    assert_eq!(
+        server.body_commands() - walked,
+        ARTICLES,
+        "each segment is fetched exactly once, no heal walk"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

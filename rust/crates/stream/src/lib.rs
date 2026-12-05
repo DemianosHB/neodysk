@@ -3,6 +3,7 @@
 mod cache;
 mod disk;
 mod gaps;
+mod geometry;
 pub mod readahead;
 
 use std::collections::{HashMap, VecDeque};
@@ -27,6 +28,7 @@ use tokio::time::{Instant, Sleep, sleep_until};
 pub use cache::{Cache, CacheConfig, CacheStats, DiskConfig};
 pub use disk::{DiskStats, free_space};
 pub use gaps::Gaps;
+pub use geometry::{GeometryCache, HealedGeometry};
 
 /// Least segments fetched ahead right after opening or a far seek. Until the first one is
 /// read the window is one per connection, so a probe read stays cheap; then it opens fully.

@@ -555,6 +555,7 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
                 client: "test".into(),
                 player: None,
             },
+            None,
         )
         .unwrap();
     let item = handle.session().unwrap().item;
