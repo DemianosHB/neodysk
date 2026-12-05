@@ -191,10 +191,9 @@ fn classify(result: Result<Option<Body>, Failure>) -> Classified {
         Err(
             Failure::Connect(error) | Failure::Request(error @ Error::Status { code: 502, .. }),
         ) => Classified::Failed(Outcome::Fatal, Some(error)),
-        Err(Failure::Request(error)) => Classified::Failed(Outcome::Failure, Some(error)),
-        // A failed proxy or a waiting provider says nothing about the provider; callers
-        // intercept both before classifying, so these are unreachable in practice.
-        Err(Failure::Route(error) | Failure::Paused(error)) => {
+        // A waiting provider says nothing about the provider; callers intercept it before
+        // classifying, so it is unreachable in practice.
+        Err(Failure::Request(error) | Failure::Paused(error)) => {
             Classified::Failed(Outcome::Failure, Some(error))
         }
     }
@@ -1119,7 +1118,7 @@ impl Client {
         // nothing about the provider: the attempt drops unrecorded.
         if matches!(
             result,
-            Err(Failure::Request(Error::Unavailable) | Failure::Route(_) | Failure::Paused(_))
+            Err(Failure::Request(Error::Unavailable) | Failure::Paused(_))
         ) {
             walk.flags.skipped = true;
             return Walked::Next;
@@ -1252,7 +1251,7 @@ impl Client {
         // nothing about the provider: the probe drops unrecorded.
         if matches!(
             result,
-            Err(Failure::Request(Error::Unavailable) | Failure::Route(_) | Failure::Paused(_))
+            Err(Failure::Request(Error::Unavailable) | Failure::Paused(_))
         ) {
             return Probed::Skipped;
         }

@@ -261,9 +261,6 @@ impl State {
 pub(crate) enum Failure {
     /// No connection could be opened and none was live: the provider is unreachable.
     Connect(Error),
-    /// No connection could be opened and none was live because the SOCKS5 proxy failed.
-    /// Says nothing about the provider.
-    Route(Error),
     /// New connects wait after a refused login or a full connection limit, and none is
     /// open. Requests move on to the next provider; the circuit breaker is not told.
     Paused(Error),
@@ -509,12 +506,9 @@ impl Pool {
             .await
         {
             Ok(body) => body.ok_or(Error::Protocol),
-            Err(
-                Failure::Connect(error)
-                | Failure::Route(error)
-                | Failure::Paused(error)
-                | Failure::Request(error),
-            ) => Err(error),
+            Err(Failure::Connect(error) | Failure::Paused(error) | Failure::Request(error)) => {
+                Err(error)
+            }
         }
     }
 
@@ -527,12 +521,9 @@ impl Pool {
             .await
         {
             Ok(_) => Ok(()),
-            Err(
-                Failure::Connect(error)
-                | Failure::Route(error)
-                | Failure::Paused(error)
-                | Failure::Request(error),
-            ) => Err(error),
+            Err(Failure::Connect(error) | Failure::Paused(error) | Failure::Request(error)) => {
+                Err(error)
+            }
         }
     }
 
@@ -600,11 +591,6 @@ impl Pool {
         state.workers.clear();
         drop(state);
         self.changed.notify_waiters();
-    }
-
-    /// Closed: it takes no new requests.
-    pub(crate) fn is_closing(&self) -> bool {
-        self.lock().closing
     }
 
     /// Why the last connect failed while none was open; `None` once one opens.
@@ -687,12 +673,9 @@ impl Pool {
                 Ok(None) => Err(self
                     .connect_error()
                     .unwrap_or_else(|| "The provider refused the connection.".into())),
-                Err(
-                    Failure::Connect(error)
-                    | Failure::Route(error)
-                    | Failure::Paused(error)
-                    | Failure::Request(error),
-                ) => Err(error.connect_problem().into()),
+                Err(Failure::Connect(error) | Failure::Paused(error) | Failure::Request(error)) => {
+                    Err(error.connect_problem().into())
+                }
             };
         }
     }
