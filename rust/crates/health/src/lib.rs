@@ -21,8 +21,10 @@ use futures_util::future::BoxFuture;
 use infinidysk_arr as arr;
 use infinidysk_core::{BlobId, FileMeta, ItemId, JobId, blob, gate::BenchmarkGate, media};
 use infinidysk_db::{
-    Blocklisted, Db, Defect, FirstCheck, HealthCheck, HealthResult, HealthState, HealthStatus,
-    Item, MediaProbe, ProbeAttempt, ProbeOutcome, Recheck, Repair, now_ms,
+    Blocklisted, CheckVerdict, Db, Defect, Finish, FirstCheck, HealthCheck, HealthResult,
+    HealthState, HealthStatus, Item, MediaProbe, ProbeAttempt, ProbeOutcome, Recheck, Repair,
+    Structural, now_ms,
+    replacements::{Admission, REPLACEMENT_LIMIT, REPLACEMENT_WINDOW_MS},
 };
 use infinidysk_nntp::{Articles, Client};
 use tokio::sync::{Notify, OwnedRwLockReadGuard, watch};
