@@ -12,7 +12,7 @@ use tokio::sync::OwnedRwLockWriteGuard;
 use tokio_util::sync::CancellationToken;
 
 use crate::article::{Body, Expect, Placement};
-use crate::breaker::{Breaker, Outcome};
+use crate::breaker::{Attempt, Breaker, Outcome};
 use crate::connection::validate_message_id;
 use crate::downloads::Downloads;
 use crate::missing::Missing;
@@ -879,6 +879,39 @@ impl Client {
                 if placement_quorum(&walk) {
                     break;
                 }
+                // A misplaced copy needs one agreeing provider before the run is healed:
+                // ask the remaining providers concurrently instead of walking them one
+                // at a time, so a cold heal costs one round trip, not a sequential sweep
+                // (#358). Providers lacking the article answer a miss just as fast.
+                if walk.placed.is_some() && !placement_quorum(&walk) {
+                    let mut began = Vec::new();
+                    for entry in &order[next..] {
+                        if let Some((attempt, tag)) =
+                            self.begin_attempt(entry, message_id, &base, force, &mut walk)
+                        {
+                            began.push((*entry, attempt, tag));
+                        }
+                    }
+                    if began.len() >= 2 {
+                        let replies =
+                            gather(began.into_iter().map(|(entry, attempt, tag)| async move {
+                                let result =
+                                    Self::run_attempt(entry, command, message_id, &tag).await;
+                                (entry, attempt, result)
+                            }))
+                            .await;
+                        for (entry, attempt, result) in replies {
+                            if let Walked::Answered(body) = self
+                                .fold_attempt(entry, message_id, &base, &mut walk, attempt, result)
+                            {
+                                return Ok(body);
+                            }
+                        }
+                        // Every reply is folded, so misses are remembered and failures
+                        // counted even past the quorum.
+                        next = order.len();
+                    }
+                }
                 // After a first miss, ask the remaining providers in parallel whether
                 // they have the article instead of walking them one at a time.
                 if walk.flags.saw_miss && !probed && command != Command::Stat {
@@ -986,26 +1019,44 @@ impl Client {
         force: bool,
         walk: &mut Walk<'a>,
     ) -> Walked {
+        let Some((attempt, tag)) = self.begin_attempt(entry, message_id, base, force, walk) else {
+            return Walked::Next;
+        };
+        let result = Self::run_attempt(entry, command, message_id, &tag).await;
+        self.fold_attempt(entry, message_id, base, walk, attempt, result)
+    }
+
+    /// Eligibility and breaker admission for one attempt; folds skips and remembered
+    /// misses into `walk`. Returns the breaker guard and the request tag when the
+    /// provider may be asked.
+    fn begin_attempt<'a>(
+        &self,
+        entry: &'a Entry,
+        message_id: &Arc<str>,
+        base: &Tag,
+        force: bool,
+        walk: &mut Walk<'a>,
+    ) -> Option<(Attempt<'a>, Tag)> {
         let backbone = entry.provider.backbone.as_deref();
         if backbone.is_some_and(|b| walk.missed.contains(&b)) {
-            return Walked::Next;
+            return None;
         }
         let group = backbone.unwrap_or(&entry.provider.key);
         // Never forced: a used-up quota is the user's limit, not a fault.
         if entry.provider.pool.exhausted() {
             walk.flags.skipped = true;
-            return Walked::Next;
+            return None;
         }
         if self.missing.contains(group, message_id) {
             walk.missed.extend(backbone);
             walk.first_miss
                 .get_or_insert((entry.id, trace::Outcome::NotFound));
             walk.flags.saw_miss = true;
-            return Walked::Next;
+            return None;
         }
         let Some(attempt) = entry.breaker.attempt(force) else {
             walk.flags.skipped = true;
-            return Walked::Next;
+            return None;
         };
         walk.attempted = true;
         let tag = Tag {
@@ -1014,7 +1065,29 @@ impl Client {
             sink: Some(Arc::clone(&self.sink)),
             ..base.clone()
         };
-        let result = entry.provider.pool.fetch(command, message_id, &tag).await;
+        Some((attempt, tag))
+    }
+
+    /// Runs one admitted attempt on `entry`'s pool.
+    async fn run_attempt(
+        entry: &Entry,
+        command: Command,
+        message_id: &Arc<str>,
+        tag: &Tag,
+    ) -> Result<Option<Body>, Failure> {
+        entry.provider.pool.fetch(command, message_id, tag).await
+    }
+
+    /// Folds a finished attempt into the walk, exactly as the sequential walk does.
+    fn fold_attempt<'a>(
+        &self,
+        entry: &'a Entry,
+        message_id: &Arc<str>,
+        base: &Tag,
+        walk: &mut Walk<'a>,
+        attempt: Attempt<'a>,
+        result: Result<Option<Body>, Failure>,
+    ) -> Walked {
         // No slot in time says nothing about the provider: the attempt drops unrecorded.
         if matches!(result, Err(Failure::Request(Error::Unavailable))) {
             walk.flags.skipped = true;
