@@ -2233,8 +2233,8 @@ pub async fn replacement_imported(
     download: &str,
 ) -> Result<(), Error> {
     // ponytail: an album or book has several files and repairs are counted per album or
-    // book, so its id cannot tell which file replaced which; their outcome stays unknown.
-    // Linking them needs the replaced file's track or part recorded with the attempt.
+    // book, so its id cannot tell which file replaced which (#361); their outcome stays
+    // unknown. Linking them needs the replaced file's track or part recorded with the attempt.
     if matches!(kind, "album" | "book") {
         return Ok(());
     }
