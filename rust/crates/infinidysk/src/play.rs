@@ -2182,6 +2182,9 @@ async fn stream_direct(
     };
     let (meta, name) =
         pick_stream_meta(state, pv, &doc, entry, settings, deadline, total_ct).await?;
+    // The file direct play streams, keyed by its own segment ids: a geometry a provider
+    // quorum measured for it before heals this ephemeral adhoc item at once (#358, #360).
+    let geometry_key = pick_stream_file(&doc).map(nzb::File::content_hash);
     let size = meta.size();
     if size == 0 {
         debug!(
@@ -2202,7 +2205,10 @@ async fn stream_direct(
         client,
         player: None,
     };
-    let mut handle = match state.vfs.open_adhoc(&meta, &name, origin) {
+    let mut handle = match state
+        .vfs
+        .open_adhoc(&meta, &name, origin, geometry_key.as_deref())
+    {
         Ok(handle) => handle,
         Err(e) => {
             debug!(
@@ -2486,7 +2492,7 @@ fn nzb_file_meta(file: &nzb::File) -> FileMeta {
 
 /// The file to stream from an NZB: the largest video-named file, skipping PAR2 sets.
 /// `None` when there is none, so archive-packed releases go to archive inspection.
-fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
+pub(crate) fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
     doc.files
         .iter()
         .filter(|f| !f.segments.is_empty() && !is_par2_file(f) && is_video_file(f.name()))

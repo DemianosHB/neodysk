@@ -208,6 +208,7 @@ const MAPPED: &[&str] = &[
     "play.stall-negative-marking-minutes",
     "play.candidate-negative-cache-minutes",
     "play.resolution-cache-ttl-hours",
+    "play.geometry-cache-ttl-seconds",
     "grab.stall-failover-enabled",
     "grab.stall-failover-window-seconds",
     "grab.stall-failover-ceiling-seconds",
@@ -729,6 +730,9 @@ fn fork_settings(cs: &Config, s: &mut Settings, notes: &mut Vec<String>) {
     });
     set_num(cs, "play.resolution-cache-ttl-hours", notes, |v| {
         s.play.resolution_cache_ttl_hours = v;
+    });
+    set_num(cs, "play.geometry-cache-ttl-seconds", notes, |v| {
+        s.play.geometry_cache_ttl_seconds = v;
     });
     set_flag(cs, "grab.stall-failover-enabled", |v| {
         s.grab.stall_failover_enabled = v;

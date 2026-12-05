@@ -13,11 +13,12 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use infinidysk_nntp::{Client, Error as NntpError, Workload};
+use infinidysk_nntp::{Client, Error as NntpError, Expect, Workload};
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred;
 use infinidysk_queue::nzb;
+use infinidysk_stream::HealedGeometry;
 
 use crate::config::ConfigStore;
 use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES, NzbFetchCoalescer};
@@ -162,6 +163,59 @@ impl FastVerifier {
             Err(_) => Verdict::Timeout,
         }
     }
+
+    /// Measures the posted geometry of the file direct play would stream from
+    /// `nzb_bytes`: one BODY of its first segment under the layout's claimed expectation.
+    /// When no provider has a copy where the NZB claims, the provider walk ends in a
+    /// quorum's placement, which measures the whole run's uniform geometry in the same
+    /// walk (#358, #360). Returns the file's content-hash key and the geometry.
+    pub async fn measure_geometry(
+        &self,
+        nzb_bytes: &[u8],
+        timeout: Duration,
+        ct: &CancellationToken,
+    ) -> Option<(String, HealedGeometry)> {
+        let xml = nzb::decompress(nzb_bytes).ok()?;
+        let doc = nzb::parse(&xml).ok()?;
+        let file = crate::play::pick_stream_file(&doc)?;
+        let first = file.segments.first()?;
+        let expect = Expect::exact(0, first.bytes);
+        let probe_ct = CancellationToken::new();
+        let link = ct.clone();
+        let watcher = probe_ct.clone();
+        tokio::spawn(async move {
+            link.cancelled().await;
+            watcher.cancel();
+        });
+        let work = async {
+            match self
+                .client
+                .body_with(&first.id, Workload::Health, None, None, Some(expect))
+                .await
+            {
+                // A quorum posted the copy elsewhere: the walk measured the geometry.
+                Err(NntpError::Placement(placement)) => {
+                    HealedGeometry::from_placement(&placement, file.segments.len())
+                }
+                // The copy fits the claimed layout, or no quorum formed: nothing to heal.
+                _ => None,
+            }
+        };
+        let geometry = tokio::select! {
+            () = probe_ct.cancelled() => None,
+            () = tokio::time::sleep(timeout) => None,
+            r = work => r,
+        };
+        geometry.map(|geometry| (file.content_hash(), geometry))
+    }
+}
+
+/// The content-hash key of the file direct play would stream from `nzb_bytes`.
+#[must_use]
+pub fn geometry_key(nzb_bytes: &[u8]) -> Option<String> {
+    let xml = nzb::decompress(nzb_bytes).ok()?;
+    let doc = nzb::parse(&xml).ok()?;
+    crate::play::pick_stream_file(&doc).map(nzb::File::content_hash)
 }
 
 /// v1 `PickSampleSegments`: largest non-PAR2 data file (else largest file), `n` segments
@@ -934,5 +988,135 @@ mod tests {
         );
         c.invalidate("v");
         assert!(c.get("v").is_none());
+    }
+
+    /// A client over `servers`, one provider per server on its own backbone.
+    fn loopback_client(servers: &[&infinidysk_testkit::LoopbackServer]) -> Arc<Client> {
+        use infinidysk_nntp::{Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 1,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        };
+        Arc::new(Client::new(servers.iter().enumerate().map(
+            |(i, server)| {
+                let endpoint = Endpoint::new(
+                    "127.0.0.1",
+                    server.addr().port(),
+                    TlsMode::Plain,
+                    None,
+                    Duration::from_secs(5),
+                )
+                .unwrap();
+                Provider {
+                    pool: Pool::new(endpoint, config, Downloads::new(8)).unwrap(),
+                    key: format!("p{i}"),
+                    name: String::new(),
+                    priority: u32::try_from(i).unwrap_or(u32::MAX),
+                    backbone: Some(format!("b{i}")),
+                }
+            },
+        )))
+    }
+
+    /// An NZB whose video file claims `claimed` bytes per segment while the articles are
+    /// posted uniformly in `ARTICLE`-byte parts.
+    fn uniform_nzb(claimed: &[u32]) -> Vec<u8> {
+        use std::fmt::Write as _;
+        let mut xml = String::from("<?xml version=\"1.0\"?>\n<nzb>\n");
+        xml.push_str("<file poster=\"p\" date=\"0\" subject=\"release-name.mkv yEnc\"><groups><group>a.b</group></groups><segments>");
+        for (i, &bytes) in claimed.iter().enumerate() {
+            let _ = write!(
+                xml,
+                "<segment bytes=\"{bytes}\" number=\"{}\">s{i}@t</segment>",
+                i + 1
+            );
+        }
+        xml.push_str("</segments></file>\n</nzb>\n");
+        xml.into_bytes()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn measure_geometry_reads_the_posted_run_from_a_provider_quorum() {
+        use infinidysk_testkit::{LoopbackServer, placed};
+        const ARTICLE: usize = 1000;
+        const PARTS: usize = 4;
+        let data: Vec<u8> = (0..PARTS * ARTICLE)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let articles: Vec<infinidysk_testkit::Article> = data
+            .chunks(ARTICLE)
+            .enumerate()
+            .map(|(i, payload)| {
+                placed(
+                    &format!("s{i}@t"),
+                    i + 1,
+                    PARTS,
+                    data.len(),
+                    i * ARTICLE,
+                    payload,
+                )
+            })
+            .collect();
+        // The NZB claims the first segment holds 4 bytes fewer than posted.
+        let xml = uniform_nzb(&[996, 1000, 1000, 1000]);
+        let doc = nzb::parse(&nzb::decompress(&xml).unwrap()).unwrap();
+        let key = doc.files[0].content_hash();
+
+        let a = LoopbackServer::start(articles.clone()).await.unwrap();
+        let b = LoopbackServer::start(articles).await.unwrap();
+        let verifier = FastVerifier::new(loopback_client(&[&a, &b]));
+        let ct = CancellationToken::new();
+        let (measured_key, geometry) = verifier
+            .measure_geometry(&xml, Duration::from_secs(10), &ct)
+            .await
+            .expect("a quorum of two providers measures the run");
+        assert_eq!(measured_key, key);
+        assert_eq!(
+            geometry,
+            HealedGeometry {
+                part_len: ARTICLE as u64,
+                file_size: data.len() as u64,
+                segments: PARTS,
+            }
+        );
+
+        // One provider alone forms no quorum, so nothing is measured.
+        let only = LoopbackServer::start(
+            data.chunks(ARTICLE)
+                .enumerate()
+                .map(|(i, payload)| {
+                    placed(
+                        &format!("s{i}@t"),
+                        i + 1,
+                        PARTS,
+                        data.len(),
+                        i * ARTICLE,
+                        payload,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .unwrap();
+        let verifier = FastVerifier::new(loopback_client(&[&only]));
+        assert!(
+            verifier
+                .measure_geometry(&xml, Duration::from_secs(10), &ct)
+                .await
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn geometry_key_names_the_streamable_video_file() {
+        let xml = uniform_nzb(&[1000; 3]);
+        let doc = nzb::parse(&nzb::decompress(&xml).unwrap()).unwrap();
+        assert_eq!(
+            geometry_key(&xml).as_deref(),
+            Some(doc.files[0].content_hash().as_str())
+        );
+        assert_eq!(geometry_key(b"not an nzb"), None);
     }
 }
