@@ -742,7 +742,7 @@ async fn plan(
     let formats: Vec<Option<Format>> = inputs.iter().map(|input| input.format).collect();
     drop(inputs);
     job.progress.plan(Step::Archives, sets.len() + downstream);
-    for ((kind, _), mut members) in sets {
+    for ((kind, name), mut members) in sets {
         members.sort_unstable();
         let vols: Vec<Volume> = members
             .iter()
@@ -763,7 +763,7 @@ async fn plan(
         };
         let set = job.open_set(archive, 0, &[])?;
         let found = match kind {
-            0 => rar_set(job, vols, set).await?,
+            0 => rar_set(job, vols, set, !name.is_empty()).await?,
             1 => sevenzip_set(job, vols, &numbers, set).await?,
             3 => zip_set(job, vols, set).await?,
             _ => {
@@ -1771,9 +1771,14 @@ async fn member_crypt(job: &Job, name: &str, enc: &Encryption, size: u64) -> Res
     })
 }
 
+#[allow(clippy::struct_excessive_bools)] // reason: independent facts gathered from the headers
 struct Member {
     name: String,
     size: Option<u64>,
+    /// No two of its headers gave different sizes.
+    sized: bool,
+    /// A continuation with another name joined it.
+    renamed: bool,
     stored: bool,
     encrypted: bool,
     /// From the first volume: the whole member is one CBC chain.
@@ -1787,10 +1792,14 @@ struct Member {
     vol_crypt: Option<Crypt>,
 }
 
+/// Reads `vols` as one group of RAR volumes. `named` says their file names put them in
+/// one set; without it the group is every volume known only by its signature, which
+/// may hold unrelated archives.
 async fn rar_set(
     job: &Arc<Job>,
     vols: Vec<Volume>,
     set: Option<usize>,
+    named: bool,
 ) -> Result<Vec<Output>, Error> {
     let scans = join_all(vols.into_iter().map(|vol| {
         let job = Arc::clone(job);
@@ -1816,9 +1825,10 @@ async fn rar_set(
     for (vol_at, (vol, _, entries)) in scans.iter().enumerate() {
         for e in entries {
             let part = vol.part(e.data.clone(), e.split_after)?;
-            let opened = members
-                .iter()
-                .rposition(|m| e.split_before && m.open && m.name == e.name);
+            let opened = e
+                .split_before
+                .then(|| continued(&members, e, named))
+                .flatten();
             let member = if let Some(i) = opened {
                 &mut members[i]
             } else {
@@ -1829,6 +1839,8 @@ async fn rar_set(
                 members.push(Member {
                     name: e.name.clone(),
                     size: e.size,
+                    sized: true,
+                    renamed: false,
                     stored: true,
                     encrypted: false,
                     crypt: e.crypt.clone(),
@@ -1844,6 +1856,8 @@ async fn rar_set(
             member.stored &= e.stored;
             member.encrypted |= e.encrypted;
             member.open = e.split_after;
+            member.sized &= sizes_agree(member.size, e.size);
+            member.renamed |= member.name != e.name;
             member.size = e.size.or(member.size);
         }
     }
@@ -1863,6 +1877,14 @@ async fn rar_set(
             }
             return Err(Error::Missing(format!(
                 "{}: RAR volumes are missing",
+                m.name
+            )));
+        }
+        // A renamed join rests on the headers' sizes, so a header that disagrees before
+        // or after it leaves nothing to check the join against.
+        if m.renamed && !m.sized {
+            return Err(Error::Missing(format!(
+                "{}: RAR volumes are missing or inconsistent",
                 m.name
             )));
         }
@@ -1994,6 +2016,31 @@ async fn rar_set(
     }
     job.note_set(set, ArchiveSet::checked);
     Ok(out)
+}
+
+/// The open member that the continuation `e` belongs to.
+///
+/// Member names keep interleaved sets apart. Some posts rename the member after the
+/// first volume, which unpackers ignore: they follow the volume order and keep the
+/// first name. So in a `named` set a continuation that matches no name joins the only
+/// open member, unless any two headers disagree about the member's size. Volumes
+/// grouped by signature alone may be unrelated archives, so there only a name joins.
+fn continued(members: &[Member], e: &rar::Entry, named: bool) -> Option<usize> {
+    if let Some(i) = members.iter().rposition(|m| m.open && m.name == e.name) {
+        return Some(i);
+    }
+    if !named {
+        return None;
+    }
+    let mut open = members.iter().enumerate().filter(|(_, m)| m.open);
+    let (i, m) = open.next()?;
+    let same_size = m.sized && sizes_agree(m.size, e.size);
+    (open.next().is_none() && same_size).then_some(i)
+}
+
+/// Whether two headers can describe one member: a size a header leaves out fits any.
+fn sizes_agree(a: Option<u64>, b: Option<u64>) -> bool {
+    a.zip(b).is_none_or(|(a, b)| a == b)
 }
 
 async fn scan_rar(
@@ -2447,7 +2494,7 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
                 None => out.push(o),
             }
         }
-        for ((kind, dir, _), mut members) in sets {
+        for ((kind, dir, name), mut members) in sets {
             members.sort_unstable_by_key(|(n, _, _)| *n);
             let numbers: Vec<u32> = members.iter().map(|(n, _, _)| *n).collect();
             let format = members.iter().find_map(|(_, _, f)| *f);
@@ -2459,7 +2506,7 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
             };
             let set = job.open_set(archive, level, &dir)?;
             let mut found = match kind {
-                0 => rar_set(job, vols, set).await?,
+                0 => rar_set(job, vols, set, !name.is_empty()).await?,
                 _ => sevenzip_set(job, vols, &numbers, set).await?,
             };
             for o in &mut found {
