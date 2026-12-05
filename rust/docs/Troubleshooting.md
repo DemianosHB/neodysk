@@ -23,7 +23,7 @@ Open an issue at [DemianosHB/neodysk/issues](https://github.com/DemianosHB/neody
 - Playback stalls: check the Traces page for where the read stalled, the provider priority levels, and the read-ahead/PAR2 experiment settings. Health checks and PAR2 repair fix damaged files over time; **Repair via Arr** comes before PAR2.
 - If the NZB's segment sizes don't match the posted articles, playback adopts the actual posting layout once at least two providers agree on it, so playback starts immediately instead of sweeping every provider. In the trace this shows up as `adopted the posted layout a provider quorum measured`.
 - WebDAV idle reads are cut off after the configured idle timeout — players that pause too long resume on the next request.
-- Files reported missing or damaged: the scheduled health checks fix them over time (**Repair via Arr** before PAR2). To check the whole library at once — after a 1.x import, a provider change or a long offline period — use **Scan library** on the Health page; it shows progress and can be stopped.
+- Files reported missing or damaged: the scheduled health checks fix them over time (**Repair via Arr** before PAR2). To check the whole library at once — after a 1.x import, a provider change or a long offline period — use **Scan library** on the Health page; it shows progress and can be stopped. A file that hit the replacement limit (3 automatic replacements of the same episode, movie, album or book per Arr in 14 days) is kept and moves to Needs attention — **Repair via Arr** on the Health page allows one more attempt past the limit.
 
 ## Upgrades
 
