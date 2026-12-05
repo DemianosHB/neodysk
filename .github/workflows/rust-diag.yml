@@ -1,0 +1,65 @@
+name: Rust diag (temporary, vibe/port-336-v2)
+
+# Temporary diagnostic workflow for the #336 port: runs the failing CI checks and
+# posts the tail of each log as a PR comment on #357 so the errors are readable
+# without log access. Delete this file when the branch is green.
+
+on:
+  push:
+    branches: [vibe/port-336-v2]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: rust-diag
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+      - name: cargo fmt --all --check
+        working-directory: rust
+        run: cargo fmt --all --check > /tmp/fmt.log 2>&1 || true
+      - name: cargo clippy --workspace --all-targets
+        working-directory: rust
+        run: cargo clippy --workspace --all-targets --locked > /tmp/clippy.log 2>&1 || true
+      - name: cargo test (touched crates)
+        working-directory: rust
+        run: cargo test -p infinidysk-db -p infinidysk-arr -p infinidysk-health -p infinidysk-queue --locked > /tmp/test.log 2>&1 || true
+      - name: Post the tails as a PR comment
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "## vibe diag @ $GITHUB_SHA"
+            for f in fmt clippy test; do
+              echo ""
+              echo "### $f"
+              echo '```'
+              tail -n 120 "/tmp/$f.log" | sed -e 's/\x1b\[[0-9;]*m//g'
+              echo '```'
+            done
+          } > /tmp/body.md
+          # Replace the previous vibe diag comment if present, else add one.
+          ID=$(gh api "repos/DemianosHB/neodysk/issues/357/comments" --paginate -q '.[] | select(.user.login == "github-actions[bot]") | select(.body | startswith("## vibe diag")) | .id' | tail -n 1)
+          if [ -n "$ID" ]; then
+            gh api -X PATCH "repos/DemianosHB/neodysk/issues/comments/$ID" -F body=@/tmp/body.md > /dev/null
+          else
+            gh pr comment 357 --repo DemianosHB/neodysk --body-file /tmp/body.md > /dev/null
+          fi
