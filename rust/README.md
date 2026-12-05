@@ -128,7 +128,7 @@ Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 - NZBs with plain files, multipart files and stored RAR4, RAR5 and 7z members, including encrypted members when the NZB name or metadata carries the password
 - Providers picked from a built-in catalog with backbones, priority levels, a download speed limit and per-provider quotas, plus per-provider speed tests and connection/pipeline auto-tune (port/security and connection sweep; unsupported ports are skipped) that pause queue, health and watchtower work while they run
 - Optional process-wide SOCKS5 outbound proxy for NNTP, indexer and NZB-fetch traffic, with a bypass list — **Settings → Network** (`proxy.socks5`, `proxy.socks5_bypass`), or via `INFINIDYSK__PROXY__SOCKS5` / `INFINIDYSK__PROXY__SOCKS5_BYPASS`
-- Health checks with media analysis, replacement through the Arr, and PAR2 repair as an experiment
+- Health checks with media analysis, replacement through the Arr, and PAR2 repair as an experiment. Automatic Arr replacements are capped at 3 per episode, movie, album or book per Arr in any 14 days — at the limit the file stays and moves to Needs attention, and **Repair via Arr** allows one more attempt past it. When a replacement is imported, its first conclusive health check is reported in the replaced file's history
 - Arr queue management, webhooks and a daily library reconciliation
 - Outbound notifications to Gotify, ntfy or any webhook receiver for health, repair, watchtower and import events — **Settings → Notifications** (`notifications.webhooks`), or via `INFINIDYSK__NOTIFICATIONS__*`
 - SQLite and PostgreSQL, with a move from SQLite to PostgreSQL in the UI
