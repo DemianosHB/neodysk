@@ -40,3 +40,8 @@ path = "fuzz_targets/archive_sniff.rs"
 # product build.
 [workspace]
 members = ["."]
+
+# ponytail: the same patched sqlx-sqlite as the main workspace; this is its own
+# workspace, so the patch does not carry over. See ../vendor/README.md.
+[patch.crates-io]
+sqlx-sqlite = { path = "../vendor/sqlx-sqlite" }
