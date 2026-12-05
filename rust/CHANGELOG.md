@@ -1,5 +1,29 @@
 # Changelog
 
+## [2.2.0](https://github.com/DemianosHB/neodysk/compare/v2.1.0...v2.2.0) (2026-12-05)
+
+
+### Features
+
+* **health:** stop repeated automatic replacements of the same episode or movie, and show whether a replacement passed its health check ([#359](https://github.com/DemianosHB/neodysk/issues/359)) ([536d238](https://github.com/DemianosHB/neodysk/commit/536d2385a45ad6b4c4871257e71d3ce14b2f76a3))
+* **queue:** port upstream remove-unread-downloads maintenance job ([#355](https://github.com/DemianosHB/neodysk/issues/355)) ([664ac6d](https://github.com/DemianosHB/neodysk/commit/664ac6d268576610b9fefbc2d0805f048df22b68))
+* **queue:** stored RAR volumes inside an encrypted 7z now import as one playable video ([#351](https://github.com/DemianosHB/neodysk/issues/351)) ([1f407da](https://github.com/DemianosHB/neodysk/commit/1f407dab1d8ab661169a5ace6602634415312c95))
+
+
+### Bug Fixes
+
+* **arr:** judge a season pack at the end of a long Arr queue on all its episodes ([#348](https://github.com/DemianosHB/neodysk/issues/348)) ([d6f8c3e](https://github.com/DemianosHB/neodysk/commit/d6f8c3ed42b38c6c50847987fff360962f223da5))
+* **arr:** port upstream season-pack judgment at the end of long Arr queues ([#2032](https://github.com/DemianosHB/neodysk/issues/2032), neodysk [#335](https://github.com/DemianosHB/neodysk/issues/335)) ([d6f8c3e](https://github.com/DemianosHB/neodysk/commit/d6f8c3ed42b38c6c50847987fff360962f223da5))
+* **db:** keep PostgreSQL passwords out of error messages and logs ([#352](https://github.com/DemianosHB/neodysk/issues/352)) ([92ed449](https://github.com/DemianosHB/neodysk/commit/92ed44966b5ca1bd8bee1e91747fecf21f070cb9))
+* **deps:** bump encoding_rs to 0.8.44 (upstream [#2052](https://github.com/DemianosHB/neodysk/issues/2052)) ([#346](https://github.com/DemianosHB/neodysk/issues/346)) ([cded1d9](https://github.com/DemianosHB/neodysk/commit/cded1d95a1dff583571a663a6de3e81b1bb7a3d6))
+* **deps:** port upstream encoding_rs bump to 0.8.44 ([#2052](https://github.com/DemianosHB/neodysk/issues/2052), neodysk [#340](https://github.com/DemianosHB/neodysk/issues/340)) ([cded1d9](https://github.com/DemianosHB/neodysk/commit/cded1d95a1dff583571a663a6de3e81b1bb7a3d6))
+* **import:** a hung library mount no longer stops Arrs from adding downloads ([#354](https://github.com/DemianosHB/neodysk/issues/354)) ([8d6f7aa](https://github.com/DemianosHB/neodysk/commit/8d6f7aa0a774e750fcb5668601f2d2c58997c0c3))
+* **providers:** tune skips unsupported ports and warns before applying plain connections ([#334](https://github.com/DemianosHB/neodysk/issues/334)) ([a413f7a](https://github.com/DemianosHB/neodysk/commit/a413f7a0863511d4db204937e58ef40f217f0351))
+* **stream:** play valid articles whose yEnc length does not match the announced size ([#347](https://github.com/DemianosHB/neodysk/issues/347)) ([e331a1c](https://github.com/DemianosHB/neodysk/commit/e331a1c502e641d0131fc83f32fc86ff2f9f9711))
+* **stream:** port upstream yEnc placement validation using decoded length ([#2057](https://github.com/DemianosHB/neodysk/issues/2057), neodysk [#338](https://github.com/DemianosHB/neodysk/issues/338)) ([e331a1c](https://github.com/DemianosHB/neodysk/commit/e331a1c502e641d0131fc83f32fc86ff2f9f9711))
+* **ui:** port upstream provider speed tests reporting the full delivered speed ([#2063](https://github.com/DemianosHB/neodysk/issues/2063), neodysk [#342](https://github.com/DemianosHB/neodysk/issues/342)) ([81574fb](https://github.com/DemianosHB/neodysk/commit/81574fb952e9dc186169832b3802a51768d91db5))
+* **ui:** provider speed tests report the full speed the provider delivered ([#349](https://github.com/DemianosHB/neodysk/issues/349)) ([81574fb](https://github.com/DemianosHB/neodysk/commit/81574fb952e9dc186169832b3802a51768d91db5))
+
 ## [2.1.0](https://github.com/DemianosHB/neodysk/compare/v2.0.5...v2.1.0) (2026-12-04)
 
 
