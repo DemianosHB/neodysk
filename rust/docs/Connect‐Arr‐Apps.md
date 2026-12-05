@@ -28,7 +28,7 @@ With an Arr connected, neodysk:
 - tells the Arr to check its queue as soon as a job completes or fails;
 - registers a webhook in the Arr, so it knows which library file came from which download;
 - clears stuck queue entries the Arr cannot import (already imported, not an upgrade, sample, needs extraction) and, where it helps, blocklists the release and searches again;
-- asks the Arr for a replacement when health checks find a broken file.
+- asks the Arr for a replacement when health checks find a broken file — at most 3 automatic replacements per episode, movie, album or book per Arr in any 14 days; when a replacement is imported, its first conclusive health check is reported in the replaced file's history.
 
 Queue clearing is on by default. To handle stuck entries yourself, turn off **Clear stuck imports** under **Settings → Automation → Imports → Arr queue**.
 
