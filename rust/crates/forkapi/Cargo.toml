@@ -1,0 +1,18 @@
+[package]
+name = "infinidysk-forkapi"
+description = "v1-fork API routes (search, play, Prowlarr sync, warden, watchdog, watchtower) split out of the binary crate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["json", "query", "tokio"] }
+infinidysk-db.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
