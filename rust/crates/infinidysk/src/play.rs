@@ -67,8 +67,8 @@ use crate::config::{ConfigStore, Settings};
 use crate::failover::DirectLink;
 use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES};
 use crate::preflight::{Orchestrator, Verdict};
-use crate::search::{self, Search};
 use crate::watchtower::Watchtower;
+use infinidysk_forkapi::search::{self, Search};
 
 /// v1 `NzbFetchTimeout` for the play path (8 s).
 const NZB_FETCH_TIMEOUT: Duration = Duration::from_secs(8);

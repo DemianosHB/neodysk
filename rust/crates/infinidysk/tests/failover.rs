@@ -18,11 +18,12 @@ use infinidysk::play::{self, Play};
 use infinidysk::preflight::{
     CandidateNegativeCache, FastVerifier, Orchestrator, PreflightCache, SessionRegistry,
 };
-use infinidysk::search::{self, Search};
+use infinidysk::search;
 use infinidysk_core::{
     BlobId, FileMeta, ItemId, ItemKind, JobId, NzbFile, Segment, Segments, blob,
 };
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus, QueueEntry};
+use infinidysk_forkapi::search::Search;
 use infinidysk_forkapi::warden;
 use infinidysk_nntp::{Articles, Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_profiles::cache::Candidate;
@@ -233,14 +234,15 @@ async fn build(
     let auth = Arc::new(Auth::load(db.clone(), Arc::clone(&config)).await.unwrap());
     let settings = config.read().await.settings().clone();
     let service = Arc::new(search::service_from_settings(&settings));
-    let search_state: Arc<Search> =
-        search::build_with_service(Arc::clone(&config), Arc::clone(&auth), Arc::clone(&service));
-    let warden_ctx = Arc::new(AppForkContext::new(
+    let fork_ctx: Arc<dyn infinidysk_forkapi::ForkContext> = Arc::new(AppForkContext::new(
         Arc::clone(&config),
         Arc::clone(&auth),
         Arc::clone(&service),
+        Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
     ));
-    let warden = warden::build(db.clone(), warden_ctx);
+    let search_state: Arc<Search> =
+        infinidysk_forkapi::search::build_with_service(Arc::clone(&fork_ctx), Arc::clone(&service));
+    let warden = warden::build(db.clone(), Arc::clone(&fork_ctx));
     let preflight = Orchestrator::new(infinidysk::preflight::Parts {
         config: Arc::clone(&config),
         cache: Arc::new(PreflightCache::new()),
@@ -337,8 +339,8 @@ async fn a_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_strea
     // history, and the file item linked to the job. The seeded job stays paused so the
     // background queue driver never claims it; finish_job only writes the items while
     // the queue row still exists.
-    let file_a = search::to_nzb_file_name("Release A 2026 1080p");
-    let file_b = search::to_nzb_file_name("Release B 2026 1080p");
+    let file_a = infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p");
+    let file_b = infinidysk_forkapi::search::to_nzb_file_name("Release B 2026 1080p");
     let job_a = QueueEntry {
         id: JobId::new(),
         created_at: 1,
@@ -527,8 +529,8 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
     let (play, vfs, failover, _queue) =
         build(db.clone(), client(&server), format!("http://{indexer}")).await;
 
-    let file_a = search::to_nzb_file_name("Release A 2026 1080p");
-    let file_b = search::to_nzb_file_name("Release B 2026 1080p");
+    let file_a = infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p");
+    let file_b = infinidysk_forkapi::search::to_nzb_file_name("Release B 2026 1080p");
     let cand_a = candidate(
         "Release A 2026 1080p",
         &format!("http://{indexer}/a.nzb"),

@@ -13,6 +13,9 @@ axum = { workspace = true, features = ["json", "query", "tokio"] }
 infinidysk-db.workspace = true
 infinidysk-indexer.workspace = true
 infinidysk-profiles.workspace = true
+infinidysk-search.workspace = true
+futures-util.workspace = true
+httpdate.workspace = true
 jiff.workspace = true
 reqwest.workspace = true
 serde.workspace = true

@@ -38,7 +38,12 @@ async fn app() -> (Router, Arc<Warden>, Db) {
     let auth = Arc::new(Auth::load(db.clone(), Arc::clone(&config)).await.unwrap());
     let settings = config.read().await.settings().clone();
     let service = Arc::new(infinidysk::search::service_from_settings(&settings));
-    let ctx = Arc::new(AppForkContext::new(config, auth, service));
+    let ctx = Arc::new(AppForkContext::new(
+        config,
+        auth,
+        service,
+        Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
+    ));
     let warden = warden::build(db.clone(), ctx);
     (warden::router(Arc::clone(&warden)), warden, db)
 }

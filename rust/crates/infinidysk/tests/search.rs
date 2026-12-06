@@ -11,9 +11,11 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use infinidysk::auth::Auth;
 use infinidysk::config::ConfigStore;
-use infinidysk::search::{self, Search};
+use infinidysk::forkctx::AppForkContext;
+use infinidysk::search;
 use infinidysk_core::ItemId;
 use infinidysk_db::Db;
+use infinidysk_forkapi::search::Search;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -147,14 +149,18 @@ async fn build_app_with_state(indexer_url: &str, profiles_json: &str) -> (Router
     ));
     let auth = Arc::new(Auth::load(db, Arc::clone(&config)).await.unwrap());
     let settings = config.read().await.settings().clone();
-    let state = Arc::new(Search {
-        service: Arc::new(search::service_from_settings(&settings)),
+    let service = Arc::new(search::service_from_settings(&settings));
+    let ctx = Arc::new(AppForkContext::new(
         config,
         auth,
-        coalescer: Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
-        preferred_order: Arc::new(infinidysk_profiles::preferred::PreferredOrderStore::new()),
-    });
-    (search::router(Arc::clone(&state)), state)
+        Arc::clone(&service),
+        Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
+    ));
+    let state = infinidysk_forkapi::search::build_with_service(ctx, service);
+    (
+        infinidysk_forkapi::search::router(Arc::clone(&state)),
+        state,
+    )
 }
 
 const PROFILES: &str = r#"[{"token":"tok","name":"My Profile"}]"#;
