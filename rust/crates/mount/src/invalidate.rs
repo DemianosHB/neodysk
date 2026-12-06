@@ -583,6 +583,7 @@ mod tests {
             bufs: std::sync::Arc::new(Mutex::default()),
             order_span: 0,
             moved: Notify::new(),
+            read_failures: super::super::AtomicU64::new(0),
         });
         lock(&mount.handles).insert(1, Handle::File(open, attr));
         let mut writers = vec![fence.write().await];

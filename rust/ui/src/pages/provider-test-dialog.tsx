@@ -95,8 +95,8 @@ export function ProviderTestDialog({ target, onClose }: { target: TestTarget | n
           <DialogDescription>
             {tune
               ? "Sweeps port/security combos (SSL 563/443/993, plain 119) x connection counts (4/8/16/32, capped by the account) and then pipeline depths 1, 4, 8 and 16, 13 seconds per measurement; ports the provider does not support are skipped. Saves the fastest depth; the best combo is applied only when you choose Apply. Stops if playback starts."
-              : "Downloads test articles at the provider's saved settings: 5 seconds to warm up, then 20 measured. Stops if playback starts."}{" "}
-            The data counts against a provider's quota; a fast line can use several GB.
+              : "Downloads test articles at the provider’s saved settings: 5 seconds to warm up, then 20 measured. Stops if playback starts."}{" "}
+            The data counts against a provider’s quota; a fast line can use several GB.
           </DialogDescription>
         </DialogHeader>
         {tests.isError && <Failure error={tests.error} />}
