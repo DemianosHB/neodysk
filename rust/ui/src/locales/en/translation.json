@@ -18,6 +18,24 @@
     "set_by_environment": "Set by environment",
     "type_to_confirm": "Type <code>{{expected}}</code> to confirm"
   },
+  "explorer": {
+    "details": {
+      "contents_files_in_folders_one": "{{count, number}} file {{in_folders}}, {{size}}",
+      "contents_files_in_folders_other": "{{count, number}} files {{in_folders}}, {{size}}",
+      "contents_in_folders_one": "in {{count, number}} folder",
+      "contents_in_folders_other": "in {{count, number}} folders"
+    },
+    "remove": {
+      "links_break": "Library symlinks pointing at it through the mount will break.",
+      "no_files": "There are no files in this folder.",
+      "summary_one": "{{count, number}} file, {{size}}.",
+      "summary_other": "{{count, number}} files, {{size}}.",
+      "summary_files_in_folders_one": "{{count, number}} file {{in_folders}}, {{size}}.",
+      "summary_files_in_folders_other": "{{count, number}} files {{in_folders}}, {{size}}.",
+      "summary_in_folders_one": "in {{count, number}} folder",
+      "summary_in_folders_other": "in {{count, number}} folders"
+    }
+  },
   "health": {
     "check": {
       "damaged": "Broken container",
@@ -55,6 +73,11 @@
       "arr_issues_other": "{{count, number}} downloads need you in the Arr",
       "in_queue_one": "{{count, number}} in queue",
       "in_queue_other": "{{count, number}} in queue"
+    },
+    "language": {
+      "browser": "Same as the browser",
+      "label": "Language",
+      "not_saved": "This browser did not save the language. Allow this site to store data, or free up browser storage, and try again."
     },
     "main_nav": "Main",
     "menu": {
