@@ -215,36 +215,6 @@ export function MaintenancePanel({
         </div>
       </Field>
 
-      <Field
-        label="Unread downloads"
-        hint="Completed downloads in categories no Arr owns go, with their history entry, after nobody has read them for this many days. Reads over WebDAV or the mount count; health checks and imports do not. Library links are honored when library folders are set."
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <Switch
-            aria-label="Remove unread downloads"
-            checked={value.unread.enabled}
-            disabled={locked("maintenance.unread.enabled")}
-            onCheckedChange={(on) => onChange({ ...value, unread: { ...value.unread, enabled: on } })}
-          />
-          <span className="text-muted-foreground text-sm">Remove after nobody has read them for</span>
-          <Input
-            type="number"
-            aria-label="Days without a read"
-            className="w-24"
-            min={7}
-            max={365}
-            required
-            disabled={locked("maintenance.unread.days")}
-            value={value.unread.days}
-            onChange={(e) => {
-              const days = Number(e.target.value);
-              onChange({ ...value, unread: { ...value.unread, days: Number.isNaN(days) ? 0 : days } });
-            }}
-          />
-          <span className="text-muted-foreground text-sm">days</span>
-        </div>
-      </Field>
-
       <div className="space-y-3">
         <h3 className="font-medium">Jobs</h3>
         {(view.data?.jobs ?? []).map((j, i) =>
