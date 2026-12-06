@@ -26,8 +26,9 @@ GIT_COMMITTER_DATE="2026-11-27T12:00:00+00:00" git commit -q --allow-empty -m c2
 GIT_COMMITTER_DATE="2026-11-27T12:00:00+00:00" git tag -a -m t2 v2.1.0
 
 # Bodies mimic the PR template: a "Release note (plain language)" section per PR.
-# #12 and #54 qualify for v2.1.0; #55 is label-skipped, #56 says N/A, #57 has no section,
-# #60 merged after the v2.1.0 tag. mergedAt is deliberately unsorted (Z-suffixed like gh).
+# #12 and #54 qualify for v2.1.0; #55 is label-skipped, #56 says N/A, #58 says N/A with a
+# trailing explanation (the v2.2.0 case), #57 has no section, #60 merged after the v2.1.0
+# tag. mergedAt is deliberately unsorted (Z-suffixed like gh).
 cat > "$TMP/prs.json" <<'EOF'
 [
   {"number": 60, "title": "feat(api): merged after v2.1.0", "url": "https://github.com/DemianosHB/neodysk/pull/60", "mergedAt": "2026-11-28T00:00:00Z", "labels": [],
@@ -36,6 +37,8 @@ cat > "$TMP/prs.json" <<'EOF'
    "body": "### Release note (plain language)\n\nSkipped by label."},
   {"number": 56, "title": "fix(api): retryable 503", "url": "https://github.com/DemianosHB/neodysk/pull/56", "mergedAt": "2026-11-26T10:00:00Z", "labels": [],
    "body": "### Release note (plain language)\n\nN/A"},
+  {"number": 58, "title": "fix(deps): bump encoding_rs", "url": "https://github.com/DemianosHB/neodysk/pull/58", "mergedAt": "2026-11-26T11:00:00Z", "labels": [],
+   "body": "### Release note (plain language)\n\nN/A \u2014 internal dependency bump, no user-visible change."},
   {"number": 57, "title": "chore(ci): pin action", "url": "https://github.com/DemianosHB/neodysk/pull/57", "mergedAt": "2026-11-26T09:00:00Z", "labels": [],
    "body": "## Summary\n\nNo release-note section at all."},
   {"number": 54, "title": "fix(api): double-click on a play link", "url": "https://github.com/DemianosHB/neodysk/pull/54", "mergedAt": "2026-11-25T13:00:00Z", "labels": [{"name": "bug"}],

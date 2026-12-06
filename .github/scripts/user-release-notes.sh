@@ -5,7 +5,8 @@
 # one bullet per PR merged into rust during the tag's interval (previous v2* tag .. this
 # tag) whose body carries a "Release note (plain language)" section (see
 # .github/PULL_REQUEST_TEMPLATE.md). PRs labeled `release-notes: skip` and PRs whose note
-# is empty or "N/A" are left out; when no PR qualifies the output is empty.
+# is empty or starts with "N/A" (with or without a trailing explanation) are left out;
+# when no PR qualifies the output is empty.
 #
 # Reads the merged PRs as a JSON array on stdin, exactly as
 #   gh pr list --state merged --base rust --limit 1000 --json number,title,url,body,mergedAt,labels
@@ -61,7 +62,7 @@ notes="$(jq -s -r -j --arg repo "$repo" --arg tag "$tag" '
      | (($p.labels // []) | map(.name)) as $names
      | select(($names | index("release-notes: skip")) == null)
      | plain_note as $note
-     | select($note != null and (($note | test("(?i)^[-–— ]*(n/?a|none|tbd|-)[ ]*$")) | not))
+     | select($note != null and (($note | test("(?i)^[-–— ]*(n/?a|none|tbd|-)([ ]*([–—():.,].*)?)?[ ]*$")) | not))
      | {note: $note, number: $p.number, url: $p.url, mergedAt: $p.mergedAt}
    ] | sort_by(.mergedAt)) as $entries |
   if ($entries | length) == 0 then ""
