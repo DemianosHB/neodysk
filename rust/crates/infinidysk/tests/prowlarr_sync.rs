@@ -156,11 +156,13 @@ async fn build_app(
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
     let auth = Arc::new(Auth::load(db, Arc::clone(&config)).await.unwrap());
-    let search_state = search::build(Arc::clone(&config), Arc::clone(&auth)).await;
+    let settings = config.read().await.settings().clone();
+    let service = Arc::new(search::service_from_settings(&settings));
     let ctx = Arc::new(AppForkContext::new(
         Arc::clone(&config),
         Arc::clone(&auth),
-        Arc::clone(&search_state.service),
+        Arc::clone(&service),
+        Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
     ));
     let sync = prowlarr_sync::build(ctx);
     (prowlarr_sync::router(sync), config)
@@ -319,11 +321,13 @@ async fn prowlarr_sync_reports_unconfigured_without_network() {
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
     let auth = Arc::new(Auth::load(db, Arc::clone(&config)).await.unwrap());
-    let search_state = search::build(Arc::clone(&config), Arc::clone(&auth)).await;
+    let settings = config.read().await.settings().clone();
+    let service = Arc::new(search::service_from_settings(&settings));
     let ctx = Arc::new(AppForkContext::new(
         Arc::clone(&config),
         Arc::clone(&auth),
-        Arc::clone(&search_state.service),
+        Arc::clone(&service),
+        Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
     ));
     let sync = prowlarr_sync::build(ctx);
     let app = prowlarr_sync::router(sync);

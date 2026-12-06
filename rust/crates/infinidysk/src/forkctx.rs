@@ -10,16 +10,18 @@ use std::sync::Arc;
 
 use axum::http::{Extensions, HeaderMap};
 use infinidysk_forkapi::{
-    BoxFuture, CommitOk, CommitSync, ForkContext, ProwlarrSnapshot, SyncFailure, SyncStatus,
-    WardenView,
+    BoxFuture, CommitOk, CommitSync, ForkContext, NzbFetchError, NzbFetchRequest, ProwlarrSnapshot,
+    SearchView, SyncFailure, SyncStatus, WardenView,
 };
 use infinidysk_indexer::sync;
-use infinidysk_profiles::SearchService;
+use infinidysk_profiles::{SearchService, SearchSettings};
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use crate::auth::Auth;
 use crate::config::{ConfigStore, MASK, ProwlarrSyncStatus, Settings};
+use crate::nzb_fetch::{FetchError, NzbFetchCoalescer};
 
 const INDEXERS_INSTANCES: [&str; 2] = ["indexers", "indexers"];
 const PROFILES_INSTANCES: [&str; 2] = ["profiles", "profiles"];
@@ -31,6 +33,7 @@ pub struct AppForkContext {
     config: Arc<RwLock<ConfigStore>>,
     auth: Arc<Auth>,
     search: Arc<SearchService>,
+    nzb_coalescer: Arc<NzbFetchCoalescer>,
 }
 
 impl AppForkContext {
@@ -39,11 +42,13 @@ impl AppForkContext {
         config: Arc<RwLock<ConfigStore>>,
         auth: Arc<Auth>,
         search: Arc<SearchService>,
+        nzb_coalescer: Arc<NzbFetchCoalescer>,
     ) -> Self {
         Self {
             config,
             auth,
             search,
+            nzb_coalescer,
         }
     }
 }
@@ -260,6 +265,57 @@ impl ForkContext for AppForkContext {
             );
             drop(store);
             payload
+        })
+    }
+
+    fn search_view(&self) -> BoxFuture<'_, SearchView> {
+        let config = Arc::clone(&self.config);
+        Box::pin(async move {
+            let store = config.read().await;
+            let s = store.settings();
+            let view = SearchView {
+                indexers: s.indexers.clone(),
+                search_user_agent: s.search.search_user_agent.clone(),
+                public_url: s.network.public_url.clone(),
+            };
+            drop(store);
+            view
+        })
+    }
+
+    fn search_settings_snapshot(&self) -> BoxFuture<'_, SearchSettings> {
+        let config = Arc::clone(&self.config);
+        Box::pin(async move {
+            let store = config.read().await;
+            let snap = crate::search::search_settings(store.settings());
+            drop(store);
+            snap
+        })
+    }
+
+    fn boot_search_service(&self) -> BoxFuture<'_, SearchService> {
+        let config = Arc::clone(&self.config);
+        Box::pin(async move {
+            let store = config.read().await;
+            let service = crate::search::service_from_settings(store.settings());
+            drop(store);
+            service
+        })
+    }
+
+    fn nzb_fetch(
+        &self,
+        req: NzbFetchRequest,
+        ct: CancellationToken,
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, NzbFetchError>> {
+        let coalescer = Arc::clone(&self.nzb_coalescer);
+        Box::pin(async move {
+            crate::search::fetch_nzb(&coalescer, &req, &ct)
+                .await
+                .map_err(|e| match e {
+                    FetchError::Cancelled => NzbFetchError::Cancelled,
+                    FetchError::Failed => NzbFetchError::Failed,
+                })
         })
     }
 }

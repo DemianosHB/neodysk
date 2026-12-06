@@ -227,7 +227,7 @@ impl Failover {
             entry
                 .candidates
                 .iter()
-                .find(|c| crate::search::to_nzb_file_name(&c.title) == file_name)
+                .find(|c| infinidysk_forkapi::search::to_nzb_file_name(&c.title) == file_name)
                 .map_or_default(|c| c.nzb_url.clone())
         });
         let tried = {

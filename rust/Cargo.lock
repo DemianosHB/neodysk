@@ -1659,9 +1659,12 @@ name = "infinidysk-forkapi"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "futures-util",
+ "httpdate",
  "infinidysk-db",
  "infinidysk-indexer",
  "infinidysk-profiles",
+ "infinidysk-search",
  "jiff 1.0.3",
  "reqwest",
  "serde",

@@ -14,11 +14,15 @@ use std::pin::Pin;
 
 use axum::http::{Extensions, HeaderMap};
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use infinidysk_indexer::ProwlarrIndexer;
+use infinidysk_indexer::models::IndexerConfig;
 use infinidysk_indexer::sync::MergeResult;
+use infinidysk_profiles::{SearchService, SearchSettings};
 
 pub mod prowlarr_sync;
+pub mod search;
 pub mod warden;
 pub mod watchdog;
 
@@ -66,6 +70,47 @@ pub trait ForkContext: Send + Sync + 'static {
 
     /// Masked indexer config JSON and profile config JSON for the sync POST response.
     fn sync_payload_json(&self) -> BoxFuture<'_, (String, String)>;
+
+    /// Settings slice the search routes read (indexers, default search UA, public URL).
+    fn search_view(&self) -> BoxFuture<'_, SearchView>;
+
+    /// Current [`SearchSettings`] snapshot for the search service.
+    fn search_settings_snapshot(&self) -> BoxFuture<'_, SearchSettings>;
+
+    /// The boot search service built from the current settings (with no hooks).
+    fn boot_search_service(&self) -> BoxFuture<'_, SearchService>;
+
+    /// Coalesced, bounded NZB fetch from a source indexer (v1 `NzbProxyController.Get`).
+    /// `Ok(None)` means the source failed to return the NZB.
+    fn nzb_fetch(
+        &self,
+        req: NzbFetchRequest,
+        ct: CancellationToken,
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, NzbFetchError>>;
+}
+
+/// Settings slice the search routes read.
+#[derive(Clone, Debug)]
+pub struct SearchView {
+    pub indexers: IndexerConfig,
+    pub search_user_agent: String,
+    pub public_url: String,
+}
+
+/// Input to [`ForkContext::nzb_fetch`].
+#[derive(Clone, Debug)]
+pub struct NzbFetchRequest {
+    pub url: String,
+    pub proxy_url: String,
+    pub user_agent: String,
+    pub skip_tls_verification: bool,
+}
+
+/// NZB fetch failure; mirrors the binary's `nzb_fetch::FetchError`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NzbFetchError {
+    Cancelled,
+    Failed,
 }
 
 /// Settings slice the warden module reads.

@@ -698,6 +698,7 @@ pub async fn serve(
             Arc::clone(&config),
             Arc::clone(&auth),
             Arc::clone(&search_service),
+            Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
         ));
     // Phase 3: Warden dead-list + preflight orchestrator, wired as search hooks.
     let warden = infinidysk_forkapi::warden::build(db.clone(), Arc::clone(&fork_ctx));
@@ -743,8 +744,10 @@ pub async fn serve(
         });
         search_service.install_warmer(Some(warmer));
     }
-    let search =
-        crate::search::build_with_service(Arc::clone(&config), Arc::clone(&auth), search_service);
+    let search = infinidysk_forkapi::search::build_with_service(
+        Arc::clone(&fork_ctx),
+        Arc::clone(&search_service),
+    );
     // Phase 3: Watchtower service (list sources -> wanted items -> resolve/keep-fresh).
     let watchtower = crate::watchtower::build(
         db.clone(),
@@ -988,7 +991,7 @@ pub async fn serve(
     let hooks = crate::arr::router(Arc::clone(&admin.arr));
     let adoption = Arc::new(crate::upgrade::WebDavAdoption::load(Arc::clone(&admin)).await);
     let app = sab::router(Arc::new(sab))
-        .merge(crate::search::router(Arc::clone(&search)))
+        .merge(infinidysk_forkapi::search::router(Arc::clone(&search)))
         .merge(crate::play::router(Arc::clone(&play)))
         .merge(infinidysk_forkapi::prowlarr_sync::router(prowlarr_sync))
         .merge(infinidysk_forkapi::warden::router(warden))

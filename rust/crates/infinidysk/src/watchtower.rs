@@ -51,7 +51,8 @@ use crate::auth::Auth;
 use crate::config::{ConfigStore, Settings};
 use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES};
 use crate::preflight::{Orchestrator, Verdict};
-use crate::search::{self, Search};
+use crate::search;
+use infinidysk_forkapi::search::Search;
 use infinidysk_forkapi::warden::Warden;
 
 /// v1 `WatchtowerService.CycleInterval`.
@@ -4154,17 +4155,18 @@ mod tests {
         let service = Arc::new(crate::search::service_from_settings(
             config.read().await.settings(),
         ));
-        let search = crate::search::build_with_service(
-            Arc::clone(&config),
-            Arc::clone(&auth),
+        let fork_ctx: Arc<dyn infinidysk_forkapi::ForkContext> =
+            Arc::new(crate::forkctx::AppForkContext::new(
+                Arc::clone(&config),
+                Arc::clone(&auth),
+                Arc::clone(&service),
+                Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
+            ));
+        let search = infinidysk_forkapi::search::build_with_service(
+            Arc::clone(&fork_ctx),
             Arc::clone(&service),
         );
-        let warden_ctx = Arc::new(crate::forkctx::AppForkContext::new(
-            Arc::clone(&config),
-            Arc::clone(&auth),
-            Arc::clone(&service),
-        ));
-        let warden = infinidysk_forkapi::warden::build(db.clone(), warden_ctx);
+        let warden = infinidysk_forkapi::warden::build(db.clone(), fork_ctx);
         let preflight = crate::preflight::Orchestrator::new(crate::preflight::Parts {
             config: Arc::clone(&config),
             cache: Arc::new(crate::preflight::PreflightCache::new()),
