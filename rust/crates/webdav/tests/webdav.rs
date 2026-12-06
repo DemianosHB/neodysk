@@ -14,11 +14,11 @@ use http_body_util::BodyExt;
 use infinidysk_core::{
     BlobId, FileMeta, ItemId, ItemKind, JobId, NzbFile, Segment, Segments, blob,
 };
-use infinidysk_db::{Db, HistoryEntry, Item, JobStatus};
+use infinidysk_db::{Db, HistoryEntry, Item, JobStatus, ProbeAttempt, ProbeOutcome};
 use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_queue::Queue;
 use infinidysk_stream::Budget;
-use infinidysk_testkit::{LoopbackServer, post};
+use infinidysk_testkit::{LoopbackServer, SAMPLE_SRT, post, sample_media_info, sample_mkv};
 use infinidysk_vfs::Vfs;
 use infinidysk_webdav::{Access, Auth, WebDav, router, sign_view, strm_key};
 use sha2::{Digest as _, Sha256};
@@ -848,4 +848,105 @@ async fn deep_propfind_outlives_the_history_row() {
         xml.contains("<D:href>/content/tv/my%20job/nested/a%20%26%20b</D:href>"),
         "{xml}"
     );
+}
+
+#[tokio::test]
+async fn embedded_subtitles_are_listed_and_streamed_as_virtual_files() {
+    let data = sample_mkv();
+    let (_server, app, file, _, vfs, _) = setup(&data).await;
+    let db = vfs.db();
+    db.request_media_probe(file.id, 1).await.unwrap();
+    db.finish_media_probe(
+        file.id,
+        1,
+        &ProbeAttempt {
+            at: 2,
+            outcome: ProbeOutcome::Discovered,
+            reason: None,
+            info: Some(&sample_media_info()),
+        },
+    )
+    .await
+    .unwrap();
+    let auth = [("authorization", BASIC)];
+
+    // PROPFIND on the job folder lists the virtual subtitle files next to the video.
+    let job = "/content/tv/my%20job";
+    let r = send(
+        &app,
+        "PROPFIND",
+        job,
+        &[auth[0], ("depth", "1")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::MULTI_STATUS);
+    let xml = String::from_utf8(body(r).await).unwrap();
+    assert!(
+        xml.contains("/content/tv/my%20job/a.de.srt</D:href>"),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("/content/tv/my%20job/a.en.ass</D:href>"),
+        "{xml}"
+    );
+
+    // GET over WebDAV streams the extracted SRT without the video bytes.
+    let r = send(
+        &app,
+        "GET",
+        "/content/tv/my%20job/a.de.srt",
+        &auth,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        r.headers()["content-type"].to_str().unwrap(),
+        "application/x-subrip"
+    );
+    assert_eq!(body(r).await, SAMPLE_SRT.as_bytes());
+
+    // The same through a signed /view URL, the form the addon's subtitles resource uses.
+    let r = send(
+        &app,
+        "GET",
+        "/view/content/tv/my%20job/a.de.srt?downloadKey=key",
+        &[],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(body(r).await, SAMPLE_SRT.as_bytes());
+
+    // Unknown virtual names and disabled subtitles resolve to nothing.
+    let r = send(
+        &app,
+        "GET",
+        "/content/tv/my%20job/a.fr.srt",
+        &auth,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    vfs.set_subtitles(false);
+    let r = send(
+        &app,
+        "GET",
+        "/content/tv/my%20job/a.de.srt",
+        &auth,
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = send(
+        &app,
+        "PROPFIND",
+        job,
+        &[auth[0], ("depth", "1")],
+        Vec::new(),
+    )
+    .await;
+    let xml = String::from_utf8(body(r).await).unwrap();
+    assert!(!xml.contains("a.de.srt"), "{xml}");
 }

@@ -4,10 +4,12 @@
 pub mod blob;
 pub mod crypt;
 pub mod gate;
+pub mod matroska;
 pub mod media;
 mod meta;
 pub mod name;
 pub mod repair;
+pub mod subs;
 pub mod trace;
 pub mod wait;
 

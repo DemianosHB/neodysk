@@ -27,6 +27,8 @@ pub enum Reader {
     Crypt(Box<CryptReader>),
     Decode(Box<DecodeReader>),
     Live(Box<crate::live::LiveReader>),
+    /// One embedded subtitle track extracted on the fly from a Matroska/WebM parent (#192).
+    Subtitles(Box<SubtitlesReader>),
 }
 
 impl Reader {
@@ -356,7 +358,7 @@ impl Reader {
 
     pub(crate) fn with_access(self, access: Access) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
             Self::Segments(r) => Self::Segments(r.with_access(access)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_access(access);
@@ -377,7 +379,7 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_gaps(self, gaps: Arc<Gaps>) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
             Self::Segments(r) => Self::Segments(r.with_gaps(gaps)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_gaps(gaps);
@@ -398,7 +400,7 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_item(self, item: impl std::fmt::Display + Copy) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
             Self::Segments(r) => Self::Segments(r.with_item(item)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_item(item);
@@ -419,7 +421,7 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_watch(self, watch: Arc<Watch>) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
             Self::Segments(r) => Self::Segments(r.with_watch(watch)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_watch(watch);
@@ -440,7 +442,7 @@ impl Reader {
     #[must_use]
     pub(crate) fn into_strict(self) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
             Self::Segments(r) => Self::Segments(r.with_strict()),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_strict();
@@ -460,7 +462,7 @@ impl Reader {
     /// The caller reads no further than `end`, so read-ahead stops there.
     pub fn set_end(&mut self, end: u64) {
         match self {
-            Self::Memory(_) => {}
+            Self::Memory(_) | Self::Subtitles(_) => {}
             Self::Live(r) => r.set_end(end),
             Self::Segments(r) => r.set_end(end),
             Self::Parts(r) => r.set_end(end),
@@ -485,6 +487,7 @@ impl AsyncRead for Reader {
             Self::Crypt(r) => Pin::new(r).poll_read(cx, buf),
             Self::Decode(r) => Pin::new(r).poll_read(cx, buf),
             Self::Live(r) => Pin::new(r).poll_read(cx, buf),
+            Self::Subtitles(r) => Pin::new(r.as_mut()).poll_read(cx, buf),
         }
     }
 }
@@ -498,6 +501,7 @@ impl AsyncSeek for Reader {
             Self::Crypt(r) => Pin::new(r).start_seek(position),
             Self::Decode(r) => Pin::new(r).start_seek(position),
             Self::Live(r) => Pin::new(r).start_seek(position),
+            Self::Subtitles(r) => Pin::new(r.as_mut()).start_seek(position),
         }
     }
 
@@ -509,6 +513,7 @@ impl AsyncSeek for Reader {
             Self::Crypt(r) => Pin::new(r).poll_complete(cx),
             Self::Decode(r) => Pin::new(r).poll_complete(cx),
             Self::Live(r) => Pin::new(r).poll_complete(cx),
+            Self::Subtitles(r) => Pin::new(r.as_mut()).poll_complete(cx),
         }
     }
 }
@@ -1314,6 +1319,82 @@ impl AsyncSeek for DecodeReader {
             self.seek_to = None;
         }
         Poll::Ready(Ok(self.pos))
+    }
+}
+
+/// Streams one embedded subtitle track out of a Matroska/WebM parent reader: parses the
+/// EBML elements on the fly and serves only the chosen track's payload, in its original
+/// text format (#192). Not seekable; the parent's bytes are consumed in order.
+pub struct SubtitlesReader {
+    inner: Reader,
+    extractor: infinidysk_core::matroska::Extractor,
+    out: std::collections::VecDeque<u8>,
+    done: bool,
+}
+
+impl SubtitlesReader {
+    /// Extracts the `ordinal`-th subtitle track of the parent stream.
+    #[must_use]
+    pub fn new(inner: Reader, ordinal: usize) -> Self {
+        Self {
+            inner,
+            extractor: infinidysk_core::matroska::Extractor::new(ordinal),
+            out: std::collections::VecDeque::new(),
+            done: false,
+        }
+    }
+}
+
+impl AsyncRead for SubtitlesReader {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        loop {
+            if !this.out.is_empty() {
+                let n = buf.remaining().min(this.out.len());
+                let (head, _) = this.out.as_slices();
+                let n = n.min(head.len());
+                buf.put_slice(&head[..n]);
+                this.out.drain(..n);
+                return Poll::Ready(Ok(()));
+            }
+            if this.done {
+                return Poll::Ready(Ok(()));
+            }
+            let mut tmp = [0u8; 16 * 1024];
+            let mut chunk = ReadBuf::new(&mut tmp);
+            match Pin::new(&mut this.inner).poll_read(cx, &mut chunk) {
+                Poll::Ready(Ok(())) => {
+                    let filled = chunk.filled().to_vec();
+                    if filled.is_empty() {
+                        this.done = true;
+                        this.out.extend(this.extractor.finish());
+                    } else {
+                        this.out.extend(this.extractor.push(&filled));
+                    }
+                }
+                other => return other,
+            }
+        }
+    }
+}
+
+impl AsyncSeek for SubtitlesReader {
+    fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
+        match position {
+            SeekFrom::Current(0) => Ok(()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a subtitle stream is not seekable",
+            )),
+        }
+    }
+
+    fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        Poll::Ready(Ok(0))
     }
 }
 

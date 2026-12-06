@@ -32,6 +32,7 @@ pub mod repair;
 pub mod repair_jobs;
 pub mod replacements;
 pub mod resolution;
+pub mod subs;
 pub mod transfer;
 pub mod warden;
 pub mod watchdog;
@@ -5264,6 +5265,13 @@ pub struct ProbeAttempt<'a> {
 }
 
 #[derive(sqlx::FromRow)]
+struct MediaProbeIdRow {
+    item_id: Uuid,
+    #[sqlx(flatten)]
+    probe: MediaProbeRow,
+}
+
+#[derive(sqlx::FromRow)]
 struct MediaProbeRow {
     requested_at: Option<i64>,
     attempted_at: Option<i64>,
@@ -5321,6 +5329,37 @@ impl Db {
             .map(MediaProbe::try_from)
             .transpose()?
             .unwrap_or_default())
+    }
+
+    /// The media analysis states of `ids`; items never analyzed are absent.
+    pub async fn media_probes(
+        &self,
+        ids: &[ItemId],
+    ) -> Result<std::collections::HashMap<ItemId, MediaProbe>, Error> {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let placeholders = (1..=ids.len())
+            .map(|i| format!("${i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT item_id, requested_at, attempted_at, outcome, reason, info, info_at, \
+             defect_offset, defect_size, defect_seen_at, defect_source, structural_hold \
+             FROM media_probes WHERE item_id IN ({placeholders})"
+        );
+        let rows: Vec<MediaProbeIdRow> = on!(self, pool => {
+            let mut query = sqlx::query_as::<_, MediaProbeIdRow>(
+                sqlx::AssertSqlSafe(sql.as_str()),
+            );
+            for id in ids {
+                query = query.bind(id.0);
+            }
+            query.fetch_all(pool).await?
+        });
+        rows.into_iter()
+            .map(|row| Ok((ItemId(row.item_id), MediaProbe::try_from(row.probe)?)))
+            .collect()
     }
 
     /// Asks for an analysis of `id`; a pending request keeps its place. `false` if the

@@ -450,6 +450,7 @@ pub async fn serve(
         vfs
     });
     vfs.set_gap_tolerance(settings.health.degraded_tolerance);
+    vfs.set_subtitles(settings.library.subtitles);
     vfs.set_geometry_ttl(Duration::from_secs(u64::from(
         settings.play.geometry_cache_ttl_seconds(),
     )));
@@ -1296,6 +1297,7 @@ impl Live {
         self.dav
             .vfs
             .set_gap_tolerance(settings.health.degraded_tolerance);
+        self.dav.vfs.set_subtitles(settings.library.subtitles);
         self.dav.vfs.set_geometry_ttl(Duration::from_secs(u64::from(
             settings.play.geometry_cache_ttl_seconds(),
         )));

@@ -647,11 +647,16 @@ fn response(xml: &mut String, href: &str, node: &Node) {
              <D:getcontentlength>0</D:getcontentlength><D:iscollection>1</D:iscollection>",
         );
     } else {
+        // A virtual subtitle file's size is unknown until its track is extracted, so its
+        // length is left out; PROPFIND makes it optional.
+        let length = match node.size_opt() {
+            Some(size) => format!("<D:getcontentlength>{size}</D:getcontentlength>"),
+            None => String::new(),
+        };
         let _ = write!(
             xml,
-            "<D:resourcetype/><D:getcontentlength>{}</D:getcontentlength>\
+            "<D:resourcetype/>{length}\
              <D:getcontenttype>{}</D:getcontenttype><D:iscollection>0</D:iscollection>",
-            node.size(),
             content_type(&name),
         );
     }
@@ -727,35 +732,46 @@ async fn get(
     if node.kind() == Kind::Dir {
         return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, ALLOW)]).into_response();
     }
-    let size = node.size();
+    let size = node.size_opt();
     let mut out = HeaderMap::new();
     let name = display_name(node);
     out.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(content_type(&name)),
     );
-    out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if size.is_some() {
+        out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    }
     if let Ok(modified) = HeaderValue::try_from(http_date(node.modified())) {
         out.insert(header::LAST_MODIFIED, modified);
     }
     if head {
-        out.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+        if let Some(size) = size {
+            out.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+        }
         return (StatusCode::OK, out).into_response();
     }
-    let (status, start, end) = match range(headers, size) {
-        Ok(None) => (StatusCode::OK, 0, size),
-        Ok(Some((start, end))) => {
-            if let Ok(value) = HeaderValue::try_from(format!("bytes {start}-{}/{size}", end - 1)) {
-                out.insert(header::CONTENT_RANGE, value);
+    // A size-unknown node (a virtual subtitle file) is served whole and chunked; ranges
+    // need a known length.
+    let (status, start, end) = match size {
+        None => (StatusCode::OK, 0, u64::MAX),
+        Some(size) => match range(headers, size) {
+            Ok(None) => (StatusCode::OK, 0, size),
+            Ok(Some((start, end))) => {
+                if let Ok(value) =
+                    HeaderValue::try_from(format!("bytes {start}-{}/{size}", end - 1))
+                {
+                    out.insert(header::CONTENT_RANGE, value);
+                }
+                (StatusCode::PARTIAL_CONTENT, start, end)
             }
-            (StatusCode::PARTIAL_CONTENT, start, end)
-        }
-        Err(()) => {
-            if let Ok(value) = HeaderValue::try_from(format!("bytes */{size}")) {
-                out.insert(header::CONTENT_RANGE, value);
+            Err(()) => {
+                if let Ok(value) = HeaderValue::try_from(format!("bytes */{size}")) {
+                    out.insert(header::CONTENT_RANGE, value);
+                }
+                return (StatusCode::RANGE_NOT_SATISFIABLE, out).into_response();
             }
-            return (StatusCode::RANGE_NOT_SATISFIABLE, out).into_response();
-        }
+        },
     };
     let origin = Origin {
         delivery: Delivery::WebDav,
@@ -774,7 +790,9 @@ async fn get(
         tracing::warn!(reason = %error, "webdav seek failed");
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
-    out.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
+    if end != u64::MAX {
+        out.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
+    }
     // The first chunk is read before the status line, so providers that cannot serve it
     // yield a retryable 503 instead of a body cut short. Missing articles never fail
     // here: they are zero-filled and reported to health.

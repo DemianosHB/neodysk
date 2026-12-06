@@ -4,9 +4,11 @@
 //! Dev-dependency only. Never link this into the product binary.
 
 mod corpus;
+mod matroska;
 mod postgres;
 mod server;
 
 pub use corpus::{Article, Corpus, placed, post};
+pub use matroska::{SAMPLE_SRT, sample_media_info, sample_mkv};
 pub use postgres::{FakePostgres, Login};
 pub use server::{Impairment, LoopbackServer};
