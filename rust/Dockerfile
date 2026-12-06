@@ -60,11 +60,11 @@ COPY licenses/unrar-rs-LICENSE /usr/share/doc/infinidysk/unrar-rs-LICENSE
 # Declared after the layers above so a new commit does not rebuild them.
 ARG COMMIT=""
 ARG VERSION=""
-LABEL org.opencontainers.image.title="infinidysk" \
+LABEL org.opencontainers.image.title="neodysk" \
       org.opencontainers.image.description="Usenet-backed virtual filesystem with a SABnzbd-compatible API, FUSE and WebDAV" \
-      org.opencontainers.image.source="https://github.com/infinidysk/infinidysk" \
-      org.opencontainers.image.url="https://www.infinidysk.com/" \
-      org.opencontainers.image.documentation="https://www.infinidysk.com/v2/" \
+      org.opencontainers.image.source="https://github.com/DemianosHB/neodysk" \
+      org.opencontainers.image.url="https://github.com/DemianosHB/neodysk" \
+      org.opencontainers.image.documentation="https://github.com/DemianosHB/neodysk/wiki" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.revision="$COMMIT" \
       org.opencontainers.image.version="$VERSION"
