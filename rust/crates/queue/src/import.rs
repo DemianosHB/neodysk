@@ -306,6 +306,12 @@ fn missing(name: &str) -> Error {
     ))
 }
 
+fn misplaced(name: &str) -> Error {
+    Error::Missing(format!(
+        "{name}: no provider has a segment posted where the layout puts it"
+    ))
+}
+
 fn lacks(name: &str) -> Error {
     Error::Missing(format!("{name}: the NZB lacks segments of this file"))
 }
@@ -359,6 +365,15 @@ struct Chain {
     skip: u64,
 }
 
+/// What a job keeps of an article body: the whole decoded body and where yEnc places it in
+/// its posted file. An id listed twice can name another part on another provider, so a body
+/// serves only this place.
+struct Held {
+    /// Where yEnc places the body in its posted file.
+    offset: u64,
+    data: Bytes,
+}
+
 /// One import's access to the providers. A request's budget slot is the download permit
 /// its transport ticket carries, so a cancelled attempt's draining requests keep their
 /// slots and count against the next attempt.
@@ -376,7 +391,7 @@ struct Job {
     workload: Workload,
     /// Validated bodies by message-id: first and last segments and archive headers, read
     /// again by later steps.
-    bodies: Mutex<HashMap<String, Bytes>>,
+    bodies: Mutex<HashMap<String, Held>>,
     /// Archive password from the NZB name or its metadata.
     password: Option<String>,
     /// Keys derived from `password`, once per KDF: volumes of a set share one salt.
@@ -392,7 +407,7 @@ impl Job {
         names::is_blocked(name, &self.blocklist)
     }
 
-    fn bodies(&self) -> MutexGuard<'_, HashMap<String, Bytes>> {
+    fn bodies(&self) -> MutexGuard<'_, HashMap<String, Held>> {
         self.bodies.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -441,7 +456,11 @@ impl Articles for Job {
 
     fn body<'a>(&'a self, id: &'a str, expect: Option<Expect>) -> ArticleFuture<'a, Bytes> {
         Box::pin(async move {
-            let cached = self.bodies().get(id).cloned();
+            let cached = self
+                .bodies()
+                .get(id)
+                .filter(|held| expect.is_none_or(|e| e.admits(held.offset, held.data.len() as u64)))
+                .map(|held| held.data.clone());
             if let Some(data) = &cached
                 && !self
                     .client
@@ -1154,7 +1173,8 @@ fn proof(
 /// and the file size give every offset; the last segment's yEnc header confirms it. Some
 /// posters write a wrong `=ybegin size=` but right offsets: a last segment ending past it
 /// counts when the file is a RAR volume or matches its PAR2 length. `gap`: the NZB skips
-/// part numbers.
+/// part numbers. A file listing an article twice is measured: the extra entry can stand
+/// where a part is lacking while the count and both ends still fit.
 async fn layout(
     job: &Arc<Job>,
     name: String,
@@ -1172,10 +1192,28 @@ async fn layout(
         .filter(|&last| first.offset == 0 && last > 0 && last <= part);
     let proven = proof.as_ref().map(|p| p.file_length);
     let complete = |end: u64| end == total || proven == Some(end) || (archive && end > total);
-    // Known short: measuring it would download every segment only to fail.
-    let mut short = gap || first.total.is_some_and(|t| u64::from(t) > n);
     let head = ids[0].clone();
     let tail = usize::try_from(n - 1).expect("segment count came from a Vec");
+    // The listing is then not the posted order, and only decoded offsets can place it.
+    // For a RAR volume or a file PAR2 sizes, the last article is still read first: it can
+    // show the posted size and part count wrong.
+    let repeated = {
+        let mut seen = HashSet::with_capacity(ids.len());
+        !ids.iter().all(|id| seen.insert(id.as_str()))
+    };
+    if repeated {
+        tracing::debug!(
+            file = name,
+            segments = n,
+            reason = "the NZB lists the same article more than once",
+            "not trusting the listed order"
+        );
+    }
+    // Known short: measuring it would download every segment only to fail. A gap in the
+    // part numbers proves nothing for a repeated listing: its numbers are not the posted
+    // order, and the repeated id can hold the skipped part on another provider.
+    let gap = gap && !repeated;
+    let mut short = gap || first.total.is_some_and(|t| u64::from(t) > n);
     let uniform = |ids: Vec<String>, last: u64| -> Vec<(String, u64)> {
         ids.into_iter()
             .zip(1..)
@@ -1190,26 +1228,30 @@ async fn layout(
             ids.into_iter().map(|id| (id, last)).collect()
         }
         // No expected offset: a wrong part must reach `measure`, not look missing.
-        _ if n > 1 && first.offset == 0 && (last.is_some() || archive || proven.is_some()) => {
+        _ if n > 1
+            && first.offset == 0
+            && (archive || proven.is_some() || (last.is_some() && !repeated)) =>
+        {
             match (last, fetch(job, &ids[tail], None).await?) {
                 (Some(last), Some(b))
-                    if b.offset == part * (n - 1) && b.data.len() as u64 == last =>
+                    if !repeated && b.offset == part * (n - 1) && b.data.len() as u64 == last =>
                 {
-                    cached.push((ids[tail].clone(), b.data));
+                    cached.push((ids[tail].clone(), b.offset, b.data));
                     trusted = true;
                     uniform(ids, last)
                 }
                 // The STAT check confirms the miss and drops the file.
-                (Some(last), None) => uniform(ids, last),
+                (Some(last), None) if !repeated => uniform(ids, last),
                 (_, Some(b))
-                    if b.offset == part * (n - 1)
+                    if !repeated
+                        && b.offset == part * (n - 1)
                         && (1..=part).contains(&(b.data.len() as u64))
                         && b.offset + b.data.len() as u64 > total
                         && complete(b.offset + b.data.len() as u64) =>
                 {
                     tracing::debug!(file = name, claimed = total, "posted size disproved");
                     let last = b.data.len() as u64;
-                    cached.push((ids[tail].clone(), b.data));
+                    cached.push((ids[tail].clone(), b.offset, b.data));
                     trusted = true;
                     uniform(ids, last)
                 }
@@ -1225,8 +1267,15 @@ async fn layout(
         }
         _ => measure(job, &name, &ids, complete, short).await?,
     };
-    cached.push((head, first.data));
-    job.bodies().extend(cached);
+    cached.push((head, first.offset, first.data));
+    job.bodies().extend(
+        cached
+            .into_iter()
+            .map(|(id, offset, data)| (id, Held { offset, data })),
+    );
+    // A repeated listing is always measured: each place is a decoded offset. Untrusted, a
+    // read would play a copy posted elsewhere, and an id listed twice has one there.
+    let trusted = trusted || repeated;
     let end = sizes.iter().map(|&(_, size)| size).sum();
     let segments: Vec<Segment> = sizes
         .into_iter()
@@ -1321,8 +1370,13 @@ async fn measure(
         // end nothing is asked unless an unused entry reaches past it.
         if found.is_none() && (!complete(end) || beyond(&unused, end)) {
             let mut spare = true;
+            // An id listed twice names one article: asked once here.
+            let mut asked = HashSet::new();
             for (i, offset, _) in listed() {
                 if alone(offset) && !std::mem::take(&mut spare) {
+                    continue;
+                }
+                if !asked.insert(ids[i].as_str()) {
                     continue;
                 }
                 if let Some(len) = copy_at(job, &ids[i], end).await? {
@@ -1550,9 +1604,9 @@ impl Volume {
                 if next > range.start && at < range.end {
                     let from = range.start.max(at) - at;
                     let to = range.end.min(next) - at;
-                    let begin = part.segments.sizes_trusted.then_some(at);
+                    let trusted = part.segments.sizes_trusted;
                     out.extend(
-                        self.segment(job, segment, begin, part.proof.as_ref(), from..to)
+                        self.segment(job, segment, at, trusted, part.proof.as_ref(), from..to)
                             .await?,
                     );
                 }
@@ -1565,12 +1619,13 @@ impl Volume {
         Ok(out)
     }
 
-    /// Bytes `range` of one segment's body, fetched once per job.
+    /// Bytes `range` of one segment's body posted at `at`, fetched once per job.
     async fn segment(
         &self,
         job: &Job,
         segment: &Segment,
-        begin: Option<u64>,
+        at: u64,
+        trusted: bool,
         proof: Option<&Par2Proof>,
         range: Range<u64>,
     ) -> Result<Vec<u8>, Error> {
@@ -1579,7 +1634,14 @@ impl Volume {
                 ..usize::try_from(range.end).expect("within a segment in memory");
             data[r].to_vec()
         };
-        let cached = !segment.id.is_empty() && job.bodies().contains_key(&segment.id);
+        // A body posted elsewhere is never the bytes this place needs, trusted sizes or
+        // not: an id listed twice can name another part on another provider in each place.
+        let begin = (trusted || !segment.id.is_empty()).then_some(at);
+        let cached = !segment.id.is_empty()
+            && job
+                .bodies()
+                .get(&segment.id)
+                .is_some_and(|held| held.offset == at);
         let data = if job.inspected() && !cached && !segment.id.is_empty() {
             fetch(job, &segment.id, begin)
                 .await?
@@ -1596,8 +1658,19 @@ impl Volume {
                     infinidysk_nntp::Error::CrcMismatch { .. }
                     | infinidysk_nntp::Error::Yenc(_)
                     | infinidysk_nntp::Error::TooLarge
-                    | infinidysk_nntp::Error::InvalidArgument(_)
-                    | infinidysk_nntp::Error::Placement(_) => missing(&self.name),
+                    | infinidysk_nntp::Error::InvalidArgument(_) => missing(&self.name),
+                    // Every copy is posted at another place: the layout or the NZB is
+                    // wrong, not the providers.
+                    infinidysk_nntp::Error::Placement(placement) => {
+                        tracing::debug!(
+                            file = self.name,
+                            expected_offset = begin,
+                            offset = placement.offset,
+                            len = placement.len,
+                            "no copy of a segment is posted where the layout puts it"
+                        );
+                        misplaced(&self.name)
+                    }
                     error => Error::Retry(error),
                 })?
         };
@@ -1609,7 +1682,8 @@ impl Volume {
         }
         let out = slice(&data);
         if !segment.id.is_empty() {
-            job.bodies().insert(segment.id.clone(), data);
+            job.bodies()
+                .insert(segment.id.clone(), Held { offset: at, data });
         }
         Ok(out)
     }
@@ -3107,10 +3181,20 @@ mod tests {
             keys: Mutex::default(),
             waits: Mutex::default(),
         });
-        job.bodies()
-            .insert(String::new(), Bytes::from_static(b"bad"));
-        job.bodies()
-            .insert("named@loopback".into(), Bytes::from_static(b"old"));
+        job.bodies().insert(
+            String::new(),
+            Held {
+                offset: 0,
+                data: Bytes::from_static(b"bad"),
+            },
+        );
+        job.bodies().insert(
+            "named@loopback".into(),
+            Held {
+                offset: 0,
+                data: Bytes::from_static(b"old"),
+            },
+        );
         let output = |file: u8| Output {
             path: vec![format!("source-{file}.bin")],
             origin: POSTED,
@@ -3165,7 +3249,7 @@ mod tests {
                 .as_ref(),
             b"new"
         );
-        assert_eq!(job.bodies().get("").unwrap().as_ref(), b"bad");
+        assert_eq!(job.bodies().get("").unwrap().data.as_ref(), b"bad");
         corrupt.store(true, Ordering::Relaxed);
         assert!(matches!(
             check_articles(&job, vec![output(1)], 100).await,
