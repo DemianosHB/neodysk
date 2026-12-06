@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, TriangleAlert } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
-import { bytes } from "../format";
+import { bytes, fixed, mbps, num, seconds } from "../format";
 import { useSaveSettings, useSettings } from "../settings";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -41,8 +41,6 @@ function useStartTest() {
     onSuccess: () => client.invalidateQueries({ queryKey: KEY }),
   });
 }
-
-const mbps = (rate: number) => `${rate.toFixed(1)} MB/s`;
 
 const states: Record<Run["state"], [Tone, string]> = {
   pending: ["muted", "Waiting"],
@@ -171,9 +169,9 @@ function SpeedResult({ run }: { run: Run }) {
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
       <span className={cn("font-mono text-lg font-medium tabular-nums", s.warming && "text-muted-foreground")}>{mbps(s.mb_per_s)}</span>
       <span className="text-muted-foreground text-xs tabular-nums">
-        {bytes(s.bytes)} in {(s.elapsed_ms / 1000).toFixed(0)} s · {run.connections} connections · depth {s.depth}
-        {s.failed > 0 && ` · ${s.failed} failed`}
-        {run.state === "running" && (s.warming ? " · warming up" : ` · ${left} s left`)}
+        {bytes(s.bytes)} in {seconds(s.elapsed_ms, 0)} · {num(run.connections)} connections · depth {num(s.depth)}
+        {s.failed > 0 && ` · ${num(s.failed)} failed`}
+        {run.state === "running" && (s.warming ? " · warming up" : ` · ${fixed(left)} s left`)}
       </span>
     </div>
   );
@@ -191,7 +189,7 @@ function DepthChart({ run }: { run: Run }) {
         const best = run.recommended_depth === depth;
         return (
           <div key={depth} className="grid grid-cols-[4.5rem_1fr_6rem] items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Depth {depth}</span>
+            <span className="text-muted-foreground">Depth {num(depth)}</span>
             <div className="bg-muted h-2 overflow-hidden rounded-full">
               <div
                 className={cn("h-full rounded-full transition-[width]", best ? "bg-success" : "bg-primary/70")}
@@ -206,12 +204,12 @@ function DepthChart({ run }: { run: Run }) {
         <p className="text-sm">
           {run.applied
             ? run.recommended_depth === run.current_depth
-              ? `Depth ${run.current_depth} is already the fastest.`
-              : `Saved depth ${run.recommended_depth} (was ${run.current_depth}).`
-            : `Best depth ${run.recommended_depth}; not saved.`}
+              ? `Depth ${num(run.current_depth)} is already the fastest.`
+              : `Saved depth ${num(run.recommended_depth)} (was ${num(run.current_depth)}).`
+            : `Best depth ${num(run.recommended_depth)}; not saved.`}
         </p>
       )}
-      <p className="text-muted-foreground text-xs">{run.connections} connections while testing</p>
+      <p className="text-muted-foreground text-xs">{num(run.connections)} connections while testing</p>
     </div>
   );
 }

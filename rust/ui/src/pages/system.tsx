@@ -3,7 +3,7 @@ import { Archive, CircleArrowUp, Cpu, Database, Download, ExternalLink, HardDriv
 import { Fragment, useDeferredValue, useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api, body, HttpError, type Schemas } from "../api/client";
-import { ago, bytes, stamp } from "../format";
+import { ago, bytes, date, fixed, num, stamp, time } from "../format";
 import { jobCopy } from "../maintenance";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -135,8 +135,6 @@ function Version({ status }: { status: Schemas["Status"] }) {
   );
 }
 
-const released = (date: string) => new Date(date).toLocaleDateString([], { dateStyle: "medium", timeZone: "UTC" });
-
 function ReleaseNotesDialog({ installed, open, onOpenChange }: { installed: string; open: boolean; onOpenChange: (open: boolean) => void }) {
   // The notes are built into the server, so they only change with a new version.
   const notes = useQuery({
@@ -171,7 +169,7 @@ function ReleaseNotesDialog({ installed, open, onOpenChange }: { installed: stri
                     )}
                   </h3>
                   {release.version === installed && <Badge variant="outline">Installed</Badge>}
-                  {release.date && <span className="text-muted-foreground text-xs">{released(release.date)}</span>}
+                  {release.date && <span className="text-muted-foreground text-xs">{date(Date.parse(release.date), true)}</span>}
                 </div>
                 {release.sections.map((section) => (
                   <div key={section.title} className="mt-3">
@@ -270,7 +268,7 @@ function SupportPack() {
             label="Include read traces"
             hint={
               count > 0
-                ? `${count} ${count === 1 ? "trace is" : "traces are"} kept. They show how playback read a file, segment by segment.`
+                ? `${num(count)} ${count === 1 ? "trace is" : "traces are"} kept. They show how playback read a file, segment by segment.`
                 : "No read traces are kept. Start one under Read traces on this page, reproduce the problem, then come back."
             }
             checked={traces && count > 0}
@@ -407,7 +405,7 @@ function Leftovers() {
   );
 }
 
-const cores = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+const cores = (n: number) => fixed(n, Number.isInteger(n) ? 0 : 1);
 const share = (part: number, whole: number) => (whole > 0 ? Math.min((part / whole) * 100, 100) : 0);
 const percent = (part: number, whole: number) => `${share(part, whole)}%`;
 
@@ -459,7 +457,7 @@ function Resources({ live }: { live?: Schemas["LiveView"] }) {
         <div className="flex items-baseline justify-between gap-3">
           <span className="font-medium">CPU</span>
           <span className="text-muted-foreground tabular-nums">
-            {r.cpu_cores == null ? "–" : r.cpu_cores.toFixed(r.cpu_cores < 1 ? 2 : 1)} of {cores(r.cpu_limit_cores)} cores
+            {r.cpu_cores == null ? "–" : fixed(r.cpu_cores, r.cpu_cores < 1 ? 2 : 1)} of {cores(r.cpu_limit_cores)} cores
           </span>
         </div>
         <div
@@ -697,7 +695,7 @@ function Logs() {
             <Fragment key={`${e.time}-${i}`}>
               <li className="hover:bg-muted/40 flex flex-wrap gap-x-3 px-3 py-1.5 sm:flex-nowrap">
                 <time className="text-muted-foreground shrink-0 tabular-nums" title={stamp(e.time)}>
-                  <span className="sm:hidden">{new Date(e.time).toLocaleTimeString()}</span>
+                  <span className="sm:hidden">{time(e.time)}</span>
                   <span className="hidden sm:inline">{stamp(e.time)}</span>
                 </time>
                 <span className={cn("w-10 shrink-0 uppercase", tone[e.level])}>{e.level}</span>
@@ -725,7 +723,7 @@ function Logs() {
         {shown.length > LOG_ROWS && (
           <div className="text-muted-foreground mt-3 flex items-center justify-end gap-2 text-xs">
             <span className="tabular-nums">
-              {Math.min(limit, shown.length)} of {shown.length}
+              {num(Math.min(limit, shown.length))} of {num(shown.length)}
             </span>
             {limit > LOG_ROWS && (
               <Button variant="ghost" size="sm" onClick={() => setLimit(LOG_ROWS)}>

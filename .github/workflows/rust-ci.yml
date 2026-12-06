@@ -204,7 +204,7 @@ jobs:
           cache-dependency-path: rust/ui/package-lock.json
       - name: Build the UI
         working-directory: rust/ui
-        run: npm ci && npm run build
+        run: npm ci && npm run build && npm test
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
