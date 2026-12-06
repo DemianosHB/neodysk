@@ -655,6 +655,28 @@ async fn healthz_answers_without_sign_in_and_the_probe_reads_it() {
 }
 
 #[tokio::test]
+async fn session_diagnostics_endpoints_answer_behind_the_admin_key() {
+    let (addr, cancel, server, _) = start().await;
+
+    // The sessions list is empty on a fresh install and answers with the admin key.
+    let (code, body) = send(addr, &admin_request("GET", "/api/v1/sessions", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{code} {body}");
+    let sessions: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(sessions.as_array().map(Vec::len), Some(0), "{body}");
+
+    // An unknown session id is a 404.
+    let (code, _) = send(addr, &admin_request("GET", "/api/v1/sessions/424242", "")).await;
+    assert_eq!(code, "HTTP/1.1 404 Not Found");
+
+    // Without the admin key the list is unauthorized.
+    let no_key = "GET /api/v1/sessions HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(status(addr, no_key).await, "HTTP/1.1 401 Unauthorized");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn serves_every_api_on_one_port_and_applies_settings_live() {
     let (addr, cancel, server, database_url) = start().await;
 

@@ -131,5 +131,35 @@
     "select_all_other": "Select all {{count, number}}",
     "selected_one": "{{count, number}} selected",
     "selected_other": "{{count, number}} selected"
+  },
+  "system": {
+    "sessions": {
+      "actions": "Actions",
+      "attempts": "Provider attempts",
+      "closed": "closed",
+      "delivery": "Delivery",
+      "delivery_play": "Play",
+      "details": "Session details",
+      "empty_body": "Open a file through the mount, WebDAV or a player to see it here.",
+      "empty_title": "No sessions yet",
+      "failed": "Failed attempts",
+      "file": "File",
+      "first_byte": "First byte",
+      "hedges": "Hedge failovers",
+      "hedges_won": "won",
+      "hint": "Live and recent file reads — FUSE, WebDAV and addon play URLs",
+      "open": "open",
+      "opened": "Opened",
+      "pending": "Pending FUSE reads",
+      "player": "Player",
+      "position": "Position",
+      "seeks": "Seeks",
+      "served": "Served",
+      "stall_total": "Stall total",
+      "stalls": "Stalls",
+      "state": "State",
+      "title": "Sessions",
+      "unknown_client": "Unknown client"
+    }
   }
 }

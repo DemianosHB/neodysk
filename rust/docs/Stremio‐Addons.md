@@ -44,6 +44,30 @@ Add the manifest URL as a **custom addon** in the respective addon:
 
 Once added, searching a movie or series in the addon returns neodysk streams; clicking one starts playback immediately via the play URL (`play.stream-mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first).
 
+## 3a. What a stream entry carries (AIOStreams / Nuvio labels)
+
+Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV-style entries, so clients can show meaningful labels and sort/filter like they do for debrid streams:
+
+- `name` (`[NZB] <indexer>`), `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer, and `Ready`/`Verified` markers plus language flags
+- `url`: the absolute play URL (`…/adapters/addon/<token>/play/<nzbToken>.mkv`)
+- `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
+- `behaviorHints`: `filename`, `videoSize`, `bingeGroup` (`nzbdav|<indexer>|<type>`), `notWebReady`
+- `meta`: `indexer`, `inLibrary`, `availability` (`available` when preflight-verified), `par2` (whether the NZB carries PAR2 recovery blocks), `languages`, `subtitleLanguages`
+- `failoverId` / `extra.failoverId`: the play token, so AIOStreams can group failover entries
+
+The same `availability` marker appears on search results (`/api/search-indexers`). Availability is derived from the preflight verifier's cache plus the NZB itself — no per-request provider probing at stream-list time.
+
+The installation stays a **custom addon**: nothing about how AIOStreams, Nuvio or Stremio install the manifest URL changes; the entries above are what AIOStreams sees and labels.
+
+## 3b. Stable play URLs behind a reverse proxy
+
+Play and stream URLs are built from `network.public_url` when set; when it is empty, the play-scoped `play.base-url` is used instead (env `INFINIDYSK__PLAY__BASE_URL`); when both are empty, the request's own host (or `X-Forwarded-Host`/`X-Forwarded-Proto` behind a proxy) is used. Set one of the two so players keep working play URLs across restarts and proxy changes.
+
+## 3c. Playback hardening and session diagnostics
+
+- The play route answers `Range` requests with `206 Partial Content` and an exact `Content-Range` for arbitrary offsets (mobile/TV players seek aggressively), and `416` with `bytes */<size>` past the end. Idle streams are reaped after the configured timeout, so a paused player does not hold a read open forever.
+- Live and recent streaming sessions are inspectable in the UI under **System → Sessions** and via the admin API: `GET /api/v1/sessions` (list, optional `?player=` filter) and `GET /api/v1/sessions/{id}` (per-session detail: delivery, bytes served, position, stalls, seeks, provider-attempt summary when traced). This is the server-side counterpart of Nuvio's player diagnostics overlay.
+
 ## 4. Authentication and troubleshooting
 
 The adapter routes accept a UI session, the admin API key, or a SAB-style `?apikey=` query parameter / `X-Api-Key` header matching `sab.api_key` or `auth.api_key`. The profile token in the URL is the practical protection — treat the manifest URL like a password and do not post it publicly.

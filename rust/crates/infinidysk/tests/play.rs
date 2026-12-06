@@ -141,6 +141,19 @@ async fn build_app_with_client(
     extra_env: &[(&str, &str)],
     nntp: Arc<Client>,
 ) -> (Router, Arc<Play>, Db) {
+    let (app, play, db, _preflight_cache) =
+        build_app_with_preflight(indexer_url, profiles_json, extra_env, nntp).await;
+    (app, play, db)
+}
+
+/// As [`build_app_with_client`], also returning the preflight cache so tests can seed
+/// verified NZB hits.
+async fn build_app_with_preflight(
+    indexer_url: &str,
+    profiles_json: &str,
+    extra_env: &[(&str, &str)],
+    nntp: Arc<Client>,
+) -> (Router, Arc<Play>, Db, Arc<PreflightCache>) {
     let path = std::env::temp_dir().join(format!("infinidysk-play-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -197,9 +210,10 @@ async fn build_app_with_client(
         infinidysk_forkapi::search::build_with_service(Arc::clone(&fork_ctx), Arc::clone(&service));
     let warden = warden::build(db.clone(), Arc::clone(&fork_ctx));
     fork_ctx_impl.set_warden(Arc::clone(&warden));
+    let preflight_cache = Arc::new(PreflightCache::new());
     let preflight = Orchestrator::new(infinidysk::preflight::Parts {
         config: Arc::clone(&config),
-        cache: Arc::new(PreflightCache::new()),
+        cache: Arc::clone(&preflight_cache),
         sessions: Arc::new(SessionRegistry::new()),
         verifier: Arc::new(FastVerifier::new(Arc::new(Client::new([])))),
         coalescer: Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
@@ -224,7 +238,7 @@ async fn build_app_with_client(
         vfs,
         None,
     );
-    (play::router(Arc::clone(&play)), play, db)
+    (play::router(Arc::clone(&play)), play, db, preflight_cache)
 }
 
 const PROFILES: &str = r#"[{"token":"tok","name":"My Profile"}]"#;
@@ -1378,4 +1392,177 @@ async fn play_streams_stored_rar_member_on_demand() {
         &data.len().to_string()
     );
     assert_eq!(r.body, data, "streamed member bytes differ");
+}
+
+/// NZB with a PAR2 set as file 0 and the video as file 1, for the stream-entry tests.
+fn nzb_xml_par2_and_video() -> String {
+    concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><nzb xmlns="http://www.newznab.com/DTD/2010/nzb">"#,
+        r#"<file poster="p" date="0" subject="release-name.vol00+01.par2"><groups><group>a.b</group></groups><segments><segment bytes="100" number="1">par2msg@x</segment></segments></file>"#,
+        r#"<file poster="p" date="0" subject="release-name.mkv yEnc"><groups><group>a.b</group></groups><segments><segment bytes="700" number="1">vid1@x</segment><segment bytes="300" number="2">vid2@x</segment></segments></file>"#,
+        r#"</nzb>"#
+    )
+    .to_owned()
+}
+
+#[tokio::test]
+async fn stream_entries_carry_file_idx_par2_availability_and_quality() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, _play, _db, cache) = build_app_with_preflight(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[],
+        Arc::new(Client::new([])),
+    )
+    .await;
+
+    // Seed the preflight cache with the first candidate's NZB (PAR2 set + video file):
+    // fileIdx, par2 and availability then come from the cached bytes, no provider traffic.
+    cache.set_verified(
+        "http://nzb.example/dune.nzb",
+        Some(nzb_xml_par2_and_video().into_bytes()),
+        infinidysk::preflight::Verdict::Available,
+        None,
+        Duration::from_secs(300),
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let streams = r.json()["streams"].as_array().unwrap().clone();
+    let s = &streams[0];
+    assert_eq!(s["fileIdx"], 1, "video is the second NZB file");
+    assert_eq!(s["meta"]["par2"], true);
+    assert_eq!(s["meta"]["availability"], "available");
+    // Quality parsed from the release name lands in the description.
+    assert!(s["description"].as_str().unwrap().contains("4K WEB-DL"));
+    // The unverified candidate carries none of the NZB-derived fields.
+    let s2 = &streams[1];
+    assert!(s2.get("fileIdx").is_none(), "{s2}");
+    assert!(s2["meta"].get("par2").is_none(), "{s2}");
+    assert!(s2["meta"].get("availability").is_none(), "{s2}");
+}
+
+#[tokio::test]
+async fn stream_urls_use_play_base_url_only_when_public_url_is_empty() {
+    let (addr, _t) = http_server(200, RSS).await;
+
+    // play.base_url alone: stream URLs are built from it.
+    let (app, _p, _d) = build_app(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__PLAY__BASE_URL", "https://play.example.com")],
+    )
+    .await;
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let url = r.json()["streams"][0]["url"].as_str().unwrap().to_owned();
+    assert!(
+        url.starts_with("https://play.example.com/adapters/addon/tok/play/"),
+        "{url}"
+    );
+
+    // network.public_url set: it wins over play.base_url.
+    let (app2, _p, _d) = build_app(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__PLAY__BASE_URL", "https://play.example.com"),
+            (
+                "INFINIDYSK__NETWORK__PUBLIC_URL",
+                "https://public.example.com",
+            ),
+        ],
+    )
+    .await;
+    let r = send(
+        &app2,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let url = r.json()["streams"][0]["url"].as_str().unwrap().to_owned();
+    assert!(
+        url.starts_with("https://public.example.com/adapters/addon/tok/play/"),
+        "{url}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_direct_range_responses_carry_content_range_and_416() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 10;
+    let corpus = Corpus::generate(47, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel5", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel5.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt558",
+        Timestamp::now(),
+    );
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+
+    // An arbitrary mid-file offset answers 206 with an exact Content-Range.
+    let r = send(
+        &app,
+        "GET",
+        &url,
+        &[(
+            "range",
+            &format!("bytes={}-{}", 2 * ARTICLE, 3 * ARTICLE - 1),
+        )],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::PARTIAL_CONTENT, "{}", r.text());
+    assert_eq!(
+        r.headers.get(header::CONTENT_RANGE).unwrap(),
+        &format!("bytes {}-{}/{}", 2 * ARTICLE, 3 * ARTICLE - 1, data.len())
+    );
+    assert_eq!(r.body, data[2 * ARTICLE..3 * ARTICLE].to_vec());
+
+    // A start past the end answers 416 with the total size.
+    let r = send(
+        &app,
+        "GET",
+        &url,
+        &[(
+            "range",
+            &format!("bytes={}-{}", data.len(), data.len() + 100),
+        )],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::RANGE_NOT_SATISFIABLE, "{}", r.text());
+    assert_eq!(
+        r.headers.get(header::CONTENT_RANGE).unwrap(),
+        &format!("bytes */{}", data.len())
+    );
 }

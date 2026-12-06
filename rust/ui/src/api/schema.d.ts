@@ -1611,6 +1611,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Live and recent read sessions (open first by recency), newest first (#193). */
+        get: operations["get_sessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One read session: who opened which file through which delivery, how much was served,
+         *     stalls, seeks and — when the read was traced — the provider attempt summary (#193).
+         */
+        get: operations["get_session"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings": {
         parameters: {
             query?: never;
@@ -4215,6 +4252,12 @@ export interface components {
              */
             archiveInspectTimeoutSecondsPerGb: number;
             /**
+             * @description Fork (#193): external base URL for addon stream/play URLs, used only when
+             *     `network.public_url` is empty. Empty by default.
+             * @default
+             */
+            baseUrl: string;
+            /**
              * Format: int32
              * @description v1 default 5 min, clamp 1..=1440.
              * @default 5
@@ -4600,7 +4643,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a24c94-e554-759c-ad52-a7525035910d
+             * @default 01a24d26-afe8-73a1-8424-cbd79ac0825a
              */
             id: string;
             /**
@@ -5448,6 +5491,19 @@ export interface components {
             /** Format: int64 */
             segments: number;
         };
+        SessionDetailView: components["schemas"]["ReadView"] & {
+            /**
+             * Format: int64
+             * @description Trace events dropped because the trace was full; present when traced.
+             */
+            dropped?: number | null;
+            /** @description Stall totals and their causes; present when the read was traced. */
+            summary: Record<string, never>;
+        };
+        SessionView: components["schemas"]["ReadView"] & {
+            /** @description Stall totals and their causes; present when the read was traced. */
+            summary: Record<string, never>;
+        };
         Settings: {
             /**
              * @description Fork `archives.*` — streaming of archive-packed releases.
@@ -5614,6 +5670,7 @@ export interface components {
              * @default {
              *       "archiveInspectTimeoutSeconds": 20,
              *       "archiveInspectTimeoutSecondsPerGb": 2,
+             *       "baseUrl": "",
              *       "candidateNegativeCacheMinutes": 5,
              *       "excludePatterns": "",
              *       "geometryCacheTtlSeconds": 3600,
@@ -9454,6 +9511,56 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_sessions: {
+        parameters: {
+            query?: {
+                player?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionView"][];
+                };
+            };
+        };
+    };
+    get_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionDetailView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

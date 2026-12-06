@@ -171,6 +171,8 @@ pub struct Admin {
         get_logs,
         support::post_support_pack,
         get_reads,
+        get_sessions,
+        get_session,
         get_tracing,
         put_tracing,
         get_traces,
@@ -387,6 +389,8 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/logs", get(get_logs))
         .route("/api/v1/support-pack", post(support::post_support_pack))
         .route("/api/v1/reads", get(get_reads))
+        .route("/api/v1/sessions", get(get_sessions))
+        .route("/api/v1/sessions/{id}", get(get_session))
         .route("/api/v1/tracing", get(get_tracing).put(put_tracing))
         .route("/api/v1/traces", get(get_traces))
         .route("/api/v1/traces/{id}", get(get_trace))
@@ -2246,6 +2250,78 @@ async fn get_reads(
             .map(|s| read_view(s, Instant::now()))
             .collect(),
     )
+}
+
+#[derive(Serialize, ToSchema)]
+struct SessionView {
+    #[serde(flatten)]
+    read: ReadView,
+    /// Stall totals and their causes; present when the read was traced.
+    #[schema(value_type = Object)]
+    summary: Option<Summary>,
+}
+
+/// A live or recent read session, newest first (#193). `player` limits to reads opened
+/// through a `/view` link with that player id.
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct SessionsQuery {
+    player: Option<String>,
+}
+
+/// At most this many sessions are listed.
+const MAX_SESSIONS: usize = 500;
+
+/// Live and recent read sessions (open first by recency), newest first (#193).
+#[utoipa::path(get, path = "/api/v1/sessions", tag = "sessions", params(SessionsQuery),
+    responses((status = 200, body = [SessionView])))]
+async fn get_sessions(
+    State(admin): State<Arc<Admin>>,
+    Query(query): Query<SessionsQuery>,
+) -> Json<Vec<SessionView>> {
+    let now = Instant::now();
+    Json(
+        admin
+            .vfs
+            .sessions()
+            .list()
+            .iter()
+            .filter(|s| query.player.is_none() || s.player == query.player)
+            .take(MAX_SESSIONS)
+            .map(|s| SessionView {
+                read: read_view(s, now),
+                summary: s.trace.as_ref().map(|t| t.summary()),
+            })
+            .collect(),
+    )
+}
+
+#[derive(Serialize, ToSchema)]
+struct SessionDetailView {
+    #[serde(flatten)]
+    read: ReadView,
+    /// Stall totals and their causes; present when the read was traced.
+    #[schema(value_type = Object)]
+    summary: Option<Summary>,
+    /// Trace events dropped because the trace was full; present when traced.
+    dropped: Option<u64>,
+}
+
+/// One read session: who opened which file through which delivery, how much was served,
+/// stalls, seeks and — when the read was traced — the provider attempt summary (#193).
+#[utoipa::path(get, path = "/api/v1/sessions/{id}", tag = "sessions",
+    params(("id" = u64, Path)),
+    responses((status = 200, body = SessionDetailView), (status = 404, body = ApiError)))]
+async fn get_session(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<u64>,
+) -> Result<Json<SessionDetailView>, Fail> {
+    let session = admin.vfs.sessions().find(id).ok_or(Fail::NotFound)?;
+    Ok(Json(SessionDetailView {
+        read: read_view(&session, Instant::now()),
+        summary: session.trace.as_ref().map(|t| t.summary()),
+        dropped: session.trace.as_ref().map(|t| t.records().1),
+    }))
 }
 
 #[derive(Serialize, ToSchema)]

@@ -165,6 +165,10 @@ struct StreamItem {
     description: String,
     title: String,
     url: String,
+    /// Index of the streamed video file inside the NZB (#314); absent when the NZB is
+    /// not cached, e.g. when the candidate was not preflight-verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_idx: Option<u32>,
     behavior_hints: StreamBehaviorHints,
     meta: StreamMeta,
     failover_id: String,
@@ -188,6 +192,9 @@ struct StreamMeta {
     in_library: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     availability: Option<String>,
+    /// Whether the NZB carries PAR2 recovery blocks (#314); absent when not cached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    par2: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     languages: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -252,7 +259,7 @@ async fn stream(
         .into_iter()
         .map(|n| n.to_lowercase())
         .collect();
-    let base_url = search::public_base_url(&headers, &uri, &settings.public_url);
+    let base_url = search::public_base_url(&headers, &uri, configured_base_url(&settings));
     let streams: Vec<StreamItem> = result
         .candidates
         .iter()
@@ -300,11 +307,17 @@ fn create_stream(
     let audio_languages = sorted(c.language.as_deref());
     let subtitle_languages = sorted(c.subs.as_deref());
     let in_library = ready.contains(&search::to_nzb_file_name(&c.title).to_lowercase());
+    let hit = state.ctx.preflight_cache_get(&c.nzb_url);
     let verified_available = c.verified_available
-        || state
-            .ctx
-            .preflight_cache_get(&c.nzb_url)
+        || hit
+            .as_ref()
             .is_some_and(|h| h.verdict == Verdict::Available);
+    // #314: from the preflight-cached NZB (no provider traffic), the streamed file's
+    // index and whether the release carries PAR2 recovery blocks.
+    let nzb_details = hit
+        .as_ref()
+        .and_then(|h| h.nzb_bytes.as_deref())
+        .and_then(|bytes| nzb_stream_details(bytes));
     let description = build_description(
         c,
         &indexer,
@@ -321,6 +334,7 @@ fn create_stream(
             "{}/adapters/addon/{token}/play/{play_token}.mkv",
             base_url.trim_end_matches('/')
         ),
+        file_idx: nzb_details.map(|(idx, _)| idx),
         behavior_hints: StreamBehaviorHints {
             filename: search::sanitize_file_name(&c.title),
             video_size: c.size.max(0),
@@ -331,6 +345,7 @@ fn create_stream(
             indexer,
             in_library: in_library.then_some(true),
             availability: verified_available.then_some("available".to_owned()),
+            par2: nzb_details.map(|(_, par2)| par2),
             languages: (!audio_languages.is_empty()).then_some(audio_languages),
             subtitle_languages: (!subtitle_languages.is_empty()).then_some(subtitle_languages),
         },
@@ -351,6 +366,9 @@ fn build_description(
     subtitle_languages: &[String],
 ) -> String {
     let mut details = vec![format!("💾 {}", format_bytes(c.size))];
+    if let Some(q) = quality_label(&c.title) {
+        details.push(q);
+    }
     if let Some(posted) = c.posted {
         details.push(format!("📅 {}", format_age(Timestamp::now() - posted)));
     }
@@ -468,7 +486,7 @@ async fn play(
     };
     let prefix = {
         let settings = state.view().await;
-        public_path_prefix(&headers, &settings.public_url, &uri)
+        public_path_prefix(&headers, configured_base_url(&settings), &uri)
     };
     let req = DirectReq {
         headers: &headers,
@@ -550,6 +568,16 @@ fn negative_ttl(s: &PlayView) -> Duration {
 
 fn stall_ttl(s: &PlayView) -> Duration {
     Duration::from_secs(u64::from(s.play.stall_negative_marking_ttl_minutes()) * 60)
+}
+
+/// The configured base URL for addon stream/play URLs: `network.public_url` wins, the
+/// fork's `play.base_url` (#193) is the fallback while it is empty.
+fn configured_base_url(settings: &PlayView) -> &str {
+    if settings.public_url.trim().is_empty() {
+        settings.play.base_url.trim()
+    } else {
+        settings.public_url.trim()
+    }
 }
 
 /// v1 `VariantResolver.BuildContentGroupKey`.
@@ -2444,6 +2472,44 @@ pub fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
         .iter()
         .filter(|f| !f.segments.is_empty() && !is_par2_file(f) && is_video_file(f.name()))
         .max_by_key(|f| f.bytes())
+}
+
+/// `(file index, has PAR2)` of the streamed video file in a cached NZB (#314); `None`
+/// when the NZB does not parse or has no streamable video file.
+fn nzb_stream_details(nzb_bytes: &[u8]) -> Option<(u32, bool)> {
+    let doc = nzb::parse(nzb_bytes).ok()?;
+    let picked = pick_stream_file(&doc)?;
+    let idx = doc.files.iter().position(|f| std::ptr::eq(f, picked))?;
+    let par2 = doc.files.iter().any(is_par2_file);
+    Some((u32::try_from(idx).ok()?, par2))
+}
+
+/// Short quality label parsed from the release name (#314), e.g. `1080p WEB-DL`.
+fn quality_label(title: &str) -> Option<String> {
+    let q = quality::parse(Some(title));
+    let resolution = match q.resolution {
+        quality::RESOLUTION_4320 => Some("8K"),
+        quality::RESOLUTION_2160 => Some("4K"),
+        quality::RESOLUTION_1080 => Some("1080p"),
+        quality::RESOLUTION_720 => Some("720p"),
+        quality::RESOLUTION_SD => Some("SD"),
+        _ => None,
+    };
+    let source = match q.source {
+        quality::SOURCE_REMUX => Some("REMUX"),
+        quality::SOURCE_BLURAY => Some("Blu-ray"),
+        quality::SOURCE_WEB_DL => Some("WEB-DL"),
+        quality::SOURCE_WEB_RIP => Some("WEBRip"),
+        quality::SOURCE_HDTV => Some("HDTV"),
+        quality::SOURCE_DVD => Some("DVD"),
+        _ => None,
+    };
+    match (resolution, source) {
+        (Some(r), Some(s)) => Some(format!("{r} {s}")),
+        (Some(r), None) => Some(r.to_owned()),
+        (None, Some(s)) => Some(s.to_owned()),
+        (None, None) => None,
+    }
 }
 
 /// v1 `PlaybackFastVerifier.IsPar2`.
