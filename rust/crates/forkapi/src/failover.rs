@@ -216,18 +216,15 @@ impl Failover {
         else {
             return;
         };
-        let settings = self.play.config.read().await.settings().clone();
+        let settings = self.play.view().await;
         // The dead release must not be picked again, now or on the next click.
-        self.play
-            .preflight
-            .negative
-            .mark_file_name_broken(&file_name);
+        self.play.ctx.preflight_mark_file_name_broken(&file_name);
         // The candidate the running stream was started for.
         let current = tracked_url.unwrap_or_else(|| {
             entry
                 .candidates
                 .iter()
-                .find(|c| infinidysk_forkapi::search::to_nzb_file_name(&c.title) == file_name)
+                .find(|c| crate::search::to_nzb_file_name(&c.title) == file_name)
                 .map_or_default(|c| c.nzb_url.clone())
         });
         let tried = {

@@ -703,6 +703,7 @@ pub async fn serve(
     let fork_ctx = fork_ctx_impl.clone() as Arc<dyn infinidysk_forkapi::ForkContext>;
     // Phase 3: Warden dead-list + preflight orchestrator, wired as search hooks.
     let warden = infinidysk_forkapi::warden::build(db.clone(), Arc::clone(&fork_ctx));
+    fork_ctx_impl.set_warden(Arc::clone(&warden));
     // v1 seeds the 'local' warden source at store init, not in a migration.
     if let Err(e) = db.warden_ensure_local_source().await {
         warn!(error = %e, "warden: seeding the local source failed");
@@ -767,17 +768,17 @@ pub async fn serve(
         let cancel = cancel.clone();
         async move { watchtower.run(cancel).await }
     });
-    let play = crate::play::build(
-        Arc::clone(&config),
+    let play = infinidysk_forkapi::play::build(
+        Arc::clone(&fork_ctx),
         Arc::clone(&search),
         Arc::clone(&queue),
         db.clone(),
-        Arc::clone(&preflight),
         Arc::clone(&vfs),
         Some(Arc::clone(&watchtower)),
     );
     // Mid-stream release failover (#61): watches playback damage for open streams.
-    let failover = crate::failover::build(Arc::clone(&play), Arc::clone(&vfs), db.clone());
+    let failover =
+        infinidysk_forkapi::failover::build(Arc::clone(&play), Arc::clone(&vfs), db.clone());
     play.set_failover(Arc::clone(&failover));
     // Playback damage, batched per file so a broken stretch costs one blob rewrite.
     tokio::spawn({
@@ -993,7 +994,7 @@ pub async fn serve(
     let adoption = Arc::new(crate::upgrade::WebDavAdoption::load(Arc::clone(&admin)).await);
     let app = sab::router(Arc::new(sab))
         .merge(infinidysk_forkapi::search::router(Arc::clone(&search)))
-        .merge(crate::play::router(Arc::clone(&play)))
+        .merge(infinidysk_forkapi::play::router(Arc::clone(&play)))
         .merge(infinidysk_forkapi::prowlarr_sync::router(prowlarr_sync))
         .merge(infinidysk_forkapi::warden::router(warden))
         .merge(infinidysk_forkapi::watchdog::router(watchdog))

@@ -13,13 +13,13 @@ use http_body_util::BodyExt;
 use infinidysk::auth::Auth;
 use infinidysk::config::ConfigStore;
 use infinidysk::forkctx::AppForkContext;
-use infinidysk::play::{self, Play};
 use infinidysk::preflight::{
     CandidateNegativeCache, FastVerifier, Orchestrator, PreflightCache, SessionRegistry,
 };
 use infinidysk::search;
 use infinidysk_core::{FileMeta, ItemId, ItemKind, JobId, NzbFile, Segment, Segments};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus};
+use infinidysk_forkapi::play::{self, Play};
 use infinidysk_forkapi::search::Search;
 use infinidysk_forkapi::warden;
 use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
@@ -185,16 +185,18 @@ async fn build_app_with_client(
     let notifier = Arc::new(
         infinidysk::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap(),
     );
-    let fork_ctx: Arc<dyn infinidysk_forkapi::ForkContext> = Arc::new(AppForkContext::new(
+    let fork_ctx_impl = Arc::new(AppForkContext::new(
         Arc::clone(&config),
         Arc::clone(&auth),
         Arc::clone(&service),
         Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
         notifier,
     ));
+    let fork_ctx = fork_ctx_impl.clone() as Arc<dyn infinidysk_forkapi::ForkContext>;
     let search_state: Arc<Search> =
         infinidysk_forkapi::search::build_with_service(Arc::clone(&fork_ctx), Arc::clone(&service));
     let warden = warden::build(db.clone(), Arc::clone(&fork_ctx));
+    fork_ctx_impl.set_warden(Arc::clone(&warden));
     let preflight = Orchestrator::new(infinidysk::preflight::Parts {
         config: Arc::clone(&config),
         cache: Arc::new(PreflightCache::new()),
@@ -205,6 +207,7 @@ async fn build_app_with_client(
         negative: Arc::new(CandidateNegativeCache::new()),
         search: service,
     });
+    fork_ctx_impl.set_preflight(Arc::clone(&preflight));
     let queue = Arc::new(Queue::new(db.clone(), Arc::new(Client::new([]))));
     let vfs = Arc::new(Vfs::new(
         db.clone(),
@@ -214,11 +217,10 @@ async fn build_app_with_client(
         "/mnt/dysk/",
     ));
     let play = play::build(
-        Arc::clone(&config),
+        Arc::clone(&fork_ctx),
         search_state,
         queue,
         db.clone(),
-        preflight,
         vfs,
         None,
     );
