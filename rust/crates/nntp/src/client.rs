@@ -1093,7 +1093,10 @@ impl Client {
             walk.flags.skipped = true;
             return Walked::Next;
         }
-        if let Err(Failure::Request(error @ (Error::Status { .. } | Error::Protocol))) = &result {
+        if let Err(Failure::Request(
+            error @ (Error::Status { .. } | Error::Protocol | Error::WrongArticle),
+        )) = &result
+        {
             let code = match error {
                 Error::Status { code, .. } => Some(*code),
                 _ => None,
