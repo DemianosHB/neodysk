@@ -4,3 +4,6 @@
 # Web image assets — preserve their exact binary bytes
 *.png binary
 *.ico binary
+
+# Gzipped assets — preserve their exact binary bytes
+*.gz binary

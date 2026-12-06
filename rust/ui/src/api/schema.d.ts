@@ -5642,6 +5642,8 @@ export interface components {
             state: components["schemas"]["ItemHealth"];
         };
         Status: {
+            /** @description The API browser is served at `/api/v1/docs` (`INFINIDYSK_API_DOCS=true`). */
+            api_docs: boolean;
             /** @description Why scheduled backups need a look; absent when they are fine or off. */
             backup_warning?: string | null;
             /** @description The full commit this build came from, when known. */

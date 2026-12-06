@@ -125,6 +125,7 @@ async fn launch(root: &Path, mount: Option<&Path>) -> (SocketAddr, Server, Cance
         home: root.to_owned(),
         config_dir: root.to_owned(),
         ffprobe: "ffprobe".to_owned(),
+        api_docs: false,
     };
     let mut vars = vec![(
         "INFINIDYSK__AUTH__API_KEY".to_owned(),
@@ -710,6 +711,7 @@ async fn launch_pg(root: &Path, url: &str) -> (SocketAddr, Server, CancellationT
         home: root.to_owned(),
         config_dir: root.to_owned(),
         ffprobe: "ffprobe".to_owned(),
+        api_docs: false,
     };
     let mut vars = vec![(
         "INFINIDYSK__AUTH__API_KEY".to_owned(),
