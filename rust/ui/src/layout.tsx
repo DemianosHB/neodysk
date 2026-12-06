@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Component, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import {
   Activity,
@@ -10,6 +11,7 @@ import {
   Gauge,
   HardDrive,
   ListOrdered,
+  type LucideIcon,
   LogOut,
   Menu,
   Monitor,
@@ -41,23 +43,24 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { api, body } from "./api/client";
 import { authKey, useAuth, Wordmark } from "./auth";
 import { num, rate } from "./format";
+import type { MessageKey } from "./i18n";
 import { LibraryBanner } from "./library";
 import { liveRefresh } from "./live";
 import { MaintenanceNow } from "./maintenance";
 import { setTheme, type Theme, useTheme } from "./theme";
 import { Loading } from "./ui";
 
-const pages = [
-  { to: "/overview", label: "Overview", icon: Gauge },
-  { to: "/queue", label: "Queue", icon: ListOrdered },
-  { to: "/explorer", label: "Explorer", icon: FolderTree },
-  { to: "/health", label: "Health", icon: Activity },
-  { to: "/stats", label: "Stats", icon: ChartColumn },
-  { to: "/watchtower", label: "Watchtower", icon: Telescope },
-  { to: "/watchdog", label: "Watchdog", icon: ShieldAlert },
-  { to: "/search", label: "Search", icon: Search },
-  { to: "/system", label: "System", icon: Terminal },
-  { to: "/settings", label: "Settings", icon: Settings },
+const pages: { to: string; label: MessageKey; icon: LucideIcon }[] = [
+  { to: "/overview", label: "layout.nav.overview", icon: Gauge },
+  { to: "/queue", label: "layout.nav.queue", icon: ListOrdered },
+  { to: "/explorer", label: "layout.nav.explorer", icon: FolderTree },
+  { to: "/health", label: "layout.nav.health", icon: Activity },
+  { to: "/stats", label: "layout.nav.stats", icon: ChartColumn },
+  { to: "/watchtower", label: "layout.nav.watchtower", icon: Telescope },
+  { to: "/watchdog", label: "layout.nav.watchdog", icon: ShieldAlert },
+  { to: "/search", label: "layout.nav.search", icon: Search },
+  { to: "/system", label: "layout.nav.system", icon: Terminal },
+  { to: "/settings", label: "layout.nav.settings", icon: Settings },
 ];
 
 /** Refetches whatever the server says changed. */
@@ -119,6 +122,7 @@ function useNewBuild() {
 
 /** Moves the tab to a new UI build: at once while hidden, else on the next navigation. */
 export function NewBuild() {
+  const { t } = useTranslation();
   const { stale, stuck, served } = useNewBuild();
   const location = useLocation();
   const seen = useRef(location.key);
@@ -140,18 +144,11 @@ export function NewBuild() {
   return (
     <Alert className="mb-6">
       <CircleArrowUp />
-      <AlertTitle>neodysk was updated</AlertTitle>
+      <AlertTitle>{t("layout.new_build.title")}</AlertTitle>
       <AlertDescription>
-        {stuck ? (
-          <p>
-            Reloading still loads the previous version, so a cache between this browser and neodysk serves an old
-            copy of the page. Clear this site’s data in the browser, or the cache of your reverse proxy.
-          </p>
-        ) : (
-          <p>This tab still runs the previous version. It reloads when you change pages.</p>
-        )}
+        <p>{stuck ? t("layout.new_build.stuck") : t("layout.new_build.pending")}</p>
         <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
-          <RefreshCw /> Reload now
+          <RefreshCw /> {t("layout.new_build.reload")}
         </Button>
       </AlertDescription>
     </Alert>
@@ -168,13 +165,15 @@ function Brand() {
 }
 
 function Version() {
+  const { t } = useTranslation();
   const status = useQuery({ queryKey: ["status"], queryFn: () => body(api.GET("/api/v1/status")) }).data;
   if (!status) return null;
   const label = status.version;
+  const name = status.update ? t("layout.version.link_update", { version: label }) : t("layout.version.link", { version: label });
   return (
     <Link
       to="/system"
-      aria-label={`neodysk ${label}. System${status.update ? ". Update available" : ""}`}
+      aria-label={name}
       className={cn(
         "hover:bg-sidebar-accent/60 flex items-center gap-2.5 rounded-md border px-2 py-1.5",
         status.update ? "border-warning" : "border-transparent",
@@ -182,6 +181,7 @@ function Version() {
     >
       <HardDrive className="text-muted-foreground size-4 shrink-0" />
       <span className="min-w-0 flex-1">
+        {/* The product name is the same in every language. i18next-instrument-ignore-next-line */}
         <span className="block text-xs font-medium">neodysk</span>
         <span className="text-muted-foreground block truncate font-mono text-xs" title={label}>
           {label}
@@ -193,6 +193,7 @@ function Version() {
 }
 
 function Now() {
+  const { t } = useTranslation();
   // Kept fresh by the `live` server-sent event.
   const live = useQuery({
     queryKey: ["live"],
@@ -214,13 +215,13 @@ function Now() {
       >
         <span className="text-muted-foreground flex items-center gap-1.5">
           <span className={cn("size-2 rounded-full", reads > 0 ? "bg-success" : "bg-muted-foreground/50")} />
-          {reads === 1 ? "1 file open" : `${num(reads)} files open`}
+          {t("layout.now.files_open", { count: reads })}
         </span>
         <span className="text-right tabular-nums">{rate(live.read_bps)}</span>
-        <span className="text-muted-foreground pl-3">Connections</span>
+        <span className="text-muted-foreground pl-3">{t("layout.now.connections")}</span>
         <span className="text-right tabular-nums">
           {num(busy)} / {num(max)}
-          {warm > 0 && <span className="text-muted-foreground"> · {num(warm)} warm</span>}
+          {warm > 0 && <span className="text-muted-foreground"> · {t("layout.now.warm", { count: warm })}</span>}
         </span>
       </Link>
     </>
@@ -228,9 +229,10 @@ function Now() {
 }
 
 function Account() {
+  const { t } = useTranslation();
   const client = useQueryClient();
   const user = useAuth().data?.user;
-  const name = user ?? "Authentication off";
+  const name = user ?? t("layout.account.auth_off");
   const theme = useTheme();
   const logout = async () => {
     await api.POST("/api/v1/auth/logout");
@@ -256,23 +258,23 @@ function Account() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="w-52">
-        <DropdownMenuLabel>Theme</DropdownMenuLabel>
+        <DropdownMenuLabel>{t("layout.theme.label")}</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={theme} onValueChange={(value) => setTheme(value as Theme)}>
           <DropdownMenuRadioItem value="system">
-            <Monitor /> System
+            <Monitor /> {t("layout.theme.system")}
           </DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="light">
-            <Sun /> Light
+            <Sun /> {t("layout.theme.light")}
           </DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="dark">
-            <Moon /> Dark
+            <Moon /> {t("layout.theme.dark")}
           </DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
         {user && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => void logout()}>
-              <LogOut /> Sign out
+              <LogOut /> {t("layout.account.sign_out")}
             </DropdownMenuItem>
           </>
         )}
@@ -284,6 +286,7 @@ function Account() {
 type NavCount = { count: number; label: string; warning?: boolean };
 
 function useNavCounts(): Record<string, NavCount[]> {
+  const { t } = useTranslation();
   const queue = useQuery({ queryKey: ["queue"], queryFn: () => body(api.GET("/api/v1/queue")) }).data;
   const summary = useQuery({
     queryKey: ["health", "summary"],
@@ -297,21 +300,18 @@ function useNavCounts(): Record<string, NavCount[]> {
   const actionNeeded = summary?.find((s) => s.state === "action_needed")?.files ?? 0;
   const arrIssues = arr?.instances.reduce((n, i) => n + i.queue_issues.filter((issue) => issue.kind === "download").length, 0) ?? 0;
   const queueCounts: NavCount[] = [];
-  if (queue?.length) queueCounts.push({ count: queue.length, label: `${num(queue.length)} in queue` });
-  if (arrIssues) {
-    const label = arrIssues === 1 ? "1 download needs" : `${num(arrIssues)} downloads need`;
-    queueCounts.push({ count: arrIssues, label: `${label} you in the Arr`, warning: true });
-  }
-  return {
-    "/queue": queueCounts,
-    "/health": actionNeeded ? [{ count: actionNeeded, label: `${num(actionNeeded)} need action`, warning: true }] : [],
-  };
+  if (queue?.length) queueCounts.push({ count: queue.length, label: t("layout.count.in_queue", { count: queue.length }) });
+  if (arrIssues) queueCounts.push({ count: arrIssues, label: t("layout.count.arr_issues", { count: arrIssues }), warning: true });
+  const healthCounts: NavCount[] = [];
+  if (actionNeeded) healthCounts.push({ count: actionNeeded, label: t("layout.count.action_needed", { count: actionNeeded }), warning: true });
+  return { "/queue": queueCounts, "/health": healthCounts };
 }
 
 export function Nav() {
+  const { t } = useTranslation();
   const counts = useNavCounts();
   return (
-    <nav aria-label="Main" className="flex flex-col gap-0.5">
+    <nav aria-label={t("layout.main_nav")} className="flex flex-col gap-0.5">
       {pages.map(({ to, label, icon: Icon }) => (
         <NavLink
           key={to}
@@ -328,7 +328,7 @@ export function Nav() {
           {({ isActive }) => (
             <>
               <Icon className={cn("size-4", isActive && "text-primary")} />
-              <span className="flex-1">{label}</span>
+              <span className="flex-1">{t(label)}</span>
               {counts[to]?.map((c) => (
                 <span key={c.label} className="contents">
                   <span
@@ -351,6 +351,22 @@ export function Nav() {
   );
 }
 
+function PageError({ error }: { error: Error }) {
+  const { t } = useTranslation();
+  return (
+    <Alert variant="destructive">
+      <CircleAlert />
+      <AlertTitle>{t("layout.page_error.title")}</AlertTitle>
+      <AlertDescription>
+        <p className="font-mono text-xs break-all">{error.message}</p>
+        <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+          <RefreshCw /> {t("layout.page_error.reload")}
+        </Button>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 class PageBoundary extends Component<{ children: ReactNode }, { error?: Error }> {
   state: { error?: Error } = {};
 
@@ -360,19 +376,7 @@ class PageBoundary extends Component<{ children: ReactNode }, { error?: Error }>
 
   render() {
     const { error } = this.state;
-    if (!error) return this.props.children;
-    return (
-      <Alert variant="destructive">
-        <CircleAlert />
-        <AlertTitle>This page failed to load</AlertTitle>
-        <AlertDescription>
-          <p className="font-mono text-xs break-all">{error.message}</p>
-          <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
-            <RefreshCw /> Reload page
-          </Button>
-        </AlertDescription>
-      </Alert>
-    );
+    return error ? <PageError error={error} /> : this.props.children;
   }
 }
 
@@ -387,11 +391,12 @@ function Footer() {
 }
 
 export function Layout() {
+  const { t } = useTranslation();
   const location = useLocation();
   // Keyed to the location it opened at, so any navigation closes it, even to the current page.
   const [openAt, setOpenAt] = useState<string>();
   const open = openAt === location.key;
-  const menuLabel = open ? "Close menu" : "Open menu";
+  const menuLabel = open ? t("layout.menu.close") : t("layout.menu.open");
   useLiveUpdates();
 
   return (
@@ -400,7 +405,7 @@ export function Layout() {
         href="#main"
         className="bg-background focus-visible:ring-ring/50 sr-only z-50 rounded-md border px-3 py-2 text-sm font-medium focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:ring-3"
       >
-        Skip to content
+        {t("layout.skip_to_content")}
       </a>
       <div className="bg-sidebar sticky top-0 hidden h-screen w-56 shrink-0 flex-col border-r lg:flex">
         <div className="flex h-12 items-center border-b px-4">

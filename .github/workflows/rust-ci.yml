@@ -205,6 +205,10 @@ jobs:
       - name: Build the UI
         working-directory: rust/ui
         run: npm ci && npm run build && npm test
+      # The English catalog matches the keys the UI uses, and converted files hold no text outside it.
+      - name: Check the English i18n catalog
+        working-directory: rust/ui
+        run: npm run i18n
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
