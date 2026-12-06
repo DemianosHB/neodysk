@@ -961,6 +961,9 @@ mod tests {
         disk.set_limits(0, 3600);
         disk.evict().await;
         assert_eq!(disk.stats().items, 0, "unpinned entries evict again");
+        let closed = Arc::downgrade(&disk);
+        drop(disk);
+        until(|| closed.strong_count() == 0).await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -985,6 +988,9 @@ mod tests {
         disk.evict().await;
         let after = disk.stats();
         assert_eq!((after.items, after.evicted), (0, stats.written));
+        let closed = Arc::downgrade(&disk);
+        drop(disk);
+        until(|| closed.strong_count() == 0).await;
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
