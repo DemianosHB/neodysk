@@ -1,5 +1,47 @@
 # Changelog
 
+## [2.3.0](https://github.com/DemianosHB/neodysk/compare/v2.2.0...v2.3.0) (2026-12-06)
+
+
+### Features
+
+* **api:** meaningful AIOStreams/Nuvio stream labels, stable play URLs and live session diagnostics ([#421](https://github.com/DemianosHB/neodysk/issues/421)) ([c37934f](https://github.com/DemianosHB/neodysk/commit/c37934f24572d10189fa3a9987631b5a3454a8dc))
+* **api:** port upstream API browser at /api/v1/docs ([#2089](https://github.com/DemianosHB/neodysk/issues/2089)) ([#377](https://github.com/DemianosHB/neodysk/issues/377)) ([b8f867f](https://github.com/DemianosHB/neodysk/commit/b8f867f9c68510c45f9130d25f9282d4878c48c0))
+* **api:** richer addon stream entries, stable play URLs and session diagnostics ([c37934f](https://github.com/DemianosHB/neodysk/commit/c37934f24572d10189fa3a9987631b5a3454a8dc))
+* **library:** pin files to the disk cache ("keep on disk") ([#397](https://github.com/DemianosHB/neodysk/issues/397)) ([5ebdb30](https://github.com/DemianosHB/neodysk/commit/5ebdb30710c98599cef2a0a48d254bab5d6c5fef))
+* **metrics:** /metrics now reports cache, hedge and per-read latency series ([#408](https://github.com/DemianosHB/neodysk/issues/408)) ([e62a7e4](https://github.com/DemianosHB/neodysk/commit/e62a7e4bee4afcc3b2355120a02a73046f9a30b3))
+* **metrics:** extend /metrics with cache, hedge and per-read hot-path series ([e62a7e4](https://github.com/DemianosHB/neodysk/commit/e62a7e4bee4afcc3b2355120a02a73046f9a30b3))
+* **sab:** port upstream SABnzbd API browser docs ([#2090](https://github.com/DemianosHB/neodysk/issues/2090)) ([#378](https://github.com/DemianosHB/neodysk/issues/378)) ([f33f0a8](https://github.com/DemianosHB/neodysk/commit/f33f0a89df71d4f4eab409f5f8397dd1b897ccab))
+* **ui:** port upstream German admin UI with language choice in the account menu ([#2109](https://github.com/DemianosHB/neodysk/issues/2109)) ([#417](https://github.com/DemianosHB/neodysk/issues/417)) ([c90b686](https://github.com/DemianosHB/neodysk/commit/c90b6865873ec5c7abf3e79b9988010abc85abf4))
+
+
+### Bug Fixes
+
+* **db:** port upstream SQLite WAL cleanup fix ([#2078](https://github.com/DemianosHB/neodysk/issues/2078)) ([#374](https://github.com/DemianosHB/neodysk/issues/374)) ([7461904](https://github.com/DemianosHB/neodysk/commit/74619043b3565b1750bb55ce4ee941171f785a05))
+* **deps:** bump minimatch from 11.0.9 to 11.0.10 in /ui (upstream [#2100](https://github.com/DemianosHB/neodysk/issues/2100)) ([c2bf465](https://github.com/DemianosHB/neodysk/commit/c2bf46578149067f29f0d7a11236790af0515e7a))
+* **deps:** bump the cargo-minor-patch group with 2 updates (upstream [#2099](https://github.com/DemianosHB/neodysk/issues/2099)) ([4c10a82](https://github.com/DemianosHB/neodysk/commit/4c10a82ed96032195f6099e8100a0aa3bb3d4238))
+* **deps:** port upstream cargo-minor-patch bump — jiff 1.1.0 and rustls 0.23.48 ([#2099](https://github.com/DemianosHB/neodysk/issues/2099)) ([#412](https://github.com/DemianosHB/neodysk/issues/412)) ([4c10a82](https://github.com/DemianosHB/neodysk/commit/4c10a82ed96032195f6099e8100a0aa3bb3d4238))
+* **deps:** port upstream minimatch bump to 11.0.10 in /ui ([#2100](https://github.com/DemianosHB/neodysk/issues/2100)) ([#413](https://github.com/DemianosHB/neodysk/issues/413)) ([c2bf465](https://github.com/DemianosHB/neodysk/commit/c2bf46578149067f29f0d7a11236790af0515e7a))
+* **deps:** port upstream npm-minor-patch group in /ui with 4 updates ([#2111](https://github.com/DemianosHB/neodysk/issues/2111)) ([#414](https://github.com/DemianosHB/neodysk/issues/414)) ([0b21e9b](https://github.com/DemianosHB/neodysk/commit/0b21e9ba1bfb3cf8f77cdd5e30a3fe7e68eee7b9))
+* **docker:** copy vendored crates before cargo chef cook (upstream [#2103](https://github.com/DemianosHB/neodysk/issues/2103)) ([1d3a07d](https://github.com/DemianosHB/neodysk/commit/1d3a07d545bf725b67d20597000a970e0f1c1a81))
+* **docker:** port upstream image build fix — vendored crates are copied before cargo chef cook ([#2103](https://github.com/DemianosHB/neodysk/issues/2103)) ([#410](https://github.com/DemianosHB/neodysk/issues/410)) ([1d3a07d](https://github.com/DemianosHB/neodysk/commit/1d3a07d545bf725b67d20597000a970e0f1c1a81))
+* **nntp:** port upstream login-rejection pause and retry ([#2080](https://github.com/DemianosHB/neodysk/issues/2080)) ([#376](https://github.com/DemianosHB/neodysk/issues/376)) ([48c5202](https://github.com/DemianosHB/neodysk/commit/48c5202f33677049c4689d6e716f93be151a97f8))
+* **nntp:** port upstream wrong-article fix ([#2079](https://github.com/DemianosHB/neodysk/issues/2079)) ([#375](https://github.com/DemianosHB/neodysk/issues/375)) ([2dcf046](https://github.com/DemianosHB/neodysk/commit/2dcf046bfb8ba24ec695d01b4705e79a5e02f727))
+* **play:** direct-play stall failover re-arms after each swap; play watch tasks end with the play budget ([#395](https://github.com/DemianosHB/neodysk/issues/395)) ([7559d54](https://github.com/DemianosHB/neodysk/commit/7559d549fccfc152be107a062905efbb0493cc3a))
+* **play:** re-arm the stall failover across swaps and bound all play watch tasks by the budget ([#382](https://github.com/DemianosHB/neodysk/issues/382), [#383](https://github.com/DemianosHB/neodysk/issues/383)) ([7559d54](https://github.com/DemianosHB/neodysk/commit/7559d549fccfc152be107a062905efbb0493cc3a))
+* **queue:** port upstream duplicate-article import fix — an NZB listing one article twice no longer imports as complete ([#2093](https://github.com/DemianosHB/neodysk/issues/2093)) ([#411](https://github.com/DemianosHB/neodysk/issues/411)) ([71a9a00](https://github.com/DemianosHB/neodysk/commit/71a9a00f71d40a1dba784ddd978b7d981af1d75f))
+* **queue:** port upstream renamed RAR volume fix ([#2084](https://github.com/DemianosHB/neodysk/issues/2084)) ([#373](https://github.com/DemianosHB/neodysk/issues/373)) ([f6c8586](https://github.com/DemianosHB/neodysk/commit/f6c85864e41ad52ab88cee5ba9c6d12a2e6027c3))
+* **release-notes:** drop plain-language notes that start with N/A ([#389](https://github.com/DemianosHB/neodysk/issues/389)) ([ace1098](https://github.com/DemianosHB/neodysk/commit/ace109882d977231eae5c5cba8ccc7890b7a34f8))
+* **sab:** port upstream nested playback files and unread cleanup in shared categories ([#2094](https://github.com/DemianosHB/neodysk/issues/2094)) ([#420](https://github.com/DemianosHB/neodysk/issues/420)) ([899e3e9](https://github.com/DemianosHB/neodysk/commit/899e3e9525e00d18be35a45058e26687a375d1a0))
+* **sab:** support nested playback files and unread cleanup in shared categories (upstream [#2094](https://github.com/DemianosHB/neodysk/issues/2094)) ([899e3e9](https://github.com/DemianosHB/neodysk/commit/899e3e9525e00d18be35a45058e26687a375d1a0))
+* **ui:** counts of 1,000 and more show digit grouping on every page (upstream [#2101](https://github.com/DemianosHB/neodysk/issues/2101)) ([d0bf233](https://github.com/DemianosHB/neodysk/commit/d0bf233d319c9df90471a623c0afbb22605b6e52))
+* **ui:** port upstream amber warning icons and phone layout fixes ([#2081](https://github.com/DemianosHB/neodysk/issues/2081)) ([#379](https://github.com/DemianosHB/neodysk/issues/379)) ([ceae28c](https://github.com/DemianosHB/neodysk/commit/ceae28cc93711bc7dcd74464f09bae2d8f61dd43))
+* **ui:** port upstream digit grouping for counts of 1,000 and more on every page ([#2101](https://github.com/DemianosHB/neodysk/issues/2101)) ([#415](https://github.com/DemianosHB/neodysk/issues/415)) ([d0bf233](https://github.com/DemianosHB/neodysk/commit/d0bf233d319c9df90471a623c0afbb22605b6e52))
+* **ui:** port upstream Explorer plural fix — "1 file in 1 folder" instead of "1 folders" ([#2110](https://github.com/DemianosHB/neodysk/issues/2110)) ([#418](https://github.com/DemianosHB/neodysk/issues/418)) ([68b4f3e](https://github.com/DemianosHB/neodysk/commit/68b4f3ef012a92e2dbd3d43be64b3c7f505328ec))
+* **ui:** port upstream Health page action count, pager and live updates ([#2095](https://github.com/DemianosHB/neodysk/issues/2095)) ([#419](https://github.com/DemianosHB/neodysk/issues/419)) ([4694baa](https://github.com/DemianosHB/neodysk/commit/4694baad3f4670ab16c48b4bb61d3998f3bb5707))
+* **ui:** stop settings/maintenance reading an unread settings object the API does not send ([d8da1cc](https://github.com/DemianosHB/neodysk/commit/d8da1cc4d83967b536b3453cfbfe91d089c9ef62))
+* **ui:** the maintenance settings page no longer fails to load ([#396](https://github.com/DemianosHB/neodysk/issues/396)) ([d8da1cc](https://github.com/DemianosHB/neodysk/commit/d8da1cc4d83967b536b3453cfbfe91d089c9ef62))
+
 ## [2.2.0](https://github.com/DemianosHB/neodysk/compare/v2.1.0...v2.2.0) (2026-12-05)
 
 
