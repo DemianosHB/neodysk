@@ -1,5 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type SetStateAction, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { CircleAlert, Loader2, ScanSearch, Search, Square, Stethoscope, Trash2, TriangleAlert, Wrench } from "lucide-react";
 import { toast } from "sonner";
@@ -21,6 +22,7 @@ import {
   ConfirmDialog,
   Failure,
   healthStates,
+  healthTones,
   InfoTip,
   Loading,
   PAGE,
@@ -89,6 +91,7 @@ const stateHints: Record<Schemas["ItemHealth"], string> = {
 };
 
 function Summary() {
+  const { t } = useTranslation();
   const summary = useQuery({
     queryKey: ["health", "summary"],
     queryFn: () => body(api.GET("/api/v1/health/summary")),
@@ -97,9 +100,9 @@ function Summary() {
   return (
     <div className="mb-6 flex flex-wrap gap-x-6 gap-y-2">
       {summary.data.map(({ state, files }) => (
-        <Status key={state} tone={healthStates[state][1]}>
-          {healthStates[state][0]} <span className="text-muted-foreground tabular-nums">{num(files)}</span>
-          <InfoTip label={`About ${healthStates[state][0].toLowerCase()}`}>{stateHints[state]}</InfoTip>
+        <Status key={state} tone={healthTones[state]}>
+          {t(healthStates[state])} <span className="text-muted-foreground tabular-nums">{num(files)}</span>
+          <InfoTip label={`About ${t(healthStates[state]).toLowerCase()}`}>{stateHints[state]}</InfoTip>
         </Status>
       ))}
     </div>
@@ -835,6 +838,7 @@ function Disabled() {
 }
 
 function Schedule() {
+  const { t } = useTranslation();
   const schedule = useQuery({
     queryKey: ["health", "schedule"],
     queryFn: () => body(api.GET("/api/v1/health/schedule")),
@@ -865,7 +869,7 @@ function Schedule() {
                 <TableRow key={s.item_id}>
                   <Item name={s.name} category={s.category} id={s.item_id} />
                   <TableCell>
-                    <Status tone={healthStates[s.state][1]}>{healthStates[s.state][0]}</Status>
+                    <Status tone={healthTones[s.state]}>{t(healthStates[s.state])}</Status>
                     <div className="text-muted-foreground mt-0.5 text-xs sm:hidden">
                       {s.due && s.due > Date.now() ? ago(s.due) : "Now"}
                     </div>
