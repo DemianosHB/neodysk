@@ -39,4 +39,3 @@ pub mod search;
 mod ui;
 pub mod update;
 pub mod upgrade;
-pub mod watchtower;

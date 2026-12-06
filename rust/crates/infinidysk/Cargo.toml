@@ -28,6 +28,7 @@ infinidysk-profiles.workspace = true
 infinidysk-proxy.workspace = true
 infinidysk-queue.workspace = true
 infinidysk-search.workspace = true
+infinidysk-settings.workspace = true
 infinidysk-stream.workspace = true
 infinidysk-vfs.workspace = true
 infinidysk-webdav.workspace = true

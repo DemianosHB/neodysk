@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
 use axum::http::{Extensions, HeaderMap};
 use serde::{Deserialize, Serialize};
@@ -20,11 +21,15 @@ use infinidysk_indexer::ProwlarrIndexer;
 use infinidysk_indexer::models::IndexerConfig;
 use infinidysk_indexer::sync::MergeResult;
 use infinidysk_profiles::{SearchService, SearchSettings};
+use infinidysk_search::profile::ProfileConfig;
+use infinidysk_settings::{Play, Preflight, Watchtower};
+use infinidysk_stream::HealedGeometry;
 
 pub mod prowlarr_sync;
 pub mod search;
 pub mod warden;
 pub mod watchdog;
+pub mod watchtower;
 
 /// Boxed `Send` future so [`ForkContext`] stays object-safe (`Arc<dyn ForkContext>`).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -80,13 +85,91 @@ pub trait ForkContext: Send + Sync + 'static {
     /// The boot search service built from the current settings (with no hooks).
     fn boot_search_service(&self) -> BoxFuture<'_, SearchService>;
 
-    /// Coalesced, bounded NZB fetch from a source indexer (v1 `NzbProxyController.Get`).
-    /// `Ok(None)` means the source failed to return the NZB.
+    /// Coalesced, bounded NZB fetch from a source indexer (v1 `NzbProxyController.Get` and
+    /// the watchtower's NZB fetch). `Ok(None)` means the source failed to return the NZB.
     fn nzb_fetch(
         &self,
         req: NzbFetchRequest,
+        timeout: Duration,
+        warn_oversized: bool,
         ct: CancellationToken,
     ) -> BoxFuture<'_, Result<Option<Vec<u8>>, NzbFetchError>>;
+
+    /// Settings sections the watchtower reads (watchtower/preflight/play + profiles + indexers).
+    fn watchtower_view(&self) -> BoxFuture<'_, WatchtowerView>;
+
+    /// Preflight negative cache: was this NZB URL recently failed?
+    fn preflight_is_failed(&self, nzb_url: &str, ttl: Duration) -> bool;
+
+    /// Preflight negative cache: mark an NZB URL failed.
+    fn preflight_mark_failed(&self, nzb_url: &str);
+
+    /// Preflight verified cache: record a verification outcome.
+    #[allow(clippy::too_many_arguments)]
+    fn preflight_set_verified(
+        &self,
+        nzb_url: &str,
+        nzb_bytes: Option<Vec<u8>>,
+        verdict: VerdictDto,
+        responder_host: Option<String>,
+        ttl: Duration,
+    );
+
+    /// Preflight fast verifier: probe sample segments of an NZB.
+    fn preflight_verify<'a>(
+        &'a self,
+        nzb_bytes: &'a [u8],
+        mode: &'a str,
+        sample_count: u32,
+        timeout: Duration,
+        ct: &'a CancellationToken,
+    ) -> BoxFuture<'a, VerifyOutcomeDto>;
+
+    /// Preflight verifier's background geometry measurement (pre-healed play, #358/#360).
+    fn preflight_measure_geometry<'a>(
+        &'a self,
+        nzb_bytes: &'a [u8],
+        timeout: Duration,
+        ct: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<(String, HealedGeometry)>>;
+
+    /// File content-hash key of an NZB's streamable file (preflight geometry key).
+    fn geometry_key(&self, nzb_bytes: &[u8]) -> Option<String>;
+
+    /// Outbound event notification (v1 `Notifier.Emit`).
+    fn notify(&self, kind: NotifyKind, message: String, item: Option<String>);
+}
+
+/// Settings sections the watchtower reads.
+#[derive(Clone, Debug)]
+pub struct WatchtowerView {
+    pub watchtower: Watchtower,
+    pub preflight: Preflight,
+    pub play: Play,
+    pub profiles: ProfileConfig,
+    pub indexers: IndexerConfig,
+}
+
+/// Mirrors `preflight::Verdict`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerdictDto {
+    Available,
+    Dead,
+    Timeout,
+}
+
+/// Mirrors `preflight::VerifyOutcome`.
+#[derive(Clone, Debug)]
+pub struct VerifyOutcomeDto {
+    pub verdict: VerdictDto,
+    pub responder_host: Option<String>,
+}
+
+/// Watchtower notification kinds (mapped to `notifications::EventKind` by the binary).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotifyKind {
+    WatchtowerFound,
+    WatchtowerGrabFailed,
 }
 
 /// Settings slice the search routes read.

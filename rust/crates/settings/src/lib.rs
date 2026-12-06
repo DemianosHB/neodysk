@@ -1,0 +1,357 @@
+//! Settings section types shared between the binary's `config` module and the fork API
+//! crates. `config.rs` re-exports them (`pub use infinidysk_settings::...`), so existing
+//! `crate::config::Watchtower`-style paths keep working.
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+/// v1 `preflight.*` — background verification of search candidates (Phase 3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Preflight {
+    /// `off` | `light` | `standard` | `full` (v1 `GetPreflightMode`, default off).
+    pub mode: String,
+    /// v1 default 20, clamp 1..=50.
+    pub max_attempts: u32,
+    /// v1 default 120, clamp 10..=1800.
+    pub ttl_seconds: u32,
+    /// v1 default 5, clamp 0..=120.
+    pub indexer_max_wait_seconds: u32,
+}
+
+impl Default for Preflight {
+    fn default() -> Self {
+        Self {
+            mode: "off".to_owned(),
+            max_attempts: 20,
+            ttl_seconds: 120,
+            indexer_max_wait_seconds: 5,
+        }
+    }
+}
+
+impl Preflight {
+    #[must_use]
+    pub fn mode(&self) -> &str {
+        match self.mode.as_str() {
+            "light" | "standard" | "full" => &self.mode,
+            _ => "off",
+        }
+    }
+    #[must_use]
+    pub fn max_attempts(&self) -> u32 {
+        self.max_attempts.clamp(1, 50)
+    }
+    #[must_use]
+    pub fn ttl_seconds(&self) -> u32 {
+        self.ttl_seconds.clamp(10, 1800)
+    }
+    #[must_use]
+    pub fn indexer_max_wait_seconds(&self) -> u32 {
+        self.indexer_max_wait_seconds.clamp(0, 120)
+    }
+}
+
+/// v1 `play.*` — the play/failover path (Phase 3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Play {
+    /// `direct` | `queue` — `direct` streams the winning candidate on demand from the
+    /// play URL without queueing a download first (default); `queue` downloads the
+    /// release completely and redirects to the library file (v1 behavior).
+    pub stream_mode: String,
+    /// `stat` | `body` | `none` (v1 `GetPlayVerifyMode`, default none).
+    pub verify_mode: String,
+    /// v1 default 3, clamp 1..=10.
+    pub verify_sample_count: u32,
+    /// v1 default 30, clamp 3..=180.
+    pub total_budget_seconds: u32,
+    /// Cap for the on-the-fly archive header inspection in `direct` mode, default 20,
+    /// clamp 5..=600. Scales up with `archive_inspect_timeout_seconds_per_gb` and never
+    /// outlives `total_budget_seconds`.
+    pub archive_inspect_timeout_seconds: u32,
+    /// Extra archive inspect time per declared GB of the NZB, default 2, clamp 0..=60.
+    pub archive_inspect_timeout_seconds_per_gb: u32,
+    /// v1 default 3, clamp 1..=30.
+    pub hedge_delay_seconds: u32,
+    /// v1 default 3, clamp 1..=10.
+    pub max_candidates: u32,
+    /// v1 default 10, clamp 1..=200.
+    pub max_attempts: u32,
+    /// v1 default true.
+    pub prefer_subtitles: bool,
+    /// v1 default true.
+    pub watchdog_enabled: bool,
+    /// Fork stall negative marking, default false.
+    pub stall_negative_marking_enabled: bool,
+    /// v1 default 15 min, clamp 1..=1440.
+    pub stall_negative_marking_minutes: u32,
+    /// v1 default 5 min, clamp 1..=1440.
+    pub candidate_negative_cache_minutes: u32,
+    /// v1 default 168 h, clamp 1..=720.
+    pub resolution_cache_ttl_hours: u32,
+    /// Fork: how long a posted geometry a provider quorum measured stays cached per file
+    /// for direct play (#358, #360), default 3600 s, clamp 60..=86400.
+    pub geometry_cache_ttl_seconds: u32,
+    /// v1 `play.exclude-patterns`, fallback `search.exclude-patterns`.
+    pub exclude_patterns: String,
+}
+
+impl Default for Play {
+    fn default() -> Self {
+        Self {
+            stream_mode: "direct".to_owned(),
+            verify_mode: "none".to_owned(),
+            verify_sample_count: 3,
+            total_budget_seconds: 30,
+            archive_inspect_timeout_seconds: 20,
+            archive_inspect_timeout_seconds_per_gb: 2,
+            hedge_delay_seconds: 3,
+            max_candidates: 3,
+            max_attempts: 10,
+            prefer_subtitles: true,
+            watchdog_enabled: true,
+            stall_negative_marking_enabled: false,
+            stall_negative_marking_minutes: 15,
+            candidate_negative_cache_minutes: 5,
+            resolution_cache_ttl_hours: 168,
+            geometry_cache_ttl_seconds: 3600,
+            exclude_patterns: String::new(),
+        }
+    }
+}
+
+impl Play {
+    #[must_use]
+    pub fn stream_mode(&self) -> &str {
+        match self.stream_mode.as_str() {
+            "queue" => "queue",
+            _ => "direct",
+        }
+    }
+    #[must_use]
+    pub fn verify_mode(&self) -> &str {
+        match self.verify_mode.as_str() {
+            "body" | "stat" | "none" => &self.verify_mode,
+            _ => "none",
+        }
+    }
+    #[must_use]
+    pub fn verify_sample_count(&self) -> u32 {
+        self.verify_sample_count.clamp(1, 10)
+    }
+    #[must_use]
+    pub fn total_budget_seconds(&self) -> u32 {
+        self.total_budget_seconds.clamp(3, 180)
+    }
+    #[must_use]
+    pub fn archive_inspect_timeout_seconds(&self) -> u32 {
+        self.archive_inspect_timeout_seconds.clamp(5, 600)
+    }
+    #[must_use]
+    pub fn archive_inspect_timeout_seconds_per_gb(&self) -> u32 {
+        self.archive_inspect_timeout_seconds_per_gb.clamp(0, 60)
+    }
+    #[must_use]
+    pub fn hedge_delay_seconds(&self) -> u32 {
+        self.hedge_delay_seconds.clamp(1, 30)
+    }
+    #[must_use]
+    pub fn max_candidates(&self) -> u32 {
+        self.max_candidates.clamp(1, 10)
+    }
+    #[must_use]
+    pub fn max_attempts(&self) -> u32 {
+        self.max_attempts.clamp(1, 200)
+    }
+    #[must_use]
+    pub fn stall_negative_marking_ttl_minutes(&self) -> u32 {
+        self.stall_negative_marking_minutes.clamp(1, 1440)
+    }
+    #[must_use]
+    pub fn candidate_negative_cache_ttl_minutes(&self) -> u32 {
+        self.candidate_negative_cache_minutes.clamp(1, 1440)
+    }
+    #[must_use]
+    pub fn resolution_cache_ttl_hours(&self) -> u32 {
+        self.resolution_cache_ttl_hours.clamp(1, 720)
+    }
+    #[must_use]
+    pub fn geometry_cache_ttl_seconds(&self) -> u32 {
+        self.geometry_cache_ttl_seconds.clamp(60, 86_400)
+    }
+}
+
+/// v1 `watchtower.*` — automatic series/movie grabs (Phase 3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "v1 watchtower.* keys map 1:1 onto these fields"
+)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Watchtower {
+    pub enabled: bool,
+    pub profile_token: String,
+    /// `watchdog` (default) | `largest`.
+    pub ranking: String,
+    /// v1 default 524288000 (500 MiB).
+    pub size_floor_bytes: i64,
+    /// v1 default 0 = no ceiling.
+    pub size_ceiling_bytes: i64,
+    pub min_grabs: u32,
+    /// v1 default 2, clamp 1..=5.
+    pub shortlist_depth: u32,
+    /// v1 default 3, clamp 1..=10.
+    pub grab_cap_per_resolve: u32,
+    /// v1 default 3, clamp 1..=20.
+    pub verify_sample_count: u32,
+    /// v1 default 10, clamp 2..=120.
+    pub verify_timeout_seconds: u32,
+    /// v1 default 100, clamp 1..=100000.
+    pub active_set_cap: u32,
+    /// v1 default 3, clamp 1..=16.
+    pub resolve_concurrency: u32,
+    /// v1 default 60.
+    pub daily_resolve_budget: u32,
+    /// v1 default 3600, clamp 60..=86400.
+    pub sync_interval_seconds: u32,
+    /// v1 default: watchtower list source byte cap.
+    pub list_source_max_response_bytes: u64,
+    /// v1 keep-fresh bounds.
+    pub keepfresh_base_seconds: u32,
+    pub keepfresh_max_seconds: u32,
+    /// v1 default 3, clamp 1..=100.
+    pub series_recent_count: u32,
+    /// v1 default 50, clamp 0..=1000.
+    pub series_max_episodes: u32,
+    /// `newest` (default) | `oldest`.
+    pub series_cap_keep: String,
+    pub season_bundles: bool,
+    pub season_bundle_fallback: bool,
+    pub season_bundle_fallback_scope: String,
+    pub season_bundle_fallback_recent_count: u32,
+    pub season_bundle_fallback_max_episodes: u32,
+    pub auto_throughput: bool,
+    pub verbose_logging: bool,
+    /// Global series scope: `latest-season` (default) | `all-aired` | `first-season` | `recent` | `off`.
+    pub series_scope: String,
+    /// v1 default 21600 (6 h), clamp 600..=604800.
+    pub unavailable_retry_seconds: u32,
+}
+
+impl Default for Watchtower {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            profile_token: String::new(),
+            ranking: "watchdog".to_owned(),
+            size_floor_bytes: 524_288_000,
+            size_ceiling_bytes: 0,
+            min_grabs: 0,
+            shortlist_depth: 2,
+            grab_cap_per_resolve: 3,
+            verify_sample_count: 3,
+            verify_timeout_seconds: 10,
+            active_set_cap: 100,
+            resolve_concurrency: 3,
+            daily_resolve_budget: 60,
+            sync_interval_seconds: 3600,
+            list_source_max_response_bytes: 16 * 1024 * 1024,
+            keepfresh_base_seconds: 3600,
+            keepfresh_max_seconds: 86400,
+            series_recent_count: 3,
+            series_max_episodes: 50,
+            series_cap_keep: "newest".to_owned(),
+            season_bundles: true,
+            season_bundle_fallback: false,
+            season_bundle_fallback_scope: "recent".to_owned(),
+            season_bundle_fallback_recent_count: 2,
+            season_bundle_fallback_max_episodes: 50,
+            auto_throughput: false,
+            verbose_logging: false,
+            series_scope: "latest-season".to_owned(),
+            unavailable_retry_seconds: 21_600,
+        }
+    }
+}
+
+impl Watchtower {
+    #[must_use]
+    pub fn ranking(&self) -> &str {
+        if self.ranking == "largest" {
+            "largest"
+        } else {
+            "watchdog"
+        }
+    }
+    #[must_use]
+    pub fn shortlist_depth(&self) -> u32 {
+        self.shortlist_depth.clamp(1, 5)
+    }
+    #[must_use]
+    pub fn grab_cap_per_resolve(&self) -> u32 {
+        self.grab_cap_per_resolve.clamp(1, 10)
+    }
+    #[must_use]
+    pub fn verify_sample_count(&self) -> u32 {
+        self.verify_sample_count.clamp(1, 20)
+    }
+    #[must_use]
+    pub fn verify_timeout_seconds(&self) -> u32 {
+        self.verify_timeout_seconds.clamp(2, 120)
+    }
+    #[must_use]
+    pub fn active_set_cap(&self) -> u32 {
+        self.active_set_cap.clamp(1, 100_000)
+    }
+    #[must_use]
+    pub fn resolve_concurrency(&self) -> u32 {
+        self.resolve_concurrency.clamp(1, 16)
+    }
+    #[must_use]
+    pub fn sync_interval_seconds(&self) -> u32 {
+        self.sync_interval_seconds.clamp(60, 86_400)
+    }
+    #[must_use]
+    pub fn series_recent_count(&self) -> u32 {
+        self.series_recent_count.clamp(1, 100)
+    }
+    #[must_use]
+    pub fn series_max_episodes(&self) -> u32 {
+        self.series_max_episodes.clamp(0, 1000)
+    }
+    #[must_use]
+    pub fn series_cap_keep(&self) -> &str {
+        if self.series_cap_keep == "oldest" {
+            "oldest"
+        } else {
+            "newest"
+        }
+    }
+    #[must_use]
+    pub fn season_bundle_fallback_recent_count(&self) -> u32 {
+        self.season_bundle_fallback_recent_count.clamp(1, 100)
+    }
+    #[must_use]
+    pub fn season_bundle_fallback_max_episodes(&self) -> u32 {
+        self.season_bundle_fallback_max_episodes.clamp(1, 1000)
+    }
+    #[must_use]
+    pub fn series_scope(&self) -> &str {
+        match self.series_scope.as_str() {
+            "all-aired" | "first-season" | "recent" | "latest-season" | "off" => &self.series_scope,
+            _ => "latest-season",
+        }
+    }
+    #[must_use]
+    pub fn unavailable_retry_seconds(&self) -> u32 {
+        self.unavailable_retry_seconds.clamp(600, 604_800)
+    }
+    #[must_use]
+    pub fn season_bundle_fallback_scope(&self) -> &str {
+        match self.season_bundle_fallback_scope.as_str() {
+            "all" | "recent" | "unwatched" => &self.season_bundle_fallback_scope,
+            _ => "recent",
+        }
+    }
+}

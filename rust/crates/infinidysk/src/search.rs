@@ -97,6 +97,8 @@ pub(crate) async fn fetch_nzb(
     coalescer: &Arc<NzbFetchCoalescer>,
     req: &NzbFetchRequest,
     ct: &CancellationToken,
+    timeout: std::time::Duration,
+    warn_oversized: bool,
 ) -> Result<Option<Vec<u8>>, FetchError> {
     let skip_tls = req.skip_tls_verification;
     let key = FetchKey {
@@ -128,7 +130,7 @@ pub(crate) async fn fetch_nzb(
                 let client = http::build_client_with_proxy(skip_tls, &host, Some(proxy.as_str()))
                     .map_err(|_| FetchError::Failed)?;
                 let resp = http::with_timeout(
-                    std::time::Duration::from_secs(60),
+                    timeout,
                     &fetch_ct,
                     http::get(&client, &url, &ua, &fetch_ct, 1),
                 )
@@ -143,11 +145,13 @@ pub(crate) async fn fetch_nzb(
                 match http::read_bounded(resp, MAX_RESPONSE_BYTES).await {
                     Ok(bytes) => Ok(Some(bytes)),
                     Err(infinidysk_indexer::Error::TooLarge { max_bytes, .. }) => {
-                        warn!(
-                            url = %url,
-                            limit = max_bytes,
-                            "NZB proxy rejected oversized response"
-                        );
+                        if warn_oversized {
+                            warn!(
+                                url = %url,
+                                limit = max_bytes,
+                                "NZB proxy rejected oversized response"
+                            );
+                        }
                         Ok(None)
                     }
                     Err(infinidysk_indexer::Error::Cancelled) => Err(FetchError::Cancelled),
