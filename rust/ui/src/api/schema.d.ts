@@ -186,7 +186,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Creates the admin account and signs in; only while none exists. */
+        /**
+         * Creates the admin account and signs in; only while none exists. On a fresh install,
+         *     `INFINIDYSK_ADMIN_USERNAME`/`INFINIDYSK_ADMIN_PASSWORD` can provision the admin at boot
+         *     instead, so an exposed first run is not claimed by whoever reaches it first.
+         */
         post: operations["setup"];
         delete?: never;
         options?: never;
@@ -1308,23 +1312,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/providers/{id}/speed-test": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Starts a speed test of one saved provider, enabled or not, at its saved settings. */
-        post: operations["post_speed_test"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/providers/{id}/retry": {
         parameters: {
             query?: never;
@@ -1339,6 +1326,23 @@ export interface paths {
          *     pause when that works. Shares a login already being tried. Changes no settings.
          */
         post: operations["post_provider_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/providers/{id}/speed-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts a speed test of one saved provider, enabled or not, at its saved settings. */
+        post: operations["post_speed_test"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2039,17 +2043,13 @@ export interface components {
         /** @enum {string} */
         Backend: "sqlite" | "postgres";
         /**
-         * @description Which database a backup holds: a SQLite file, or a PostgreSQL dump plus its `repairs/` pair.
+         * @description Which database a backup holds: a SQLite file, or a PostgreSQL dump plus its
+         *     `repairs/` pair.
          * @enum {string}
          */
         BackupBackend: "sqlite" | "postgres";
         /** @enum {string} */
         BackupKind: "scheduled" | "manual" | "uploaded" | "added";
-        /**
-         * @description How a PostgreSQL database is backed up. SQLite backups are always built in.
-         * @enum {string}
-         */
-        PostgresBackupMode: "pg_dump" | "off";
         BackupPatch: {
             /** @description Trimmed; at most 500 characters. */
             note?: string | null;
@@ -2076,7 +2076,8 @@ export interface components {
         /** @description Where backups go and how many the backup job keeps. */
         BackupSettings: {
             /**
-             * @description Absolute folder; empty means `backups` beside the database, or in the config folder on PostgreSQL.
+             * @description Absolute folder; empty means `backups` beside the database, or in the config folder
+             *     on PostgreSQL.
              * @default
              */
             dir: string;
@@ -2086,18 +2087,21 @@ export interface components {
              * @default 3
              */
             keep: number;
-            /** @description How PostgreSQL backups are taken; only PostgreSQL reads this. */
+            /**
+             * @description How PostgreSQL backups are taken; only PostgreSQL reads this.
+             * @default pg_dump
+             */
             postgres: components["schemas"]["PostgresBackupMode"];
         };
         BackupView: {
             app_version?: string | null;
+            backend: components["schemas"]["BackupBackend"];
             /** Format: int64 */
             created_ms: number;
             /** @description Shorter than its header says: still being copied, or cut off. */
             incomplete: boolean;
             /** Format: int64 */
             items?: number | null;
-            backend: components["schemas"]["BackupBackend"];
             kind: components["schemas"]["BackupKind"];
             name: string;
             /** @description Made by a newer infinidysk; restore is refused. */
@@ -2137,7 +2141,8 @@ export interface components {
             legacy?: components["schemas"]["LegacyBackups"] | null;
             task?: components["schemas"]["TaskResult"] | null;
             /**
-             * @description Why backups are unavailable (PostgreSQL with pg_dump backups off); the rest is empty then.
+             * @description Why backups are unavailable (PostgreSQL with `pg_dump` backups off); the rest is
+             *     empty then.
              */
             unavailable_reason?: string | null;
             undo?: components["schemas"]["UndoView"] | null;
@@ -2235,6 +2240,7 @@ export interface components {
         CheckRepair: "none" | "replacement_requested" | "replaced" | "action_needed" | "deleted";
         /** @enum {string} */
         CheckResult: "healthy" | "missing" | "degraded" | "inconclusive" | "damaged";
+        /** @description One port/security/connections combo measured during a tune. */
         Combo: {
             articles: number;
             connections: number;
@@ -3366,7 +3372,8 @@ export interface components {
             /**
              * @default {
              *       "dir": "",
-             *       "keep": 3
+             *       "keep": 3,
+             *       "postgres": "pg_dump"
              *     }
              */
             backup: components["schemas"]["BackupSettings"];
@@ -3391,13 +3398,6 @@ export interface components {
              * @default 30
              */
             unread_days: number;
-            /**
-             * @default {
-             *       "days": 30,
-             *       "enabled": true
-             *     }
-             */
-            unread: components["schemas"]["UnreadSettings"];
             /**
              * @default {
              *       "end": "06:00",
@@ -4079,6 +4079,13 @@ export interface components {
             excludePatterns: string;
             /**
              * Format: int32
+             * @description Fork: how long a posted geometry a provider quorum measured stays cached per file
+             *     for direct play (#358, #360), default 3600 s, clamp 60..=86400.
+             * @default 3600
+             */
+            geometryCacheTtlSeconds: number;
+            /**
+             * Format: int32
              * @description v1 default 3, clamp 1..=30.
              * @default 3
              */
@@ -4219,6 +4226,11 @@ export interface components {
             /** Format: int64 */
             unhealthy: number;
         };
+        /**
+         * @description How a PostgreSQL database is backed up. SQLite backups are always built in.
+         * @enum {string}
+         */
+        PostgresBackupMode: "pg_dump" | "off";
         /** @description v1 `preflight.*` — background verification of search candidates (Phase 3). */
         Preflight: {
             /**
@@ -4440,7 +4452,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a23bfa-7ff2-751e-a333-24cd264b8c50
+             * @default 01a24bcd-faec-764c-91df-6695f5633fa4
              */
             id: string;
             /**
@@ -4868,6 +4880,7 @@ export interface components {
             /** Format: int64 */
             stalls: number;
         };
+        /** @description The winning port/security/connections combo of a tune run. */
         Recommended: {
             /** Format: int32 */
             connections: number;
@@ -5369,7 +5382,8 @@ export interface components {
              * @default {
              *       "backup": {
              *         "dir": "",
-             *         "keep": 3
+             *         "keep": 3,
+             *         "postgres": "pg_dump"
              *       },
              *       "scheduled": [
              *         "remove-dead-links"
@@ -5448,6 +5462,7 @@ export interface components {
              *       "archiveInspectTimeoutSecondsPerGb": 2,
              *       "candidateNegativeCacheMinutes": 5,
              *       "excludePatterns": "",
+             *       "geometryCacheTtlSeconds": 3600,
              *       "hedgeDelaySeconds": 3,
              *       "maxAttempts": 10,
              *       "maxCandidates": 3,
@@ -5828,20 +5843,6 @@ export interface components {
         };
         /** @enum {string} */
         UnownedAction: "delete" | "action_needed";
-        /** @description Removing completed downloads in unowned categories that nobody has read for a while. */
-        UnreadSettings: {
-            /**
-             * Format: int32
-             * @description Days without a read after which a completed download in an unowned category goes.
-             * @default 30
-             */
-            days: number;
-            /**
-             * @description Whether the remove-unread job may run.
-             * @default true
-             */
-            enabled: boolean;
-        };
         Update: {
             /** @description The GitHub release notes of that release. */
             url: string;
@@ -6095,7 +6096,7 @@ export interface components {
             /** @default  */
             read_only_password: components["schemas"]["Secret"];
             /**
-             * @description Second, read-only login accepted only on the WebDAV router: it may browse and
+             * @description Second, read-only login accepted only on the `WebDAV` router: it may browse and
              *     stream but never `PUT`/`DELETE`. Empty user turns it off.
              * @default
              */
@@ -8690,44 +8691,6 @@ export interface operations {
             };
         };
     };
-    post_tune_connections: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Started"];
-                };
-            };
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-            /** @description A test is already running */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
-        };
-    };
     post_tune_pipeline: {
         parameters: {
             query?: never;
@@ -8794,6 +8757,44 @@ export interface operations {
         };
     };
     post_speed_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Started"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A test is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_tune_connections: {
         parameters: {
             query?: never;
             header?: never;
