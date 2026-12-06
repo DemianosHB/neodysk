@@ -19,6 +19,7 @@ infinidysk-arr.workspace = true
 infinidysk-core.workspace = true
 futures-util.workspace = true
 infinidysk-db.workspace = true
+infinidysk-forkapi.workspace = true
 infinidysk-health.workspace = true
 infinidysk-indexer.workspace = true
 infinidysk-import.workspace = true

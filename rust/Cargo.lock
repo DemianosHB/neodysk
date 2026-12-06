@@ -1526,6 +1526,7 @@ dependencies = [
  "infinidysk-arr",
  "infinidysk-core",
  "infinidysk-db",
+ "infinidysk-forkapi",
  "infinidysk-health",
  "infinidysk-import",
  "infinidysk-indexer",
@@ -1651,6 +1652,16 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "infinidysk-forkapi"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "infinidysk-db",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

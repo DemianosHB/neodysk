@@ -10,10 +10,11 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use infinidysk::auth::Auth;
 use infinidysk::config::ConfigStore;
-use infinidysk::watchdog;
+use infinidysk::forkctx::AppForkContext;
 use infinidysk_core::ItemId;
 use infinidysk_db::Db;
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
+use infinidysk_forkapi::watchdog;
 use serde_json::Value;
 use tokio::sync::RwLock;
 use tower::ServiceExt;
@@ -43,7 +44,8 @@ async fn setup() -> (Router, Db) {
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
     let auth = Arc::new(Auth::load(db.clone(), Arc::clone(&config)).await.unwrap());
-    let state = watchdog::build(db.clone(), config, auth);
+    let ctx = Arc::new(AppForkContext::new(config, auth));
+    let state = watchdog::build(db.clone(), ctx);
     (watchdog::router(state), db)
 }
 
