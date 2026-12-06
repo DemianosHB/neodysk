@@ -52,6 +52,7 @@ use crate::release_notes;
 use crate::sab;
 use crate::upgrade;
 
+mod docs;
 mod inspect;
 mod support;
 
@@ -85,6 +86,8 @@ pub struct Admin {
     pub notifier: Arc<crate::notifications::Notifier>,
     pub updates: Arc<crate::update::Updates>,
     pub database: Arc<crate::database::Migrator>,
+    /// `INFINIDYSK_API_DOCS`: serve the API browser at `/api/v1/docs`.
+    pub api_docs: bool,
     pub leftovers: Arc<upgrade::leftovers::Leftovers>,
     /// Ends event streams at shutdown.
     pub cancel: CancellationToken,
@@ -241,6 +244,7 @@ impl Modify for Security {
 }
 
 pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
+    let docs = docs::router(&auth, admin.api_docs);
     Router::new()
         .route("/api/v1/settings", get(get_settings).put(put_settings))
         .route("/api/v1/settings/keys/{name}", get(get_key))
@@ -460,6 +464,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/upgrade/status", get(upgrade::get_upgrade_status))
         .route("/api/v1/database/cutover", get(database::get_cutover_none))
         .route("/api/v1/openapi.json", get(openapi))
+        .merge(docs)
         .with_state(admin)
 }
 
@@ -1498,6 +1503,8 @@ struct Status {
     started_ms: i64,
     /// Why scheduled backups need a look; absent when they are fine or off.
     backup_warning: Option<String>,
+    /// The API browser is served at `/api/v1/docs` (`INFINIDYSK_API_DOCS=true`).
+    api_docs: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1707,6 +1714,7 @@ async fn get_status(State(admin): State<Arc<Admin>>) -> Json<Status> {
         disk_cache,
         started_ms: logs::started_ms(),
         backup_warning,
+        api_docs: admin.api_docs,
     })
 }
 

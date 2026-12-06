@@ -91,6 +91,8 @@ Next steps in the docs:
 3. [Connect your Arr apps](https://www.infinidysk.com/v2/install/connect-arr/)
 4. [Settings](https://www.infinidysk.com/v2/reference/settings/)
 
+The [admin API](https://www.infinidysk.com/v2/reference/api/) behind the UI is open to scripts with the admin API key; its OpenAPI spec is at `/api/v1/openapi.json`. Set `INFINIDYSK_API_DOCS=true` to add an API browser at `/api/v1/docs`.
+
 ## Release versioning
 
 [release-please](https://github.com/googleapis/release-please) cuts the releases on the `rust`
