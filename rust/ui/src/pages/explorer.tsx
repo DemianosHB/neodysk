@@ -444,6 +444,7 @@ function RemoveDialog({
    * removal) and the removed path. */
   onRemoved: (ids: string[], path: string) => void;
 }) {
+  const { t } = useTranslation();
   const [forget, setForget] = useState(false);
   const [scope, setScope] = useState<"file" | "folder">("file");
   const [typed, setTyped] = useState("");
@@ -561,8 +562,15 @@ function RemoveDialog({
                     : p!.kept === "root"
                       ? "This folder is part of the library layout and stays."
                       : p!.files === 0
-                        ? "There are no files in this folder."
-                        : `${num(p!.files)} ${p!.files === 1 ? "file" : "files"}${p!.directories > 1 ? ` in ${num(p!.directories)} folders` : ""}, ${bytes(p!.bytes)}.${p!.links.length > 0 ? " Library symlinks pointing at it through the mount will break." : ""}`}
+                        ? t("explorer.remove.no_files")
+                        : (p!.directories > 1
+                            ? t("explorer.remove.summary_files_in_folders", {
+                                count: p!.files,
+                                in_folders: t("explorer.remove.summary_in_folders", { count: p!.directories }),
+                                size: bytes(p!.bytes),
+                              })
+                            : t("explorer.remove.summary", { count: p!.files, size: bytes(p!.bytes) })) +
+                          (p!.links.length > 0 ? ` ${t("explorer.remove.links_break")}` : "")}
           </DialogDescription>
         </DialogHeader>
         {preview.isError && <Failure error={preview.error} />}
@@ -623,6 +631,7 @@ function Details({
    */
   onRemove: (id: string) => void;
 }) {
+  const { t } = useTranslation();
   const client = useQueryClient();
   const details = useQuery({
     queryKey: ["file", id],
@@ -775,7 +784,11 @@ function Details({
                       )}
                       {contents && (
                         <Fact label="Contents">
-                          {num(contents.files)} files in {num(contents.directories)} folders, {bytes(contents.bytes)}
+                          {t("explorer.details.contents_files_in_folders", {
+                            count: contents.files,
+                            in_folders: t("explorer.details.contents_in_folders", { count: contents.directories }),
+                            size: bytes(contents.bytes),
+                          })}
                         </Fact>
                       )}
                       {entry.added && <Fact label="Added">{stamp(entry.added)}</Fact>}
