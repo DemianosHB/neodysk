@@ -3,7 +3,7 @@ import { Copy, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-rea
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { getProwlarrSync, syncProwlarrNow, type ForkDoc, type ForkIndexer, type ForkSettings } from "../api/fork";
-import { ago } from "../format";
+import { ago, num } from "../format";
 import { copyText, useSaveSettings, useSettings } from "../settings";
 import { EditorSheet, Failure, Field, FieldGroup, Loading, SettingsSection } from "../ui";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -160,7 +160,7 @@ export function IndexersPanel({ title, description }: { title: string; descripti
           <Alert>
             <TriangleAlert className="text-warning-text" />
             <AlertTitle>
-              TLS verification is off for {insecureWithKey.length === 1 ? "an indexer" : `${insecureWithKey.length} indexers`} with an API key
+              TLS verification is off for {insecureWithKey.length === 1 ? "an indexer" : `${num(insecureWithKey.length)} indexers`} with an API key
             </AlertTitle>
             <AlertDescription>
               <p>

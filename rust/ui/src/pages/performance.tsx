@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { RotateCcw } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
-import { bytes } from "../format";
+import { bytes, fixed, mbps, num, pct, setting } from "../format";
 import { AdvancedSettings, Failure, Field, InfoTip, Loading, Locked, OptionCards, SettingsPanel, Toggle } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,10 +37,6 @@ const cleared = Object.fromEntries(keys.map((k) => [k, null])) as Omit<Perf, "pr
 
 /** Seconds of video `mb` holds at a typical 4K bitrate of 5 MB/s. */
 const seconds = (mb: number) => Math.max(1, Math.round(mb / 5));
-
-/** A slider value in its unit, moved up one unit from 1000 (1250 MB reads 1.25 GB). */
-const size = (value: number, unit?: string) =>
-  value >= 1000 && unit ? `${+(value / 1000).toFixed(2)} ${unit === "MB" ? "GB" : "MB"}` : `${value}${unit ? ` ${unit}` : ""}`;
 
 export function PerformanceSettings({
   value,
@@ -121,7 +117,7 @@ export function PerformanceSettings({
               </>
             ),
             description: presets[preset].blurb,
-            meta: `${size(tuning.read_ahead_mb, "MB")} ahead · ${size(tuning.memory_cache_mb, "MB")} cache`,
+            meta: `${setting(tuning.read_ahead_mb, "MB")} ahead · ${setting(tuning.memory_cache_mb, "MB")} cache`,
           }))}
         />
       </div>
@@ -135,7 +131,7 @@ export function PerformanceSettings({
           max={1250}
           unit="MB"
           disabled={off("read_ahead_mb")}
-          hint={`About ${seconds(get("read_ahead_mb"))} s of 4K video.`}
+          hint={`About ${fixed(seconds(get("read_ahead_mb")))} s of 4K video.`}
           tip="Higher keeps playback smooth through slow providers; lower makes seeking respond faster."
           onChange={(v) => set("read_ahead_mb", v)}
         />
@@ -161,7 +157,7 @@ export function PerformanceSettings({
             max={65536}
             unit="MB"
             disabled={off("memory_cache_mb")}
-            hint={`About ${seconds(get("memory_cache_mb"))} s of 4K video.${cache.memory_enabled ? used(cache.memory_bytes, cache.memory_capacity) : ""}`}
+            hint={`About ${fixed(seconds(get("memory_cache_mb")))} s of 4K video.${cache.memory_enabled ? used(cache.memory_bytes, cache.memory_capacity) : ""}`}
             onChange={(v) => set("memory_cache_mb", v)}
           />
         )}
@@ -221,7 +217,7 @@ export function PerformanceSettings({
               min={1}
               max={8760}
               disabled={off("disk_cache_max_age_hours")}
-              hint={`${+(get("disk_cache_max_age_hours") / 24).toFixed(1)} days since last read.`}
+              hint={`${fixed(get("disk_cache_max_age_hours") / 24, 1, true)} days since last read.`}
               error={invalid("performance.disk_cache_max_age_hours")}
               onChange={(v) => set("disk_cache_max_age_hours", v)}
             />
@@ -311,7 +307,7 @@ export function PerformanceSettings({
             max={65536}
             unit="MB"
             disabled={off("meta_cache_mb")}
-            hint={`About ${Math.round((get("meta_cache_mb") * 1_000_000) / 112).toLocaleString()} segment records, so reopening a file skips fetching and decoding its metadata. Takes effect after a restart.`}
+            hint={`About ${num(Math.round((get("meta_cache_mb") * 1_000_000) / 112))} segment records, so reopening a file skips fetching and decoding its metadata. Takes effect after a restart.`}
             onChange={(v) => set("meta_cache_mb", v)}
           />
           <PowerSlider
@@ -356,10 +352,10 @@ function DownloadLimit({ value, disabled, onChange }: { value: number; disabled:
       label={
         <span className="flex w-full justify-between">
           Speed
-          <span className="font-mono tabular-nums">{value} MB/s</span>
+          <span className="font-mono tabular-nums">{mbps(value, 3, true)}</span>
         </span>
       }
-      hint={`${Math.round(value * 0.8)}% of a gigabit connection. Protocol overhead adds a few percent on the wire.`}
+      hint={`${pct(Math.round(value * 0.8))} of a gigabit connection. Protocol overhead adds a few percent on the wire.`}
     >
       <Slider
         id="download-limit-speed"
@@ -406,7 +402,7 @@ function PowerSlider({
   value: number;
   min: number;
   max: number;
-  unit?: string;
+  unit?: "KB" | "MB";
   hint: string;
   tip?: string;
   disabled: boolean;
@@ -425,7 +421,7 @@ function PowerSlider({
             {tip && <InfoTip label={`About ${label.toLowerCase()}`}>{tip}</InfoTip>}
             <Locked locked={disabled} />
           </span>
-          <span className="font-mono tabular-nums">{size(value, unit)}</span>
+          <span className="font-mono tabular-nums">{setting(value, unit)}</span>
         </span>
       }
       hint={hint}
@@ -505,11 +501,11 @@ function SinceStart({ view }: { view: Schemas["PerformanceView"] }) {
   const total = shared + c.misses;
   return (
     <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
-      Since start: {total > 0 ? `${Math.round((shared / total) * 100)}% hit rate` : "no reads yet"} ·{" "}
+      Since start: {total > 0 ? `${pct(Math.round((shared / total) * 100))} hit rate` : "no reads yet"} ·{" "}
       {bytes(c.bytes_served, true)} served without a download
       <InfoTip label="About cache results">
-        {c.memory_hits} memory hits, {c.disk_hits} disk hits, {c.joined} shared fetches and {view.missing_hits} known-missing
-        skips out of {total} segments.
+        {num(c.memory_hits)} memory hits, {num(c.disk_hits)} disk hits, {num(c.joined)} shared fetches and {num(view.missing_hits)} known-missing
+        skips out of {num(total)} segments.
       </InfoTip>
     </p>
   );
