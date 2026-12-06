@@ -155,6 +155,9 @@ async fn build_app(
     let config = Arc::new(RwLock::new(
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
+    let notifier = Arc::new(
+        infinidysk::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap(),
+    );
     let auth = Arc::new(Auth::load(db, Arc::clone(&config)).await.unwrap());
     let settings = config.read().await.settings().clone();
     let service = Arc::new(search::service_from_settings(&settings));
@@ -163,6 +166,7 @@ async fn build_app(
         Arc::clone(&auth),
         Arc::clone(&service),
         Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
+        notifier,
     ));
     let sync = prowlarr_sync::build(ctx);
     (prowlarr_sync::router(sync), config)
@@ -320,6 +324,9 @@ async fn prowlarr_sync_reports_unconfigured_without_network() {
     let config = Arc::new(RwLock::new(
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
+    let notifier = Arc::new(
+        infinidysk::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap(),
+    );
     let auth = Arc::new(Auth::load(db, Arc::clone(&config)).await.unwrap());
     let settings = config.read().await.settings().clone();
     let service = Arc::new(search::service_from_settings(&settings));
@@ -328,6 +335,7 @@ async fn prowlarr_sync_reports_unconfigured_without_network() {
         Arc::clone(&auth),
         Arc::clone(&service),
         Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
+        notifier,
     ));
     let sync = prowlarr_sync::build(ctx);
     let app = prowlarr_sync::router(sync);

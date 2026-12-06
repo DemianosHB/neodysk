@@ -31,7 +31,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -45,15 +44,13 @@ use infinidysk_db::watchtower::{
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
+
+use infinidysk_settings::Watchtower as WatchtowerSettings;
 use infinidysk_stream::GeometryCache;
 
-use crate::auth::Auth;
-use crate::config::{ConfigStore, Settings};
-use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES};
-use crate::preflight::{Orchestrator, Verdict};
-use crate::search;
-use infinidysk_forkapi::search::Search;
-use infinidysk_forkapi::warden::Warden;
+use crate::search::Search;
+use crate::warden::Warden;
+use crate::{ForkContext, NotifyKind, NzbFetchRequest, VerdictDto, WatchtowerView};
 
 /// v1 `WatchtowerService.CycleInterval`.
 const CYCLE_INTERVAL: Duration = Duration::from_secs(20);
@@ -932,60 +929,48 @@ fn normalize_type(t: &str) -> String {
 
 /// Shared Watchtower state: background loop + store + routes.
 pub struct Watchtower {
-    pub config: Arc<RwLock<ConfigStore>>,
-    pub auth: Arc<Auth>,
+    ctx: Arc<dyn ForkContext>,
     pub db: Db,
     pub search: Arc<Search>,
-    pub preflight: Arc<Orchestrator>,
     /// Posted geometry provider quorums measured, keyed by file content hash; shared
     /// with the vfs so direct play's adhoc opens start pre-healed (#358, #360).
     pub geometry: Arc<GeometryCache>,
     pub warden: Arc<Warden>,
     pub enumerator: ListSourceEnumerator,
     pub episodes: EpisodeEnumerator,
-    /// Outbound notifier for finds and grab failures.
-    pub notifier: Arc<crate::notifications::Notifier>,
     /// Pauses cycles while a provider test runs, so the test gets the full connection
     /// budget.
     pub benchmark: BenchmarkGate,
     /// Daily resolve budget counter (day key, count).
     budget: Mutex<(i64, u32)>,
     /// Cycles started since start.
-    cycles: AtomicU64,
+    pub cycles: AtomicU64,
 }
 
 /// Builds the Watchtower service (and its enumerators) from the current settings.
 // One wiring site in `app.rs`; a `Parts` struct would only rename the same eight handles.
-#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub async fn build(
+    ctx: Arc<dyn ForkContext>,
     db: Db,
-    config: Arc<RwLock<ConfigStore>>,
-    auth: Arc<Auth>,
     search: Arc<Search>,
-    preflight: Arc<Orchestrator>,
     geometry: Arc<GeometryCache>,
     warden: Arc<Warden>,
-    notifier: Arc<crate::notifications::Notifier>,
     benchmark: BenchmarkGate,
 ) -> Arc<Watchtower> {
-    let max_bytes = config
-        .read()
+    let max_bytes = ctx
+        .watchtower_view()
         .await
-        .settings()
         .watchtower
         .list_source_max_response_bytes;
     Arc::new(Watchtower {
-        config,
-        auth,
+        ctx,
         db,
         search,
-        preflight,
         geometry,
         warden,
         enumerator: ListSourceEnumerator::new(max_bytes),
         episodes: EpisodeEnumerator::new(),
-        notifier,
         benchmark,
         budget: Mutex::new((-1, 0)),
         cycles: AtomicU64::new(0),
@@ -997,8 +982,8 @@ fn now() -> i64 {
 }
 
 impl Watchtower {
-    async fn settings(&self) -> Settings {
-        self.config.read().await.settings().clone()
+    async fn view(&self) -> WatchtowerView {
+        self.ctx.watchtower_view().await
     }
 
     /// v1 `ExecuteAsync` loop.
@@ -1007,7 +992,7 @@ impl Watchtower {
             if cancel.is_cancelled() {
                 return;
             }
-            let enabled = self.settings().await.watchtower.enabled;
+            let enabled = self.view().await.watchtower.enabled;
             if !enabled {
                 tokio::select! {
                     () = cancel.cancelled() => return,
@@ -1062,7 +1047,7 @@ impl Watchtower {
         self: &Arc<Self>,
         ct: &CancellationToken,
     ) -> Result<(), infinidysk_db::Error> {
-        let s = self.settings().await;
+        let s = self.view().await;
         let wt = &s.watchtower;
         let now = now();
         let interval = i64::from(wt.sync_interval_seconds());
@@ -1326,7 +1311,7 @@ impl Watchtower {
         self: &Arc<Self>,
         ct: &CancellationToken,
     ) -> Result<(), infinidysk_db::Error> {
-        let s = self.settings().await;
+        let s = self.view().await;
         let global_scope = s.watchtower.series_scope().to_owned();
         let interval = i64::from(s.watchtower.sync_interval_seconds());
         let now = now();
@@ -1463,7 +1448,7 @@ impl Watchtower {
         now: i64,
         ct: &CancellationToken,
     ) -> Result<Option<HashMap<String, (String, String, String)>>, String> {
-        let s = self.settings().await;
+        let s = self.view().await;
         let cfg = &s.watchtower;
         // v1's Wikidata path for non-IMDb ids: map `tvdb:`/`tmdb:`/`mal:`/`anilist:` to an
         // IMDb id via the shared resolvers, then enumerate like an IMDb id. Fail-open: an
@@ -1598,7 +1583,7 @@ fn season_title(series_title: Option<&str>, season: i32) -> String {
 
 /// v1 `BuildAnimeDesiredRows`.
 fn build_anime_desired_rows(
-    wt: &crate::config::Watchtower,
+    wt: &WatchtowerSettings,
     episodes: &[Episode],
     series_title: &str,
     kitsu_id: &str,
@@ -1648,7 +1633,7 @@ fn build_anime_desired_rows(
 
 /// v1 `BuildDesiredRows` (scope per call).
 fn build_desired_rows(
-    wt: &crate::config::Watchtower,
+    wt: &WatchtowerSettings,
     episodes: &[Episode],
     series_title: &str,
     imdb: &str,
@@ -1765,7 +1750,7 @@ fn season_complete(all: &[Episode], season: i32, now: i64) -> bool {
 
 /// v1 `ClampSeries` + `RowOrder`.
 fn clamp_series(
-    wt: &crate::config::Watchtower,
+    wt: &WatchtowerSettings,
     desired: HashMap<String, (String, String, String)>,
 ) -> HashMap<String, (String, String, String)> {
     let cap = wt.series_max_episodes() as usize;
@@ -1822,7 +1807,7 @@ fn row_order(row: &(String, String, String)) -> (i32, i32) {
 
 impl Watchtower {
     async fn resolve_profile_token(&self) -> Option<String> {
-        let s = self.settings().await;
+        let s = self.view().await;
         let configured = s.watchtower.profile_token.trim();
         if !configured.is_empty() && s.profiles.profiles.iter().any(|p| p.token == configured) {
             return Some(configured.to_owned());
@@ -1843,7 +1828,7 @@ impl Watchtower {
         self: &Arc<Self>,
         ct: &CancellationToken,
     ) -> Result<(), infinidysk_db::Error> {
-        let s = self.settings().await;
+        let s = self.view().await;
         let wt = &s.watchtower;
         let auto = wt.auto_throughput;
         let daily_budget = wt.daily_resolve_budget;
@@ -1952,7 +1937,7 @@ impl Watchtower {
         item: &WantedItemRow,
         ct: &CancellationToken,
     ) -> Result<(), String> {
-        let s = self.settings().await;
+        let s = self.view().await;
         let wt = &s.watchtower;
         let now = now();
         let mut item = item.clone();
@@ -2047,7 +2032,7 @@ impl Watchtower {
                 break;
             }
             let fp = preferred::warden_fingerprint(c.size, c.poster.as_deref(), c.usenet_date);
-            if self.preflight.negative.is_failed(
+            if self.ctx.preflight_is_failed(
                 &c.nzb_url,
                 Duration::from_secs(u64::from(s.play.candidate_negative_cache_ttl_minutes()) * 60),
             ) || self.warden.is_dead_anywhere(fp.as_deref()).await
@@ -2057,8 +2042,8 @@ impl Watchtower {
             }
             let Some(bytes) = self.fetch_nzb(&s, c, ct).await else {
                 grabs += 1;
-                self.notifier.emit(
-                    crate::notifications::EventKind::WatchtowerGrabFailed,
+                self.ctx.notify(
+                    NotifyKind::WatchtowerGrabFailed,
                     format!("Could not fetch the NZB for {} from its indexer.", c.title),
                     Some(item.key.clone()),
                 );
@@ -2066,22 +2051,21 @@ impl Watchtower {
             };
             grabs += 1;
             let outcome = self
-                .preflight
-                .verifier
-                .verify(&bytes, "stat", sample, verify_timeout, ct)
+                .ctx
+                .preflight_verify(&bytes, "stat", sample, verify_timeout, ct)
                 .await;
             match outcome.verdict {
-                Verdict::Dead => {
+                VerdictDto::Dead => {
                     verified_dead += 1;
-                    self.preflight.negative.mark_failed(&c.nzb_url);
+                    self.ctx.preflight_mark_failed(&c.nzb_url);
                     self.warden.mark_dead(fp.as_deref()).await;
                     continue;
                 }
-                Verdict::Timeout => {
+                VerdictDto::Timeout => {
                     timed_out += 1;
                     continue;
                 }
-                Verdict::Available => {}
+                VerdictDto::Available => {}
             }
             let ptr = WtPointer {
                 nzb_url: c.nzb_url.clone(),
@@ -2124,8 +2108,8 @@ impl Watchtower {
                 "No healthy release found".to_owned()
             });
             if !filtered.is_empty() {
-                self.notifier.emit(
-                    crate::notifications::EventKind::WatchtowerGrabFailed,
+                self.ctx.notify(
+                    NotifyKind::WatchtowerGrabFailed,
                     format!(
                         "No healthy release found for {} ({} candidates).",
                         item.title,
@@ -2158,16 +2142,16 @@ impl Watchtower {
             if let Some(bytes) = &winner_bytes {
                 self.spawn_geometry_measure(bytes, verify_timeout, ct);
             }
-            self.preflight.cache.set_verified(
+            self.ctx.preflight_set_verified(
                 &shortlist[0].nzb_url,
                 winner_bytes,
-                Verdict::Available,
+                VerdictDto::Available,
                 responder_host,
                 Duration::from_secs(u64::from(s.preflight.ttl_seconds())),
             );
             info!(key = %item.key, title = %shortlist[0].title, size = shortlist[0].size, count = shortlist.len(), "watchtower: ready");
-            self.notifier.emit(
-                crate::notifications::EventKind::WatchtowerFound,
+            self.ctx.notify(
+                NotifyKind::WatchtowerFound,
                 format!(
                     "Found a verified release: {} ({} bytes, {} candidates).",
                     shortlist[0].title,
@@ -2187,7 +2171,7 @@ impl Watchtower {
         candidate_count: usize,
         now: i64,
     ) -> bool {
-        let s = self.settings().await;
+        let s = self.view().await;
         let wt = &s.watchtower;
         if item.r#type != "season" || !wt.season_bundle_fallback {
             return false;
@@ -2279,7 +2263,7 @@ impl Watchtower {
         item: &mut WantedItemRow,
         ct: &CancellationToken,
     ) -> Result<(), String> {
-        let s = self.settings().await;
+        let s = self.view().await;
         let wt = &s.watchtower;
         let now = now();
         self.backfill_title(item, ct).await;
@@ -2299,12 +2283,11 @@ impl Watchtower {
         let sample = wt.verify_sample_count();
         let verify_timeout = Duration::from_secs(u64::from(wt.verify_timeout_seconds()));
         let outcome = self
-            .preflight
-            .verifier
-            .verify(&winner_nzb, "stat", sample, verify_timeout, ct)
+            .ctx
+            .preflight_verify(&winner_nzb, "stat", sample, verify_timeout, ct)
             .await;
         match outcome.verdict {
-            Verdict::Available => {
+            VerdictDto::Available => {
                 item.last_verified_at = Some(now);
                 item.responder_host.clone_from(&outcome.responder_host);
                 "available".clone_into(&mut shortlist[0].verdict);
@@ -2312,22 +2295,22 @@ impl Watchtower {
                 item.shortlist = write_pointers(&shortlist);
                 item.next_check_at = Some(now + next_backoff(wt, item.last_resolved_at, now));
                 item.updated_at = now;
-                self.preflight.cache.set_verified(
+                self.ctx.preflight_set_verified(
                     &shortlist[0].nzb_url,
                     Some(winner_nzb),
-                    Verdict::Available,
+                    VerdictDto::Available,
                     outcome.responder_host,
                     Duration::from_secs(u64::from(s.preflight.ttl_seconds())),
                 );
             }
-            Verdict::Timeout => {
+            VerdictDto::Timeout => {
                 let base = i64::from(wt.keepfresh_base_seconds.clamp(60, 86_400));
                 item.next_check_at = Some(now + base.min(1800));
                 item.updated_at = now;
             }
-            Verdict::Dead => {
+            VerdictDto::Dead => {
                 debug!(key = %item.key, title = %shortlist[0].title, "watchtower: re-check found winner dead; promoting backup");
-                self.preflight.negative.mark_failed(&shortlist[0].nzb_url);
+                self.ctx.preflight_mark_failed(&shortlist[0].nzb_url);
                 let fp = preferred::warden_fingerprint(
                     shortlist[0].size,
                     shortlist[0].poster.as_deref(),
@@ -2348,7 +2331,7 @@ impl Watchtower {
         now: i64,
         ct: &CancellationToken,
     ) -> Result<(), String> {
-        let s = self.settings().await;
+        let s = self.view().await;
         let wt = &s.watchtower;
         let sample = wt.verify_sample_count();
         let verify_timeout = Duration::from_secs(u64::from(wt.verify_timeout_seconds()));
@@ -2360,12 +2343,11 @@ impl Watchtower {
                 continue;
             };
             let outcome = self
-                .preflight
-                .verifier
-                .verify(&bytes, "stat", sample, verify_timeout, ct)
+                .ctx
+                .preflight_verify(&bytes, "stat", sample, verify_timeout, ct)
                 .await;
             match outcome.verdict {
-                Verdict::Available => {
+                VerdictDto::Available => {
                     "available".clone_into(&mut shortlist[0].verdict);
                     shortlist[0].last_verified_at_unix = Some(now);
                     item.winner_nzb = Some(bytes.as_ref().clone());
@@ -2375,18 +2357,18 @@ impl Watchtower {
                     item.next_check_at =
                         Some(now + i64::from(wt.keepfresh_base_seconds.clamp(60, 86_400)));
                     item.updated_at = now;
-                    self.preflight.cache.set_verified(
+                    self.ctx.preflight_set_verified(
                         &ptr.nzb_url,
                         Some(bytes.as_ref().clone()),
-                        Verdict::Available,
+                        VerdictDto::Available,
                         outcome.responder_host,
                         Duration::from_secs(u64::from(s.preflight.ttl_seconds())),
                     );
                     info!(key = %item.key, title = %ptr.title, "watchtower: promoted backup");
                     return Ok(());
                 }
-                Verdict::Dead => {
-                    self.preflight.negative.mark_failed(&ptr.nzb_url);
+                VerdictDto::Dead => {
+                    self.ctx.preflight_mark_failed(&ptr.nzb_url);
                     let fp = preferred::warden_fingerprint(
                         ptr.size,
                         ptr.poster.as_deref(),
@@ -2395,7 +2377,7 @@ impl Watchtower {
                     self.warden.mark_dead(fp.as_deref()).await;
                     shortlist.remove(0);
                 }
-                Verdict::Timeout => {
+                VerdictDto::Timeout => {
                     shortlist.remove(0);
                 }
             }
@@ -2412,14 +2394,12 @@ impl Watchtower {
     /// v1 `FetchNzbBytesAsync` (coalesced, hit-limited, 15 s-bounded).
     async fn fetch_nzb(
         self: &Arc<Self>,
-        settings: &Settings,
+        view: &WatchtowerView,
         c: &Candidate,
         ct: &CancellationToken,
     ) -> Option<Arc<Vec<u8>>> {
-        let skip_tls = settings
-            .indexers
-            .should_skip_tls_verification(&c.indexer_name);
-        if let Some(indexer) = settings
+        let skip_tls = view.indexers.should_skip_tls_verification(&c.indexer_name);
+        if let Some(indexer) = view
             .indexers
             .indexers
             .iter()
@@ -2456,60 +2436,19 @@ impl Watchtower {
                 return None;
             }
         }
-        let key = FetchKey {
-            url: c.nzb_url.clone(),
-            proxy_url: c.proxy_url.clone().unwrap_or_default(),
-            skip_tls_verification: skip_tls,
-        };
-        let ua = c.indexer_user_agent.clone();
-        let url = c.nzb_url.clone();
-        let proxy = c.proxy_url.clone();
         let result = self
-            .preflight
-            .coalescer
-            .get_or_fetch(key, ct, move |hard| {
-                let url = url.clone();
-                let ua = ua.clone();
-                let proxy = proxy.clone();
-                async move {
-                    let fetch_ct = CancellationToken::new();
-                    let link = hard.clone();
-                    let watcher = fetch_ct.clone();
-                    tokio::spawn(async move {
-                        link.cancelled().await;
-                        watcher.cancel();
-                    });
-                    let host = reqwest::Url::parse(&url)
-                        .ok()
-                        .and_then(|u| u.host_str().map(str::to_owned))
-                        .unwrap_or_default();
-                    let client = infinidysk_indexer::http::build_client_with_proxy(
-                        skip_tls,
-                        &host,
-                        proxy.as_deref(),
-                    )
-                    .map_err(|_| FetchError::Failed)?;
-                    let resp = infinidysk_indexer::http::with_timeout(
-                        NZB_FETCH_TIMEOUT,
-                        &fetch_ct,
-                        infinidysk_indexer::http::get(&client, &url, &ua, &fetch_ct, 1),
-                    )
-                    .await
-                    .map_err(|e| match e {
-                        infinidysk_indexer::Error::Cancelled => FetchError::Cancelled,
-                        _ => FetchError::Failed,
-                    })?;
-                    if !resp.status().is_success() {
-                        return Ok(None);
-                    }
-                    match infinidysk_indexer::http::read_bounded(resp, MAX_RESPONSE_BYTES).await {
-                        Ok(bytes) => Ok(Some(bytes)),
-                        Err(infinidysk_indexer::Error::TooLarge { .. }) => Ok(None),
-                        Err(infinidysk_indexer::Error::Cancelled) => Err(FetchError::Cancelled),
-                        Err(_) => Err(FetchError::Failed),
-                    }
-                }
-            })
+            .ctx
+            .nzb_fetch(
+                NzbFetchRequest {
+                    url: c.nzb_url.clone(),
+                    proxy_url: c.proxy_url.clone().unwrap_or_default(),
+                    user_agent: c.indexer_user_agent.clone(),
+                    skip_tls_verification: skip_tls,
+                },
+                NZB_FETCH_TIMEOUT,
+                false,
+                ct.clone(),
+            )
             .await;
         match result {
             Ok(Some(bytes)) => {
@@ -2518,7 +2457,7 @@ impl Watchtower {
                     .hit_tracker()
                     .record(&c.indexer_name, HitType::Download, Timestamp::now())
                     .await;
-                Some(bytes)
+                Some(Arc::new(bytes))
             }
             _ => None,
         }
@@ -2529,18 +2468,19 @@ impl Watchtower {
     /// caches it per file content hash, so the next direct play of the release starts
     /// pre-healed instead of re-paying the quorum walk (#358, #360).
     fn spawn_geometry_measure(&self, nzb_bytes: &[u8], timeout: Duration, ct: &CancellationToken) {
-        let Some(key) = crate::preflight::geometry_key(nzb_bytes) else {
+        let Some(key) = self.ctx.geometry_key(nzb_bytes) else {
             return;
         };
         if self.geometry.get(&key).is_some() {
             return;
         }
-        let verifier = Arc::clone(&self.preflight.verifier);
+        let ctx = Arc::clone(&self.ctx);
         let geometry = Arc::clone(&self.geometry);
         let bytes = nzb_bytes.to_vec();
         let ct = ct.clone();
         tokio::spawn(async move {
-            if let Some((key, healed)) = verifier.measure_geometry(&bytes, timeout, &ct).await {
+            if let Some((key, healed)) = ctx.preflight_measure_geometry(&bytes, timeout, &ct).await
+            {
                 geometry.store(&key, healed);
                 debug!(
                     key,
@@ -2556,7 +2496,7 @@ impl Watchtower {
     /// v1 `WatchtowerStore.TryWarmCacheAsync`: warm the preflight cache from a ready
     /// wanted item (also the bare-series season key).
     pub async fn try_warm_cache(&self, r#type: &str, content_id: &str) {
-        let ttl = Duration::from_secs(u64::from(self.settings().await.preflight.ttl_seconds()));
+        let ttl = Duration::from_secs(u64::from(self.view().await.preflight.ttl_seconds()));
         if self.warm_key(&format!("{type}:{content_id}"), ttl).await {
             return;
         }
@@ -2586,14 +2526,14 @@ impl Watchtower {
         }
         if let Some(bytes) = &item.winner_nzb {
             let timeout = Duration::from_secs(u64::from(
-                self.settings().await.watchtower.verify_timeout_seconds(),
+                self.view().await.watchtower.verify_timeout_seconds(),
             ));
             self.spawn_geometry_measure(bytes, timeout, &CancellationToken::new());
         }
-        self.preflight.cache.set_verified(
+        self.ctx.preflight_set_verified(
             &winner.nzb_url,
             item.winner_nzb,
-            Verdict::Available,
+            VerdictDto::Available,
             item.responder_host,
             ttl,
         );
@@ -2602,7 +2542,7 @@ impl Watchtower {
     }
 }
 
-fn next_backoff(wt: &crate::config::Watchtower, last_resolved: Option<i64>, now: i64) -> i64 {
+fn next_backoff(wt: &WatchtowerSettings, last_resolved: Option<i64>, now: i64) -> i64 {
     let base = i64::from(wt.keepfresh_base_seconds.clamp(60, 86_400));
     let max = i64::from(wt.keepfresh_max_seconds);
     let since = last_resolved.map_or(base, |r| (now - r).max(0));
@@ -2678,14 +2618,10 @@ async fn require_api_key(
     req: Request,
     next: Next,
 ) -> Response {
-    let allowed = search::api_key_allowed(
-        &state.config,
-        &state.auth,
-        req.headers(),
-        req.extensions(),
-        req.uri().query(),
-    )
-    .await;
+    let allowed = state
+        .ctx
+        .api_key_allowed(req.headers(), req.extensions(), req.uri().query())
+        .await;
     if allowed {
         return next.run(req).await;
     }
@@ -2822,7 +2758,7 @@ async fn get_watchtower(
         parked: count_for(STATE_PARKED),
         expanders: count_for(STATE_EXPANDER),
     };
-    let enabled = state.settings().await.watchtower.enabled;
+    let enabled = state.view().await.watchtower.enabled;
     let source_dtos: Vec<SourceDto> = sources.iter().map(SourceDto::from).collect();
 
     if stats_only {
@@ -3644,8 +3580,8 @@ mod tests {
         }
     }
 
-    fn cfg() -> crate::config::Watchtower {
-        crate::config::Watchtower::default()
+    fn cfg() -> WatchtowerSettings {
+        WatchtowerSettings::default()
     }
 
     #[test]
@@ -4126,97 +4062,6 @@ mod tests {
             lower.contains("accept: application/json"),
             "request lacked an Accept header: {request}"
         );
-    }
-
-    #[tokio::test]
-    async fn cycles_pause_while_the_benchmark_gate_is_held() {
-        let path = std::env::temp_dir().join(format!(
-            "infinidysk-watchtower-gate-{}.sqlite",
-            uuid::Uuid::new_v4()
-        ));
-        let db = Db::connect(&format!("sqlite:{}", path.display()))
-            .await
-            .expect("connect");
-        let config = Arc::new(RwLock::new(
-            ConfigStore::load(db.clone(), std::iter::empty::<(String, String)>())
-                .await
-                .expect("config"),
-        ));
-        let mut store = config.write().await;
-        let mut settings = store.settings().clone();
-        settings.watchtower.enabled = true;
-        store.save(settings).await.expect("save");
-        drop(store);
-        let auth = Arc::new(
-            Auth::load(db.clone(), Arc::clone(&config))
-                .await
-                .expect("auth"),
-        );
-        let service = Arc::new(crate::search::service_from_settings(
-            config.read().await.settings(),
-        ));
-        let fork_ctx: Arc<dyn infinidysk_forkapi::ForkContext> =
-            Arc::new(crate::forkctx::AppForkContext::new(
-                Arc::clone(&config),
-                Arc::clone(&auth),
-                Arc::clone(&service),
-                Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
-            ));
-        let search = infinidysk_forkapi::search::build_with_service(
-            Arc::clone(&fork_ctx),
-            Arc::clone(&service),
-        );
-        let warden = infinidysk_forkapi::warden::build(db.clone(), fork_ctx);
-        let preflight = crate::preflight::Orchestrator::new(crate::preflight::Parts {
-            config: Arc::clone(&config),
-            cache: Arc::new(crate::preflight::PreflightCache::new()),
-            sessions: Arc::new(crate::preflight::SessionRegistry::new()),
-            verifier: Arc::new(crate::preflight::FastVerifier::new(Arc::new(
-                infinidysk_nntp::Client::new([]),
-            ))),
-            coalescer: Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
-            warden: Arc::clone(&warden),
-            negative: Arc::new(crate::preflight::CandidateNegativeCache::new()),
-            search: Arc::clone(&search.service),
-        });
-        let notifier = Arc::new(
-            crate::notifications::Notifier::new(Arc::clone(&config), db.clone()).expect("notifier"),
-        );
-        let gate = BenchmarkGate::new();
-        let watchtower = build(
-            db.clone(),
-            config,
-            auth,
-            search,
-            preflight,
-            Arc::new(GeometryCache::new(Duration::from_secs(60))),
-            warden,
-            notifier,
-            gate.clone(),
-        )
-        .await;
-        let cancel = CancellationToken::new();
-        let guard = gate.enter();
-        let task = tokio::spawn(Arc::clone(&watchtower).run(cancel.clone()));
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        assert_eq!(
-            watchtower.cycles.load(Ordering::Relaxed),
-            0,
-            "cycles ran while the benchmark gate was held"
-        );
-        drop(guard);
-        let mut resumed = false;
-        for _ in 0..50 {
-            if watchtower.cycles.load(Ordering::Relaxed) > 0 {
-                resumed = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert!(resumed, "no cycle ran after the gate was released");
-        cancel.cancel();
-        let _ = task.await;
-        db.close().await;
     }
 
     #[tokio::test]

@@ -872,6 +872,8 @@ async fn nzb_proxy(
                     .indexers
                     .should_skip_tls_verification(&candidate.indexer_name),
             },
+            std::time::Duration::from_secs(60),
+            true,
             ct,
         )
         .await;

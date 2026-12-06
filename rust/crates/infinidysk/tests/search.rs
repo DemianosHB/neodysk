@@ -147,6 +147,9 @@ async fn build_app_with_state(indexer_url: &str, profiles_json: &str) -> (Router
     let config = Arc::new(RwLock::new(
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
+    let notifier = Arc::new(
+        infinidysk::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap(),
+    );
     let auth = Arc::new(Auth::load(db, Arc::clone(&config)).await.unwrap());
     let settings = config.read().await.settings().clone();
     let service = Arc::new(search::service_from_settings(&settings));
@@ -155,6 +158,7 @@ async fn build_app_with_state(indexer_url: &str, profiles_json: &str) -> (Router
         auth,
         Arc::clone(&service),
         Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
+        notifier,
     ));
     let state = infinidysk_forkapi::search::build_with_service(ctx, service);
     (

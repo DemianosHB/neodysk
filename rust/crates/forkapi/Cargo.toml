@@ -9,11 +9,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum = { workspace = true, features = ["json", "query", "tokio"] }
+axum = { workspace = true, features = ["form", "json", "query", "tokio"] }
+infinidysk-core.workspace = true
 infinidysk-db.workspace = true
 infinidysk-indexer.workspace = true
 infinidysk-profiles.workspace = true
 infinidysk-search.workspace = true
+infinidysk-settings.workspace = true
+infinidysk-stream.workspace = true
 futures-util.workspace = true
 httpdate.workspace = true
 jiff.workspace = true

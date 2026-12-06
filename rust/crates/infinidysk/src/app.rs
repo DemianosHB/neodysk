@@ -693,13 +693,14 @@ pub async fn serve(
     )
     .context("building the NZB fetcher")?;
     // Fork-API seam: one context backs the forkapi services (warden, watchdog, prowlarr sync).
-    let fork_ctx: Arc<dyn infinidysk_forkapi::ForkContext> =
-        Arc::new(crate::forkctx::AppForkContext::new(
-            Arc::clone(&config),
-            Arc::clone(&auth),
-            Arc::clone(&search_service),
-            Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
-        ));
+    let fork_ctx_impl = Arc::new(crate::forkctx::AppForkContext::new(
+        Arc::clone(&config),
+        Arc::clone(&auth),
+        Arc::clone(&search_service),
+        Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
+        Arc::clone(&notifier),
+    ));
+    let fork_ctx = fork_ctx_impl.clone() as Arc<dyn infinidysk_forkapi::ForkContext>;
     // Phase 3: Warden dead-list + preflight orchestrator, wired as search hooks.
     let warden = infinidysk_forkapi::warden::build(db.clone(), Arc::clone(&fork_ctx));
     // v1 seeds the 'local' warden source at store init, not in a migration.
@@ -740,7 +741,9 @@ pub async fn serve(
             let db = db_warm.clone();
             let key = key.to_owned();
             let ct = ct.clone();
-            Box::pin(async move { crate::watchtower::verified_picks(&db, &key, &ct).await })
+            Box::pin(
+                async move { infinidysk_forkapi::watchtower::verified_picks(&db, &key, &ct).await },
+            )
         });
         search_service.install_warmer(Some(warmer));
     }
@@ -749,15 +752,13 @@ pub async fn serve(
         Arc::clone(&search_service),
     );
     // Phase 3: Watchtower service (list sources -> wanted items -> resolve/keep-fresh).
-    let watchtower = crate::watchtower::build(
+    fork_ctx_impl.set_preflight(Arc::clone(&preflight));
+    let watchtower = infinidysk_forkapi::watchtower::build(
+        Arc::clone(&fork_ctx),
         db.clone(),
-        Arc::clone(&config),
-        Arc::clone(&auth),
         Arc::clone(&search),
-        Arc::clone(&preflight),
         Arc::clone(vfs.geometry()),
         Arc::clone(&warden),
-        Arc::clone(&notifier),
         benchmark.clone(),
     )
     .await;
@@ -996,7 +997,7 @@ pub async fn serve(
         .merge(infinidysk_forkapi::prowlarr_sync::router(prowlarr_sync))
         .merge(infinidysk_forkapi::warden::router(warden))
         .merge(infinidysk_forkapi::watchdog::router(watchdog))
-        .merge(crate::watchtower::router(watchtower))
+        .merge(infinidysk_forkapi::watchtower::router(watchtower))
         .merge(hooks)
         .merge(crate::healthcheck::router(healthcheck))
         .merge(admin::router(admin, Arc::clone(&auth)))

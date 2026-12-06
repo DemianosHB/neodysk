@@ -19,7 +19,7 @@ A read never downloads the release to disk first: the VFS serves segments on dem
 | Crate | What it is |
 |---|---|
 | `infinidysk` | Product binary: HTTP routes (UI, SAB API, WebDAV, search/adapters/play), config, wiring |
-| `forkapi` | v1-fork API routes split out of the binary (watchdog, warden, Prowlarr sync, search so far; the rest follow, #73) |
+| `forkapi` | v1-fork API routes split out of the binary (watchdog, warden, Prowlarr sync, search, watchtower so far; play is last, #73) |
 | `nntp` | NNTP client and provider pool (RFC 3977), circuit breaker, provider catalog |
 | `yenc` | yEnc decode (FFI crate) |
 | `stream` | Streaming engine: segments, prefetch, read-ahead PAR2 (`readahead.rs`) |
@@ -35,6 +35,7 @@ A read never downloads the release to disk first: the VFS serves segments on dem
 | `core` | Shared types/config |
 | `allocator` | Memory accounting |
 | `search` | Search result domain logic: language, quality, sorting, results |
+| `settings` | Pure settings section structs shared by the binary's config and the forkapi modules (watchtower, preflight, play) |
 | `indexer` | Newznab HTTP client, Prowlarr pull-sync, result filter |
 | `profiles` | Search profiles: matching, exclude patterns, rate limits, hit tracking, resolvers |
 | `proxy` | SOCKS5 outbound proxy + bypass matcher |

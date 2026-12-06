@@ -9,19 +9,25 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::http::{Extensions, HeaderMap};
+use std::time::Duration;
+
 use infinidysk_forkapi::{
-    BoxFuture, CommitOk, CommitSync, ForkContext, NzbFetchError, NzbFetchRequest, ProwlarrSnapshot,
-    SearchView, SyncFailure, SyncStatus, WardenView,
+    BoxFuture, CommitOk, CommitSync, ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest,
+    ProwlarrSnapshot, SearchView, SyncFailure, SyncStatus, VerdictDto, VerifyOutcomeDto,
+    WardenView, WatchtowerView,
 };
 use infinidysk_indexer::sync;
 use infinidysk_profiles::{SearchService, SearchSettings};
+use infinidysk_stream::HealedGeometry;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use crate::auth::Auth;
 use crate::config::{ConfigStore, MASK, ProwlarrSyncStatus, Settings};
+use crate::notifications::{EventKind, Notifier};
 use crate::nzb_fetch::{FetchError, NzbFetchCoalescer};
+use crate::preflight::{Orchestrator, Verdict};
 
 const INDEXERS_INSTANCES: [&str; 2] = ["indexers", "indexers"];
 const PROFILES_INSTANCES: [&str; 2] = ["profiles", "profiles"];
@@ -34,6 +40,10 @@ pub struct AppForkContext {
     auth: Arc<Auth>,
     search: Arc<SearchService>,
     nzb_coalescer: Arc<NzbFetchCoalescer>,
+    notifier: Arc<Notifier>,
+    /// Set after the preflight orchestrator is built (it needs the warden, which needs
+    /// this context); always `Some` before the app serves.
+    preflight: std::sync::RwLock<Option<Arc<Orchestrator>>>,
 }
 
 impl AppForkContext {
@@ -43,12 +53,47 @@ impl AppForkContext {
         auth: Arc<Auth>,
         search: Arc<SearchService>,
         nzb_coalescer: Arc<NzbFetchCoalescer>,
+        notifier: Arc<Notifier>,
     ) -> Self {
         Self {
             config,
             auth,
             search,
             nzb_coalescer,
+            notifier,
+            preflight: std::sync::RwLock::new(None),
+        }
+    }
+
+    /// Wires the preflight orchestrator once it exists (see field doc).
+    pub fn set_preflight(&self, preflight: Arc<Orchestrator>) {
+        *self
+            .preflight
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(preflight);
+    }
+
+    fn preflight_handle(&self) -> Option<Arc<Orchestrator>> {
+        self.preflight.read().ok().and_then(|guard| guard.clone())
+    }
+}
+
+impl From<Verdict> for VerdictDto {
+    fn from(v: Verdict) -> Self {
+        match v {
+            Verdict::Available => Self::Available,
+            Verdict::Dead => Self::Dead,
+            Verdict::Timeout => Self::Timeout,
+        }
+    }
+}
+
+impl From<VerdictDto> for Verdict {
+    fn from(v: VerdictDto) -> Self {
+        match v {
+            VerdictDto::Available => Self::Available,
+            VerdictDto::Dead => Self::Dead,
+            VerdictDto::Timeout => Self::Timeout,
         }
     }
 }
@@ -306,16 +351,114 @@ impl ForkContext for AppForkContext {
     fn nzb_fetch(
         &self,
         req: NzbFetchRequest,
+        timeout: Duration,
+        warn_oversized: bool,
         ct: CancellationToken,
     ) -> BoxFuture<'_, Result<Option<Vec<u8>>, NzbFetchError>> {
         let coalescer = Arc::clone(&self.nzb_coalescer);
         Box::pin(async move {
-            crate::search::fetch_nzb(&coalescer, &req, &ct)
+            crate::search::fetch_nzb(&coalescer, &req, &ct, timeout, warn_oversized)
                 .await
                 .map_err(|e| match e {
                     FetchError::Cancelled => NzbFetchError::Cancelled,
                     FetchError::Failed => NzbFetchError::Failed,
                 })
         })
+    }
+
+    fn watchtower_view(&self) -> BoxFuture<'_, WatchtowerView> {
+        let config = Arc::clone(&self.config);
+        Box::pin(async move {
+            let store = config.read().await;
+            let s = store.settings();
+            let view = WatchtowerView {
+                watchtower: s.watchtower.clone(),
+                preflight: s.preflight.clone(),
+                play: s.play.clone(),
+                profiles: s.profiles.clone(),
+                indexers: s.indexers.clone(),
+            };
+            drop(store);
+            view
+        })
+    }
+
+    fn preflight_is_failed(&self, nzb_url: &str, ttl: Duration) -> bool {
+        self.preflight_handle()
+            .is_some_and(|p| p.negative.is_failed(nzb_url, ttl))
+    }
+
+    fn preflight_mark_failed(&self, nzb_url: &str) {
+        if let Some(p) = self.preflight_handle() {
+            p.negative.mark_failed(nzb_url);
+        }
+    }
+
+    fn preflight_set_verified(
+        &self,
+        nzb_url: &str,
+        nzb_bytes: Option<Vec<u8>>,
+        verdict: VerdictDto,
+        responder_host: Option<String>,
+        ttl: Duration,
+    ) {
+        if let Some(p) = self.preflight_handle() {
+            p.cache
+                .set_verified(nzb_url, nzb_bytes, verdict.into(), responder_host, ttl);
+        }
+    }
+
+    fn preflight_verify<'a>(
+        &'a self,
+        nzb_bytes: &'a [u8],
+        mode: &'a str,
+        sample_count: u32,
+        timeout: Duration,
+        ct: &'a CancellationToken,
+    ) -> BoxFuture<'a, VerifyOutcomeDto> {
+        Box::pin(async move {
+            match self.preflight_handle() {
+                Some(p) => {
+                    let o = p
+                        .verifier
+                        .verify(nzb_bytes, mode, sample_count, timeout, ct)
+                        .await;
+                    VerifyOutcomeDto {
+                        verdict: o.verdict.into(),
+                        responder_host: o.responder_host,
+                    }
+                }
+                None => VerifyOutcomeDto {
+                    verdict: VerdictDto::Timeout,
+                    responder_host: None,
+                },
+            }
+        })
+    }
+
+    fn preflight_measure_geometry<'a>(
+        &'a self,
+        nzb_bytes: &'a [u8],
+        timeout: Duration,
+        ct: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<(String, HealedGeometry)>> {
+        Box::pin(async move {
+            match self.preflight_handle() {
+                Some(p) => p.verifier.measure_geometry(nzb_bytes, timeout, ct).await,
+                None => None,
+            }
+        })
+    }
+
+    fn geometry_key(&self, nzb_bytes: &[u8]) -> Option<String> {
+        crate::preflight::geometry_key(nzb_bytes)
+    }
+
+    fn notify(&self, kind: NotifyKind, message: String, item: Option<String>) {
+        let kind = match kind {
+            NotifyKind::WatchtowerFound => EventKind::WatchtowerFound,
+            NotifyKind::WatchtowerGrabFailed => EventKind::WatchtowerGrabFailed,
+        };
+        self.notifier.emit(kind, message, item);
     }
 }

@@ -234,11 +234,15 @@ async fn build(
     let auth = Arc::new(Auth::load(db.clone(), Arc::clone(&config)).await.unwrap());
     let settings = config.read().await.settings().clone();
     let service = Arc::new(search::service_from_settings(&settings));
+    let notifier = Arc::new(
+        infinidysk::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap(),
+    );
     let fork_ctx: Arc<dyn infinidysk_forkapi::ForkContext> = Arc::new(AppForkContext::new(
         Arc::clone(&config),
         Arc::clone(&auth),
         Arc::clone(&service),
         Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
+        notifier,
     ));
     let search_state: Arc<Search> =
         infinidysk_forkapi::search::build_with_service(Arc::clone(&fork_ctx), Arc::clone(&service));
