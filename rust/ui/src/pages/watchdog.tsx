@@ -3,7 +3,7 @@ import { ShieldAlert, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { clearWatchdogEntries, getWatchdogEntries, type WatchdogEntry } from "../api/fork";
-import { ago, bytes } from "../format";
+import { ago, bytes, num, stamp } from "../format";
 import { ConfirmButton, Failure, Loading, Panel, Status, type Tone } from "../ui";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -51,7 +51,7 @@ export function Watchdog() {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-xl font-semibold">Watchdog</h1>
-        <span className="text-muted-foreground text-sm tabular-nums">{entries.length.toLocaleString()} shown</span>
+        <span className="text-muted-foreground text-sm tabular-nums">{num(entries.length)} shown</span>
         <div className="ml-auto flex items-center gap-2">
           <Label htmlFor="wd-limit" className="text-muted-foreground text-sm">
             Limit
@@ -72,7 +72,7 @@ export function Watchdog() {
             label="Clear all"
             icon={<Trash2 />}
             title="Clear watchdog entries"
-            message={`Delete all ${entries.length.toLocaleString()} shown entries? They are also purged automatically over time.`}
+            message={`Delete all ${num(entries.length)} shown entries? They are also purged automatically over time.`}
             confirm="Clear"
             variant="outline"
             disabled={clear.isPending || entries.length === 0}
@@ -118,7 +118,7 @@ export function Watchdog() {
 function EntryRow({ entry: e }: { entry: WatchdogEntry }) {
   return (
     <TableRow>
-      <TableCell className="text-xs whitespace-nowrap" title={new Date(e.attemptedAtUnix * 1000).toLocaleString()}>
+      <TableCell className="text-xs whitespace-nowrap" title={stamp(e.attemptedAtUnix * 1000)}>
         {ago(e.attemptedAtUnix * 1000)}
       </TableCell>
       <TableCell>
