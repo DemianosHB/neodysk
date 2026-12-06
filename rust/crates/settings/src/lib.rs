@@ -95,6 +95,9 @@ pub struct Play {
     pub geometry_cache_ttl_seconds: u32,
     /// v1 `play.exclude-patterns`, fallback `search.exclude-patterns`.
     pub exclude_patterns: String,
+    /// Fork (#193): external base URL for addon stream/play URLs, used only when
+    /// `network.public_url` is empty. Empty by default.
+    pub base_url: String,
 }
 
 impl Default for Play {
@@ -117,6 +120,7 @@ impl Default for Play {
             resolution_cache_ttl_hours: 168,
             geometry_cache_ttl_seconds: 3600,
             exclude_patterns: String::new(),
+            base_url: String::new(),
         }
     }
 }

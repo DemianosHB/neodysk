@@ -34,7 +34,7 @@ use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
 use infinidysk_search::profile::Profile;
 
-use crate::{ForkContext, NzbFetchError, NzbFetchRequest};
+use crate::{ForkContext, NzbFetchError, NzbFetchRequest, VerdictDto as Verdict};
 
 /// Shared state for the search routes. Config/auth/NZB-fetch access goes through the
 /// [`ForkContext`] seam; the service and the preferred-order store are shared handles.
@@ -147,6 +147,8 @@ struct ResultItem {
     language: Option<String>,
     subs: Option<String>,
     info_hash: Option<String>,
+    /// `available` when the preflight verifier recently confirmed the NZB (#314).
+    availability: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -332,13 +334,18 @@ async fn search_indexers(
                 .map(|i| ResultItem {
                     indexer: x.name.clone(),
                     title: i.title,
-                    nzb_url: i.nzb_url,
+                    nzb_url: i.nzb_url.clone(),
                     size: i.size,
                     posted: i.posted,
                     source_indexer: i.source_indexer_name,
                     language: i.language,
                     subs: i.subs,
                     info_hash: i.info_hash,
+                    availability: state
+                        .ctx
+                        .preflight_cache_get(&i.nzb_url)
+                        .filter(|h| h.verdict == Verdict::Available)
+                        .map(|_| "available".to_owned()),
                 })
                 .collect();
             let count = mapped.len();

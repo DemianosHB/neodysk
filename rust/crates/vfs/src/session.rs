@@ -645,6 +645,28 @@ impl Sessions {
             .cloned()
     }
 
+    /// Open reads plus recently finished reads, newest first, without draining the
+    /// finished list the way [`take_ended`](Self::take_ended) does.
+    pub fn list(&self) -> Vec<Arc<Session>> {
+        let inner = self.lock();
+        let mut all: Vec<_> = inner.open.iter().chain(&inner.ended).cloned().collect();
+        drop(inner);
+        all.sort_by_key(|s| std::cmp::Reverse(s.id));
+        all
+    }
+
+    /// Finds a read by id among open, traced-finished and recently finished reads.
+    pub fn find(&self, id: u64) -> Option<Arc<Session>> {
+        let inner = self.lock();
+        inner
+            .open
+            .iter()
+            .chain(&inner.finished)
+            .chain(&inner.ended)
+            .find(|s| s.id == id)
+            .cloned()
+    }
+
     pub(crate) fn start(
         self: &Arc<Self>,
         item: ItemId,
@@ -933,6 +955,35 @@ mod tests {
         // The reader is gone anyway: further reads hit EOF instead of the data.
         let mut buf = [0u8; 8];
         assert_eq!(handle.read(&mut buf).await.unwrap(), 0);
+    }
+
+    #[test]
+    fn list_and_find_cover_open_and_recently_finished_reads() {
+        let sessions = Arc::new(Sessions::default());
+        let origin = Origin {
+            delivery: Delivery::Play,
+            client: "player".into(),
+            player: None,
+        };
+        let open_guard = sessions.start(ItemId::new(), "/a".into(), 8, origin.clone());
+        let open_id = open_guard.session.id;
+        let finished = sessions.start(ItemId::new(), "/b".into(), 8, origin);
+        let finished_id = finished.session.id;
+        drop(finished); // Guard::drop closes the session into `ended`.
+
+        // `list` shows the still-open read and the finished one, newest first, and does
+        // not drain the finished list.
+        let listed = sessions.list();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, finished_id);
+        assert_eq!(listed[1].id, open_id);
+        assert_eq!(sessions.list().len(), 2, "list must not drain `ended`");
+
+        // `find` resolves open and finished reads by id, unlike `get` (traced only).
+        assert!(sessions.find(open_id).is_some());
+        assert!(sessions.find(finished_id).is_some());
+        assert!(sessions.find(999_999).is_none());
+        assert_eq!(sessions.take_ended().len(), 1, "take_ended still works");
     }
 
     fn traced_session(sessions: &Arc<Sessions>) -> Guard {
