@@ -22,7 +22,7 @@ use infinidysk_stream::HealedGeometry;
 
 use crate::config::ConfigStore;
 use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES, NzbFetchCoalescer};
-use crate::warden::Warden;
+use infinidysk_forkapi::warden::Warden;
 
 /// v1 `PlaybackFastVerifier.Verdict`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

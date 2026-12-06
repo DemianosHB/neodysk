@@ -44,7 +44,9 @@ async fn setup() -> (Router, Db) {
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
     let auth = Arc::new(Auth::load(db.clone(), Arc::clone(&config)).await.unwrap());
-    let ctx = Arc::new(AppForkContext::new(config, auth));
+    let settings = config.read().await.settings().clone();
+    let service = Arc::new(infinidysk::search::service_from_settings(&settings));
+    let ctx = Arc::new(AppForkContext::new(config, auth, service));
     let state = watchdog::build(db.clone(), ctx);
     (watchdog::router(state), db)
 }
