@@ -73,6 +73,20 @@ const NZB_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const SEGMENT_TIMEOUT: Duration = Duration::from_secs(15);
 /// v1 `PollInterval` while waiting for a queue item.
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// A token that cancels when `budget` elapses: the same budget-sleeper wiring on the
+/// leader, follower and failover paths, so no watch or wait task spawned for a play
+/// request outlives its budget (#294, #305, #383).
+pub(crate) fn budget_token(budget: Duration) -> CancellationToken {
+    let ct = CancellationToken::new();
+    let watcher = ct.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(budget).await;
+        watcher.cancel();
+    });
+    ct
+}
+
 /// v1 `OrphanIdleThreshold` for play-driven queue items (seconds).
 const ORPHAN_IDLE_SECS: i64 = 5 * 60;
 /// SAB priority `Force` (v1 `QueueItem.PriorityOption.Force`).
@@ -720,9 +734,11 @@ async fn follower_stream(
         responder_host: hit.responder_host,
         has_sidecar_subs: false,
     };
-    let deadline =
-        Instant::now() + Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
-    let ct = CancellationToken::new();
+    let total_budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+    let deadline = Instant::now() + total_budget;
+    // The same budget-sleeper wiring as the leader: the follower's stall watch must end
+    // with the play budget, not run until the session closes (#383).
+    let ct = budget_token(total_budget);
     stream_direct(state, &pv, req, entry, settings, deadline, &ct).await
 }
 
@@ -743,11 +759,15 @@ async fn resolve_and_commit(
     if !lease.is_leader {
         let wait_ct = CancellationToken::new();
         let watcher = wait_ct.clone();
-        tokio::spawn(async move {
+        let sleeper = tokio::spawn(async move {
             tokio::time::sleep(budget).await;
             watcher.cancel();
         });
-        if let Some(published) = lease.wait(&wait_ct).await {
+        let published = lease.wait(&wait_ct).await;
+        // The wait ended (the leader published, or the budget elapsed): the sleeper must
+        // not run to completion when the leader published early (#383).
+        sleeper.abort();
+        if let Some(published) = published {
             match published {
                 Published::Queue(id) => {
                     if let Some(redirect) =
@@ -848,14 +868,7 @@ async fn leader_body(
     let play = &settings.play;
     let total_budget = Duration::from_secs(u64::from(play.total_budget_seconds()));
     let deadline = Instant::now() + total_budget;
-    let total_ct = CancellationToken::new();
-    {
-        let watcher = total_ct.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(total_budget).await;
-            watcher.cancel();
-        });
-    }
+    let total_ct = budget_token(total_budget);
     let click_id = uuid::Uuid::new_v4().as_simple().to_string();
     let requested_title = entry.primary().title.clone();
     let content_type = entry.r#type.clone();
@@ -2169,32 +2182,28 @@ async fn stream_direct(
             },
         );
         if settings.stall_failover_enabled && settings.play.watchdog_enabled {
-            let sessions = Arc::clone(state.vfs.sessions());
-            let failover = Arc::clone(failover);
-            let ctx = Arc::clone(&state.ctx);
-            let nzb_url = pv.candidate.nzb_url.clone();
             let window = Duration::from_secs(u64::from(settings.stall_failover_window_seconds));
-            let budget_ct = total_ct.clone();
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        // The watch must not outlive the play budget, even when the idle
-                        // reaper is off and the session stays open.
-                        () = budget_ct.cancelled() => return,
-                        () = tokio::time::sleep(POLL_INTERVAL) => {}
-                    }
-                    let Some(session) = sessions.open().into_iter().find(|s| s.item == item) else {
-                        return;
-                    };
-                    if session.waiting().is_some_and(|w| w >= window) {
-                        ctx.preflight_mark_stalled(&nzb_url);
-                        failover.stall(item);
-                        return;
-                    }
-                }
-            });
+            // Armed per session (not per item id) and bounded by the play budget: a
+            // mid-stream swap re-arms the watch on the release the session serves now
+            // (#382), and the watch ends with the budget even when the idle reaper is
+            // off and the session stays open (#305, #383).
+            failover.watch_session(
+                Arc::clone(state.vfs.sessions()),
+                session.id,
+                item,
+                window,
+                total_ct.clone(),
+            );
         }
     }
+    // Early returns below serve no body, so no idle guard wraps the session: close it
+    // explicitly instead of leaving the adhoc read open until the idle reaper — with
+    // reaping disabled it would never end (#383).
+    let close_session = |session: &Option<Arc<infinidysk_vfs::Session>>| {
+        if let Some(session) = session {
+            state.vfs.sessions().close(session);
+        }
+    };
 
     let mut out = HeaderMap::new();
     out.insert(
@@ -2214,16 +2223,19 @@ async fn stream_direct(
             if let Ok(value) = HeaderValue::try_from(format!("bytes */{size}")) {
                 out.insert(header::CONTENT_RANGE, value);
             }
+            close_session(&session);
             return Some((StatusCode::RANGE_NOT_SATISFIABLE, out).into_response());
         }
     };
     let remaining = end - start;
     out.insert(header::CONTENT_LENGTH, HeaderValue::from(remaining));
     if req.head {
+        close_session(&session);
         return Some((status, out).into_response());
     }
     handle.set_end(end);
     if start > 0 && handle.seek(SeekFrom::Start(start)).await.is_err() {
+        close_session(&session);
         return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
     let mut body = handle.take(remaining);
@@ -2232,6 +2244,7 @@ async fn stream_direct(
         // The streamable file has size > 0, so an immediate EOF means nothing could be
         // served: same retryable 503 as a failed read, never the zero-filled buffer.
         Ok(0) | Err(_) => {
+            close_session(&session);
             return Some(
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -2497,8 +2510,9 @@ async fn best_video_of_history(
 }
 
 /// Commits the first not-yet-tried, not negative-marked fallback candidate of `entry`
-/// after `current_nzb_url` and returns its job and best video item. Used by the
-/// mid-stream release failover (#61); the response redirect is discarded.
+/// after `current_nzb_url` and returns its job, best video item and the candidate itself
+/// (so the failover can chain `tried` to it, #382). Used by the mid-stream release
+/// failover (#61); the response redirect is discarded.
 pub(crate) async fn commit_fallback(
     state: &Arc<Play>,
     entry: &Entry,
@@ -2507,7 +2521,7 @@ pub(crate) async fn commit_fallback(
     settings: &PlayView,
     deadline: Instant,
     ct: &CancellationToken,
-) -> Option<(JobId, Item)> {
+) -> Option<(JobId, Item, Candidate)> {
     let play = &settings.play;
     let preferred_order =
         state
@@ -2559,7 +2573,7 @@ pub(crate) async fn commit_fallback(
             && let Some(nzo) = new_nzo
             && let Some(item) = best_video_of_history(state, nzo, Some(entry)).await
         {
-            return Some((nzo, item));
+            return Some((nzo, item, c.clone()));
         }
     }
     None
@@ -2942,6 +2956,16 @@ mod tests {
     use super::*;
     use infinidysk_core::ItemId;
     use infinidysk_profiles::cache::Candidate;
+
+    #[tokio::test]
+    async fn budget_token_cancels_when_the_budget_elapses() {
+        // The leader, follower and failover paths all hand this token to their watch
+        // tasks; it must cancel when the play budget ends (#294, #305, #383).
+        let ct = budget_token(Duration::from_millis(100));
+        assert!(!ct.is_cancelled());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(ct.is_cancelled());
+    }
 
     fn candidate(title: &str, size: i64, nzb_url: &str) -> Candidate {
         Candidate {

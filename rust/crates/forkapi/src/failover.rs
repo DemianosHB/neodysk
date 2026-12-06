@@ -16,11 +16,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use infinidysk_core::ItemId;
 use infinidysk_db::{Db, now_ms, repair::Owner};
-use infinidysk_vfs::Vfs;
+use infinidysk_vfs::{Sessions, Vfs};
 use tokio_util::sync::CancellationToken;
 
 use crate::play::{self, Play};
@@ -28,6 +28,13 @@ use crate::play::{self, Play};
 /// Distinct faulted segments that mark a release as failing at every provider. One bad
 /// segment is repair territory, not a failover.
 const FAULT_MIN_SEGMENTS: usize = 2;
+
+/// Poll interval of the per-session stall watch ([`Failover::watch_session`]).
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Upper bound for following a swap chain ([`Failover::current_item`]); a corrupt cycle
+/// must not spin.
+const MAX_SWAP_CHAIN: usize = 128;
 
 /// How long fault state for an item that is no longer open is kept: a mid-stream failover
 /// chain reports faults under the swap target's item id, which is not the open session's
@@ -55,6 +62,13 @@ struct ItemState {
     engaged: bool,
     /// In-memory play link of a direct stream; `None` for tree items (looked up in the DB).
     link: Option<DirectLink>,
+    /// The item whose failover inbox the open reader listens on: the stream's root. A
+    /// swap target inherits it, so every swap of a chain delivers on the root's inbox
+    /// (the reader subscribed once, when the stream was opened).
+    root: Option<ItemId>,
+    /// The release a successful swap installed after this one; chains `tried` across
+    /// hops so a second stall fails over again (#382).
+    swapped_to: Option<ItemId>,
 }
 
 impl ItemState {
@@ -66,6 +80,8 @@ impl ItemState {
             tried: HashSet::new(),
             engaged: false,
             link: None,
+            root: None,
+            swapped_to: None,
         }
     }
 }
@@ -120,32 +136,98 @@ impl Failover {
     pub fn track(self: &Arc<Self>, item: ItemId, link: DirectLink) {
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         self.prune_closed(&mut items);
-        items
+        let state = items
             .entry(item)
-            .or_insert_with(|| ItemState::new(now_ms()))
-            .link = Some(link);
+            .or_insert_with(|| ItemState::new(now_ms()));
+        state.link = Some(link);
+        // The adhoc item is the stream's root: its reader subscribed its failover inbox.
+        state.root = Some(item);
+        drop(items);
+    }
+
+    /// The release a tracked stream currently serves: follows [`ItemState::swapped_to`]
+    /// from `stream` to the chain head (#382).
+    fn current_item(&self, stream: ItemId) -> ItemId {
+        let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut current = stream;
+        for _ in 0..MAX_SWAP_CHAIN {
+            let Some(next) = items.get(&current).and_then(|s| s.swapped_to) else {
+                break;
+            };
+            if next == current {
+                break;
+            }
+            current = next;
+        }
+        drop(items);
+        current
+    }
+
+    /// Arms the stall watch of one direct-play session: while the session's read waits
+    /// longer than `window`, stall the release the stream currently serves
+    /// (`grab.stall-failover-*`). Watched per session, not per item id, so a mid-stream
+    /// swap re-arms the watch on the swapped-to release and a second stall fails over
+    /// again (#382). The watch ends when `budget_ct` cancels or the session closes, even
+    /// when the idle reaper is off (#305, #383).
+    pub fn watch_session(
+        self: &Arc<Self>,
+        sessions: Arc<Sessions>,
+        session_id: u64,
+        stream: ItemId,
+        window: Duration,
+        budget_ct: CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    // The watch must not outlive the play budget, even when the idle
+                    // reaper is off and the session stays open.
+                    () = budget_ct.cancelled() => return,
+                    () = tokio::time::sleep(POLL_INTERVAL) => {}
+                }
+                let Some(session) = sessions.open().into_iter().find(|s| s.id == session_id) else {
+                    return;
+                };
+                if session.waiting().is_some_and(|w| w >= window) {
+                    this.stall(stream);
+                }
+            }
+        })
     }
 
     /// Stall failover on a direct stream (`grab.stall-failover-*`): swap to the next candidate
-    /// without the fault threshold of [`Failover::observe`].
-    pub fn stall(self: &Arc<Self>, item: ItemId) {
+    /// without the fault threshold of [`Failover::observe`]. `stream` is the session's root
+    /// item; the stall engages on the release the stream currently serves (#382).
+    pub fn stall(self: &Arc<Self>, stream: ItemId) {
+        let current = self.current_item(stream);
         let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         let state = items
-            .entry(item)
+            .entry(current)
             .or_insert_with(|| ItemState::new(now_ms()));
         if state.engaged {
             return;
         }
         state.engaged = true;
+        // The stalled release must not be picked again on the next click.
+        if let Some(link) = &state.link {
+            self.play.ctx.preflight_mark_stalled(&link.nzb_url);
+        }
         drop(items);
         let this = Arc::clone(self);
-        tokio::spawn(async move { this.swap(item).await });
+        tokio::spawn(async move { this.swap(stream).await });
     }
 
     /// Repair-first gate, then swap to the next candidate mid-stream.
     async fn decide(self: &Arc<Self>, item: ItemId) {
-        // Only a file someone is actually streaming can fail over mid-stream.
-        if !self.vfs.sessions().open().iter().any(|s| s.item == item) {
+        // Only a file someone is actually streaming can fail over mid-stream. After a
+        // swap the reader reports faults under the swapped-to item while the session
+        // stays on the stream's root, so chain heads count as streaming too (#382).
+        let streaming = {
+            let open: Vec<ItemId> = self.vfs.sessions().open().iter().map(|s| s.item).collect();
+            open.contains(&item) || open.iter().any(|root| self.current_item(*root) == item)
+        };
+        if !streaming {
             return;
         }
         let (first_fault_at, last_fault_at) = {
@@ -187,19 +269,28 @@ impl Failover {
         self.swap(item).await;
     }
 
-    /// Commits the next candidate of the item's play content group and swaps the open
-    /// reader to it.
-    async fn swap(self: &Arc<Self>, item: ItemId) {
+    /// Commits the next candidate of the stream's play content group and swaps the open
+    /// reader to it. `stream` is the session's root item; the swap runs on the release
+    /// the stream currently serves and delivers on the root's failover inbox, so a chain
+    /// of swaps advances one hop per stall (#382).
+    async fn swap(self: &Arc<Self>, stream: ItemId) {
+        let current = self.current_item(stream);
+        let state = self
+            .items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&current)
+            .map(|s| (s.link.clone(), s.root));
+        let (link, root) = match state {
+            Some((link, root)) => (link, root.unwrap_or(current)),
+            None => (None, current),
+        };
         // A direct stream is not in the tree; its play link is tracked in memory. Tree
         // items resolve theirs through the queue job.
-        let tracked = {
-            let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-            items.get(&item).and_then(|s| s.link.clone())
-        };
-        let (content_group_key, file_name, tracked_url) = if let Some(link) = tracked {
+        let (content_group_key, file_name, tracked_url) = if let Some(link) = link {
             (link.content_group_key, link.file_name, Some(link.nzb_url))
         } else {
-            let Ok(Some(job)) = self.db.item_job(item).await else {
+            let Ok(Some(job)) = self.db.item_job(current).await else {
                 return;
             };
             let Ok(Some(link)) = self.db.queue_play_link(job).await else {
@@ -220,7 +311,7 @@ impl Failover {
         // The dead release must not be picked again, now or on the next click.
         self.play.ctx.preflight_mark_file_name_broken(&file_name);
         // The candidate the running stream was started for.
-        let current = tracked_url.unwrap_or_else(|| {
+        let current_url = tracked_url.unwrap_or_else(|| {
             entry
                 .candidates
                 .iter()
@@ -229,34 +320,57 @@ impl Failover {
         });
         let tried = {
             let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
-            items.get(&item).map_or_default(|s| s.tried.clone())
+            items.get(&current).map_or_default(|s| s.tried.clone())
         };
-        let deadline = Instant::now()
-            + std::time::Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
-        let ct = CancellationToken::new();
-        let Some((_nzo, next)) = play::commit_fallback(
-            &self.play, &entry, &current, &tried, &settings, deadline, &ct,
+        let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+        let deadline = Instant::now() + budget;
+        // The swap's own work is bounded by the same budget-sleeper wiring as the leader,
+        // so its token is always cancelled in the end (#383).
+        let ct = play::budget_token(budget);
+        let Some((_nzo, next, next_candidate)) = play::commit_fallback(
+            &self.play,
+            &entry,
+            &current_url,
+            &tried,
+            &settings,
+            deadline,
+            &ct,
         )
         .await
         else {
-            tracing::warn!(item = %item, reason = "no fallback candidate could be committed", "mid-stream release failover gave up");
+            tracing::warn!(stream = %stream, item = %current, reason = "no fallback candidate could be committed", "mid-stream release failover gave up");
             return;
         };
-        // Record the attempt so a failure of the new release picks the next candidate.
+        // Record the attempt so a failure of the new release picks the next candidate,
+        // and carry the play link, the root and the tried set to the swap target, so a
+        // later stall of the new release fails over again along the same stream (#382).
         {
             let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
             let now = now_ms();
-            let state = items.entry(item).or_insert_with(|| ItemState::new(now));
-            state.tried.insert(current);
-            let tried = state.tried.clone();
-            items.entry(next.id).or_insert_with(|| {
-                let mut state = ItemState::new(now);
-                state.tried = tried;
-                state
+            let state = items.entry(current).or_insert_with(|| ItemState::new(now));
+            state.tried.insert(current_url);
+            state.root = Some(root);
+            let mut tried = state.tried.clone();
+            tried.insert(next_candidate.nzb_url.clone());
+            let next_state = items.entry(next.id).or_insert_with(|| ItemState::new(now));
+            next_state.tried = tried;
+            next_state.root = Some(root);
+            next_state.link = Some(DirectLink {
+                content_group_key,
+                file_name: crate::search::to_nzb_file_name(&next_candidate.title),
+                nzb_url: next_candidate.nzb_url.clone(),
             });
+            drop(items);
         }
-        if self.vfs.failover_to(item, next.id) {
-            tracing::info!(item = %item, next = %next.id, "switched the running stream to another release");
+        // The open reader subscribed the root's inbox when the stream was opened; every
+        // swap of the chain delivers there.
+        if self.vfs.failover_to(root, next.id) {
+            let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(state) = items.get_mut(&current) {
+                state.swapped_to = Some(next.id);
+            }
+            drop(items);
+            tracing::info!(stream = %stream, item = %current, next = %next.id, "switched the running stream to another release");
         }
     }
 }

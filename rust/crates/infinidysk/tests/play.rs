@@ -1076,6 +1076,59 @@ async fn play_direct_stream_is_reaped_after_the_idle_timeout() {
     assert!(cut, "the response was cut short");
 }
 
+/// A HEAD on the direct play URL serves headers only. The adhoc session it opened must be
+/// closed with the response, not left to the idle reaper — with reaping disabled
+/// (`webdav.idle_timeout_seconds = 0`) it would never end (#383).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_head_request_leaves_no_open_session_behind() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(48, 4, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel48", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__WEBDAV__IDLE_TIMEOUT_SECONDS", "0"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel48.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt548",
+        Timestamp::now(),
+    );
+
+    let r = send(
+        &app,
+        "HEAD",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        r.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &data.len().to_string()
+    );
+    assert!(r.body.is_empty(), "a HEAD response has no body");
+    assert!(
+        play.vfs.sessions().open().is_empty(),
+        "a HEAD response must not leave the adhoc session open"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn play_queue_mode_enqueues_instead_of_streaming() {
     const ARTICLE: usize = 700;

@@ -227,6 +227,16 @@ async fn build(
             "INFINIDYSK__PROFILES__PROFILES".to_owned(),
             r#"[{"token":"tok","name":"My Profile"}]"#.to_owned(),
         ),
+        // Keep the queue commit's own stall abort out of the way: the delayed loopback
+        // articles below would trip the default 2 s/5 s window and abort the commit.
+        (
+            "INFINIDYSK__GRAB__STALL_FAILOVER_WINDOW_SECONDS".to_owned(),
+            "60".to_owned(),
+        ),
+        (
+            "INFINIDYSK__GRAB__STALL_FAILOVER_CEILING_SECONDS".to_owned(),
+            "120".to_owned(),
+        ),
     ]
     .into_iter()
     .collect();
@@ -624,4 +634,249 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
             .is_file_name_broken(&file_a, Duration::from_hours(24))
     );
     let _ = file_b;
+}
+
+/// A second stall fails over again: after a mid-stream swap to the second candidate, the
+/// next stall on the same stream swaps to the third candidate, and a further stall finds
+/// the `tried` chain exhausted (#382).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_stall_swaps_again_to_the_third_candidate() {
+    let mk = |seed: usize| {
+        let mut data: Vec<u8> = (0..6 * ARTICLE)
+            .map(|i| u8::try_from((i % 251) + seed).unwrap())
+            .collect();
+        // Valid mkv container signature, so the queue's readiness check accepts the file.
+        data[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+        data
+    };
+    let data_a = mk(1);
+    let data_b = mk(2);
+    let data_c = mk(3);
+    let arts_a = post("a", "rel-a", &data_a, ARTICLE);
+    let arts_b = post("b", "rel-b", &data_b, ARTICLE);
+    let arts_c = post("c", "rel-c", &data_c, ARTICLE);
+    let server = LoopbackServer::start(
+        arts_a
+            .iter()
+            .cloned()
+            .chain(arts_b.iter().cloned())
+            .chain(arts_c.iter().cloned()),
+    )
+    .await
+    .unwrap();
+    let nzb_a = nzb_xml(&arts_a, data_a.len(), "a.mkv");
+    let nzb_b = nzb_xml(&arts_b, data_b.len(), "b.mkv");
+    let nzb_c = nzb_xml(&arts_c, data_c.len(), "c.mkv");
+    let indexer = nzb_server(&[("/a.nzb", nzb_a), ("/b.nzb", nzb_b), ("/c.nzb", nzb_c)]).await;
+
+    let path = std::env::temp_dir().join(format!(
+        "infinidysk-failover-chain-{}.sqlite",
+        ItemId::new()
+    ));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let (play, vfs, failover, _queue, _preflight) =
+        build(db.clone(), client(&server), format!("http://{indexer}")).await;
+
+    let file_a = infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p");
+    let cand_a = candidate(
+        "Release A 2026 1080p",
+        &format!("http://{indexer}/a.nzb"),
+        i64::try_from(data_a.len()).unwrap(),
+    );
+    let cand_b = candidate(
+        "Release B 2026 1080p",
+        &format!("http://{indexer}/b.nzb"),
+        i64::try_from(data_b.len()).unwrap(),
+    );
+    let cand_c = candidate(
+        "Release C 2026 1080p",
+        &format!("http://{indexer}/c.nzb"),
+        i64::try_from(data_c.len()).unwrap(),
+    );
+    play.search.service.cache().add_group(
+        vec![cand_a, cand_b, cand_c],
+        "movie",
+        "tok",
+        "tt0000001",
+        Timestamp::now(),
+    );
+
+    // Open A as a direct stream, exactly like `stream_direct` does.
+    let meta_a = FileMeta::Nzb(NzbFile {
+        segments: segments(&arts_a, data_a.len()),
+        proof: None,
+    });
+    let handle = vfs
+        .open_adhoc(
+            &meta_a,
+            "a.mkv",
+            Origin {
+                delivery: Delivery::WebDav,
+                client: "test".into(),
+                player: None,
+            },
+            None,
+        )
+        .unwrap();
+    let session = handle.session().unwrap().clone();
+    let item = session.item;
+    failover.track(
+        item,
+        failover::DirectLink {
+            content_group_key: "movie:tt0000001".to_owned(),
+            file_name: file_a.clone(),
+            nzb_url: format!("http://{indexer}/a.nzb"),
+        },
+    );
+    let mut swapped = vfs.failover_inbox(item);
+
+    // First stall swaps to candidate 2 (B).
+    failover.stall(item);
+    let first = next_swap(&mut swapped, Duration::from_secs(15))
+        .await
+        .expect("the first stall did not swap");
+    // Second stall on the same stream swaps again to candidate 3 (C) (#382).
+    failover.stall(item);
+    let second = next_swap(&mut swapped, Duration::from_secs(15))
+        .await
+        .expect("the second stall did not swap again");
+    assert_ne!(first, second, "the chain must advance to a new release");
+    // The `tried` chain is exhausted: a further stall finds no candidate and swaps nothing.
+    failover.stall(item);
+    let extra = tokio::time::timeout(Duration::from_secs(2), swapped.changed()).await;
+    assert!(
+        extra.is_err(),
+        "a third swap must not happen: tried is exhausted"
+    );
+
+    // Both fallbacks were committed for the same content group.
+    let file_b = infinidysk_forkapi::search::to_nzb_file_name("Release B 2026 1080p");
+    let file_c = infinidysk_forkapi::search::to_nzb_file_name("Release C 2026 1080p");
+    let completed: Vec<String> = db
+        .history()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|(h, _)| h.status == JobStatus::Completed)
+        .map(|(h, _)| h.file_name)
+        .collect();
+    assert!(
+        completed.contains(&file_b),
+        "B was committed: {completed:?}"
+    );
+    assert!(
+        completed.contains(&file_c),
+        "C was committed: {completed:?}"
+    );
+}
+
+/// The per-session stall watch ends when its budget token cancels, even while the session
+/// is still open and nothing reaps it (idle reaping disabled) — with a never-cancelled
+/// token it would poll forever (#305, #383).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stall_watch_ends_at_its_budget_while_the_session_is_open() {
+    let data_a: Vec<u8> = (0..2 * ARTICLE)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let arts_a = post("w", "rel-w", &data_a, ARTICLE);
+    let server = LoopbackServer::start(arts_a.clone()).await.unwrap();
+    let nzb_a = nzb_xml(&arts_a, data_a.len(), "a.mkv");
+    let indexer = nzb_server(&[("/a.nzb", nzb_a)]).await;
+
+    let path = std::env::temp_dir().join(format!(
+        "infinidysk-failover-watch-{}.sqlite",
+        ItemId::new()
+    ));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let (play, vfs, failover, _queue, _preflight) =
+        build(db.clone(), client(&server), format!("http://{indexer}")).await;
+    play.search.service.cache().add_group(
+        vec![candidate(
+            "Release W 2026 1080p",
+            &format!("http://{indexer}/a.nzb"),
+            i64::try_from(data_a.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt0000002",
+        Timestamp::now(),
+    );
+
+    let meta_a = FileMeta::Nzb(NzbFile {
+        segments: segments(&arts_a, data_a.len()),
+        proof: None,
+    });
+    let handle = vfs
+        .open_adhoc(
+            &meta_a,
+            "a.mkv",
+            Origin {
+                delivery: Delivery::Play,
+                client: "test".into(),
+                player: None,
+            },
+            None,
+        )
+        .unwrap();
+    let session = handle.session().unwrap().clone();
+    let item = session.item;
+    failover.track(
+        item,
+        failover::DirectLink {
+            content_group_key: "movie:tt0000002".to_owned(),
+            file_name: infinidysk_forkapi::search::to_nzb_file_name("Release W 2026 1080p"),
+            nzb_url: format!("http://{indexer}/a.nzb"),
+        },
+    );
+    let budget_ct = tokio_util::sync::CancellationToken::new();
+    tokio::spawn({
+        let watcher = budget_ct.clone();
+        async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            watcher.cancel();
+        }
+    });
+    let watch = failover.watch_session(
+        Arc::clone(vfs.sessions()),
+        session.id,
+        item,
+        Duration::from_secs(60),
+        budget_ct,
+    );
+    // Nothing reads the handle and nothing reaps it: the session stays open, so only the
+    // budget token can end the watch.
+    tokio::time::timeout(Duration::from_secs(8), watch)
+        .await
+        .expect("the stall watch did not end at its budget")
+        .unwrap();
+    assert_eq!(
+        vfs.sessions().open().len(),
+        1,
+        "the session was still open when the budget ended"
+    );
+    drop(handle);
+}
+
+/// Waits for the next swap delivered on `swapped` and returns its target item.
+async fn next_swap(
+    swapped: &mut tokio::sync::watch::Receiver<Option<ItemId>>,
+    within: Duration,
+) -> Option<ItemId> {
+    tokio::time::timeout(within, async {
+        loop {
+            if swapped.changed().await.is_err() {
+                return None;
+            }
+            if let Some(target) = *swapped.borrow_and_update() {
+                return Some(target);
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
