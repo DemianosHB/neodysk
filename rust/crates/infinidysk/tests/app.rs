@@ -2105,3 +2105,179 @@ async fn overview_reports_indexer_scoreboard_and_api_usage() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// A Prometheus text line: a `# HELP`/`# TYPE` comment, or `name{labels} value`.
+fn valid_prom_line(line: &str) -> bool {
+    let name_ok = |n: &str| {
+        n.starts_with("infinidysk_")
+            && n[11..]
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    };
+    if let Some(rest) = line.strip_prefix("# HELP ") {
+        return name_ok(rest.split_whitespace().next().unwrap_or(""));
+    }
+    if let Some(rest) = line.strip_prefix("# TYPE ") {
+        let Some((name, kind)) = rest.split_once(' ') else {
+            return false;
+        };
+        return name_ok(name)
+            && matches!(
+                kind,
+                "counter" | "gauge" | "histogram" | "summary" | "untyped"
+            );
+    }
+    let Some((metric, value)) = line.rsplit_once(' ') else {
+        return false;
+    };
+    if value.parse::<f64>().is_err() {
+        return false;
+    }
+    let name = metric.split('{').next().unwrap_or("");
+    if !name_ok(name) {
+        return false;
+    }
+    if let Some(labels) = metric
+        .strip_prefix(name)
+        .filter(|rest| rest.starts_with('{'))
+    {
+        let Some(inner) = labels.strip_prefix('{').and_then(|l| l.strip_suffix('}')) else {
+            return false;
+        };
+        for pair in inner.split(',') {
+            let Some((k, v)) = pair.split_once('=') else {
+                return false;
+            };
+            if k.is_empty()
+                || !k
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                || v.len() < 2
+                || !v.starts_with('"')
+                || !v.ends_with('"')
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[tokio::test]
+async fn metrics_endpoint_serves_prometheus_text_only_when_switched_on() {
+    let scrape = "GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer adminkey\r\n\r\n";
+    // Off by default: 404 even with the admin key, 401 without one.
+    let (addr, cancel, server, _) = start().await;
+    assert_eq!(status(addr, scrape).await, "HTTP/1.1 404 Not Found");
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [
+            ("INFINIDYSK__METRICS__PROMETHEUS", "true".to_owned()),
+            (
+                "INFINIDYSK__PERFORMANCE__DISK_CACHE_ENABLED",
+                "true".to_owned(),
+            ),
+        ],
+    )
+    .await;
+    let anonymous = "GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(status(addr, anonymous).await, "HTTP/1.1 401 Unauthorized");
+    // The sampler's first tick is immediate; retry briefly until the disk tier's
+    // gauge has landed in a sample.
+    let mut head = String::new();
+    let mut body = String::new();
+    for _ in 0..20 {
+        let (h, b) = exchange(addr, scrape).await;
+        head = h;
+        body = String::from_utf8(b).unwrap();
+        if body.contains("# TYPE infinidysk_disk_cache_bytes ") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert!(head.contains("content-type: text/plain"), "{head}");
+    // Families declare one `# TYPE <name> <kind>` line; histogram families carry their
+    // `_bucket`/`_sum`/`_count` series under the base name.
+    for family in [
+        "infinidysk_served_bytes_total",
+        "infinidysk_open_reads",
+        "infinidysk_provider_requests_total",
+        "infinidysk_provider_failed_requests_total",
+        "infinidysk_provider_latency_seconds histogram",
+        "infinidysk_cache_hits_total",
+        "infinidysk_cache_misses_total",
+        "infinidysk_segment_requests_total",
+        "infinidysk_hedge_failovers_total",
+        "infinidysk_disk_cache_bytes",
+        "infinidysk_inflight_reads",
+        "infinidysk_read_latency_seconds histogram",
+    ] {
+        assert!(
+            body.contains(&format!("# TYPE {family}")),
+            "missing {family}\n{body}"
+        );
+    }
+    for outcome in ["hit", "miss", "hedge", "failover", "repair"] {
+        assert!(
+            body.contains(&format!(
+                "infinidysk_segment_requests_total{{outcome=\"{outcome}\"}} "
+            )),
+            "missing outcome {outcome}\n{body}"
+        );
+    }
+    for result in ["started", "won"] {
+        assert!(
+            body.contains(&format!(
+                "infinidysk_hedge_failovers_total{{result=\"{result}\"}} "
+            )),
+            "missing hedge result {result}\n{body}"
+        );
+    }
+    assert!(
+        body.contains("infinidysk_disk_cache_bytes{state=\"used\"} "),
+        "{body}"
+    );
+    assert!(
+        body.contains("infinidysk_disk_cache_bytes{state=\"pinned\"} "),
+        "{body}"
+    );
+    for d in ["fuse", "webdav", "play"] {
+        assert!(
+            body.contains(&format!(
+                "infinidysk_served_bytes_total{{delivery=\"{d}\"}} "
+            )),
+            "missing served {d}\n{body}"
+        );
+        assert!(
+            body.contains(&format!("infinidysk_inflight_reads{{delivery=\"{d}\"}} ")),
+            "missing inflight {d}\n{body}"
+        );
+        assert!(
+            body.contains(&format!(
+                "infinidysk_read_latency_seconds_count{{delivery=\"{d}\"}} "
+            )),
+            "missing read count {d}\n{body}"
+        );
+        assert!(
+            body.contains(&format!(
+                "infinidysk_read_latency_seconds_bucket{{delivery=\"{d}\",le=\"+Inf\"}} "
+            )),
+            "missing read +Inf bucket {d}\n{body}"
+        );
+        assert!(
+            body.contains(&format!(
+                "infinidysk_read_latency_seconds_sum{{delivery=\"{d}\"}} "
+            )),
+            "missing read sum {d}\n{body}"
+        );
+    }
+    for line in body.lines() {
+        assert!(valid_prom_line(line), "bad exposition line: {line:?}");
+    }
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}

@@ -70,6 +70,10 @@ pub struct Client {
     admitted: Arc<AtomicUsize>,
     /// Requests that never reached a provider (every one was skipped), by workload.
     skipped: [AtomicU64; Workload::ALL.len()],
+    /// Hedge races since start: `[started, won]`.
+    hedges: [AtomicU64; 2],
+    /// Bodies served from a local repair since start.
+    repairs_served: AtomicU64,
     /// Download budgets a [`Client::replace`] swapped out. Requests admitted under them can
     /// still hold their slots, which the current budget does not count.
     retired: Mutex<Vec<Weak<Downloads>>>,
@@ -246,6 +250,8 @@ impl Client {
             preempt: Arc::default(),
             admitted: Arc::default(),
             skipped: std::array::from_fn(|_| AtomicU64::new(0)),
+            hedges: std::array::from_fn(|_| AtomicU64::new(0)),
+            repairs_served: AtomicU64::new(0),
             retired: Mutex::default(),
         };
         client.replace(providers);
@@ -390,6 +396,31 @@ impl Client {
         self.skipped
             .each_ref()
             .map(|count| count.load(Ordering::Relaxed))
+    }
+
+    /// Notes a hedge race: `won` when the hedge beat the original fetch.
+    pub fn note_hedge(&self, won: bool) {
+        self.hedges[usize::from(won)].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Notes a body served from a local repair.
+    pub fn note_repair_served(&self) {
+        self.repairs_served.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Hedge races since start: `(started, won)`.
+    #[must_use]
+    pub fn hedges(&self) -> (u64, u64) {
+        (
+            self.hedges[0].load(Ordering::Relaxed),
+            self.hedges[1].load(Ordering::Relaxed),
+        )
+    }
+
+    /// Bodies served from local repairs since start.
+    #[must_use]
+    pub fn repairs_served(&self) -> u64 {
+        self.repairs_served.load(Ordering::Relaxed)
     }
 
     /// Display names by provider id, including providers no longer configured.
@@ -720,7 +751,10 @@ impl Client {
         expect: Option<Expect>,
     ) -> Result<Body, Error> {
         let local = match self.repaired(message_id, expect).await {
-            Ok(Some(body)) => return Ok(body),
+            Ok(Some(body)) => {
+                self.note_repair_served();
+                return Ok(body);
+            }
             Ok(None) => None,
             Err(error) => Some(error),
         };
@@ -749,7 +783,10 @@ impl Client {
 
     async fn body_tagged(&self, message_id: &Arc<str>, tag: Tag) -> Result<Body, Error> {
         let local = match self.repaired(message_id, tag.expect).await {
-            Ok(Some(body)) => return Ok(body),
+            Ok(Some(body)) => {
+                self.note_repair_served();
+                return Ok(body);
+            }
             Ok(None) => None,
             Err(error) => Some(error),
         };

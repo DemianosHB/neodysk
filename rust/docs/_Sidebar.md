@@ -18,6 +18,7 @@
 - [Notifications](Notifications)
 - [Updates and backups](Updates-and-Backups)
 - [Features](Features)
+- [Metrics and dashboards](Metrics-and-Dashboards)
 
 **Help**
 - [FAQ](FAQ)

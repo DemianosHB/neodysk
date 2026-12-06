@@ -11,7 +11,7 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
 - Health checks with media analysis, replacement through the Arr, PAR2 repair (experiment); automatic Arr replacements are capped at 3 per episode, movie, album or book per Arr in any 14 days — at the limit the file is kept and moves to Needs attention, and **Repair via Arr** allows one more attempt past it — and a replacement's first conclusive health check is reported in the replaced file's history; this fork adds a manual library-wide availability scan (**Scan library** on the Health page) on top
 - Arr queue management, webhooks, daily library reconciliation
 - SQLite + PostgreSQL, accounts, OIDC SSO, optional local-network sign-in bypass
-- Backup/restore (SQLite), scheduled maintenance, Prometheus metrics, read traces, support packs
+- Backup/restore (SQLite), scheduled maintenance, Prometheus metrics at `/metrics` (see [Metrics and dashboards](Metrics-and-Dashboards)), read traces, support packs
 - One-time import of a 1.x config/library/history
 - Outbound notifications to Gotify, ntfy or any webhook (health, repair, watchtower, import events) — Settings → Notifications
 

@@ -1,0 +1,132 @@
+# Metrics and dashboards
+
+infinidysk 2.x can expose [Prometheus](https://prometheus.io/) metrics at `GET /metrics` on
+the same port as the UI and the admin API. The endpoint is **off by default**; turn it on
+with `metrics.prometheus` (env `INFINIDYSK__METRICS__PROMETHEUS=true`). Scrapers
+authenticate with the admin API key as a bearer token:
+
+```
+Authorization: Bearer <admin api key>
+```
+
+The response is Prometheus text format (`text/plain; version=0.0.4`). All series are
+prefixed `infinidysk_`. Counters are since process start; gauges are current values.
+
+The hot-path series (segment outcomes, hedges, read latency, in-flight reads, disk cache)
+are snapshotted by the built-in 2-second sampler, so scraping never adds work to the
+playback path.
+
+## Scrape configuration
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: infinidysk
+    metrics_path: /metrics
+    scheme: http            # or https, matching your infinidysk URL
+    authorization:
+      type: Bearer
+      credentials: <admin api key>
+    static_configs:
+      - targets: ["infinidysk.local:9090"]
+```
+
+Keep the API key out of the file where possible: reference it with an environment
+substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
+
+## Series reference
+
+### Reads and delivery
+
+| Series | Type | Labels | Meaning |
+|---|---|---|---|
+| `infinidysk_served_bytes_total` | counter | `delivery` (`fuse`, `webdav`, `play`) | Bytes returned to readers |
+| `infinidysk_open_reads` | gauge | — | Files being read right now |
+| `infinidysk_inflight_reads` | gauge | `delivery` | Open reads per delivery (from the 2 s sampler) |
+| `infinidysk_read_latency_seconds` | histogram | `delivery` | First-byte wait of finished reads (click-to-play), with `_bucket`, `_sum`, `_count` |
+
+### Segments and the cache
+
+| Series | Type | Labels | Meaning |
+|---|---|---|---|
+| `infinidysk_segment_requests_total` | counter | `outcome` (`hit`, `miss`, `hedge`, `failover`, `repair`) | Segments by how they were served: cache hit, provider fetch (hedged ones included), hedge race started, failover that served (a won hedge or a later provider after a miss), local repair |
+| `infinidysk_hedge_failovers_total` | counter | `result` (`started`, `won`) | Hedge races started, and how many beat the original fetch |
+| `infinidysk_cache_hits_total` | counter | `tier` (`memory`, `disk`, `shared`) | Segments served from a cache tier without a provider request of their own |
+| `infinidysk_cache_misses_total` | counter | — | Segments fetched from providers |
+| `infinidysk_cache_bytes_served_total` | counter | — | Bytes served from the cache |
+| `infinidysk_disk_cache_bytes` | gauge | `state` (`used`, `pinned`) | Bytes the disk cache tier holds; only present while the disk tier runs. `pinned` are entries kept on disk via "keep on disk" |
+
+### Providers
+
+| Series | Type | Labels | Meaning |
+|---|---|---|---|
+| `infinidysk_provider_bytes_total` | counter | `provider`, `workload` (`stream`, `queue`, `health`) | Decoded bytes received |
+| `infinidysk_provider_requests_total` | counter | `provider`, `workload`, `outcome` | Requests by outcome (`retrieved`, `cancelled`, `not_found`, `not_retrieved.<reason>`) |
+| `infinidysk_provider_failed_requests_total` | counter | `provider`, `workload` | Requests that failed for the caller after every retry and fallback; missing articles are not counted |
+| `infinidysk_provider_latency_seconds` | histogram | `provider`, `workload` | Request latency, cancelled requests left out; with `_bucket`, `_sum`, `_count` |
+| `infinidysk_provider_rescues_total` | counter | `from`, `to`, `reason` | Segments a later provider served after an earlier one missed or failed |
+| `infinidysk_client_skipped_requests_total` | counter | `workload` | Requests that never reached a provider (open circuit, used-up quota, no download slot) |
+| `infinidysk_provider_connections` | gauge | `provider` | Open connections |
+| `infinidysk_provider_busy` | gauge | `provider` | Requests in flight or queued |
+| `infinidysk_provider_max_connections` | gauge | `provider` | Connection limit |
+| `infinidysk_provider_circuit_open` | gauge | `provider` | 1 while the circuit breaker is open |
+| `infinidysk_provider_circuit_trips_total` | counter | `provider` | Times the circuit breaker opened |
+| `infinidysk_provider_connect_failures_total` | counter | `provider` | Failed connection attempts |
+| `infinidysk_download_permits_free` | gauge | — | Global download permits not in use |
+
+### Queue, health and imports
+
+| Series | Type | Labels | Meaning |
+|---|---|---|---|
+| `infinidysk_imports_total` | counter | `result` (`completed`, `failed`, `retried`) | Finished import attempts |
+| `infinidysk_health_checks_total` | counter | `result` (`healthy`, `unhealthy`, `inconclusive`) | Health checks by result |
+| `infinidysk_health_repairs_total` | counter | — | Unhealthy files an Arr is replacing |
+
+## Grafana queries and alert rules
+
+Provider error rate (alert when it climbs):
+
+```promql
+# Error rate per provider over 5 minutes
+sum by (provider) (rate(infinidysk_provider_failed_requests_total[5m]))
+
+# Alert: any provider failing more than 0.1 requests/s for 10 minutes
+sum by (provider) (rate(infinidysk_provider_failed_requests_total[5m])) > 0.1
+```
+
+Read latency, p95 first-byte wait per delivery (click-to-play health):
+
+```promql
+histogram_quantile(0.95, sum by (le, delivery) (rate(infinidysk_read_latency_seconds_bucket[5m])))
+
+# Alert: p95 first-byte wait above 5 s for 5 minutes on FUSE playback
+histogram_quantile(0.95, sum by (le) (rate(infinidysk_read_latency_seconds_bucket{delivery="fuse"}[5m]))) > 5
+```
+
+Cache hit rate:
+
+```promql
+sum(rate(infinidysk_segment_requests_total{outcome="hit"}[5m]))
+  / sum(rate(infinidysk_segment_requests_total[5m]))
+```
+
+Hedge activity (how often slow segments get raced, and how often the race wins):
+
+```promql
+sum by (result) (rate(infinidysk_hedge_failovers_total[5m]))
+```
+
+Disk cache fill (only while the disk tier runs):
+
+```promql
+infinidysk_disk_cache_bytes{state="used"}
+infinidysk_disk_cache_bytes{state="pinned"}   # kept on disk via "keep on disk"
+```
+
+## Notes
+
+- `read_latency_seconds` measures the wait from a read reaching the stream to its first
+  bytes — not the whole open-to-close session, and not kernel/player time before that.
+- Histogram buckets for `read_latency_seconds` are powers of two milliseconds; provider
+  latency buckets are powers of two microseconds.
+- When the disk cache tier is off, `infinidysk_disk_cache_bytes` is absent rather than 0.

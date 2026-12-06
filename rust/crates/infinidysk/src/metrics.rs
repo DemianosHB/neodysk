@@ -42,6 +42,11 @@ use idle_trim::IdleTrim;
 use unread::Unread;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
+/// Read first-byte latency buckets: bucket `i` counts reads under `2^i` milliseconds, the
+/// last also takes everything slower — the read counterpart of the nntp `LATENCY_BUCKETS`.
+const READ_LATENCY_BUCKETS: usize = 24;
+/// The `outcome` labels of `infinidysk_segment_requests_total`.
+const SEGMENT_OUTCOMES: [&str; 5] = ["hit", "miss", "hedge", "failover", "repair"];
 const SAMPLES_PER_MINUTE: usize = 30;
 /// Swap and `/proc/self/status` are read this often, not every sample.
 const SLOW_READ_EVERY: Duration = Duration::from_mins(1);
@@ -91,6 +96,42 @@ pub struct Metrics {
     pub(crate) unread: Arc<Unread>,
 }
 
+/// The hot-path series, snapshotted at every sample so `/metrics` reads them without
+/// touching the stream's or cache's per-request state.
+#[derive(Clone, Copy, Default)]
+struct HotPath {
+    /// Segments by how they were served, indexed like [`SEGMENT_OUTCOMES`]: cache hit,
+    /// provider fetch (hedged ones included), hedge race, failover that served (a won
+    /// hedge or a later provider after a miss), local repair.
+    segment_requests: [u64; SEGMENT_OUTCOMES.len()],
+    /// Hedge races `(started, won)`.
+    hedges: (u64, u64),
+    /// Disk-tier bytes `(used, pinned)` while it runs.
+    disk_cache: Option<(u64, u64)>,
+    /// Reads open now, indexed like [`Delivery::ALL`].
+    inflight: [u64; 3],
+    /// First-byte waits of finished reads: bucket counts (not cumulative) and total
+    /// milliseconds, indexed like [`Delivery::ALL`].
+    read_buckets: [[u64; READ_LATENCY_BUCKETS]; 3],
+    read_sum_ms: [u64; 3],
+}
+
+// `HotPath`'s per-delivery arrays are indexed by `delivery as usize`; keep them in sync.
+const _: () = assert!(
+    Delivery::ALL.len() == 3,
+    "HotPath arrays must match Delivery::ALL"
+);
+
+impl HotPath {
+    /// Records one finished read's first-byte wait of `ms` milliseconds on `delivery`.
+    fn observe_read(&mut self, delivery: Delivery, ms: u64) {
+        let d = delivery as usize;
+        let bucket = (ms.bit_width() as usize).min(READ_LATENCY_BUCKETS - 1);
+        self.read_buckets[d][bucket] = self.read_buckets[d][bucket].saturating_add(1);
+        self.read_sum_ms[d] = self.read_sum_ms[d].saturating_add(ms);
+    }
+}
+
 #[derive(Default)]
 struct Sampled {
     /// Not yet written.
@@ -123,6 +164,8 @@ struct Sampled {
     resources: VecDeque<ResourceSample>,
     /// Why the last sample had no resources.
     resources_unavailable: Option<String>,
+    /// The hot-path series for `/metrics`, from this sample.
+    hot: HotPath,
 }
 
 #[derive(Clone, Default)]
@@ -1226,6 +1269,7 @@ impl Metrics {
             if let Some(ms) = r.first_byte_ms {
                 pending.add("reads.first_byte_ms", ms.cast_unsigned());
                 pending.add("reads.first_bytes", 1);
+                state.hot.observe_read(s.delivery, ms.cast_unsigned());
             }
             if pending.sessions.len() < MAX_PENDING {
                 pending.sessions.push(r);
@@ -1315,6 +1359,27 @@ impl Metrics {
                 }
             })
             .collect();
+        // The hot-path series for `/metrics`: counters since start from the cache and
+        // client, gauges of what is open or held now.
+        let cache = self.sources.cache.stats();
+        let (hedges_started, hedges_won) = self.sources.client.hedges();
+        let rescues: u64 = self.sources.client.rescues().iter().map(|r| r.count).sum();
+        state.hot.segment_requests = [
+            cache
+                .memory_hits
+                .saturating_add(cache.disk_hits)
+                .saturating_add(cache.joined),
+            cache.misses,
+            hedges_started,
+            hedges_won.saturating_add(rescues),
+            self.sources.client.repairs_served(),
+        ];
+        state.hot.hedges = (hedges_started, hedges_won);
+        state.hot.disk_cache = cache.disk.map(|d| (d.bytes, d.pinned_bytes));
+        state.hot.inflight = std::array::from_fn(|i| {
+            u64::try_from(open.iter().filter(|s| s.delivery as usize == i).count())
+                .unwrap_or(u64::MAX)
+        });
         state.served = served;
         state.supplied = supplied;
         state.pending.add("peak.read_bps", read_bps);
@@ -1651,7 +1716,9 @@ impl Metrics {
             .collect())
     }
 
-    /// Prometheus text exposition, built from the counters since start.
+    /// Prometheus text exposition, built from the counters since start; the hot-path
+    /// series (cache outcomes, hedges, read latency) come from the last [`SAMPLE_EVERY`]
+    /// sample, so a scrape never touches per-request state.
     #[allow(clippy::cast_precision_loss)] // Microsecond totals stay far below 2^53, where f64 is exact.
     pub fn prometheus(&self) -> String {
         let mut out = String::new();
@@ -1927,7 +1994,100 @@ impl Metrics {
                 "infinidysk_health_checks_total{{result=\"{result}\"}} {n}"
             );
         }
+        hot_path(&mut out, &self.state().hot);
         out
+    }
+}
+
+/// The hot-path families, from the last sample: cheap for `/metrics` to read, and the
+/// stream's per-request paths never touch them.
+#[allow(clippy::cast_precision_loss)] // Millisecond totals stay far below 2^53, where f64 is exact.
+fn hot_path(out: &mut String, hot: &HotPath) {
+    family(
+        out,
+        "segment_requests_total",
+        "counter",
+        "Segments by how they were served: a cache hit, a provider fetch (hedged ones \
+         included), a hedge race, a failover that served (a won hedge or a later provider \
+         after a miss), or a local repair.",
+    );
+    for (outcome, n) in SEGMENT_OUTCOMES.iter().zip(hot.segment_requests) {
+        let _ = writeln!(
+            out,
+            "infinidysk_segment_requests_total{{outcome=\"{outcome}\"}} {n}"
+        );
+    }
+    family(
+        out,
+        "hedge_failovers_total",
+        "counter",
+        "Hedge races by result: started, and won against the original fetch.",
+    );
+    for (result, n) in [("started", hot.hedges.0), ("won", hot.hedges.1)] {
+        let _ = writeln!(
+            out,
+            "infinidysk_hedge_failovers_total{{result=\"{result}\"}} {n}"
+        );
+    }
+    if let Some((used, pinned)) = hot.disk_cache {
+        family(
+            out,
+            "disk_cache_bytes",
+            "gauge",
+            "Bytes the disk cache tier holds: used, and pinned against eviction.",
+        );
+        let _ = writeln!(out, "infinidysk_disk_cache_bytes{{state=\"used\"}} {used}");
+        let _ = writeln!(
+            out,
+            "infinidysk_disk_cache_bytes{{state=\"pinned\"}} {pinned}"
+        );
+    }
+    family(
+        out,
+        "inflight_reads",
+        "gauge",
+        "Reads open now, by delivery.",
+    );
+    for d in Delivery::ALL {
+        let _ = writeln!(
+            out,
+            "infinidysk_inflight_reads{{delivery=\"{}\"}} {}",
+            d.label(),
+            hot.inflight[d as usize]
+        );
+    }
+    family(
+        out,
+        "read_latency_seconds",
+        "histogram",
+        "First-byte wait of finished reads, by delivery.",
+    );
+    for d in Delivery::ALL {
+        let labels = format!("delivery=\"{}\"", d.label());
+        let buckets = &hot.read_buckets[d as usize];
+        let mut seen = 0;
+        for (i, n) in buckets.iter().enumerate().take(READ_LATENCY_BUCKETS - 1) {
+            seen += n;
+            let le = f64::from(1_u32 << i) / 1e3;
+            let _ = writeln!(
+                out,
+                "infinidysk_read_latency_seconds_bucket{{{labels},le=\"{le}\"}} {seen}"
+            );
+        }
+        let count: u64 = buckets.iter().sum();
+        let _ = writeln!(
+            out,
+            "infinidysk_read_latency_seconds_bucket{{{labels},le=\"+Inf\"}} {count}"
+        );
+        let _ = writeln!(
+            out,
+            "infinidysk_read_latency_seconds_sum{{{labels}}} {}",
+            hot.read_sum_ms[d as usize] as f64 / 1e3
+        );
+        let _ = writeln!(
+            out,
+            "infinidysk_read_latency_seconds_count{{{labels}}} {count}"
+        );
     }
 }
 
@@ -3227,5 +3387,202 @@ mod tests {
                 ("health", 7, 0, 0)
             ]
         );
+    }
+
+    /// A Prometheus text line: a `# HELP`/`# TYPE` comment, or `name{labels} value`.
+    fn valid_exposition_line(line: &str) -> bool {
+        let name_ok = |n: &str| {
+            n.starts_with("infinidysk_")
+                && n[11..]
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        };
+        if let Some(rest) = line.strip_prefix("# HELP ") {
+            return name_ok(rest.split_whitespace().next().unwrap_or(""));
+        }
+        if let Some(rest) = line.strip_prefix("# TYPE ") {
+            let Some((name, kind)) = rest.split_once(' ') else {
+                return false;
+            };
+            return name_ok(name)
+                && matches!(
+                    kind,
+                    "counter" | "gauge" | "histogram" | "summary" | "untyped"
+                );
+        }
+        let Some((metric, value)) = line.rsplit_once(' ') else {
+            return false;
+        };
+        if value.parse::<f64>().is_err() {
+            return false;
+        }
+        let name = metric.split('{').next().unwrap_or("");
+        if !name_ok(name) {
+            return false;
+        }
+        if let Some(labels) = metric
+            .strip_prefix(name)
+            .filter(|rest| rest.starts_with('{'))
+        {
+            let Some(inner) = labels.strip_prefix('{').and_then(|l| l.strip_suffix('}')) else {
+                return false;
+            };
+            for pair in inner.split(',') {
+                let Some((k, v)) = pair.split_once('=') else {
+                    return false;
+                };
+                if !k
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                    || k.is_empty()
+                    || v.len() < 2
+                    || !v.starts_with('"')
+                    || !v.ends_with('"')
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn hot_path_series_parse_and_cover_the_required_families() {
+        let mut hot = HotPath {
+            segment_requests: [10, 4, 2, 1, 1],
+            hedges: (2, 1),
+            disk_cache: Some((4096, 512)),
+            inflight: [1, 2, 0],
+            ..HotPath::default()
+        };
+        hot.observe_read(Delivery::Fuse, 3); // bucket 2: under 4 ms
+        hot.observe_read(Delivery::Fuse, 700); // bucket 10: under 1024 ms
+        hot.observe_read(Delivery::WebDav, 0); // bucket 0: under 1 ms
+        let mut out = String::new();
+        hot_path(&mut out, &hot);
+        for line in out.lines() {
+            assert!(valid_exposition_line(line), "bad exposition line: {line:?}");
+        }
+        for family in [
+            "segment_requests_total",
+            "hedge_failovers_total",
+            "disk_cache_bytes",
+            "inflight_reads",
+            "read_latency_seconds",
+        ] {
+            assert!(
+                out.contains(&format!("# TYPE infinidysk_{family} ")),
+                "missing family {family}\n{out}"
+            );
+        }
+        for outcome in SEGMENT_OUTCOMES {
+            assert!(
+                out.contains(&format!(
+                    "infinidysk_segment_requests_total{{outcome=\"{outcome}\"}} "
+                )),
+                "missing outcome {outcome}\n{out}"
+            );
+        }
+        for (result, value) in [("started", 2), ("won", 1)] {
+            assert!(
+                out.contains(&format!(
+                    "infinidysk_hedge_failovers_total{{result=\"{result}\"}} {value}"
+                )),
+                "missing hedge result {result}\n{out}"
+            );
+        }
+        assert!(
+            out.contains("infinidysk_disk_cache_bytes{state=\"used\"} 4096"),
+            "{out}"
+        );
+        assert!(
+            out.contains("infinidysk_disk_cache_bytes{state=\"pinned\"} 512"),
+            "{out}"
+        );
+        for d in Delivery::ALL {
+            let delivery = d.label();
+            assert!(
+                out.contains(&format!(
+                    "infinidysk_inflight_reads{{delivery=\"{delivery}\"}} "
+                )),
+                "missing inflight for {delivery}\n{out}"
+            );
+            assert!(
+                out.contains(&format!(
+                    "infinidysk_read_latency_seconds_count{{delivery=\"{delivery}\"}} "
+                )),
+                "missing read count for {delivery}\n{out}"
+            );
+        }
+        // Fuse saw 3 ms and 700 ms: count 2, sum 0.703 s, buckets cumulative.
+        assert!(
+            out.contains("infinidysk_read_latency_seconds_count{delivery=\"fuse\"} 2"),
+            "{out}"
+        );
+        assert!(
+            out.contains("infinidysk_read_latency_seconds_sum{delivery=\"fuse\"} 0.703"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "infinidysk_read_latency_seconds_bucket{delivery=\"fuse\",le=\"0.004\"} 1"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "infinidysk_read_latency_seconds_bucket{delivery=\"fuse\",le=\"1.024\"} 2"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("infinidysk_read_latency_seconds_bucket{delivery=\"fuse\",le=\"+Inf\"} 2"),
+            "{out}"
+        );
+        assert!(
+            out.contains("infinidysk_read_latency_seconds_count{delivery=\"webdav\"} 1"),
+            "{out}"
+        );
+        // Buckets never decrease within a delivery's histogram.
+        for d in Delivery::ALL {
+            let mut prev = 0;
+            for i in 0..READ_LATENCY_BUCKETS {
+                let le = if i == READ_LATENCY_BUCKETS - 1 {
+                    "+Inf".to_owned()
+                } else {
+                    format!("{}", f64::from(1_u32 << i) / 1e3)
+                };
+                let prefix = format!(
+                    "infinidysk_read_latency_seconds_bucket{{delivery=\"{}\",le=\"{le}\"}} ",
+                    d.label()
+                );
+                let line = out
+                    .lines()
+                    .find(|l| l.starts_with(&prefix))
+                    .unwrap_or_else(|| panic!("missing bucket {prefix}"));
+                let value: u64 = line
+                    .rsplit_once(' ')
+                    .and_then(|(_, v)| v.parse().ok())
+                    .unwrap_or(0);
+                assert!(
+                    value >= prev,
+                    "buckets decrease at le={le} for {}",
+                    d.label()
+                );
+                prev = value;
+            }
+        }
+        // Without a running disk tier there is no disk_cache_bytes series, and the
+        // counters still expose their zero values.
+        let mut out = String::new();
+        hot_path(&mut out, &HotPath::default());
+        assert!(!out.contains("disk_cache_bytes"), "{out}");
+        assert!(
+            out.contains("infinidysk_segment_requests_total{outcome=\"hit\"} 0"),
+            "{out}"
+        );
+        for line in out.lines() {
+            assert!(valid_exposition_line(line), "bad exposition line: {line:?}");
+        }
     }
 }
