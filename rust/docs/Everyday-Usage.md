@@ -26,7 +26,7 @@ Pinning needs the disk cache enabled (Settings → Performance → "Disk cache")
 
 ## Keep an eye on the library
 
-- **Health page:** files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything.
+- **Health page:** the **Needs action** list of files automatic repair gave up on — with its count, a pager over all of them, why each needs action, and live updates as files change; re-check, replace or remove them one by one or in bulk — plus files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything.
 - **Watchtower:** upgrades it found and grabbed for you; the **Watchdog** log lists recent play attempts.
 - **System page:** version, mount, disk cache (including the pinned size), support pack (for bug reports), backups, maintenance.
 

@@ -561,7 +561,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Queues a health check ahead of schedule; a file needing attention starts over as
+         * Queues a health check ahead of schedule; a file that needs action starts over as
          *     unchecked. The result lands in `checks`.
          */
         post: operations["post_check"];
@@ -707,6 +707,51 @@ export interface paths {
         };
         /** Recent health check results, newest first; kept for 30 days. */
         get: operations["get_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/action-needed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Files that need action, newest first. */
+        get: operations["get_action_needed"];
+        put?: never;
+        /**
+         * Re-checks, replaces or removes files that need action.
+         * @description Files are handled in order, one write each. A file that no longer needs action is not
+         *     touched. A failed write stops the request: the files done so far stay done, and the
+         *     rest come back in `unfinished`. A 4xx answer means the request was rejected before any
+         *     file was touched.
+         */
+        post: operations["post_action_needed"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/action-needed/ids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The ids of every file that needs action, read at once for "Select all".
+         * @description One query reads them all. Paging through the list would miss a file when another one
+         *     leaves the state between two pages.
+         */
+        get: operations["get_action_needed_ids"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1891,6 +1936,73 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * @description What to do with files that need action.
+         * @enum {string}
+         */
+        ActionNeededAction: "check" | "repair" | "remove";
+        /** @description A file that automatic repair gave up on. */
+        ActionNeededFile: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            added: number;
+            category?: string | null;
+            /** Format: uuid */
+            item_id: string;
+            latest?: components["schemas"]["HealthCheckView"] | null;
+            name: string;
+            path: string;
+            /**
+             * @description Why automatic repair gave up: the message of the newest check that moved the file
+             *     here. `null` once that check is older than the 30 days history keeps.
+             */
+            reason?: string | null;
+            requested?: components["schemas"]["UserRequestView"] | null;
+            /** Format: int64 */
+            size_bytes: number;
+        };
+        ActionNeededIds: {
+            /** @description Every file that needs action, newest first, in the order of the list. */
+            ids: string[];
+        };
+        ActionNeededPage: {
+            /** @description Newest first. */
+            files: components["schemas"]["ActionNeededFile"][];
+            /**
+             * Format: int64
+             * @description Files still being re-checked or replaced after a request from the Health page. They
+             *     are not in `files`; one that needs action again comes back with `requested` set.
+             */
+            in_progress: number;
+            /**
+             * Format: int64
+             * @description Files that need action, across all pages.
+             */
+            total: number;
+        };
+        ActionNeededRequest: {
+            action: components["schemas"]["ActionNeededAction"];
+            /**
+             * @description The files the user confirmed, 1 to 1000. Each one is acted on only while it still
+             *     needs action; the others are skipped and counted.
+             */
+            ids: string[];
+        };
+        ActionNeededResult: {
+            /**
+             * Format: int64
+             * @description Files the action was applied to; each one's write committed.
+             */
+            applied: number;
+            /** @description Why the request stopped before the end; `null` when every file was attempted. */
+            error?: string | null;
+            /** @description Files left alone, per reason; reasons without files are left out. */
+            skipped: components["schemas"]["Skipped"][];
+            /** @description Files not attempted because a write failed; send them again to retry. */
+            unfinished: string[];
+        };
         /** @enum {string} */
         AnalysisOutcome: "discovered" | "no_streams" | "unsupported" | "inconclusive";
         /** @description Every API error body. */
@@ -4531,7 +4643,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a24d1f-1fc9-76a9-ab8d-3296755ddca7
+             * @default 01a24d26-afe8-73a1-8424-cbd79ac0825a
              */
             id: string;
             /**
@@ -5735,6 +5847,16 @@ export interface components {
             /** @description Secrets are masked; send the mask back to keep them. */
             settings: components["schemas"]["Settings"];
         };
+        /**
+         * @description Why a file was left alone.
+         * @enum {string}
+         */
+        SkipReason: "not_found" | "left_state";
+        Skipped: {
+            /** Format: int64 */
+            files: number;
+            reason: components["schemas"]["SkipReason"];
+        };
         Speed: {
             /**
              * Format: int64
@@ -6011,6 +6133,19 @@ export interface components {
         UserPassword: {
             /** @description At least 8 characters. */
             password: string;
+        };
+        /**
+         * @description A re-check or replacement asked for from the Health page.
+         * @enum {string}
+         */
+        UserRequestAction: "check" | "repair";
+        UserRequestView: {
+            action: components["schemas"]["UserRequestAction"];
+            /**
+             * Format: int64
+             * @description When it was asked, Unix milliseconds.
+             */
+            at: number;
         };
         /** @description v1 `warden.*` — the dead-release list (Phase 3). */
         Warden: {
@@ -7867,6 +8002,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthHistoryEntry"][];
+                };
+            };
+        };
+    };
+    get_action_needed: {
+        parameters: {
+            query?: {
+                /** @description Default 50, at most 1000. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionNeededPage"];
+                };
+            };
+        };
+    };
+    post_action_needed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionNeededRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionNeededResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_action_needed_ids: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActionNeededIds"];
                 };
             };
         };
