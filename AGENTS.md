@@ -13,3 +13,12 @@ All wiki pages live in [`rust/docs/`](rust/docs) in this branch and are publishe
 the wiki by [`.github/workflows/rust-wiki-sync.yml`](.github/workflows/rust-wiki-sync.yml)
 on merge to `rust` — update them by editing the file under `rust/docs/` in the PR,
 never directly in the wiki UI.
+
+Every PR body carries a "Release note (plain language)" section (see
+[`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md));
+[`.github/workflows/rust-release-notes.yml`](.github/workflows/rust-release-notes.yml)
+builds the "Highlights" section of a published GitHub release from these notes, one bullet
+per merged PR, for the tag's interval. For purely internal changes write exactly `N/A`
+(a leading "N/A" with a trailing explanation is also dropped) or set the
+`release-notes: skip` label; anything else is published verbatim as a bullet, so never
+start a real user-facing note with "N/A".
