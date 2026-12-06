@@ -1660,8 +1660,16 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "infinidysk-db",
+ "infinidysk-indexer",
+ "infinidysk-profiles",
+ "jiff 1.0.3",
+ "reqwest",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

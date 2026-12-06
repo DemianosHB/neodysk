@@ -692,18 +692,21 @@ pub async fn serve(
         Arc::clone(&search_service),
     )
     .context("building the NZB fetcher")?;
+    // Fork-API seam: one context backs the forkapi services (warden, watchdog, prowlarr sync).
+    let fork_ctx: Arc<dyn infinidysk_forkapi::ForkContext> =
+        Arc::new(crate::forkctx::AppForkContext::new(
+            Arc::clone(&config),
+            Arc::clone(&auth),
+            Arc::clone(&search_service),
+        ));
     // Phase 3: Warden dead-list + preflight orchestrator, wired as search hooks.
-    let warden = crate::warden::build(db.clone(), Arc::clone(&config), Arc::clone(&auth));
+    let warden = infinidysk_forkapi::warden::build(db.clone(), Arc::clone(&fork_ctx));
     // v1 seeds the 'local' warden source at store init, not in a migration.
     if let Err(e) = db.warden_ensure_local_source().await {
         warn!(error = %e, "warden: seeding the local source failed");
     }
     // Phase 3: play watchdog read/clear routes (the watchdog page).
-    let fork_ctx = Arc::new(crate::forkctx::AppForkContext::new(
-        Arc::clone(&config),
-        Arc::clone(&auth),
-    ));
-    let watchdog = infinidysk_forkapi::watchdog::build(db.clone(), fork_ctx);
+    let watchdog = infinidysk_forkapi::watchdog::build(db.clone(), Arc::clone(&fork_ctx));
     let warden_task = tokio::spawn({
         let warden = Arc::clone(&warden);
         let cancel = cancel.clone();
@@ -826,8 +829,7 @@ pub async fn serve(
             }
         }
     });
-    let prowlarr_sync =
-        crate::prowlarr_sync::build(Arc::clone(&config), Arc::clone(&search), Arc::clone(&auth));
+    let prowlarr_sync = infinidysk_forkapi::prowlarr_sync::build(Arc::clone(&fork_ctx));
     let prowlarr_sync_task = tokio::spawn({
         let sync = Arc::clone(&prowlarr_sync);
         let cancel = cancel.clone();
@@ -988,8 +990,8 @@ pub async fn serve(
     let app = sab::router(Arc::new(sab))
         .merge(crate::search::router(Arc::clone(&search)))
         .merge(crate::play::router(Arc::clone(&play)))
-        .merge(crate::prowlarr_sync::router(prowlarr_sync))
-        .merge(crate::warden::router(warden))
+        .merge(infinidysk_forkapi::prowlarr_sync::router(prowlarr_sync))
+        .merge(infinidysk_forkapi::warden::router(warden))
         .merge(infinidysk_forkapi::watchdog::router(watchdog))
         .merge(crate::watchtower::router(watchtower))
         .merge(hooks)

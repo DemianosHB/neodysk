@@ -12,7 +12,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
@@ -22,9 +21,7 @@ use infinidysk_db::warden::{
 };
 use infinidysk_profiles::preferred;
 
-use crate::auth::Auth;
-use crate::config::ConfigStore;
-use crate::search::api_key_allowed;
+use crate::ForkContext;
 
 /// v1 `WardenInputLimits`.
 pub const MAX_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
@@ -47,19 +44,17 @@ pub fn is_valid_fp(fp: Option<&str>) -> bool {
 
 pub struct Warden {
     db: Db,
-    config: Arc<RwLock<ConfigStore>>,
-    auth: Arc<Auth>,
+    ctx: Arc<dyn ForkContext>,
     /// In-memory mirror of effective dead fingerprints for the sync `IsDeadHook` (the store
     /// lookup is async; the hook is not). Refreshed on every local mark and by the run loop.
     dead_mirror: std::sync::Mutex<HashSet<String>>,
 }
 
 #[must_use]
-pub fn build(db: Db, config: Arc<RwLock<ConfigStore>>, auth: Arc<Auth>) -> Arc<Warden> {
+pub fn build(db: Db, ctx: Arc<dyn ForkContext>) -> Arc<Warden> {
     Arc::new(Warden {
         db,
-        config,
-        auth,
+        ctx,
         dead_mirror: std::sync::Mutex::new(HashSet::new()),
     })
 }
@@ -87,14 +82,10 @@ async fn require_api_key(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let allowed = api_key_allowed(
-        &state.config,
-        &state.auth,
-        req.headers(),
-        req.extensions(),
-        req.uri().query(),
-    )
-    .await;
+    let allowed = state
+        .ctx
+        .api_key_allowed(req.headers(), req.extensions(), req.uri().query())
+        .await;
     if allowed {
         return next.run(req).await;
     }
@@ -109,12 +100,8 @@ impl Warden {
         if fp.is_empty() {
             return false;
         }
-        let (quorum, scope_enabled) = {
-            let store = self.config.read().await;
-            let w = store.settings().warden.clone();
-            drop(store);
-            (w.quorum(), w.backbone_scope)
-        };
+        let view = self.ctx.warden_view().await;
+        let (quorum, scope_enabled) = (view.quorum, view.backbone_scope);
         let scope_roots: HashSet<String> = if scope_enabled {
             let hosts = self.current_backbones().await;
             let roots: HashSet<String> = hosts
@@ -188,22 +175,14 @@ impl Warden {
 
     /// Comma-separated backbone hosts of the configured providers (v1 `CurrentBackbones`).
     async fn current_backbones(&self) -> Vec<String> {
-        let store = self.config.read().await;
-        let mut hosts: Vec<String> = store
-            .settings()
-            .providers
+        let mut hosts: Vec<String> = self
+            .ctx
+            .provider_hosts()
+            .await
             .iter()
-            .filter_map(|p| {
-                let h = p.hostname.trim();
-                if h.is_empty() {
-                    None
-                } else {
-                    Some(preferred::backbone(Some(h)))
-                }
-            })
+            .map(|h| preferred::backbone(Some(h)))
             .filter(|h| !h.is_empty() && h != "unknown")
             .collect();
-        drop(store);
         hosts.sort();
         hosts.dedup();
         hosts
@@ -216,13 +195,8 @@ impl Warden {
             return;
         };
         let now = jiff::Timestamp::now().as_second();
-        let (max_entries, max_bytes) = {
-            let store = self.config.read().await;
-            (
-                store.settings().warden.max_source_entries(),
-                store.settings().watchtower.list_source_max_response_bytes,
-            )
-        };
+        let view = self.ctx.warden_view().await;
+        let (max_entries, max_bytes) = (view.max_source_entries, view.max_response_bytes);
         for s in sources {
             if s.kind != "remote" || !s.enabled {
                 continue;
@@ -338,12 +312,8 @@ impl From<WardenSource> for SourceView {
 }
 
 async fn get_warden(State(state): State<Arc<Warden>>) -> Response {
-    let (hide_dead, quorum) = {
-        let store = state.config.read().await;
-        let w = store.settings().warden.clone();
-        drop(store);
-        (w.hide_dead, w.quorum())
-    };
+    let view = state.ctx.warden_view().await;
+    let (hide_dead, quorum) = (view.hide_dead, view.quorum);
     let count = state.db.warden_count().await.unwrap_or(0);
     let local_count = state.db.warden_local_count().await.unwrap_or(0);
     let effective_count = state.db.warden_effective_count(quorum).await.unwrap_or(0);

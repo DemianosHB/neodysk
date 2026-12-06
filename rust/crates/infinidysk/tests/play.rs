@@ -12,14 +12,15 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use infinidysk::auth::Auth;
 use infinidysk::config::ConfigStore;
+use infinidysk::forkctx::AppForkContext;
 use infinidysk::play::{self, Play};
 use infinidysk::preflight::{
     CandidateNegativeCache, FastVerifier, Orchestrator, PreflightCache, SessionRegistry,
 };
 use infinidysk::search::{self, Search};
-use infinidysk::warden;
 use infinidysk_core::{FileMeta, ItemId, ItemKind, JobId, NzbFile, Segment, Segments};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus};
+use infinidysk_forkapi::warden;
 use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_queue::Queue;
@@ -182,7 +183,12 @@ async fn build_app_with_client(
     let service = Arc::new(search::service_from_settings(&settings));
     let search_state: Arc<Search> =
         search::build_with_service(Arc::clone(&config), Arc::clone(&auth), Arc::clone(&service));
-    let warden = warden::build(db.clone(), Arc::clone(&config), Arc::clone(&auth));
+    let warden_ctx = Arc::new(AppForkContext::new(
+        Arc::clone(&config),
+        Arc::clone(&auth),
+        Arc::clone(&service),
+    ));
+    let warden = warden::build(db.clone(), warden_ctx);
     let preflight = Orchestrator::new(infinidysk::preflight::Parts {
         config: Arc::clone(&config),
         cache: Arc::new(PreflightCache::new()),

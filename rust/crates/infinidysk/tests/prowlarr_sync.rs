@@ -11,10 +11,11 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use infinidysk::auth::Auth;
 use infinidysk::config::ConfigStore;
-use infinidysk::prowlarr_sync;
+use infinidysk::forkctx::AppForkContext;
 use infinidysk::search;
 use infinidysk_core::ItemId;
 use infinidysk_db::Db;
+use infinidysk_forkapi::prowlarr_sync;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -156,7 +157,12 @@ async fn build_app(
     ));
     let auth = Arc::new(Auth::load(db, Arc::clone(&config)).await.unwrap());
     let search_state = search::build(Arc::clone(&config), Arc::clone(&auth)).await;
-    let sync = prowlarr_sync::build(Arc::clone(&config), search_state, auth);
+    let ctx = Arc::new(AppForkContext::new(
+        Arc::clone(&config),
+        Arc::clone(&auth),
+        Arc::clone(&search_state.service),
+    ));
+    let sync = prowlarr_sync::build(ctx);
     (prowlarr_sync::router(sync), config)
 }
 
@@ -314,7 +320,12 @@ async fn prowlarr_sync_reports_unconfigured_without_network() {
     ));
     let auth = Arc::new(Auth::load(db, Arc::clone(&config)).await.unwrap());
     let search_state = search::build(Arc::clone(&config), Arc::clone(&auth)).await;
-    let sync = prowlarr_sync::build(Arc::clone(&config), search_state, auth);
+    let ctx = Arc::new(AppForkContext::new(
+        Arc::clone(&config),
+        Arc::clone(&auth),
+        Arc::clone(&search_state.service),
+    ));
+    let sync = prowlarr_sync::build(ctx);
     let app = prowlarr_sync::router(sync);
 
     let r = send(&app, "POST", "/api/prowlarr-sync?apikey=adminkey").await;

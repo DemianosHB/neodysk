@@ -19,34 +19,30 @@ use infinidysk_db::watchdog::WatchdogOutcome;
 use crate::ForkContext;
 
 /// Shared state for the watchdog routes.
-pub struct Watchdog<C: ForkContext> {
-    pub ctx: Arc<C>,
+pub struct Watchdog {
+    pub ctx: Arc<dyn ForkContext>,
     pub db: Db,
 }
 
 /// Builds the watchdog route state.
 #[must_use]
-pub fn build<C: ForkContext>(db: Db, ctx: Arc<C>) -> Arc<Watchdog<C>> {
+pub fn build(db: Db, ctx: Arc<dyn ForkContext>) -> Arc<Watchdog> {
     Arc::new(Watchdog { ctx, db })
 }
 
 /// Router for the v1 watchdog admin routes.
-pub fn router<C: ForkContext>(state: Arc<Watchdog<C>>) -> Router {
+pub fn router(state: Arc<Watchdog>) -> Router {
     Router::new()
-        .route("/api/get-watchdog-entries", get(get_entries::<C>))
-        .route("/api/clear-watchdog-entries", post(clear_entries::<C>))
+        .route("/api/get-watchdog-entries", get(get_entries))
+        .route("/api/clear-watchdog-entries", post(clear_entries))
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
-            require_api_key::<C>,
+            require_api_key,
         ))
         .with_state(state)
 }
 
-async fn require_api_key<C: ForkContext>(
-    State(state): State<Arc<Watchdog<C>>>,
-    req: Request,
-    next: Next,
-) -> Response {
+async fn require_api_key(State(state): State<Arc<Watchdog>>, req: Request, next: Next) -> Response {
     let allowed = state
         .ctx
         .api_key_allowed(req.headers(), req.extensions(), req.uri().query())
@@ -86,8 +82,8 @@ struct GetEntriesResponse {
 
 /// v1 `GetWatchdogEntriesController`: recent entries, newest first; provider hosts are
 /// resolved to nicknames from the current config (v1 `Nickname`, here the provider `name`).
-async fn get_entries<C: ForkContext>(
-    State(state): State<Arc<Watchdog<C>>>,
+async fn get_entries(
+    State(state): State<Arc<Watchdog>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let limit = query
@@ -166,7 +162,7 @@ fn resolve_nickname(
 }
 
 /// v1 `ClearWatchdogEntriesController`: delete all entries, report the count.
-async fn clear_entries<C: ForkContext>(State(state): State<Arc<Watchdog<C>>>) -> Response {
+async fn clear_entries(State(state): State<Arc<Watchdog>>) -> Response {
     match state.db.watchdog_clear().await {
         Ok(deleted) => {
             Json(serde_json::json!({"status": true, "deleted": deleted})).into_response()

@@ -10,9 +10,10 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use infinidysk::auth::Auth;
 use infinidysk::config::ConfigStore;
-use infinidysk::warden::{self, Warden};
+use infinidysk::forkctx::AppForkContext;
 use infinidysk_core::ItemId;
 use infinidysk_db::Db;
+use infinidysk_forkapi::warden::{self, Warden};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tower::ServiceExt;
@@ -35,7 +36,10 @@ async fn app() -> (Router, Arc<Warden>, Db) {
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
     let auth = Arc::new(Auth::load(db.clone(), Arc::clone(&config)).await.unwrap());
-    let warden = warden::build(db.clone(), Arc::clone(&config), auth);
+    let settings = config.read().await.settings().clone();
+    let service = Arc::new(infinidysk::search::service_from_settings(&settings));
+    let ctx = Arc::new(AppForkContext::new(config, auth, service));
+    let warden = warden::build(db.clone(), ctx);
     (warden::router(Arc::clone(&warden)), warden, db)
 }
 
