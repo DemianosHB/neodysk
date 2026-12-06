@@ -1239,6 +1239,7 @@ impl SegmentReader {
                     self.note(Event::HedgeWon {
                         segment: segment_id(self.head),
                     });
+                    self.client.note_hedge(true);
                     return Poll::Ready(Ok((data, None, filled)));
                 }
                 // A failed hedge leaves the head fetch to finish on its own.
@@ -1269,6 +1270,7 @@ impl SegmentReader {
             self.note(Event::Hedge {
                 segment: segment_id(index),
             });
+            self.client.note_hedge(false);
             let probe = self.probe(index, None, true);
             self.hedge = Some(tokio::spawn(async move {
                 let source = Source::Hedge(cache.as_ref());
@@ -1625,6 +1627,7 @@ async fn fetch(
             if let Some(gaps) = &hole.gaps {
                 gaps.repaired(hole.index);
             }
+            client.note_repair_served();
             return Ok((body.data, false));
         }
         if !segment.trusted && !strict {
@@ -1741,6 +1744,7 @@ async fn fetch(
                     if let Some(gaps) = &hole.gaps {
                         gaps.repaired(hole.index);
                     }
+                    client.note_repair_served();
                     // Warns, throttled, that the repair is aligned to the layout.
                     return sized(&data, segment, size, hole, strict);
                 }
