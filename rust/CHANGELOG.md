@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.3.0](https://github.com/DemianosHB/neodysk/compare/v2.2.0...v2.3.0) (2026-12-06)
+
+
+### Features
+
+* **api:** port upstream API browser at /api/v1/docs ([#2089](https://github.com/DemianosHB/neodysk/issues/2089)) ([#377](https://github.com/DemianosHB/neodysk/issues/377)) ([b8f867f](https://github.com/DemianosHB/neodysk/commit/b8f867f9c68510c45f9130d25f9282d4878c48c0))
+* **library:** pin files to the disk cache ("keep on disk") ([#397](https://github.com/DemianosHB/neodysk/issues/397)) ([5ebdb30](https://github.com/DemianosHB/neodysk/commit/5ebdb30710c98599cef2a0a48d254bab5d6c5fef))
+* **sab:** port upstream SABnzbd API browser docs ([#2090](https://github.com/DemianosHB/neodysk/issues/2090)) ([#378](https://github.com/DemianosHB/neodysk/issues/378)) ([f33f0a8](https://github.com/DemianosHB/neodysk/commit/f33f0a89df71d4f4eab409f5f8397dd1b897ccab))
+
+
+### Bug Fixes
+
+* **db:** port upstream SQLite WAL cleanup fix ([#2078](https://github.com/DemianosHB/neodysk/issues/2078)) ([#374](https://github.com/DemianosHB/neodysk/issues/374)) ([7461904](https://github.com/DemianosHB/neodysk/commit/74619043b3565b1750bb55ce4ee941171f785a05))
+* **nntp:** port upstream login-rejection pause and retry ([#2080](https://github.com/DemianosHB/neodysk/issues/2080)) ([#376](https://github.com/DemianosHB/neodysk/issues/376)) ([48c5202](https://github.com/DemianosHB/neodysk/commit/48c5202f33677049c4689d6e716f93be151a97f8))
+* **nntp:** port upstream wrong-article fix ([#2079](https://github.com/DemianosHB/neodysk/issues/2079)) ([#375](https://github.com/DemianosHB/neodysk/issues/375)) ([2dcf046](https://github.com/DemianosHB/neodysk/commit/2dcf046bfb8ba24ec695d01b4705e79a5e02f727))
+* **play:** direct-play stall failover re-arms after each swap; play watch tasks end with the play budget ([#395](https://github.com/DemianosHB/neodysk/issues/395)) ([7559d54](https://github.com/DemianosHB/neodysk/commit/7559d549fccfc152be107a062905efbb0493cc3a))
+* **play:** re-arm the stall failover across swaps and bound all play watch tasks by the budget ([#382](https://github.com/DemianosHB/neodysk/issues/382), [#383](https://github.com/DemianosHB/neodysk/issues/383)) ([7559d54](https://github.com/DemianosHB/neodysk/commit/7559d549fccfc152be107a062905efbb0493cc3a))
+* **queue:** port upstream renamed RAR volume fix ([#2084](https://github.com/DemianosHB/neodysk/issues/2084)) ([#373](https://github.com/DemianosHB/neodysk/issues/373)) ([f6c8586](https://github.com/DemianosHB/neodysk/commit/f6c85864e41ad52ab88cee5ba9c6d12a2e6027c3))
+* **release-notes:** drop plain-language notes that start with N/A ([#389](https://github.com/DemianosHB/neodysk/issues/389)) ([ace1098](https://github.com/DemianosHB/neodysk/commit/ace109882d977231eae5c5cba8ccc7890b7a34f8))
+* **ui:** port upstream amber warning icons and phone layout fixes ([#2081](https://github.com/DemianosHB/neodysk/issues/2081)) ([#379](https://github.com/DemianosHB/neodysk/issues/379)) ([ceae28c](https://github.com/DemianosHB/neodysk/commit/ceae28cc93711bc7dcd74464f09bae2d8f61dd43))
+* **ui:** stop settings/maintenance reading an unread settings object the API does not send ([d8da1cc](https://github.com/DemianosHB/neodysk/commit/d8da1cc4d83967b536b3453cfbfe91d089c9ef62))
+* **ui:** the maintenance settings page no longer fails to load ([#396](https://github.com/DemianosHB/neodysk/issues/396)) ([d8da1cc](https://github.com/DemianosHB/neodysk/commit/d8da1cc4d83967b536b3453cfbfe91d089c9ef62))
+
 ## [2.2.0](https://github.com/DemianosHB/neodysk/compare/v2.1.0...v2.2.0) (2026-12-05)
 
 
