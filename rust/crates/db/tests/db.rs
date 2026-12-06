@@ -3324,6 +3324,8 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          DROP INDEX items_pinned; ALTER TABLE items DROP COLUMN pinned; \
          ALTER TABLE accounts DROP COLUMN role; \
          ALTER TABLE items DROP COLUMN last_read_at; \
+         ALTER TABLE items DROP COLUMN unread_consent; \
+         ALTER TABLE queue DROP COLUMN unread_consent; \
          DELETE FROM _sqlx_migrations WHERE version >= 23;",
     )
     .execute(&pool)

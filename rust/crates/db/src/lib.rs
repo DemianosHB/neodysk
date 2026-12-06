@@ -954,6 +954,9 @@ pub struct UnreadRoot {
     pub folder_category: String,
     /// The job's SAB category, while its history row lasts.
     pub history_category: Option<String>,
+    /// Whether the submitter opted the download into unread cleanup with the unread
+    /// cleanup key, so shared Arr categories do not protect it.
+    pub unread_consent: bool,
     /// When the download finished, Unix milliseconds: the later of the folder's creation
     /// and its history row, or the folder's creation once history is gone.
     pub completed_ms: i64,
@@ -1154,12 +1157,15 @@ macro_rules! insert_history_row {
         .execute(&mut *$tx)
         .await?;
         if let Some(dir) = $h.download_dir {
-            sqlx::query("UPDATE items SET job_id = $2, job_name = $3 WHERE id = $1")
-                .bind(dir.0)
-                .bind($h.id.0)
-                .bind(&$h.job_name)
-                .execute(&mut *$tx)
-                .await?;
+            // A history row re-pointing a folder withdraws any earlier consent.
+            sqlx::query(
+                "UPDATE items SET job_id = $2, job_name = $3, unread_consent = FALSE WHERE id = $1",
+            )
+            .bind(dir.0)
+            .bind($h.id.0)
+            .bind(&$h.job_name)
+            .execute(&mut *$tx)
+            .await?;
         }
     };
 }
@@ -1361,7 +1367,7 @@ macro_rules! unread_roots {
         concat!(
             "WITH roots AS ( \
                 SELECT d.id, d.job_id, d.path, c.name AS folder_category, \
-                    h.category AS history_category, \
+                    h.category AS history_category, d.unread_consent, \
                     CASE WHEN h.created_at > d.created_at THEN h.created_at \
                         ELSE d.created_at END AS completed_ms \
                 FROM items d JOIN items c ON c.id = d.parent_id \
@@ -1372,7 +1378,7 @@ macro_rules! unread_roots {
                     WHERE h2.download_dir = d.id AND h2.id <> d.job_id) \
                 AND NOT EXISTS (SELECT 1 FROM queue q WHERE q.id = d.job_id) ",
             $extra,
-            ") SELECT id, job_id, path, folder_category, history_category, completed_ms \
+            ") SELECT id, job_id, path, folder_category, history_category, unread_consent, completed_ms \
              FROM roots WHERE completed_ms <= $2 ORDER BY completed_ms, id"
         )
     };
@@ -1389,17 +1395,18 @@ const UNREAD_MEMBERS: &str = "WITH RECURSIVE sub (id) AS ( \
             WHERE other.download_dir = i.id AND other.id <> $2) AS other_history \
     FROM items i JOIN sub ON sub.id = i.id ORDER BY i.id";
 
-type UnreadRootRow = (Uuid, Uuid, String, String, Option<String>, i64);
+type UnreadRootRow = (Uuid, Uuid, String, String, Option<String>, bool, i64);
 type UnreadMemberRow = (Uuid, String, i16, Option<i64>, Option<i64>, bool, bool);
 
 fn unread_root(row: UnreadRootRow) -> UnreadRoot {
-    let (dir, job, path, folder_category, history_category, completed_ms) = row;
+    let (dir, job, path, folder_category, history_category, unread_consent, completed_ms) = row;
     UnreadRoot {
         dir: ItemId(dir),
         job: JobId(job),
         path,
         folder_category,
         history_category,
+        unread_consent,
         completed_ms,
     }
 }
@@ -2218,6 +2225,16 @@ impl Db {
     /// Queues the job with its NZB blob. A stored blob with the job's `nzb_blob` id is
     /// reused (and kept from expiring), so pass an existing id only for identical content.
     pub async fn enqueue(&self, job: &QueueEntry, nzb: &[u8]) -> Result<(), Error> {
+        self.enqueue_with_unread_consent(job, nzb, false).await
+    }
+
+    /// Stores the submitter's cleanup consent in the queue transaction.
+    pub async fn enqueue_with_unread_consent(
+        &self,
+        job: &QueueEntry,
+        nzb: &[u8],
+        consent: bool,
+    ) -> Result<(), Error> {
         on!(self, pool => {
             let mut tx = pool.begin().await?;
             let reused = sqlx::query("UPDATE blobs SET unreferenced_at = NULL WHERE id = $1")
@@ -2236,8 +2253,9 @@ impl Db {
             sqlx::query(
                 "INSERT INTO queue (id, created_at, sort_order, file_name, job_name, category, \
                  priority, post_processing, nzb_blob, nzb_size, total_bytes, paused, retry_at, \
-                 attempts, stuck_count, last_error, content_hash, indexer_name, content_group_key) \
-                 VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+                 attempts, stuck_count, last_error, content_hash, indexer_name, content_group_key, \
+                 unread_consent) \
+                 VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
             )
             .bind(job.id.0)
             .bind(job.created_at)
@@ -2257,6 +2275,7 @@ impl Db {
             .bind(&job.content_hash)
             .bind(&job.indexer_name)
             .bind(&job.content_group_key)
+            .bind(consent)
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
@@ -2264,6 +2283,30 @@ impl Db {
         self.listing_changed(|| ListingChange::Nzbs);
         self.notify(Change::Queue);
         Ok(())
+    }
+
+    /// Reuses a queued job only with the consent common to both submitters: a duplicate
+    /// submission can withdraw consent, but cannot grant it to an existing job.
+    pub async fn duplicate_submission(
+        &self,
+        hash: &str,
+        consent: bool,
+    ) -> Result<Option<JobId>, Error> {
+        let Some(id) = self.job_with_content(hash).await? else {
+            return Ok(None);
+        };
+        if !consent {
+            // Withdraw the consent: a regular submission keeps the job protected. The
+            // read above keeps the common no-duplicate case off SQLite's write lock, which
+            // the queue driver needs between its own writes.
+            on!(self, pool => {
+                sqlx::query("UPDATE queue SET unread_consent = FALSE WHERE id = $1 AND unread_consent")
+                    .bind(id.0)
+                    .execute(pool)
+                    .await?;
+            });
+        }
+        Ok(Some(id))
     }
 
     /// The oldest queued job with this content hash.
@@ -2426,15 +2469,25 @@ impl Db {
         let _announcing = self.announcing.read().await;
         let finished = on!(self, pool => {
             let mut tx = pool.begin().await?;
-            let queued: Option<(Uuid, Option<String>)> = sqlx::query_as(
-                "DELETE FROM queue WHERE id = $1 RETURNING nzb_blob, content_group_key"
+            let queued: Option<(Uuid, Option<String>, bool)> = sqlx::query_as(
+                "DELETE FROM queue WHERE id = $1 RETURNING nzb_blob, content_group_key, unread_consent"
             )
                 .bind(history.id.0)
                 .fetch_optional(&mut *tx)
                 .await?;
             let was_queued = queued.is_some();
-            if let Some((blob, cgk)) = queued {
+            if let Some((blob, cgk, consent)) = queued {
                 insert_history!(tx, history, items, blobs);
+                // The queued job's cleanup consent travels to its download folder.
+                if consent
+                    && let Some(dir) = history.download_dir
+                    && items.iter().any(|item| item.id == dir)
+                {
+                    sqlx::query("UPDATE items SET unread_consent = TRUE WHERE id = $1")
+                        .bind(dir.0)
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 // The queue row is gone with the delete above; keep its play link on the
                 // history row (#61 failover linkage).
                 if let Some(cgk) = cgk {
