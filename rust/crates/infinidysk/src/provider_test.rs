@@ -876,7 +876,10 @@ async fn sample(
                             "cannot connect to the provider; the log has the reason".to_owned(),
                         ));
                     }
-                    Err(error @ NntpError::AuthRejected { .. }) => {
+                    Err(
+                        error @ (NntpError::AuthRejected { .. }
+                        | NntpError::ConnectionLimit { .. }),
+                    ) => {
                         return Err(SampleError::Failed(error.to_string()));
                     }
                     Err(error) => {

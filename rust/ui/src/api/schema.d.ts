@@ -1325,6 +1325,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/providers/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tries a login to a provider in use now, as its next automatic try would, and ends its
+         *     pause when that works. Shares a login already being tried. Changes no settings.
+         */
+        post: operations["post_provider_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/providers/{id}/tune-connections": {
         parameters: {
             query?: never;
@@ -2298,7 +2318,7 @@ export interface components {
             userAgent: string | null;
         };
         /** @enum {string} */
-        ConnectionState: "connected" | "waiting" | "paused" | "failing";
+        ConnectionState: "connected" | "waiting" | "paused" | "failing" | "login_rejected";
         Contents: {
             /** Format: int64 */
             bytes: number;
@@ -4532,7 +4552,7 @@ export interface components {
             trips: number;
         };
         ProviderStatus: {
-            /** @description Why connecting fails, when `failing`. */
+            /** @description Why connecting fails, when `failing` or `login_rejected`. */
             error?: string | null;
             /** @description The provider's settings id. */
             id: string;
@@ -4541,6 +4561,11 @@ export interface components {
              * @description Pause left, when `paused`.
              */
             open_for_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Time until the next login try, while new connections wait after a refusal.
+             */
+            retry_in_ms?: number | null;
             state: components["schemas"]["ConnectionState"];
         };
         ProviderUsage: {
@@ -8728,6 +8753,35 @@ export interface operations {
             };
             /** @description A test is already running */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_provider_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderCheck"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
