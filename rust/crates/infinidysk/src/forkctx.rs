@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use infinidysk_forkapi::{
     BoxFuture, CommitOk, CommitSync, ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest,
-    ProwlarrSnapshot, SearchView, SyncFailure, SyncStatus, VerdictDto, VerifyOutcomeDto,
-    WardenView, WatchtowerView,
+    PlayView, PreflightCacheHitDto, ProwlarrSnapshot, SearchView, SyncFailure, SyncStatus,
+    VerdictDto, VerifyOutcomeDto, WardenView, WatchtowerView,
 };
 use infinidysk_indexer::sync;
 use infinidysk_profiles::{SearchService, SearchSettings};
@@ -44,6 +44,8 @@ pub struct AppForkContext {
     /// Set after the preflight orchestrator is built (it needs the warden, which needs
     /// this context); always `Some` before the app serves.
     preflight: std::sync::RwLock<Option<Arc<Orchestrator>>>,
+    /// Set right after the warden is built (the warden itself needs this context).
+    warden: std::sync::RwLock<Option<Arc<infinidysk_forkapi::warden::Warden>>>,
 }
 
 impl AppForkContext {
@@ -62,7 +64,20 @@ impl AppForkContext {
             nzb_coalescer,
             notifier,
             preflight: std::sync::RwLock::new(None),
+            warden: std::sync::RwLock::new(None),
         }
+    }
+
+    /// Wires the warden service once it exists (see field doc).
+    pub fn set_warden(&self, warden: Arc<infinidysk_forkapi::warden::Warden>) {
+        *self
+            .warden
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(warden);
+    }
+
+    fn warden_handle(&self) -> Option<Arc<infinidysk_forkapi::warden::Warden>> {
+        self.warden.read().ok().and_then(|guard| guard.clone())
     }
 
     /// Wires the preflight orchestrator once it exists (see field doc).
@@ -452,6 +467,76 @@ impl ForkContext for AppForkContext {
 
     fn geometry_key(&self, nzb_bytes: &[u8]) -> Option<String> {
         crate::preflight::geometry_key(nzb_bytes)
+    }
+
+    fn play_view(&self) -> BoxFuture<'_, PlayView> {
+        let config = Arc::clone(&self.config);
+        Box::pin(async move {
+            let store = config.read().await;
+            let s = store.settings();
+            let view = PlayView {
+                play: s.play.clone(),
+                indexers: s.indexers.clone(),
+                manual_category: s.sab.manual_category.clone(),
+                public_url: s.network.public_url.clone(),
+                stall_failover_enabled: s.grab.stall_failover_enabled,
+                stall_failover_window_seconds: s.grab.stall_failover_window_seconds(),
+                stall_failover_ceiling_seconds: s.grab.stall_failover_ceiling_seconds(),
+                webdav_idle_timeout_seconds: s.webdav.idle_timeout_seconds,
+                download_key: s.webdav.download_key.0.clone(),
+                strm_key: s.imports.strm_key.0.clone(),
+                stream_compressed: s.archives.stream_compressed(),
+            };
+            drop(store);
+            view
+        })
+    }
+
+    fn preflight_cache_get(&self, nzb_url: &str) -> Option<PreflightCacheHitDto> {
+        self.preflight_handle()
+            .and_then(|p| p.cache.get(nzb_url))
+            .map(|h| PreflightCacheHitDto {
+                verdict: h.verdict.into(),
+                nzb_bytes: h.nzb_bytes,
+                responder_host: h.responder_host,
+            })
+    }
+
+    fn preflight_is_stalled(&self, nzb_url: &str, ttl: Duration) -> bool {
+        self.preflight_handle()
+            .is_some_and(|p| p.negative.is_stalled(nzb_url, ttl))
+    }
+
+    fn preflight_mark_stalled(&self, nzb_url: &str) {
+        if let Some(p) = self.preflight_handle() {
+            p.negative.mark_stalled(nzb_url);
+        }
+    }
+
+    fn preflight_is_file_name_broken(&self, file_name: &str, ttl: Duration) -> bool {
+        self.preflight_handle()
+            .is_some_and(|p| p.negative.is_file_name_broken(file_name, ttl))
+    }
+
+    fn preflight_mark_file_name_broken(&self, file_name: &str) {
+        if let Some(p) = self.preflight_handle() {
+            p.negative.mark_file_name_broken(file_name);
+        }
+    }
+
+    fn preflight_broken_history(&self, ttl: Duration) -> Vec<String> {
+        self.preflight_handle()
+            .map_or_else(Vec::new, |p| p.negative.snapshot_broken_history_items(ttl))
+    }
+
+    fn preflight_cancel_session(&self, profile_token: &str, r#type: &str, id: &str) {
+        if let Some(p) = self.preflight_handle() {
+            p.sessions.cancel(profile_token, r#type, id);
+        }
+    }
+
+    fn warden(&self) -> Option<Arc<infinidysk_forkapi::warden::Warden>> {
+        self.warden_handle()
     }
 
     fn notify(&self, kind: NotifyKind, message: String, item: Option<String>) {

@@ -12,9 +12,7 @@ use std::time::Duration;
 
 use infinidysk::auth::Auth;
 use infinidysk::config::ConfigStore;
-use infinidysk::failover;
 use infinidysk::forkctx::AppForkContext;
-use infinidysk::play::{self, Play};
 use infinidysk::preflight::{
     CandidateNegativeCache, FastVerifier, Orchestrator, PreflightCache, SessionRegistry,
 };
@@ -23,6 +21,8 @@ use infinidysk_core::{
     BlobId, FileMeta, ItemId, ItemKind, JobId, NzbFile, Segment, Segments, blob,
 };
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus, QueueEntry};
+use infinidysk_forkapi::failover;
+use infinidysk_forkapi::play::{self, Play};
 use infinidysk_forkapi::search::Search;
 use infinidysk_forkapi::warden;
 use infinidysk_nntp::{Articles, Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
@@ -198,7 +198,13 @@ async fn build(
     db: Db,
     client: Arc<Client>,
     indexer_url: String,
-) -> (Arc<Play>, Arc<Vfs>, Arc<failover::Failover>, Arc<Queue>) {
+) -> (
+    Arc<Play>,
+    Arc<Vfs>,
+    Arc<failover::Failover>,
+    Arc<Queue>,
+    Arc<Orchestrator>,
+) {
     let mut env: Vec<(String, String)> = [
         (
             "INFINIDYSK__AUTH__API_KEY".to_owned(),
@@ -237,16 +243,18 @@ async fn build(
     let notifier = Arc::new(
         infinidysk::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap(),
     );
-    let fork_ctx: Arc<dyn infinidysk_forkapi::ForkContext> = Arc::new(AppForkContext::new(
+    let fork_ctx_impl = Arc::new(AppForkContext::new(
         Arc::clone(&config),
         Arc::clone(&auth),
         Arc::clone(&service),
         Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
         notifier,
     ));
+    let fork_ctx = fork_ctx_impl.clone() as Arc<dyn infinidysk_forkapi::ForkContext>;
     let search_state: Arc<Search> =
         infinidysk_forkapi::search::build_with_service(Arc::clone(&fork_ctx), Arc::clone(&service));
     let warden = warden::build(db.clone(), Arc::clone(&fork_ctx));
+    fork_ctx_impl.set_warden(Arc::clone(&warden));
     let preflight = Orchestrator::new(infinidysk::preflight::Parts {
         config: Arc::clone(&config),
         cache: Arc::new(PreflightCache::new()),
@@ -257,6 +265,7 @@ async fn build(
         negative: Arc::new(CandidateNegativeCache::new()),
         search: service,
     });
+    fork_ctx_impl.set_preflight(Arc::clone(&preflight));
     let queue = Arc::new(Queue::new(db.clone(), Arc::clone(&client)));
     queue.set_verifier(Arc::new(NoVerify));
     let (fault_tx, mut fault_rx) = tokio::sync::mpsc::unbounded_channel::<(ItemId, usize, Fault)>();
@@ -274,11 +283,10 @@ async fn build(
         })),
     );
     let play = play::build(
-        Arc::clone(&config),
+        Arc::clone(&fork_ctx),
         search_state,
         Arc::clone(&queue),
         db.clone(),
-        Arc::clone(&preflight),
         Arc::clone(&vfs),
         None,
     );
@@ -306,7 +314,7 @@ async fn build(
             }
         }
     });
-    (play, vfs, failover, queue)
+    (play, vfs, failover, queue, preflight)
 }
 
 /// Release A has its first article only; the rest 430 at every provider. Release B is
@@ -336,7 +344,7 @@ async fn a_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_strea
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
         .unwrap();
-    let (play, vfs, failover, _queue) =
+    let (play, vfs, failover, _queue, preflight) =
         build(db.clone(), client(&server), format!("http://{indexer}")).await;
 
     // Seed release A as if play had committed it: queue row with content group, completed
@@ -498,7 +506,7 @@ async fn a_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_strea
         Some("movie:tt0000001")
     );
     let ttl = Duration::from_hours(24);
-    assert!(play.preflight.negative.is_file_name_broken(&file_a, ttl));
+    assert!(preflight.negative.is_file_name_broken(&file_a, ttl));
 }
 
 /// Direct play (`play.stream-mode = direct`): the streamed candidate is an adhoc file, not a
@@ -530,7 +538,7 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
         .unwrap();
-    let (play, vfs, failover, _queue) =
+    let (play, vfs, failover, _queue, preflight) =
         build(db.clone(), client(&server), format!("http://{indexer}")).await;
 
     let file_a = infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p");
@@ -611,7 +619,7 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
         "from the cursor on, the adhoc handle serves release B mid-stream"
     );
     assert!(
-        play.preflight
+        preflight
             .negative
             .is_file_name_broken(&file_a, Duration::from_hours(24))
     );

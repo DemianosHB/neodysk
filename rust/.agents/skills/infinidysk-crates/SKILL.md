@@ -25,7 +25,7 @@ Dependencies point downward only. Parsers do no I/O. No traits just for mocking.
 | | `health` | health checks and repair |
 | L4 | `webdav` | axum WebDAV |
 | | `mount` | FUSE mount on `infinidysk-fuse`; Linux only (`cfg(target_os = "linux")`), so macOS dev builds skip it |
-| | `forkapi` | v1-fork API routes split out of the binary (watchdog, warden, Prowlarr sync, search, watchtower so far, #73); reaches the binary's `auth`/`config` through its `ForkContext` trait until those move into their own crates |
+| | `forkapi` | v1-fork API routes split out of the binary (watchdog, warden, Prowlarr sync, search, watchtower, play + failover, #73 complete); reaches the binary's `auth`/`config` through its `ForkContext` trait until those move into their own crates |
 | bin | `infinidysk` | lib + thin `main.rs`: config, auth, SAB API, admin API, embedded UI |
 | side | `import` | one-time C# `/config` importer (deletable) |
 | | `testkit` | loopback NNTP server, seed-1025 corpus (dev-dependency only) |

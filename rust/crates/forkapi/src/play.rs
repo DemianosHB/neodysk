@@ -45,7 +45,6 @@ use futures_util::StreamExt as _;
 use jiff::Timestamp;
 use serde::Serialize;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
@@ -63,12 +62,10 @@ use infinidysk_search::sorter::QualitySortMode;
 use infinidysk_search::{audio, language, quality};
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 
-use crate::config::{ConfigStore, Settings};
 use crate::failover::DirectLink;
-use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES};
-use crate::preflight::{Orchestrator, Verdict};
-use infinidysk_forkapi::search::{self, Search};
-use infinidysk_forkapi::watchtower::Watchtower;
+use crate::search::{self, Search};
+use crate::watchtower::Watchtower;
+use crate::{ForkContext, NzbFetchRequest, PlayView, VerdictDto as Verdict};
 
 /// v1 `NzbFetchTimeout` for the play path (8 s).
 const NZB_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
@@ -85,11 +82,10 @@ const POST_PROCESSING_NONE: i16 = 0;
 
 /// Shared state for the play routes.
 pub struct Play {
+    pub ctx: Arc<dyn ForkContext>,
     pub search: Arc<Search>,
-    pub config: Arc<RwLock<ConfigStore>>,
     pub queue: Arc<Queue>,
     pub db: Db,
-    pub preflight: Arc<Orchestrator>,
     /// Serves on-demand streams for `play.stream-mode = direct`.
     pub vfs: Arc<Vfs>,
     /// Watchtower service for `TryWarmCacheAsync`; `None` in tests without one.
@@ -105,20 +101,18 @@ pub struct Play {
 /// Builds the play state around the shared search state.
 #[must_use]
 pub fn build(
-    config: Arc<RwLock<ConfigStore>>,
+    ctx: Arc<dyn ForkContext>,
     search: Arc<Search>,
     queue: Arc<Queue>,
     db: Db,
-    preflight: Arc<Orchestrator>,
     vfs: Arc<Vfs>,
     watchtower: Option<Arc<Watchtower>>,
 ) -> Arc<Play> {
     Arc::new(Play {
+        ctx,
         search,
-        config,
         queue,
         db,
-        preflight,
         vfs,
         watchtower,
         last_seen: Mutex::new(HashMap::new()),
@@ -227,11 +221,8 @@ async fn stream(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let settings = state.config.read().await.settings().clone();
-    let broken = state
-        .preflight
-        .negative
-        .snapshot_broken_history_items(negative_ttl(&settings));
+    let settings = state.view().await;
+    let broken = state.ctx.preflight_broken_history(negative_ttl(&settings));
     let names: Vec<String> = result
         .candidates
         .iter()
@@ -247,7 +238,7 @@ async fn stream(
         .into_iter()
         .map(|n| n.to_lowercase())
         .collect();
-    let base_url = search::public_base_url(&headers, &uri, &settings.network.public_url);
+    let base_url = search::public_base_url(&headers, &uri, &settings.public_url);
     let streams: Vec<StreamItem> = result
         .candidates
         .iter()
@@ -297,9 +288,8 @@ fn create_stream(
     let in_library = ready.contains(&search::to_nzb_file_name(&c.title).to_lowercase());
     let verified_available = c.verified_available
         || state
-            .preflight
-            .cache
-            .get(&c.nzb_url)
+            .ctx
+            .preflight_cache_get(&c.nzb_url)
             .is_some_and(|h| h.verdict == Verdict::Available);
     let description = build_description(
         c,
@@ -463,8 +453,8 @@ async fn play(
         return StatusCode::NOT_FOUND.into_response();
     };
     let prefix = {
-        let settings = state.config.read().await.settings().clone();
-        public_path_prefix(&headers, &settings.network.public_url, &uri)
+        let settings = state.view().await;
+        public_path_prefix(&headers, &settings.public_url, &uri)
     };
     let req = DirectReq {
         headers: &headers,
@@ -512,10 +502,9 @@ async fn handle(
         wt.try_warm_cache(&entry.r#type, &entry.id).await;
     }
     state
-        .preflight
-        .sessions
-        .cancel(&entry.profile_token, &entry.r#type, &entry.id);
-    let settings = state.config.read().await.settings().clone();
+        .ctx
+        .preflight_cancel_session(&entry.profile_token, &entry.r#type, &entry.id);
+    let settings = state.view().await;
 
     if let Some(redirect) = try_resolve_existing(state, &entry, &settings, prefix).await {
         return redirect;
@@ -541,11 +530,11 @@ fn entry_file_names(entry: &Entry) -> Vec<String> {
         .collect()
 }
 
-fn negative_ttl(s: &Settings) -> Duration {
+fn negative_ttl(s: &PlayView) -> Duration {
     Duration::from_secs(u64::from(s.play.candidate_negative_cache_ttl_minutes()) * 60)
 }
 
-fn stall_ttl(s: &Settings) -> Duration {
+fn stall_ttl(s: &PlayView) -> Duration {
     Duration::from_secs(u64::from(s.play.stall_negative_marking_ttl_minutes()) * 60)
 }
 
@@ -562,13 +551,10 @@ fn content_group_key(r#type: &str, id: &str) -> Option<String> {
 async fn try_resolve_existing(
     state: &Arc<Play>,
     entry: &Entry,
-    settings: &Settings,
+    settings: &PlayView,
     prefix: &str,
 ) -> Option<Response> {
-    let broken = state
-        .preflight
-        .negative
-        .snapshot_broken_history_items(negative_ttl(settings));
+    let broken = state.ctx.preflight_broken_history(negative_ttl(settings));
     let rows = state
         .db
         .completed_history_by_file_names(&entry_file_names(entry), None, &broken)
@@ -589,7 +575,7 @@ async fn wait_for_in_flight(
     state: &Arc<Play>,
     nzo_id: JobId,
     entry: &Entry,
-    settings: &Settings,
+    settings: &PlayView,
     prefix: &str,
 ) -> Option<Response> {
     state.touch(nzo_id);
@@ -637,6 +623,11 @@ struct Lease {
 }
 
 impl Play {
+    /// Current settings slice for the play routes.
+    pub async fn view(&self) -> PlayView {
+        self.ctx.play_view().await
+    }
+
     /// Wires the mid-stream failover driver into play so direct streams can be swapped (#61).
     pub fn set_failover(&self, failover: Arc<crate::failover::Failover>) {
         let _ = self.failover.set(failover);
@@ -707,13 +698,13 @@ async fn follower_stream(
     state: &Arc<Play>,
     nzb_url: &str,
     entry: &Entry,
-    settings: &Settings,
+    settings: &PlayView,
     req: &DirectReq<'_>,
 ) -> Option<Response> {
     if settings.play.stream_mode() != "direct" {
         return None;
     }
-    let hit = state.preflight.cache.get(nzb_url)?;
+    let hit = state.ctx.preflight_cache_get(nzb_url)?;
     if hit.verdict != Verdict::Available || hit.nzb_bytes.is_none() {
         return None;
     }
@@ -740,7 +731,7 @@ async fn resolve_and_commit(
     state: &Arc<Play>,
     nzb_token: &str,
     entry: Entry,
-    settings: &Settings,
+    settings: &PlayView,
     prefix: &str,
     req: &DirectReq<'_>,
 ) -> Response {
@@ -849,7 +840,7 @@ async fn leader_body(
     state: &Arc<Play>,
     nzb_token: &str,
     entry: &Entry,
-    settings: &Settings,
+    settings: &PlayView,
     prefix: &str,
     resolved: Option<&mut Option<Published>>,
     req: &DirectReq<'_>,
@@ -872,7 +863,7 @@ async fn leader_body(
     let mut starts_at: HashMap<String, Timestamp> = HashMap::new();
     let neg_ttl = negative_ttl(settings);
     let stall_ttl = stall_ttl(settings);
-    let providers = all_providers_display(settings);
+    let providers = all_providers_display(&state.ctx.provider_hosts().await);
 
     // Watchdog OFF → simple single-candidate flow (no fallback, no pre-verify, no negative cache).
     if !play.watchdog_enabled {
@@ -1009,18 +1000,20 @@ async fn leader_body(
         quality_sort,
     );
     let mark_stalled = play.stall_negative_marking_enabled;
-    let warden = &state.preflight.warden;
+    let warden = state.ctx.warden();
     let is_dead = |c: &Candidate| {
         let fp = preferred::warden_fingerprint(c.size, c.poster.as_deref(), c.usenet_date);
-        warden.is_dead_cached(fp.as_deref())
+        warden
+            .as_ref()
+            .is_some_and(|w| w.is_dead_cached(fp.as_deref()))
     };
     // Fork (stall negative marking): advisory marks; ignored for this click when every
     // non-permanently-excluded candidate already carries a warm stall mark (fail-open).
     let ignore_stall_marks = mark_stalled
         && fallback_queue
             .iter()
-            .filter(|c| !state.preflight.negative.is_failed(&c.nzb_url, neg_ttl) && !is_dead(c))
-            .all(|c| state.preflight.negative.is_stalled(&c.nzb_url, stall_ttl));
+            .filter(|c| !state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl) && !is_dead(c))
+            .all(|c| state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl));
 
     let mut rank_index: HashMap<String, i32> = HashMap::new();
     let mut display_rank: i32 = 0;
@@ -1040,7 +1033,7 @@ async fn leader_body(
             let c = fallback_queue[queue_index].clone();
             queue_index += 1;
             let skipped_rank = display_rank;
-            if state.preflight.negative.is_failed(&c.nzb_url, neg_ttl) || is_dead(&c) {
+            if state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl) || is_dead(&c) {
                 display_rank += 1;
                 rank_index.insert(c.nzb_url.clone(), skipped_rank);
                 starts_at.insert(c.nzb_url.clone(), Timestamp::now());
@@ -1066,7 +1059,7 @@ async fn leader_body(
             }
             if mark_stalled
                 && !ignore_stall_marks
-                && state.preflight.negative.is_stalled(&c.nzb_url, stall_ttl)
+                && state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl)
             {
                 display_rank += 1;
                 rank_index.insert(c.nzb_url.clone(), skipped_rank);
@@ -1081,9 +1074,8 @@ async fn leader_body(
             }
             let candidate_file_name = search::to_nzb_file_name(&c.title);
             if state
-                .preflight
-                .negative
-                .is_file_name_broken(&candidate_file_name, neg_ttl)
+                .ctx
+                .preflight_is_file_name_broken(&candidate_file_name, neg_ttl)
             {
                 display_rank += 1;
                 rank_index.insert(c.nzb_url.clone(), skipped_rank);
@@ -1301,7 +1293,7 @@ fn spawn_preverify(
     verify_mode: &str,
     sample_count: u32,
     prefer_subtitles: bool,
-    settings: &Settings,
+    settings: &PlayView,
 ) {
     let state = Arc::clone(state);
     let tx = tx.clone();
@@ -1352,7 +1344,7 @@ async fn run_batch(
     neg_ttl: Duration,
     stall_ttl: Duration,
     entry: &Entry,
-    settings: &Settings,
+    settings: &PlayView,
     prefix: &str,
     providers: &str,
     req: &DirectReq<'_>,
@@ -1516,20 +1508,14 @@ async fn run_batch(
                 }
                 CommitReason::Aborted => {
                     if mark_stalled {
-                        state
-                            .preflight
-                            .negative
-                            .mark_stalled(&best.candidate.nzb_url);
+                        state.ctx.preflight_mark_stalled(&best.candidate.nzb_url);
                     }
                     if let Some(id) = nzo {
                         remove_aborted_queue_item(state, id).await;
                     }
                 }
                 CommitReason::QueueFailed | CommitReason::EnqueueFailed => {
-                    state
-                        .preflight
-                        .negative
-                        .mark_failed(&best.candidate.nzb_url);
+                    state.ctx.preflight_mark_failed(&best.candidate.nzb_url);
                 }
                 CommitReason::Cancelled => {
                     cancel_remaining_and_record(
@@ -1641,16 +1627,18 @@ fn absorb(
             ready.insert(rank, res);
         }
         Verdict::Dead => {
-            state.preflight.negative.mark_failed(&res.candidate.nzb_url);
+            state.ctx.preflight_mark_failed(&res.candidate.nzb_url);
             let fp = preferred::warden_fingerprint(
                 res.candidate.size,
                 res.candidate.poster.as_deref(),
                 res.candidate.usenet_date,
             );
-            let warden = Arc::clone(&state.preflight.warden);
-            tokio::spawn(async move {
-                warden.mark_dead(fp.as_deref()).await;
-            });
+            let warden = state.ctx.warden();
+            if let Some(warden) = warden {
+                tokio::spawn(async move {
+                    warden.mark_dead(fp.as_deref()).await;
+                });
+            }
             record_attempt(
                 state,
                 click_id,
@@ -1797,7 +1785,7 @@ async fn pre_verify(
     verify_mode: &str,
     sample_count: u32,
     prefer_subtitles: bool,
-    settings: &Settings,
+    settings: &PlayView,
     ct: &CancellationToken,
 ) -> PreVerifyResult {
     let detect_sidecar = prefer_subtitles && c.subs.as_deref().is_none_or(|s| s.trim().is_empty());
@@ -1809,7 +1797,7 @@ async fn pre_verify(
         has_sidecar_subs: false,
     };
     if verify_mode != "body"
-        && let Some(hit) = state.preflight.cache.get(&c.nzb_url)
+        && let Some(hit) = state.ctx.preflight_cache_get(&c.nzb_url)
         && hit.verdict == Verdict::Available
         && let Some(bytes) = hit.nzb_bytes.clone()
     {
@@ -1829,9 +1817,8 @@ async fn pre_verify(
         return fail(Verdict::Dead, None);
     };
     let outcome = state
-        .preflight
-        .verifier
-        .verify(&bytes, verify_mode, sample_count, SEGMENT_TIMEOUT, ct)
+        .ctx
+        .preflight_verify(&bytes, verify_mode, sample_count, SEGMENT_TIMEOUT, ct)
         .await;
     if ct.is_cancelled() {
         // A cancellation has no bytes to commit and must not be enqueued (v1 PreVerifyAsync).
@@ -1864,10 +1851,10 @@ fn has_sidecar_subtitles(nzb_bytes: &[u8]) -> bool {
 async fn fetch_nzb_bytes(
     state: &Arc<Play>,
     c: &Candidate,
-    settings: &Settings,
+    settings: &PlayView,
     ct: &CancellationToken,
 ) -> Option<Arc<Vec<u8>>> {
-    if let Some(hit) = state.preflight.cache.get(&c.nzb_url)
+    if let Some(hit) = state.ctx.preflight_cache_get(&c.nzb_url)
         && let Some(bytes) = hit.nzb_bytes
     {
         return Some(bytes);
@@ -1913,65 +1900,17 @@ async fn fetch_nzb_bytes(
     let skip_tls = settings
         .indexers
         .should_skip_tls_verification(&c.indexer_name);
-    let key = FetchKey {
+    let req = NzbFetchRequest {
         url: c.nzb_url.clone(),
         proxy_url: c.proxy_url.clone().unwrap_or_default(),
+        user_agent: c.indexer_user_agent.clone(),
         skip_tls_verification: skip_tls,
     };
-    let ua = c.indexer_user_agent.clone();
-    let url = c.nzb_url.clone();
-    let proxy = c.proxy_url.clone();
-    let result = state
-        .preflight
-        .coalescer
-        .get_or_fetch(key, ct, move |hard| {
-            let url = url.clone();
-            let ua = ua.clone();
-            let proxy = proxy.clone();
-            async move {
-                let fetch_ct = CancellationToken::new();
-                let link = hard.clone();
-                let watcher = fetch_ct.clone();
-                tokio::spawn(async move {
-                    link.cancelled().await;
-                    watcher.cancel();
-                });
-                let host = reqwest::Url::parse(&url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_owned))
-                    .unwrap_or_default();
-                let client = infinidysk_indexer::http::build_client_with_proxy(
-                    skip_tls,
-                    &host,
-                    proxy.as_deref(),
-                )
-                .map_err(|_| FetchError::Failed)?;
-                let resp = infinidysk_indexer::http::with_timeout(
-                    NZB_FETCH_TIMEOUT,
-                    &fetch_ct,
-                    infinidysk_indexer::http::get(&client, &url, &ua, &fetch_ct, 1),
-                )
-                .await
-                .map_err(|e| match e {
-                    infinidysk_indexer::Error::Cancelled => FetchError::Cancelled,
-                    _ => FetchError::Failed,
-                })?;
-                if !resp.status().is_success() {
-                    return Ok(None);
-                }
-                match infinidysk_indexer::http::read_bounded(resp, MAX_RESPONSE_BYTES).await {
-                    Ok(bytes) => Ok(Some(bytes)),
-                    Err(infinidysk_indexer::Error::TooLarge { max_bytes, .. }) => {
-                        debug!(url = %url, limit = max_bytes, "play NZB fetch rejected oversized response");
-                        Ok(None)
-                    }
-                    Err(infinidysk_indexer::Error::Cancelled) => Err(FetchError::Cancelled),
-                    Err(_) => Err(FetchError::Failed),
-                }
-            }
-        })
-        .await;
-    match result {
+    match state
+        .ctx
+        .nzb_fetch(req, NZB_FETCH_TIMEOUT, false, ct.clone())
+        .await
+    {
         Ok(Some(bytes)) => {
             state
                 .search
@@ -1979,7 +1918,7 @@ async fn fetch_nzb_bytes(
                 .hit_tracker()
                 .record(&c.indexer_name, HitType::Download, Timestamp::now())
                 .await;
-            Some(bytes)
+            Some(Arc::new(bytes))
         }
         _ => None,
     }
@@ -1992,7 +1931,7 @@ async fn commit(
     nzb_token: &str,
     pv: &PreVerifyResult,
     entry: &Entry,
-    settings: &Settings,
+    settings: &PlayView,
     prefix: &str,
     deadline: Instant,
     ct: &CancellationToken,
@@ -2004,7 +1943,7 @@ async fn commit(
     };
     let file_name = search::to_nzb_file_name(&c.title);
     let category = if entry.r#type.trim().is_empty() {
-        settings.sab.manual_category.clone()
+        settings.manual_category.clone()
     } else {
         entry.r#type.clone()
     };
@@ -2019,10 +1958,7 @@ async fn commit(
     {
         Ok(Some(id)) => nzo = id,
         Ok(None) => {
-            let broken = state
-                .preflight
-                .negative
-                .snapshot_broken_history_items(neg_ttl);
+            let broken = state.ctx.preflight_broken_history(neg_ttl);
             let completed = state
                 .db
                 .completed_history_by_file_names(
@@ -2077,10 +2013,9 @@ async fn commit(
     }
 
     let stall_failover =
-        settings.grab.stall_failover_enabled && settings.play.watchdog_enabled && newly.is_some();
-    let stall_window =
-        Duration::from_secs(u64::from(settings.grab.stall_failover_window_seconds()));
-    let ceiling = Duration::from_secs(u64::from(settings.grab.stall_failover_ceiling_seconds()));
+        settings.stall_failover_enabled && settings.play.watchdog_enabled && newly.is_some();
+    let stall_window = Duration::from_secs(u64::from(settings.stall_failover_window_seconds));
+    let ceiling = Duration::from_secs(u64::from(settings.stall_failover_ceiling_seconds));
     let candidate_start = Instant::now();
     let mut last_progress: Option<u8> = None;
     let mut last_progress_at = candidate_start;
@@ -2147,7 +2082,7 @@ async fn stream_direct(
     pv: &PreVerifyResult,
     req: &DirectReq<'_>,
     entry: &Entry,
-    settings: &Settings,
+    settings: &PlayView,
     deadline: Instant,
     total_ct: &CancellationToken,
 ) -> Option<Response> {
@@ -2233,13 +2168,12 @@ async fn stream_direct(
                 nzb_url: pv.candidate.nzb_url.clone(),
             },
         );
-        if settings.grab.stall_failover_enabled && settings.play.watchdog_enabled {
+        if settings.stall_failover_enabled && settings.play.watchdog_enabled {
             let sessions = Arc::clone(state.vfs.sessions());
             let failover = Arc::clone(failover);
-            let preflight = Arc::clone(&state.preflight);
+            let ctx = Arc::clone(&state.ctx);
             let nzb_url = pv.candidate.nzb_url.clone();
-            let window =
-                Duration::from_secs(u64::from(settings.grab.stall_failover_window_seconds()));
+            let window = Duration::from_secs(u64::from(settings.stall_failover_window_seconds));
             let budget_ct = total_ct.clone();
             tokio::spawn(async move {
                 loop {
@@ -2253,7 +2187,7 @@ async fn stream_direct(
                         return;
                     };
                     if session.waiting().is_some_and(|w| w >= window) {
-                        preflight.negative.mark_stalled(&nzb_url);
+                        ctx.preflight_mark_stalled(&nzb_url);
                         failover.stall(item);
                         return;
                     }
@@ -2313,7 +2247,7 @@ async fn stream_direct(
             .chain(tokio_util::io::ReaderStream::new(body));
     // The same idle reaping as the `WebDAV` GET path: a player that stops consuming the
     // play stream must not keep the read in the active reads while it holds the connection.
-    let idle_secs = u64::from(settings.webdav.idle_timeout_seconds);
+    let idle_secs = u64::from(settings.webdav_idle_timeout_seconds);
     let idle_timeout = (idle_secs > 0).then(|| Duration::from_secs(idle_secs));
     let body =
         infinidysk_webdav::idle_guarded_body(stream, session, state.vfs.sessions(), idle_timeout);
@@ -2331,7 +2265,7 @@ fn nzb_declared_bytes(doc: &nzb::Nzb) -> u64 {
 /// The archive inspect cap for an NZB of `declared_bytes`: the configured base plus the
 /// configured seconds per declared GB. The caller additionally bounds it by the remaining
 /// play budget, so inspection never exceeds `min(cap, remaining budget)`.
-fn archive_inspect_cap(settings: &Settings, declared_bytes: u64) -> Duration {
+fn archive_inspect_cap(settings: &PlayView, declared_bytes: u64) -> Duration {
     let base = u64::from(settings.play.archive_inspect_timeout_seconds());
     let per_gb = u64::from(settings.play.archive_inspect_timeout_seconds_per_gb());
     Duration::from_secs(base.saturating_add(per_gb.saturating_mul(declared_bytes / GB)))
@@ -2346,7 +2280,7 @@ async fn pick_stream_meta(
     pv: &PreVerifyResult,
     doc: &nzb::Nzb,
     entry: &Entry,
-    settings: &Settings,
+    settings: &PlayView,
     deadline: Instant,
     total_ct: &CancellationToken,
 ) -> Option<(FileMeta, String)> {
@@ -2361,7 +2295,7 @@ async fn pick_stream_meta(
         return Some((nzb_file_meta(file), name));
     }
     let category = if entry.r#type.trim().is_empty() {
-        settings.sab.manual_category.clone()
+        settings.manual_category.clone()
     } else {
         entry.r#type.clone()
     };
@@ -2369,7 +2303,7 @@ async fn pick_stream_meta(
     // The inspection gates the play request, so it runs as stream work, not queue work.
     let rules = qimport::Rules {
         check_percent: 0,
-        stream_compressed: settings.archives.stream_compressed(),
+        stream_compressed: settings.stream_compressed,
         workload: Workload::Stream,
         ..Default::default()
     };
@@ -2492,7 +2426,7 @@ fn nzb_file_meta(file: &nzb::File) -> FileMeta {
 
 /// The file to stream from an NZB: the largest video-named file, skipping PAR2 sets.
 /// `None` when there is none, so archive-packed releases go to archive inspection.
-pub(crate) fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
+pub fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
     doc.files
         .iter()
         .filter(|f| !f.segments.is_empty() && !is_par2_file(f) && is_video_file(f.name()))
@@ -2509,7 +2443,7 @@ fn is_par2_file(f: &nzb::File) -> bool {
 async fn resolve_existing_or_error(
     state: &Arc<Play>,
     entry: &Entry,
-    settings: &Settings,
+    settings: &PlayView,
     prefix: &str,
     status: StatusCode,
     message: &str,
@@ -2531,7 +2465,7 @@ async fn build_redirect_for_history(
     state: &Arc<Play>,
     history_id: JobId,
     entry: Option<&Entry>,
-    settings: &Settings,
+    settings: &PlayView,
     prefix: &str,
 ) -> Option<Response> {
     let best = best_video_of_history(state, history_id, entry).await?;
@@ -2570,7 +2504,7 @@ pub(crate) async fn commit_fallback(
     entry: &Entry,
     current_nzb_url: &str,
     tried: &HashSet<String>,
-    settings: &Settings,
+    settings: &PlayView,
     deadline: Instant,
     ct: &CancellationToken,
 ) -> Option<(JobId, Item)> {
@@ -2600,12 +2534,9 @@ pub(crate) async fn commit_fallback(
         let file_name = search::to_nzb_file_name(&c.title);
         if c.nzb_url == current_nzb_url
             || tried.contains(&c.nzb_url)
-            || state.preflight.negative.is_failed(&c.nzb_url, neg_ttl)
-            || state.preflight.negative.is_stalled(&c.nzb_url, stall_ttl)
-            || state
-                .preflight
-                .negative
-                .is_file_name_broken(&file_name, neg_ttl)
+            || state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl)
+            || state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl)
+            || state.ctx.preflight_is_file_name_broken(&file_name, neg_ttl)
         {
             continue;
         }
@@ -2635,11 +2566,11 @@ pub(crate) async fn commit_fallback(
 }
 
 /// v1 `BuildRedirectAsync` → 302 to `/view/.ids/…?downloadKey=…&extension=…`.
-fn redirect_response(item: &Item, extension: &str, prefix: &str, settings: &Settings) -> Response {
+fn redirect_response(item: &Item, extension: &str, prefix: &str, settings: &PlayView) -> Response {
     let path = item.id.ids_path();
-    let strm_key = &settings.imports.strm_key.0;
+    let strm_key = &settings.strm_key;
     let download_key = if strm_key.is_empty() {
-        settings.webdav.download_key.0.clone()
+        settings.download_key.clone()
     } else {
         infinidysk_webdav::strm_key(strm_key, &path)
     };
@@ -2912,11 +2843,10 @@ fn commit_reason_message(r: CommitReason) -> Option<&'static str> {
 }
 
 /// v1 `AllConfiguredProvidersDisplay`.
-fn all_providers_display(settings: &Settings) -> String {
-    let hosts: Vec<&str> = settings
-        .providers
+fn all_providers_display(hosts: &[String]) -> String {
+    let hosts: Vec<&str> = hosts
         .iter()
-        .map(|p| p.hostname.trim())
+        .map(|h| h.trim())
         .filter(|h| !h.is_empty())
         .collect::<BTreeSet<_>>()
         .into_iter()
@@ -3238,7 +3168,7 @@ mod tests {
 
     #[test]
     fn archive_inspect_cap_scales_with_declared_size() {
-        let settings = Settings::default();
+        let settings = PlayView::default();
         assert_eq!(
             settings.play.archive_inspect_timeout_seconds(),
             20,
@@ -3260,8 +3190,8 @@ mod tests {
             Duration::from_secs(40)
         );
         // The base and per-GB knobs clamp to their ranges.
-        let clamped = Settings {
-            play: crate::config::Play {
+        let clamped = PlayView {
+            play: infinidysk_settings::Play {
                 archive_inspect_timeout_seconds: 10_000,
                 archive_inspect_timeout_seconds_per_gb: 500,
                 ..Default::default()

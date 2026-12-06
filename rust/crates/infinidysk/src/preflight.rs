@@ -177,7 +177,7 @@ impl FastVerifier {
     ) -> Option<(String, HealedGeometry)> {
         let xml = nzb::decompress(nzb_bytes).ok()?;
         let doc = nzb::parse(&xml).ok()?;
-        let file = crate::play::pick_stream_file(&doc)?;
+        let file = infinidysk_forkapi::play::pick_stream_file(&doc)?;
         let first = file.segments.first()?;
         let expect = Expect::exact(0, first.bytes);
         let probe_ct = CancellationToken::new();
@@ -215,7 +215,7 @@ impl FastVerifier {
 pub fn geometry_key(nzb_bytes: &[u8]) -> Option<String> {
     let xml = nzb::decompress(nzb_bytes).ok()?;
     let doc = nzb::parse(&xml).ok()?;
-    crate::play::pick_stream_file(&doc).map(nzb::File::content_hash)
+    infinidysk_forkapi::play::pick_stream_file(&doc).map(nzb::File::content_hash)
 }
 
 /// v1 `PickSampleSegments`: largest non-PAR2 data file (else largest file), `n` segments

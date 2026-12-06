@@ -1,7 +1,8 @@
 //! v1-fork API routes split out of the `infinidysk` binary crate.
 //!
 //! Each fork-phase router (search, play, Prowlarr sync, warden, watchdog,
-//! watchtower) lives here as a module; the binary merges them in `app.rs`.
+//! watchtower) lives here as a module, plus play's mid-stream failover driver;
+//! the binary merges them in `app.rs`.
 //! Dependencies point downward only, so these modules cannot import the
 //! binary's `auth`/`config`/`search` internals — they work through the
 //! [`ForkContext`] seam instead, implemented by the binary until `auth` and
@@ -11,6 +12,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{Extensions, HeaderMap};
@@ -25,6 +27,8 @@ use infinidysk_search::profile::ProfileConfig;
 use infinidysk_settings::{Play, Preflight, Watchtower};
 use infinidysk_stream::HealedGeometry;
 
+pub mod failover;
+pub mod play;
 pub mod prowlarr_sync;
 pub mod search;
 pub mod warden;
@@ -136,6 +140,35 @@ pub trait ForkContext: Send + Sync + 'static {
     /// File content-hash key of an NZB's streamable file (preflight geometry key).
     fn geometry_key(&self, nzb_bytes: &[u8]) -> Option<String>;
 
+    /// Settings slice the play routes read (play/grab/sab/webdav/network/imports/archives
+    /// sections flattened, plus the indexer config).
+    fn play_view(&self) -> BoxFuture<'_, PlayView>;
+
+    /// Preflight verified-cache hit for an NZB URL (verdict + bytes + responder host).
+    fn preflight_cache_get(&self, nzb_url: &str) -> Option<PreflightCacheHitDto>;
+
+    /// Preflight negative cache: was this NZB URL recently stalled?
+    fn preflight_is_stalled(&self, nzb_url: &str, ttl: Duration) -> bool;
+
+    /// Preflight negative cache: mark an NZB URL stalled.
+    fn preflight_mark_stalled(&self, nzb_url: &str);
+
+    /// Preflight negative cache: is this file name broken?
+    fn preflight_is_file_name_broken(&self, file_name: &str, ttl: Duration) -> bool;
+
+    /// Preflight negative cache: mark a file name broken.
+    fn preflight_mark_file_name_broken(&self, file_name: &str);
+
+    /// Preflight negative cache: broken history item ids (snapshot, play stream listing).
+    fn preflight_broken_history(&self, ttl: Duration) -> Vec<String>;
+
+    /// Preflight session registry: cancel an in-flight preflight for a profile request.
+    fn preflight_cancel_session(&self, profile_token: &str, r#type: &str, id: &str);
+
+    /// The warden service shared with preflight and the watchtower; `None` before the
+    /// binary wires it (late binding, like the preflight handle).
+    fn warden(&self) -> Option<Arc<warden::Warden>>;
+
     /// Outbound event notification (v1 `Notifier.Emit`).
     fn notify(&self, kind: NotifyKind, message: String, item: Option<String>);
 }
@@ -156,6 +189,30 @@ pub enum VerdictDto {
     Available,
     Dead,
     Timeout,
+}
+
+/// Settings slice the play routes read.
+#[derive(Clone, Debug, Default)]
+pub struct PlayView {
+    pub play: Play,
+    pub indexers: IndexerConfig,
+    pub manual_category: String,
+    pub public_url: String,
+    pub stall_failover_enabled: bool,
+    pub stall_failover_window_seconds: u32,
+    pub stall_failover_ceiling_seconds: u32,
+    pub webdav_idle_timeout_seconds: u32,
+    pub download_key: String,
+    pub strm_key: String,
+    pub stream_compressed: bool,
+}
+
+/// Mirrors `preflight::CacheHit`.
+#[derive(Clone, Debug)]
+pub struct PreflightCacheHitDto {
+    pub verdict: VerdictDto,
+    pub nzb_bytes: Option<Arc<Vec<u8>>>,
+    pub responder_host: Option<String>,
 }
 
 /// Mirrors `preflight::VerifyOutcome`.
