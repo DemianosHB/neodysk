@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, CircleArrowUp, Cpu, Database, Download, ExternalLink, HardDrive, Info, Loader2, MemoryStick, Search, Tag, TriangleAlert, type LucideIcon } from "lucide-react";
+import { Archive, CircleArrowUp, Cpu, Database, Download, ExternalLink, HardDrive, Info, Loader2, MemoryStick, Pin, Search, Tag, TriangleAlert, type LucideIcon } from "lucide-react";
 import { Fragment, useDeferredValue, useEffect, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api, body, HttpError, type Schemas } from "../api/client";
@@ -577,6 +577,15 @@ function DiskCache({ cache: c }: { cache: Schemas["DiskCacheStatus"] }) {
             When the cache is full the least recently read segments go first, and segments not read for {age} are deleted.
           </InfoTip>
         </p>
+        {c.pinned_segments > 0 && (
+          <p className="flex items-center gap-1.5">
+            <Pin className="size-3.5" />
+            {count(c.pinned_segments, "segment")} pinned · {bytes(c.pinned_bytes)} kept on disk
+            <InfoTip label="About pinned segments">
+              Pinned files are prefetched whole and never evicted, until you unpin them in the Explorer.
+            </InfoTip>
+          </p>
+        )}
         {c.indexing && (
           <p className="flex items-center gap-1.5">
             <Loader2 className="text-primary size-3.5 animate-spin" />

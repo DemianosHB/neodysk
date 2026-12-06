@@ -392,6 +392,8 @@ pub async fn serve(
         u64::from(tuning.memory_cache_mb) * MB,
     ));
     cache.configure(&cache_config(&tuning)).await;
+    // Re-apply the pinned files' articles to the disk tier the cache just opened.
+    crate::pin::apply_pinned(&db, &cache).await;
     cache.set_bandwidth_limit(download_limit(&settings));
     {
         // Imports read a release's first segments; playback usually starts there. A
@@ -1298,6 +1300,8 @@ impl Live {
             settings.play.geometry_cache_ttl_seconds(),
         )));
         self.cache.configure(&cache_config(&tuning)).await;
+        // A new cache directory starts without the pinned set; re-apply it from the db.
+        crate::pin::apply_pinned(self.dav.vfs.db(), &self.cache).await;
         Ok(())
     }
 

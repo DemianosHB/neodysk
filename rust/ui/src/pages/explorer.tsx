@@ -12,6 +12,7 @@ import {
   Info,
   Link2,
   Loader2,
+  Pin,
   Play,
   RefreshCw,
   ScanSearch,
@@ -159,6 +160,7 @@ function Name({ entry, detail }: { entry: Entry; detail?: ReactNode }) {
         </span>
         {detail}
       </span>
+      {entry.pinned && <Pin className="text-muted-foreground size-3.5 shrink-0" aria-label="Pinned to disk" />}
     </span>
   );
 }
@@ -643,6 +645,18 @@ function Details({
     },
     onError: (e) => toast.error(e.message),
   });
+  const pin = useMutation({
+    mutationFn: (pinned: boolean) =>
+      pinned
+        ? body(api.DELETE("/api/v1/files/{id}/pin", { params: { path: { id } } }))
+        : body(api.POST("/api/v1/files/{id}/pin", { params: { path: { id } } })),
+    onSuccess: (_data, pinned) => {
+      toast.success(pinned ? "Unpinned; its cached parts can be evicted again" : "Pinned; prefetching into the disk cache");
+      void client.invalidateQueries({ queryKey: ["files"] });
+      void client.invalidateQueries({ queryKey: ["file", id] });
+    },
+    onError: (e) => toast.error(e.message),
+  });
   // The item is gone, for example removed with its folder while these details were still loading.
   const gone = details.error instanceof HttpError && details.error.status === 404;
   useEffect(() => {
@@ -723,6 +737,15 @@ function Details({
                           confirm="Repair via Arr"
                           onConfirm={() => repair.mutate()}
                         />
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={pin.isPending}
+                          onClick={() => pin.mutate(entry.pinned)}
+                        >
+                          <Pin />
+                          {entry.pinned ? "Unpin from disk" : "Pin to disk"}
+                        </Button>
                       </>
                     )}
                     {media?.available && (
@@ -745,6 +768,9 @@ function Details({
                       <Fact label="Size">{entry.size != null ? bytes(entry.size) : "–"}</Fact>
                       {entry.kind !== "directory" && (
                         <Fact label="Encrypted">{entry.encrypted ? "Yes, decrypted on read" : "No"}</Fact>
+                      )}
+                      {entry.kind !== "directory" && (
+                        <Fact label="Pinned">{entry.pinned ? "Yes, kept on disk" : "No"}</Fact>
                       )}
                       {contents && (
                         <Fact label="Contents">

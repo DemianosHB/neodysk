@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, Sleep, sleep_until};
 
 pub use cache::{Cache, CacheConfig, CacheStats, DiskConfig};
-pub use disk::{DiskStats, free_space};
+pub use disk::{DiskStats, RESERVE, free_space};
 pub use gaps::Gaps;
 pub use geometry::{GeometryCache, HealedGeometry};
 

@@ -12,6 +12,7 @@ use infinidysk_db::{
     FileQuery, FileRow, FileSort, HealthState, HistoryEntry, Item, JobStatus, ProbeOutcome,
 };
 use infinidysk_queue::names;
+use infinidysk_stream::RESERVE;
 use infinidysk_vfs::{Kind, Node};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -22,6 +23,8 @@ use crate::probe::MediaInfo;
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1000;
+/// Decimal megabyte, as the settings' GB fields count.
+const MB: u64 = 1_000_000;
 /// How long a player link works.
 const LINK_SECS: u64 = 6 * 60 * 60;
 /// Health checks shown per file.
@@ -127,6 +130,8 @@ pub struct FileEntry {
     target: Option<String>,
     /// An encrypted archive member, decrypted on read.
     encrypted: bool,
+    /// Pinned to the disk cache: prefetched whole and exempt from eviction.
+    pinned: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -167,6 +172,7 @@ fn item_entry(item: &Item, path: String, kind: EntryKind) -> FileEntry {
         next_check: None,
         target: None,
         encrypted: item.encrypted,
+        pinned: item.pinned,
     }
 }
 
@@ -214,6 +220,7 @@ fn node_entry(node: &Node, parent: &str) -> FileEntry {
             next_check: None,
             target: None,
             encrypted: false,
+            pinned: false,
         },
     }
 }
@@ -633,6 +640,80 @@ fn request(done: Result<bool, infinidysk_health::Error>, item: &Item) -> Result<
     }
 }
 
+/// Pins the file to the disk cache: a background job prefetches it whole through the
+/// normal stream pipeline and eviction exempts its segments. Refused when the disk cache
+/// is off, the pin budget would be exceeded, or the volume's free-space floor would break.
+#[utoipa::path(post, path = "/api/v1/files/{id}/pin", tag = "files",
+    params(("id" = Uuid, Path)),
+    responses((status = 202), (status = 400, body = ApiError), (status = 404, body = ApiError),
+        (status = 409, body = ApiError)))]
+pub async fn post_pin(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Fail> {
+    let item = item(&admin, id).await?;
+    if item.meta_blob.is_none() {
+        return Err(Fail::Bad("only files can be pinned".to_owned()));
+    }
+    if item.pinned {
+        return Err(Fail::Conflict("the file is already pinned".to_owned()));
+    }
+    let cache = admin.live.cache();
+    let stats = cache.stats();
+    let Some(disk) = stats.disk else {
+        return Err(Fail::Conflict("the disk cache is not enabled".to_owned()));
+    };
+    let size = item.size.unwrap_or(0);
+    let pin_gb = admin
+        .config
+        .read()
+        .await
+        .settings()
+        .performance
+        .effective()
+        .pin_cache_gb;
+    if pin_gb > 0 {
+        let budget = u64::from(pin_gb) * 1000 * MB;
+        if disk.pinned_bytes.saturating_add(size) > budget {
+            return Err(Fail::Conflict(format!(
+                "pinning would exceed the pinned cache budget of {pin_gb} GB"
+            )));
+        }
+    }
+    if let Some(free) = disk.free
+        && free < RESERVE.saturating_add(size)
+    {
+        return Err(Fail::Conflict(
+            "pinning would leave less than 1 GB free on the cache volume".to_owned(),
+        ));
+    }
+    if !admin.vfs.db().set_pinned(item.id, true).await? {
+        return Err(Fail::NotFound);
+    }
+    crate::pin::apply_pinned(admin.vfs.db(), cache).await;
+    crate::pin::spawn_prefetch(admin, item);
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Unpins the file; its cached segments become evictable again.
+#[utoipa::path(delete, path = "/api/v1/files/{id}/pin", tag = "files",
+    params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 404, body = ApiError)))]
+pub async fn delete_pin(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Fail> {
+    let item = item(&admin, id).await?;
+    if !item.pinned {
+        return Err(Fail::NotFound);
+    }
+    if !admin.vfs.db().set_pinned(item.id, false).await? {
+        return Err(Fail::NotFound);
+    }
+    crate::pin::apply_pinned(admin.vfs.db(), admin.live.cache()).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// The NZB the file was imported from.
 #[utoipa::path(get, path = "/api/v1/files/{id}/nzb", tag = "files",
     params(("id" = Uuid, Path)),
@@ -823,6 +904,10 @@ pub async fn delete_file(
     }
     if let Some(job) = job {
         db.delete_history(&[job.id]).await?;
+    }
+    // A removed pinned file (or a directory holding some) leaves the pinned set.
+    if item.pinned || item.kind == ItemKind::Directory {
+        crate::pin::apply_pinned(db, admin.live.cache()).await;
     }
     tracing::info!(path = %item.path, "removed from the explorer");
     Ok(StatusCode::NO_CONTENT)

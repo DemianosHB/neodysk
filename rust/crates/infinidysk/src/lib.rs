@@ -24,6 +24,7 @@ pub mod metrics;
 pub mod notifications;
 pub mod nzb_fetch;
 mod oidc;
+mod pin;
 pub mod preflight;
 mod probe;
 mod provider_status;

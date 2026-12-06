@@ -21,7 +21,7 @@ use quick_cache::{OptionsBuilder, Weighter};
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout_at};
 
-use crate::disk::{Disk, DiskStats, Posted};
+use crate::disk::{Disk, DiskStats, Posted, key};
 
 /// Typical article size, to size the cache's index up front.
 const TYPICAL_SEGMENT: u64 = 700 * 1024;
@@ -276,6 +276,42 @@ impl Cache {
     /// bytes per second; `None` for no limit. Applies at once to waiting fetches.
     pub fn set_bandwidth_limit(&self, bytes_per_s: Option<u64>) {
         self.scheduler.set_limit(bytes_per_s);
+    }
+
+    /// Replaces the set of articles the disk tier exempts from eviction, persisted in the
+    /// cache directory. `message_ids` are every pinned file's articles.
+    pub fn set_pinned_articles<'a>(&self, message_ids: impl IntoIterator<Item = &'a str>) {
+        if let Some(disk) = self.disk() {
+            disk.set_pinned(message_ids.into_iter().map(key).collect());
+        }
+    }
+
+    /// Fetches one article from providers for a pin job and keeps it in the disk tier,
+    /// replacing a misplaced copy through the checked [`keep`](Self::keep) path. A fitting
+    /// copy already on disk needs no provider request. Runs as a background workload, so
+    /// the global bandwidth limit throttles it before active reads.
+    pub async fn prefetch(
+        self: &Arc<Self>,
+        client: &Arc<Client>,
+        message_id: &str,
+        expect: Option<Expect>,
+    ) -> Served {
+        if let Some(disk) = self.disk()
+            && let Some((data, posted)) = disk.get(message_id, None).await
+        {
+            let entry = Entry { data, posted };
+            if entry.fits(expect) {
+                return Ok(entry.data);
+            }
+        }
+        let entry = self
+            .provided(message_id, Workload::Queue, expect, true, async {
+                client
+                    .provider_body_with(message_id, Workload::Queue, None, None, expect)
+                    .await
+            })
+            .await?;
+        Ok(entry.data)
     }
 
     /// Applies new settings to the running cache; disabling a tier drops what it holds
@@ -901,6 +937,46 @@ mod tests {
             .expect("the limit lift wakes the waiting background fetch")
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn prefetch_lands_the_article_on_disk_and_skips_a_fitting_copy() {
+        let (client, cache, corpus, _server) = loopback(None).await;
+        let dir =
+            std::env::temp_dir().join(format!("infinidysk-cache-prefetch-{}", std::process::id()));
+        cache
+            .configure(&CacheConfig {
+                memory_enabled: true,
+                memory_bytes: 1 << 20,
+                disk: Some(DiskConfig {
+                    dir: dir.clone(),
+                    max_bytes: 1 << 30,
+                    max_age: Duration::from_secs(3600),
+                }),
+            })
+            .await;
+        let id = &corpus.articles[0].message_id;
+        cache.prefetch(&client, id, None).await.unwrap();
+        let disk = cache.disk().unwrap();
+        for _ in 0..500 {
+            if disk.get(id, None).await.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            disk.get(id, None).await.is_some(),
+            "prefetch wrote the disk"
+        );
+
+        // A fitting copy already on disk needs no provider request.
+        let misses = cache.stats().misses;
+        cache.prefetch(&client, id, None).await.unwrap();
+        assert_eq!(cache.stats().misses, misses, "the disk copy was reused");
+
+        cache.set_pinned_articles([id.as_str()]);
+        assert_eq!(cache.stats().disk.unwrap().pinned_items, 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

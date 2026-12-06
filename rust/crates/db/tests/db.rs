@@ -3321,6 +3321,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          ALTER TABLE items DROP COLUMN blocklist_arr; \
          ALTER TABLE items DROP COLUMN blocklist_since; \
          ALTER TABLE items DROP COLUMN repair_request; \
+         DROP INDEX items_pinned; ALTER TABLE items DROP COLUMN pinned; \
          ALTER TABLE accounts DROP COLUMN role; \
          ALTER TABLE items DROP COLUMN last_read_at; \
          DELETE FROM _sqlx_migrations WHERE version >= 23;",

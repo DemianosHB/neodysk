@@ -1,6 +1,6 @@
 # Features
 
-Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com/infinidysk/infinidysk) `main`), plus the v1-only features this fork ports back on top in Rust. See [Fork vs upstream](Fork-vs-Upstream) for the comparison table and [Porting status](Porting-Status) for per-feature detail.
+Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com/infinidysk/infinidysk) `main`), plus what this fork adds on top — v1 features ported back to Rust, and new features that exist in neither. See [Fork vs upstream](Fork-vs-Upstream) for the comparison table and [Porting status](Porting-Status) for per-feature detail.
 
 ## Upstream 2.x base
 
@@ -30,6 +30,12 @@ ZIP members with deflate compression stream too (`archives.stream_compressed`, d
 | Read-ahead PAR2 repair (repair first, failover second) while streaming | `crates/stream/src/readahead.rs` |
 | STRM handoff file permissions fixed to `0666`/`0777` (upstream regression [infinidysk#1969](https://github.com/infinidysk/infinidysk/issues/1969)); optional `imports.handoff_permissions` | import path |
 | Smaller v1 parity items: WebDAV idle timeout on streamed reads, play URLs built from the request host, unread-download tracking | various |
+
+## New in this fork (in neither v1 nor upstream)
+
+| Feature | Where |
+|---|---|
+| **Pin to disk** ("keep on disk"): a file can be pinned from the Explorer — a background prefetch downloads it whole into the disk cache through the normal streaming pipeline, and eviction (size and age) skips its segments, so playback serves it from disk and it survives restarts. Pinned rows show a pin icon, the System page shows the pinned size, and **Unpin from disk** makes the segments evictable again. `performance.pin_cache_gb` (default 0 = share the disk cache's whole limit, env `INFINIDYSK__PERFORMANCE__PIN_CACHE_GB`) caps the pinned bytes; a pin is refused with a clear error when that budget or the 1 GB free-space floor would be violated. API: `POST`/`DELETE /api/v1/files/{id}/pin` | `crates/stream` (`cache.rs`, `disk.rs`), `crates/db` (`items.pinned`), `crates/infinidysk` (`pin.rs`, `files.rs`), UI `explorer.tsx`, `performance.tsx`, `system.tsx` |
 
 ## Web UI pages
 

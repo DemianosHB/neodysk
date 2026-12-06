@@ -3601,6 +3601,7 @@ mod tests {
             release_date: None,
             health_state: infinidysk_db::HealthState::Healthy,
             encrypted: false,
+            pinned: false,
         };
         let found = Found {
             path: PathBuf::from("/lib/Show/Episode.strm"),
@@ -3640,6 +3641,7 @@ mod tests {
             release_date: None,
             health_state: infinidysk_db::HealthState::Healthy,
             encrypted: false,
+            pinned: false,
         };
         let found = Found {
             path: dir.join("Episode.mkv"),

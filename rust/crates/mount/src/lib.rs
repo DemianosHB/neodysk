@@ -1893,6 +1893,7 @@ mod tests {
             release_date: None,
             health_state: HealthState::Unchecked,
             encrypted: false,
+            pinned: false,
         };
         let real = 1_785_506_487_000;
         for kind in [ItemKind::NzbFile, ItemKind::Multipart] {

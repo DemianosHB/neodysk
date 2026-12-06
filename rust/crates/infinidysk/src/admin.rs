@@ -137,6 +137,8 @@ pub struct Admin {
         files::get_file,
         files::post_check,
         files::post_repair,
+        files::post_pin,
+        files::delete_pin,
         crate::repair::api::get_par2_status,
         crate::repair::api::post_par2_repair,
         crate::repair::api::post_par2_verify,
@@ -336,6 +338,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         )
         .route("/api/v1/files/{id}/check", post(files::post_check))
         .route("/api/v1/files/{id}/repair", post(files::post_repair))
+        .route(
+            "/api/v1/files/{id}/pin",
+            post(files::post_pin).delete(files::delete_pin),
+        )
         .route(
             "/api/v1/health/par2-jobs/{id}",
             delete(crate::repair::api::delete_par2_job),
@@ -1543,6 +1549,9 @@ struct DiskCacheStatus {
     /// Segments not cached because the disk fell behind.
     skipped_writes: u64,
     failed_writes: u64,
+    /// Segments pinned against eviction, and the bytes they hold.
+    pinned_segments: u64,
+    pinned_bytes: u64,
 }
 
 /// What discovery found in each enabled Arr instance: its SAB download clients, whether
@@ -1682,6 +1691,8 @@ async fn get_status(State(admin): State<Arc<Admin>>) -> Json<Status> {
             evicted_bytes: d.evicted,
             skipped_writes: d.skipped,
             failed_writes: d.failed,
+            pinned_segments: d.pinned_items,
+            pinned_bytes: d.pinned_bytes,
         }),
         (None, Some((dir, reason))) => Some(DiskCacheStatus {
             dir: dir.display().to_string(),
