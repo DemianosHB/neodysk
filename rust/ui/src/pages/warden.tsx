@@ -14,7 +14,7 @@ import {
   type WardenData,
   type WardenSource,
 } from "../api/fork";
-import { ago } from "../format";
+import { ago, num } from "../format";
 import { useSaveSettings, useSettings } from "../settings";
 import { Failure, Loading, SettingsSection } from "../ui";
 import { Badge } from "@/components/ui/badge";
@@ -108,7 +108,7 @@ export function WardenPanel({ title, description }: { title: string; description
         ].map(([label, n]) => (
           <div key={label} className="bg-card rounded-lg border p-3">
             <div className="text-muted-foreground text-xs">{label}</div>
-            <div className="mt-0.5 text-xl font-semibold tabular-nums">{Number(n).toLocaleString()}</div>
+            <div className="mt-0.5 text-xl font-semibold tabular-nums">{num(Number(n))}</div>
           </div>
         ))}
       </div>
@@ -252,7 +252,7 @@ function SourceRow({
           </SelectContent>
         </Select>
       </TableCell>
-      <TableCell className="hidden tabular-nums sm:table-cell">{s.count.toLocaleString()}</TableCell>
+      <TableCell className="hidden tabular-nums sm:table-cell">{num(s.count)}</TableCell>
       <TableCell className="hidden text-xs whitespace-nowrap lg:table-cell" title={s.status ?? undefined}>
         {s.lastChecked ? ago(s.lastChecked * 1000) : "never"}
         {s.status && <span className="text-muted-foreground block max-w-40 truncate">{s.status}</span>}

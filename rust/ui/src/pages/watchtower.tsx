@@ -12,7 +12,7 @@ import {
   type WtItem,
   type WtSource,
 } from "../api/fork";
-import { ago, bytes } from "../format";
+import { ago, bytes, num } from "../format";
 import { Failure, Loading, PAGE, PageHeader, Pager, Panel, Status, type Tone } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -152,7 +152,7 @@ function StatsRow({ stats, enabled, total }: { stats: WatchtowerData["stats"]; e
           <Status tone={tone} compact>
             <span className="text-muted-foreground">{label}</span>
           </Status>
-          <div className="mt-1 text-xl font-semibold tabular-nums">{n.toLocaleString()}</div>
+          <div className="mt-1 text-xl font-semibold tabular-nums">{num(n)}</div>
         </Panel>
       ))}
       {!enabled && (
@@ -318,7 +318,7 @@ function SourceRow({
       <TableCell className="hidden max-w-64 truncate md:table-cell" title={source.url ?? ""}>
         {source.url ?? "—"}
       </TableCell>
-      <TableCell className="hidden tabular-nums sm:table-cell">{source.cap > 0 ? source.cap.toLocaleString() : "—"}</TableCell>
+      <TableCell className="hidden tabular-nums sm:table-cell">{source.cap > 0 ? num(source.cap) : "—"}</TableCell>
       <TableCell className="hidden lg:table-cell">
         <Select
           value={source.seriesScope ?? ""}
@@ -541,14 +541,14 @@ function ItemsPanel({
         ) : (
           <h2 className="text-lg font-semibold">{browsingShows ? "Shows" : "Items"}</h2>
         )}
-        <span className="text-muted-foreground text-sm tabular-nums">{data.total.toLocaleString()} total</span>
+        <span className="text-muted-foreground text-sm tabular-nums">{num(data.total)} total</span>
         {selected.size > 0 && !params.expander && (
           <div className="ml-auto flex gap-2">
             <Button size="sm" variant="outline" disabled={disabled} onClick={() => bulk("recheck-items")}>
-              <RefreshCw /> Recheck {selected.size}
+              <RefreshCw /> Recheck {num(selected.size)}
             </Button>
             <Button size="sm" variant="destructive" disabled={disabled} onClick={() => bulk("remove-items")}>
-              <Trash2 /> Remove {selected.size}
+              <Trash2 /> Remove {num(selected.size)}
             </Button>
           </div>
         )}
@@ -725,9 +725,9 @@ function ShowsList({ shows, onOpen }: { shows: WtItem[]; onOpen: (key: string) =
                 {s.title}
               </TableCell>
               <TableCell className="hidden sm:table-cell">{s.type}</TableCell>
-              <TableCell className="tabular-nums">{(s.childTotal ?? 0).toLocaleString()}</TableCell>
-              <TableCell className="hidden md:table-cell tabular-nums">{(s.childReady ?? 0).toLocaleString()}</TableCell>
-              <TableCell className="hidden md:table-cell tabular-nums">{(s.childUnavailable ?? 0).toLocaleString()}</TableCell>
+              <TableCell className="tabular-nums">{num(s.childTotal ?? 0)}</TableCell>
+              <TableCell className="hidden md:table-cell tabular-nums">{num(s.childReady ?? 0)}</TableCell>
+              <TableCell className="hidden md:table-cell tabular-nums">{num(s.childUnavailable ?? 0)}</TableCell>
               <TableCell>
                 <Button size="sm" variant="outline" onClick={() => onOpen(s.key)}>
                   Open
@@ -781,7 +781,7 @@ function ItemRow({
       <TableCell className="hidden md:table-cell">
         {item.shortlistCount > 0 ? (
           <span title={item.winnerTitle ?? undefined}>
-            {item.shortlistCount} · {bytes(item.winnerSize)}
+            {num(item.shortlistCount)} · {bytes(item.winnerSize)}
           </span>
         ) : (
           "—"

@@ -10,7 +10,7 @@ import {
   type NotificationWebhook,
   type WebhookFormat,
 } from "../api/notifications";
-import { ago, stamp } from "../format";
+import { ago, num, stamp } from "../format";
 import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
 import { Empty, Failure, Loading, SettingsSection, Status } from "../ui";
 import { Badge } from "@/components/ui/badge";
@@ -159,7 +159,7 @@ export function NotificationsPanel({ title, description }: { title: string; desc
                     <Badge variant="outline">{FORMATS.find((f) => f.value === w.format)?.label ?? w.format}</Badge>
                   </TableCell>
                   <TableCell className="text-muted-foreground text-xs">
-                    {w.events.length === 0 ? "All events" : `${w.events.length} selected`}
+                    {w.events.length === 0 ? "All events" : `${num(w.events.length)} selected`}
                   </TableCell>
                   <TableCell>
                     {last === null ? (

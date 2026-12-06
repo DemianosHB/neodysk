@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { enqueueFromUrl, searchIndexers, type SearchResult } from "../api/fork";
-import { bytes } from "../format";
+import { bytes, date, millis, num } from "../format";
 import { Empty, Failure, Loading, Panel, PageHeader } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -66,7 +66,7 @@ export function Search() {
           <div className="flex flex-wrap gap-2">
             {query.data.indexers.map((i) => (
               <Badge key={i.name} variant={i.ok ? "default" : "destructive"}>
-                {i.name}: {i.ok ? `${i.resultCount} results` : "failed"} ({i.elapsedMs} ms)
+                {i.name}: {i.ok ? `${num(i.resultCount)} results` : "failed"} ({millis(i.elapsedMs)})
                 {i.error ? ` — ${i.error}` : ""}
               </Badge>
             ))}
@@ -84,7 +84,7 @@ export function Search() {
                       </div>
                       <div className="text-muted-foreground text-xs">
                         {r.indexer} · {bytes(r.size)}
-                        {r.posted && ` · ${new Date(r.posted).toLocaleDateString()}`}
+                        {r.posted && ` · ${date(Date.parse(r.posted))}`}
                       </div>
                     </div>
                     <Button
