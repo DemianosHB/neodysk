@@ -20,7 +20,7 @@ const HISTORY_COLUMNS: &str = "id, created_at, file_name, job_name, category, st
 
 /// `SELECT … FROM items …` column list shared with `ItemRow`.
 const ITEM_COLUMNS: &str = "id, parent_id, name, path, kind, size, meta_blob, nzb_blob, \
-     created_at, release_date, health_state, encrypted";
+     created_at, release_date, health_state, encrypted, pinned";
 
 fn is_excluded(exclude: &BTreeSet<String>, id: uuid::Uuid) -> bool {
     let s = id.as_simple().to_string();

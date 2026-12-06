@@ -1097,6 +1097,7 @@ async fn seed_old_strm(f: &Fixture) -> (PathBuf, String) {
         release_date: None,
         health_state: infinidysk_db::HealthState::Healthy,
         encrypted: false,
+        pinned: false,
     };
     f.db.insert(&[item], &[]).await.unwrap();
     let ids = id.ids_path();

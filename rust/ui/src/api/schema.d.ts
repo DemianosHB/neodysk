@@ -604,6 +604,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/files/{id}/pin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pins the file to the disk cache: a background job prefetches it whole through the
+         *     normal stream pipeline and eviction exempts its segments. Refused when the disk cache
+         *     is off, the pin budget would be exceeded, or the volume's free-space floor would break.
+         */
+        post: operations["post_pin"];
+        /** Unpins the file; its cached segments become evictable again. */
+        delete: operations["delete_pin"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/files/{id}/reads": {
         parameters: {
             query?: never;
@@ -2464,6 +2486,13 @@ export interface components {
              * @description Segments not read for this long are deleted.
              */
             max_age_hours: number;
+            /** Format: int64 */
+            pinned_bytes: number;
+            /**
+             * Format: int64
+             * @description Segments pinned against eviction, and the bytes they hold.
+             */
+            pinned_segments: number;
             /** @description Why it is enabled but not running; the rest is 0 then. */
             reason?: string | null;
             /** Format: int64 */
@@ -2553,6 +2582,8 @@ export interface components {
             /** Format: int64 */
             next_check?: number | null;
             path: string;
+            /** @description Pinned to the disk cache: prefetched whole and exempt from eviction. */
+            pinned: boolean;
             /**
              * Format: int64
              * @description Files only.
@@ -4018,6 +4049,12 @@ export interface components {
              * @default null
              */
             meta_cache_mb: number | null;
+            /**
+             * Format: int32
+             * @description Bytes pinned files may hold in the disk cache; 0 for no separate limit.
+             * @default null
+             */
+            pin_cache_gb: number | null;
             /** @default balanced */
             preset: components["schemas"]["Preset"];
             /**
@@ -4452,7 +4489,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a24bcd-faec-764c-91df-6695f5633fa4
+             * @default 01a24bf1-08b5-70a1-8ed4-fc401ba09866
              */
             id: string;
             /**
@@ -5449,6 +5486,7 @@ export interface components {
              *       "memory_cache_enabled": null,
              *       "memory_cache_mb": null,
              *       "meta_cache_mb": null,
+             *       "pin_cache_gb": null,
              *       "preset": "balanced",
              *       "read_ahead_mb": null,
              *       "read_ahead_memory_mb": null
@@ -5831,6 +5869,8 @@ export interface components {
             memory_cache_mb: number;
             /** Format: int32 */
             meta_cache_mb: number;
+            /** Format: int32 */
+            pin_cache_gb: number;
             /** Format: int32 */
             read_ahead_mb: number;
             /** Format: int32 */
@@ -7500,6 +7540,76 @@ export interface operations {
         };
     };
     delete_par2_repair: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_pin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_pin: {
         parameters: {
             query?: never;
             header?: never;

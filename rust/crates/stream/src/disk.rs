@@ -1,7 +1,7 @@
 //! Disk tier of the segment cache: one checksummed file per article under the cache
 //! directory, written behind the reader and evicted least recently used first.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,7 +39,10 @@ const WAITING_REPLACEMENTS: usize = 8;
 /// Eviction frees down to this share of the size limit, so it runs in batches.
 const EVICT_TO_PERCENT: u64 = 90;
 /// Left free on the volume no matter the size limit.
-const RESERVE: u64 = 1_000_000_000;
+pub const RESERVE: u64 = 1_000_000_000;
+/// Sidecar file in the cache directory listing the pinned entries' keys, one 32-digit
+/// hex key per line, so the pinned set survives restarts and the scan.
+const PINNED_FILE: &str = "pinned.idx";
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
 /// A hit refreshes the file's mtime at most this often; the next run's scan reads
 /// recency back from it.
@@ -82,6 +85,10 @@ pub(crate) struct Disk {
 struct Index {
     entries: HashMap<u128, Entry>,
     total: u64,
+    /// Keys exempt from eviction (pinned files' articles).
+    pinned: HashSet<u128>,
+    /// Bytes held by pinned entries.
+    pinned_bytes: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -94,15 +101,35 @@ struct Entry {
 impl Index {
     fn insert(&mut self, key: u128, entry: Entry) {
         self.total += entry.bytes;
+        if self.pinned.contains(&key) {
+            self.pinned_bytes += entry.bytes;
+        }
         if let Some(old) = self.entries.insert(key, entry) {
             self.total -= old.bytes;
+            if self.pinned.contains(&key) {
+                self.pinned_bytes -= old.bytes;
+            }
         }
     }
 
     fn remove(&mut self, key: u128) {
         if let Some(old) = self.entries.remove(&key) {
             self.total -= old.bytes;
+            if self.pinned.contains(&key) {
+                self.pinned_bytes -= old.bytes;
+            }
         }
+    }
+
+    /// Replaces the pinned set, recounting the bytes of entries held now.
+    fn set_pinned(&mut self, pinned: HashSet<u128>) {
+        self.pinned = pinned;
+        self.pinned_bytes = self
+            .entries
+            .iter()
+            .filter(|(key, _)| self.pinned.contains(key))
+            .map(|(_, entry)| entry.bytes)
+            .sum();
     }
 }
 
@@ -125,6 +152,9 @@ pub struct DiskStats {
     /// Writes dropped because the writer was behind.
     pub skipped: u64,
     pub failed: u64,
+    /// Entries pinned against eviction, and the bytes they hold.
+    pub pinned_items: u64,
+    pub pinned_bytes: u64,
 }
 
 impl Disk {
@@ -200,9 +230,14 @@ impl Disk {
     }
 
     pub(crate) fn stats(&self) -> DiskStats {
-        let (bytes, items) = {
+        let (bytes, items, pinned_items, pinned_bytes) = {
             let index = self.lock();
-            (index.total, index.entries.len() as u64)
+            (
+                index.total,
+                index.entries.len() as u64,
+                index.pinned.len() as u64,
+                index.pinned_bytes,
+            )
         };
         let limit = self.max_bytes.load(Ordering::Relaxed);
         let free = free_space(&self.dir);
@@ -219,7 +254,23 @@ impl Disk {
             evicted: self.evicted.load(Ordering::Relaxed),
             skipped: self.skipped.load(Ordering::Relaxed),
             failed: self.failed.load(Ordering::Relaxed),
+            pinned_items,
+            pinned_bytes,
         }
+    }
+
+    /// Replaces the set of pinned entries, persisted in the cache directory so a restart
+    /// keeps exempting them from eviction.
+    pub(crate) fn set_pinned(self: &Arc<Self>, pinned: HashSet<u128>) {
+        {
+            let mut index = self.lock();
+            index.set_pinned(pinned);
+        }
+        let weak = Arc::downgrade(self);
+        let dir = self.dir.clone();
+        tokio::spawn(async move {
+            persist_pinned(weak, dir).await;
+        });
     }
 
     fn capacity(&self, held: u64) -> u64 {
@@ -334,7 +385,7 @@ impl Disk {
     }
 
     /// Deletes least recently used files until under the size limit, and any older than
-    /// the age limit.
+    /// the age limit. Pinned entries are exempt from both.
     async fn evict(&self) {
         let oldest = now().saturating_sub(self.max_age_secs.load(Ordering::Relaxed));
         let victims: Vec<u128> = {
@@ -349,17 +400,19 @@ impl Disk {
                 u64::MAX
             };
             let mut total = index.total;
-            let victims: Vec<u128> = entries
-                .into_iter()
-                .take_while(|(_, e)| {
-                    let evict = total > target || e.used < oldest;
-                    if evict {
-                        total -= e.bytes;
-                    }
-                    evict
-                })
-                .map(|(k, _)| k)
-                .collect();
+            let mut victims = Vec::new();
+            for (key, entry) in entries {
+                if index.pinned.contains(&key) {
+                    continue;
+                }
+                if total > target || entry.used < oldest {
+                    total -= entry.bytes;
+                    victims.push(key);
+                } else {
+                    // Entries are oldest first: nothing evictable remains.
+                    break;
+                }
+            }
             let before = index.total;
             for key in &victims {
                 index.remove(*key);
@@ -390,7 +443,7 @@ pub fn free_space(dir: &Path) -> Option<u64> {
     })
 }
 
-fn key(message_id: &str) -> u128 {
+pub(crate) fn key(message_id: &str) -> u128 {
     let digest = Sha256::digest(message_id.as_bytes());
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);
@@ -505,7 +558,43 @@ async fn scan(disk: Weak<Disk>, dir: PathBuf, ours: String) {
         }
     }
     if let Some(disk) = disk.upgrade() {
+        load_pinned(&disk).await;
         disk.evict().await;
+    }
+}
+
+/// Reads the pinned set the sidecar file persisted, so a restart keeps exempting those
+/// entries from eviction before the app re-applies the set.
+async fn load_pinned(disk: &Arc<Disk>) {
+    let Ok(text) = tokio::fs::read_to_string(disk.dir.join(PINNED_FILE)).await else {
+        return;
+    };
+    let pinned: HashSet<u128> = text
+        .lines()
+        .filter_map(|line| u128::from_str_radix(line.trim(), 16).ok())
+        .collect();
+    disk.lock().set_pinned(pinned);
+}
+
+/// Writes the pinned set to the sidecar file, renamed into place like a segment write.
+async fn persist_pinned(disk: Weak<Disk>, dir: PathBuf) {
+    let Some(disk) = disk.upgrade() else {
+        return;
+    };
+    let mut keys: Vec<u128> = {
+        let index = disk.lock();
+        index.pinned.iter().copied().collect()
+    };
+    keys.sort_unstable();
+    let mut text = String::new();
+    for key in keys {
+        use std::fmt::Write as _;
+        let _ = writeln!(text, "{key:032x}");
+    }
+    let path = dir.join(PINNED_FILE);
+    let tmp = dir.join(format!("{PINNED_FILE}.{}", disk.tmp_suffix));
+    if tokio::fs::write(&tmp, text).await.is_ok() {
+        let _ = tokio::fs::rename(&tmp, &path).await;
     }
 }
 
@@ -814,6 +903,64 @@ mod tests {
         until(|| !second.stats().indexing).await;
         assert!(!abandoned.exists(), "a closed run's write was kept");
         assert!(!legacy.exists(), "an earlier version's write was kept");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pinned_entries_are_exempt_from_eviction_and_survive_a_restart() {
+        let dir =
+            std::env::temp_dir().join(format!("infinidysk-disk-pinned-{}", std::process::id()));
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        until(|| !disk.stats().indexing).await;
+        disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
+        disk.offer("c@d", posted(0, 4), Bytes::from_static(b"body"));
+        until(|| disk.stats().items == 2).await;
+        disk.set_pinned([key("a@b")].into_iter().collect());
+        until(|| disk.stats().pinned_items == 1).await;
+        assert!(disk.stats().pinned_bytes > 0);
+
+        // The size trim evicts the unpinned entry only.
+        disk.set_limits(0, 3600);
+        disk.evict().await;
+        let stats = disk.stats();
+        assert_eq!(stats.items, 1, "only the pinned entry stays");
+        assert!(disk.get("a@b", None).await.is_some());
+        assert!(disk.get("c@d", None).await.is_none());
+
+        // The pinned set is persisted in the sidecar file.
+        until(|| std::fs::exists(dir.join(PINNED_FILE)).unwrap_or(false)).await;
+
+        // A restart loads it back before any re-apply.
+        let closed = Arc::downgrade(&disk);
+        drop(disk);
+        until(|| closed.strong_count() == 0).await;
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        until(|| !disk.stats().indexing && disk.stats().items == 1).await;
+        assert_eq!(disk.stats().pinned_items, 1, "the sidecar restored the pin");
+        disk.set_limits(0, 3600);
+        disk.evict().await;
+        assert!(
+            disk.get("a@b", None).await.is_some(),
+            "the pin survived the restart"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unpinning_makes_an_entry_evictable_again() {
+        let dir =
+            std::env::temp_dir().join(format!("infinidysk-disk-unpin-{}", std::process::id()));
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        until(|| !disk.stats().indexing).await;
+        disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
+        until(|| disk.stats().items == 1).await;
+        disk.set_pinned([key("a@b")].into_iter().collect());
+        until(|| disk.stats().pinned_items == 1).await;
+        disk.set_pinned(HashSet::new());
+        assert_eq!(disk.stats().pinned_items, 0);
+        disk.set_limits(0, 3600);
+        disk.evict().await;
+        assert_eq!(disk.stats().items, 0, "unpinned entries evict again");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

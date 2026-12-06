@@ -28,6 +28,7 @@ const keys: Key[] = [
   "disk_cache_dir",
   "disk_cache_gb",
   "disk_cache_max_age_hours",
+  "pin_cache_gb",
   "read_ahead_memory_mb",
   "fuse_max_readahead_kb",
   "fuse_max_background",
@@ -223,6 +224,18 @@ export function PerformanceSettings({
               hint={`${+(get("disk_cache_max_age_hours") / 24).toFixed(1)} days since last read.`}
               error={invalid("performance.disk_cache_max_age_hours")}
               onChange={(v) => set("disk_cache_max_age_hours", v)}
+            />
+            <NumberField
+              id="pin-cache-size"
+              label="Pinned files limit"
+              unit="GB"
+              value={get("pin_cache_gb")}
+              min={0}
+              max={100000}
+              disabled={off("pin_cache_gb")}
+              hint="0 shares the disk cache's whole limit. Pinned files are prefetched and kept on disk."
+              error={invalid("performance.pin_cache_gb")}
+              onChange={(v) => set("pin_cache_gb", v)}
             />
           </>
         )}

@@ -896,6 +896,7 @@ impl Vfs {
             release_date: None,
             health_state: HealthState::Unchecked,
             encrypted: meta.encrypted(),
+            pinned: false,
         };
         let session =
             self.sessions

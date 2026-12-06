@@ -467,6 +467,7 @@ async fn tree(
                 release_date: None,
                 health_state: HealthState::Unchecked,
                 encrypted: false,
+                pinned: false,
             },
             HealthStatus::default(),
         ));
@@ -835,6 +836,7 @@ fn file_item(
         release_date: seconds(row.release_date),
         health_state: state,
         encrypted: meta.encrypted(),
+        pinned: false,
     };
     let health = HealthStatus {
         state,

@@ -124,7 +124,7 @@ Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 
 **In 2.x now**
 
-- Streaming over the built-in FUSE mount and WebDAV, with one memory and disk segment cache shared by both
+- Streaming over the built-in FUSE mount and WebDAV, with one memory and disk segment cache shared by both; individual files can be pinned to the disk cache ("keep on disk")
 - SABnzbd API for Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr
 - Symlink or STRM import: symlinks for Plex and other apps on the mount host, STRM files for Emby, Jellyfin and Kodi without the mount
 - NZBs with plain files, multipart files and stored RAR4, RAR5 and 7z members, including encrypted members when the NZB name or metadata carries the password

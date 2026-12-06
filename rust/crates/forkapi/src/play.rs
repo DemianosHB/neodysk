@@ -3085,6 +3085,7 @@ mod tests {
             release_date: None,
             health_state: infinidysk_db::HealthState::Healthy,
             encrypted: false,
+            pinned: false,
         }
     }
 

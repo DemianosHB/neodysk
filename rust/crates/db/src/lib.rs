@@ -427,6 +427,8 @@ pub struct Item {
     pub health_state: HealthState,
     /// An encrypted archive member, read through AES.
     pub encrypted: bool,
+    /// Pinned to the disk cache: a prefetch holds the file there and eviction skips it.
+    pub pinned: bool,
 }
 
 impl Item {
@@ -449,6 +451,7 @@ impl Item {
             release_date: None,
             health_state: HealthState::Unchecked,
             encrypted: false,
+            pinned: false,
         })
     }
 }
@@ -467,6 +470,7 @@ pub(crate) struct ItemRow {
     release_date: Option<i64>,
     health_state: i16,
     encrypted: i16,
+    pinned: i16,
 }
 
 impl TryFrom<ItemRow> for Item {
@@ -489,6 +493,7 @@ impl TryFrom<ItemRow> for Item {
             release_date: r.release_date,
             health_state: HealthState::try_from(r.health_state)?,
             encrypted: r.encrypted != 0,
+            pinned: r.pinned != 0,
         })
     }
 }
@@ -1079,8 +1084,9 @@ macro_rules! insert_rows {
         for item in $items {
             sqlx::query(
                 "INSERT INTO items (id, parent_id, name, path, kind, size, meta_blob, nzb_blob, \
-                 created_at, release_date, health_state, encrypted, name_folded, path_folded) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                 created_at, release_date, health_state, encrypted, pinned, name_folded, \
+                 path_folded) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
             )
             .bind(item.id.0)
             .bind(item.parent.map(|p| p.0))
@@ -1094,6 +1100,7 @@ macro_rules! insert_rows {
             .bind(item.release_date)
             .bind(item.health_state as i16)
             .bind(i16::from(item.encrypted))
+            .bind(i16::from(item.pinned))
             .bind(fold(&item.name))
             .bind(fold(&item.path))
             .execute(&mut *$tx)
@@ -1160,7 +1167,7 @@ macro_rules! insert_history_row {
 macro_rules! item_columns {
     () => {
         "id, parent_id, name, path, kind, size, meta_blob, nzb_blob, created_at, release_date, \
-         health_state, encrypted"
+         health_state, encrypted, pinned"
     };
 }
 
@@ -1852,6 +1859,33 @@ impl Db {
         row.map(Item::try_from).transpose()
     }
 
+    /// Pins or unpins a file for the disk cache. Returns `false` when no such file
+    /// exists; directories cannot be pinned.
+    pub async fn set_pinned(&self, id: ItemId, pinned: bool) -> Result<bool, Error> {
+        let updated = on!(self, pool => sqlx::query(
+            "UPDATE items SET pinned = $2 WHERE id = $1 AND kind <> $3"
+        )
+        .bind(id.0)
+        .bind(i16::from(pinned))
+        .bind(ItemKind::Directory as i16)
+        .execute(pool)
+        .await?
+        .rows_affected());
+        Ok(updated == 1)
+    }
+
+    /// Files pinned to the disk cache, with their metadata blob so callers can map them
+    /// to cache entries.
+    pub async fn pinned_files(&self) -> Result<Vec<Item>, Error> {
+        let sql =
+            select_items!("WHERE pinned <> 0 AND kind <> $1 AND meta_blob IS NOT NULL ORDER BY id");
+        let rows: Vec<ItemRow> = on!(self, pool => sqlx::query_as(sql)
+            .bind(ItemKind::Directory as i16)
+            .fetch_all(pool)
+            .await?);
+        rows.into_iter().map(Item::try_from).collect()
+    }
+
     pub async fn item_by_path(&self, path: &str) -> Result<Option<Item>, Error> {
         let sql = select_items!("WHERE path = $1");
         let row: Option<ItemRow> =
@@ -2041,9 +2075,9 @@ impl Db {
                 sqlx::query(
                     "INSERT INTO items (id, parent_id, name, path, kind, size, meta_blob, \
                      nzb_blob, created_at, release_date, health_state, last_health_check, \
-                     next_health_check, encrypted, name_folded, path_folded) \
+                     next_health_check, encrypted, pinned, name_folded, path_folded) \
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
-                     $16)",
+                     $16, $17)",
                 )
                 .bind(item.id.0)
                 .bind(item.parent.map(|p| p.0))
@@ -2059,6 +2093,7 @@ impl Db {
                 .bind(h.last_check)
                 .bind(h.next_check)
                 .bind(i16::from(item.encrypted))
+                .bind(i16::from(item.pinned))
                 .bind(fold(&item.name))
                 .bind(fold(&item.path))
                 .execute(&mut *tx)
@@ -4447,7 +4482,7 @@ impl Db {
                      h.repair AS h_repair, h.message AS h_message FROM (\
                      SELECT i.id, i.parent_id, i.name, i.path, i.kind, i.size, i.meta_blob, \
                      i.nzb_blob, i.created_at, i.release_date, i.health_state, i.encrypted, \
-                     i.last_health_check, i.next_health_check, i.name_folded ",
+                     i.pinned, i.last_health_check, i.next_health_check, i.name_folded ",
                     file_filter!(),
                     " ORDER BY CASE WHEN i.kind = 1 THEN 0 ELSE 1 END, ",
                     $order,
