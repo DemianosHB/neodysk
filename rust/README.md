@@ -135,7 +135,7 @@ Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 - Outbound notifications to Gotify, ntfy or any webhook receiver for health, repair, watchtower and import events — **Settings → Notifications** (`notifications.webhooks`), or via `INFINIDYSK__NOTIFICATIONS__*`
 - SQLite and PostgreSQL, with a move from SQLite to PostgreSQL in the UI
 - Accounts with roles (admin vs read-only), single sign-on (OIDC) with claim-based role mapping, an optional sign-in bypass for local networks, and a dedicated read-only WebDAV login for media servers
-- Backup and restore for SQLite, scheduled maintenance jobs and Prometheus metrics
+- Backup and restore for SQLite, scheduled maintenance jobs and Prometheus metrics at `/metrics` (series reference and scrape config: [docs/Metrics-and-Dashboards.md](docs/Metrics-and-Dashboards.md))
 - Read traces and support packs for playback problems
 - A one-time import of your 1.x config, library and history
 
