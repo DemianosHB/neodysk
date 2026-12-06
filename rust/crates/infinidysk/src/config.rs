@@ -475,8 +475,7 @@ pub struct Maintenance {
     /// FUSE or `WebDAV` for this many days.
     pub unread_days: u16,
     /// Remove unread downloads: the category folders under `/content` it may remove from,
-    /// matched case-insensitively as literal folder names; empty means every folder no Arr
-    /// downloads into.
+    /// matched case-insensitively as literal folder names; empty means every eligible folder.
     pub unread_categories: Vec<String>,
 }
 
@@ -576,8 +575,7 @@ pub enum MaintenanceJob {
     BackupDatabase,
     /// Deletes downloads nothing in the library folders points to.
     RemoveUnlinked,
-    /// Deletes downloads in category folders no Arr uses whose files nobody read for a
-    /// while.
+    /// Deletes eligible downloads whose files nobody read during the retention window.
     RemoveUnreadDownloads,
     /// Removes library links and STRM files whose download is gone, and has the Arr
     /// search for it again.
@@ -905,6 +903,8 @@ pub struct Metrics {
 #[serde(default)]
 pub struct Sab {
     pub api_key: Secret,
+    /// Optional, distinct key for clients that opt their URL submissions into unread cleanup.
+    pub unread_api_key: Secret,
     pub categories: Vec<String>,
     /// Category for NZBs submitted without one, or with `*`.
     pub manual_category: String,
@@ -914,6 +914,7 @@ impl Default for Sab {
     fn default() -> Self {
         Self {
             api_key: Secret::default(),
+            unread_api_key: Secret::default(),
             categories: ["audio", "software", "tv", "movies"]
                 .map(str::to_owned)
                 .into(),
@@ -1600,6 +1601,7 @@ impl Settings {
     #[must_use]
     pub fn masked(&self) -> Self {
         let mut out = self.clone();
+        out.sab.unread_api_key = out.sab.unread_api_key.masked();
         out.sab.api_key = out.sab.api_key.masked();
         out.auth.api_key = out.auth.api_key.masked();
         out.auth.session_key = out.auth.session_key.masked();
@@ -1625,6 +1627,7 @@ impl Settings {
 
     /// Replaces [`MASK`] placeholders with the secrets in `current`.
     fn restore_secrets(&mut self, current: &Self) {
+        self.sab.unread_api_key.restore(&current.sab.unread_api_key);
         self.sab.api_key.restore(&current.sab.api_key);
         self.auth.api_key.restore(&current.auth.api_key);
         self.auth.session_key.restore(&current.auth.session_key);
@@ -1831,6 +1834,13 @@ impl Settings {
             return Err(invalid(
                 "sab.manual_category",
                 "Default category must not be empty".to_owned(),
+            ));
+        }
+        // The SAB API would treat the shared key as the regular one and record no consent.
+        if !self.sab.unread_api_key.0.is_empty() && self.sab.unread_api_key == self.sab.api_key {
+            return Err(invalid(
+                "sab.unread_api_key",
+                "Unread cleanup key must differ from the API key".to_owned(),
             ));
         }
         check(

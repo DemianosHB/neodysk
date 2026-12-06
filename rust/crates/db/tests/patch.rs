@@ -1333,6 +1333,8 @@ async fn additive_migration_keeps_existing_files_and_starts_their_generation_at_
             ALTER TABLE items DROP COLUMN last_read_at;
             DROP INDEX IF EXISTS items_pinned;
             ALTER TABLE items DROP COLUMN pinned;
+            ALTER TABLE items DROP COLUMN unread_consent;
+            ALTER TABLE queue DROP COLUMN unread_consent;
             DELETE FROM _sqlx_migrations WHERE version >= 10;";
         fixture.execute(old_schema, old_schema).await;
         fixture.db = Db::connect(&fixture.url).await.unwrap();
