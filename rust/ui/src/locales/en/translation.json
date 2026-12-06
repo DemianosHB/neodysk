@@ -124,5 +124,12 @@
       "link": "neodysk {{version}}. System",
       "link_update": "neodysk {{version}}. System. Update available"
     }
+  },
+  "selection": {
+    "clear": "Clear selection",
+    "select_all_one": "Select all {{count, number}}",
+    "select_all_other": "Select all {{count, number}}",
+    "selected_one": "{{count, number}} selected",
+    "selected_other": "{{count, number}} selected"
   }
 }
