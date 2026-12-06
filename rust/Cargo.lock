@@ -1537,6 +1537,7 @@ dependencies = [
  "infinidysk-proxy",
  "infinidysk-queue",
  "infinidysk-search",
+ "infinidysk-settings",
  "infinidysk-stream",
  "infinidysk-testkit",
  "infinidysk-vfs",
@@ -1885,6 +1886,14 @@ dependencies = [
  "jiff 1.0.3",
  "serde",
  "unicode-normalization",
+ "utoipa",
+]
+
+[[package]]
+name = "infinidysk-settings"
+version = "0.0.0"
+dependencies = [
+ "serde",
  "utoipa",
 ]
 

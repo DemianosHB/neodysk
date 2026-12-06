@@ -95,6 +95,7 @@ infinidysk-profiles = { path = "crates/profiles" }
 infinidysk-proxy = { path = "crates/proxy" }
 infinidysk-queue = { path = "crates/queue" }
 infinidysk-search = { path = "crates/search" }
+infinidysk-settings = { path = "crates/settings" }
 infinidysk-stream = { path = "crates/stream" }
 infinidysk-testkit = { path = "crates/testkit" }
 infinidysk-vfs = { path = "crates/vfs" }
