@@ -445,6 +445,7 @@ pub struct CandidateNegativeCache {
     stalled_at: Mutex<HashMap<String, Timestamp>>,
     broken_history_at: Mutex<HashMap<String, Timestamp>>,
     broken_file_at: Mutex<HashMap<String, Timestamp>>,
+    inspect_failed_at: Mutex<HashMap<String, Timestamp>>,
 }
 
 impl CandidateNegativeCache {
@@ -467,6 +468,32 @@ impl CandidateNegativeCache {
 
     pub fn mark_failed(&self, nzb_url: &str) {
         let mut map = self.failed_at.lock().expect("lock");
+        map.insert(nzb_url.to_owned(), Timestamp::now());
+        if map.len() > 512 {
+            let cutoff = Timestamp::now() - Duration::from_secs(3600);
+            map.retain(|_, at| *at > cutoff);
+        }
+    }
+
+    /// Direct play's archive inspection (timeout, import failure, no video member, a
+    /// nested NZB) recently found this NZB unstreamable-to-direct (#385). The queue
+    /// fallback still plays it, so the candidate stays selectable: this mark never
+    /// feeds [`Self::is_failed`].
+    pub fn is_uninspectable(&self, nzb_url: &str, ttl: Duration) -> bool {
+        let now = Timestamp::now();
+        let mut map = self.inspect_failed_at.lock().expect("lock");
+        if let Some(at) = map.get(nzb_url) {
+            if now.as_second() - at.as_second() < ttl.as_secs().cast_signed() {
+                return true;
+            }
+            map.remove(nzb_url);
+        }
+        false
+    }
+
+    /// Records a direct-play archive-inspection failure for this NZB URL (#385).
+    pub fn mark_uninspectable(&self, nzb_url: &str) {
+        let mut map = self.inspect_failed_at.lock().expect("lock");
         map.insert(nzb_url.to_owned(), Timestamp::now());
         if map.len() > 512 {
             let cutoff = Timestamp::now() - Duration::from_secs(3600);
@@ -947,6 +974,19 @@ mod tests {
         c.mark_stalled("u");
         assert!(c.is_stalled("u", Duration::from_secs(60)));
         assert!(!c.is_stalled("v", Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn uninspectable_marks_expire_with_their_ttl_and_stay_failed_free() {
+        let c = CandidateNegativeCache::new();
+        assert!(!c.is_uninspectable("u", Duration::from_secs(60)));
+        c.mark_uninspectable("u");
+        assert!(c.is_uninspectable("u", Duration::from_secs(60)));
+        assert!(!c.is_uninspectable("v", Duration::from_secs(60)));
+        assert!(!c.is_uninspectable("u", Duration::from_millis(0)));
+        // An unstreamable-to-direct archive still plays through the queue path, so the
+        // inspection mark must not read as a dead candidate (#385).
+        assert!(!c.is_failed("u", Duration::from_secs(60)));
     }
 
     #[test]

@@ -2487,6 +2487,23 @@ async fn pick_stream_meta(
         );
         return Some((nzb_file_meta(file), name));
     }
+    // An inspection that timed out or failed here before found nothing direct-play
+    // can stream, and repeat clicks are common (players probing the URL, followers,
+    // retries): a recent verdict skips the re-inspection and falls straight back to
+    // the queue path (#385). The mark never reads as a dead candidate — the queue
+    // path still plays the release.
+    let neg_ttl = negative_ttl(settings);
+    if state
+        .ctx
+        .preflight_is_uninspectable(&pv.candidate.nzb_url, neg_ttl)
+    {
+        debug!(
+            url = %pv.candidate.nzb_url,
+            ttl_s = neg_ttl.as_secs(),
+            "play direct stream: archive inspection failed recently; skipping re-inspection, falling back to queue path"
+        );
+        return None;
+    }
     let category = if entry.r#type.trim().is_empty() {
         settings.manual_category.clone()
     } else {
@@ -2540,6 +2557,7 @@ async fn pick_stream_meta(
                     declared_bytes,
                     "play direct stream: archive inspection timed out; falling back to queue path"
                 );
+                state.ctx.preflight_mark_uninspectable(&pv.candidate.nzb_url);
                 return None;
             }
             Ok(Err(e)) => {
@@ -2551,6 +2569,7 @@ async fn pick_stream_meta(
                     declared_bytes,
                     "play direct stream: archive inspection failed; falling back to queue path"
                 );
+                state.ctx.preflight_mark_uninspectable(&pv.candidate.nzb_url);
                 return None;
             }
             Ok(Ok(inspected)) => inspected,
@@ -2564,6 +2583,9 @@ async fn pick_stream_meta(
                 url = %pv.candidate.nzb_url,
                 "play direct stream: NZB holds another NZB; falling back to queue path"
             );
+            state
+                .ctx
+                .preflight_mark_uninspectable(&pv.candidate.nzb_url);
             return None;
         }
     };
@@ -2577,6 +2599,9 @@ async fn pick_stream_meta(
             outputs = %outputs.len(),
             "play direct stream: no video member after archive inspection; falling back to queue path"
         );
+        state
+            .ctx
+            .preflight_mark_uninspectable(&pv.candidate.nzb_url);
         return None;
     };
     let Some(name) = best.path.last().cloned() else {
