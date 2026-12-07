@@ -1,16 +1,18 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download, Search as SearchIcon } from "lucide-react";
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { enqueueFromUrl, searchIndexers, type SearchResult } from "../api/fork";
-import { bytes, date, millis, num } from "../format";
+import { bytes, date, millis } from "../format";
 import { Empty, Failure, Loading, Panel, PageHeader } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 export function Search() {
+  const { t } = useTranslation();
   const [sp, setSp] = useSearchParams();
   const q = sp.get("q")?.trim() ?? "";
   const [input, setInput] = useState(q);
@@ -23,13 +25,17 @@ export function Search() {
 
   const queue = useMutation({
     mutationFn: (r: SearchResult) => enqueueFromUrl(r.nzbUrl, r.title),
-    onSuccess: () => toast.success("Queued for import"),
+    onSuccess: () => toast.success(t("search.toast.queued")),
     onError: (e) => toast.error((e as Error).message),
   });
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="Search" description="Query your configured indexers and queue an NZB" tab={["Search"]} />
+      <PageHeader
+        title={t("search.title")}
+        description={t("search.description")}
+        tab={[t("search.title")]}
+      />
       <form
         className="flex gap-2"
         onSubmit={(e) => {
@@ -44,20 +50,18 @@ export function Search() {
         <Input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Search your indexers…"
-          aria-label="Search your indexers"
+          placeholder={t("search.placeholder")}
+          aria-label={t("search.aria")}
           className="min-w-0 flex-1"
           autoFocus
         />
         <Button type="submit" disabled={query.isFetching}>
-          {query.isFetching ? "Searching…" : <><SearchIcon /> Search</>}
+          {query.isFetching ? t("search.searching") : <><SearchIcon /> {t("search.submit")}</>}
         </Button>
       </form>
 
       {q === "" && (
-        <Empty title="Nothing searched yet">
-          Type a query above to search your configured Newznab indexers. Configure them under Settings → Indexers.
-        </Empty>
+        <Empty title={t("search.empty.title")}>{t("search.empty.body")}</Empty>
       )}
       {query.isPending && q !== "" && <Loading />}
       {query.isError && <Failure error={query.error as Error} />}
@@ -66,13 +70,15 @@ export function Search() {
           <div className="flex flex-wrap gap-2">
             {query.data.indexers.map((i) => (
               <Badge key={i.name} variant={i.ok ? "default" : "destructive"}>
-                {i.name}: {i.ok ? `${num(i.resultCount)} results` : "failed"} ({millis(i.elapsedMs)})
-                {i.error ? ` — ${i.error}` : ""}
+                {i.ok
+                  ? t("search.indexer.results", { name: i.name, count: i.resultCount, time: millis(i.elapsedMs) })
+                  : t("search.indexer.failed", { name: i.name, time: millis(i.elapsedMs) })}
+                {i.error ? <span lang="en"> — {i.error}</span> : null}
               </Badge>
             ))}
           </div>
           {query.data.results.length === 0 ? (
-            <Empty title={`No results for “${q}”`} />
+            <Empty title={t("search.no_results", { query: q })} />
           ) : (
             <Panel>
               <ul className="divide-y">
@@ -94,7 +100,7 @@ export function Search() {
                       disabled={queue.isPending}
                       onClick={() => queue.mutate(r)}
                     >
-                      <Download /> Queue
+                      <Download /> {t("search.queue")}
                     </Button>
                   </li>
                 ))}
