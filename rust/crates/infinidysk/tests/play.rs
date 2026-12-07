@@ -1020,6 +1020,9 @@ async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
     );
 
     // With the geometry cached under the member's content hash, the same open heals.
+    // The member itself keeps its claimed span — a `Multipart` reader serves its parts'
+    // data ranges, which the heal does not rewrite — but every segment is expected
+    // where it is posted, so the walk is gone.
     play.vfs.geometry().store(
         &key,
         HealedGeometry {
@@ -1035,7 +1038,11 @@ async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
     let mut buf = Vec::new();
     healed.read_to_end(&mut buf).await.unwrap();
     drop(healed);
-    assert_eq!(buf, data, "the pre-healed open serves the posted bytes");
+    assert_eq!(
+        buf,
+        data[..usize::try_from(span).unwrap()],
+        "the pre-healed open serves the posted bytes of the member's claimed span"
+    );
     assert_eq!(
         server.body_commands() - walked,
         ARTICLES,
