@@ -1124,7 +1124,7 @@ async fn concurrent_clicks_on_the_same_play_link_both_stream() {
     let server = LoopbackServer::start(articles.clone()).await.unwrap();
     let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
     let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
-    let (app, play, _db) = build_app_with_client(
+    let (app, play, db) = build_app_with_client(
         &format!("http://{nzb_addr}/api"),
         PROFILES,
         &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
@@ -1151,6 +1151,26 @@ async fn concurrent_clicks_on_the_same_play_link_both_stream() {
     assert_eq!(r2.code, StatusCode::OK, "{}", r2.text());
     assert_eq!(r1.body, data, "leader streamed bytes differ");
     assert_eq!(r2.body, data, "follower streamed bytes differ");
+
+    // Each click leaves its own watchdog row, so the playback stats count the follower
+    // instead of losing it behind the leader (#388).
+    let streamed = infinidysk_db::watchdog::WatchdogOutcome::Streamed.as_i16();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let rows = db.watchdog_list(20).await.unwrap();
+            let clicks: std::collections::BTreeSet<&str> = rows
+                .iter()
+                .filter(|row| row.result == streamed)
+                .map(|row| row.click_id.as_str())
+                .collect();
+            if clicks.len() == 2 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both clicks left a streamed watchdog row");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2045,4 +2065,180 @@ async fn subtitles_route_lists_embedded_and_sidecar_subs_of_ready_releases() {
     )
     .await;
     assert_eq!(r.code, StatusCode::NOT_FOUND);
+}
+
+/// A release re-imported under another name still resolves: the click matches the
+/// completed history row through its play content group, not its file name (#388).
+#[tokio::test]
+async fn play_resolves_a_reimported_release_by_content_group() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, play, db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+
+    let content = db.item_by_path("/content").await.unwrap().unwrap();
+    let dir = Item::child(&content, "job-folder", ItemKind::Directory).unwrap();
+    let mut video = Item::child(&dir, "Release.2026.1080p.mkv", ItemKind::NzbFile).unwrap();
+    video.size = Some(5_000_000_000);
+    let job = JobId::new();
+    // The imported release has a file name the click's candidates do not carry.
+    let entry = infinidysk_db::QueueEntry {
+        id: job,
+        created_at: 1,
+        file_name: "other-name.nzb".to_owned(),
+        job_name: "other-name".to_owned(),
+        category: "movie".to_owned(),
+        priority: 0,
+        post_processing: 0,
+        nzb_blob: infinidysk_core::BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 5_000_000_000,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    };
+    db.enqueue(&entry, b"nzb").await.unwrap();
+    db.set_queue_content_group(job, Some("movie:tt388"))
+        .await
+        .unwrap();
+    db.add_history(
+        &HistoryEntry {
+            id: job,
+            created_at: 2,
+            file_name: "other-name.nzb".to_owned(),
+            job_name: "other-name".to_owned(),
+            category: "movie".to_owned(),
+            status: JobStatus::Completed,
+            total_bytes: 5_000_000_000,
+            download_seconds: 60,
+            fail_message: None,
+            download_dir: Some(dir.id),
+            nzb_blob: None,
+            storage: None,
+            indexer_name: None,
+        },
+        &[dir, video],
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "Release.2026.1080p",
+            "http://127.0.0.1:9/clicked.nzb",
+            5_000_000_000,
+        )],
+        "movie",
+        "tok",
+        "tt388",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::FOUND, "{}", r.text());
+    let location = r.headers.get(header::LOCATION).unwrap().to_str().unwrap();
+    assert!(location.starts_with("/view/.ids/"), "{location}");
+}
+
+/// A click that waits for a running job and then redirects to it is a click too: it gets
+/// its own watchdog row instead of vanishing behind the job that was already there (#388).
+#[tokio::test]
+async fn play_click_waiting_on_a_finishing_job_records_a_watchdog_row() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, play, db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+
+    let content = db.item_by_path("/content").await.unwrap().unwrap();
+    let dir = Item::child(&content, "job-folder", ItemKind::Directory).unwrap();
+    let mut video = Item::child(&dir, "Release.2026.1080p.mkv", ItemKind::NzbFile).unwrap();
+    video.size = Some(5_000_000_000);
+    let job = JobId::new();
+    // The job is queued under the clicked release's file name, so the click finds it in
+    // flight, and its history row carries another name, so the completed-history lookup
+    // cannot short-circuit the wait.
+    let entry = infinidysk_db::QueueEntry {
+        id: job,
+        created_at: 1,
+        file_name: "Release.2026.1080p.nzb".to_owned(),
+        job_name: "Release.2026.1080p".to_owned(),
+        category: "movie".to_owned(),
+        priority: 0,
+        post_processing: 0,
+        nzb_blob: infinidysk_core::BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 5_000_000_000,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    };
+    db.enqueue(&entry, b"nzb").await.unwrap();
+    db.add_history(
+        &HistoryEntry {
+            id: job,
+            created_at: 2,
+            file_name: "elsewhere.nzb".to_owned(),
+            job_name: "elsewhere".to_owned(),
+            category: "movie".to_owned(),
+            status: JobStatus::Completed,
+            total_bytes: 5_000_000_000,
+            download_seconds: 60,
+            fail_message: None,
+            download_dir: Some(dir.id),
+            nzb_blob: None,
+            storage: None,
+            indexer_name: None,
+        },
+        &[dir, video],
+        &[],
+    )
+    .await
+    .unwrap();
+
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "Release.2026.1080p",
+            "http://127.0.0.1:9/clicked.nzb",
+            5_000_000_000,
+        )],
+        "movie",
+        "tok",
+        "tt389",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::FOUND, "{}", r.text());
+
+    // The row is written in the background.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let rows = db.watchdog_list(10).await.unwrap();
+            if rows.iter().any(|row| {
+                row.result == infinidysk_db::watchdog::WatchdogOutcome::QueueCompleted.as_i16()
+            }) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the waiting click left a watchdog row");
 }

@@ -596,6 +596,9 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
             content_group_key: "movie:tt0000001".to_owned(),
             file_name: file_a.clone(),
             nzb_url: format!("http://{indexer}/a.nzb"),
+            click_id: "click".to_owned(),
+            content_type: "movie".to_owned(),
+            requested_title: "<release-name>".to_owned(),
         },
     );
 
@@ -729,6 +732,9 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
             content_group_key: "movie:tt0000001".to_owned(),
             file_name: file_a.clone(),
             nzb_url: format!("http://{indexer}/a.nzb"),
+            click_id: "click".to_owned(),
+            content_type: "movie".to_owned(),
+            requested_title: "<release-name>".to_owned(),
         },
     );
     let mut swapped = vfs.failover_inbox(item);
@@ -771,6 +777,24 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
         completed.contains(&file_c),
         "C was committed: {completed:?}"
     );
+    // Each swap served the click that opened the stream from another release; the
+    // watchdog trail records both hops under that click (#388).
+    let streamed = infinidysk_db::watchdog::WatchdogOutcome::Streamed.as_i16();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let rows = db.watchdog_list(50).await.unwrap();
+            let hops = rows
+                .iter()
+                .filter(|row| row.result == streamed && row.click_id == "click")
+                .count();
+            if hops >= 2 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both swaps left a watchdog row for the click");
 }
 
 /// The per-session stall watch ends when its budget token cancels, even while the session
@@ -831,6 +855,9 @@ async fn the_stall_watch_ends_at_its_budget_while_the_session_is_open() {
             content_group_key: "movie:tt0000002".to_owned(),
             file_name: infinidysk_forkapi::search::to_nzb_file_name("Release W 2026 1080p"),
             nzb_url: format!("http://{indexer}/a.nzb"),
+            click_id: "click".to_owned(),
+            content_type: "movie".to_owned(),
+            requested_title: "<release-name>".to_owned(),
         },
     );
     let budget_ct = tokio_util::sync::CancellationToken::new();

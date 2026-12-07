@@ -17,7 +17,7 @@ use infinidysk_db::{
     Change, Db, FirstCheck, Handoff, HistoryEntry, Item, JobStatus, QueueEntry, now_ms,
 };
 use infinidysk_nntp::Client;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -133,6 +133,9 @@ pub struct Queue {
     db: Db,
     client: Arc<Client>,
     wake: Notify,
+    /// Bumped every time a job reaches history (completed or failed); play's in-flight
+    /// wait subscribes here instead of polling the database (#388).
+    history: watch::Sender<u64>,
     /// Jobs importing right now, in start order.
     active: Mutex<Vec<(JobId, Running)>>,
     /// Ended attempts, by job, whose abandoned requests still hold download slots. Nobody
@@ -321,6 +324,7 @@ impl Queue {
             db,
             client,
             wake: Notify::new(),
+            history: watch::channel(0).0,
             active: Mutex::new(Vec::new()),
             draining: Mutex::new(Vec::new()),
             serial: tokio::sync::Mutex::new(()),
@@ -380,6 +384,20 @@ impl Queue {
     /// [`Queue::run`].
     pub fn set_events(&self, on_event: Arc<dyn Fn(QueueEvent) + Send + Sync>) {
         let _ = self.events.set(on_event);
+    }
+
+    /// A receiver that resolves whenever a job reaches history, completed or failed. The
+    /// value only ever grows and a receiver that fell behind sees the change at once, so a
+    /// waiter that reads the database before waiting cannot miss the row it waits for
+    /// (#388).
+    pub fn history_watch(&self) -> watch::Receiver<u64> {
+        self.history.subscribe()
+    }
+
+    /// Marks one more job as reached history, waking every [`Queue::history_watch`] waiter.
+    fn history_bumped(&self) {
+        let next = *self.history.borrow() + 1;
+        self.history.send_replace(next);
     }
 
     /// Overrides how long an attempt may go without progress, for tests.
@@ -856,6 +874,7 @@ impl Queue {
         if self.db.finish_job(&history, &[], &[], &[], &[]).await? {
             self.count(FAILED, 1);
             self.count(IMPORT_MS, elapsed_ms(started));
+            self.history_bumped();
         }
         Ok(())
     }
@@ -938,6 +957,7 @@ impl Queue {
             self.count(COMPLETED, 1);
             self.count(BYTES, history.total_bytes);
             self.count(IMPORT_MS, elapsed_ms(started));
+            self.history_bumped();
         } else {
             tracing::warn!(job = %job.id, reason = "removed from the queue while importing", "import result discarded");
         }

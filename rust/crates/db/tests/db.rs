@@ -4631,3 +4631,109 @@ async fn a_failed_repair_end_leaves_the_repair_as_it_was() {
     db.close().await;
     remove_set(&path);
 }
+
+/// A click resolves a release re-imported under another name through its play content
+/// group, not just through the file name (#388).
+#[tokio::test]
+async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
+    let db = Db::connect("sqlite::memory:").await.expect("connect");
+    let entry = |created_at: i64, file_name: &str| QueueEntry {
+        id: JobId::new(),
+        created_at,
+        file_name: file_name.into(),
+        job_name: file_name.trim_end_matches(".nzb").into(),
+        category: "movie".into(),
+        priority: 0,
+        post_processing: 0,
+        nzb_blob: BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 1,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    };
+    let key = "movie:tt0000001".to_owned();
+
+    // A finished job keeps the content group its queue row was committed for.
+    let finished = entry(1, "first.nzb");
+    db.enqueue(&finished, b"nzb").await.expect("enqueue");
+    db.set_queue_content_group(finished.id, Some(&key))
+        .await
+        .expect("content group");
+    db.add_history(
+        &HistoryEntry {
+            id: finished.id,
+            created_at: 2,
+            file_name: finished.file_name.clone(),
+            job_name: finished.job_name.clone(),
+            category: finished.category.clone(),
+            status: JobStatus::Completed,
+            total_bytes: 1,
+            download_seconds: 1,
+            fail_message: None,
+            download_dir: None,
+            nzb_blob: None,
+            storage: None,
+            indexer_name: None,
+        },
+        &[],
+        &[],
+    )
+    .await
+    .expect("history");
+
+    // The redirect a renamed release used to miss.
+    assert_eq!(
+        db.completed_history_by_file_names(&["renamed.nzb".to_owned()], None, &[])
+            .await
+            .expect("by name")
+            .len(),
+        0
+    );
+    let found = db
+        .completed_history_by_content_group(std::slice::from_ref(&key), None, &[])
+        .await
+        .expect("by group");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, finished.id);
+    assert_eq!(
+        db.completed_history_by_content_group(&["movie:tt0000002".to_owned()], None, &[])
+            .await
+            .expect("other group")
+            .len(),
+        0
+    );
+    // A history id the negative cache marked broken stays hidden.
+    let broken = vec![finished.id.0.as_simple().to_string()];
+    assert_eq!(
+        db.completed_history_by_content_group(std::slice::from_ref(&key), None, &broken)
+            .await
+            .expect("broken")
+            .len(),
+        0
+    );
+
+    // A job still in flight is found by its content group as well, newest first.
+    let in_flight = entry(5, "other.nzb");
+    db.enqueue(&in_flight, b"nzb").await.expect("enqueue");
+    db.set_queue_content_group(in_flight.id, Some(&key))
+        .await
+        .expect("content group");
+    assert_eq!(
+        db.in_flight_queue(&["renamed.nzb".to_owned()], std::slice::from_ref(&key))
+            .await
+            .expect("in flight"),
+        Some(in_flight.id)
+    );
+    assert_eq!(
+        db.in_flight_queue(&["renamed.nzb".to_owned()], &[])
+            .await
+            .expect("no group"),
+        None
+    );
+}

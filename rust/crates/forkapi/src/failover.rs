@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use infinidysk_core::ItemId;
+use infinidysk_db::watchdog::WatchdogOutcome;
 use infinidysk_db::{Db, now_ms, repair::Owner};
 use infinidysk_vfs::{Sessions, Vfs};
 use tokio_util::sync::CancellationToken;
@@ -42,12 +43,17 @@ const MAX_SWAP_CHAIN: usize = 128;
 const CLOSED_STATE_RETENTION_MS: i64 = 15 * 60 * 1000;
 
 /// Play linkage of a direct (`play.stream-mode = direct`) stream: the adhoc item is not in
-/// the tree, so the queue-job lookup cannot find it — play registers it here instead.
+/// the tree, so the queue-job lookup cannot find it — play registers it here instead. The
+/// click context lets a swap record itself in the watchdog trail of the click that started
+/// the stream (#388).
 #[derive(Clone)]
 pub struct DirectLink {
     pub content_group_key: String,
     pub file_name: String,
     pub nzb_url: String,
+    pub click_id: String,
+    pub content_type: String,
+    pub requested_title: String,
 }
 
 struct ItemState {
@@ -287,8 +293,13 @@ impl Failover {
         };
         // A direct stream is not in the tree; its play link is tracked in memory. Tree
         // items resolve theirs through the queue job.
-        let (content_group_key, file_name, tracked_url) = if let Some(link) = link {
-            (link.content_group_key, link.file_name, Some(link.nzb_url))
+        let (content_group_key, file_name, tracked_url, click) = if let Some(link) = link {
+            (
+                link.content_group_key,
+                link.file_name,
+                Some(link.nzb_url),
+                Some((link.click_id, link.content_type, link.requested_title)),
+            )
         } else {
             let Ok(Some(job)) = self.db.item_job(current).await else {
                 return;
@@ -296,7 +307,7 @@ impl Failover {
             let Ok(Some(link)) = self.db.queue_play_link(job).await else {
                 return;
             };
-            (link.content_group_key, link.file_name, None)
+            (link.content_group_key, link.file_name, None, None)
         };
         let Some(entry) = self
             .play
@@ -356,9 +367,18 @@ impl Failover {
             next_state.tried = tried;
             next_state.root = Some(root);
             next_state.link = Some(DirectLink {
-                content_group_key,
+                content_group_key: content_group_key.clone(),
                 file_name: crate::search::to_nzb_file_name(&next_candidate.title),
                 nzb_url: next_candidate.nzb_url.clone(),
+                click_id: click
+                    .as_ref()
+                    .map_or_else(String::new, |(click_id, _, _)| click_id.clone()),
+                content_type: click
+                    .as_ref()
+                    .map_or_else(String::new, |(_, content_type, _)| content_type.clone()),
+                requested_title: click
+                    .as_ref()
+                    .map_or_else(String::new, |(_, _, title)| title.clone()),
             });
             drop(items);
         }
@@ -370,6 +390,30 @@ impl Failover {
                 state.swapped_to = Some(next.id);
             }
             drop(items);
+            // The swap served this click from another release: the watchdog trail of the
+            // click that opened the stream keeps that attempt (#388).
+            if let Some((click_id, content_type, requested_title)) = click {
+                let rank = entry
+                    .candidates
+                    .iter()
+                    .position(|c| c.nzb_url == next_candidate.nzb_url)
+                    .map_or(0, |at| i32::try_from(at).unwrap_or(0));
+                play::record_attempt(
+                    &self.play,
+                    &click_id,
+                    &next_candidate,
+                    &content_type,
+                    &requested_title,
+                    rank,
+                    WatchdogOutcome::Streamed,
+                    None,
+                    &HashMap::new(),
+                    true,
+                    Some(&content_group_key),
+                    None,
+                    None,
+                );
+            }
             tracing::info!(stream = %stream, item = %current, next = %next.id, "switched the running stream to another release");
         }
     }
