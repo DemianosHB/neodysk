@@ -91,13 +91,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
-    # Upstream runs this on macOS arm64 as well: the vendored rapidyenc is native C++
-    # (cmake) and must also build there. This fork drops the macOS leg: the product
-    # ships as a Linux image only (macOS is development/benchmarking, see
+    # Upstream runs this on macOS arm64 as well. This fork drops the macOS leg: the
+    # product ships as a Linux image only (macOS is development/benchmarking, see
     # rust/AGENTS.md), this workflow is not a required check, and the fork has no
     # guaranteed macOS runners, so the leg queued until the run was cancelled.
-    # Upstream's own CI still covers the macOS build of the vendored code; re-add the
-    # leg here if self-hosted macOS runners ever become available.
+    # Upstream's own CI still covers the macOS build; re-add the leg here if
+    # self-hosted macOS runners ever become available.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1371,7 +1371,7 @@ fn rar5_volume(number: u32, last: bool, chunks: &[RarChunk]) -> Vec<u8> {
         let mut header = Vec::new();
         vint(u64::try_from(fields.len()).unwrap(), &mut header);
         header.extend_from_slice(fields);
-        let mut out = infinidysk_yenc::crc32(0, &header).to_le_bytes().to_vec();
+        let mut out = simd_yenc::crc32(0, &header).to_le_bytes().to_vec();
         out.extend(header);
         out
     }

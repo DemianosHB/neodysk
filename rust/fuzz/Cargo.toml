@@ -13,7 +13,7 @@ libfuzzer-sys = "0.4"
 infinidysk-archive = { path = "../crates/archive" }
 infinidysk-indexer = { path = "../crates/indexer" }
 infinidysk-queue = { path = "../crates/queue" }
-infinidysk-yenc = { path = "../crates/yenc" }
+simd-yenc = "0.1.0"
 
 [[bin]]
 name = "nzb_parse"

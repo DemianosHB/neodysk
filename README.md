@@ -33,7 +33,7 @@ This repository is the **DemianosHB fork** of [infinidysk/infinidysk](https://gi
 
 ## Fork vs upstream
 
-The 2.x base is vendored from upstream `main` at `89db517` (with the `rapidyenc` submodule content inlined, so the tree builds standalone). On top, this fork ports the features upstream 2.x explicitly does not plan (see its [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison)); the archived C# code (tag `v1-archive`) is the specification for them.
+The 2.x base is vendored from upstream `main` at `89db517` (originally with the `rapidyenc` submodule content inlined; yEnc moved to the external `simd-yenc` crate with the port of upstream #1976, so the tree builds standalone without CMake). On top, this fork ports the features upstream 2.x explicitly does not plan (see its [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison)); the archived C# code (tag `v1-archive`) is the specification for them.
 
 | Area | Upstream infinidysk 2.x | This fork (`rust` branch) |
 |---|---|---|

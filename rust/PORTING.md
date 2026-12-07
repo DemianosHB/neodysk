@@ -2,8 +2,9 @@
 
 This tree is the Rust port base of the DemianosHB fork: the 2.x workspace vendored from
 [infinidysk/infinidysk](https://github.com/infinidysk/infinidysk) `main` at
-`89db51738ba6517c72f7972fbc3f7d6d68c13008` (with the `rapidyenc` submodule content inlined at
-its pinned commit, so the tree builds standalone). The fork's v1-only features are ported
+`89db51738ba6517c72f7972fbc3f7d6d68c13008` (originally with the `rapidyenc` submodule content
+inlined; yEnc moved to the external `simd-yenc` crate with the port of upstream #1976, so the
+tree builds standalone without CMake). The fork's v1-only features are ported
 into this workspace on top, one unit at a time. The C#/.NET code archived on tag `v1-archive` is the
 **specification**: read it and its tests as the behavior to reproduce, write idiomatic
 Rust, no line-by-line ports. Behavior that must stay identical: the SABnzbd API
