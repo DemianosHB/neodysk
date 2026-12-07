@@ -9,10 +9,14 @@
 //!
 //! Deviations from v1 (documented in `PORTING.md`): the `VariantResolver` group logic is not
 //! ported (the content-group key is still computed and recorded, but there is no group-member
-//! reuse/cap enforcement); queue lookups match by file name only (the rust queue table has no
-//! content-group column); the play coalescer is a simpler leader/follower map; the play
+//! reuse/cap enforcement); the play coalescer is a simpler leader/follower map; the play
 //! verifier shares the preflight verifier (no separate High-priority gate); the request is not
 //! tied to client disconnect via `RequestAborted` but to the total budget token.
+//!
+//! A click resolves a completed or running job by its play content group (`{type}:{id}`) as
+//! well as by file name, so a release re-imported under another name still redirects (#388),
+//! and every click leaves a watchdog row — the coalesced follower and the in-flight wait
+//! included.
 //!
 //! Fork addition `play.stream-mode` (default `direct`, #123): instead of enqueue-and-wait,
 //! the play URL itself serves the winning candidate's video as an on-demand Usenet stream
@@ -749,13 +753,21 @@ async fn handle(
     }
     if let Ok(Some(id)) = state
         .db
-        .in_flight_queue_by_file_names(&entry_file_names(&entry))
+        .in_flight_queue(&entry_file_names(&entry), &entry_content_groups(&entry))
         .await
-        && let Some(redirect) = wait_for_in_flight(state, id, &entry, &settings, prefix).await
+        && let Some(waited) = wait_for_in_flight(state, id, &entry, &settings, prefix).await
     {
-        return redirect;
+        record_wait(state, &entry, id, &waited.file_name);
+        return waited.response;
     }
     resolve_and_commit(state, nzb_token, entry, &settings, prefix, req).await
+}
+
+/// The play content group of the clicked content, when it has one (v1 `ContentGroupKey`).
+fn entry_content_groups(entry: &Entry) -> Vec<String> {
+    content_group_key(&entry.r#type, &entry.id)
+        .into_iter()
+        .collect()
 }
 
 fn entry_file_names(entry: &Entry) -> Vec<String> {
@@ -795,7 +807,9 @@ fn content_group_key(r#type: &str, id: &str) -> Option<String> {
     Some(format!("{ty}:{id}"))
 }
 
-/// v1 `TryResolveExistingAsync`: match any candidate's file name against completed history.
+/// v1 `TryResolveExistingAsync`: match the click against completed history — first by
+/// content group, so a release re-imported under another name still counts as the same
+/// content (#388), then by the candidates' file names.
 async fn try_resolve_existing(
     state: &Arc<Play>,
     entry: &Entry,
@@ -803,11 +817,24 @@ async fn try_resolve_existing(
     prefix: &str,
 ) -> Option<Response> {
     let broken = state.ctx.preflight_broken_history(negative_ttl(settings));
-    let rows = state
-        .db
-        .completed_history_by_file_names(&entry_file_names(entry), None, &broken)
-        .await
-        .ok()?;
+    let mut rows = match content_group_key(&entry.r#type, &entry.id) {
+        Some(key) => state
+            .db
+            .completed_history_by_content_group(&[key], None, &broken)
+            .await
+            .ok()?,
+        None => Vec::new(),
+    };
+    let seen: BTreeSet<JobId> = rows.iter().map(|row| row.id).collect();
+    rows.extend(
+        state
+            .db
+            .completed_history_by_file_names(&entry_file_names(entry), None, &broken)
+            .await
+            .ok()?
+            .into_iter()
+            .filter(|row| !seen.contains(&row.id)),
+    );
     for row in rows {
         if let Some(redirect) =
             build_redirect_for_history(state, row.id, Some(entry), settings, prefix).await
@@ -818,27 +845,48 @@ async fn try_resolve_existing(
     None
 }
 
-/// v1 `WaitForInFlightAsync`.
+/// What the in-flight wait found: the redirect to the job that reached history, and the
+/// history file name the click is recorded under.
+struct Waited {
+    response: Response,
+    file_name: String,
+}
+
+/// v1 `WaitForInFlightAsync`: waits for the job to reach history. The queue bumps a watch
+/// when a job finishes, so the wait sleeps instead of reading the database every 250 ms
+/// (#388); a receiver sees a bump it missed, so no row slips between the read and the
+/// wait. The play budget still bounds the wait.
 async fn wait_for_in_flight(
     state: &Arc<Play>,
     nzo_id: JobId,
     entry: &Entry,
     settings: &PlayView,
     prefix: &str,
-) -> Option<Response> {
+) -> Option<Waited> {
     state.touch(nzo_id);
     let deadline =
         Instant::now() + Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+    let mut history = state.queue.history_watch();
     while Instant::now() < deadline {
         if let Ok(Some(h)) = state.db.history_entry(nzo_id).await {
             state.untouch(&nzo_id);
             if h.status != JobStatus::Completed {
                 return None;
             }
-            return build_redirect_for_history(state, nzo_id, Some(entry), settings, prefix).await;
+            let response =
+                build_redirect_for_history(state, nzo_id, Some(entry), settings, prefix).await?;
+            return Some(Waited {
+                response,
+                file_name: h.file_name,
+            });
         }
         state.touch(nzo_id);
-        tokio::time::sleep(POLL_INTERVAL).await;
+        let left = deadline.saturating_duration_since(Instant::now());
+        tokio::select! {
+            () = tokio::time::sleep(left) => return None,
+            // The queue is gone, so no history row can appear any more.
+            changed = history.changed() => changed.ok()?,
+        }
     }
     None
 }
@@ -847,11 +895,21 @@ async fn wait_for_in_flight(
 
 /// What a leader published for its content group: a queue job to wait on, or the winner
 /// NZB URL of a direct stream a follower can serve from the preflight cache without
-/// re-running the pre-verify batch.
+/// re-running the pre-verify batch, with the subtitle-sidecar verdict the leader measured
+/// so a follower's result describes the same release (#388).
 #[derive(Clone, Debug)]
 enum Published {
     Queue(JobId),
-    Stream(String),
+    Stream { url: String, has_sidecar_subs: bool },
+}
+
+/// The publication for a direct-stream winner: its NZB URL plus the sidecar verdict the
+/// pre-verify measured.
+fn published_stream(pv: &PreVerifyResult) -> Published {
+    Published::Stream {
+        url: pv.candidate.nzb_url.clone(),
+        has_sidecar_subs: pv.has_sidecar_subs,
+    }
 }
 
 struct CoalesceSlot {
@@ -945,9 +1003,11 @@ impl Lease {
 async fn follower_stream(
     state: &Arc<Play>,
     nzb_url: &str,
+    has_sidecar_subs: bool,
     entry: &Entry,
     settings: &PlayView,
     req: &DirectReq<'_>,
+    click_id: &str,
 ) -> Option<Response> {
     if settings.play.stream_mode() != "direct" {
         return None;
@@ -966,14 +1026,14 @@ async fn follower_stream(
         nzb_bytes: hit.nzb_bytes.clone(),
         verdict: hit.verdict,
         responder_host: hit.responder_host,
-        has_sidecar_subs: false,
+        has_sidecar_subs,
     };
     let total_budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
     let deadline = Instant::now() + total_budget;
     // The same budget-sleeper wiring as the leader: the follower's stall watch must end
     // with the play budget, not run until the session closes (#383).
     let ct = budget_token(total_budget);
-    stream_direct(state, &pv, req, entry, settings, deadline, &ct).await
+    stream_direct(state, &pv, req, entry, settings, deadline, &ct, click_id).await
 }
 
 /// v1 `ResolveAndCommitAsync`.
@@ -1001,21 +1061,37 @@ async fn resolve_and_commit(
         // The wait ended (the leader published, or the budget elapsed): the sleeper must
         // not run to completion when the leader published early (#383).
         sleeper.abort();
+        // A coalesced click is a click too: it gets its own watchdog row, so the playback
+        // stats count it instead of losing it behind the leader (#388).
+        let click_id = uuid::Uuid::new_v4().as_simple().to_string();
         if let Some(published) = published {
             match published {
                 Published::Queue(id) => {
-                    if let Some(redirect) =
+                    if let Some(waited) =
                         wait_for_in_flight(state, id, &entry, settings, prefix).await
                     {
-                        return redirect;
+                        record_wait(state, &entry, id, &waited.file_name);
+                        return waited.response;
                     }
                 }
                 // The leader streamed this candidate directly; serve it from the preflight
                 // cache instead of re-running the whole pre-verify batch.
-                Published::Stream(url) => {
-                    if let Some(response) =
-                        follower_stream(state, &url, &entry, settings, req).await
+                Published::Stream {
+                    url,
+                    has_sidecar_subs,
+                } => {
+                    if let Some(response) = follower_stream(
+                        state,
+                        &url,
+                        has_sidecar_subs,
+                        &entry,
+                        settings,
+                        req,
+                        &click_id,
+                    )
+                    .await
                     {
+                        record_follower_stream(state, &entry, &url, &click_id);
                         return response;
                     }
                 }
@@ -1026,11 +1102,12 @@ async fn resolve_and_commit(
         }
         if let Ok(Some(id)) = state
             .db
-            .in_flight_queue_by_file_names(&entry_file_names(&entry))
+            .in_flight_queue(&entry_file_names(&entry), &entry_content_groups(&entry))
             .await
-            && let Some(redirect) = wait_for_in_flight(state, id, &entry, settings, prefix).await
+            && let Some(waited) = wait_for_in_flight(state, id, &entry, settings, prefix).await
         {
-            return redirect;
+            record_wait(state, &entry, id, &waited.file_name);
+            return waited.response;
         }
         // The leader published nothing useful; run the body ourselves (v1: coalesceLease = null).
         let lease = state.acquire(&key);
@@ -1152,8 +1229,10 @@ async fn leader_body(
         };
         // Fork `play.stream-mode = direct`: stream on demand instead of queueing.
         if play.stream_mode() == "direct"
-            && let Some(response) =
-                stream_direct(state, &single, req, entry, settings, deadline, &total_ct).await
+            && let Some(response) = stream_direct(
+                state, &single, req, entry, settings, deadline, &total_ct, &click_id,
+            )
+            .await
         {
             if response.status() != StatusCode::SERVICE_UNAVAILABLE {
                 record_attempt(
@@ -1172,7 +1251,7 @@ async fn leader_body(
                     None,
                 );
                 if let Some(r) = resolved {
-                    *r = Some(Published::Stream(primary.nzb_url.clone()));
+                    *r = Some(published_stream(&single));
                 }
                 return response;
             }
@@ -1680,7 +1759,11 @@ async fn run_batch(
             // without a streamable video file falls back to the queue commit.
             let mut streamed = false;
             let (action, reason, nzo) = if settings.play.stream_mode() == "direct" {
-                match stream_direct(state, &best, req, entry, settings, deadline, total_ct).await {
+                match stream_direct(
+                    state, &best, req, entry, settings, deadline, total_ct, click_id,
+                )
+                .await
+                {
                     Some(response) if response.status() != StatusCode::SERVICE_UNAVAILABLE => {
                         streamed = true;
                         (Some(response), CommitReason::Completed, None)
@@ -1729,7 +1812,7 @@ async fn run_batch(
                 nzo,
             );
             let published = if streamed {
-                Some(Published::Stream(best.candidate.nzb_url.clone()))
+                Some(published_stream(&best))
             } else {
                 nzo.map(Published::Queue)
             };
@@ -2323,7 +2406,12 @@ const GB: u64 = 1_000_000_000;
 /// Fork `play.stream-mode = direct`: serve the winning candidate's video straight from
 /// Usenet over the play URL, without queueing a download first. Returns `None` when
 /// nothing in the NZB is streamable (e.g. a compressed or encrypted archive), so the
-/// caller falls back to the queue path.
+/// caller falls back to the queue path. `click_id` is the click this stream belongs to, so
+/// a mid-stream failover swap is recorded against it (#388).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the play route's context: state, candidate, request, entry, settings, budget, token, click"
+)]
 async fn stream_direct(
     state: &Arc<Play>,
     pv: &PreVerifyResult,
@@ -2332,6 +2420,7 @@ async fn stream_direct(
     settings: &PlayView,
     deadline: Instant,
     total_ct: &CancellationToken,
+    click_id: &str,
 ) -> Option<Response> {
     let Some(bytes) = pv.nzb_bytes.as_deref() else {
         debug!(
@@ -2419,6 +2508,9 @@ async fn stream_direct(
                 content_group_key: cgk,
                 file_name: search::to_nzb_file_name(&pv.candidate.title),
                 nzb_url: pv.candidate.nzb_url.clone(),
+                click_id: click_id.to_owned(),
+                content_type: entry.r#type.clone(),
+                requested_title: entry.primary().title.clone(),
             },
         );
         if settings.stall_failover_enabled && settings.play.watchdog_enabled {
@@ -3194,9 +3286,83 @@ fn tokenize_name(s: &str) -> HashSet<String> {
 
 // --- Watchdog + cleanup helpers ---
 
-/// v1 `RecordAttempt` → `watchdog_entries` row (written in the background).
-#[expect(clippy::too_many_arguments, reason = "v1 RecordAttempt shape")]
-fn record_attempt(
+/// The candidate of a click that matches a job's file name, with its display rank; the
+/// primary candidate when none matches.
+fn candidate_by_file_name<'a>(entry: &'a Entry, file_name: &str) -> (&'a Candidate, i32) {
+    entry
+        .candidates
+        .iter()
+        .enumerate()
+        .find(|(_, c)| search::to_nzb_file_name(&c.title) == file_name)
+        .map_or_else(
+            || (entry.primary(), 0),
+            |(at, c)| (c, i32::try_from(at).unwrap_or(0)),
+        )
+}
+
+/// Records a click that ended as a redirect to a job which was already running or already
+/// finished: a coalesced follower and a plain in-flight wait leave no other watchdog trail
+/// (#388).
+pub(crate) fn record_wait(state: &Arc<Play>, entry: &Entry, job: JobId, file_name: &str) {
+    let (candidate, rank) = candidate_by_file_name(entry, file_name);
+    record_attempt(
+        state,
+        &uuid::Uuid::new_v4().as_simple().to_string(),
+        candidate,
+        &entry.r#type,
+        &entry.primary().title,
+        rank,
+        WatchdogOutcome::QueueCompleted,
+        None,
+        &HashMap::new(),
+        true,
+        content_group_key(&entry.r#type, &entry.id).as_deref(),
+        None,
+        Some(job),
+    );
+}
+
+/// Records a coalesced follower click that streamed the leader's published winner (#388).
+pub(crate) fn record_follower_stream(
+    state: &Arc<Play>,
+    entry: &Entry,
+    nzb_url: &str,
+    click_id: &str,
+) {
+    let Some((rank, candidate)) = entry
+        .candidates
+        .iter()
+        .enumerate()
+        .find(|(_, c)| c.nzb_url == nzb_url)
+    else {
+        return;
+    };
+    let provider = state
+        .ctx
+        .preflight_cache_get(nzb_url)
+        .and_then(|hit| hit.responder_host);
+    record_attempt(
+        state,
+        click_id,
+        candidate,
+        &entry.r#type,
+        &entry.primary().title,
+        i32::try_from(rank).unwrap_or(0),
+        WatchdogOutcome::Streamed,
+        None,
+        &HashMap::new(),
+        true,
+        content_group_key(&entry.r#type, &entry.id).as_deref(),
+        provider,
+        None,
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "v1 watchdog row: click, candidate, request and outcome context"
+)]
+pub(crate) fn record_attempt(
     state: &Arc<Play>,
     click_id: &str,
     c: &Candidate,
@@ -3412,6 +3578,35 @@ mod tests {
             !holds("Fri, 02 Jan 2026 00:00:00 GMT"),
             "an older date does not"
         );
+    }
+
+    #[test]
+    fn a_published_stream_carries_the_leader_sidecar_verdict() {
+        let mut pv = PreVerifyResult {
+            candidate: candidate("A", 1000, "u1"),
+            nzb_bytes: None,
+            verdict: Verdict::Available,
+            responder_host: None,
+            has_sidecar_subs: true,
+        };
+        match published_stream(&pv) {
+            Published::Stream {
+                url,
+                has_sidecar_subs,
+            } => {
+                assert_eq!(url, "u1");
+                assert!(has_sidecar_subs, "a follower must see the leader's verdict");
+            }
+            Published::Queue(_) => panic!("a stream winner publishes a stream"),
+        }
+        pv.has_sidecar_subs = false;
+        assert!(matches!(
+            published_stream(&pv),
+            Published::Stream {
+                has_sidecar_subs: false,
+                ..
+            }
+        ));
     }
 
     #[test]

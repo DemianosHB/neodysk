@@ -63,6 +63,42 @@ impl Db {
         Ok(entries)
     }
 
+    /// v1 `TryResolveExistingAsync` by content group: completed history rows committed for
+    /// one of `content_group_keys` (`{type}:{id}`), newest first, excluding broken history
+    /// ids. A release re-imported under another name still resolves, which a file-name
+    /// match cannot see (#388).
+    pub async fn completed_history_by_content_group(
+        &self,
+        content_group_keys: &[String],
+        category: Option<&str>,
+        exclude: &[String],
+    ) -> Result<Vec<HistoryEntry>, Error> {
+        let excluded: BTreeSet<String> = exclude.iter().cloned().collect();
+        let sql = format!(
+            "SELECT {HISTORY_COLUMNS} FROM history \
+             WHERE status = 1 AND content_group_key = $1 AND ($2 IS NULL OR category = $2)"
+        );
+        let rows = on!(self, pool => {
+            let mut rows = Vec::new();
+            for key in content_group_keys {
+                let found: Vec<HistoryRow> = sqlx::query_as::<_, HistoryRow>(sqlx::AssertSqlSafe(sql.clone()))
+                    .bind(key)
+                    .bind(category)
+                    .fetch_all(pool)
+                    .await?;
+                rows.extend(found);
+            }
+            rows
+        });
+        let mut entries: Vec<HistoryEntry> = rows
+            .into_iter()
+            .filter(|r| !is_excluded(&excluded, r.id))
+            .map(HistoryEntry::try_from)
+            .collect::<Result<_, _>>()?;
+        entries.sort_by_key(|e| std::cmp::Reverse(e.created_at));
+        Ok(entries)
+    }
+
     /// v1 `CommitAsync` existing-queue lookup: the newest queued (not yet finished) job with
     /// this file name and category.
     pub async fn queue_item_by_file_name(
@@ -82,24 +118,32 @@ impl Db {
     }
 
     /// v1 `FindInFlightQueueItemAsync`: the newest queued job whose file name is one of
-    /// `file_names`. (v1 also matches a content-group key; the rust queue table has no such
-    /// column — file-name matching only.)
-    pub async fn in_flight_queue_by_file_names(
+    /// `file_names` or whose play content group is one of `content_group_keys` — a job
+    /// queued from a differently named release of the same content still matches (#388).
+    pub async fn in_flight_queue(
         &self,
         file_names: &[String],
+        content_group_keys: &[String],
     ) -> Result<Option<JobId>, Error> {
-        let sql = "SELECT id, created_at FROM queue WHERE file_name = $1 ORDER BY created_at DESC LIMIT 1";
+        const BY_NAME: &str = "SELECT id, created_at FROM queue WHERE file_name = $1 ORDER BY created_at DESC LIMIT 1";
+        const BY_GROUP: &str = "SELECT id, created_at FROM queue WHERE content_group_key = $1 \
+             ORDER BY created_at DESC LIMIT 1";
         let best = on!(self, pool => {
             let mut best: Option<(i64, uuid::Uuid)> = None;
-            for name in file_names {
-                let row: Option<(uuid::Uuid, i64)> = sqlx::query_as(sql)
-                    .bind(name)
-                    .fetch_optional(pool)
-                    .await?;
-                if let Some((id, created_at)) = row
-                    && best.as_ref().is_none_or(|(c, _)| created_at > *c)
-                {
-                    best = Some((created_at, id));
+            for (sql, values) in [
+                (BY_NAME, file_names),
+                (BY_GROUP, content_group_keys),
+            ] {
+                for value in values {
+                    let row: Option<(uuid::Uuid, i64)> = sqlx::query_as(sql)
+                        .bind(value)
+                        .fetch_optional(pool)
+                        .await?;
+                    if let Some((id, created_at)) = row
+                        && best.as_ref().is_none_or(|(c, _)| created_at > *c)
+                    {
+                        best = Some((created_at, id));
+                    }
                 }
             }
             best

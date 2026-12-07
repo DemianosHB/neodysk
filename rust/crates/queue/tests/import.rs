@@ -4129,3 +4129,52 @@ async fn a_rar_release_imports_with_a_packed_member_streamable() {
     };
     assert_eq!(stored_member.size(), 107);
 }
+
+/// Play waits for an in-flight job without polling the database: the queue bumps a watch
+/// whenever a job reaches history, completed or failed (#388).
+#[tokio::test(flavor = "multi_thread")]
+async fn reaching_history_wakes_every_watcher() {
+    let good = post("c", "Clip.mkv", &mkv(4000, 1), 1000);
+    let bad = post("b", "Broken.mkv", &[0x55; 3000], 1000);
+    let (_server, queue) = setup([good.clone(), bad.clone()].concat()).await;
+    let db = queue.db().clone();
+    let job = Submission {
+        file_name: "job.nzb",
+        category: "tv",
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    let mut history = queue.history_watch();
+    let before = *history.borrow_and_update();
+
+    // A completed import announces its history row.
+    let completed = queue
+        .enqueue(&job, &nzb(&[("Clip.mkv", &good, 4000, 1000)]))
+        .await
+        .unwrap();
+    assert!(queue.process_next().await);
+    tokio::time::timeout(Duration::from_secs(5), history.changed())
+        .await
+        .expect("a finished job wakes the waiter")
+        .expect("the queue is still alive");
+    assert!(*history.borrow() > before);
+    assert!(
+        db.history_entry(completed).await.unwrap().is_some(),
+        "the row the wake announced is readable"
+    );
+
+    // A failed one does too: the waiter must not sit out its budget on a dead job.
+    let seen = *history.borrow_and_update();
+    let failed = queue
+        .enqueue(&job, &nzb(&[("Broken.mkv", &bad, 3000, 1000)]))
+        .await
+        .unwrap();
+    assert!(queue.process_next().await);
+    tokio::time::timeout(Duration::from_secs(5), history.changed())
+        .await
+        .expect("a failed job wakes the waiter")
+        .expect("the queue is still alive");
+    assert!(*history.borrow() > seen);
+    assert!(db.history_entry(failed).await.unwrap().is_some());
+}
