@@ -13,7 +13,6 @@ Dependencies point downward only. Parsers do no I/O. No traits just for mocking.
 |-------|-------|------|
 | L0 pure (no tokio) | `core` | ids, byte ranges, metadata types, versioned zstd blob format |
 | | `settings` | pure settings section structs (`Watchtower`, `Preflight`, `Play`) shared by config and forkapi |
-| | `yenc` | rapidyenc FFI; the only `unsafe` crate |
 | | `archive` | stored-member headers for RAR4/RAR5/7z, multipart |
 | | `par2` | PAR2 parse, verify, repair |
 | L1 | `nntp` | provider pool, circuit breaker, download permits, lifecycle guards |

@@ -1542,7 +1542,6 @@ dependencies = [
  "infinidysk-testkit",
  "infinidysk-vfs",
  "infinidysk-webdav",
- "infinidysk-yenc",
  "jiff 1.1.0",
  "nix",
  "openidconnect",
@@ -1554,6 +1553,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "simd-yenc",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
@@ -1577,10 +1577,10 @@ version = "0.0.0"
 dependencies = [
  "hmac 0.13.0",
  "infinidysk-core",
- "infinidysk-yenc",
  "lzma-rs",
  "sha1",
  "sha2 0.11.3",
+ "simd-yenc",
  "thiserror 2.0.21",
 ]
 
@@ -1615,10 +1615,10 @@ dependencies = [
  "infinidysk-stream",
  "infinidysk-testkit",
  "infinidysk-vfs",
- "infinidysk-yenc",
  "lzma-rs",
  "nix",
  "serde_json",
+ "simd-yenc",
  "sqlx",
  "tokio",
  "tokio-util",
@@ -1798,10 +1798,10 @@ dependencies = [
  "infinidysk-core",
  "infinidysk-proxy",
  "infinidysk-testkit",
- "infinidysk-yenc",
  "nix",
  "rustls",
  "sha2 0.11.3",
+ "simd-yenc",
  "socket2",
  "thiserror 2.0.21",
  "tokio",
@@ -1816,8 +1816,8 @@ dependencies = [
 name = "infinidysk-par2"
 version = "0.0.0"
 dependencies = [
- "infinidysk-yenc",
  "md-5",
+ "simd-yenc",
  "thiserror 2.0.21",
 ]
 
@@ -1873,11 +1873,11 @@ dependencies = [
  "infinidysk-stream",
  "infinidysk-testkit",
  "infinidysk-vfs",
- "infinidysk-yenc",
  "lzma-rs",
  "quick-xml",
  "regex",
  "sha2 0.11.3",
+ "simd-yenc",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
@@ -1926,9 +1926,9 @@ dependencies = [
 name = "infinidysk-testkit"
 version = "0.0.0"
 dependencies = [
- "infinidysk-yenc",
  "rcgen",
  "rustls",
+ "simd-yenc",
  "tokio",
  "tokio-rustls",
 ]
@@ -1979,14 +1979,6 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "infinidysk-yenc"
-version = "0.0.0"
-dependencies = [
- "cmake",
- "crc32fast",
 ]
 
 [[package]]
@@ -3641,6 +3633,15 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "simd-yenc"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d461847cadb6dbe0d83bbe4b7ef5fb1c1c0eceeeb13672db0137ce230e7724c5"
+dependencies = [
+ "crc32fast",
+]
 
 [[package]]
 name = "simd_cesu8"

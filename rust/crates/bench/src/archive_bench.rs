@@ -23,7 +23,7 @@ use infinidysk_core::{
 use infinidysk_nntp::Client;
 use infinidysk_testkit::{Article, LoopbackServer, post};
 use infinidysk_vfs::open_with_client_window;
-use infinidysk_yenc::crc32;
+use simd_yenc::crc32;
 use tokio::io::AsyncReadExt;
 use tokio::runtime::Runtime;
 

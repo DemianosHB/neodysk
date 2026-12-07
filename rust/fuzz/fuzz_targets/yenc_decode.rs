@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use infinidysk_yenc::{DecoderState, crc32, decode, decode_incremental};
+use simd_yenc::{DecoderState, crc32, decode, decode_incremental};
 
 fuzz_target!(|data: &[u8]| {
     let raw = data.first().is_none_or(|b| b % 2 == 0);
