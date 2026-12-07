@@ -2304,9 +2304,15 @@ async fn stream_direct(
     };
     let (meta, name) =
         pick_stream_meta(state, pv, &doc, entry, settings, deadline, total_ct).await?;
-    // The file direct play streams, keyed by its own segment ids: a geometry a provider
-    // quorum measured for it before heals this ephemeral adhoc item at once (#358, #360).
-    let geometry_key = pick_stream_file(&doc).map(nzb::File::content_hash);
+    // The file direct play streams is keyed by the content hash of the segments it
+    // reads: a plain video file by its own segment ids, a stored archive member by the
+    // ids covering its volumes, whose posted placement determines the member's. A
+    // geometry a provider quorum measured for those segments before heals this
+    // ephemeral adhoc item at once, and the member's own measurement reaches every
+    // later stream of the same volumes (#358, #360, #384).
+    let geometry_key = pick_stream_file(&doc)
+        .map(nzb::File::content_hash)
+        .or_else(|| Some(archive_geometry_key(&meta)));
     let size = meta.size();
     if size == 0 {
         debug!(
@@ -2587,6 +2593,16 @@ async fn pick_stream_meta(
         "play direct stream: streaming stored video member of inspected archive"
     );
     Some((best.meta.clone(), name))
+}
+
+/// The content hash of the segments a streamed archive member reads: the ids covering
+/// its volumes, whose posted placement determines the member's (#384).
+fn archive_geometry_key(meta: &FileMeta) -> String {
+    nzb::content_hash_of(
+        meta.segment_lists()
+            .iter()
+            .flat_map(|list| list.items.iter().map(|s| s.id.as_str())),
+    )
 }
 
 /// A posted file whole; its layout comes from the NZB segment list.
@@ -3166,8 +3182,46 @@ fn is_video_file(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use infinidysk_core::ItemId;
+    use infinidysk_core::{ByteRange, FilePart, ItemId, MultipartFile};
     use infinidysk_profiles::cache::Candidate;
+
+    #[test]
+    fn archive_geometry_key_hashes_the_segments_covering_the_member() {
+        let part = |ids: &[&str]| FilePart {
+            segments: Segments {
+                items: ids
+                    .iter()
+                    .map(|id| Segment {
+                        id: (*id).to_owned(),
+                        size: 700,
+                        fallbacks: Vec::new(),
+                    })
+                    .collect(),
+                ..Segments::default()
+            },
+            offset: 0,
+            data: ByteRange {
+                start: 0,
+                end: 700 * u64::try_from(ids.len()).unwrap(),
+            },
+            split_after: false,
+            proof: None,
+        };
+        let meta = FileMeta::Multipart(MultipartFile {
+            parts: vec![part(&["a@x", "b@x"]), part(&["c@x"])],
+            crypt: None,
+        });
+        assert_eq!(
+            archive_geometry_key(&meta),
+            nzb::content_hash_of(["a@x", "b@x", "c@x"].into_iter()),
+            "the member is keyed by the ids of every volume its parts cover"
+        );
+        assert_ne!(
+            archive_geometry_key(&meta),
+            nzb::content_hash_of(["a@x", "b@x"].into_iter()),
+            "a member of only the first volume is keyed by its own ids"
+        );
+    }
 
     #[tokio::test]
     async fn budget_token_cancels_when_the_budget_elapses() {
