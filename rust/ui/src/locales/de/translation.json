@@ -2229,6 +2229,20 @@
     "experiments": {
       "warning": "Ein Experiment kann die Wiedergabe langsamer wie auch schneller machen. Jedes gilt nach einem Neustart; schalte es wieder aus, wenn etwas schlechter wird."
     },
+    "grab": {
+      "ceiling": {
+        "hint": "Spätester Punkt in der Datei, an dem noch auf einen anderen Kandidaten gewechselt wird: 5–120, Standard 5.",
+        "label": "Obergrenze fürs Ausweichen (Sekunden)"
+      },
+      "stall_failover": {
+        "hint": "Hängt der gewählte Kandidat, wird auf den nächsten Kandidaten ausgewichen, statt abzuwarten.",
+        "label": "Bei Hängern ausweichen"
+      },
+      "window": {
+        "hint": "Wie lange ohne Fortschritt als Hänger gilt: 2–60, Standard 2.",
+        "label": "Hänger-Fenster (Sekunden)"
+      }
+    },
     "group": {
       "automation": "Automatisierung",
       "platform": "Plattform",
@@ -2277,6 +2291,35 @@
       "retention_tip": "Damit dieselbe NZB beim erneuten Senden wiederverwendet wird. Der Verlauf selbst wird nach 30 Tagen vergessen; Downloads bleiben.",
       "sample": "Stichprobe beim Import",
       "sample_hint": "Wird geprüft, bevor ein Import abgeschlossen ist. Bei 100 % zählt ein bestandener Import als erste Integritätsprüfung; die Datei wird dabei nicht vollständig heruntergeladen."
+    },
+    "indexers": {
+      "add": "Indexer hinzufügen",
+      "column": {
+        "api_key": "API-Schlüssel",
+        "name": "Name",
+        "on": "An",
+        "url": "URL"
+      },
+      "empty": "Keine Indexer – füge unten einen hinzu oder synchronisiere mit Prowlarr.",
+      "enable": "{{name}} aktivieren",
+      "field": {
+        "api_key": "API-Schlüssel",
+        "name": "Name",
+        "url": "URL"
+      },
+      "managed": "Wird von der Prowlarr-Synchronisierung verwaltet",
+      "placeholder": {
+        "key": "optional",
+        "name": "Mein Indexer"
+      },
+      "remove": "{{name}} entfernen",
+      "tls": {
+        "body_one": "{{names}} hat <code>skipTlsVerification</code> aktiviert, daher wird der API-Schlüssel ohne Zertifikatsprüfung gesendet und kann von einem Man-in-the-Middle im Netz abgefangen werden. Behalte das nur für selbstsignierte Indexer in einem vertrauenswürdigen LAN – siehe <link>akzeptierte Risiken</link>.",
+        "body_other": "{{names}} haben <code>skipTlsVerification</code> aktiviert, daher wird der API-Schlüssel ohne Zertifikatsprüfung gesendet und kann von einem Man-in-the-Middle im Netz abgefangen werden. Behalte das nur für selbstsignierte Indexer in einem vertrauenswürdigen LAN – siehe <link>akzeptierte Risiken</link>.",
+        "flag": "skipTlsVerification ist an: Der API-Schlüssel wird ohne Zertifikatsprüfung gesendet und kann abgefangen werden",
+        "title_one": "Die TLS-Prüfung ist für einen Indexer mit API-Schlüssel aus",
+        "title_other": "Die TLS-Prüfung ist für {{count, number}} Indexer mit API-Schlüssel aus"
+      }
     },
     "library": {
       "dirs": {
@@ -2356,7 +2399,195 @@
       "update_check_hint": "Fragt einmal pro Stunde bei der Image-Registry (<code>ghcr.io</code>) nach, ob ein neueres Release erschienen ist. Wenn aus, wird keine Anfrage gestellt und System bietet kein Update an.",
       "updates": "Updates"
     },
+    "play": {
+      "budget": {
+        "hint": "3–180, Standard 30.",
+        "label": "Gesamtzeitbudget (Sekunden)"
+      },
+      "exclude": {
+        "hint": "Pro Zeile ein regulärer Ausdruck. Passende Kandidaten werden bei der Wiedergabe übersprungen; leer fällt auf search.exclude_patterns zurück.",
+        "label": "Ausschlussmuster für die Wiedergabe"
+      },
+      "hedge": {
+        "hint": "Startet nach dieser Verzögerung einen zweiten Kandidaten: 1–30, Standard 3.",
+        "label": "Verzögerung für den zweiten Kandidaten (Sekunden)"
+      },
+      "inspect": {
+        "hint": "Obergrenze für das Prüfen der Archiv-Header eines archivgepackten Releases im Bedarfsmodus: 5–600, Standard 20. Bleibt immer innerhalb des Gesamtzeitbudgets.",
+        "label": "Zeitlimit für die Archivprüfung (Sekunden)"
+      },
+      "inspect_per_gb": {
+        "hint": "Zusätzliche Prüfzeit pro angegebenem GB der NZB: 0–60, Standard 2.",
+        "label": "Sekunden Archivprüfung pro GB"
+      },
+      "max_attempts": {
+        "hint": "1–10, Standard 3.",
+        "label": "Maximale Versuche"
+      },
+      "max_candidates": {
+        "hint": "1–200, Standard 10.",
+        "label": "Maximale Kandidaten"
+      },
+      "negative_cache": {
+        "hint": "1–1440, Standard 5.",
+        "label": "Negativ-Cache für Kandidaten (Minuten)"
+      },
+      "resolution_cache": {
+        "hint": "1–720, Standard 168.",
+        "label": "Lebensdauer des Auflösungs-Caches (Stunden)"
+      },
+      "samples": {
+        "hint": "1–10, Standard 3.",
+        "label": "Stichproben pro Kandidat"
+      },
+      "stall_marking": {
+        "hint": "Kandidaten, die bei einem Hänger abbrechen, werden gemerkt, damit ein erneuter Versuch im warmen Player sie überspringt, statt wieder am selben Gewinner zu hängen. Nur beratend; fällt offen aus, wenn alle Kandidaten markiert sind.",
+        "label": "Hänger negativ markieren"
+      },
+      "stall_marking_lifetime": {
+        "hint": "1–1440, Standard 15.",
+        "label": "Lebensdauer der Hänger-Markierung (Minuten)"
+      },
+      "stream_mode": {
+        "direct": "Bei Bedarf (Standard)",
+        "hint": "Bei Bedarf streamt das gewählte Release direkt aus Usenet über die Play-URL, die Wiedergabe beginnt also nach den ersten Segmenten. Erst herunterladen reiht das Release vollständig ein und spielt nach dem Download die Datei aus der Bibliothek, was große Releases um Minuten verzögert.",
+        "label": "Stream-Modus",
+        "queue": "Erst herunterladen, dann abspielen"
+      },
+      "subtitles": {
+        "hint": "Bevorzugt Releases mit Untertiteln beim Sortieren der Kandidaten.",
+        "label": "Untertitel bevorzugen"
+      },
+      "verify": {
+        "body": "Stichproben im Inhalt",
+        "hint": "Wie Kandidaten vor der Wiedergabe geprüft werden: keine, stat (nur NNTP STAT), body (STAT plus Stichproben im Artikelinhalt).",
+        "label": "Prüfmodus",
+        "none": "Keine",
+        "stat": "STAT"
+      },
+      "watchdog": {
+        "hint": "Der Watchdog prüft und wärmt wahrscheinliche Kandidaten vor der Wiedergabe.",
+        "label": "Watchdog"
+      }
+    },
+    "preflight": {
+      "indexer_wait": {
+        "hint": "Wie lange während der Vorabprüfung auf Antworten der Indexer gewartet wird: 0–120, Standard 5.",
+        "label": "Maximale Wartezeit auf Indexer (Sekunden)"
+      },
+      "max_attempts": {
+        "hint": "1–50, Standard 20.",
+        "label": "Maximale Kandidaten"
+      },
+      "mode": {
+        "full": "Voll",
+        "hint": "Aus = keine Vorabprüfung. Je strenger der Modus, desto mehr wird vor der Wiedergabe geprüft: leicht, standard, voll.",
+        "label": "Modus",
+        "light": "Leicht",
+        "off": "Aus",
+        "standard": "Standard"
+      },
+      "ttl": {
+        "hint": "Wie lange ein Ergebnis der Vorabprüfung wiederverwendet wird: 10–1800, Standard 120.",
+        "label": "Lebensdauer des Ergebnisses (Sekunden)"
+      }
+    },
     "preview_change": "Änderung vorab ansehen",
+    "profiles": {
+      "add": "Profil hinzufügen",
+      "all_indexers": "alle",
+      "column": {
+        "addon_url": "Addon-URL",
+        "indexers": "Indexer",
+        "name": "Name",
+        "token": "Token"
+      },
+      "copy_manifest": "Addon-URL von {{name}} kopieren",
+      "edit": "{{name}} bearbeiten",
+      "edit_unnamed": "Profil bearbeiten",
+      "empty": "Keine Profile – füge eines hinzu, um die Stremio-/Newznab-Adapter anzubieten.",
+      "fallback": {
+        "broad": "Breit – Titel + Episode, dann eine Abfrage über die ganze Serie",
+        "hint_off": "Keine zweite Abfrage, wenn die erste Suche zu wenig liefert.",
+        "hint_on": "Führt die breitere Abfrage aus, wenn die erste Suche weniger Treffer liefert als hier angegeben.",
+        "off": "Aus – keine zweite Abfrage",
+        "title": "Titel – erneut mit einer reinen Titelabfrage"
+      },
+      "field": {
+        "audio": "Bevorzugte Audiosprachen",
+        "audio_hint": "Geordnete Bevorzugung, nie ein Filter. Frühere Einträge stehen vorn; leer lassen, um sie abzuschalten.",
+        "fallback_movie": "Abfrage-Fallback für Filme",
+        "fallback_tv": "Abfrage-Fallback für Serien",
+        "indexers": "Indexer",
+        "indexers_hint": "Lass alles unmarkiert, um jeden aktivierten Indexer zu verwenden.",
+        "name": "Name",
+        "profile_name": "Profilname",
+        "quality_sort": "Qualitätssortierung",
+        "quality_sort_hint": "Opt-in. Die Auflösung steht immer über der Quelle."
+      },
+      "group": {
+        "basics": "Grundlagen",
+        "fallback": "Abfrage-Fallback",
+        "ordering": "Sortierung der Ergebnisse"
+      },
+      "indexer": "Indexer {{name}}",
+      "indexer_disabled": "deaktiviert",
+      "manifest": "Manifest",
+      "no_indexers": "Noch keine Indexer eingerichtet. Füge welche unter den Indexer-Einstellungen hinzu.",
+      "placeholder": {
+        "profile_name": "z. B. Mein Stremio-Profil"
+      },
+      "quality_sort": {
+        "off": "Aus – Grabs, Größe und Posted-Datum bleiben die Reihenfolge",
+        "resolution": "Auflösung – bevorzugt 2160p, dann 1080p, 720p, SD",
+        "resolution_source": "Auflösung + Quelle – erst die Auflösung, dann Remux/BluRay/WEB-DL/…"
+      },
+      "remove": "{{name}} entfernen",
+      "sheet": {
+        "description": "Qualitätssortierung, Audiosprachen und Fallback-Verhalten gelten für jede Suche über dieses Profil."
+      },
+      "threshold_movie": "Schwelle für den Film-Fallback",
+      "threshold_tv": "Schwelle für den Serien-Fallback"
+    },
+    "prowlarr": {
+      "field": {
+        "interval": "Synchronisationsintervall (min)",
+        "url": "Prowlarr-URL"
+      },
+      "placeholder": {
+        "api_key": "Prowlarr-API-Schlüssel"
+      },
+      "state": {
+        "configured": "eingerichtet",
+        "error": "Fehler",
+        "not_configured": "nicht eingerichtet",
+        "ok": "ok"
+      },
+      "status": {
+        "last_attempt": "letzter Versuch {{when}}",
+        "last_success": "letzter Erfolg {{when}}",
+        "never": "noch kein Versuch",
+        "remote_one": "{{count, number}} entfernter Indexer (+{{added}} ~{{updated}} −{{removed}})",
+        "remote_other": "{{count, number}} entfernte Indexer (+{{added}} ~{{updated}} −{{removed}})"
+      },
+      "sync_enabled": "Automatische Pull-Synchronisierung",
+      "sync_now": "Jetzt synchronisieren",
+      "toast": {
+        "failed": "Synchronisierung fehlgeschlagen: {{error}}",
+        "synced": "Synchronisiert: +{{added}} ~{{updated}} −{{removed}}"
+      }
+    },
+    "repair": {
+      "intro": "Die PAR2-Reparatur selbst ist ein Experiment (Einstellungen → Experimente) und hat keine weiteren Einstellungen. Diese Optionen steuern die Vorauslese-Reparatur dieses Forks: Während ein Stream läuft, weitet sich sein Vorauslesefenster, damit fehlende oder beschädigte Artikel gefunden und repariert sind, bevor die Wiedergabe sie erreicht. Der Player wartet nie auf eine Reparatur.",
+      "readahead": {
+        "hint": "Setzt die PAR2-Lückenreparatur voraus (Experiment). Gilt nach dem Speichern für neue Streams.",
+        "label": "PAR2-Reparatur beim Vorauslesen"
+      },
+      "window": {
+        "hint": "Wie weit vor dem Lesekopf das Fenster ausgeweitet wird: 5–600, Standard 45.",
+        "label": "Fenster (Sekunden)"
+      }
+    },
     "restart": {
       "banner": "Einige Änderungen werden erst nach einem Neustart wirksam.",
       "confirm": "Jetzt neu starten",
@@ -2415,6 +2646,24 @@
       "saving": "Änderungen werden gespeichert…",
       "unsaved": "Du hast ungespeicherte Änderungen."
     },
+    "search": {
+      "exclude": {
+        "hint": "Pro Zeile ein regulärer Ausdruck (nackter Ausdruck oder /ausdruck/flags). Passende Titel fallen aus den Ergebnissen. play.excludePatterns fällt auf diese Liste zurück.",
+        "label": "Ausschlussmuster"
+      },
+      "resolvers": {
+        "hint": "Abfragen bei TVmaze, Wikidata, Kitsu und Anime-Listen für Suche und Profile.",
+        "label": "Resolver für externe IDs"
+      },
+      "retrieval_agent": {
+        "hint": "Wird beim Herunterladen von NZBs gesendet; Standard SABnzbd/5.1.0.",
+        "label": "User-Agent für den NZB-Abruf"
+      },
+      "search_agent": {
+        "hint": "Wird bei Suchanfragen an Indexer gesendet.",
+        "label": "User-Agent für Indexer-Suchen"
+      }
+    },
     "secret": {
       "cannot_reveal": "Dieser Schlüssel kann nicht angezeigt werden",
       "copy_now": "Jetzt kopieren; nach dem Speichern wird er verborgen.",
@@ -2423,6 +2672,45 @@
       "reveal_failed": "Der Schlüssel konnte nicht angezeigt werden"
     },
     "title": "Einstellungen",
+    "watchtower": {
+      "auto_throughput": "Automatische Durchsatz-Staffelung",
+      "cap_keep": {
+        "label": "Bei Obergrenze behalten",
+        "newest": "Neueste",
+        "oldest": "Älteste"
+      },
+      "daily_budget": "Tägliches Budget für Auflösungen",
+      "enabled": "Watchtower aktiviert",
+      "grabs_per_resolve": "Grabs pro Auflösung",
+      "keepfresh_base": "Frischhalte-Basis (s)",
+      "keepfresh_max": "Frischhalte-Maximum (s)",
+      "max_per_series": "Maximale Episoden pro Serie (0 = alle)",
+      "min_grabs": "Mindest-Grabs",
+      "profile": {
+        "label": "Token des Suchprofils",
+        "placeholder": "leer = erstes Profil"
+      },
+      "ranking": {
+        "label": "Sortierung",
+        "largest": "Größte zuerst",
+        "watchdog": "Watchdog (Zustand zuerst)"
+      },
+      "recent_per_series": "Neueste Episoden pro Serie",
+      "scope": {
+        "all_aired": "Alle ausgestrahlten",
+        "label": "Umfang für Serien"
+      },
+      "season_bundle_fallback": "Einzel-Episoden, wenn ein Staffelpaket geparkt ist",
+      "season_bundles": "Staffelpakete für vollständige Staffeln",
+      "shortlist_depth": "Tiefe der Kandidatenliste",
+      "size_ceiling": "Höchstgröße (0 = keine)",
+      "size_floor": "Mindestgröße (Bytes)",
+      "sync_interval": "Synchronisationsintervall der Quellen (s)",
+      "unavailable_retry": "Wiederholung bei Nichtverfügbarkeit (s)",
+      "verbose_logging": "Ausführliches Protokoll",
+      "verify_samples": "Anzahl Prüfstichproben",
+      "verify_timeout": "Zeitlimit für die Prüfung (s)"
+    },
     "webdav": {
       "address": "Adresse",
       "address_copy": "Adresse kopieren",
