@@ -26,7 +26,7 @@ Providers are picked from a built-in catalog (`rust/providers/`, one TOML per pr
 
 Each provider has:
 
-- a **priority level** — providers with the same priority form one pool; the next level is tried only after the current level misses (cascade routing is always on, edited with a drag-and-drop priority editor in the UI)
+- a **priority level** — providers with the same priority form one pool; the next level is tried only after the current level misses (cascade routing is always on, edited with a drag-and-drop priority editor in the UI). A provider whose last 20 served workloads of a kind were all misses is asked last within its level for that workload for two minutes, so playback stops paying a round trip to a provider that never serves it
 - an optional **download speed limit**
 - optional **per-provider quotas** (hit limits per fixed UTC hour or rolling 24 h)
 

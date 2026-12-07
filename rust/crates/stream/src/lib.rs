@@ -44,6 +44,8 @@ const MIN_PREWARM_BYTES: u64 = 8 * 1024 * 1024;
 /// or sooner while it still waits for a response and the preferred provider has room.
 const HEDGE_FACTOR: u32 = 2;
 const MIN_HEDGE_DELAY: Duration = Duration::from_millis(500);
+/// How long a cold window's head gets to deliver its first byte before it is raced.
+const COLD_RACE_DELAY: Duration = Duration::from_millis(250);
 /// Fetch times kept for the median.
 const LATENCY_SAMPLES: usize = 32;
 /// How often a late head checks again for a later arrival or spare capacity.
@@ -484,6 +486,10 @@ pub struct SegmentReader {
     latencies: Vec<(Duration, u64)>,
     /// Arrival counter behind the second tuple field of `latencies`.
     latency_seq: u64,
+    /// The head a window that just opened (a seek or the first read) is waiting on:
+    /// its fetch is raced by a hedge before its first byte, so one slow body cannot
+    /// become the player's first byte. `None` once the race is armed or the head served.
+    cold: Option<usize>,
     /// Duplicate request racing a slow head fetch; unbudgeted.
     hedge: Option<JoinHandle<io::Result<(Bytes, bool)>>>,
     recheck: Option<Pin<Box<Sleep>>>,
@@ -550,6 +556,7 @@ impl SegmentReader {
             previous: None,
             latencies: Vec::with_capacity(LATENCY_SAMPLES),
             latency_seq: 0,
+            cold: None,
             hedge: None,
             recheck: None,
             trace: None,
@@ -840,6 +847,7 @@ impl SegmentReader {
         if index < self.head || index > self.next {
             self.abort_all();
             (self.head, self.next, self.consumed) = (index, index, 0);
+            self.cold = Some(index);
             self.note(Event::Window {
                 segment: segment_id(index),
             });
@@ -1200,7 +1208,14 @@ impl SegmentReader {
             .wait
             .as_ref()
             .is_some_and(|wait| matches!(wait.view().stage, Stage::Pipeline | Stage::Reply));
+        // The provider the head fetch is on, when it has connected to one: the cold
+        // window's race waits for it, so it races a body already on a connection.
+        let stuck = head.wait.as_ref().and_then(|wait| wait.view().provider);
+        // Bytes of the streamed body so far; the cold window's race stops at the first.
+        let received = head.partial.as_ref().map_or(usize::MAX, Partial::received);
         if let Poll::Ready(result) = Pin::new(&mut head.task).poll(cx) {
+            // The window's first head answered before a race could help.
+            self.cold = None;
             // Read-ahead that failed while nobody waited gets one fetch on demand.
             if first
                 && !self.strict
@@ -1248,16 +1263,21 @@ impl SegmentReader {
             }
             return Poll::Pending;
         }
+        let size = u32::try_from(self.seg_size(self.head)).unwrap_or(u32::MAX);
+        let can_hedge = self.client.can_hedge(size);
         let due = started + self.hedge_delay();
         // With nothing behind the head (end of file) there is no later arrival to wait for.
         let later =
             self.pending.len() == 1 || self.pending.iter().skip(1).any(|f| f.task.is_finished());
-        if now >= due
-            && (later
-                || (waiting_for_response
-                    && self
-                        .client
-                        .can_hedge(u32::try_from(self.seg_size(self.head)).unwrap_or(u32::MAX))))
+        // A cold window's head is raced once it is past a healthy provider's first-byte
+        // time and still has not delivered one: a slow body on a fresh offset must not
+        // become the player's first byte.
+        let cold_race = self.cold.is_some()
+            && stuck.is_some()
+            && received == 0
+            && now >= started + COLD_RACE_DELAY;
+        if (now >= due && (later || (waiting_for_response && can_hedge)))
+            || (cold_race && can_hedge)
         {
             let (client, layout, cache, hole, index) = (
                 Arc::clone(&self.client),
@@ -1266,12 +1286,18 @@ impl SegmentReader {
                 self.hole(self.head),
                 self.head,
             );
-            tracing::debug!(segment = index, "hedging slow segment");
+            tracing::debug!(
+                segment = index,
+                stuck,
+                cold = self.cold.is_some(),
+                "hedging slow segment"
+            );
             self.note(Event::Hedge {
                 segment: segment_id(index),
             });
             self.client.note_hedge(false);
             let probe = self.probe(index, None, true);
+            self.cold = None;
             self.hedge = Some(tokio::spawn(async move {
                 let source = Source::Hedge(cache.as_ref());
                 fetch(

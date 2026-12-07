@@ -1,6 +1,6 @@
 //! Per-provider request counters, cheap enough to keep on for every request.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -38,6 +38,14 @@ const OUTCOMES: usize = Outcome::ALL.len();
 const WORKLOADS: usize = Workload::ALL.len();
 /// One unexpected-reply warning per provider and reply code this often.
 const LOG_UNEXPECTED_EVERY: Duration = Duration::from_hours(1);
+/// Recent outcomes kept per provider, for the per-workload miss-rate demotion.
+const RECENT_OUTCOMES: usize = 64;
+/// A provider is demoted once this many of its newest outcomes of a workload are all
+/// misses; a hit anywhere among them keeps it in place.
+const MISS_DEMOTION_SAMPLES: usize = 20;
+/// How long a demotion lasts without new outcomes of that workload: a demoted provider
+/// gets no requests, so its window ages out and it is examined again.
+const MISS_DEMOTION_REEXAMINE: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
 pub(crate) struct Stats {
@@ -51,6 +59,8 @@ pub(crate) struct Stats {
     trips: AtomicU64,
     /// Last warning and warnings held back since, by reply code (`None`: malformed).
     unexpected: Mutex<HashMap<Option<u16>, (Instant, u64)>>,
+    /// The newest outcomes per workload, oldest first, for the miss-rate demotion.
+    recent: Mutex<VecDeque<(Instant, Workload, Outcome)>>,
 }
 
 impl Stats {
@@ -67,6 +77,72 @@ impl Stats {
             self.latency[w][bucket.min(LATENCY_BUCKETS - 1)].fetch_add(1, Ordering::Relaxed);
             self.latency_sum[w].fetch_add(micros, Ordering::Relaxed);
         }
+        self.remember(workload, outcome);
+    }
+
+    /// Keeps the newest outcomes per workload, oldest first, for the miss-rate demotion.
+    fn remember(&self, workload: Workload, outcome: Outcome) {
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.push_back((Instant::now(), workload, outcome));
+        while recent.len() > RECENT_OUTCOMES {
+            recent.pop_front();
+        }
+        drop(recent);
+    }
+
+    /// The workload's p95 request latency from the histogram buckets, `None` with no
+    /// samples. A bucket's boundary stands for everything in it.
+    pub(crate) fn latency_p95(&self, workload: Workload) -> Option<Duration> {
+        let w = workload as usize;
+        let total: u64 = self.latency[w]
+            .iter()
+            .map(|a| a.load(Ordering::Relaxed))
+            .sum();
+        if total == 0 {
+            return None;
+        }
+        let mut seen = 0_u64;
+        for (bucket, count) in self.latency[w].iter().enumerate() {
+            seen += count.load(Ordering::Relaxed);
+            if seen * 20 >= total * 19 {
+                let micros = 1_u64
+                    .checked_shl(u32::try_from(bucket).unwrap_or(0))
+                    .unwrap_or(u64::MAX);
+                return Some(Duration::from_micros(micros));
+            }
+        }
+        None
+    }
+
+    /// Whether the provider is demoted for `workload`: its newest of that workload are all misses, and the newest
+    /// is recent enough that the window still speaks for it.
+    pub(crate) fn all_missing(&self, workload: Workload) -> bool {
+        self.missing_streak(workload)
+            .is_some_and(|newest| newest.elapsed() < MISS_DEMOTION_REEXAMINE)
+    }
+
+    /// When the newest [`MISS_DEMOTION_SAMPLES`] outcomes of `workload` are all misses,
+    /// how recent the newest of them is; `None` when a delivery among them, or fewer
+    /// than that many outcomes of the workload, keeps the provider in place.
+    fn missing_streak(&self, workload: Workload) -> Option<Instant> {
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_workload: Vec<(Instant, Outcome)> = recent
+            .iter()
+            .rev()
+            .filter(|(_, of, _)| *of == workload)
+            .take(MISS_DEMOTION_SAMPLES)
+            .map(|(at, _, outcome)| (*at, *outcome))
+            .collect();
+        drop(recent);
+        let enough = of_workload.len() >= MISS_DEMOTION_SAMPLES;
+        let mut newest = None;
+        for (at, outcome) in of_workload {
+            if outcome != Outcome::NotFound {
+                return None;
+            }
+            newest = Some(at);
+        }
+        enough.then_some(newest?)
     }
 
     pub(crate) fn failed(&self, workload: Workload) {
@@ -270,6 +346,58 @@ mod tests {
         );
         let (_, _, workloads) = stats.snapshot();
         assert_eq!(workloads[Workload::Stream as usize].latency_sum, 1500);
+    }
+
+    #[test]
+    fn latency_p95_reads_the_histogram_buckets() {
+        let stats = Stats::default();
+        assert_eq!(stats.latency_p95(Workload::Stream), None);
+        for micros in [100, 150, 200, 250, 300, 10_000] {
+            stats.record(
+                Workload::Stream,
+                Outcome::Retrieved,
+                10,
+                Duration::from_micros(micros),
+            );
+        }
+        // The 95th percentile of six samples is the slowest one's bucket.
+        assert_eq!(
+            stats.latency_p95(Workload::Stream),
+            Some(Duration::from_micros(16_384))
+        );
+    }
+
+    #[test]
+    fn a_provider_is_demoted_only_on_a_recent_run_of_misses() {
+        let stats = Stats::default();
+        for _ in 0..MISS_DEMOTION_SAMPLES {
+            stats.record(
+                Workload::Stream,
+                Outcome::NotFound,
+                0,
+                Duration::from_millis(1),
+            );
+        }
+        assert!(stats.all_missing(Workload::Stream));
+        // One delivery anywhere among the recent outcomes keeps the provider in place.
+        stats.record(
+            Workload::Stream,
+            Outcome::Retrieved,
+            10,
+            Duration::from_millis(1),
+        );
+        assert!(!stats.all_missing(Workload::Stream));
+        // Other workloads' outcomes do not demote a stream read's order.
+        let fresh = Stats::default();
+        for _ in 0..MISS_DEMOTION_SAMPLES {
+            fresh.record(
+                Workload::Queue,
+                Outcome::NotFound,
+                0,
+                Duration::from_millis(1),
+            );
+        }
+        assert!(!fresh.all_missing(Workload::Stream));
     }
 
     #[test]
