@@ -18,7 +18,6 @@ export default defineConfig({
     ignore: [
       "src/api/client.ts",
       "src/api/fork.ts",
-      "src/api/notifications.ts",
       "src/api/schema.d.ts",
       "src/components/ui/alert-dialog.tsx",
       "src/components/ui/alert.tsx",
@@ -50,7 +49,6 @@ export default defineConfig({
       "src/live.ts",
       "src/pages/arr.tsx",
       "src/pages/fork-settings.tsx",
-      "src/pages/notifications.tsx",
       "src/pages/performance.tsx",
       "src/pages/provider-sheet.tsx",
       "src/pages/provider-test-dialog.tsx",

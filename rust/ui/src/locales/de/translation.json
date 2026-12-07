@@ -311,6 +311,7 @@
       "previous": "Zurück"
     },
     "remove": "Entfernen",
+    "save": "Speichern",
     "save_changes": "Änderungen speichern",
     "selection": {
       "clear": "Auswahl aufheben",
@@ -1234,6 +1235,78 @@
       "start": "Fensterbeginn",
       "to": "bis"
     }
+  },
+  "notifications": {
+    "add": "Webhook hinzufügen",
+    "all_events": "Alle Ereignisse",
+    "column": {
+      "events": "Ereignisse",
+      "format": "Format",
+      "last_delivery": "Letzte Zustellung",
+      "webhook": "Webhook"
+    },
+    "delete": {
+      "confirm": "Entfernen",
+      "message": "Er erhält sofort keine Ereignisse mehr. Sein Zustellverlauf bleibt erhalten.",
+      "title": "Diesen Webhook entfernen?"
+    },
+    "delete_webhook": "Webhook löschen",
+    "delivered": "zugestellt",
+    "dialog": {
+      "description": "Wohin und wann dieser Endpunkt aufgerufen wird.",
+      "edit": "{{name}} bearbeiten"
+    },
+    "edit": "Bearbeiten",
+    "empty": {
+      "body": "Füge einen Webhook hinzu, um benachrichtigt zu werden, wenn eine Reparatur fehlschlägt, eine Integritätsprüfung Schäden findet, Watchtower etwas findet oder ein Import fehlschlägt.",
+      "title": "Noch keine Webhooks"
+    },
+    "enable": "{{name}} aktivieren",
+    "enable_unnamed": "Diesen Webhook aktivieren",
+    "enabled": "Aktiviert",
+    "error": {
+      "url_required": "Gib die URL des Endpunkts ein"
+    },
+    "event": {
+      "health_failed": "Integritätsprüfung fehlgeschlagen",
+      "health_repaired": "Datei repariert",
+      "import_failed": "Import fehlgeschlagen",
+      "par2_failed": "PAR2-Reparatur fehlgeschlagen",
+      "par2_succeeded": "PAR2-Reparatur erfolgreich",
+      "provider_unreachable": "Anbieter nicht erreichbar",
+      "takedown": "Takedown erkannt",
+      "watchtower_found": "Watchtower hat ein Release gefunden",
+      "watchtower_grab_failed": "Watchtower konnte kein Release holen"
+    },
+    "failed": "fehlgeschlagen",
+    "field": {
+      "events": "Ereignisse (keine Auswahl = alle)",
+      "format": "Format",
+      "name": "Name",
+      "secret": "Geheimnis (optional)",
+      "url": "URL"
+    },
+    "format": {
+      "generic_hint": "Jeder Webhook-Empfänger: {event, title, message, timestamp, item?}",
+      "gotify_hint": "Die Nachrichten-URL eines Gotify-Servers, einschließlich seines App-Tokens",
+      "ntfy_hint": "Die Topic-URL eines ntfy-Servers; das Geheimnis wird zum Zugriffstoken"
+    },
+    "intro": "Webhooks werden über Ereignisse aus Integritätsprüfung, Reparatur, Watchtower und Import benachrichtigt. Die Zustellung erfolgt nach bestem Bemühen und blockiert nie Importe oder Wiedergabe. URLs auf lokale oder private Adressen brauchen zuerst <setting>Netzwerk → NZBs von lokalen Adressen holen</setting>; Link-Local- und Cloud-Metadata-Adressen werden immer abgelehnt.",
+    "never_sent": "nie gesendet",
+    "placeholder": {
+      "name": "Gotify auf dem NAS",
+      "secret": "Signatur-Geheimnis / Zugriffstoken"
+    },
+    "secret_hint": "Generische Webhooks signieren den Inhalt als <code>X-Signature: sha256=HMAC</code>; ntfy sendet es als Bearer-Token. Es ist nie in Nutzdaten oder Protokollen enthalten.",
+    "send_test": "Testbenachrichtigung senden",
+    "toast": {
+      "delivered": "Testbenachrichtigung zugestellt",
+      "removed": "Entfernt",
+      "saved": "Gespeichert",
+      "test_failed": "Test fehlgeschlagen: {{error}}",
+      "test_failed_unknown": "Test fehlgeschlagen. Der Server hat keinen Grund genannt."
+    },
+    "unnamed": "Unbenannter Webhook"
   },
   "overview": {
     "activity": {
