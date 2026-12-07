@@ -32,6 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::SeekFrom;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -94,6 +95,61 @@ const PRIORITY_FORCE: i16 = 2;
 /// SAB post-processing `None` (v1 `QueueItem.PostProcessingOption.None`).
 const POST_PROCESSING_NONE: i16 = 0;
 
+/// How one direct-play request ended, for `infinidysk_play_direct_total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayOutcome {
+    /// The body was served, `200` or `206`.
+    Streamed,
+    /// A `HEAD` request answered with the headers only.
+    Head,
+    /// Nothing could be read from the release, so the client got a retryable `503`.
+    Unservable,
+    /// The requested range starts past the end, so the client got a `416`.
+    RangeUnsatisfiable,
+}
+
+impl PlayOutcome {
+    pub const ALL: [Self; 4] = [
+        Self::Streamed,
+        Self::Head,
+        Self::Unservable,
+        Self::RangeUnsatisfiable,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Streamed => "streamed",
+            Self::Head => "head",
+            Self::Unservable => "unservable",
+            Self::RangeUnsatisfiable => "range_unsatisfiable",
+        }
+    }
+}
+
+/// Direct-play requests by outcome, read by the metrics sampler.
+#[derive(Debug, Default)]
+pub struct PlayCounters {
+    counts: [AtomicU64; PlayOutcome::ALL.len()],
+}
+
+impl PlayCounters {
+    fn record(&self, outcome: PlayOutcome) {
+        self.counts[outcome as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `(outcome label, count)` per outcome since process start.
+    #[must_use]
+    pub fn counts(&self) -> [(&'static str, u64); PlayOutcome::ALL.len()] {
+        PlayOutcome::ALL.map(|outcome| {
+            (
+                outcome.label(),
+                self.counts[outcome as usize].load(Ordering::Relaxed),
+            )
+        })
+    }
+}
+
 /// Shared state for the play routes.
 pub struct Play {
     pub ctx: Arc<dyn ForkContext>,
@@ -104,6 +160,8 @@ pub struct Play {
     pub vfs: Arc<Vfs>,
     /// Watchtower service for `TryWarmCacheAsync`; `None` in tests without one.
     pub watchtower: Option<Arc<Watchtower>>,
+    /// How many direct-play requests ended, by outcome; also read by the metrics sampler.
+    pub counters: Arc<PlayCounters>,
     /// Play-owned queue items and when a click last touched them (orphan cleanup).
     last_seen: Mutex<HashMap<JobId, Timestamp>>,
     /// In-flight leader leases per content group (v1 `PlayResolutionCoalescer`, simplified).
@@ -121,6 +179,7 @@ pub fn build(
     db: Db,
     vfs: Arc<Vfs>,
     watchtower: Option<Arc<Watchtower>>,
+    counters: Arc<PlayCounters>,
 ) -> Arc<Play> {
     Arc::new(Play {
         ctx,
@@ -129,6 +188,7 @@ pub fn build(
         db,
         vfs,
         watchtower,
+        counters,
         last_seen: Mutex::new(HashMap::new()),
         coalescer: Mutex::new(HashMap::new()),
         failover: OnceLock::new(),
@@ -2391,7 +2451,39 @@ async fn stream_direct(
         HeaderValue::from_static(infinidysk_webdav::content_type(&name)),
     );
     out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    let (status, start, end) = match infinidysk_webdav::range(req.headers, size) {
+    // A player that reconnects or resumes validates the entity it saw before. The
+    // validator is the content hash of the segments the stream reads, the same key the
+    // geometry cache uses, so a player may keep it across seeks and reconnects while a
+    // failover swap onto another release changes it with the bytes (#387).
+    let etag = geometry_key
+        .as_deref()
+        .and_then(|key| HeaderValue::try_from(format!("\"{key}\"")).ok());
+    if let Some(etag) = &etag {
+        out.insert(header::ETAG, etag.clone());
+    }
+    // The release's own date is the closest thing to a representation date it has; a
+    // release without one gets no `Last-Modified` rather than an invented one.
+    let modified = pv
+        .candidate
+        .usenet_date
+        .or(pv.candidate.posted)
+        .and_then(|at| HeaderValue::try_from(search::rfc1123(at)).ok());
+    if let Some(modified) = &modified {
+        out.insert(header::LAST_MODIFIED, modified.clone());
+    }
+    if let Ok(disposition) = HeaderValue::try_from(content_disposition(&pv.candidate.title, &name))
+    {
+        out.insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    // A validator that no longer matches means the client asked for a resume of bytes
+    // this response does not continue: the Range is ignored and the whole file served
+    // (RFC 9110 §13.1.5) instead of handing it a slice of another entity.
+    let requested = if if_range_holds(req.headers, etag.as_ref(), modified.as_ref()) {
+        infinidysk_webdav::range(req.headers, size)
+    } else {
+        Ok(None)
+    };
+    let (status, start, end) = match requested {
         Ok(None) => (StatusCode::OK, 0, size),
         Ok(Some((start, end))) => {
             if let Ok(value) = HeaderValue::try_from(format!("bytes {start}-{}/{size}", end - 1)) {
@@ -2403,6 +2495,7 @@ async fn stream_direct(
             if let Ok(value) = HeaderValue::try_from(format!("bytes */{size}")) {
                 out.insert(header::CONTENT_RANGE, value);
             }
+            state.counters.record(PlayOutcome::RangeUnsatisfiable);
             close_session(&session);
             return Some((StatusCode::RANGE_NOT_SATISFIABLE, out).into_response());
         }
@@ -2410,6 +2503,7 @@ async fn stream_direct(
     let remaining = end - start;
     out.insert(header::CONTENT_LENGTH, HeaderValue::from(remaining));
     if req.head {
+        state.counters.record(PlayOutcome::Head);
         close_session(&session);
         return Some((status, out).into_response());
     }
@@ -2424,6 +2518,7 @@ async fn stream_direct(
         // The streamable file has size > 0, so an immediate EOF means nothing could be
         // served: same retryable 503 as a failed read, never the zero-filled buffer.
         Ok(0) | Err(_) => {
+            state.counters.record(PlayOutcome::Unservable);
             close_session(&session);
             return Some(
                 (
@@ -2444,7 +2539,69 @@ async fn stream_direct(
     let idle_timeout = (idle_secs > 0).then(|| Duration::from_secs(idle_secs));
     let body =
         infinidysk_webdav::idle_guarded_body(stream, session, state.vfs.sessions(), idle_timeout);
+    state.counters.record(PlayOutcome::Streamed);
     Some((status, out, body).into_response())
+}
+
+/// Whether the request's `If-Range` validator matches the entity this response would
+/// serve. Without the header a client may always range; a mismatching one makes the
+/// server ignore the Range and send the whole file (RFC 9110 §13.1.5).
+fn if_range_holds(
+    headers: &HeaderMap,
+    etag: Option<&HeaderValue>,
+    modified: Option<&HeaderValue>,
+) -> bool {
+    let Some(validator) = headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let validator = validator.trim();
+    if validator.starts_with('"') || validator.starts_with("W/") {
+        return etag.is_some_and(|etag| etag.as_bytes() == validator.as_bytes());
+    }
+    modified.is_some_and(|modified| modified.as_bytes() == validator.as_bytes())
+}
+
+/// RFC 5987 `attr-char`: what an `ext-value` may carry unescaped.
+const ATTR_CHAR: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'!')
+    .remove(b'#')
+    .remove(b'$')
+    .remove(b'&')
+    .remove(b'+')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'^')
+    .remove(b'_')
+    .remove(b'`')
+    .remove(b'|')
+    .remove(b'~');
+
+/// `Content-Disposition: inline` for the streamed release: its readable title with the
+/// streamed member's extension, an ASCII name for clients without RFC 6266 support and
+/// the UTF-8 name for the rest.
+fn content_disposition(title: &str, member: &str) -> String {
+    let mut name = search::sanitize_file_name(title);
+    if let Some((_, extension)) = member.rsplit_once('.')
+        && !extension.is_empty()
+        && !name
+            .to_lowercase()
+            .ends_with(&format!(".{}", extension.to_lowercase()))
+    {
+        name.push('.');
+        name.push_str(extension);
+    }
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded = percent_encoding::utf8_percent_encode(&name, ATTR_CHAR);
+    format!("inline; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
 
 /// Total size the NZB declares for its segments (sum of per-segment `bytes`).
@@ -3209,6 +3366,78 @@ mod tests {
     use super::*;
     use infinidysk_core::{ByteRange, FilePart, ItemId, MultipartFile};
     use infinidysk_profiles::cache::Candidate;
+
+    #[test]
+    fn content_disposition_names_the_release_with_the_member_extension() {
+        assert_eq!(
+            content_disposition("Show.S01E01.1080p", "obfuscated"),
+            "inline; filename=\"Show.S01E01.1080p\"; filename*=UTF-8''Show.S01E01.1080p"
+        );
+        assert_eq!(
+            content_disposition("Show.S01E01.1080p", "xyz.mkv"),
+            "inline; filename=\"Show.S01E01.1080p.mkv\"; \
+             filename*=UTF-8''Show.S01E01.1080p.mkv"
+        );
+        // An extension the title already carries is not repeated, a title character no
+        // header may carry is sanitised away, and the non-ASCII one gets the ASCII
+        // fallback plus the UTF-8 name.
+        assert_eq!(
+            content_disposition("Re\u{00fc}cke \"x\".mp4", "abc.MP4"),
+            "inline; filename=\"Re_cke _x_.mp4\"; \
+             filename*=UTF-8''Re%C3%BCcke%20_x_.mp4"
+        );
+    }
+
+    #[test]
+    fn if_range_holds_only_for_the_served_entity() {
+        let etag = HeaderValue::from_static("\"abc\"");
+        let modified = HeaderValue::from_static("Thu, 01 Jan 2026 00:00:00 GMT");
+        let holds = |value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::IF_RANGE, HeaderValue::from_static(value));
+            if_range_holds(&headers, Some(&etag), Some(&modified))
+        };
+        assert!(
+            if_range_holds(&HeaderMap::new(), Some(&etag), Some(&modified)),
+            "a request without If-Range may range"
+        );
+        assert!(holds("\"abc\""), "the served entity continues the range");
+        assert!(!holds("\"other\""), "another entity must not be continued");
+        assert!(!holds("W/\"abc\""), "a weak validator never matches");
+        assert!(
+            holds("Thu, 01 Jan 2026 00:00:00 GMT"),
+            "a matching date continues the range"
+        );
+        assert!(
+            !holds("Fri, 02 Jan 2026 00:00:00 GMT"),
+            "an older date does not"
+        );
+    }
+
+    #[test]
+    fn play_outcomes_are_counted_per_label() {
+        let counters = PlayCounters::default();
+        assert_eq!(
+            counters.counts(),
+            [
+                ("streamed", 0),
+                ("head", 0),
+                ("unservable", 0),
+                ("range_unsatisfiable", 0)
+            ]
+        );
+        counters.record(PlayOutcome::Streamed);
+        counters.record(PlayOutcome::RangeUnsatisfiable);
+        assert_eq!(
+            counters.counts(),
+            [
+                ("streamed", 1),
+                ("head", 0),
+                ("unservable", 0),
+                ("range_unsatisfiable", 1)
+            ]
+        );
+    }
 
     #[test]
     fn archive_geometry_key_hashes_the_segments_covering_the_member() {

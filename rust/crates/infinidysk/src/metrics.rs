@@ -78,6 +78,8 @@ pub struct Sources {
     pub health: Arc<Health>,
     pub cache: Arc<Cache>,
     pub maintenance: Arc<crate::maintenance::Tracker>,
+    /// Direct-play outcomes, shared with the play routes (#387).
+    pub play: Arc<infinidysk_forkapi::play::PlayCounters>,
     /// FUSE mount state: the kernel's limits while mounted.
     pub mount: watch::Receiver<Result<Kernel, String>>,
 }
@@ -1962,6 +1964,11 @@ impl Metrics {
         ] {
             let _ = writeln!(out, "infinidysk_cache_hits_total{{tier=\"{tier}\"}} {n}");
         }
+        let (hits, misses, stores) = self.sources.vfs.geometry().stats().counts();
+        geometry_cache(
+            &mut out,
+            &[("hit", hits), ("miss", misses), ("store", stores)],
+        );
         let q = self.sources.queue.stats();
         let h = self.sources.health.stats();
         for (name, help, value) in [
@@ -2013,8 +2020,43 @@ impl Metrics {
                 "infinidysk_health_checks_total{{result=\"{result}\"}} {n}"
             );
         }
+        direct_play(&mut out, &self.sources.play.counts());
         hot_path(&mut out, &self.state().hot);
         out
+    }
+}
+
+/// `infinidysk_geometry_cache_total`: healed-geometry cache lookups by result.
+fn geometry_cache(out: &mut String, counts: &[(&str, u64)]) {
+    family(
+        out,
+        "geometry_cache_total",
+        "counter",
+        "Healed-geometry cache lookups by result: a live entry served, no entry (absent or \
+         expired), or a quorum measurement stored.",
+    );
+    for (result, n) in counts {
+        let _ = writeln!(
+            out,
+            "infinidysk_geometry_cache_total{{result=\"{result}\"}} {n}"
+        );
+    }
+}
+
+/// `infinidysk_play_direct_total`: direct-play responses by outcome.
+fn direct_play(out: &mut String, counts: &[(&str, u64)]) {
+    family(
+        out,
+        "play_direct_total",
+        "counter",
+        "Direct-play responses by outcome: a served body, a HEAD, a retryable 503 when \
+         nothing could be read, and a 416 for a range past the end.",
+    );
+    for (outcome, n) in counts {
+        let _ = writeln!(
+            out,
+            "infinidysk_play_direct_total{{outcome=\"{outcome}\"}} {n}"
+        );
     }
 }
 
@@ -3497,6 +3539,24 @@ mod tests {
             }
         }
         true
+    }
+
+    #[test]
+    fn play_and_geometry_counters_parse_with_their_labels() {
+        let mut out = String::new();
+        direct_play(&mut out, &[("streamed", 3), ("head", 1), ("unservable", 0)]);
+        geometry_cache(&mut out, &[("hit", 4), ("miss", 1), ("store", 2)]);
+        for line in out.lines() {
+            assert!(valid_exposition_line(line), "bad exposition line: {line:?}");
+        }
+        assert!(
+            out.contains("infinidysk_play_direct_total{outcome=\"streamed\"} 3"),
+            "{out}"
+        );
+        assert!(
+            out.contains("infinidysk_geometry_cache_total{result=\"miss\"} 1"),
+            "{out}"
+        );
     }
 
     #[test]

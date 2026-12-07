@@ -45,6 +45,7 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 | `infinidysk_inflight_reads` | gauge | `delivery` | Open reads per delivery (from the 2 s sampler) |
 | `infinidysk_read_latency_seconds` | histogram | `delivery` | First-byte wait of finished reads (click-to-play), with `_bucket`, `_sum`, `_count` |
 | `infinidysk_read_permit_wait_seconds` | histogram | `delivery` | Time a finished read's fetches spent waiting for a download permit behind other readers' bulk, with `_bucket`, `_sum`, `_count` |
+| `infinidysk_play_direct_total` | counter | `outcome` (`streamed`, `head`, `unservable`, `range_unsatisfiable`) | Direct-play responses by how they ended: a served body (200/206), a `HEAD`, a retryable 503 when nothing could be read, a 416 for a range past the end |
 
 ### Segments and the cache
 
@@ -56,6 +57,7 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 | `infinidysk_cache_misses_total` | counter | — | Segments fetched from providers |
 | `infinidysk_cache_bytes_served_total` | counter | — | Bytes served from the cache |
 | `infinidysk_disk_cache_bytes` | gauge | `state` (`used`, `pinned`) | Bytes the disk cache tier holds; only present while the disk tier runs. `pinned` are entries kept on disk via "keep on disk" |
+| `infinidysk_geometry_cache_total` | counter | `result` (`hit`, `miss`, `store`) | Healed-geometry cache lookups: a live entry served, no entry (absent or expired), or a quorum measurement stored |
 
 ### Providers
 
@@ -117,6 +119,19 @@ sum(rate(infinidysk_segment_requests_total{outcome="hit"}[5m]))
   / sum(rate(infinidysk_segment_requests_total[5m]))
 ```
 
+Direct-play health (the acceptance signals of the geometry pre-heal, #358/#362): first-byte
+wait on the play URL, the share of opens that started from a healed geometry, and how
+often a play response could not serve a body at all:
+
+```promql
+histogram_quantile(0.95, sum by (le) (rate(infinidysk_read_latency_seconds_bucket{delivery="play"}[5m])))
+
+sum(rate(infinidysk_geometry_cache_total{result="hit"}[5m]))
+  / sum(rate(infinidysk_geometry_cache_total{result="hit"}[5m]) + rate(infinidysk_geometry_cache_total{result="miss"}[5m]))
+
+sum by (outcome) (rate(infinidysk_play_direct_total[5m]))
+```
+
 Hedge activity (how often slow segments get raced, and how often the race wins):
 
 ```promql
@@ -141,3 +156,8 @@ infinidysk_disk_cache_bytes{state="pinned"}   # kept on disk via "keep on disk"
   permit queue serves it before other connections' read-ahead bulk; waits spent gating
   land in `read_permit_wait_seconds`.
 - When the disk cache tier is off, `infinidysk_disk_cache_bytes` is absent rather than 0.
+- `geometry_cache_total` counts every lookup of the healed-geometry cache, so watchtower's
+  background pre-measurement shows up as a `store` before the player's open counts a `hit`:
+  it measures how often a direct play could start healed, not only what the play route did.
+- `play_direct_total` counts play responses, not clicks: a player that probes a URL with
+  `HEAD` and then streams produces one `head` and one `streamed`.

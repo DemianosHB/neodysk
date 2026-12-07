@@ -247,6 +247,7 @@ async fn build_app_with_preflight(
         db.clone(),
         vfs,
         None,
+        Arc::new(play::PlayCounters::default()),
     );
     (
         play::router(Arc::clone(&play)),
@@ -1802,6 +1803,105 @@ async fn play_direct_range_responses_carry_content_range_and_416() {
     assert_eq!(
         r.headers.get(header::CONTENT_RANGE).unwrap(),
         &format!("bytes */{}", data.len())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_direct_carries_a_validator_and_resumes_only_for_the_same_entity() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 10;
+    let corpus = Corpus::generate(53, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel6", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let mut release = candidate(
+        "<release-name>",
+        &format!("http://{nzb_addr}/rel6.nzb"),
+        i64::try_from(data.len()).unwrap(),
+    );
+    release.usenet_date = Some("2026-01-02T03:04:05Z".parse().unwrap());
+    let tokens = play.search.service.cache().add_group(
+        vec![release],
+        "movie",
+        "tok",
+        "tt559",
+        Timestamp::now(),
+    );
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+
+    let r = send(&app, "GET", &url, &[]).await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let etag = r
+        .headers
+        .get(header::ETAG)
+        .expect("no ETag")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(etag.len(), 66, "a quoted sha-256 hex digest: {etag}");
+    assert!(
+        etag.starts_with('"')
+            && etag.ends_with('"')
+            && etag[1..65].chars().all(|c| c.is_ascii_hexdigit()),
+        "{etag}"
+    );
+    assert_eq!(
+        r.headers.get(header::LAST_MODIFIED).unwrap(),
+        "Fri, 02 Jan 2026 03:04:05 GMT"
+    );
+    let disposition = r
+        .headers
+        .get(header::CONTENT_DISPOSITION)
+        .expect("no Content-Disposition")
+        .to_str()
+        .unwrap();
+    assert!(
+        disposition.starts_with("inline; filename=\""),
+        "{disposition}"
+    );
+    assert!(disposition.contains(".mkv"), "{disposition}");
+    assert!(disposition.contains("filename*=UTF-8''"), "{disposition}");
+
+    // A range with the served entity's validator continues that entity.
+    let r = send(
+        &app,
+        "GET",
+        &url,
+        &[("range", "bytes=10-19"), ("if-range", &etag)],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::PARTIAL_CONTENT, "{}", r.text());
+    assert_eq!(r.body, data[10..20].to_vec());
+
+    // A validator for another entity must not continue: the whole file is served.
+    let r = send(
+        &app,
+        "GET",
+        &url,
+        &[("range", "bytes=10-19"), ("if-range", "\"stale\"")],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert!(r.headers.get(header::CONTENT_RANGE).is_none());
+    assert_eq!(r.body, data);
+
+    assert_eq!(
+        play.counters.counts(),
+        [
+            ("streamed", 3),
+            ("head", 0),
+            ("unservable", 0),
+            ("range_unsatisfiable", 0)
+        ]
     );
 }
 

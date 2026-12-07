@@ -2,6 +2,7 @@
 //! (direct play's adhoc item) starts healed instead of re-paying the quorum walk (#358).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -52,6 +53,28 @@ impl HealedGeometry {
     }
 }
 
+/// Lookups and writes of a [`GeometryCache`] since process start, read by the metrics
+/// sampler: `hit` served a live entry, `miss` found none (absent or expired), `store`
+/// wrote a quorum measurement.
+#[derive(Debug, Default)]
+pub struct GeometryStats {
+    hits: AtomicU64,
+    misses: AtomicU64,
+    stores: AtomicU64,
+}
+
+impl GeometryStats {
+    /// `(hits, misses, stores)` since process start.
+    #[must_use]
+    pub fn counts(&self) -> (u64, u64, u64) {
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+            self.stores.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// Process-wide cache of healed geometry, keyed by a file's content hash (the NZB's
 /// segment ids of that file). Entries expire after `ttl`; the cap evicts the
 /// soonest-expiring entry first.
@@ -59,6 +82,7 @@ impl HealedGeometry {
 pub struct GeometryCache {
     ttl: Mutex<Duration>,
     entries: Mutex<HashMap<String, Entry>>,
+    stats: GeometryStats,
 }
 
 #[derive(Debug)]
@@ -73,7 +97,14 @@ impl GeometryCache {
         Self {
             ttl: Mutex::new(ttl),
             entries: Mutex::default(),
+            stats: GeometryStats::default(),
         }
+    }
+
+    /// The cache's lookup counters, for `infinidysk_geometry_cache_total`.
+    #[must_use]
+    pub fn stats(&self) -> &GeometryStats {
+        &self.stats
     }
 
     /// Later stores expire after `ttl`; entries already cached keep their expiry.
@@ -83,15 +114,24 @@ impl GeometryCache {
 
     #[must_use]
     pub fn get(&self, key: &str) -> Option<HealedGeometry> {
-        let mut entries = self.lock_entries();
-        match entries.get(key) {
-            Some(entry) if Instant::now() <= entry.expires_at => Some(entry.geometry),
-            Some(_) => {
-                entries.remove(key);
-                None
+        let geometry = {
+            let mut entries = self.lock_entries();
+            match entries.get(key) {
+                Some(entry) if Instant::now() <= entry.expires_at => Some(entry.geometry),
+                Some(_) => {
+                    entries.remove(key);
+                    None
+                }
+                None => None,
             }
-            None => None,
-        }
+        };
+        let counter = if geometry.is_some() {
+            &self.stats.hits
+        } else {
+            &self.stats.misses
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        geometry
     }
 
     pub fn store(&self, key: &str, geometry: HealedGeometry) {
@@ -116,6 +156,8 @@ impl GeometryCache {
                 expires_at: now + ttl,
             },
         );
+        drop(entries);
+        self.stats.stores.fetch_add(1, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -170,6 +212,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn hits_misses_and_stores_are_counted() {
+        let cache = GeometryCache::new(Duration::from_secs(60));
+        let geometry = HealedGeometry {
+            part_len: 1000,
+            file_size: 10_000,
+            segments: 10,
+        };
+        assert_eq!(cache.stats().counts(), (0, 0, 0));
+        assert_eq!(cache.get("a"), None, "an unknown file is a miss");
+        cache.store("a", geometry);
+        assert_eq!(cache.get("a"), Some(geometry));
+        assert_eq!(cache.stats().counts(), (1, 1, 1));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn entries_expire_and_the_cap_evicts_the_soonest_expiring() {
         let cache = GeometryCache::new(Duration::from_secs(60));
@@ -183,6 +240,11 @@ mod tests {
 
         tokio::time::advance(Duration::from_secs(61)).await;
         assert_eq!(cache.get("a"), None, "expired entries are not served");
+        assert_eq!(
+            cache.stats().counts(),
+            (1, 1, 1),
+            "the expired lookup counts as a miss, not a hit"
+        );
 
         for i in 0..MAX_ENTRIES {
             cache.store(&format!("k{i}"), geometry);

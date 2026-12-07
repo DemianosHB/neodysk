@@ -1674,6 +1674,7 @@ dependencies = [
  "infinidysk-vfs",
  "infinidysk-webdav",
  "jiff 1.1.0",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

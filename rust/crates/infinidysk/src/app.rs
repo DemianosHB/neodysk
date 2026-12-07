@@ -592,6 +592,7 @@ pub async fn serve(
         Arc::clone(&unread),
         Arc::clone(vfs.sessions()),
     );
+    let play_counters = Arc::new(infinidysk_forkapi::play::PlayCounters::default());
     let metrics = Arc::new(Metrics::new(
         &boot.metrics_path,
         Sources {
@@ -601,6 +602,7 @@ pub async fn serve(
             health: Arc::clone(&health),
             cache: Arc::clone(&cache),
             maintenance: Arc::clone(&maintenance_live),
+            play: Arc::clone(&play_counters),
             mount: mount_rx.clone(),
         },
         Arc::clone(&unread),
@@ -778,6 +780,7 @@ pub async fn serve(
         db.clone(),
         Arc::clone(&vfs),
         Some(Arc::clone(&watchtower)),
+        play_counters,
     );
     // Mid-stream release failover (#61): watches playback damage for open streams.
     let failover =
