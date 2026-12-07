@@ -850,9 +850,14 @@ impl Pool {
         loop {
             let admitted = tokio::time::Instant::now();
             let deadline = stream.then(|| admitted + budget);
+            // A fetch whose reader is blocked on it outranks read-ahead bulk in the
+            // permit queue (#386); its wait lands on the read's metrics.
+            let progress = tag.progress.as_ref();
+            let gating = progress.map(|progress| Arc::clone(&progress.gating));
             let acquire = self.downloads.acquire(
                 stream,
                 self.weight(tag.probe.as_ref().map(|probe| probe.size)),
+                gating,
             );
             let download = match deadline {
                 Some(deadline) => tokio::time::timeout_at(deadline, acquire)
@@ -861,6 +866,9 @@ impl Pool {
                 None => acquire.await,
             }
             .ok_or(Failure::Request(Error::Closed))?;
+            if let Some(watch) = progress.and_then(|progress| progress.watch.as_ref()) {
+                watch.wait_permit(admitted.elapsed());
+            }
             let held = Held::count(tag.probe.as_ref(), &download);
             tag.step(Step::Permitted { provider });
             let (tx, load, ahead, connection) = self.worker(stream, tag.fresh, deadline).await?;

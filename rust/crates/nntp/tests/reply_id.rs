@@ -69,6 +69,8 @@ async fn a_body_naming_another_article_fails_before_any_byte_is_published() {
     let progress = Progress {
         tx,
         wanted: Arc::new(AtomicBool::new(true)),
+        gating: Arc::new(AtomicBool::new(false)),
+        watch: None,
     };
     let mut replied = false;
     let result = conn

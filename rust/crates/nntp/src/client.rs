@@ -1668,7 +1668,7 @@ mod tests {
             .await
             .unwrap();
         let downloads = Downloads::new(1);
-        let held = downloads.acquire(false, 1).await;
+        let held = downloads.acquire(false, 1, None).await;
         let mut provider = provider(&server, &downloads);
         provider.pool = provider.pool.with_stream_wait(Duration::from_millis(100));
         let client = Client::new([provider]);
@@ -1754,7 +1754,7 @@ mod tests {
         .await
         .unwrap();
         let downloads = Downloads::new(1);
-        let held = downloads.acquire(false, 1).await;
+        let held = downloads.acquire(false, 1, None).await;
         let client = Client::new([timed(
             &slow,
             &downloads,
