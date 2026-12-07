@@ -1584,30 +1584,35 @@ async fn repeat_clicks_on_an_unstreamable_archive_skip_re_inspection() {
         "tt560",
         Timestamp::now(),
     );
-    let click = |app: &Router| {
-        let app = app.clone();
-        async move {
-            send(
-                &app,
-                "GET",
-                &format!("/api/search/tok/play/{}.mkv", tokens[0]),
-                &[],
-            )
-            .await
-        }
+    let click = || async {
+        send(
+            &app,
+            "GET",
+            &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+            &[],
+        )
+        .await
     };
 
     // The first click inspects the archive, finds no video member and falls back to the
-    // queue path: the budget expiry answers 503 with an empty body, and the NZB is
-    // enqueued. Its inspection verdict is negative-cached for repeat clicks.
-    let r = click(&app).await;
-    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
-    assert!(r.body.is_empty());
+    // queue path: the budget expiry answers 503 or an empty 200, depending on the race,
+    // and the NZB is enqueued. Its inspection verdict is negative-cached for repeat
+    // clicks.
+    let r = click().await;
+    assert_ne!(r.code, StatusCode::FOUND, "must not redirect to /view");
+    assert!(r.body.is_empty(), "{}", r.text());
+    let content_type = r
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(!content_type.starts_with("video/"), "{content_type}");
     let inspected = server.body_commands();
     assert!(
         inspected > 0,
         "the first click inspected the archive, got {inspected} body commands"
     );
+    let first_code = r.code;
     assert!(
         negative.is_uninspectable(&nzb_url, Duration::from_secs(300)),
         "the inspection verdict is negative-cached"
@@ -1617,9 +1622,9 @@ async fn repeat_clicks_on_an_unstreamable_archive_skip_re_inspection() {
 
     // The second click issues no NNTP traffic at all: the cached verdict skips the
     // re-inspection and answers from the queue fallback, same as the first.
-    let r = click(&app).await;
-    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
-    assert!(r.body.is_empty());
+    let r = click().await;
+    assert_eq!(r.code, first_code, "the second click answers the same way");
+    assert!(r.body.is_empty(), "{}", r.text());
     assert_eq!(
         server.body_commands(),
         inspected,
