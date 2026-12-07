@@ -1959,6 +1959,28 @@
       "queued_again": "Erneut eingereiht"
     }
   },
+  "search": {
+    "aria": "Indexer durchsuchen",
+    "description": "Deine eingerichteten Indexer abfragen und eine NZB einreihen",
+    "empty": {
+      "body": "Gib oben eine Suche ein, um deine eingerichteten Newznab-Indexer zu durchsuchen. Richte sie unter Einstellungen → Indexer ein.",
+      "title": "Noch nichts gesucht"
+    },
+    "indexer": {
+      "failed": "{{name}}: fehlgeschlagen ({{time}})",
+      "results_one": "{{name}}: {{count, number}} Treffer ({{time}})",
+      "results_other": "{{name}}: {{count, number}} Treffer ({{time}})"
+    },
+    "no_results": "Keine Treffer für „{{query}}“",
+    "placeholder": "Indexer durchsuchen…",
+    "queue": "Einreihen",
+    "searching": "Suche läuft…",
+    "submit": "Suchen",
+    "title": "Suche",
+    "toast": {
+      "queued": "Zum Import eingereiht"
+    }
+  },
   "settings": {
     "access": {
       "api": {
@@ -2894,5 +2916,45 @@
       "restarting": "{{version}} wird installiert",
       "verifying": "{{version}} wird verifiziert"
     }
+  },
+  "watchdog": {
+    "clear": "Löschen",
+    "clear_all": "Alle löschen",
+    "clear_message_one": "{{count, number}} angezeigten Eintrag löschen? Einträge werden mit der Zeit auch automatisch entfernt.",
+    "clear_message_other": "Alle {{count, number}} angezeigten Einträge löschen? Einträge werden mit der Zeit auch automatisch entfernt.",
+    "clear_title": "Watchdog-Einträge löschen",
+    "column": {
+      "candidate": "Kandidat",
+      "indexer": "Indexer",
+      "outcome": "Ergebnis",
+      "provider": "Anbieter",
+      "requested": "Angefragt",
+      "size": "Größe",
+      "took": "Dauer",
+      "when": "Wann"
+    },
+    "empty": "Noch keine Watchdog-Einträge — sie erscheinen, wenn eine Wiedergabe Kandidaten prüft oder einreiht.",
+    "hint": "Einträge halten jeden Wiedergabeversuch fest (Vorabprüfung, Warteschlange, Ausweichen). Anbieter erscheinen mit ihrem hinterlegten Namen.",
+    "limit": "Anzahl",
+    "outcome": {
+      "budget_timeout": "Zeitbudget überschritten",
+      "cancelled": "Abgebrochen",
+      "enqueue_failed": "Einreihen fehlgeschlagen",
+      "excluded_by_pattern": "Durch Muster ausgeschlossen",
+      "pre_verify_available": "Vorabprüfung: verfügbar",
+      "pre_verify_dead": "Vorabprüfung: nicht verfügbar",
+      "pre_verify_timeout": "Vorabprüfung: Zeitüberschreitung",
+      "queue_completed": "Eingereiht und abgeschlossen",
+      "queue_failed": "Warteschlange fehlgeschlagen",
+      "streamed": "Gestreamt"
+    },
+    "shown_one": "{{count, number}} angezeigt",
+    "shown_other": "{{count, number}} angezeigt",
+    "title": "Watchdog",
+    "toast": {
+      "cleared_one": "{{count, number}} Eintrag gelöscht",
+      "cleared_other": "{{count, number}} Einträge gelöscht"
+    },
+    "winner": "Gewinner"
   }
 }
