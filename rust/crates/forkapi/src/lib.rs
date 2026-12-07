@@ -108,6 +108,14 @@ pub trait ForkContext: Send + Sync + 'static {
     /// Preflight negative cache: mark an NZB URL failed.
     fn preflight_mark_failed(&self, nzb_url: &str);
 
+    /// Preflight negative cache: did direct play's archive inspection recently find
+    /// this NZB unstreamable-to-direct (#385)?
+    fn preflight_is_uninspectable(&self, nzb_url: &str, ttl: Duration) -> bool;
+
+    /// Preflight negative cache: record that direct play's archive inspection found
+    /// this NZB unstreamable-to-direct (#385).
+    fn preflight_mark_uninspectable(&self, nzb_url: &str);
+
     /// Preflight verified cache: record a verification outcome.
     #[allow(clippy::too_many_arguments)]
     fn preflight_set_verified(

@@ -144,7 +144,7 @@ async fn build_app_with_client(
     extra_env: &[(&str, &str)],
     nntp: Arc<Client>,
 ) -> (Router, Arc<Play>, Db) {
-    let (app, play, db, _preflight_cache) =
+    let (app, play, db, _preflight_cache, _negative) =
         build_app_with_preflight(indexer_url, profiles_json, extra_env, nntp).await;
     (app, play, db)
 }
@@ -156,7 +156,13 @@ async fn build_app_with_preflight(
     profiles_json: &str,
     extra_env: &[(&str, &str)],
     nntp: Arc<Client>,
-) -> (Router, Arc<Play>, Db, Arc<PreflightCache>) {
+) -> (
+    Router,
+    Arc<Play>,
+    Db,
+    Arc<PreflightCache>,
+    Arc<CandidateNegativeCache>,
+) {
     let path = std::env::temp_dir().join(format!("infinidysk-play-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -214,6 +220,7 @@ async fn build_app_with_preflight(
     let warden = warden::build(db.clone(), Arc::clone(&fork_ctx));
     fork_ctx_impl.set_warden(Arc::clone(&warden));
     let preflight_cache = Arc::new(PreflightCache::new());
+    let negative = Arc::new(CandidateNegativeCache::new());
     let preflight = Orchestrator::new(infinidysk::preflight::Parts {
         config: Arc::clone(&config),
         cache: Arc::clone(&preflight_cache),
@@ -221,7 +228,7 @@ async fn build_app_with_preflight(
         verifier: Arc::new(FastVerifier::new(Arc::new(Client::new([])))),
         coalescer: Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
         warden: Arc::clone(&warden),
-        negative: Arc::new(CandidateNegativeCache::new()),
+        negative: Arc::clone(&negative),
         search: service,
     });
     fork_ctx_impl.set_preflight(Arc::clone(&preflight));
@@ -241,7 +248,13 @@ async fn build_app_with_preflight(
         vfs,
         None,
     );
-    (play::router(Arc::clone(&play)), play, db, preflight_cache)
+    (
+        play::router(Arc::clone(&play)),
+        play,
+        db,
+        preflight_cache,
+        negative,
+    )
 }
 
 const PROFILES: &str = r#"[{"token":"tok","name":"My Profile"}]"#;
@@ -1513,6 +1526,112 @@ async fn play_streams_stored_rar_member_on_demand() {
     assert_eq!(r.body, data, "streamed member bytes differ");
 }
 
+/// A repeat click on an archive release whose inspection found nothing streamable skips
+/// the re-inspection: the first click's verdict is negative-cached under the candidate's
+/// NZB URL, so the second click inspects nothing and falls straight back to the queue
+/// path (#385). The test queue has no providers, so every NNTP body command belongs to
+/// the inspection; the second click must issue none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeat_clicks_on_an_unstreamable_archive_skip_re_inspection() {
+    const ARTICLE: usize = 700;
+    // A stored RAR5 set whose only member is not a video file: the inspection runs,
+    // finds no video member and falls back to the queue path.
+    let data = Corpus::generate(80, 4, ARTICLE).data;
+    let vols = rar5_set("release.nfo", &data, 2);
+    let mut articles = Vec::new();
+    let mut files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("relv{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let nzb_url = format!("http://{nzb_addr}/rel.nzb");
+    let (app, play, _db, _cache, negative) = build_app_with_preflight(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "3"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &nzb_url,
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt560",
+        Timestamp::now(),
+    );
+    let click = || async {
+        send(
+            &app,
+            "GET",
+            &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+            &[],
+        )
+        .await
+    };
+
+    // The first click inspects the archive, finds no video member and falls back to the
+    // queue path: the budget expiry answers 503 or an empty 200, depending on the race,
+    // and the NZB is enqueued. Its inspection verdict is negative-cached for repeat
+    // clicks.
+    let r = click().await;
+    assert_ne!(r.code, StatusCode::FOUND, "must not redirect to /view");
+    assert!(r.body.is_empty(), "{}", r.text());
+    let content_type = r
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(!content_type.starts_with("video/"), "{content_type}");
+    let inspected = server.body_commands();
+    assert!(
+        inspected > 0,
+        "the first click inspected the archive, got {inspected} body commands"
+    );
+    let first_code = r.code;
+    assert!(
+        negative.is_uninspectable(&nzb_url, Duration::from_secs(300)),
+        "the inspection verdict is negative-cached"
+    );
+    // The mark must not read as a dead candidate: the queue fallback still plays it.
+    assert!(!negative.is_failed(&nzb_url, Duration::from_secs(300)));
+
+    // The second click issues no NNTP traffic at all: the cached verdict skips the
+    // re-inspection and answers from the queue fallback, same as the first.
+    let r = click().await;
+    assert_eq!(r.code, first_code, "the second click answers the same way");
+    assert!(r.body.is_empty(), "{}", r.text());
+    assert_eq!(
+        server.body_commands(),
+        inspected,
+        "the second click must not re-inspect the archive"
+    );
+}
+
 /// NZB with a PAR2 set as file 0 and the video as file 1, for the stream-entry tests.
 fn nzb_xml_par2_and_video() -> String {
     concat!(
@@ -1527,7 +1646,7 @@ fn nzb_xml_par2_and_video() -> String {
 #[tokio::test]
 async fn stream_entries_carry_file_idx_par2_availability_and_quality() {
     let (addr, _t) = http_server(200, RSS).await;
-    let (app, _play, _db, cache) = build_app_with_preflight(
+    let (app, _play, _db, cache, _negative) = build_app_with_preflight(
         &format!("http://{addr}/api"),
         PROFILES,
         &[],

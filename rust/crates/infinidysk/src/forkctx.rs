@@ -409,6 +409,17 @@ impl ForkContext for AppForkContext {
         }
     }
 
+    fn preflight_is_uninspectable(&self, nzb_url: &str, ttl: Duration) -> bool {
+        self.preflight_handle()
+            .is_some_and(|p| p.negative.is_uninspectable(nzb_url, ttl))
+    }
+
+    fn preflight_mark_uninspectable(&self, nzb_url: &str) {
+        if let Some(p) = self.preflight_handle() {
+            p.negative.mark_uninspectable(nzb_url);
+        }
+    }
+
     fn preflight_set_verified(
         &self,
         nzb_url: &str,
