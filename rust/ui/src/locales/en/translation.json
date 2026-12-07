@@ -232,12 +232,14 @@
     "loading": "Loading…",
     "more_actions": "More actions for {{name}}",
     "no_results": "No results found",
+    "optional": "Optional",
     "pager": {
       "next": "Next",
       "page": "Page {{page, number}}",
       "previous": "Previous"
     },
     "save": "Save",
+    "saved": "Saved",
     "selection": {
       "clear": "Clear selection",
       "select_all_one": "Select all {{count, number}}",
@@ -2111,5 +2113,140 @@
       "cleared_other": "Cleared {{count, number}} entries"
     },
     "winner": "winner"
+  },
+  "watchtower": {
+    "description": "List sources feed wanted items; the background loop resolves and keeps them fresh",
+    "disabled": "Watchtower is disabled in Settings → Watchtower; sources are not synced until it is enabled.",
+    "discover": {
+      "add_one": "Add {{count, number}} selected",
+      "add_other": "Add {{count, number}} selected",
+      "cap": "Cap for {{name}}",
+      "cap_placeholder": "cap",
+      "catalogs_one": "{{count, number}} catalog",
+      "catalogs_other": "{{count, number}} catalogs",
+      "catalogs_named_one": "{{addon}}: {{count, number}} catalog",
+      "catalogs_named_other": "{{addon}}: {{count, number}} catalogs",
+      "description": "Paste an addon manifest URL; its catalogs can be added as sources.",
+      "manifest_label": "Manifest URL",
+      "manifest_placeholder": "https://addon.example.com or stremio://…",
+      "required": "{{field}} required",
+      "scope_all": "Scope for all",
+      "submit": "Discover",
+      "title": "Discover Stremio catalogs"
+    },
+    "filter": {
+      "all_states": "All states"
+    },
+    "items": {
+      "add": "Add item",
+      "back_items": "Back to items",
+      "back_shows": "Back to shows",
+      "column": {
+        "next_check": "Next check",
+        "shortlist": "Shortlist",
+        "state": "State",
+        "title": "Title",
+        "type": "Type"
+      },
+      "empty": "No items match.",
+      "empty_show": "No episodes for this show yet.",
+      "field": {
+        "id": "Content id",
+        "title": "Title",
+        "type": "Type"
+      },
+      "filter": {
+        "search": "Search",
+        "search_placeholder": "Title or id…",
+        "sort": "Sort",
+        "state": "State"
+      },
+      "placeholder": {
+        "id": "tt1234567"
+      },
+      "recheck_one": "Recheck {{count, number}}",
+      "recheck_other": "Recheck {{count, number}}",
+      "recheck_item": "Recheck {{title}}",
+      "remove_one": "Remove {{count, number}}",
+      "remove_other": "Remove {{count, number}}",
+      "remove_item": "Remove {{title}}",
+      "select": "Select {{title}}",
+      "title_items": "Items",
+      "title_shows": "Shows",
+      "total_one": "{{count, number}} item total",
+      "total_other": "{{count, number}} items total"
+    },
+    "kind": {
+      "manual": "Manual",
+      "stremio_catalog": "Stremio catalog",
+      "url_list": "URL list"
+    },
+    "scope": {
+      "all_aired": "All aired seasons",
+      "default": "Default scope",
+      "first_season": "First season",
+      "latest_season": "Latest season",
+      "off": "Don't expand",
+      "recent": "Recent episodes"
+    },
+    "shows": {
+      "column": {
+        "children": "Children",
+        "show": "Show"
+      },
+      "open": "Open"
+    },
+    "sort": {
+      "last_updated": "Last updated",
+      "recheck": "Next recheck",
+      "status": "Status",
+      "title": "Title"
+    },
+    "sources": {
+      "add": "Add source",
+      "column": {
+        "cap": "Cap",
+        "kind": "Kind",
+        "last_sync": "Last sync",
+        "name": "Name",
+        "on": "On",
+        "scope": "Scope",
+        "url": "URL"
+      },
+      "discover": "Discover catalogs",
+      "empty": "No list sources yet — add one below or discover Stremio catalogs.",
+      "enable": "Enable {{name}}",
+      "field": {
+        "cap": "Cap",
+        "kind": "Kind",
+        "name": "Name",
+        "scope": "Scope",
+        "url": "URL"
+      },
+      "never": "never",
+      "placeholder": {
+        "url_manual": "Not needed"
+      },
+      "remove": "Remove {{name}}",
+      "scope_of": "Scope of {{name}}",
+      "sync": "Sync {{name}} now",
+      "title": "Sources"
+    },
+    "state": {
+      "expander": "Shows",
+      "parked": "Parked",
+      "ready": "Ready",
+      "scouting": "Scouting",
+      "unavailable": "Unavailable"
+    },
+    "stats": {
+      "expanders": "Expanders",
+      "total": "Total"
+    },
+    "title": "Watchtower",
+    "type": {
+      "movie": "Movie",
+      "series": "Series"
+    }
   }
 }

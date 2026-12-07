@@ -305,6 +305,7 @@
     "loading": "Wird geladen…",
     "more_actions": "Weitere Aktionen für {{name}}",
     "no_results": "Keine Ergebnisse gefunden",
+    "optional": "Optional",
     "pager": {
       "next": "Weiter",
       "page": "Seite {{page, number}}",
@@ -313,6 +314,7 @@
     "remove": "Entfernen",
     "save": "Speichern",
     "save_changes": "Änderungen speichern",
+    "saved": "Gespeichert",
     "selection": {
       "clear": "Auswahl aufheben",
       "select_all_one": "{{count, number}} auswählen",
@@ -3044,5 +3046,140 @@
       "cleared_other": "{{count, number}} Einträge gelöscht"
     },
     "winner": "Gewinner"
+  },
+  "watchtower": {
+    "description": "Listenquellen liefern gesuchte Einträge; die Hintergrundschleife löst sie auf und hält sie frisch",
+    "disabled": "Watchtower ist unter Einstellungen → Watchtower aus; Quellen werden erst synchronisiert, wenn er aktiviert ist.",
+    "discover": {
+      "add_one": "{{count, number}} ausgewählten hinzufügen",
+      "add_other": "{{count, number}} ausgewählte hinzufügen",
+      "cap": "Obergrenze für {{name}}",
+      "cap_placeholder": "Grenze",
+      "catalogs_one": "{{count, number}} Katalog",
+      "catalogs_other": "{{count, number}} Kataloge",
+      "catalogs_named_one": "{{addon}}: {{count, number}} Katalog",
+      "catalogs_named_other": "{{addon}}: {{count, number}} Kataloge",
+      "description": "Füge die Manifest-URL eines Addons ein; seine Kataloge lassen sich als Quellen hinzufügen.",
+      "manifest_label": "Manifest-URL",
+      "manifest_placeholder": "https://addon.example.com oder stremio://…",
+      "required": "{{field}} erforderlich",
+      "scope_all": "Umfang für alle",
+      "submit": "Entdecken",
+      "title": "Stremio-Kataloge entdecken"
+    },
+    "filter": {
+      "all_states": "Alle Zustände"
+    },
+    "items": {
+      "add": "Eintrag hinzufügen",
+      "back_items": "Zurück zu den Einträgen",
+      "back_shows": "Zurück zu den Serien",
+      "column": {
+        "next_check": "Nächste Prüfung",
+        "shortlist": "Kandidaten",
+        "state": "Zustand",
+        "title": "Titel",
+        "type": "Typ"
+      },
+      "empty": "Keine Einträge passen.",
+      "empty_show": "Noch keine Episoden für diese Serie.",
+      "field": {
+        "id": "Inhalts-ID",
+        "title": "Titel",
+        "type": "Typ"
+      },
+      "filter": {
+        "search": "Suchen",
+        "search_placeholder": "Titel oder ID…",
+        "sort": "Sortieren",
+        "state": "Zustand"
+      },
+      "placeholder": {
+        "id": "tt1234567"
+      },
+      "recheck_one": "{{count, number}} erneut prüfen",
+      "recheck_other": "{{count, number}} erneut prüfen",
+      "recheck_item": "{{title}} erneut prüfen",
+      "remove_one": "{{count, number}} entfernen",
+      "remove_other": "{{count, number}} entfernen",
+      "remove_item": "{{title}} entfernen",
+      "select": "{{title}} auswählen",
+      "title_items": "Einträge",
+      "title_shows": "Serien",
+      "total_one": "{{count, number}} Eintrag gesamt",
+      "total_other": "{{count, number}} Einträge gesamt"
+    },
+    "kind": {
+      "manual": "Manuell",
+      "stremio_catalog": "Stremio-Katalog",
+      "url_list": "URL-Liste"
+    },
+    "scope": {
+      "all_aired": "Alle ausgestrahlten Staffeln",
+      "default": "Standardumfang",
+      "first_season": "Erste Staffel",
+      "latest_season": "Neueste Staffel",
+      "off": "Nicht aufteilen",
+      "recent": "Neueste Episoden"
+    },
+    "shows": {
+      "column": {
+        "children": "Untereinträge",
+        "show": "Serie"
+      },
+      "open": "Öffnen"
+    },
+    "sort": {
+      "last_updated": "Zuletzt aktualisiert",
+      "recheck": "Nächste Prüfung",
+      "status": "Status",
+      "title": "Titel"
+    },
+    "sources": {
+      "add": "Quelle hinzufügen",
+      "column": {
+        "cap": "Obergrenze",
+        "kind": "Art",
+        "last_sync": "Letzte Synchronisierung",
+        "name": "Name",
+        "on": "An",
+        "scope": "Umfang",
+        "url": "URL"
+      },
+      "discover": "Kataloge entdecken",
+      "empty": "Noch keine Listenquellen – füge unten eine hinzu oder entdecke Stremio-Kataloge.",
+      "enable": "{{name}} aktivieren",
+      "field": {
+        "cap": "Obergrenze",
+        "kind": "Art",
+        "name": "Name",
+        "scope": "Umfang",
+        "url": "URL"
+      },
+      "never": "nie",
+      "placeholder": {
+        "url_manual": "Nicht nötig"
+      },
+      "remove": "{{name}} entfernen",
+      "scope_of": "Umfang von {{name}}",
+      "sync": "{{name}} jetzt synchronisieren",
+      "title": "Quellen"
+    },
+    "state": {
+      "expander": "Serien",
+      "parked": "Geparkt",
+      "ready": "Bereit",
+      "scouting": "Wird gesucht",
+      "unavailable": "Nicht verfügbar"
+    },
+    "stats": {
+      "expanders": "Serien",
+      "total": "Gesamt"
+    },
+    "title": "Watchtower",
+    "type": {
+      "movie": "Film",
+      "series": "Serie"
+    }
   }
 }

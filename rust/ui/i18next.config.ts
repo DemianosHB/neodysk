@@ -56,7 +56,6 @@ export default defineConfig({
       "src/pages/settings.tsx",
       "src/pages/v1-behavior-settings.tsx",
       "src/pages/warden.tsx",
-      "src/pages/watchtower.tsx",
       "src/theme.ts",
     ],
   },
