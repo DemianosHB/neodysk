@@ -176,6 +176,7 @@
       "title": "Storage"
     },
     "task": {
+      "restore_failed": "The restore failed.",
       "restore_stopped": "Restore stopped",
       "undo_stopped": "Undo stopped",
       "verify_failed": "Verify failed",
@@ -218,6 +219,10 @@
     "cancel": "Cancel",
     "clear_filters": "Clear filters",
     "close": "Close",
+    "copy": {
+      "blocked": "Automatic copying was blocked by the browser",
+      "manual": "Copy text"
+    },
     "discard": {
       "confirm": "Discard changes",
       "description": "Your unsaved changes will be lost.",
@@ -799,6 +804,414 @@
       "link_update": "neodysk {{version}}. System. Update available"
     }
   },
+  "maintenance": {
+    "backups_link": "Backups",
+    "delete_unlinked": {
+      "confirm": "Delete unlinked files",
+      "title": "Delete unlinked files now?",
+      "word": "delete"
+    },
+    "job": {
+      "another_running": "Another job is running",
+      "downloads": "Downloads",
+      "dry_run": "Dry run",
+      "dry_run_badge": "Dry run",
+      "dry_run_step": "Dry run: <step>{{step}}</step>",
+      "files": "Files",
+      "logs": "Logs",
+      "not_run": "Not run since the last restart.",
+      "review": "Review",
+      "run_now": "Run now",
+      "save_first": "Save these settings first",
+      "save_first_to_run": "Save these settings first to run it."
+    },
+    "jobs": {
+      "backup_database": {
+        "about": "About Back up database",
+        "blurb": "Writes a copy of the library database to the backup folder and keeps the newest copies.",
+        "confirm": "Writes a copy about the size of the database’s used space plus any stored repair bytes. Imports and playback keep running.",
+        "run_now": "Back up database now?",
+        "schedule": "Run daily: Back up the database",
+        "tip": "Copies the SQLite library database (settings, logins, downloads, history and file details) and verified repair bytes while infinidysk keeps running. Each copy is checked and gets a SHA-256 checksum. After a good copy, the oldest scheduled and manual backups beyond Copies to keep are deleted; pinned, uploaded and added backups stay. It stops without deleting anything if the backup folder lacks room for the copy plus a reserve. It runs first in the window, before the jobs that delete. Built-in backup and restore supports SQLite only. For PostgreSQL, stop infinidysk, take a database dump with pg_dump and copy the repair directory in your config folder (/config/repairs by default) as a matched pair. To restore, load the dump into a new, empty database, check that the import finished without errors, then put that database and the matching repair directory back in place before restarting infinidysk. A dump alone cannot recover the repair bytes. Startup flags missing repairs for recheck.",
+        "title": "Back up database"
+      },
+      "compact_database": {
+        "about": "About Compact database",
+        "blurb": "Gives space the database no longer uses back to the disk.",
+        "confirm": "Imports and other writes wait until it finishes, which can take a minute on a large database.",
+        "run_now": "Compact database now?",
+        "schedule": "Run daily: Compact the database",
+        "tip": "Runs in every window once at least 25% and 100 MB of a database file can be reclaimed; Run now reclaims any amount. It covers the library database and the metrics store, and skips a file when its disk lacks room for twice its size or the temp folder lacks room for its size. It waits while imports run, and writes wait while it runs. A PostgreSQL database is skipped; PostgreSQL reclaims space itself.",
+        "title": "Compact database"
+      },
+      "remove_dead_links": {
+        "about": "About Remove dead links",
+        "blurb": "Removes library symlinks and STRM files whose file is gone, and has the Arr search again.",
+        "confirm": "Dead links it finds are removed and the Arrs search for their media again. Run a dry run first to see the list.",
+        "run_now": "Remove dead links now?",
+        "schedule": "Run daily: Remove dead links",
+        "tip": "A link is dead when the file it points to was deleted from infinidysk, for example by a health check. The job removes the link, then has each Sonarr or Radarr that lists it drop that file and search for its monitored episodes or movie. Searches count toward the same limit health checks use; a link whose media was searched too often lately waits for a later run. It stops without changing anything if a library folder is unreadable or an Arr does not answer. If more than 5% of links are dead, it waits for you to review the list.",
+        "title": "Remove dead links"
+      },
+      "remove_unlinked": {
+        "about": "About Remove unlinked files",
+        "blurb": "Deletes files that no symlink or STRM file in your library points to.",
+        "confirm": "Files a run found unlinked at least 20 hours ago are deleted from infinidysk and cannot be brought back. Files found unlinked for the first time wait for a later run. Run a dry run first to see the list.",
+        "schedule": "Run daily: Remove unlinked files",
+        "tip": "A file is unlinked when no symlink or STRM file in your library folders points to it and it is no longer in the download history. Files you only play from the mount or WebDAV count as unlinked. A file goes only once two runs at least 20 hours apart both found it unlinked, so a library folder that is away for one run costs nothing. A dry run lists what would go without deleting or recording anything. The job stops without deleting if a library folder is empty or unreadable, or if an Arr root folder is outside your library folders. It waits for you to review the list when more than 90% of the files it checks are newly unlinked, when a library folder was removed from settings since the last run, or when more than 20 files are newly unlinked and they are more than 10% of the files the last run found linked; confirming starts the 20-hour wait for those files. After a library folder is removed, every file’s wait starts over.",
+        "title": "Remove unlinked files"
+      },
+      "remove_unread_downloads": {
+        "about": "About Remove unread downloads",
+        "blurb": "Deletes eligible downloads once nobody played them for a while.",
+        "confirm": "Downloads nobody played in the window are deleted from infinidysk with their history and cannot be brought back. Run a dry run first to see the list.",
+        "run_now": "Remove unread downloads now?",
+        "schedule": "Run daily: Remove unread downloads",
+        "tip": "For downloads that no Arr imports, such as ones you add by hand and play from the mount or WebDAV. A download goes with its history once none of its files was played through FUSE or WebDAV for the days you set. A play counts when one open of a file reads 10 MB or 1% of the file, whichever is smaller; play times are saved at most once a day per file, so a download stays at least a day longer than the setting. In folders used by an enabled Arr, only downloads a streaming client added with the unread cleanup key from Settings › Download client qualify. If you list category folders, cleanup only checks those folders. A download stays whole when any of its files is open, imported by an Arr, or linked from your library folders, or when another download’s history points into it. Links count as of the last read of your library folders, just before the run removes anything, and Arr categories as of each Arr’s last check, so a link or category made after that does not keep a download. Each run removes at most 100 downloads, oldest first. Play times are recorded from the first start of a version with this job, and again from scratch after a restore; until a whole window is recorded, a run removes nothing and says when it can. A play right before a crash may not be saved. Once history is cleared, the download’s finish time is when its folder was made.",
+        "title": "Remove unread downloads"
+      }
+    },
+    "jobs_heading": "Jobs",
+    "outcome": {
+      "cancelled": "Cancelled",
+      "finished": "Finished",
+      "held": "Waiting for review",
+      "interrupted": "Window ended",
+      "stopped": "Stopped"
+    },
+    "report": {
+      "added": "Added {{time}}",
+      "arrs": "Arrs that list it",
+      "dismiss": "Dismiss report",
+      "loading": "Loading the report…",
+      "no_arr": "No Arr",
+      "not_seen": "Not seen by a run yet",
+      "removable": "Removable",
+      "removable_in": "Removable {{time}}",
+      "remove_downloads_one": "Remove {{count, number}} download",
+      "remove_downloads_other": "Remove {{count, number}} downloads",
+      "remove_links_one": "Remove {{count, number}} link",
+      "remove_links_other": "Remove {{count, number}} links",
+      "removed": "Removed",
+      "save_first": "Save these settings first.",
+      "total_downloads_one": "{{count, number}} download",
+      "total_downloads_other": "{{count, number}} downloads",
+      "total_files_one": "{{count, number}} file",
+      "total_files_other": "{{count, number}} files",
+      "total_links_one": "{{count, number}} link",
+      "total_links_other": "{{count, number}} links",
+      "unread_confirm_note": "Only listed downloads that still qualify when you confirm are deleted, with their history: still unread, and outside Arr folders unless added with the unread cleanup key."
+    },
+    "review": {
+      "note_later_one": "{{count, number}} file goes once 20 hours have passed since a run first found it unlinked.",
+      "note_later_other": "{{count, number}} files go once 20 hours have passed since a run first found them unlinked.",
+      "note_now_one": "{{count, number}} file a run found unlinked at least 20 hours ago is deleted when you confirm, if still unlinked.",
+      "note_now_other": "{{count, number}} files a run found unlinked at least 20 hours ago are deleted when you confirm, if still unlinked.",
+      "remove_now_one": "Remove {{count, number}} file now",
+      "remove_now_other": "Remove {{count, number}} files now",
+      "remove_now_schedule_one": "Remove {{count, number}} file now, schedule {{later, number}}",
+      "remove_now_schedule_other": "Remove {{count, number}} files now, schedule {{later, number}}",
+      "schedule_one": "Schedule removal of {{count, number}} file",
+      "schedule_other": "Schedule removal of {{count, number}} files"
+    },
+    "runs": {
+      "databases_one": "{{count, number}} database · {{size}} reclaimed",
+      "databases_other": "{{count, number}} databases · {{size}} reclaimed",
+      "downloads_one": "{{count, number}} download · {{size}}",
+      "downloads_other": "{{count, number}} downloads · {{size}}",
+      "dry_run": "dry run",
+      "empty": "No runs yet.",
+      "files_one": "{{count, number}} file · {{size}}",
+      "files_other": "{{count, number}} files · {{size}}",
+      "links_one": "{{count, number}} link",
+      "links_other": "{{count, number}} links",
+      "title": "Recent runs",
+      "waiting_one": "{{count, number}} waiting",
+      "waiting_other": "{{count, number}} waiting",
+      "wrote": "Wrote {{size}}"
+    },
+    "schedule": {
+      "always": "Always runs daily",
+      "daily": "Runs daily",
+      "off": "Not scheduled",
+      "toggle": "Run daily"
+    },
+    "summary": {
+      "backup": {
+        "none": "No backup was written.",
+        "wrote": "Wrote {{name}} ({{size}}) in {{time}}.",
+        "wrote_pruned_one": "Wrote {{name}} ({{size}}) in {{time}}. Removed {{count, number}} old backup ({{pruned_size}}).",
+        "wrote_pruned_other": "Wrote {{name}} ({{size}}) in {{time}}. Removed {{count, number}} old backups ({{pruned_size}})."
+      },
+      "compact": {
+        "library_reclaimed": "Library database: reclaimed {{size}} in {{time}}.",
+        "library_skipped": "Library database: skipped, <reason>{{reason}}</reason>.",
+        "metrics_reclaimed": "Metrics store: reclaimed {{size}} in {{time}}.",
+        "metrics_skipped": "Metrics store: skipped, <reason>{{reason}}</reason>.",
+        "nothing": "Nothing to compact.",
+        "other_reclaimed": "{{name}}: reclaimed {{size}} in {{time}}.",
+        "other_skipped": "{{name}}: skipped, <reason>{{reason}}</reason>."
+      },
+      "links": {
+        "held_one": "Found {{count, number}} dead link out of {{checked, number}} links.",
+        "held_other": "Found {{count, number}} dead links out of {{checked, number}} links.",
+        "held_reason": "That is more than 5%, so nothing was removed.",
+        "later_one": "{{count, number}} link left for a later run: searched too often lately.",
+        "later_other": "{{count, number}} links left for a later run: searched too often lately.",
+        "none": "No dead links.",
+        "removed_one": "Removed {{count, number}} dead link.",
+        "removed_other": "Removed {{count, number}} dead links.",
+        "would_remove_one": "Would remove {{count, number}} dead link.",
+        "would_remove_other": "Would remove {{count, number}} dead links."
+      },
+      "nothing_to_remove": "Nothing to remove.",
+      "removed_nothing": "Removed nothing.",
+      "safety_check_failed": "A safety check failed.",
+      "stopped_early": "The run stopped early:",
+      "unlinked": {
+        "folders_one": "{{count, number}} empty folder removed.",
+        "folders_other": "{{count, number}} empty folders removed.",
+        "held_one": "Found {{count, number}} unlinked file out of {{checked, number}} checked, {{newly, number}} of them newly unlinked. Nothing was removed or recorded: <reason>{{reason}}</reason>.",
+        "held_other": "Found {{count, number}} unlinked files out of {{checked, number}} checked, {{newly, number}} of them newly unlinked. Nothing was removed or recorded: <reason>{{reason}}</reason>.",
+        "held_mostly_new_one": "Found {{count, number}} unlinked file out of {{checked, number}} checked, {{newly, number}} of them newly unlinked. Nothing was removed or recorded: more than 90% are newly unlinked.",
+        "held_mostly_new_other": "Found {{count, number}} unlinked files out of {{checked, number}} checked, {{newly, number}} of them newly unlinked. Nothing was removed or recorded: more than 90% are newly unlinked.",
+        "open_one": "{{count, number}} open file left for next time.",
+        "open_other": "{{count, number}} open files left for next time.",
+        "removed_one": "Removed {{count, number}} file ({{size}}).",
+        "removed_other": "Removed {{count, number}} files ({{size}}).",
+        "waiting_one": "{{count, number}} file waiting 20 hours after a run first found it.",
+        "waiting_other": "{{count, number}} files waiting 20 hours after a run first found them.",
+        "would_remove_one": "Would remove {{count, number}} file of {{total, number}} unlinked files ({{size}}).",
+        "would_remove_other": "Would remove {{count, number}} files of {{total, number}} unlinked files ({{size}})."
+      },
+      "unread": {
+        "later_one": "{{count, number}} download left for a later run.",
+        "later_other": "{{count, number}} downloads left for a later run.",
+        "removed_one": "Removed {{count, number}} download ({{size}}).",
+        "removed_other": "Removed {{count, number}} downloads ({{size}}).",
+        "would_remove_one": "Would remove {{count, number}} download ({{size}}).",
+        "would_remove_other": "Would remove {{count, number}} downloads ({{size}})."
+      }
+    },
+    "trigger": {
+      "manual": "Manual",
+      "review": "Review",
+      "window": "Scheduled"
+    },
+    "unread": {
+      "add_category": "Add folder",
+      "all_categories": "All eligible category folders",
+      "categories": "Target category folders",
+      "categories_hint": "Folder names under /content, as they appear there, one per entry; case does not matter. In a folder an enabled Arr downloads into, only downloads added with the unread cleanup key qualify, even when listed.",
+      "category": "Category folder {{n, number}}",
+      "days": "Unread for (days)",
+      "days_hint": "A download goes once none of its files was played for this long. At least 7.",
+      "remove_category": "Remove category folder {{n, number}}"
+    },
+    "window": {
+      "end": "Window end",
+      "hint": "Times are in the server’s time zone. Scheduled jobs run one at a time, in the order below. An end before the start runs past midnight.",
+      "hint_zone": "Times are in {{zone}}, the server’s time zone. Scheduled jobs run one at a time, in the order below. An end before the start runs past midnight.",
+      "label": "Daily window",
+      "next": "Next: {{start}} to {{end}}.",
+      "open_until": "Open now until {{end}}.",
+      "start": "Window start",
+      "to": "to"
+    }
+  },
+  "overview": {
+    "activity": {
+      "aloud_one": "{{time}}: {{rates}}, {{count, number}} error",
+      "aloud_other": "{{time}}: {{rates}}, {{count, number}} errors",
+      "aloud_so_far_one": "{{time}} so far: {{rates}}, {{count, number}} error",
+      "aloud_so_far_other": "{{time}} so far: {{rates}}, {{count, number}} errors",
+      "chart_label": "Download speed over time. Arrow keys step through the buckets.",
+      "downloaded": "Downloaded",
+      "empty": "No data for this window",
+      "errors": "Errors",
+      "now": "now",
+      "peak": "peak {{rate}}",
+      "per_day": {
+        "all": "Average download speed per day, all time",
+        "day": "Average download speed per day, last 24 h",
+        "hour": "Average download speed per day, last hour",
+        "month": "Average download speed per day, last 30 days",
+        "week": "Average download speed per day, last 7 days"
+      },
+      "per_unit": {
+        "all": "Average download speed per {{unit}}, all time",
+        "day": "Average download speed per {{unit}}, last 24 h",
+        "hour": "Average download speed per {{unit}}, last hour",
+        "month": "Average download speed per {{unit}}, last 30 days",
+        "week": "Average download speed per {{unit}}, last 7 days"
+      },
+      "per_week": {
+        "all": "Average download speed per week, all time",
+        "day": "Average download speed per week, last 24 h",
+        "hour": "Average download speed per week, last hour",
+        "month": "Average download speed per week, last 30 days",
+        "week": "Average download speed per week, last 7 days"
+      },
+      "served": "Served",
+      "so_far": "so far",
+      "tip_downloaded": "{{size}} downloaded",
+      "tip_downloaded_peak": "{{size}} downloaded, peak {{rate}}",
+      "tip_errors_one": "{{count, number}} error",
+      "tip_errors_other": "{{count, number}} errors",
+      "tip_served": "{{size}} served",
+      "tip_served_peak": "{{size}} served, peak {{rate}}",
+      "title": "Activity"
+    },
+    "attention": {
+      "action_needed_one": "{{count, number}} file needs action",
+      "action_needed_other": "{{count, number}} files need action",
+      "arr_issues_one": "{{count, number}} download needs you in the Arr before it can import",
+      "arr_issues_other": "{{count, number}} downloads need you in the Arr before they can import",
+      "not_mounted": "Not mounted",
+      "not_mounted_reason": "Not mounted: <reason>{{reason}}</reason>",
+      "provider_paused": "{{name}} is paused for {{seconds}} s after errors",
+      "queue_maybe_too_long": "The {{name}} queue may be too long to read in full",
+      "queue_paused": "The queue is paused",
+      "queue_too_long": "The {{name}} queue is too long to read in full",
+      "title": "Needs attention"
+    },
+    "bucket": {
+      "week_of": "Week of {{date}}"
+    },
+    "first_byte": {
+      "about": "About stream first byte",
+      "label": "Stream first byte",
+      "tip": "The stream’s wait for the first bytes it returned. Not click-to-play time."
+    },
+    "history": {
+      "description": {
+        "all": "Activity, all time. Providers, workloads and rescues are in <stats>Stats</stats>.",
+        "day": "Activity, last 24 h. Providers, workloads and rescues are in <stats>Stats</stats>.",
+        "hour": "Activity, last hour. Providers, workloads and rescues are in <stats>Stats</stats>.",
+        "month": "Activity, last 30 days. Providers, workloads and rescues are in <stats>Stats</stats>.",
+        "week": "Activity, last 7 days. Providers, workloads and rescues are in <stats>Stats</stats>."
+      },
+      "title": "History"
+    },
+    "import_report": {
+      "copied": "Copied",
+      "copy": "Copy",
+      "description": "What the upgrade from C# carried over and what it left behind.",
+      "title": "Import report"
+    },
+    "now": {
+      "active_reads": "Active reads",
+      "article_cap": "of {{size}} cap",
+      "article_memory": "Article memory",
+      "busy_connections_one": "{{count, number}} busy connection",
+      "busy_connections_other": "{{count, number}} busy connections",
+      "empty": "Nothing is being read. Files opened through the mount or WebDAV show up here.",
+      "fetch_errors": "Fetch errors",
+      "fetch_errors_hint": "failed requests / min",
+      "opened": "opened {{ago}}",
+      "position": "Position",
+      "rate": "Rate",
+      "requests": "Requests / s",
+      "source_articles_one": "{{count, number}} article, {{size}}",
+      "source_articles_other": "{{count, number}} articles, {{size}}",
+      "throughput": "Read throughput",
+      "title": "Right now",
+      "unknown_provider": "Unknown provider",
+      "warm_one": "{{count, number}} warm",
+      "warm_other": "{{count, number}} warm",
+      "warm_about": "About warm connections",
+      "warm_tip": "Open connections waiting for work; a play reuses them without a new handshake."
+    },
+    "reads": {
+      "closed": "Closed",
+      "closed_at": "closed {{time}}",
+      "empty": "No finished reads yet",
+      "file": "File",
+      "median_one": "Median of {{count, number}} open; {{min}}–{{max}} ms",
+      "median_other": "Median of {{count, number}} opens; {{min}}–{{max}} ms",
+      "opened_at": "Opened {{time}}",
+      "opens_one": "{{count, number}} open",
+      "opens_other": "{{count, number}} opens",
+      "process_details": "Process details",
+      "read": "Read",
+      "seeks": "Seeks",
+      "show_fewer": "Show fewer",
+      "show_more": "Show more",
+      "shown": "{{shown, number}} of {{total, number}}",
+      "stall_count_one": "{{count, number}} stall",
+      "stall_count_other": "{{count, number}} stalls",
+      "stalls": "Stalls",
+      "stalls_about": "About stalls",
+      "stalls_tip": "A stall is a read that waited 1 s or more for data after the first byte arrived. The wait for the first byte after a seek is not a stall. Shown as the number of stalls and their total wait. 0 is ideal. Several stalls likely means the player paused to buffer. Reads from older versions may also count shorter waits and waits after a seek.",
+      "title": "Recent reads",
+      "to_the_end": "read to the end",
+      "unknown_client": "unknown client"
+    },
+    "series": {
+      "health": "Health checks",
+      "health_aloud": "Health checks {{rate}}",
+      "health_tip": "{{rate}} health checks",
+      "queue": "Imports",
+      "queue_aloud": "Imports {{rate}}",
+      "queue_tip": "{{rate}} imports",
+      "stream": "Playback",
+      "stream_aloud": "Playback {{rate}}",
+      "stream_tip": "{{rate}} playback"
+    },
+    "star": {
+      "action": "Star on GitHub",
+      "description": "GitHub stars help increase our CodeRabbit review rate limits and make the project easier to discover.",
+      "dismiss": "Dismiss GitHub star notice",
+      "title": "Enjoying infinidysk?"
+    },
+    "title": "Overview",
+    "totals": {
+      "cache": "Cache",
+      "cache_hint": "segments served from cache",
+      "checks": "Health checks",
+      "first_byte_avg": "stream first byte {{time}} avg",
+      "import_avg": "{{time}} avg",
+      "import_failed_one": "{{count, number}} failed",
+      "import_failed_other": "{{count, number}} failed",
+      "import_retried_one": "{{count, number}} retried",
+      "import_retried_other": "{{count, number}} retried",
+      "imported": "{{size}} imported",
+      "imports": "Imports",
+      "inconclusive_one": "{{count, number}} inconclusive",
+      "inconclusive_other": "{{count, number}} inconclusive",
+      "misses": "Provider misses",
+      "misses_about": "About provider misses",
+      "misses_hint_one": "{{missing, number}} of {{count, number}} playback request",
+      "misses_hint_other": "{{missing, number}} of {{count, number}} playback requests",
+      "misses_tip": "Playback requests a provider answered without the article. Another provider may still fetch it, so the viewer may not notice a miss.",
+      "none_finished": "none finished",
+      "none_run": "none run",
+      "reads": "Reads",
+      "repaired_one": "{{count, number}} repaired",
+      "repaired_other": "{{count, number}} repaired",
+      "seeks_one": "{{count, number}} seek",
+      "seeks_other": "{{count, number}} seeks",
+      "stall_time": "{{time}} · {{share}} of read time",
+      "unhealthy_one": "{{count, number}} unhealthy",
+      "unhealthy_other": "{{count, number}} unhealthy"
+    },
+    "upgrade": {
+      "dismiss": "Dismiss",
+      "done": "Done",
+      "imported_description": "Your files, history, queue and settings were carried over. The report lists what was left behind and where empty values came from.",
+      "imported_title": "Imported from your C# install",
+      "leftovers_description": "Once you have checked that 2.x plays your library, review it on System. System shows which paths you can delete and estimates their size.",
+      "leftovers_title": "Some 1.x data is still in your config folder",
+      "view_import_report": "View import report",
+      "view_on_system": "View on System",
+      "view_report": "View report"
+    },
+    "window": {
+      "all": "All",
+      "label": "Window"
+    },
+    "writer_error": "<error>{{error}}</error> Live numbers still work; history resumes once it can be saved."
+  },
   "par2": {
     "actions": {
       "check": "Check availability",
@@ -1111,34 +1524,326 @@
       "queued": "Queued for import"
     }
   },
-  "system": {
-    "sessions": {
-      "actions": "Actions",
-      "attempts": "Provider attempts",
-      "closed": "closed",
-      "delivery": "Delivery",
-      "delivery_play": "Play",
-      "details": "Session details",
-      "empty_body": "Open a file through the mount, WebDAV or a player to see it here.",
-      "empty_title": "No sessions yet",
-      "failed": "Failed attempts",
+  "stats": {
+    "apps": {
+      "app": "App",
+      "description": {
+        "all": "Who read files, by bytes read, last 90 days",
+        "day": "Who read files, by bytes read, last 24 h",
+        "hour": "Who read files, by bytes read, last hour",
+        "month": "Who read files, by bytes read, last 30 days",
+        "week": "Who read files, by bytes read, last 7 days"
+      },
+      "time_open": "Time open",
+      "title": "By app",
+      "unknown": "Unknown"
+    },
+    "description": {
+      "all": "Providers, workloads, rescues and reads, all time",
+      "day": "Providers, workloads, rescues and reads, last 24 h",
+      "hour": "Providers, workloads, rescues and reads, last hour",
+      "month": "Providers, workloads, rescues and reads, last 30 days",
+      "week": "Providers, workloads, rescues and reads, last 7 days"
+    },
+    "errors": "Errors",
+    "latency": {
+      "about": "About latency",
+      "label": "Latency",
+      "p95": "p95 {{time}}",
+      "p99": "p99 {{time}}"
+    },
+    "library": {
+      "added_7d": "Added last 7 days",
+      "description": "Every file you can play, right now",
+      "files": "Files",
+      "largest_file": "Largest file",
+      "title": "Library",
+      "total_size": "Total size"
+    },
+    "lifetime": {
+      "articles": "Articles",
+      "busiest_day": "Busiest day",
+      "busiest_hour": "Busiest hour",
+      "downloaded": "downloaded {{date}}",
+      "empty": "No history yet",
+      "from_providers": "{{size}} from providers",
+      "last_days_one": "Last {{count, number}} day of activity",
+      "last_days_other": "Last {{count, number}} days of activity",
+      "last_months_one": "Last {{count, number}} month of activity",
+      "last_months_other": "Last {{count, number}} months of activity",
+      "last_years_one": "Last {{count, number}} year of activity",
+      "last_years_other": "Last {{count, number}} years of activity",
+      "rescued_one": "{{count, number}} rescued",
+      "rescued_other": "{{count, number}} rescued",
+      "sessions": "Read sessions",
+      "since": "Since {{date}}",
+      "time_reading": "Time reading",
+      "title": "All time"
+    },
+    "missing": "Missing",
+    "opens": "Opens",
+    "providers": {
+      "busy_avg": "Busy avg",
+      "busy_avg_about": "About busy average",
+      "busy_avg_tip": "Average rate while receiving.",
+      "circuit_trips_one": "{{count, number}} circuit trip",
+      "circuit_trips_other": "{{count, number}} circuit trips",
+      "connect_failures_one": "{{count, number}} connect",
+      "connect_failures_other": "{{count, number}} connect",
+      "description": {
+        "all": "Requests to each provider, all time",
+        "day": "Requests to each provider, last 24 h",
+        "hour": "Requests to each provider, last hour",
+        "month": "Requests to each provider, last 30 days",
+        "week": "Requests to each provider, last 7 days"
+      },
+      "error_count_one": "{{count, number}} error",
+      "error_count_other": "{{count, number}} errors",
+      "fallback": "Fallback {{level, number}}",
+      "latency_tip": "Playback request time: median, then the 95th and 99th percentile.",
+      "missing_about": "About missing",
+      "missing_count_one": "{{count, number}} missing",
+      "missing_count_other": "{{count, number}} missing",
+      "missing_tip": "Articles the provider did not have. A fallback provider is asked only for what the levels before it missed, so a high share there is expected.",
+      "outages": "Outages",
+      "paused": "paused {{seconds}} s",
+      "peak": "Peak",
+      "provider": "Provider",
+      "rate": "Rate",
+      "recovered_one": "{{count, number}} recovered",
+      "recovered_other": "{{count, number}} recovered",
+      "recovered_about": "About recovered",
+      "recovered_tip": "Failed attempts that a retry or another provider recovered.",
+      "removed": "Removed",
+      "settings": "Settings",
+      "title": "Providers",
+      "trip_count_one": "{{count, number}} trip",
+      "trip_count_other": "{{count, number}} trips",
+      "trips_about": "About trips",
+      "trips_tip": "Circuit breaker openings, and connections that could not be opened."
+    },
+    "quiet": {
+      "all": "No reads or provider requests yet.",
+      "day": "No reads or provider requests in the last 24 h.",
+      "hour": "No reads or provider requests in the last hour.",
+      "month": "No reads or provider requests in the last 30 days.",
+      "week": "No reads or provider requests in the last 7 days."
+    },
+    "read": "Read",
+    "requests": "Requests",
+    "rescues": {
+      "busiest": "Busiest {{time}} ({{rescues, number}})",
+      "description": {
+        "all": "Segments one provider could not deliver and another did, before playback noticed (all time)",
+        "day": "Segments one provider could not deliver and another did, before playback noticed (last 24 h)",
+        "hour": "Segments one provider could not deliver and another did, before playback noticed (last hour)",
+        "month": "Segments one provider could not deliver and another did, before playback noticed (last 30 days)",
+        "week": "Segments one provider could not deliver and another did, before playback noticed (last 7 days)"
+      },
+      "down": "Down",
+      "misses_one": "<n>{{count, number}}</n> <unit>miss</unit>",
+      "misses_other": "<n>{{count, number}}</n> <unit>misses</unit>",
+      "misses_column": "Misses",
+      "most_misses": "Most misses",
+      "most_saves": "Most saves",
+      "needed_rescuing": "Needed rescuing",
+      "reason": {
+        "auth": "Sign-in failed",
+        "cancelled": "Cancelled",
+        "corrupt": "Corrupt",
+        "network": "Network error",
+        "not_found": "Not found",
+        "other": "Other",
+        "protocol": "Protocol error",
+        "timeout": "Timed out"
+      },
+      "reason_count": "{{reason}}: {{rescues, number}}",
+      "rescued_one": "segment rescued by another provider",
+      "rescued_other": "segments rescued by another provider",
+      "saves_one": "<n>{{count, number}}</n> <unit>save</unit>",
+      "saves_other": "<n>{{count, number}}</n> <unit>saves</unit>",
+      "share": "{{share}} of all requests needed a second provider",
+      "title": "Backup rescues",
+      "up": "Up",
+      "vs_previous": "vs previous",
+      "why": "Why they missed"
+    },
+    "share": "Share",
+    "title": "Stats",
+    "top_reads": {
+      "description": {
+        "all": "By bytes read, last 90 days",
+        "day": "By bytes read, last 24 h",
+        "hour": "By bytes read, last hour",
+        "month": "By bytes read, last 30 days",
+        "week": "By bytes read, last 7 days"
+      },
       "file": "File",
-      "first_byte": "First byte",
-      "hedges": "Hedge failovers",
-      "hedges_won": "won",
-      "hint": "Live and recent file reads — FUSE, WebDAV and addon play URLs",
-      "open": "open",
-      "opened": "Opened",
-      "pending": "Pending FUSE reads",
-      "player": "Player",
-      "position": "Position",
-      "seeks": "Seeks",
-      "served": "Served",
-      "stall_total": "Stall total",
-      "stalls": "Stalls",
-      "state": "State",
-      "title": "Sessions",
-      "unknown_client": "Unknown client"
+      "last_read": "Last read",
+      "title": "Most read files"
+    },
+    "workloads": {
+      "description": {
+        "all": "What playback, imports and health checks took from providers, all time",
+        "day": "What playback, imports and health checks took from providers, last 24 h",
+        "hour": "What playback, imports and health checks took from providers, last hour",
+        "month": "What playback, imports and health checks took from providers, last 30 days",
+        "week": "What playback, imports and health checks took from providers, last 7 days"
+      },
+      "downloaded": "Downloaded",
+      "latency_tip": "Request time: median, then the 95th percentile.",
+      "title": "By workload",
+      "workload": "Workload"
+    }
+  },
+  "system": {
+    "api_docs": "Open the API browser",
+    "description": "Version, mount and disk cache status, CPU and memory use, read traces and recent logs",
+    "disk": {
+      "evictions_about": "About evictions",
+      "evictions_hint_days_one": "When the cache is full the least recently read segments go first, and segments not read for {{count, number}} day are deleted.",
+      "evictions_hint_days_other": "When the cache is full the least recently read segments go first, and segments not read for {{count, number}} days are deleted.",
+      "evictions_hint_hours_one": "When the cache is full the least recently read segments go first, and segments not read for {{count, number}} hour are deleted.",
+      "evictions_hint_hours_other": "When the cache is full the least recently read segments go first, and segments not read for {{count, number}} hours are deleted.",
+      "failed_one": "{{count, number}} write failed. Check the directory’s free space and permissions.",
+      "failed_other": "{{count, number}} writes failed. Check the directory’s free space and permissions.",
+      "indexing": "Indexing segments from the last run…",
+      "lowered": "Lowered from {{size}} to keep 1 GB free on the volume.",
+      "not_running": "Disk cache not running",
+      "not_writable": "The directory is not writable: <reason>{{reason}}</reason>. Fix its permissions or pick another in <settings>Performance settings</settings>.",
+      "segments_one": "{{count, number}} segment",
+      "segments_other": "{{count, number}} segments",
+      "segments_free_one": "{{count, number}} segment · {{free}} free on the volume",
+      "segments_free_other": "{{count, number}} segments · {{free}} free on the volume",
+      "since_start_one": "Since start: {{count, number}} hit · {{written}} written · {{evicted}} evicted",
+      "since_start_other": "Since start: {{count, number}} hits · {{written}} written · {{evicted}} evicted",
+      "skipped_one": "{{count, number}} segment not cached while the disk was busy",
+      "skipped_other": "{{count, number}} segments not cached while the disk was busy",
+      "skipped_about": "About skipped segments",
+      "skipped_hint": "The disk wrote slower than segments arrived, so these were served without being kept; a faster disk keeps more.",
+      "title": "Disk cache",
+      "use": "Disk cache use",
+      "used": "{{used}} of {{capacity}}"
+    },
+    "leftovers": {
+      "estimate": "{{size}} estimated disk usage",
+      "failed": "Measuring failed: <error>{{error}}</error>",
+      "failed_at": "Measuring failed {{time}}: <error>{{error}}</error>",
+      "in_use": "Still in use. <reason>{{reason}}</reason> Keep it until then.",
+      "measure": "Measure again",
+      "measured": "Measured {{time}}",
+      "measuring": "Measuring…",
+      "not_counted": {
+        "changed": "appeared since the last measurement; measure again",
+        "live_data": "2.x uses this path; keep it",
+        "symlink": "a symlink; not followed or counted",
+        "unreadable": "could not be read; not counted"
+      },
+      "or_more": "{{size}} or more",
+      "partial": "Some of it could not be read, so the estimate is low.",
+      "paths": "Paths inside this installation; in Docker, inside the container.",
+      "postgres": "1.x kept its database in PostgreSQL, which is not counted here. Drop it on your PostgreSQL server once you no longer need 1.x.",
+      "skipped": "Not measured, and not part of the estimate:",
+      "title": "infinidysk 1.x data",
+      "unused": "2.x no longer reads these. Once your library plays as expected, you can delete them to free disk space."
+    },
+    "logs": {
+      "all": "All events",
+      "empty": "Entries at this level show up here as they happen.",
+      "empty_title": "Nothing logged",
+      "fewer": "Show fewer",
+      "filter": "Filter",
+      "filter_label": "Filter logs",
+      "level": {
+        "debug": "Debug",
+        "error": "Errors",
+        "info": "Info",
+        "warn": "Warnings"
+      },
+      "level_label": "Level",
+      "more": "Show more",
+      "no_match": "No entries match the filter.",
+      "restarted": "Restarted",
+      "shown": "{{shown, number}} of {{total, number}}",
+      "task": "Task",
+      "title": "Logs"
+    },
+    "mount": {
+      "mounted": "Mounted",
+      "not_mounted": "Not mounted",
+      "off": "Built-in FUSE mount off"
+    },
+    "release_notes": {
+      "description": "What changed in each release, newest first.",
+      "installed": "Installed",
+      "title": "Release notes"
+    },
+    "resources": {
+      "app": "App {{size}}",
+      "app_about": "About app",
+      "app_hint": "Connections, read buffers and everything else infinidysk holds.",
+      "cores": "{{used}} of {{limit}} cores",
+      "cpu": "CPU",
+      "cpu_use": "CPU use",
+      "kernel": "Kernel cache {{size}}",
+      "kernel_about": "About kernel cache",
+      "kernel_hint": "File contents and file metadata the kernel keeps cached. It may free this under memory pressure, but it still counts toward a container memory limit.",
+      "memory": "Memory",
+      "memory_of_host": "{{used}} of {{limit}} host",
+      "memory_of_limit": "{{used}} of {{limit}} limit",
+      "memory_use": "Memory use",
+      "segments_about": "About segment cache",
+      "segments_hint": "Decoded segments kept in memory so repeat reads skip the provider. The tick marks where it ends when full.",
+      "segments_of": "Segment cache {{size}} of {{limit}}",
+      "segments_off": "Segment cache {{size}} (off)",
+      "unavailable": "Unavailable",
+      "unavailable_reason": "Unavailable: <reason>{{reason}}</reason>"
+    },
+    "sessions": {
+      "actions": "system.sessions.actions",
+      "attempts": "system.sessions.attempts",
+      "closed": "system.sessions.closed",
+      "delivery": "system.sessions.delivery",
+      "delivery_play": "system.sessions.delivery_play",
+      "details": "system.sessions.details",
+      "empty_body": "system.sessions.empty_body",
+      "empty_title": "system.sessions.empty_title",
+      "failed": "system.sessions.failed",
+      "file": "system.sessions.file",
+      "first_byte": "system.sessions.first_byte",
+      "hedges": "system.sessions.hedges",
+      "hedges_won": "system.sessions.hedges_won",
+      "hint": "system.sessions.hint",
+      "open": "system.sessions.open",
+      "opened": "system.sessions.opened",
+      "pending": "system.sessions.pending",
+      "player": "system.sessions.player",
+      "position": "system.sessions.position",
+      "seeks": "system.sessions.seeks",
+      "served": "system.sessions.served",
+      "stall_total": "system.sessions.stall_total",
+      "stalls": "system.sessions.stalls",
+      "state": "system.sessions.state",
+      "title": "system.sessions.title",
+      "unknown_client": "system.sessions.unknown_client"
+    },
+    "support": {
+      "description": "A ZIP of recent logs, settings, provider and queue status to attach to a bug report. It is built when you download it and not kept on the server.",
+      "download": "Download support pack",
+      "no_traces": "No read traces are kept. Start one under Read traces on this page, reproduce the problem, then come back.",
+      "note": "Note",
+      "note_hint": "Optional. What went wrong and roughly when; saved as NOTE.txt in the pack.",
+      "privacy": "Passwords, API keys, provider usernames and public IP addresses are removed. File and release names, paths and host names stay, so share the pack only with people you trust.",
+      "traces": "Include read traces",
+      "traces_kept_one": "{{count, number}} trace is kept. They show how playback read a file, segment by segment.",
+      "traces_kept_other": "{{count, number}} traces are kept. They show how playback read a file, segment by segment."
+    },
+    "title": "System",
+    "version": {
+      "import_report": "View import report",
+      "name": "infinidysk {{version}}",
+      "release_notes": "View release notes",
+      "update_available": "{{version}} available"
     }
   },
   "traces": {
