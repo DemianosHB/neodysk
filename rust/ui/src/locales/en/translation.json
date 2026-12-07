@@ -237,6 +237,7 @@
       "page": "Page {{page, number}}",
       "previous": "Previous"
     },
+    "save": "Save",
     "selection": {
       "clear": "Clear selection",
       "select_all_one": "Select all {{count, number}}",
@@ -1018,6 +1019,78 @@
       "start": "Window start",
       "to": "to"
     }
+  },
+  "notifications": {
+    "add": "Add webhook",
+    "all_events": "All events",
+    "column": {
+      "events": "Events",
+      "format": "Format",
+      "last_delivery": "Last delivery",
+      "webhook": "Webhook"
+    },
+    "delete": {
+      "confirm": "Remove",
+      "message": "It stops receiving events immediately. Its delivery history is kept.",
+      "title": "Remove this webhook?"
+    },
+    "delete_webhook": "Delete webhook",
+    "delivered": "delivered",
+    "dialog": {
+      "description": "Where and when this endpoint is called.",
+      "edit": "Edit {{name}}"
+    },
+    "edit": "Edit",
+    "empty": {
+      "body": "Add a webhook to get notified when a repair fails, a health check finds damage, watchtower finds something, or an import fails.",
+      "title": "No webhooks yet"
+    },
+    "enable": "Enable {{name}}",
+    "enable_unnamed": "Enable this webhook",
+    "enabled": "Enabled",
+    "error": {
+      "url_required": "Enter the endpoint URL"
+    },
+    "event": {
+      "health_failed": "Health check failed",
+      "health_repaired": "File repaired",
+      "import_failed": "Import failed",
+      "par2_failed": "PAR2 repair failed",
+      "par2_succeeded": "PAR2 repair succeeded",
+      "provider_unreachable": "Provider unreachable",
+      "takedown": "Takedown detected",
+      "watchtower_found": "Watchtower found a release",
+      "watchtower_grab_failed": "Watchtower grab failed"
+    },
+    "failed": "failed",
+    "field": {
+      "events": "Events (none selected = all)",
+      "format": "Format",
+      "name": "Name",
+      "secret": "Secret (optional)",
+      "url": "URL"
+    },
+    "format": {
+      "generic_hint": "Any webhook receiver: {event, title, message, timestamp, item?}",
+      "gotify_hint": "The message URL of a Gotify server, including its app token",
+      "ntfy_hint": "The topic URL of an ntfy server; the secret becomes an access token"
+    },
+    "intro": "Webhooks are notified about health, repair, watchtower and import events. Delivery is best-effort and never blocks imports or playback. URLs pointing at local or private addresses need <setting>Network → Fetch NZBs from local addresses</setting> first; link-local and cloud-metadata addresses are always refused.",
+    "never_sent": "never sent",
+    "placeholder": {
+      "name": "Gotify on the NAS",
+      "secret": "Signing secret / access token"
+    },
+    "secret_hint": "Generic webhooks sign the body as <code>X-Signature: sha256=HMAC</code>; ntfy sends it as a bearer token. It is never included in payloads or logs.",
+    "send_test": "Send test notification",
+    "toast": {
+      "delivered": "Test notification delivered",
+      "removed": "Removed",
+      "saved": "Saved",
+      "test_failed": "Test failed: {{error}}",
+      "test_failed_unknown": "Test failed. The server gave no reason."
+    },
+    "unnamed": "Unnamed webhook"
   },
   "overview": {
     "activity": {

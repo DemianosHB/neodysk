@@ -12,16 +12,16 @@ export type NotificationEventKind =
   | "provider.unreachable"
   | "takedown";
 
-export const NOTIFICATION_EVENTS: { value: NotificationEventKind; label: string }[] = [
-  { value: "health.failed", label: "Health check failed" },
-  { value: "health.repaired", label: "File repaired" },
-  { value: "par2.repair.succeeded", label: "PAR2 repair succeeded" },
-  { value: "par2.repair.failed", label: "PAR2 repair failed" },
-  { value: "watchtower.found", label: "Watchtower found a release" },
-  { value: "watchtower.grab.failed", label: "Watchtower grab failed" },
-  { value: "queue.import.failed", label: "Import failed" },
-  { value: "provider.unreachable", label: "Provider unreachable" },
-  { value: "takedown", label: "Takedown detected" },
+export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
+  "health.failed",
+  "health.repaired",
+  "par2.repair.succeeded",
+  "par2.repair.failed",
+  "watchtower.found",
+  "watchtower.grab.failed",
+  "queue.import.failed",
+  "provider.unreachable",
+  "takedown",
 ];
 
 export type WebhookFormat = "generic" | "gotify" | "ntfy";
