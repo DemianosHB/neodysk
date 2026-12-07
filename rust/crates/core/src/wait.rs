@@ -210,6 +210,7 @@ pub struct Supplied {
 pub struct Watch {
     head: Mutex<Option<(u32, Option<Arc<Wait>>)>>,
     budget: AtomicU64,
+    permit_ns: AtomicU64,
     supplied: Mutex<Vec<Supplied>>,
 }
 
@@ -238,6 +239,18 @@ impl Watch {
     #[must_use]
     pub fn budget(&self) -> u64 {
         self.budget.load(Ordering::Relaxed)
+    }
+
+    /// Time this read's fetches spent waiting for a global download permit (#386).
+    pub fn wait_permit(&self, wait: Duration) {
+        let ns = u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX);
+        self.permit_ns.fetch_add(ns, Ordering::Relaxed);
+    }
+
+    /// Permit wait accumulated by [`Self::wait_permit`].
+    #[must_use]
+    pub fn permit_wait(&self) -> Duration {
+        Duration::from_nanos(self.permit_ns.load(Ordering::Relaxed))
     }
 
     /// `provider` delivered an article of `bytes` to this reader.

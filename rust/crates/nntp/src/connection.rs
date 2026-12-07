@@ -256,12 +256,19 @@ impl AsyncWrite for Metered {
 /// first chunk after that starts at offset 0 and holds everything decoded so far. A
 /// retry on another provider starts again at offset 0. Bytes are sent before the
 /// article's CRC is checked.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Progress {
     pub tx: tokio::sync::mpsc::UnboundedSender<(usize, Bytes)>,
     /// Set by the reader once it may read this body before the whole article is in.
     /// Never cleared.
     pub wanted: Arc<AtomicBool>,
+    /// Set by the reader once it is blocked on this fetch: its download permit is then
+    /// served before every read-ahead waiter, so the first byte of a read never queues
+    /// behind the bulk of parallel ones (#386). Never cleared.
+    pub gating: Arc<AtomicBool>,
+    /// The read's watch, to accumulate the fetch's download-permit wait into the read's
+    /// metrics (#386).
+    pub watch: Option<Arc<infinidysk_core::wait::Watch>>,
 }
 
 /// How to reach and log in to one provider. Build once and share: TLS sessions are

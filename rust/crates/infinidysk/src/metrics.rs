@@ -114,6 +114,10 @@ struct HotPath {
     /// milliseconds, indexed like [`Delivery::ALL`].
     read_buckets: [[u64; READ_LATENCY_BUCKETS]; 3],
     read_sum_ms: [u64; 3],
+    /// Download-permit waits of finished reads (#386): bucket counts (not cumulative)
+    /// and total milliseconds, indexed like [`Delivery::ALL`].
+    permit_buckets: [[u64; READ_LATENCY_BUCKETS]; 3],
+    permit_sum_ms: [u64; 3],
 }
 
 // `HotPath`'s per-delivery arrays are indexed by `delivery as usize`; keep them in sync.
@@ -129,6 +133,14 @@ impl HotPath {
         let bucket = (ms.bit_width() as usize).min(READ_LATENCY_BUCKETS - 1);
         self.read_buckets[d][bucket] = self.read_buckets[d][bucket].saturating_add(1);
         self.read_sum_ms[d] = self.read_sum_ms[d].saturating_add(ms);
+    }
+
+    /// Records one finished read's download-permit wait of `ms` milliseconds (#386).
+    fn observe_permit_wait(&mut self, delivery: Delivery, ms: u64) {
+        let d = delivery as usize;
+        let bucket = (ms.bit_width() as usize).min(READ_LATENCY_BUCKETS - 1);
+        self.permit_buckets[d][bucket] = self.permit_buckets[d][bucket].saturating_add(1);
+        self.permit_sum_ms[d] = self.permit_sum_ms[d].saturating_add(ms);
     }
 }
 
@@ -487,6 +499,8 @@ struct LiveRead {
     traced: bool,
     /// Read-ahead budget this read holds.
     budget_bytes: u64,
+    /// Download-permit wait this read's fetches accumulated (#386).
+    permit_wait_ms: u64,
     /// How long the reader has waited for data; none while it is not waiting.
     waiting_ms: Option<u64>,
     /// FUSE file handle, once the open replied.
@@ -1271,6 +1285,9 @@ impl Metrics {
                 pending.add("reads.first_bytes", 1);
                 state.hot.observe_read(s.delivery, ms.cast_unsigned());
             }
+            let permit_ms = u64::try_from(s.watch().permit_wait().as_millis()).unwrap_or(u64::MAX);
+            pending.add("reads.permit_wait_ms", permit_ms);
+            state.hot.observe_permit_wait(s.delivery, permit_ms);
             if pending.sessions.len() < MAX_PENDING {
                 pending.sessions.push(r);
             }
@@ -1309,6 +1326,8 @@ impl Metrics {
                     seeks: s.seeks(),
                     traced: s.trace.is_some(),
                     budget_bytes: s.watch().budget(),
+                    permit_wait_ms: u64::try_from(s.watch().permit_wait().as_millis())
+                        .unwrap_or(u64::MAX),
                     waiting_ms: s.waiting().map(ms),
                     handle: s.handle(),
                     pending: s
@@ -2087,6 +2106,39 @@ fn hot_path(out: &mut String, hot: &HotPath) {
         let _ = writeln!(
             out,
             "infinidysk_read_latency_seconds_count{{{labels}}} {count}"
+        );
+    }
+    family(
+        out,
+        "read_permit_wait_seconds",
+        "histogram",
+        "Download-permit wait of finished reads' fetches, by delivery (#386).",
+    );
+    for d in Delivery::ALL {
+        let labels = format!("delivery=\"{}\"", d.label());
+        let buckets = &hot.permit_buckets[d as usize];
+        let mut seen = 0;
+        for (i, n) in buckets.iter().enumerate().take(READ_LATENCY_BUCKETS - 1) {
+            seen += n;
+            let le = f64::from(1_u32 << i) / 1e3;
+            let _ = writeln!(
+                out,
+                "infinidysk_read_permit_wait_seconds_bucket{{{labels},le=\"{le}\"}} {seen}"
+            );
+        }
+        let count: u64 = buckets.iter().sum();
+        let _ = writeln!(
+            out,
+            "infinidysk_read_permit_wait_seconds_bucket{{{labels},le=\"+Inf\"}} {count}"
+        );
+        let _ = writeln!(
+            out,
+            "infinidysk_read_permit_wait_seconds_sum{{{labels}}} {}",
+            hot.permit_sum_ms[d as usize] as f64 / 1e3
+        );
+        let _ = writeln!(
+            out,
+            "infinidysk_read_permit_wait_seconds_count{{{labels}}} {count}"
         );
     }
 }
@@ -2996,6 +3048,7 @@ mod tests {
             seeks: 0,
             traced: false,
             budget_bytes: 0,
+            permit_wait_ms: 0,
             waiting_ms,
             handle: None,
             pending: oldest_ms
@@ -3458,6 +3511,8 @@ mod tests {
         hot.observe_read(Delivery::Fuse, 3); // bucket 2: under 4 ms
         hot.observe_read(Delivery::Fuse, 700); // bucket 10: under 1024 ms
         hot.observe_read(Delivery::WebDav, 0); // bucket 0: under 1 ms
+        hot.observe_permit_wait(Delivery::Fuse, 5);
+        hot.observe_permit_wait(Delivery::Fuse, 500);
         let mut out = String::new();
         hot_path(&mut out, &hot);
         for line in out.lines() {
@@ -3469,6 +3524,7 @@ mod tests {
             "disk_cache_bytes",
             "inflight_reads",
             "read_latency_seconds",
+            "read_permit_wait_seconds",
         ] {
             assert!(
                 out.contains(&format!("# TYPE infinidysk_{family} ")),
@@ -3517,6 +3573,15 @@ mod tests {
         // Fuse saw 3 ms and 700 ms: count 2, sum 0.703 s, buckets cumulative.
         assert!(
             out.contains("infinidysk_read_latency_seconds_count{delivery=\"fuse\"} 2"),
+            "{out}"
+        );
+        // Fuse's fetches waited 5 ms and 500 ms for a download permit (#386).
+        assert!(
+            out.contains("infinidysk_read_permit_wait_seconds_count{delivery=\"fuse\"} 2"),
+            "{out}"
+        );
+        assert!(
+            out.contains("infinidysk_read_permit_wait_seconds_sum{delivery=\"fuse\"} 0.505"),
             "{out}"
         );
         assert!(

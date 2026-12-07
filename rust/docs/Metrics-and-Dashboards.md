@@ -44,6 +44,7 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 | `infinidysk_open_reads` | gauge | — | Files being read right now |
 | `infinidysk_inflight_reads` | gauge | `delivery` | Open reads per delivery (from the 2 s sampler) |
 | `infinidysk_read_latency_seconds` | histogram | `delivery` | First-byte wait of finished reads (click-to-play), with `_bucket`, `_sum`, `_count` |
+| `infinidysk_read_permit_wait_seconds` | histogram | `delivery` | Time a finished read's fetches spent waiting for a download permit behind other readers' bulk, with `_bucket`, `_sum`, `_count` |
 
 ### Segments and the cache
 
@@ -103,6 +104,12 @@ histogram_quantile(0.95, sum by (le, delivery) (rate(infinidysk_read_latency_sec
 histogram_quantile(0.95, sum by (le) (rate(infinidysk_read_latency_seconds_bucket{delivery="fuse"}[5m]))) > 5
 ```
 
+Permit fairness (a read blocked on a fetch outranks read-ahead bulk):
+
+```promql
+histogram_quantile(0.95, sum by (le, delivery) (rate(infinidysk_read_permit_wait_seconds_bucket[5m])))
+```
+
 Cache hit rate:
 
 ```promql
@@ -128,5 +135,9 @@ infinidysk_disk_cache_bytes{state="pinned"}   # kept on disk via "keep on disk"
 - `read_latency_seconds` measures the wait from a read reaching the stream to its first
   bytes — not the whole open-to-close session, and not kernel/player time before that.
 - Histogram buckets for `read_latency_seconds` are powers of two milliseconds; provider
-  latency buckets are powers of two microseconds.
+  latency buckets are powers of two microseconds. `read_permit_wait_seconds` uses the
+  same read buckets.
+- A read blocked on its next fetch flags that fetch's permit request as gating, so the
+  permit queue serves it before other connections' read-ahead bulk; waits spent gating
+  land in `read_permit_wait_seconds`.
 - When the disk cache tier is off, `infinidysk_disk_cache_bytes` is absent rather than 0.

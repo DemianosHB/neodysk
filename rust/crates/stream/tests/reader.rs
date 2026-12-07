@@ -1418,3 +1418,83 @@ async fn a_retry_after_a_seek_compares_only_the_bytes_read() {
     reader.read_to_end(&mut rest).await.unwrap();
     assert_eq!([&head[..n], &rest[..]].concat(), corpus.data[1000..]);
 }
+
+#[tokio::test]
+async fn a_gating_head_read_overtakes_the_read_ahead_bulk_of_a_parallel_reader() {
+    let corpus = Corpus::generate(1025, 32, ARTICLE_SIZE);
+    let article_size = corpus.data.len() / corpus.articles.len();
+    // One delayed status line per article, so a single shared download permit is
+    // held for the whole delay by whichever fetch won it.
+    let delay = Duration::from_millis(150);
+    let server = LoopbackServer::start_impaired(
+        corpus.articles.clone(),
+        Impairment {
+            response_delay: delay,
+            ..Impairment::default()
+        },
+    )
+    .await
+    .unwrap();
+    let config = PoolConfig {
+        max_connections: 4,
+        pipeline_depth: 4,
+        idle_timeout: Duration::from_secs(5),
+        min_connections: 0,
+    };
+    let layout = Arc::new(Layout::new(
+        corpus
+            .articles
+            .iter()
+            .map(|a| Segment {
+                message_id: a.message_id.clone(),
+                size: article_size as u64,
+                expect: None,
+                trusted: false,
+            })
+            .collect(),
+    ));
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let downloads = Downloads::new(1);
+    let client = Arc::new(Client::new(vec![Provider {
+        pool: Pool::new(endpoint, config, downloads).unwrap(),
+        key: "p0".to_string(),
+        name: String::new(),
+        priority: 0,
+        backbone: None,
+    }]));
+    // A prefetching player fills the one permit with its read-ahead bulk...
+    let mut a = SegmentReader::new(Arc::clone(&client), Arc::clone(&layout), 8);
+    a.read(&mut [0]).await.unwrap();
+    // ...while a second one seeks far and asks for a single byte.
+    let mut b = SegmentReader::new(Arc::clone(&client), Arc::clone(&layout), 8);
+    b.seek(SeekFrom::Start(20 * article_size as u64))
+        .await
+        .unwrap();
+    // Without the gating overtake the byte waits for A's whole window first,
+    // which needs eight more delayed replies than the two the overtake costs.
+    let started = std::time::Instant::now();
+    let byte = tokio::time::timeout(5 * delay, b.read(&mut [0])).await;
+    let elapsed = started.elapsed();
+    byte.expect("the gated head read answers within a few delays")
+        .unwrap();
+    assert!(
+        elapsed < 4 * delay,
+        "the gated head did not overtake the bulk: {elapsed:?}"
+    );
+    // Only A's head, at most one bulk fetch and B's head have been issued.
+    assert!(
+        server.body_commands() < 6,
+        "the bulk drained before the gated head: {}",
+        server.body_commands()
+    );
+    let mut rest = Vec::new();
+    a.read_to_end(&mut rest).await.unwrap();
+    assert_eq!(rest, corpus.data[1..]);
+}

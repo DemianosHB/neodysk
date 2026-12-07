@@ -344,6 +344,8 @@ struct Fetch {
     partial: Option<Partial>,
     /// Its lease's [`Lease::urgent`], until fired.
     urgent: Option<Arc<Notify>>,
+    /// Its request's gating flag, set into it in poll_head once the reader blocks here.
+    gating: Option<Arc<AtomicBool>>,
     /// What it waits on, for pre-response hedging and the reader's [`Watch`].
     wait: Option<Arc<Wait>>,
 }
@@ -977,12 +979,16 @@ impl SegmentReader {
                     waited: false,
                     partial: None,
                     urgent: None,
+                    gating: None,
                     wait: None,
                 });
                 self.next += 1;
                 continue;
             }
             let urgent = self.budget.as_ref().map(|_| Arc::new(Notify::new()));
+            // Set once the reader blocks on this fetch, in poll_head: its download
+            // permit then outranks the read-ahead bulk of parallel connections (#386).
+            let gating = Arc::new(AtomicBool::new(false));
             let healed_size = self.seg_size(index);
             let lease = self
                 .budget
@@ -1014,6 +1020,8 @@ impl SegmentReader {
                 let progress = Progress {
                     tx,
                     wanted: Arc::clone(&wanted),
+                    gating: Arc::clone(&gating),
+                    watch: self.watch.clone(),
                 };
                 let partial = Partial {
                     rx,
@@ -1061,6 +1069,7 @@ impl SegmentReader {
                 waited: false,
                 partial,
                 urgent,
+                gating: Some(gating),
                 wait,
             });
             self.next += 1;
@@ -1142,6 +1151,9 @@ impl SegmentReader {
         let progress = Progress {
             tx,
             wanted: Arc::clone(&wanted),
+            // The reader is blocked on this refetch from the start (#386).
+            gating: Arc::new(AtomicBool::new(true)),
+            watch: self.watch.clone(),
         };
         let task = tokio::spawn(async move {
             probe.step(Step::Bypassed);
@@ -1184,6 +1196,7 @@ impl SegmentReader {
                 stopped: false,
             }),
             urgent: None,
+            gating: None,
             wait,
         };
     }
@@ -1197,6 +1210,12 @@ impl SegmentReader {
             .expect("index is below the segment count, so schedule queued it");
         if let Some(urgent) = head.urgent.take() {
             urgent.notify_one();
+        }
+        // The reader is blocked on this fetch: its download permit outranks the
+        // read-ahead bulk of parallel connections, so the first byte answers first
+        // (#386).
+        if let Some(gating) = head.gating.take() {
+            gating.store(true, Ordering::Release);
         }
         let first = !head.waited;
         if first && let Some(watch) = &self.watch {
