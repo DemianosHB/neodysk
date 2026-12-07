@@ -788,7 +788,7 @@ async fn manifest(State(state): State<Arc<Search>>, Path(token): Path<String>) -
             "Playable Usenet streams from this InfiniDysk Search Profile's configured indexers."
                 .to_owned(),
         logo: ADDON_LOGO.to_owned(),
-        resources: vec!["stream".to_owned()],
+        resources: vec!["stream".to_owned(), "subtitles".to_owned()],
         types: vec!["movie".to_owned(), "series".to_owned()],
         id_prefixes: ["tt", "tmdb", "tvdb", "kitsu", "mal", "anilist"]
             .iter()

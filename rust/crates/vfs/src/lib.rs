@@ -133,6 +133,35 @@ pub enum Node {
         item: Item,
         target: String,
     },
+    /// A virtual subtitle file next to its video: `Movie.de.srt` for one embedded track
+    /// of `parent`, extracted lazily at read time (#192).
+    Subtitle(SubtitleFile),
+}
+
+/// One virtual subtitle file served next to its video file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubtitleFile {
+    /// The video file the track is embedded in.
+    pub parent: Item,
+    /// Path of the directory the virtual file appears in (the video's own folder).
+    pub dir: String,
+    /// Ordinal of the subtitle track among the parent's subtitle streams, in the order
+    /// the media analysis lists them and the Matroska `TrackEntry`s appear in.
+    pub ordinal: usize,
+    /// Two-letter language code used in `name`.
+    pub lang: String,
+    /// File extension served (`srt`, `ass`, `vtt`).
+    pub ext: &'static str,
+    /// Virtual file name, `<stem>.<lang>[.forced][.sdh].<ext>`.
+    pub name: String,
+}
+
+impl SubtitleFile {
+    /// The virtual path of this subtitle under `/content`.
+    #[must_use]
+    pub fn path(&self) -> String {
+        format!("{}/{}", self.dir, self.name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +186,7 @@ impl Node {
             Self::NzbCategory(category) => category.clone(),
             Self::Nzb(entry) => entry.file_name.clone(),
             Self::Links(None) => "completed-symlinks".to_owned(),
+            Self::Subtitle(sub) => sub.name.clone(),
         }
     }
 
@@ -169,18 +199,28 @@ impl Node {
                 Kind::Dir
             }
             Self::Link { .. } => Kind::Symlink,
-            Self::Readme | Self::Item(_) | Self::IdFile(_) | Self::Nzb(_) => Kind::File,
+            Self::Readme | Self::Item(_) | Self::IdFile(_) | Self::Nzb(_) | Self::Subtitle(_) => {
+                Kind::File
+            }
         }
     }
 
     /// Bytes a read returns; a link's size is its target's length.
     pub fn size(&self) -> u64 {
+        self.size_opt().unwrap_or(0)
+    }
+
+    /// Bytes a read returns, when known; `None` for a virtual subtitle file, whose size
+    /// is only known once its track is extracted.
+    #[must_use]
+    pub fn size_opt(&self) -> Option<u64> {
         match self {
-            Self::Readme => README.len() as u64,
-            Self::Item(item) | Self::IdFile(item) => item.size.unwrap_or(0),
-            Self::Nzb(entry) => entry.nzb_size,
-            Self::Link { target, .. } => target.len() as u64,
-            _ => 0,
+            Self::Readme => Some(README.len() as u64),
+            Self::Item(item) | Self::IdFile(item) => Some(item.size.unwrap_or(0)),
+            Self::Nzb(entry) => Some(entry.nzb_size),
+            Self::Link { target, .. } => Some(target.len() as u64),
+            Self::Subtitle(_) => None,
+            _ => Some(0),
         }
     }
 
@@ -192,6 +232,7 @@ impl Node {
             | Self::Links(Some(item))
             | Self::Link { item, .. } => item.created_at,
             Self::Nzb(entry) => entry.created_at,
+            Self::Subtitle(sub) => sub.parent.created_at,
             _ => 0,
         };
         // Matches WebDAV dates and C#/rclone mounts, so exact-mtime scanners see no change.
@@ -236,6 +277,8 @@ pub struct Vfs {
     read_ahead_repair: AtomicU32,
     /// Damage caps for gap-tolerant media; off, every file stops at its 3rd fill in a row.
     gap_tolerance: AtomicBool,
+    /// Whether embedded subtitle tracks are exposed as virtual sibling files (`library.subtitles`).
+    subtitles: AtomicBool,
     /// Holes of recently read files, shared by all their readers.
     gaps: GapEntries,
     /// Posted geometry provider quorums measured, keyed by a file's content hash, so an
@@ -315,6 +358,7 @@ impl Vfs {
             read_ahead: AtomicU64::new(read_ahead),
             read_ahead_repair: AtomicU32::new(0),
             gap_tolerance: AtomicBool::new(true),
+            subtitles: AtomicBool::new(true),
             gaps: Arc::default(),
             geometry: Arc::new(GeometryCache::new(DEFAULT_GEOMETRY_TTL)),
             failovers: Mutex::new(HashMap::new()),
@@ -464,6 +508,16 @@ impl Vfs {
         self.gap_tolerance.store(on, Ordering::Relaxed);
     }
 
+    /// Whether embedded subtitle tracks are exposed as virtual sibling files.
+    pub fn set_subtitles(&self, on: bool) {
+        self.subtitles.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether virtual subtitle files are served now.
+    pub fn subtitles_enabled(&self) -> bool {
+        self.subtitles.load(Ordering::Relaxed)
+    }
+
     /// The cache of posted geometry provider quorums measured, keyed by file content hash.
     pub fn geometry(&self) -> &Arc<GeometryCache> {
         &self.geometry
@@ -521,17 +575,142 @@ impl Vfs {
         };
         match *top {
             "README" if rest.is_empty() => Ok(Some(Node::Readme)),
-            "content" => Ok(self
-                .db
-                .item_by_path(&content_path(rest))
-                .await?
-                .filter(visible)
-                .map(Node::Item)),
+            "content" => match self.db.item_by_path(&content_path(rest)).await? {
+                Some(item) if visible(&item) => Ok(Some(Node::Item(item))),
+                _ => self.lookup_subtitle(rest).await,
+            },
             ".ids" => self.lookup_id(rest).await,
             "nzbs" => self.lookup_nzb(rest).await,
             "completed-symlinks" => self.lookup_link(rest).await,
             _ => Ok(None),
         }
+    }
+
+    /// Resolves a virtual subtitle name under `/content/…`: `<stem>.<lang>[.forced][.sdh].<ext>`
+    /// next to a video whose analysis lists a matching subtitle stream.
+    async fn lookup_subtitle(&self, rest: &[&str]) -> Result<Option<Node>, Error> {
+        if !self.subtitles_enabled() || rest.len() < 2 {
+            return Ok(None);
+        }
+        let (parents, name) = rest.split_at(rest.len() - 1);
+        let dir_path = content_path(parents);
+        let Some(dir) = self
+            .db
+            .item_by_path(&dir_path)
+            .await?
+            .filter(|i| i.kind == ItemKind::Directory && visible(i))
+        else {
+            return Ok(None);
+        };
+        let name = name[0];
+        for child in self
+            .db
+            .children(dir.id)
+            .await?
+            .into_iter()
+            .filter(|i| visible(i) && i.kind != ItemKind::Directory)
+        {
+            let Some(sub) = self.subtitle_node(&child, &dir_path, name).await? else {
+                continue;
+            };
+            return Ok(Some(Node::Subtitle(sub)));
+        }
+        Ok(None)
+    }
+
+    /// The virtual subtitle `name` of video item `parent`, when its analysis lists a
+    /// subtitle stream the name addresses.
+    async fn subtitle_node(
+        &self,
+        parent: &Item,
+        dir: &str,
+        name: &str,
+    ) -> Result<Option<SubtitleFile>, Error> {
+        if !infinidysk_core::media::is_analyzable(&parent.name)
+            || parent.meta_blob.is_none()
+            || !name.starts_with(&format!("{}.", infinidysk_core::subs::stem(&parent.name)))
+        {
+            return Ok(None);
+        }
+        let probe = self.db.media_probe(parent.id).await?;
+        let Some(info) = probe.info.as_deref() else {
+            return Ok(None);
+        };
+        for stream in infinidysk_db::subs::subtitle_streams(info) {
+            let Some(ext) = infinidysk_core::subs::codec_ext(&stream.codec) else {
+                continue;
+            };
+            let candidate = infinidysk_core::subs::virtual_name(
+                infinidysk_core::subs::stem(&parent.name),
+                &stream,
+                ext,
+            );
+            if candidate == name {
+                return Ok(Some(SubtitleFile {
+                    parent: parent.clone(),
+                    dir: dir.to_owned(),
+                    ordinal: stream.ordinal,
+                    lang: infinidysk_core::subs::lang2(stream.language.as_deref().unwrap_or("und")),
+                    ext,
+                    name: candidate,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Virtual subtitle nodes of a directory's video files, appended to its real children.
+    async fn subtitle_nodes(&self, dir: &str, children: &[Item]) -> Result<Vec<Node>, Error> {
+        if !self.subtitles_enabled() {
+            return Ok(Vec::new());
+        }
+        let videos: Vec<&Item> = children
+            .iter()
+            .filter(|i| {
+                i.kind != ItemKind::Directory
+                    && visible(i)
+                    && infinidysk_core::media::is_analyzable(&i.name)
+                    && i.meta_blob.is_some()
+            })
+            .collect();
+        if videos.is_empty() {
+            return Ok(Vec::new());
+        }
+        let probes = self
+            .db
+            .media_probes(&videos.iter().map(|i| i.id).collect::<Vec<_>>())
+            .await?;
+        let taken: std::collections::HashSet<&str> =
+            children.iter().map(|i| i.name.as_str()).collect();
+        let mut out = Vec::new();
+        for video in videos {
+            let Some(info) = probes.get(&video.id).and_then(|p| p.info.as_deref()) else {
+                continue;
+            };
+            for stream in infinidysk_db::subs::subtitle_streams(info) {
+                let Some(ext) = infinidysk_core::subs::codec_ext(&stream.codec) else {
+                    continue;
+                };
+                let name = infinidysk_core::subs::virtual_name(
+                    infinidysk_core::subs::stem(&video.name),
+                    &stream,
+                    ext,
+                );
+                // A real sidecar file with the same name wins.
+                if taken.contains(name.as_str()) {
+                    continue;
+                }
+                out.push(Node::Subtitle(SubtitleFile {
+                    parent: video.clone(),
+                    dir: dir.to_owned(),
+                    ordinal: stream.ordinal,
+                    lang: infinidysk_core::subs::lang2(stream.language.as_deref().unwrap_or("und")),
+                    ext,
+                    name,
+                }));
+            }
+        }
+        Ok(out)
     }
 
     async fn lookup_id(&self, rest: &[&str]) -> Result<Option<Node>, Error> {
@@ -674,14 +853,18 @@ impl Vfs {
                     Node::Nzbs,
                 ]
             }
-            Node::Item(item) if item.kind == ItemKind::Directory => self
-                .db
-                .children(item.id)
-                .await?
-                .into_iter()
-                .filter(visible)
-                .map(Node::Item)
-                .collect(),
+            Node::Item(item) if item.kind == ItemKind::Directory => {
+                let children: Vec<Item> = self
+                    .db
+                    .children(item.id)
+                    .await?
+                    .into_iter()
+                    .filter(visible)
+                    .collect();
+                let mut out: Vec<Node> = children.iter().map(|i| Node::Item(i.clone())).collect();
+                out.extend(self.subtitle_nodes(&item.path, &children).await?);
+                out
+            }
             Node::Shard(prefix) if prefix.len() < SHARD_DEPTH => HEX
                 .iter()
                 .map(|c| Node::Shard(format!("{prefix}{}", char::from(*c))))
@@ -805,6 +988,45 @@ impl Vfs {
                     failover: Some(self.failover_inbox(item.id)),
                 }
                 .reader(&meta, source, version)?;
+                Ok(Some(Handle::new(reader, Some(session))))
+            }
+            Node::Subtitle(sub) if self.subtitles_enabled() => {
+                let Opening {
+                    item: current,
+                    meta,
+                    source,
+                    version,
+                    _lease,
+                } = self.opening(&sub.parent).await?;
+                let session =
+                    self.sessions
+                        .start(current.id, sub.path(), current.size.unwrap_or(0), origin);
+                let failover_id = current.id;
+                let reader = live::Opened {
+                    db: self.db.clone(),
+                    item: current,
+                    client: Arc::clone(&self.client),
+                    budget: self.budget(),
+                    cache: self.cache.clone(),
+                    read_ahead: self.read_ahead.load(Ordering::Relaxed),
+                    read_ahead_repair: {
+                        let window = self.read_ahead_repair.load(Ordering::Relaxed);
+                        (window > 0).then_some(window)
+                    },
+                    trace: session.trace(),
+                    report: self.report.clone(),
+                    gaps: Some((
+                        Arc::clone(&self.gaps),
+                        self.gap_tolerance.load(Ordering::Relaxed),
+                    )),
+                    geometry: None,
+                    watch: Some(session.watch()),
+                    fences: self.fences.clone(),
+                    failover: Some(self.failover_inbox(failover_id)),
+                }
+                .reader(&meta, source, version)?;
+                let reader =
+                    Reader::Subtitles(Box::new(reader::SubtitlesReader::new(reader, sub.ordinal)));
                 Ok(Some(Handle::new(reader, Some(session))))
             }
             _ => Ok(None),

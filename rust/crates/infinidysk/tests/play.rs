@@ -1566,3 +1566,145 @@ async fn play_direct_range_responses_carry_content_range_and_416() {
         &format!("bytes */{}", data.len())
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subtitles_route_lists_embedded_and_sidecar_subs_of_ready_releases() {
+    use infinidysk_core::{BlobId, blob};
+    use infinidysk_db::{ProbeAttempt, ProbeOutcome};
+    use infinidysk_testkit::{sample_media_info, sample_mkv};
+
+    const ARTICLE: usize = 1024;
+    let mkv = sample_mkv();
+    let mkv_articles = post("mkv", "Dune.2024.2160p.WEB-DL.mkv", &mkv, ARTICLE);
+    let srt: &[u8] = b"1\n00:00:01,000 --> 00:00:02,000\nSidecar\n";
+    let srt_articles = post("srt", "Dune.2024.2160p.WEB-DL.en.srt", srt, ARTICLE);
+    let server = LoopbackServer::start(mkv_articles.iter().chain(&srt_articles).cloned())
+        .await
+        .unwrap();
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, _play, db) = build_app_with_client(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__WEBDAV__DOWNLOAD_KEY", "dlkey")],
+        loopback_client(&server),
+    )
+    .await;
+
+    // A completed release in the library: the MKV with a stored analysis listing a deu
+    // subrip and an eng ass track, plus a sidecar .srt member.
+    let content = db.item_by_path("/content").await.unwrap().unwrap();
+    let dir = Item::child(&content, "Dune.2024.2160p.WEB-DL", ItemKind::Directory).unwrap();
+    let mut video = Item::child(&dir, "Dune.2024.2160p.WEB-DL.mkv", ItemKind::NzbFile).unwrap();
+    let meta = |articles: &[Article], data_len: usize| {
+        FileMeta::Nzb(NzbFile {
+            segments: Segments {
+                items: articles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| Segment {
+                        id: a.message_id.clone(),
+                        size: u32::try_from(ARTICLE.min(data_len - i * ARTICLE)).unwrap(),
+                        fallbacks: Vec::new(),
+                    })
+                    .collect(),
+                ..Segments::default()
+            },
+            proof: None,
+        })
+    };
+    let video_meta = meta(&mkv_articles, mkv.len());
+    let video_blob = BlobId::new();
+    video.size = Some(video_meta.size());
+    video.meta_blob = Some(video_blob);
+    let mut sidecar =
+        Item::child(&dir, "Dune.2024.2160p.WEB-DL.en.srt", ItemKind::NzbFile).unwrap();
+    let sidecar_meta = meta(&srt_articles, srt.len());
+    let sidecar_blob = BlobId::new();
+    sidecar.size = Some(sidecar_meta.size());
+    sidecar.meta_blob = Some(sidecar_blob);
+    let history = HistoryEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "Dune.2024.2160p.WEB-DL.nzb".to_owned(),
+        job_name: "Dune.2024.2160p.WEB-DL".to_owned(),
+        category: "movie".to_owned(),
+        status: JobStatus::Completed,
+        total_bytes: 0,
+        download_seconds: 0,
+        fail_message: None,
+        download_dir: Some(dir.id),
+        nzb_blob: None,
+        storage: None,
+        indexer_name: None,
+    };
+    db.add_history(
+        &history,
+        &[dir, video.clone(), sidecar],
+        &[
+            (video_blob, &blob::encode_meta(&video_meta).unwrap()),
+            (sidecar_blob, &blob::encode_meta(&sidecar_meta).unwrap()),
+        ],
+    )
+    .await
+    .unwrap();
+    db.request_media_probe(video.id, 1).await.unwrap();
+    db.finish_media_probe(
+        video.id,
+        1,
+        &ProbeAttempt {
+            at: 2,
+            outcome: ProbeOutcome::Discovered,
+            reason: None,
+            info: Some(&sample_media_info()),
+        },
+    )
+    .await
+    .unwrap();
+
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/subtitles/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let subs = r.json()["subtitles"].as_array().unwrap().clone();
+    // The embedded deu (srt) and eng (ass) tracks plus the sidecar en file.
+    let mut langs: Vec<&str> = subs.iter().map(|s| s["lang"].as_str().unwrap()).collect();
+    langs.sort_unstable();
+    assert_eq!(langs, ["de", "en", "en"], "{subs:?}");
+    let embedded_de = subs
+        .iter()
+        .find(|s| s["lang"] == "de" && s["id"].as_str().unwrap().contains(':'))
+        .expect("embedded track id carries item:ordinal");
+    let url = embedded_de["url"].as_str().unwrap();
+    assert!(
+        url.contains("/view/content/Dune.2024.2160p.WEB-DL/Dune.2024.2160p.WEB-DL.de.srt"),
+        "{url}"
+    );
+    assert!(url.contains("downloadKey=dlkey"), "{url}");
+    // The sidecar entry points at its own file.
+    let sidecar_en = subs
+        .iter()
+        .find(|s| s["lang"] == "en" && !s["id"].as_str().unwrap().contains(':'))
+        .expect("sidecar id is the item id");
+    assert!(
+        sidecar_en["url"]
+            .as_str()
+            .unwrap()
+            .contains("Dune.2024.2160p.WEB-DL.en.srt"),
+        "{}",
+        sidecar_en["url"]
+    );
+
+    // Unknown profile token: 404, like the stream resource.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/nope/subtitles/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NOT_FOUND);
+}

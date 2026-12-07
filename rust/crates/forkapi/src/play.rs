@@ -50,7 +50,7 @@ use tracing::{debug, info};
 
 use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments};
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
-use infinidysk_db::{Db, Item, JobStatus};
+use infinidysk_db::{Db, HealthState, Item, JobStatus};
 use infinidysk_nntp::Workload;
 use infinidysk_profiles::cache::{Candidate, Entry};
 use infinidysk_profiles::hits::HitType;
@@ -147,6 +147,12 @@ pub fn router(state: Arc<Play>) -> Router {
         // matched via a wildcard and checked in the handler (v1 route: `{nzbToken}.mkv`).
         .route("/adapters/addon/{token}/play/{*file}", get(play))
         .route("/api/search/{token}/play/{*file}", get(play))
+        // Stremio `subtitles` resource (#317): `{id}.json` lists the languages a resolved
+        // release serves, each with a play-scoped URL.
+        .route(
+            "/adapters/addon/{token}/subtitles/{type}/{*file}",
+            get(subtitles).options(subtitles_options),
+        )
         .with_state(state)
 }
 
@@ -277,6 +283,146 @@ async fn stream(
         })
         .collect();
     search::cors_headers(Json(StreamResponse { streams }).into_response())
+}
+
+// --- GET|OPTIONS /adapters/addon/{token}/subtitles/{type}/{id}.json (Stremio subtitles resource, #317) ---
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubtitlesResponse {
+    subtitles: Vec<SubtitleItem>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubtitleItem {
+    id: String,
+    lang: String,
+    url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+async fn subtitles_options() -> Response {
+    search::cors_headers(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Lists the subtitle languages of every library release the content id resolves to:
+/// embedded tracks of its videos plus sidecar sub files, each with a `/view` URL that
+/// streams the subtitle (original format) without downloading the video (#192, #317).
+async fn subtitles(
+    State(state): State<Arc<Play>>,
+    Path((token, r#type, file)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    let Some(id) = file.strip_suffix(".json") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let id = id.to_owned();
+    state.search.sync_settings().await;
+    if state.search.service.get_profile(&token).await.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !state
+        .search
+        .service
+        .is_adapter_enabled(&token, "addon")
+        .await
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let ct = CancellationToken::new();
+    let Some(result) = state
+        .search
+        .service
+        .search_by_imdb(&token, &r#type, &id, &ct, None, false, true)
+        .await
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let settings = state.view().await;
+    let broken = state.ctx.preflight_broken_history(negative_ttl(&settings));
+    let names: Vec<String> = result
+        .candidates
+        .iter()
+        .map(|c| search::to_nzb_file_name(&c.title))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let history = state
+        .db
+        .completed_history_by_file_names(&names, None, &broken)
+        .await
+        .unwrap_or_default();
+    let base = search::public_base_url(&headers, &uri, configured_base_url(&settings));
+    let base = base.trim_end_matches('/');
+    let mut subs = Vec::new();
+    for entry in &history {
+        let items = state
+            .db
+            .history_file_items(entry.id)
+            .await
+            .unwrap_or_default();
+        let probes = state
+            .db
+            .media_probes(&items.iter().map(|i| i.id).collect::<Vec<_>>())
+            .await
+            .unwrap_or_default();
+        for item in &items {
+            if item.health_state == HealthState::Hidden {
+                continue;
+            }
+            if infinidysk_core::media::is_video(&item.name) {
+                let Some(info) = probes.get(&item.id).and_then(|p| p.info.as_deref()) else {
+                    continue;
+                };
+                for stream in infinidysk_db::subs::subtitle_streams(info) {
+                    let Some(ext) = infinidysk_core::subs::codec_ext(&stream.codec) else {
+                        continue;
+                    };
+                    let name = infinidysk_core::subs::virtual_name(
+                        infinidysk_core::subs::stem(&item.name),
+                        &stream,
+                        ext,
+                    );
+                    let lang =
+                        infinidysk_core::subs::lang2(stream.language.as_deref().unwrap_or("und"));
+                    let dir = item.path.rsplit_once('/').map_or("", |(d, _)| d);
+                    subs.push(SubtitleItem {
+                        id: format!("{}:{}", item.id, stream.ordinal),
+                        label: stream.title.clone().or_else(|| Some(lang.clone())),
+                        lang,
+                        url: view_url(base, &format!("{dir}/{name}"), &settings),
+                    });
+                }
+            } else if infinidysk_core::subs::is_subtitle(&item.name)
+                && let Some((lang, _)) = infinidysk_core::subs::parse_sidecar(&item.name)
+            {
+                subs.push(SubtitleItem {
+                    id: item.id.to_string(),
+                    label: Some(lang.clone()),
+                    lang,
+                    url: view_url(base, &item.path, &settings),
+                });
+            }
+        }
+    }
+    search::cors_headers(Json(SubtitlesResponse { subtitles: subs }).into_response())
+}
+
+/// A `/view` URL that serves `path` (a `/content/…` path, real or virtual) to a player.
+fn view_url(base: &str, path: &str, settings: &PlayView) -> String {
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(path.len());
+    for &b in path.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            encoded.push(char::from(b));
+        } else {
+            let _ = write!(encoded, "%{b:02X}");
+        }
+    }
+    format!("{base}/view{encoded}?downloadKey={}", settings.download_key)
 }
 
 /// v1 `ProfileAddonFactory.CreateStream`.

@@ -68,6 +68,10 @@ Play and stream URLs are built from `network.public_url` when set; when it is em
 - The play route answers `Range` requests with `206 Partial Content` and an exact `Content-Range` for arbitrary offsets (mobile/TV players seek aggressively), and `416` with `bytes */<size>` past the end. Idle streams are reaped after the configured timeout, so a paused player does not hold a read open forever.
 - Live and recent streaming sessions are inspectable in the UI under **System → Sessions** and via the admin API: `GET /api/v1/sessions` (list, optional `?player=` filter) and `GET /api/v1/sessions/{id}` (per-session detail: delivery, bytes served, position, stalls, seeks, provider-attempt summary when traced). This is the server-side counterpart of Nuvio's player diagnostics overlay.
 
+## 3d. Subtitle selection (`subtitles` resource)
+
+The manifest also advertises the Stremio `subtitles` resource: `GET /adapters/addon/{token}/subtitles/{type}/{id}.json` lists the subtitle languages of every library release the content id resolves to — embedded text tracks of its MKV/WebM videos (found by the media analysis) plus sidecar `.srt`/`.ass`/`.ssa`/`.vtt` files in the release. Each entry carries `id`, `lang`, a `label` when the track has a title, and a `url` that streams the subtitle in its original format (`/view/content/…/<stem>.<lang>.srt`, signed with the WebDAV download key) — no video download needed. Like the stream resource, the route 404s for unknown tokens or when the `addon` adapter is disabled, and the installation stays a **custom addon**: the manifest URL is unchanged, it just offers one more resource. Serving can be switched off with `library.subtitles` (default on).
+
 ## 4. Authentication and troubleshooting
 
 The adapter routes accept a UI session, the admin API key, or a SAB-style `?apikey=` query parameter / `X-Api-Key` header matching `sab.api_key` or `auth.api_key`. The profile token in the URL is the practical protection — treat the manifest URL like a password and do not post it publicly.

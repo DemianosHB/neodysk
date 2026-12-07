@@ -336,6 +336,8 @@ pub struct Settings {
     pub health: Health,
     pub queue: Queue,
     pub imports: Imports,
+    /// Library view options (`library.*`).
+    pub library: Library,
     pub metrics: Metrics,
     pub network: Network,
     pub proxy: Proxy,
@@ -645,6 +647,21 @@ pub struct Imports {
     /// (e.g. `"664"`, `"2775"`). Unset: the process umask decides, as 1.x did. Reported
     /// to SAB clients as `misc.permissions`.
     pub handoff_permissions: Option<String>,
+}
+
+/// Library view options (`library.*`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct Library {
+    /// Expose embedded subtitle tracks (MKV/WebM) and sidecar subs as separate files next
+    /// to the video on the WebDAV/FUSE mount (`library.subtitles`).
+    pub subtitles: bool,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self { subtitles: true }
+    }
 }
 
 impl Imports {

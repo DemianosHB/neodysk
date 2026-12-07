@@ -193,7 +193,7 @@ async fn manifest_requires_known_token_and_addon_adapter_with_cors() {
     let m = r.json();
     assert_eq!(m["id"], "nzbdav.profile.tok");
     assert_eq!(m["name"], "My Profile");
-    assert_eq!(m["resources"], serde_json::json!(["stream"]));
+    assert_eq!(m["resources"], serde_json::json!(["stream", "subtitles"]));
     assert_eq!(m["types"], serde_json::json!(["movie", "series"]));
     assert_eq!(
         m["idPrefixes"],
