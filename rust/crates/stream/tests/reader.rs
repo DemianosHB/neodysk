@@ -1471,7 +1471,7 @@ async fn a_gating_head_read_overtakes_the_read_ahead_bulk_of_a_parallel_reader()
     }]));
     // A prefetching player fills the one permit with its read-ahead bulk...
     let mut a = SegmentReader::new(Arc::clone(&client), Arc::clone(&layout), 8);
-    a.read(&mut [0]).await.unwrap();
+    assert_eq!(a.read(&mut [0]).await.unwrap(), 1);
     // ...while a second one seeks far and asks for a single byte.
     let mut b = SegmentReader::new(Arc::clone(&client), Arc::clone(&layout), 8);
     b.seek(SeekFrom::Start(20 * article_size as u64))
@@ -1482,8 +1482,11 @@ async fn a_gating_head_read_overtakes_the_read_ahead_bulk_of_a_parallel_reader()
     let started = std::time::Instant::now();
     let byte = tokio::time::timeout(5 * delay, b.read(&mut [0])).await;
     let elapsed = started.elapsed();
-    byte.expect("the gated head read answers within a few delays")
-        .unwrap();
+    assert_eq!(
+        byte.expect("the gated head read answers within a few delays")
+            .unwrap(),
+        1
+    );
     assert!(
         elapsed < 4 * delay,
         "the gated head did not overtake the bulk: {elapsed:?}"

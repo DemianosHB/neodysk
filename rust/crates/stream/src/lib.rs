@@ -344,7 +344,7 @@ struct Fetch {
     partial: Option<Partial>,
     /// Its lease's [`Lease::urgent`], until fired.
     urgent: Option<Arc<Notify>>,
-    /// Its request's gating flag, set into it in poll_head once the reader blocks here.
+    /// Its request's gating flag, set into it in `poll_head` once the reader blocks here.
     gating: Option<Arc<AtomicBool>>,
     /// What it waits on, for pre-response hedging and the reader's [`Watch`].
     wait: Option<Arc<Wait>>,
