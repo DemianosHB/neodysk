@@ -115,8 +115,10 @@ struct Entry {
 }
 
 impl Entry {
-    /// Request order: lower first.
-    fn preference(&self) -> (u32, bool, bool, usize) {
+    /// Request order: lower first. A provider whose recent outcomes of `workload` are
+    /// all misses goes behind its healthy peers on the same priority level, so a
+    /// workload stops paying a round trip to a provider that never serves it.
+    fn preference(&self, workload: Workload) -> (u32, bool, bool, bool, usize) {
         // A due probe goes first on its level, or a peer serving every request
         // keeps it from ever being sent. So does the probe after a refused login.
         let due = self.breaker.probe_due() || self.provider.pool.probe_due();
@@ -124,6 +126,7 @@ impl Entry {
             self.provider.priority,
             self.breaker.is_open() && !due,
             !due,
+            self.stats.all_missing(workload),
             self.provider.pool.busy_permille(),
         )
     }
@@ -530,7 +533,7 @@ impl Client {
                     && !entry.provider.pool.blocked()
                     && (!entry.breaker.is_open() || entry.breaker.probe_due())
             })
-            .min_by_key(|entry| entry.preference())
+            .min_by_key(|entry| entry.preference(Workload::Stream))
             .is_some_and(|entry| entry.provider.pool.can_hedge(size))
     }
 
@@ -915,7 +918,7 @@ impl Client {
             return Err(Error::Unavailable);
         }
         let mut order: Vec<_> = providers.iter().collect();
-        order.sort_by_cached_key(|entry| entry.preference());
+        order.sort_by_cached_key(|entry| entry.preference(workload));
 
         let mut walk = Walk {
             missed: Vec::new(),

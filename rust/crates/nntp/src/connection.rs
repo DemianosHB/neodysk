@@ -15,7 +15,7 @@ use tokio::io::{
     AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf,
 };
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_util::either::Either;
@@ -363,6 +363,9 @@ pub struct Connection {
     timeout: Duration,
     timing: Timing,
     bandwidth: Option<Arc<Bandwidth>>,
+    /// A body read's no-progress watchdog: how long any read may take without new bytes,
+    /// and when the last ones arrived. `None` between requests.
+    watchdog: Option<(Duration, Instant)>,
 }
 
 /// Where the last body read spent its time.
@@ -381,6 +384,28 @@ impl Connection {
 
     pub(crate) fn link(&self) -> &Arc<Link> {
         &self.stream.get_ref().link
+    }
+
+    /// Bounds a body read's reads by a no-progress watchdog: any read that sees no new
+    /// bytes for `budget` fails as [`Error::Timeout`], so a stalled body ends and the
+    /// next provider is asked instead. `None` (the default) keeps only the endpoint
+    /// timeout.
+    pub(crate) fn arm_watchdog(&mut self, budget: Option<Duration>) {
+        self.watchdog = budget.map(|budget| (budget, Instant::now()));
+    }
+
+    /// The deadline of one read under the armed watchdog, `None` for only the endpoint
+    /// timeout.
+    fn watchdog_deadline(watchdog: Option<&(Duration, Instant)>) -> Option<Instant> {
+        let (budget, last) = watchdog?;
+        Some(*last + *budget)
+    }
+
+    /// New bytes arrived: the watchdog's budget starts over.
+    fn progressed(watchdog: &mut Option<(Duration, Instant)>) {
+        if let Some((_, last)) = watchdog {
+            *last = Instant::now();
+        }
     }
 
     /// Connects, reads the greeting and authenticates.
@@ -495,6 +520,7 @@ impl Connection {
             timing: Timing::default(),
             // Set after login, so the connect deadline never covers a local limit wait.
             bandwidth: None,
+            watchdog: None,
         };
         *stage = Stage::Greeting;
         match conn.read_status().await? {
@@ -931,12 +957,22 @@ impl Connection {
         if self.stream.buffer().is_empty() {
             self.pay().await;
         }
-        let buf = timeout(self.timeout, self.stream.fill_buf())
+        let deadline = Self::watchdog_deadline(self.watchdog.as_ref());
+        let buf = match deadline {
+            Some(deadline) => timeout_at(
+                tokio::time::Instant::from_std(deadline.min(Instant::now() + self.timeout)),
+                self.stream.fill_buf(),
+            )
             .await
-            .map_err(|_| Error::Timeout)??;
+            .map_err(|_| Error::Timeout)??,
+            None => timeout(self.timeout, self.stream.fill_buf())
+                .await
+                .map_err(|_| Error::Timeout)??,
+        };
         if buf.is_empty() {
             return Err(Error::Closed);
         }
+        Self::progressed(&mut self.watchdog);
         Ok(buf)
     }
 
@@ -945,12 +981,21 @@ impl Connection {
         self.pay().await;
         self.line.clear();
         let mut limited = (&mut self.stream).take(MAX_LINE_LEN);
-        let n = timeout(self.timeout, limited.read_until(b'\n', &mut self.line))
+        let n = match Self::watchdog_deadline(self.watchdog.as_ref()) {
+            Some(deadline) => timeout_at(
+                tokio::time::Instant::from_std(deadline.min(Instant::now() + self.timeout)),
+                limited.read_until(b'\n', &mut self.line),
+            )
             .await
-            .map_err(|_| Error::Timeout)??;
+            .map_err(|_| Error::Timeout)??,
+            None => timeout(self.timeout, limited.read_until(b'\n', &mut self.line))
+                .await
+                .map_err(|_| Error::Timeout)??,
+        };
         if n == 0 {
             return Err(Error::Closed);
         }
+        Self::progressed(&mut self.watchdog);
         if self.line.last() != Some(&b'\n') {
             // Over-long line, or EOF mid-line.
             return Err(Error::Protocol);
@@ -1252,6 +1297,39 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(tcp.peer_addr().unwrap(), good);
+    }
+
+    #[tokio::test]
+    async fn a_body_that_goes_silent_ends_by_the_progress_watchdog() {
+        // A provider that stalls mid-body used to hold the fetch until the endpoint
+        // timeout; the watchdog ends it as soon as no bytes arrive for the budget.
+        const STALL: Duration = Duration::from_secs(5);
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 1, 4096);
+        let (message_id, articles) = (
+            corpus.articles[0].message_id.clone(),
+            corpus.articles.clone(),
+        );
+        let server = LoopbackServer::start_stalling_midway(articles, 0, STALL)
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let mut conn = Connection::connect(&endpoint).await.unwrap();
+        conn.arm_watchdog(Some(Duration::from_millis(300)));
+        let started = Instant::now();
+        let result = conn.body(&message_id).await;
+        assert!(matches!(result, Err(Error::Timeout)), "{result:?}");
+        assert!(
+            started.elapsed() < STALL,
+            "the watchdog ended the silent body, took {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

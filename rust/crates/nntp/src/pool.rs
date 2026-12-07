@@ -46,6 +46,24 @@ const STREAM_WAIT: Duration = Duration::from_secs(30);
 const STREAM_CONNECT_WAIT: Duration = Duration::from_secs(3);
 /// From this effective limit up, background work leaves one connection slot for playback.
 const STREAM_HEADROOM_MIN_CONNECTIONS: usize = 4;
+/// A body read's no-progress watchdog budget: k× the provider's p95 latency for the
+/// workload, clamped to this range.
+const PROGRESS_FACTOR: u32 = 4;
+const MIN_PROGRESS_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PROGRESS_TIMEOUT: Duration = Duration::from_secs(15);
+const NO_SAMPLES_PROGRESS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The watchdog budget for a request on a provider with `stats`: scaled by the p95 of
+/// the provider's own latency samples for `workload`, so a slow provider keeps a slower
+/// body than a fast one may.
+fn watchdog_budget(stats: Option<&Stats>, workload: Workload) -> Duration {
+    match stats.and_then(|stats| stats.latency_p95(workload)) {
+        None => NO_SAMPLES_PROGRESS_TIMEOUT,
+        Some(p95) => p95
+            .saturating_mul(PROGRESS_FACTOR)
+            .clamp(MIN_PROGRESS_TIMEOUT, MAX_PROGRESS_TIMEOUT),
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct PoolConfig {
@@ -960,7 +978,7 @@ impl Pool {
                     // and a slot still connecting is idle soon (a cold start's prewarm).
                     Some(w)
                         if (!hold_headroom && w.load.load(Ordering::Relaxed) == 0)
-                            || (!fresh && (impatient || (!spare && state.connecting == 0))) =>
+                            || (impatient || (!fresh && !spare && state.connecting == 0)) =>
                     {
                         let ahead = w.load.load(Ordering::Relaxed);
                         return Ok((
@@ -1007,7 +1025,7 @@ impl Pool {
                     .filter(|_| !(stream && live))
                     .map(|deadline| deadline.max(now + STREAM_CONNECT_WAIT));
                 let mut open = Box::pin(self.open(self.slot(Some(global), probe), until));
-                let opened = if stream && live {
+                let opened = if (stream || fresh) && live {
                     let mut patience = now + STREAM_CONNECT_WAIT.min(self.endpoint.timeout() / 2);
                     if let Some(deadline) = deadline {
                         patience = patience.min(deadline);
@@ -1483,6 +1501,12 @@ async fn run(
         } else {
             Phase::Reply
         });
+        // A body read may not stall: no bytes for the watchdog budget ends it, so the
+        // walk fails over to the next provider instead of waiting out a silent body.
+        conn.arm_watchdog(Some(watchdog_budget(
+            request.tag.stats.as_deref(),
+            request.tag.workload,
+        )));
         let result = match request.command {
             Command::Body => conn
                 .read_body_with(request.tag.progress.as_ref(), request.tag.expect, || {
@@ -1498,6 +1522,7 @@ async fn run(
                 .map(Some),
             Command::Stat => conn.read_stat().await.map(|()| None),
         };
+        conn.arm_watchdog(None);
         let timing = match request.command {
             Command::Body => conn.timing(),
             Command::Head | Command::Stat => Timing::default(),
