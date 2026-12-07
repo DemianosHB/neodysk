@@ -68,7 +68,7 @@ impl Nzb {
     /// Hex SHA-256 over the message-ids, deduplicated and sorted, each length-prefixed so
     /// no two id sets hash the same input. Names and grouping do not count.
     pub fn content_hash(&self) -> String {
-        hash_ids(
+        content_hash_of(
             self.files
                 .iter()
                 .flat_map(|f| &f.segments)
@@ -78,8 +78,10 @@ impl Nzb {
 }
 
 /// Hex SHA-256 over the message-ids, deduplicated and sorted, each length-prefixed so
-/// no two id sets hash the same input.
-fn hash_ids<'a>(ids: impl Iterator<Item = &'a str>) -> String {
+/// no two id sets hash the same input: the key under which posted geometry measured for
+/// those segments is cached — a whole NZB file, or the volumes covering a streamed
+/// archive member (#358, #384).
+pub fn content_hash_of<'a>(ids: impl Iterator<Item = &'a str>) -> String {
     use sha2::Digest as _;
     let ids: std::collections::BTreeSet<&str> = ids.collect();
     let mut hash = sha2::Sha256::new();
@@ -100,7 +102,7 @@ impl File {
     /// Hex SHA-256 over this file's message-ids only: the key under which the posted
     /// geometry measured for this file is cached (#358).
     pub fn content_hash(&self) -> String {
-        hash_ids(self.segments.iter().map(|s| s.id.as_str()))
+        content_hash_of(self.segments.iter().map(|s| s.id.as_str()))
     }
 
     pub fn bytes(&self) -> u64 {

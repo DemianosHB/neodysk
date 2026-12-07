@@ -17,7 +17,10 @@ use infinidysk::preflight::{
     CandidateNegativeCache, FastVerifier, Orchestrator, PreflightCache, SessionRegistry,
 };
 use infinidysk::search;
-use infinidysk_core::{FileMeta, ItemId, ItemKind, JobId, NzbFile, Segment, Segments};
+use infinidysk_core::{
+    ByteRange, FileMeta, FilePart, ItemId, ItemKind, JobId, MultipartFile, NzbFile, Segment,
+    Segments,
+};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus};
 use infinidysk_forkapi::play::{self, Play};
 use infinidysk_forkapi::search::Search;
@@ -908,6 +911,115 @@ async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
     );
 
     // With the geometry cached under the file's content hash, the same open is healed.
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: ARTICLE as u64,
+            file_size: data.len() as u64,
+            segments: ARTICLES,
+        },
+    );
+    let mut healed = play
+        .vfs
+        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key))
+        .unwrap();
+    let mut buf = Vec::new();
+    healed.read_to_end(&mut buf).await.unwrap();
+    drop(healed);
+    assert_eq!(buf, data, "the pre-healed open serves the posted bytes");
+    assert_eq!(
+        server.body_commands() - walked,
+        ARTICLES,
+        "each segment is fetched exactly once, no heal walk"
+    );
+}
+
+/// An adhoc open of a stored archive member — the direct-play path's `Multipart` meta,
+/// whose layout is the segments covering its volumes — is pre-healed by a geometry
+/// cached under the content hash of those segments: each is expected where it is
+/// posted, so each is fetched once (#384). Without the cache entry the wrong claimed
+/// size pays the placement walk, exactly as for a plain video file (#358, #360).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    let corpus = Corpus::generate(79, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel9", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (_app, play, _db) = build_app_with_client(
+        "http://127.0.0.1:9/api",
+        PROFILES,
+        &[],
+        loopback_client(&server),
+    )
+    .await;
+
+    // The NZB claims segment 0 holds 4 bytes fewer than posted: an untrusted layout.
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+    let file = &doc.files[0];
+    let mut claimed: Vec<u32> = file.segments.iter().map(|s| s.bytes).collect();
+    claimed[0] -= 4;
+    let segments = Segments {
+        items: file
+            .segments
+            .iter()
+            .zip(&claimed)
+            .map(|(s, &bytes)| Segment {
+                id: s.id.clone(),
+                size: bytes,
+                fallbacks: Vec::new(),
+            })
+            .collect(),
+        sizes_trusted: false,
+        ..Segments::default()
+    };
+    let span = segments.size();
+    // A stored member that is the whole single volume: the `Multipart` meta direct play
+    // builds for a stored RAR/7z member, one part covering the volume's segments.
+    let meta = FileMeta::Multipart(MultipartFile {
+        parts: vec![FilePart {
+            segments,
+            offset: 0,
+            data: ByteRange {
+                start: 0,
+                end: span,
+            },
+            split_after: false,
+            proof: None,
+        }],
+        crypt: None,
+    });
+    // The key direct play derives for the member: the content hash of the segment ids
+    // covering its volumes (#384).
+    let key = nzb::content_hash_of(
+        meta.segment_lists()
+            .iter()
+            .flat_map(|list| list.items.iter().map(|s| s.id.as_str())),
+    );
+    let origin = || Origin {
+        delivery: Delivery::Play,
+        client: "test".into(),
+        player: None,
+    };
+
+    // Without a cached geometry the wrong claim costs a walk: the copy does not fit the
+    // guess, no quorum forms on one provider, and the segment is fetched again.
+    let mut plain = play
+        .vfs
+        .open_adhoc(&meta, "release-name.mkv", origin(), None)
+        .unwrap();
+    let mut buf = Vec::new();
+    plain.read_to_end(&mut buf).await.unwrap();
+    drop(plain);
+    let walked = server.body_commands();
+    assert!(
+        walked > ARTICLES,
+        "the unhealed open re-fetched segments, got {walked} body commands"
+    );
+
+    // With the geometry cached under the member's content hash, the same open heals.
     play.vfs.geometry().store(
         &key,
         HealedGeometry {
