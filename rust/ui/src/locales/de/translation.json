@@ -18,9 +18,9 @@
     },
     "checking": "Wird geprüft…",
     "clients": {
-      "here_one": "sendet über {{count, number}} Download-Client an infinidysk",
-      "here_other": "sendet über {{count, number}} Download-Clients an infinidysk",
-      "none_here": "infinidysk in diesem Arr als SABnzbd-Download-Client hinzufügen"
+      "here_one": "sendet über {{count, number}} Download-Client an neodysk",
+      "here_other": "sendet über {{count, number}} Download-Clients an neodysk",
+      "none_here": "neodysk in diesem Arr als SABnzbd-Download-Client hinzufügen"
     },
     "connected": "Verbunden",
     "discovered": {
@@ -91,7 +91,7 @@
       "exists": "Es gibt bereits ein Admin-Konto. Lade die Seite neu, um dich anzumelden.",
       "server": "<server>{{message}}</server>.",
       "server_log": "<server>{{message}}</server>. Details stehen im Serverprotokoll.",
-      "unreachable": "Server nicht erreichbar. Prüfe, ob infinidysk läuft, und versuche es dann erneut.",
+      "unreachable": "Server nicht erreichbar. Prüfe, ob neodysk läuft, und versuche es dann erneut.",
       "wrong": "Benutzername oder Passwort falsch. Beim Benutzernamen wird zwischen Groß- und Kleinschreibung unterschieden."
     },
     "failed": {
@@ -180,7 +180,7 @@
       "incomplete": "Unvollständig",
       "incomplete_tip": "Die Datei ist kürzer, als ihr Header angibt.",
       "newer": "Neuere Version",
-      "newer_tip": "Ein neueres infinidysk hat es geschrieben; diese Version kann es nicht wiederherstellen.",
+      "newer_tip": "Ein neueres neodysk hat es geschrieben; diese Version kann es nicht wiederherstellen.",
       "unchecked": "Nicht geprüft"
     },
     "delete": {
@@ -197,18 +197,18 @@
       "uploaded": "Hochgeladen"
     },
     "last": {
-      "failed": "Die aus {{backup}} wiederhergestellte Datenbank ließ sich nicht öffnen, daher hat infinidysk deine bisherige Datenbank behalten.",
+      "failed": "Die aus {{backup}} wiederhergestellte Datenbank ließ sich nicht öffnen, daher hat neodysk deine bisherige Datenbank behalten.",
       "restored": "{{backup}} wiederhergestellt, {{time}}.",
       "restored_from": "{{backup}} vom {{date}} wiederhergestellt, {{time}}.",
-      "undo_failed": "Beim Rückgängigmachen ließ sich die frühere Datenbank nicht öffnen, daher hat infinidysk die wiederhergestellte behalten. Die Rückgängig-Kopie ist noch vorhanden."
+      "undo_failed": "Beim Rückgängigmachen ließ sich die frühere Datenbank nicht öffnen, daher hat neodysk die wiederhergestellte behalten. Die Rückgängig-Kopie ist noch vorhanden."
     },
     "legacy": {
       "button": "1.x-Backups löschen",
       "confirm": "1.x-Backups löschen",
-      "found_one": "{{count, number}} Backup aus infinidysk 1.x belegt {{size}}. 2.x kann es nicht wiederherstellen.",
-      "found_other": "{{count, number}} Backups aus infinidysk 1.x belegen {{size}}. 2.x kann sie nicht wiederherstellen.",
-      "message_one": "Löscht {{count, number}} Backup-Ordner aus infinidysk 1.x ({{size}}). Er lässt sich nicht wiederherstellen.",
-      "message_other": "Löscht {{count, number}} Backup-Ordner aus infinidysk 1.x ({{size}}). Sie lassen sich nicht wiederherstellen.",
+      "found_one": "{{count, number}} Backup aus neodysk 1.x belegt {{size}}. 2.x kann es nicht wiederherstellen.",
+      "found_other": "{{count, number}} Backups aus neodysk 1.x belegen {{size}}. 2.x kann sie nicht wiederherstellen.",
+      "message_one": "Löscht {{count, number}} Backup-Ordner aus neodysk 1.x ({{size}}). Er lässt sich nicht wiederherstellen.",
+      "message_other": "Löscht {{count, number}} Backup-Ordner aus neodysk 1.x ({{size}}). Sie lassen sich nicht wiederherstellen.",
       "title": "1.x-Backups löschen?",
       "word": "löschen"
     },
@@ -224,7 +224,7 @@
       "size": "Größe",
       "title": "Gespeicherte Backups"
     },
-    "not_applied": "infinidysk wurde neu gestartet, aber die Wiederherstellung wurde nicht übernommen. Prüfe die Protokolle.",
+    "not_applied": "neodysk wurde neu gestartet, aber die Wiederherstellung wurde nicht übernommen. Prüfe die Protokolle.",
     "note": {
       "label": "Notiz",
       "save": "Notiz speichern",
@@ -232,7 +232,7 @@
     },
     "restore": {
       "confirm": "Wiederherstellen",
-      "message": "{{name}} vom {{date}} wiederherstellen? infinidysk startet mit diesem Backup neu. Einstellungen, Anmeldedaten, Downloads und Verlauf kehren zum damaligen Stand zurück; alles seitdem Hinzugefügte ist weg, und damals eingereihte Importe starten erneut. Du meldest dich mit dem damaligen Passwort an. Die aktuelle Datenbank bleibt als Rückgängig-Kopie erhalten und ersetzt eine frühere Rückgängig-Kopie. Führe danach „Tote Links entfernen“ aus, um Bibliothekslinks zu Downloads zu bereinigen, die seit dem Backup hinzugekommen sind.",
+      "message": "{{name}} vom {{date}} wiederherstellen? neodysk startet mit diesem Backup neu. Einstellungen, Anmeldedaten, Downloads und Verlauf kehren zum damaligen Stand zurück; alles seitdem Hinzugefügte ist weg, und damals eingereihte Importe starten erneut. Du meldest dich mit dem damaligen Passwort an. Die aktuelle Datenbank bleibt als Rückgängig-Kopie erhalten und ersetzt eine frühere Rückgängig-Kopie. Führe danach „Tote Links entfernen“ aus, um Bibliothekslinks zu Downloads zu bereinigen, die seit dem Backup hinzugekommen sind.",
       "title": "Dieses Backup wiederherstellen?",
       "word": "wiederherstellen"
     },
@@ -255,7 +255,7 @@
     "undo": {
       "button": "Wiederherstellung rückgängig machen",
       "confirm": "Wiederherstellung rückgängig machen",
-      "message": "Die Datenbank von vor der Wiederherstellung zurücklegen? infinidysk startet neu. Änderungen seit der Wiederherstellung gehen verloren. Die wiederhergestellte Kopie wird gelöscht; das Backup selbst bleibt.",
+      "message": "Die Datenbank von vor der Wiederherstellung zurücklegen? neodysk startet neu. Änderungen seit der Wiederherstellung gehen verloren. Die wiederhergestellte Kopie wird gelöscht; das Backup selbst bleibt.",
       "title": "Wiederherstellung rückgängig machen?"
     },
     "undo_copy": {
@@ -267,15 +267,15 @@
     "upload": {
       "button": "Backup hochladen",
       "failed": "Hochladen von {{name}} fehlgeschlagen: <error>{{error}}</error>",
-      "failed_unreachable": "Hochladen von {{name}} fehlgeschlagen: Der Upload hat infinidysk nicht erreicht.",
+      "failed_unreachable": "Hochladen von {{name}} fehlgeschlagen: Der Upload hat neodysk nicht erreicht.",
       "file": "Backup-Datei",
       "hint": "Ein Reverse-Proxy kann die Upload-Größe begrenzen. Du kannst die Datei auch in den Backup-Ordner kopieren; dann erscheint sie in dieser Liste.",
       "progress": "{{name}} wird hochgeladen",
       "tip": "Eine .sqlite-Datei aus einem Backup-Download. Sie erscheint in der Liste; die Wiederherstellung prüft sie zuerst."
     },
     "wait": {
-      "reload": "infinidysk startet neu, sobald es bereit ist; diese Seite lädt ihre Daten dann neu.",
-      "restart": "Es wird auf den Neustart von infinidysk gewartet.",
+      "reload": "neodysk startet neu, sobald es bereit ist; diese Seite lädt ihre Daten dann neu.",
+      "restart": "Es wird auf den Neustart von neodysk gewartet.",
       "restoring": "Wird wiederhergestellt",
       "step": "<step>{{step}}</step>.",
       "step_progress": "<step>{{step}}</step>: {{done}} / {{total}}.",
@@ -324,14 +324,14 @@
   "database": {
     "cancel": {
       "confirm": "Umzug abbrechen",
-      "message": "infinidysk hört auf zu kopieren und leert die PostgreSQL-Datenbank wieder. Es läuft weiter mit SQLite.",
+      "message": "neodysk hört auf zu kopieren und leert die PostgreSQL-Datenbank wieder. Es läuft weiter mit SQLite.",
       "pending": "Wird abgebrochen…",
       "title": "Umzug abbrechen?"
     },
     "copy": {
       "button": "Nach PostgreSQL kopieren",
       "confirm": "Kopieren starten",
-      "message": "infinidysk kopiert Bibliothek, Warteschlange, Verlauf und Einstellungen nach PostgreSQL und hält die Kopie danach synchron, während du es weiter nutzt. Umgestellt wird erst, wenn du „Zu PostgreSQL wechseln“ wählst. Sichere <code>{{folder}}</code> vor dem Wechsel.",
+      "message": "neodysk kopiert Bibliothek, Warteschlange, Verlauf und Einstellungen nach PostgreSQL und hält die Kopie danach synchron, während du es weiter nutzt. Umgestellt wird erst, wenn du „Zu PostgreSQL wechseln“ wählst. Sichere <code>{{folder}}</code> vor dem Wechsel.",
       "title": "Nach PostgreSQL kopieren?"
     },
     "env_managed": "Festgelegt durch <code>{{variable}}</code>. Entferne die Variable aus der Umgebung des Containers, um die Datenbank hier zu verwalten.",
@@ -358,7 +358,7 @@
     "switch": {
       "button": "Zu PostgreSQL wechseln",
       "confirm": "Wechseln",
-      "message": "infinidysk startet neu. Wiedergabe, WebDAV und Importe pausieren, bis der Wechsel abgeschlossen ist. Deine SQLite-Datei bleibt als <code>{{file}}</code> erhalten.",
+      "message": "neodysk startet neu. Wiedergabe, WebDAV und Importe pausieren, bis der Wechsel abgeschlossen ist. Deine SQLite-Datei bleibt als <code>{{file}}</code> erhalten.",
       "title": "Zu PostgreSQL wechseln?"
     },
     "url": {
@@ -390,6 +390,10 @@
       "analyze": "Analysieren",
       "category": "Kategorie",
       "contents": "Inhalt",
+      "contents_files_in_folders_one": "{{count, number}} Datei{{in_folders}}, {{size}}",
+      "contents_files_in_folders_other": "{{count, number}} Dateien{{in_folders}}, {{size}}",
+      "contents_in_folders_one": ", {{count, number}} Ordner",
+      "contents_in_folders_other": ", {{count, number}} Ordner",
       "contents_value_one": "{{count, number}} Datei in {{folders, number}} Ordnern, {{size}}",
       "contents_value_other": "{{count, number}} Dateien in {{folders, number}} Ordnern, {{size}}",
       "copy_link": "Stream-Link kopieren",
@@ -528,8 +532,12 @@
       "scope": "Was entfernt werden soll",
       "summary_one": "{{count, number}} Datei, {{size}}.",
       "summary_other": "{{count, number}} Dateien, {{size}}.",
+      "summary_files_in_folders_one": "{{count, number}} Datei{{in_folders}}, {{size}}.",
+      "summary_files_in_folders_other": "{{count, number}} Dateien{{in_folders}}, {{size}}.",
       "summary_folders_one": "{{count, number}} Datei in {{folders, number}} Ordnern, {{size}}.",
       "summary_folders_other": "{{count, number}} Dateien in {{folders, number}} Ordnern, {{size}}.",
+      "summary_in_folders_one": ", {{count, number}} Ordner",
+      "summary_in_folders_other": ", {{count, number}} Ordner",
       "title": "Aus der Bibliothek entfernen?",
       "whole_folder": "Ganzer Ordner"
     },
@@ -794,7 +802,8 @@
     },
     "language": {
       "browser": "Wie im Browser",
-      "label": "Sprache"
+      "label": "Sprache",
+      "not_saved": "Dieser Browser hat die Sprache nicht gespeichert. Erlaube dieser Seite, Daten zu speichern, oder gib Browserspeicher frei, und versuche es dann erneut."
     },
     "main_nav": "Hauptnavigation",
     "menu": {
@@ -806,15 +815,18 @@
       "health": "Integrität",
       "overview": "Übersicht",
       "queue": "Warteschlange",
+      "search": "Suche",
       "settings": "Einstellungen",
       "stats": "Statistik",
-      "system": "System"
+      "system": "System",
+      "watchdog": "Watchdog",
+      "watchtower": "Watchtower"
     },
     "new_build": {
       "pending": "In diesem Tab läuft noch die vorherige Version. Beim nächsten Seitenwechsel wird er neu geladen.",
       "reload": "Jetzt neu laden",
-      "stuck": "Neu laden lädt weiterhin die vorherige Version, also liefert ein Cache zwischen diesem Browser und infinidysk eine alte Kopie der Seite. Lösche die Websitedaten dieser Seite im Browser oder den Cache deines Reverse-Proxys.",
-      "title": "infinidysk wurde aktualisiert"
+      "stuck": "Neu laden lädt weiterhin die vorherige Version, also liefert ein Cache zwischen diesem Browser und neodysk eine alte Kopie der Seite. Lösche die Websitedaten dieser Seite im Browser oder den Cache deines Reverse-Proxys.",
+      "title": "neodysk wurde aktualisiert"
     },
     "now": {
       "connections": "Verbindungen",
@@ -837,10 +849,10 @@
     "version": {
       "built_after": "{{build}}, gebaut nach {{version}}",
       "built_after_commit": "{{build}}, gebaut nach {{version}} aus {{commit}}",
-      "link": "infinidysk {{version}}. System",
-      "link_channel": "infinidysk-Build {{version}} ({{channel}}). System",
-      "link_channel_update": "infinidysk-Build {{version}} ({{channel}}). System. Update verfügbar",
-      "link_update": "infinidysk {{version}}. System. Update verfügbar"
+      "link": "neodysk {{version}}. System",
+      "link_channel": "neodysk-Build {{version}} ({{channel}}). System",
+      "link_channel_update": "neodysk-Build {{version}} ({{channel}}). System. Update verfügbar",
+      "link_update": "neodysk {{version}}. System. Update verfügbar"
     }
   },
   "library": {
@@ -880,18 +892,18 @@
       "used_retires": "Der vorherige STRM-Schlüssel funktioniert noch: zuletzt benutzt {{used}}; läuft {{retires}} ab, wenn er nicht benutzt wird."
     },
     "legacy": {
-      "plain_one": "Von infinidysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden 7 Tage, nachdem ein vollständiger Durchlauf keine mehr findet.",
-      "plain_other": "Von infinidysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden 7 Tage, nachdem ein vollständiger Durchlauf keine mehr findet.",
+      "plain_one": "Von neodysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden 7 Tage, nachdem ein vollständiger Durchlauf keine mehr findet.",
+      "plain_other": "Von neodysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden 7 Tage, nachdem ein vollständiger Durchlauf keine mehr findet.",
       "stop_confirm": "Nicht mehr akzeptieren",
       "stop_label": "Jetzt nicht mehr akzeptieren",
-      "stop_message": "Von infinidysk 1.x erstellte STRM-Dateien, die nicht umgeschrieben wurden, lassen sich sofort nicht mehr abspielen.",
+      "stop_message": "Von neodysk 1.x erstellte STRM-Dateien, die nicht umgeschrieben wurden, lassen sich sofort nicht mehr abspielen.",
       "stop_title": "Alte STRM-Links nicht mehr akzeptieren?",
-      "stops_on_one": "Von infinidysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden am {{day}}, sofern sie nicht erneut genutzt werden.",
-      "stops_on_other": "Von infinidysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden am {{day}}, sofern sie nicht erneut genutzt werden.",
-      "used_one": "Von infinidysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden 7 Tage, nachdem ein vollständiger Durchlauf keine mehr findet.",
-      "used_other": "Von infinidysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden 7 Tage, nachdem ein vollständiger Durchlauf keine mehr findet.",
-      "used_stops_on_one": "Von infinidysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden am {{day}}, sofern sie nicht erneut genutzt werden.",
-      "used_stops_on_other": "Von infinidysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden am {{day}}, sofern sie nicht erneut genutzt werden."
+      "stops_on_one": "Von neodysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden am {{day}}, sofern sie nicht erneut genutzt werden.",
+      "stops_on_other": "Von neodysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden am {{day}}, sofern sie nicht erneut genutzt werden.",
+      "used_one": "Von neodysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden 7 Tage, nachdem ein vollständiger Durchlauf keine mehr findet.",
+      "used_other": "Von neodysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden 7 Tage, nachdem ein vollständiger Durchlauf keine mehr findet.",
+      "used_stops_on_one": "Von neodysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden am {{day}}, sofern sie nicht erneut genutzt werden.",
+      "used_stops_on_other": "Von neodysk 1.x erstellte STRM-Links funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie enden am {{day}}, sofern sie nicht erneut genutzt werden."
     },
     "not_converted_one": "{{count, number}} Datei nicht umgewandelt",
     "not_converted_other": "{{count, number}} Dateien nicht umgewandelt",
@@ -1000,7 +1012,7 @@
         "blurb": "Schreibt eine Kopie der Bibliotheksdatenbank in den Backup-Ordner und behält die neuesten Kopien.",
         "confirm": "Schreibt eine Kopie, etwa so groß wie der belegte Platz der Datenbank plus gespeicherte Reparaturbytes. Importe und Wiedergabe laufen weiter.",
         "run_now": "Datenbank jetzt sichern?",
-        "tip": "Kopiert die SQLite-Bibliotheksdatenbank (Einstellungen, Anmeldedaten, Downloads, Verlauf und Dateidetails) und verifizierte Reparaturbytes, während infinidysk weiterläuft. Jede Kopie wird geprüft und erhält eine SHA-256-Prüfsumme. Nach einer guten Kopie werden die ältesten geplanten und manuellen Backups über „Zu behaltende Kopien“ hinaus gelöscht; angeheftete, hochgeladene und hinzugefügte Backups bleiben. Fehlt im Backup-Ordner Platz für die Kopie plus eine Reserve, stoppt die Aufgabe, ohne etwas zu löschen. Sie läuft als erste im Fenster, vor den Aufgaben, die löschen. Das eingebaute Sichern und Wiederherstellen unterstützt nur SQLite. Bei PostgreSQL stoppst du infinidysk, erstellst mit pg_dump einen Datenbank-Dump und kopierst das Reparaturverzeichnis in deinem Konfigurationsordner (standardmäßig /config/repairs) als zusammengehöriges Paar. Zum Wiederherstellen lädst du den Dump in eine neue, leere Datenbank, prüfst, dass der Import ohne Fehler abgeschlossen wurde, und legst dann diese Datenbank und das passende Reparaturverzeichnis zurück, bevor du infinidysk neu startest. Ein Dump allein kann die Reparaturbytes nicht wiederherstellen. Beim Start werden fehlende Reparaturen zur erneuten Prüfung markiert.",
+        "tip": "Kopiert die SQLite-Bibliotheksdatenbank (Einstellungen, Anmeldedaten, Downloads, Verlauf und Dateidetails) und verifizierte Reparaturbytes, während neodysk weiterläuft. Jede Kopie wird geprüft und erhält eine SHA-256-Prüfsumme. Nach einer guten Kopie werden die ältesten geplanten und manuellen Backups über „Zu behaltende Kopien“ hinaus gelöscht; angeheftete, hochgeladene und hinzugefügte Backups bleiben. Fehlt im Backup-Ordner Platz für die Kopie plus eine Reserve, stoppt die Aufgabe, ohne etwas zu löschen. Sie läuft als erste im Fenster, vor den Aufgaben, die löschen. Das eingebaute Sichern und Wiederherstellen unterstützt nur SQLite. Bei PostgreSQL stoppst du neodysk, erstellst mit pg_dump einen Datenbank-Dump und kopierst das Reparaturverzeichnis in deinem Konfigurationsordner (standardmäßig /config/repairs) als zusammengehöriges Paar. Zum Wiederherstellen lädst du den Dump in eine neue, leere Datenbank, prüfst, dass der Import ohne Fehler abgeschlossen wurde, und legst dann diese Datenbank und das passende Reparaturverzeichnis zurück, bevor du neodysk neu startest. Ein Dump allein kann die Reparaturbytes nicht wiederherstellen. Beim Start werden fehlende Reparaturen zur erneuten Prüfung markiert.",
         "title": "Datenbank sichern"
       },
       "compact_database": {
@@ -1016,20 +1028,20 @@
         "blurb": "Entfernt Symlinks und STRM-Dateien in der Bibliothek, deren Datei fehlt, und lässt das Arr erneut suchen.",
         "confirm": "Gefundene tote Links werden entfernt, und die Arrs suchen erneut nach den Medien. Starte zuerst einen Probelauf, um die Liste zu sehen.",
         "run_now": "Tote Links jetzt entfernen?",
-        "tip": "Ein Link ist tot, wenn die Datei, auf die er verweist, aus infinidysk gelöscht wurde, zum Beispiel durch eine Integritätsprüfung. Die Aufgabe entfernt den Link und lässt dann jedes Sonarr oder Radarr, das ihn führt, diese Datei verwerfen und nach den überwachten Episoden oder dem Film suchen. Suchen zählen zum selben Limit wie bei Integritätsprüfungen; ein Link, dessen Medien zuletzt zu oft gesucht wurden, wartet auf einen späteren Lauf. Die Aufgabe stoppt ohne Änderungen, wenn ein Bibliotheksordner nicht lesbar ist oder ein Arr nicht antwortet. Sind mehr als 5 % der Links tot, wartet sie auf deine Prüfung der Liste.",
+        "tip": "Ein Link ist tot, wenn die Datei, auf die er verweist, aus neodysk gelöscht wurde, zum Beispiel durch eine Integritätsprüfung. Die Aufgabe entfernt den Link und lässt dann jedes Sonarr oder Radarr, das ihn führt, diese Datei verwerfen und nach den überwachten Episoden oder dem Film suchen. Suchen zählen zum selben Limit wie bei Integritätsprüfungen; ein Link, dessen Medien zuletzt zu oft gesucht wurden, wartet auf einen späteren Lauf. Die Aufgabe stoppt ohne Änderungen, wenn ein Bibliotheksordner nicht lesbar ist oder ein Arr nicht antwortet. Sind mehr als 5 % der Links tot, wartet sie auf deine Prüfung der Liste.",
         "title": "Tote Links entfernen"
       },
       "remove_unlinked": {
         "about": "Info zu „Unverknüpfte Dateien entfernen“",
         "blurb": "Löscht Dateien, auf die kein Symlink und keine STRM-Datei in deiner Bibliothek verweist.",
-        "confirm": "Dateien, die ein Lauf vor mindestens 20 Stunden als unverknüpft erkannt hat, werden aus infinidysk gelöscht und lassen sich nicht zurückholen. Erstmals als unverknüpft erkannte Dateien warten auf einen späteren Lauf. Starte zuerst einen Probelauf, um die Liste zu sehen.",
+        "confirm": "Dateien, die ein Lauf vor mindestens 20 Stunden als unverknüpft erkannt hat, werden aus neodysk gelöscht und lassen sich nicht zurückholen. Erstmals als unverknüpft erkannte Dateien warten auf einen späteren Lauf. Starte zuerst einen Probelauf, um die Liste zu sehen.",
         "tip": "Eine Datei ist unverknüpft, wenn kein Symlink und keine STRM-Datei in deinen Bibliotheksordnern auf sie verweist und sie nicht mehr im Download-Verlauf steht. Dateien, die du nur über den Mount oder WebDAV abspielst, gelten als unverknüpft. Eine Datei wird erst entfernt, wenn zwei Läufe im Abstand von mindestens 20 Stunden sie beide als unverknüpft erkannt haben; fehlt ein Bibliotheksordner bei einem Lauf, kostet das also nichts. Ein Probelauf listet auf, was entfernt würde, ohne etwas zu löschen oder zu vermerken. Die Aufgabe stoppt ohne zu löschen, wenn ein Bibliotheksordner leer oder nicht lesbar ist oder ein Arr-Stammordner außerhalb deiner Bibliotheksordner liegt. Sie wartet auf deine Prüfung der Liste, wenn mehr als 90 % der geprüften Dateien neu unverknüpft sind, wenn seit dem letzten Lauf ein Bibliotheksordner aus den Einstellungen entfernt wurde oder wenn mehr als 20 Dateien neu unverknüpft sind und diese mehr als 10 % der Dateien ausmachen, die der letzte Lauf als verknüpft erkannt hat; mit der Bestätigung beginnt für diese Dateien die 20-stündige Wartezeit. Nach dem Entfernen eines Bibliotheksordners beginnt die Wartezeit jeder Datei von vorn.",
         "title": "Unverknüpfte Dateien entfernen"
       },
       "remove_unread_downloads": {
         "about": "Info zu „Ungelesene Downloads entfernen“",
         "blurb": "Löscht infrage kommende Downloads, sobald sie eine Weile niemand abgespielt hat.",
-        "confirm": "Downloads, die im Zeitraum niemand abgespielt hat, werden samt Verlauf aus infinidysk gelöscht und lassen sich nicht zurückholen. Starte zuerst einen Probelauf, um die Liste zu sehen.",
+        "confirm": "Downloads, die im Zeitraum niemand abgespielt hat, werden samt Verlauf aus neodysk gelöscht und lassen sich nicht zurückholen. Starte zuerst einen Probelauf, um die Liste zu sehen.",
         "run_now": "Ungelesene Downloads jetzt entfernen?",
         "tip": "Für Downloads, die kein Arr importiert, etwa solche, die du von Hand hinzufügst und über den Mount oder WebDAV abspielst. Ein Download wird samt Verlauf entfernt, sobald keine seiner Dateien für die eingestellte Zahl an Tagen über FUSE oder WebDAV abgespielt wurde. Als Wiedergabe zählt, wenn ein einzelnes Öffnen einer Datei 10 MB oder 1 % der Datei liest, je nachdem, was kleiner ist; Wiedergabezeiten werden höchstens einmal pro Tag und Datei gespeichert, ein Download bleibt also mindestens einen Tag länger als eingestellt. In Ordnern, die ein aktiviertes Arr nutzt, kommen nur Downloads infrage, die ein Streaming-Client mit dem Schlüssel für ungelesene Downloads aus Einstellungen › Download-Client hinzugefügt hat. Wenn du Kategorieordner angibst, prüft die Bereinigung nur diese Ordner. Ein Download bleibt vollständig erhalten, wenn eine seiner Dateien geöffnet ist, von einem Arr importiert wurde oder aus deinen Bibliotheksordnern verlinkt ist, oder wenn der Verlauf eines anderen Downloads in ihn verweist. Links zählen nach dem Stand des letzten Lesens deiner Bibliotheksordner, kurz bevor der Lauf etwas entfernt, und Arr-Kategorien nach der letzten Prüfung des jeweiligen Arr; ein danach angelegter Link oder eine danach angelegte Kategorie hält einen Download also nicht. Jeder Lauf entfernt höchstens 100 Downloads, die ältesten zuerst. Wiedergabezeiten werden ab dem ersten Start einer Version mit dieser Aufgabe erfasst und nach einer Wiederherstellung erneut von vorn; bis ein ganzer Zeitraum erfasst ist, entfernt ein Lauf nichts und nennt, ab wann er es kann. Eine Wiedergabe kurz vor einem Absturz wird eventuell nicht gespeichert. Ist der Verlauf gelöscht, gilt als Abschlusszeit des Downloads der Zeitpunkt, an dem sein Ordner angelegt wurde.",
         "title": "Ungelesene Downloads entfernen"
@@ -1326,7 +1338,7 @@
       "action": "Auf GitHub einen Stern geben",
       "description": "GitHub-Sterne erhöhen unsere Review-Limits bei CodeRabbit und machen das Projekt leichter auffindbar.",
       "dismiss": "GitHub-Stern-Hinweis ausblenden",
-      "title": "Gefällt dir infinidysk?"
+      "title": "Gefällt dir neodysk?"
     },
     "title": "Übersicht",
     "totals": {
@@ -1437,8 +1449,8 @@
       "from_providers": "{{size}} von Anbietern",
       "missing_one": "{{count, number}} fehlt",
       "missing_other": "{{count, number}} fehlen",
-      "provider_reads_one": "{{count, number}} Lesevorgang beim Anbieter abgeschlossen",
-      "provider_reads_other": "{{count, number}} Lesevorgänge beim Anbieter abgeschlossen",
+      "provider_reads_one": "{{count, number}} Lesevorgang beim Anbieter abgeschlossen · {{missing}}",
+      "provider_reads_other": "{{count, number}} Lesevorgänge beim Anbieter abgeschlossen · {{missing}}",
       "read_for_checks": "{{size}} für Prüfungen gelesen",
       "retry_after": "Neuer Versuch nach {{time}}",
       "saved": "{{size}} gespeichert",
@@ -1506,7 +1518,7 @@
     },
     "download": {
       "limit": "Download-Geschwindigkeit begrenzen",
-      "limit_hint": "Begrenzt die gesamte Download-Geschwindigkeit von all deinen Usenet-Anbietern, damit infinidysk auf einer geteilten Leitung Platz lässt. Wiedergabe und Importe teilen sich das Limit; das Ausliefern von Dateien an Player wird nicht begrenzt.",
+      "limit_hint": "Begrenzt die gesamte Download-Geschwindigkeit von all deinen Usenet-Anbietern, damit neodysk auf einer geteilten Leitung Platz lässt. Wiedergabe und Importe teilen sich das Limit; das Ausliefern von Dateien an Player wird nicht begrenzt.",
       "slider": "Download-Geschwindigkeitslimit",
       "speed": "Geschwindigkeit",
       "speed_hint": "{{share}} einer Gigabit-Leitung. Der Protokoll-Overhead kommt auf der Leitung mit einigen Prozent hinzu.",
@@ -1924,7 +1936,7 @@
         "browser": "API-Browser öffnen",
         "docs": "API-Dokumentation lesen",
         "hint": "Skripte senden den Schlüssel oben in einem <code>X-Api-Key</code>-Header. Die Spezifikation braucht keine Anmeldung.",
-        "hint_no_browser": "Skripte senden den Schlüssel oben in einem <code>X-Api-Key</code>-Header. Die Spezifikation braucht keine Anmeldung. Starte infinidysk mit <code>INFINIDYSK_API_DOCS=true</code>, um Aufrufe im API-Browser auszuprobieren.",
+        "hint_no_browser": "Skripte senden den Schlüssel oben in einem <code>X-Api-Key</code>-Header. Die Spezifikation braucht keine Anmeldung. Starte neodysk mit <code>INFINIDYSK_API_DOCS=true</code>, um Aufrufe im API-Browser auszuprobieren.",
         "key": "API-Schlüssel",
         "key_copy": "API-Schlüssel kopieren",
         "key_hint": "Für Skripte und Scraper, die die Admin-API aufrufen.",
@@ -1943,7 +1955,7 @@
       },
       "mode": {
         "disabled": "Nie",
-        "disabled_description": "Jeder, der infinidysk erreicht, kann Einstellungen ändern und Schlüssel anzeigen.",
+        "disabled_description": "Jeder, der neodysk erreicht, kann Einstellungen ändern und Schlüssel anzeigen.",
         "disabled_warning": "Nur hinter einer eigenen Authentifizierung verwenden.",
         "label": "Anmeldung verlangen",
         "local": "Außer im lokalen Netzwerk",
@@ -1961,7 +1973,7 @@
         "new": "Neues Passwort",
         "new_hint": "Mindestens 8 Zeichen.",
         "no_account": "Es gibt noch kein Admin-Konto. Wenn eine Anmeldung verlangt wird, fordert dich der nächste Besuch auf, eines anzulegen.",
-        "no_account_sso": "Kein Admin-Konto; die Anmeldung läuft über SSO. Ist dein Identitätsanbieter ausgefallen, setze INFINIDYSK__AUTH__MODE=local, starte neu und öffne infinidysk dann aus deinem lokalen Netzwerk."
+        "no_account_sso": "Kein Admin-Konto; die Anmeldung läuft über SSO. Ist dein Identitätsanbieter ausgefallen, setze INFINIDYSK__AUTH__MODE=local, starte neu und öffne neodysk dann aus deinem lokalen Netzwerk."
       },
       "prometheus": "Prometheus-Metriken",
       "prometheus_hint": "Stellt <code>/metrics</code> bereit. Scraper senden <code>Authorization: Bearer</code> mit dem Admin-API-Schlüssel; Skripte können auch einen <code>X-Api-Key</code>-Header verwenden.",
@@ -1974,7 +1986,7 @@
         "display_name_hint": "Steht auf der Anmeldeseite in der Schaltfläche „Mit [Name] anmelden“.",
         "issuer": "Issuer-URL",
         "issuer_about": "Info zur Issuer-URL",
-        "issuer_hint": "Etwa https://auth.example.com/application/o/infinidysk/ oder https://keycloak.example.com/realms/media.",
+        "issuer_hint": "Etwa https://auth.example.com/application/o/neodysk/ oder https://keycloak.example.com/realms/media.",
         "issuer_tip": "Der Issuer deines Identitätsanbieters, genau so, wie er ihn veröffentlicht. Leer lassen, um SSO auszuschalten.",
         "panel": "Single Sign-On",
         "redirect_uri": "Redirect-URI",
@@ -1985,7 +1997,7 @@
       }
     },
     "address": {
-      "browser": "So, wie dieser Browser infinidysk erreicht.",
+      "browser": "So, wie dieser Browser neodysk erreicht.",
       "public_url": "Aus der öffentlichen URL."
     },
     "category": {
@@ -2005,12 +2017,12 @@
         "title": "Backups"
       },
       "database": {
-        "description": "Wo infinidysk Bibliothek, Warteschlange und Verlauf speichert, und der Umzug zu PostgreSQL",
+        "description": "Wo neodysk Bibliothek, Warteschlange und Verlauf speichert, und der Umzug zu PostgreSQL",
         "discard": "Deine ungespeicherten Änderungen unter Datenbank gehen verloren.",
         "title": "Datenbank"
       },
       "download_client": {
-        "description": "Mit diesen Angaben infinidysk in Sonarr, Radarr und den anderen Arrs als SABnzbd-Client hinzufügen",
+        "description": "Mit diesen Angaben neodysk in Sonarr, Radarr und den anderen Arrs als SABnzbd-Client hinzufügen",
         "discard": "Deine ungespeicherten Änderungen unter Download-Client gehen verloren.",
         "title": "Download-Client"
       },
@@ -2045,7 +2057,7 @@
         "title": "Mount"
       },
       "network": {
-        "description": "Wie Arrs und Browser infinidysk erreichen, wie es Clients hinter einem Reverse-Proxy erkennt und ob es nach neuen Versionen sucht",
+        "description": "Wie Arrs und Browser neodysk erreichen, wie es Clients hinter einem Reverse-Proxy erkennt und ob es nach neuen Versionen sucht",
         "discard": "Deine ungespeicherten Änderungen unter Netzwerk gehen verloren.",
         "title": "Netzwerk"
       },
@@ -2145,7 +2157,7 @@
       "strategy": {
         "current": "Aktuell",
         "label": "Importmethode",
-        "note_strm": "Jedes Video wird zu einer kleinen Datei mit einem Wiedergabelink zu infinidysk, sodass Medienserver keinen Mount brauchen. Untertitel aus dem Release werden daneben kopiert. Beim Umstellen erscheint zuerst eine Vorschau, dann werden die Dateien in deinen Bibliotheksordnern umgewandelt.",
+        "note_strm": "Jedes Video wird zu einer kleinen Datei mit einem Wiedergabelink zu neodysk, sodass Medienserver keinen Mount brauchen. Untertitel aus dem Release werden daneben kopiert. Beim Umstellen erscheint zuerst eine Vorschau, dann werden die Dateien in deinen Bibliotheksordnern umgewandelt.",
         "note_symlinks": "Symlinks zeigen in den Mount, daher muss er hier und auf dem Host des Medienservers eingehängt sein (<settings_link>Einstellungen → Mount</settings_link>). Beim Umstellen erscheint zuerst eine Vorschau, dann werden die Dateien in deinen Bibliotheksordnern umgewandelt.",
         "strm": {
           "blurb": "Emby, Jellyfin oder Kodi ohne den Mount",
@@ -2199,7 +2211,7 @@
       "proxies_tip": "Der darin genannte Client wird für den Verlauf der Lesevorgänge und die Anmeldung im lokalen Netzwerk verwendet. Alle lokalen Bereiche gelten standardmäßig als vertrauenswürdig; stelle sicher, dass dein Reverse-Proxy X-Forwarded-For setzt.",
       "public_url": "Öffentliche URL",
       "public_url_about": "Info zu öffentlicher URL",
-      "public_url_hint": "Die Adresse, über die Arrs und Browser infinidysk erreichen, etwa die HTTPS-Adresse deines Reverse-Proxys. STRM-Dateien brauchen sie.",
+      "public_url_hint": "Die Adresse, über die Arrs und Browser neodysk erreichen, etwa die HTTPS-Adresse deines Reverse-Proxys. STRM-Dateien brauchen sie.",
       "public_url_tip": "Wird für Arr-Webhooks und in STRM-Wiedergabelinks verwendet. Wenn leer, nutzen Webhooks die Adresse, die jedes Arr bereits für seinen SABnzbd-Client verwendet.",
       "update_check": "Nach neuen Versionen suchen",
       "update_check_hint": "Fragt einmal pro Stunde bei der Image-Registry (<code>ghcr.io</code>) nach, ob ein neueres Release erschienen ist. Wenn aus, wird keine Anfrage gestellt und System bietet kein Update an.",
@@ -2218,8 +2230,8 @@
       "restarting": "Wird neu gestartet…",
       "streams_one": "{{count, number}} offener Stream wird beendet; starte die Wiedergabe danach erneut.",
       "streams_other": "{{count, number}} offene Streams werden beendet; starte die Wiedergabe danach erneut.",
-      "timeout": "infinidysk ist nach 5 Minuten nicht zurückgekommen; prüfe die Protokolle",
-      "title": "infinidysk jetzt neu starten?"
+      "timeout": "neodysk ist nach 5 Minuten nicht zurückgekommen; prüfe die Protokolle",
+      "title": "neodysk jetzt neu starten?"
     },
     "restore_failed": "Die Wiederherstellung ist fehlgeschlagen.",
     "sab": {
@@ -2515,7 +2527,7 @@
       "paths": "Pfade innerhalb dieser Installation; bei Docker innerhalb des Containers.",
       "postgres": "1.x hat seine Datenbank in PostgreSQL gespeichert, die hier nicht gezählt wird. Lösche sie auf deinem PostgreSQL-Server, sobald du 1.x nicht mehr brauchst.",
       "skipped": "Nicht gemessen und nicht Teil der Schätzung:",
-      "title": "Daten von infinidysk 1.x",
+      "title": "Daten von neodysk 1.x",
       "unused": "2.x liest diese nicht mehr. Sobald sich deine Bibliothek wie erwartet abspielen lässt, kannst du sie löschen, um Speicherplatz freizugeben."
     },
     "logs": {
@@ -2552,7 +2564,7 @@
     "resources": {
       "app": "App {{size}}",
       "app_about": "Info zum App-Speicher",
-      "app_hint": "Verbindungen, Lesepuffer und alles andere, was infinidysk im Speicher hält.",
+      "app_hint": "Verbindungen, Lesepuffer und alles andere, was neodysk im Speicher hält.",
       "cores": "{{used}} von {{limit}} Kernen",
       "cpu": "CPU",
       "cpu_use": "CPU-Nutzung",
@@ -2570,6 +2582,34 @@
       "unavailable": "Nicht verfügbar",
       "unavailable_reason": "Nicht verfügbar: <reason>{{reason}}</reason>"
     },
+    "sessions": {
+      "actions": "Aktionen",
+      "attempts": "Anbieter-Versuche",
+      "closed": "geschlossen",
+      "delivery": "Zugriff",
+      "delivery_play": "Wiedergabe",
+      "details": "Sitzungsdetails",
+      "empty_body": "Öffne eine Datei über den Mount, WebDAV oder einen Player, um sie hier zu sehen.",
+      "empty_title": "Noch keine Sitzungen",
+      "failed": "Fehlgeschlagene Versuche",
+      "file": "Datei",
+      "first_byte": "Erstes Byte",
+      "hedges": "Hedge-Ausweichversuche",
+      "hedges_won": "gewonnen",
+      "hint": "Aktuelle und letzte Dateizugriffe – FUSE, WebDAV und Wiedergabe-URLs des Addons",
+      "open": "offen",
+      "opened": "Geöffnet",
+      "pending": "Ausstehende FUSE-Lesevorgänge",
+      "player": "Player",
+      "position": "Position",
+      "seeks": "Sprünge",
+      "served": "Ausgeliefert",
+      "stall_total": "Stockzeit gesamt",
+      "stalls": "Stockungen",
+      "state": "Zustand",
+      "title": "Sitzungen",
+      "unknown_client": "Unbekannter Client"
+    },
     "support": {
       "description": "Ein ZIP mit aktuellen Protokollen, Einstellungen sowie Anbieter- und Warteschlangenstatus für einen Fehlerbericht. Es wird beim Herunterladen erstellt und nicht auf dem Server gespeichert.",
       "download": "Support-Paket herunterladen",
@@ -2585,7 +2625,7 @@
     "version": {
       "built_after": "gebaut nach {{version}}",
       "import_report": "Importbericht ansehen",
-      "name": "infinidysk {{version}}",
+      "name": "neodysk {{version}}",
       "release_notes": "Versionshinweise ansehen"
     }
   },
@@ -2667,10 +2707,10 @@
       "first_byte_hint": "Vom ersten Prefetch-Fenster des Lesers bis zu seinen ersten Bytes. Nicht die Zeit vom Klick bis zur Wiedergabe.",
       "first_reply": "Erste Antwort",
       "first_reply_about": "Info zur ersten Antwort",
-      "first_reply_hint": "Die Zeit dieser ersten Anfrage in infinidysk, vom Eingang bis zur Antwort.",
+      "first_reply_hint": "Die Zeit dieser ersten Anfrage in neodysk, vom Eingang bis zur Antwort.",
       "first_request": "Erste Anfrage",
       "first_request_about": "Info zur ersten Anfrage",
-      "first_request_hint": "Vom Start des Streams, bis die erste Leseanfrage infinidysk erreicht.",
+      "first_request_hint": "Vom Start des Streams, bis die erste Leseanfrage neodysk erreicht.",
       "hedges": "Gewonnene Hedges · Sprünge",
       "hedges_won": "{{won, number}} von {{hedges, number}}",
       "lock": "Wartezeit für Handle-Sperre",
@@ -2678,9 +2718,9 @@
       "lock_hint": "Anfragen, die auf den Leser des Handles warten, weil er mit einer anderen Anfrage beschäftigt ist.",
       "longest": "längster {{time}}",
       "longest_stall": "Längster Hänger",
-      "no_request": "Keine Anfrage in infinidysk",
-      "no_request_about": "Info zu „Keine Anfrage in infinidysk“",
-      "no_request_hint": "Zeit nach der ersten Anfrage ohne Leseanfrage in infinidysk. Sie lag beim Kernel, seinem Cache oder dem Player; der Trace kann nicht sagen, bei wem.",
+      "no_request": "Keine Anfrage in neodysk",
+      "no_request_about": "Info zu „Keine Anfrage in neodysk“",
+      "no_request_hint": "Zeit nach der ersten Anfrage ohne Leseanfrage in neodysk. Sie lag beim Kernel, seinem Cache oder dem Player; der Trace kann nicht sagen, bei wem.",
       "no_stalls": "keine",
       "open_before": "Öffnen vor dem Stream",
       "open_before_about": "Info zu „Öffnen vor dem Stream“",
@@ -2754,11 +2794,11 @@
       "no_backup": "Es wurde kein geplantes oder manuelles Backup gefunden.",
       "open_backups": "Backups öffnen",
       "reload": "Seite neu laden",
-      "restart": "Der Neustart dauert einige Sekunden, und der Mount ist nicht verfügbar, bis infinidysk wieder läuft.",
+      "restart": "Der Neustart dauert einige Sekunden, und der Mount ist nicht verfügbar, bis neodysk wieder läuft.",
       "restarting": "Wird neu gestartet…",
-      "rollback": "Startet {{version}} nicht, kehrt infinidysk von selbst zu {{current}} zurück.",
-      "rollback_previous": "Startet {{version}} nicht, kehrt infinidysk von selbst zur vorherigen Version zurück.",
-      "schema": "Startet diese Version nicht, kann infinidysk nicht von selbst zurückkehren. Zum Zurückkehren brauchst du ein Backup, das vor diesem Update erstellt wurde.",
+      "rollback": "Startet {{version}} nicht, kehrt neodysk von selbst zu {{current}} zurück.",
+      "rollback_previous": "Startet {{version}} nicht, kehrt neodysk von selbst zur vorherigen Version zurück.",
+      "schema": "Startet diese Version nicht, kann neodysk nicht von selbst zurückkehren. Zum Zurückkehren brauchst du ein Backup, das vor diesem Update erstellt wurde.",
       "schema_title": "{{version}} ändert die Datenbank",
       "streams_one": "{{count, number}} offener Stream wird beendet; starte die Wiedergabe danach erneut.",
       "streams_other": "{{count, number}} offene Streams werden beendet; starte die Wiedergabe danach erneut.",
@@ -2766,8 +2806,8 @@
     },
     "install": {
       "done": "Auf {{version}} aktualisiert",
-      "not_back": "infinidysk ist nach 15 Minuten nicht wieder erreichbar; prüfe die Protokolle",
-      "unreachable": "Die Installationsanfrage hat infinidysk nicht erreicht, daher hat sich nichts geändert. Prüfe die Verbindung und versuche es dann erneut."
+      "not_back": "neodysk ist nach 15 Minuten nicht wieder erreichbar; prüfe die Protokolle",
+      "unreachable": "Die Installationsanfrage hat neodysk nicht erreicht, daher hat sich nichts geändert. Prüfe die Verbindung und versuche es dann erneut."
     },
     "method": {
       "about": "Info zu Updates",
@@ -2779,11 +2819,11 @@
       "package": "Paketmanager"
     },
     "offer": {
-      "idle": "Der Download unterbricht nichts. infinidysk fragt vor dem Neustart nach.",
+      "idle": "Der Download unterbricht nichts. neodysk fragt vor dem Neustart nach.",
       "install": "Installieren",
-      "ready": "{{version}} ist heruntergeladen und geprüft. Die Installation startet infinidysk neu.",
-      "restarting": "Es wird auf den Neustart von infinidysk gewartet.",
-      "title": "infinidysk {{version}} ist verfügbar",
+      "ready": "{{version}} ist heruntergeladen und geprüft. Die Installation startet neodysk neu.",
+      "restarting": "Es wird auf den Neustart von neodysk gewartet.",
+      "title": "neodysk {{version}} ist verfügbar",
       "update": "Aktualisieren",
       "view_release": "Release ansehen"
     },
@@ -2801,18 +2841,18 @@
       "verifying": "Signatur wird geprüft…"
     },
     "reason": {
-      "bad_archive": "Der Download ist kein Release, das infinidysk installieren kann, daher wurde er entfernt. Aktualisiere manuell.",
+      "bad_archive": "Der Download ist kein Release, das neodysk installieren kann, daher wurde er entfernt. Aktualisiere manuell.",
       "bad_signature": "Der Download passt nicht zu seiner Signatur, daher wurde er entfernt. Versuche es erneut; passiert das wieder, aktualisiere manuell.",
       "does_not_run": "Die neue Version läuft auf diesem System nicht. Es hat sich nichts geändert.",
-      "interrupted": "infinidysk wurde beendet, bevor die neue Version installiert war. Es hat sich nichts geändert.",
+      "interrupted": "neodysk wurde beendet, bevor die neue Version installiert war. Es hat sich nichts geändert.",
       "no_network": "Der Download-Server war nicht erreichbar. Prüfe die Internetverbindung und versuche es dann erneut.",
       "no_space": "Für den Download ist nicht genug freier Speicherplatz vorhanden. Gib Speicherplatz frei und versuche es dann erneut.",
       "no_way_back": "Die neue Version ist nicht gestartet, nachdem sie die Datenbank geändert hat. Die Protokolle nennen die Schritte zum Zurückkehren.",
       "not_published": "Für dieses System gibt es für dieses Release noch keinen Download. Versuche es später erneut oder aktualisiere manuell.",
-      "not_writable": "infinidysk kann nicht in seinen Installationsordner schreiben. Mach den Benutzer, unter dem infinidysk läuft, zum Besitzer des Ordners, oder aktualisiere manuell.",
+      "not_writable": "neodysk kann nicht in seinen Installationsordner schreiben. Mach den Benutzer, unter dem neodysk läuft, zum Besitzer des Ordners, oder aktualisiere manuell.",
       "rate_limited": "Der Download-Server hat um eine Pause gebeten. Versuche es später erneut.",
       "start_failed": "Die neue Version ist nicht gestartet. Die vorherige Version läuft wieder.",
-      "start_timeout": "Die neue Version war nicht rechtzeitig bereit, daher ist infinidysk zur vorherigen Version zurückgekehrt.",
+      "start_timeout": "Die neue Version war nicht rechtzeitig bereit, daher ist neodysk zur vorherigen Version zurückgekehrt.",
       "swap_failed": "Die Dateien konnten nicht ersetzt werden. Die vorherige Version ist weiterhin installiert.",
       "too_large": "Der Download ist größer, als ein Release sein kann, daher wurde er abgebrochen. Aktualisiere manuell.",
       "unknown_key": "Dieses Release ist mit einem Schlüssel signiert, den diese Version nicht kennt. Aktualisiere einmal manuell.",
