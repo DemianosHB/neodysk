@@ -66,6 +66,7 @@ Play and stream URLs are built from `network.public_url` when set; when it is em
 ## 3c. Playback hardening and session diagnostics
 
 - The play route answers `Range` requests with `206 Partial Content` and an exact `Content-Range` for arbitrary offsets (mobile/TV players seek aggressively), and `416` with `bytes */<size>` past the end. Idle streams are reaped after the configured timeout, so a paused player does not hold a read open forever.
+- Every direct-play response carries a validator: `ETag` from the content hash of the segments the stream reads, `Last-Modified` from the release date when the indexer reports one, and `Content-Disposition: inline` with the release name (an ASCII name plus the UTF-8 one). A player that reconnects or resumes can validate what it holds, and a `HEAD` costs no stream. When an `If-Range` validator no longer matches the release being served — the usual case after a mid-stream failover swap — the `Range` is ignored and the whole file is sent, so a player never gets a slice of a different entity labelled as a continuation.
 - Live and recent streaming sessions are inspectable in the UI under **System → Sessions** and via the admin API: `GET /api/v1/sessions` (list, optional `?player=` filter) and `GET /api/v1/sessions/{id}` (per-session detail: delivery, bytes served, position, stalls, seeks, provider-attempt summary when traced). This is the server-side counterpart of Nuvio's player diagnostics overlay.
 
 ## 3d. Subtitle selection (`subtitles` resource)

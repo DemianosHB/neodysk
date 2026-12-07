@@ -418,7 +418,7 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// RFC 1123 (`"R"`) date like v1's `DateTimeOffset.ToString("R")`.
-fn rfc1123(ts: Timestamp) -> String {
+pub(crate) fn rfc1123(ts: Timestamp) -> String {
     let secs = u64::try_from(ts.as_second()).unwrap_or(0);
     httpdate::fmt_http_date(
         std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs),

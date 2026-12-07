@@ -299,6 +299,7 @@ async fn build(
         db.clone(),
         Arc::clone(&vfs),
         None,
+        Arc::new(play::PlayCounters::default()),
     );
     let failover = failover::build(Arc::clone(&play), Arc::clone(&vfs), db.clone());
     play.set_failover(Arc::clone(&failover));
