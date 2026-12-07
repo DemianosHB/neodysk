@@ -3007,6 +3007,62 @@
       "verifying": "{{version}} wird verifiziert"
     }
   },
+  "warden": {
+    "backbone_scope": "Bestätigung auf die Backbones der lokalen Anbieter beschränken",
+    "behaviour": "Verhalten",
+    "column": {
+      "checked": "Geprüft",
+      "entries": "Einträge",
+      "name": "Name",
+      "on": "An",
+      "trust": "Vertrauen",
+      "url": "URL"
+    },
+    "dialog": {
+      "add": "Hinzufügen",
+      "description": "Eine entfernte Liste toter Releases, die im eingestellten Intervall abgerufen wird.",
+      "name_placeholder": "z. B. nzbindex-Liste toter Releases",
+      "title": "Warden-Quelle hinzufügen"
+    },
+    "field": {
+      "max_entries": "Maximale Einträge pro Quelle",
+      "name": "Name",
+      "quorum": "Quorum (bestätigende Quellen)",
+      "refresh": "Abruf (h)",
+      "trust": "Vertrauen",
+      "url": "URL"
+    },
+    "hide_dead": "Tote Releases aus den Suchergebnissen ausblenden",
+    "sources": {
+      "add": "Quelle hinzufügen",
+      "empty": "Nur die lokale Liste – füge eine entfernte Quelle zur Bestätigung hinzu.",
+      "enable": "{{name}} aktivieren",
+      "export": "Quellen exportieren",
+      "export_all": "Alles exportieren",
+      "import": "Quellen importieren",
+      "import_all": "Alles importieren",
+      "local": "lokal",
+      "never": "nie",
+      "remove": "{{name}} entfernen",
+      "title": "Quellen",
+      "trust_of": "Vertrauen für {{name}}"
+    },
+    "stat": {
+      "dead_entries": "Tote Einträge",
+      "effective": "Wirksam (Quorum)",
+      "local_list": "Lokale Liste",
+      "sources": "Quellen"
+    },
+    "toast": {
+      "import_failed": "Import fehlgeschlagen: {{error}}",
+      "imported": "Importiert"
+    },
+    "trust": {
+      "corroborate": "Bestätigend",
+      "full": "Volles Vertrauen",
+      "observe": "Nur beobachten"
+    }
+  },
   "watchdog": {
     "clear": "Löschen",
     "clear_all": "Alle löschen",

@@ -55,7 +55,6 @@ export default defineConfig({
       "src/pages/providers.tsx",
       "src/pages/settings.tsx",
       "src/pages/v1-behavior-settings.tsx",
-      "src/pages/warden.tsx",
       "src/theme.ts",
     ],
   },
