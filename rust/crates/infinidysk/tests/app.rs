@@ -966,6 +966,67 @@ async fn serves_every_api_on_one_port_and_applies_settings_live() {
 }
 
 #[tokio::test]
+async fn patch_settings_applies_changes_and_refuses_a_stale_revision() {
+    let (addr, cancel, server, _) = start().await;
+
+    let get_view = async || {
+        let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let view = get_view().await;
+    let revision = view["revision"].as_str().unwrap().to_owned();
+    assert!(!revision.is_empty());
+
+    // A patch applies only the given sections and returns the new revision.
+    let patch = admin_request(
+        "PATCH",
+        "/api/v1/settings",
+        &json!({ "revision": revision, "changes": { "network": { "trusted_proxies": ["10.0.0.0/8"] } } })
+            .to_string(),
+    );
+    let (code, body) = send(addr, &patch).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let patched = serde_json::from_str::<Value>(&body).unwrap();
+    let new_revision = patched["revision"].as_str().unwrap().to_owned();
+    assert_ne!(revision, new_revision);
+    assert_eq!(
+        patched["settings"]["network"]["trusted_proxies"],
+        json!(["10.0.0.0/8"])
+    );
+    // Untouched sections survive the patch.
+    let after = get_view().await;
+    assert_eq!(after["revision"], new_revision);
+    assert_eq!(
+        after["settings"]["webdav"]["user"],
+        view["settings"]["webdav"]["user"]
+    );
+
+    // A stale revision is refused with 409 and changes nothing.
+    let stale = admin_request(
+        "PATCH",
+        "/api/v1/settings",
+        &json!({ "revision": revision, "changes": { "network": { "trusted_proxies": [] } } })
+            .to_string(),
+    );
+    let (code, _) = send(addr, &stale).await;
+    assert_eq!(code, "HTTP/1.1 409 Conflict");
+    let after = get_view().await;
+    assert_eq!(after["revision"], new_revision);
+    assert_eq!(
+        after["settings"]["network"]["trusted_proxies"],
+        json!(["10.0.0.0/8"])
+    );
+
+    // The spec lists the patch operation.
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/openapi.json", "")).await;
+    let spec: Value = serde_json::from_str(&body).unwrap();
+    assert!(spec["paths"]["/api/v1/settings"]["patch"].is_object());
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn support_pack_holds_diagnostics_without_secrets() {
     use std::io::Read as _;
 

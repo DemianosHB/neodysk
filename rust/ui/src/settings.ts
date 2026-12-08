@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, body, type Schemas } from "./api/client";
+import { api, body, HttpError, type Schemas } from "./api/client";
 import i18n from "./i18n";
 import type { ForkDoc } from "./api/fork";
 
@@ -34,6 +34,27 @@ export function useSaveSettings() {
     onSuccess: (view) => {
       client.setQueryData(["settings"], view);
       void client.invalidateQueries({ queryKey: ["auth"] });
+    },
+  });
+}
+
+/**
+ * Saves only `changes` on top of `revision`, so a stale page cannot revert what someone
+ * else saved meanwhile. A 409 reloads the settings; the caller retries on the fresh view.
+ */
+export function usePatchSettings() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: Schemas["SettingsPatch"]) =>
+      body(api.PATCH("/api/v1/settings", { body: patch })).then((v) => v as SettingsView),
+    onSuccess: (view) => {
+      client.setQueryData(["settings"], view);
+      void client.invalidateQueries({ queryKey: ["auth"] });
+    },
+    onError: (error) => {
+      if (error instanceof HttpError && error.status === 409) {
+        void client.invalidateQueries({ queryKey: ["settings"] });
+      }
     },
   });
 }

@@ -2431,6 +2431,15 @@ impl ConfigStore {
         })
     }
 
+    /// The current settings with `changes` merged on top, key by key; a change that does
+    /// not fit the settings document is refused.
+    pub fn merged(&self, changes: &Map<String, Value>) -> Result<Settings, Error> {
+        let mut tree = serde_json::to_value(&self.settings)?;
+        merge(&mut tree, Value::Object(changes.clone()));
+        serde_json::from_value(tree)
+            .map_err(|error| invalid("changes", format!("not a settings change: {error}")))
+    }
+
     /// Validates and persists `new`. [`MASK`] secrets keep their current value.
     pub async fn save(&mut self, mut new: Settings) -> Result<(), Error> {
         let (rc, current_rc) = (&new.rclone_rc, &self.settings.rclone_rc);
