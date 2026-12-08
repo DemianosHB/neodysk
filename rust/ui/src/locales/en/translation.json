@@ -2074,6 +2074,62 @@
       "stalled": "Reader stalled {{time}}"
     }
   },
+  "warden": {
+    "backbone_scope": "Scope corroboration to the local providers' backbones",
+    "behaviour": "Behaviour",
+    "column": {
+      "checked": "Checked",
+      "entries": "Entries",
+      "name": "Name",
+      "on": "On",
+      "trust": "Trust",
+      "url": "URL"
+    },
+    "dialog": {
+      "add": "Add",
+      "description": "A remote dead-release list, fetched on its refresh interval.",
+      "name_placeholder": "e.g. nzbindex dead list",
+      "title": "Add warden source"
+    },
+    "field": {
+      "max_entries": "Max entries per source",
+      "name": "Name",
+      "quorum": "Quorum (corroborating sources)",
+      "refresh": "Refresh (h)",
+      "trust": "Trust",
+      "url": "URL"
+    },
+    "hide_dead": "Hide dead releases from search results",
+    "sources": {
+      "add": "Add source",
+      "empty": "Only the local list — add a remote source to corroborate.",
+      "enable": "Enable {{name}}",
+      "export": "Export sources",
+      "export_all": "Export all",
+      "import": "Import sources",
+      "import_all": "Import all",
+      "local": "local",
+      "never": "never",
+      "remove": "Remove {{name}}",
+      "title": "Sources",
+      "trust_of": "Trust of {{name}}"
+    },
+    "stat": {
+      "dead_entries": "Dead entries",
+      "effective": "Effective (quorum)",
+      "local_list": "Local list",
+      "sources": "Sources"
+    },
+    "toast": {
+      "import_failed": "Import failed: {{error}}",
+      "imported": "Imported"
+    },
+    "trust": {
+      "corroborate": "Corroborate",
+      "full": "Full trust",
+      "observe": "Observe"
+    }
+  },
   "watchdog": {
     "clear": "Clear",
     "clear_all": "Clear all",

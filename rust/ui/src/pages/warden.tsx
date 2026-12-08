@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
   getWarden,
@@ -15,6 +16,7 @@ import {
   type WardenSource,
 } from "../api/fork";
 import { ago, num } from "../format";
+import type { MessageKey } from "../i18n";
 import { useSaveSettings, useSettings } from "../settings";
 import { Failure, Loading, SettingsSection } from "../ui";
 import { Badge } from "@/components/ui/badge";
@@ -28,7 +30,21 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 
 const POLL_MS = 10_000;
 
+const trustLabels: Record<string, MessageKey> = {
+  full: "warden.trust.full",
+  corroborate: "warden.trust.corroborate",
+  observe: "warden.trust.observe",
+};
+
+/** A trust level is a value the server sets; an unknown one shows its identifier. */
+function TrustLabel({ value }: { value: string }) {
+  const { t } = useTranslation();
+  const key = trustLabels[value];
+  return key === undefined ? <span lang="en">{value}</span> : t(key);
+}
+
 export function WardenPanel({ title, description }: { title: string; description: string }) {
+  const { t } = useTranslation();
   const settings = useSettings();
   const save = useSaveSettings();
   const client = useQueryClient();
@@ -45,7 +61,7 @@ export function WardenPanel({ title, description }: { title: string; description
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["warden"] });
-      toast.success("Saved");
+      toast.success(t("common.saved"));
     },
     onError: (e) => toast.error((e as Error).message),
   });
@@ -69,6 +85,13 @@ export function WardenPanel({ title, description }: { title: string; description
     });
   };
 
+  const stats: { label: MessageKey; n: number }[] = [
+    { label: "warden.stat.dead_entries", n: data.count },
+    { label: "warden.stat.local_list", n: data.localCount },
+    { label: "warden.stat.effective", n: data.effectiveCount },
+    { label: "warden.stat.sources", n: data.sources.length },
+  ];
+
   const download = async (what: () => Promise<unknown>, file: string) => {
     try {
       const doc = await what();
@@ -88,10 +111,10 @@ export function WardenPanel({ title, description }: { title: string; description
     if (!file) return;
     try {
       apply(JSON.parse(await file.text()));
-      toast.success("Imported");
+      toast.success(t("warden.toast.imported"));
       void client.invalidateQueries({ queryKey: ["warden"] });
     } catch (e) {
-      toast.error(`Import failed: ${(e as Error).message}`);
+      toast.error(t("warden.toast.import_failed", { error: (e as Error).message }));
     } finally {
       if (ref.current) ref.current.value = "";
     }
@@ -100,32 +123,27 @@ export function WardenPanel({ title, description }: { title: string; description
   return (
     <SettingsSection title={title} description={description}>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {[
-          ["Dead entries", data.count],
-          ["Local list", data.localCount],
-          ["Effective (quorum)", data.effectiveCount],
-          ["Sources", data.sources.length],
-        ].map(([label, n]) => (
-          <div key={label} className="bg-card rounded-lg border p-3">
-            <div className="text-muted-foreground text-xs">{label}</div>
-            <div className="mt-0.5 text-xl font-semibold tabular-nums">{num(Number(n))}</div>
+        {stats.map((stat) => (
+          <div key={stat.label} className="bg-card rounded-lg border p-3">
+            <div className="text-muted-foreground text-xs">{t(stat.label)}</div>
+            <div className="mt-0.5 text-xl font-semibold tabular-nums">{num(stat.n)}</div>
           </div>
         ))}
       </div>
 
       <div className="flex flex-col gap-3">
-        <h3 className="font-medium">Behaviour</h3>
+        <h3 className="font-medium">{t("warden.behaviour")}</h3>
         <label className="flex items-center gap-2 text-sm">
           <Switch checked={w.hideDead} onCheckedChange={(on) => patchWarden({ hideDead: on })} />
-          Hide dead releases from search results
+          {t("warden.hide_dead")}
         </label>
         <label className="flex items-center gap-2 text-sm">
           <Switch checked={w.backboneScope} onCheckedChange={(on) => patchWarden({ backboneScope: on })} />
-          Scope corroboration to the local providers' backbones
+          {t("warden.backbone_scope")}
         </label>
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex flex-col gap-1">
-            <Label htmlFor="warden-quorum">Quorum (corroborating sources)</Label>
+            <Label htmlFor="warden-quorum">{t("warden.field.quorum")}</Label>
             <Input
               id="warden-quorum"
               className="w-24"
@@ -135,7 +153,7 @@ export function WardenPanel({ title, description }: { title: string; description
             />
           </div>
           <div className="flex flex-col gap-1">
-            <Label htmlFor="warden-max-entries">Max entries per source</Label>
+            <Label htmlFor="warden-max-entries">{t("warden.field.max_entries")}</Label>
             <Input
               id="warden-max-entries"
               className="w-28"
@@ -149,23 +167,23 @@ export function WardenPanel({ title, description }: { title: string; description
 
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="font-medium">Sources</h3>
+          <h3 className="font-medium">{t("warden.sources.title")}</h3>
           <div className="ml-auto flex flex-wrap gap-2">
             <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
-              <Plus /> Add source
+              <Plus /> {t("warden.sources.add")}
             </Button>
             <Button variant="outline" size="sm" onClick={() => void download(wardenSourcesExport, "warden-sources.json")}>
-              <Download /> Export sources
+              <Download /> {t("warden.sources.export")}
             </Button>
             <Button variant="outline" size="sm" onClick={() => sourcesImportRef.current?.click()}>
-              <Upload /> Import sources
+              <Upload /> {t("warden.sources.import")}
             </Button>
             <input ref={sourcesImportRef} type="file" accept="application/json" className="hidden" onChange={() => void importFile(sourcesImportRef, (d) => wardenSourcesImport(d) as Promise<unknown>)} />
             <Button variant="outline" size="sm" onClick={() => void download(wardenExport, "warden-backup.json")}>
-              <Download /> Export all
+              <Download /> {t("warden.sources.export_all")}
             </Button>
             <Button variant="outline" size="sm" onClick={() => importRef.current?.click()}>
-              <Upload /> Import all
+              <Upload /> {t("warden.sources.import_all")}
             </Button>
             <input ref={importRef} type="file" accept="application/json" className="hidden" onChange={() => void importFile(importRef, (d) => wardenImport(d) as Promise<unknown>)} />
           </div>
@@ -174,12 +192,12 @@ export function WardenPanel({ title, description }: { title: string; description
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-10">On</TableHead>
-                <TableHead>Name</TableHead>
-                <TableHead className="hidden md:table-cell">URL</TableHead>
-                <TableHead>Trust</TableHead>
-                <TableHead className="hidden sm:table-cell tabular-nums">Entries</TableHead>
-                <TableHead className="hidden lg:table-cell">Checked</TableHead>
+                <TableHead className="w-10">{t("warden.column.on")}</TableHead>
+                <TableHead>{t("warden.column.name")}</TableHead>
+                <TableHead className="hidden md:table-cell">{t("warden.column.url")}</TableHead>
+                <TableHead>{t("warden.column.trust")}</TableHead>
+                <TableHead className="hidden sm:table-cell tabular-nums">{t("warden.column.entries")}</TableHead>
+                <TableHead className="hidden lg:table-cell">{t("warden.column.checked")}</TableHead>
                 <TableHead className="w-16"></TableHead>
               </TableRow>
             </TableHeader>
@@ -190,7 +208,7 @@ export function WardenPanel({ title, description }: { title: string; description
               {data.sources.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={7} className="text-muted-foreground py-6 text-center">
-                    Only the local list — add a remote source to corroborate.
+                    {t("warden.sources.empty")}
                   </TableCell>
                 </TableRow>
               )}
@@ -218,6 +236,7 @@ function SourceRow({
   disabled: boolean;
   onMutate: ReturnType<typeof useMutation<unknown, Error, () => Promise<unknown>>>;
 }) {
+  const { t } = useTranslation();
   const isLocal = s.id === "local";
   return (
     <TableRow>
@@ -225,13 +244,17 @@ function SourceRow({
         <Switch
           checked={s.enabled}
           disabled={disabled || isLocal}
-          aria-label={`Enable ${s.name}`}
+          aria-label={t("warden.sources.enable", { name: s.name })}
           onCheckedChange={(on) => onMutate.mutate(() => wardenSourceUpdate({ id: s.id, enabled: on }))}
         />
       </TableCell>
       <TableCell className="max-w-48 truncate font-medium" title={s.name}>
         {s.name}
-        {isLocal && <Badge variant="outline" className="ml-1.5">local</Badge>}
+        {isLocal && (
+          <Badge variant="outline" className="ml-1.5">
+            {t("warden.sources.local")}
+          </Badge>
+        )}
       </TableCell>
       <TableCell className="hidden max-w-64 truncate md:table-cell" title={s.url ?? ""}>
         {s.url ?? "—"}
@@ -242,28 +265,32 @@ function SourceRow({
           disabled={disabled || isLocal}
           onValueChange={(v) => onMutate.mutate(() => wardenSourceUpdate({ id: s.id, trust: v }))}
         >
-          <SelectTrigger className="h-8 w-32" aria-label={`Trust of ${s.name}`}>
+          <SelectTrigger className="h-8 w-32" aria-label={t("warden.sources.trust_of", { name: s.name })}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="full">Full trust</SelectItem>
-            <SelectItem value="corroborate">Corroborate</SelectItem>
-            <SelectItem value="observe">Observe</SelectItem>
+            <SelectItem value="full"><TrustLabel value="full" /></SelectItem>
+            <SelectItem value="corroborate"><TrustLabel value="corroborate" /></SelectItem>
+            <SelectItem value="observe"><TrustLabel value="observe" /></SelectItem>
           </SelectContent>
         </Select>
       </TableCell>
       <TableCell className="hidden tabular-nums sm:table-cell">{num(s.count)}</TableCell>
       <TableCell className="hidden text-xs whitespace-nowrap lg:table-cell" title={s.status ?? undefined}>
-        {s.lastChecked ? ago(s.lastChecked * 1000) : "never"}
-        {s.status && <span className="text-muted-foreground block max-w-40 truncate">{s.status}</span>}
+        {s.lastChecked ? ago(s.lastChecked * 1000) : t("warden.sources.never")}
+        {s.status && (
+          <span className="text-muted-foreground block max-w-40 truncate" lang="en">
+            {s.status}
+          </span>
+        )}
       </TableCell>
       <TableCell>
         {!isLocal && (
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label={`Remove ${s.name}`}
-            title={`Remove ${s.name}`}
+            aria-label={t("warden.sources.remove", { name: s.name })}
+            title={t("warden.sources.remove", { name: s.name })}
             disabled={disabled}
             onClick={() => onMutate.mutate(() => wardenSourceRemove(s.id))}
           >
@@ -290,45 +317,51 @@ function AddSourceDialog({
   const [url, setUrl] = useState("");
   const [trust, setTrust] = useState("full");
   const [refreshHours, setRefreshHours] = useState("24");
+  const { t } = useTranslation();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Add warden source</DialogTitle>
-          <DialogDescription>A remote dead-release list, fetched on its refresh interval.</DialogDescription>
+          <DialogTitle>{t("warden.dialog.title")}</DialogTitle>
+          <DialogDescription>{t("warden.dialog.description")}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
-            <Label htmlFor="w-name">Name</Label>
-            <Input id="w-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. nzbindex dead list" />
+            <Label htmlFor="w-name">{t("warden.field.name")}</Label>
+            <Input
+              id="w-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t("warden.dialog.name_placeholder")}
+            />
           </div>
           <div className="flex flex-col gap-1">
-            <Label htmlFor="w-url">URL</Label>
+            <Label htmlFor="w-url">{t("warden.field.url")}</Label>
             <Input id="w-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…" />
           </div>
           <div className="flex gap-3">
             <div className="flex flex-col gap-1">
-              <Label htmlFor="w-trust">Trust</Label>
+              <Label htmlFor="w-trust">{t("warden.field.trust")}</Label>
               <Select value={trust} onValueChange={setTrust}>
                 <SelectTrigger id="w-trust" className="w-36">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="full">Full trust</SelectItem>
-                  <SelectItem value="corroborate">Corroborate</SelectItem>
-                  <SelectItem value="observe">Observe</SelectItem>
+                  <SelectItem value="full"><TrustLabel value="full" /></SelectItem>
+                  <SelectItem value="corroborate"><TrustLabel value="corroborate" /></SelectItem>
+                  <SelectItem value="observe"><TrustLabel value="observe" /></SelectItem>
                 </SelectContent>
               </Select>
             </div>
             <div className="flex flex-col gap-1">
-              <Label htmlFor="w-refresh">Refresh (h)</Label>
+              <Label htmlFor="w-refresh">{t("warden.field.refresh")}</Label>
               <Input id="w-refresh" className="w-20" inputMode="numeric" value={refreshHours} onChange={(e) => setRefreshHours(e.target.value)} />
             </div>
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button
             disabled={disabled || !url.trim()}
@@ -339,7 +372,7 @@ function AddSourceDialog({
               setUrl("");
             }}
           >
-            <Plus /> Add
+            <Plus /> {t("warden.dialog.add")}
           </Button>
         </DialogFooter>
       </DialogContent>
