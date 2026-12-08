@@ -447,6 +447,7 @@ pub async fn serve(
     )
     .with_cache(Arc::clone(&cache))
     .with_meta_cache(u64::from(tuning.meta_cache_mb) * MB)
+    .with_subtitle_cache(std::path::Path::new(&tuning.disk_cache_dir))
     .with_report(Arc::new(move |id, version, index, fault| {
         // Fails only at shutdown, when nobody records damage anymore.
         let _ = fault_tx.send((id, version, index, fault));
@@ -630,6 +631,7 @@ pub async fn serve(
             ..access(&settings)
         }),
         idle_timeout_secs: AtomicU64::new(u64::from(settings.webdav.idle_timeout_seconds)),
+        subtitle_grace_secs: AtomicU64::new(infinidysk_webdav::SUBTITLE_GRACE_SECS),
     });
     let live = Live {
         client: Arc::clone(&client),

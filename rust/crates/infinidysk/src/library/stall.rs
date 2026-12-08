@@ -228,6 +228,7 @@ impl Fixture {
             queue: Arc::clone(&queue),
             access: std::sync::RwLock::new(crate::app::access(&settings)),
             idle_timeout_secs: std::sync::atomic::AtomicU64::new(0),
+            subtitle_grace_secs: std::sync::atomic::AtomicU64::new(0),
         });
         let search = Arc::new(crate::search::service_from_settings(&settings));
         let sab = Sab::new(Arc::clone(&queue), Arc::clone(&config), search).unwrap();
