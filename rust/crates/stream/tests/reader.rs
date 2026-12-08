@@ -17,6 +17,26 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 const ARTICLE_SIZE: usize = 16 * 1024;
 const MISSING: usize = 5;
 
+/// Bulk work reads one segment at a time on one connection: an extraction must not open
+/// the window a player uses (#473).
+#[tokio::test]
+async fn a_bulk_reader_keeps_one_segment_and_one_connection_in_flight() {
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let mut reader = SegmentReader::new(client, layout, 8).with_bulk();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    assert_eq!(bytes, corpus.data);
+    assert_eq!(
+        server.peak_connections(),
+        1,
+        "a bulk read opens no parallel window"
+    );
+}
+
 #[tokio::test]
 async fn waiting_segment_admission_leaves_memory_for_other_readers() {
     let client = Arc::new(Client::new([]));

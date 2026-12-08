@@ -39,6 +39,9 @@ const INITIAL_AHEAD_BYTES: u64 = 16 * 1024 * 1024;
 const RAMP_SEGMENT_BYTES: u64 = 1024 * 1024;
 /// Reads shorter than this (to end of file) do not prewarm connections.
 const MIN_PREWARM_BYTES: u64 = 8 * 1024 * 1024;
+/// How long a bulk read waits before it retries while another reader is queued for
+/// budget bytes (#473).
+const BULK_YIELD: Duration = Duration::from_millis(100);
 /// A head fetch slower than this multiple of the reader's median fetch time, and at
 /// least [`MIN_HEDGE_DELAY`], is raced by a duplicate once a later segment has arrived,
 /// or sooner while it still waits for a response and the preferred provider has room.
@@ -528,6 +531,9 @@ pub struct SegmentReader {
     /// Read-ahead PAR2 repair window (v1 fork `repair.readahead.*`): widens the prefetch
     /// window to the measured delivery rate × window, capped by the budget.
     read_ahead: Option<ReadAhead>,
+    /// Bulk work (subtitle extraction, #473): one segment at a time, no prewarm or hedge,
+    /// no gating lane, and no permit while another reader waits for one.
+    bulk: bool,
     /// The head segment whose whole body differs from streamed bytes the reader
     /// already took; the read fails once and the next is served from the whole body.
     diverged: Option<usize>,
@@ -586,6 +592,7 @@ impl SegmentReader {
             sampled: None,
             diverged: None,
             read_ahead: None,
+            bulk: false,
         }
     }
 
@@ -623,6 +630,18 @@ impl SegmentReader {
     pub const fn with_strict(mut self) -> Self {
         self.strict = true;
         self.prewarm = false;
+        self
+    }
+
+    /// Reads bulk work (an embedded subtitle extraction, #473): one segment in flight, no
+    /// prewarm or hedging, never the gating lane a blocked player owns (#386), and no
+    /// budget permit while another reader waits for one, so a player always goes first.
+    #[must_use]
+    pub const fn with_bulk(mut self) -> Self {
+        self.bulk = true;
+        self.prewarm = false;
+        self.prefetch = 1;
+        self.initial = 1;
         self
     }
 
@@ -909,6 +928,9 @@ impl SegmentReader {
     /// Segments to keep in flight ahead of the reader. Large articles grow the window by
     /// the opening size per segment read, so an open does not queue the whole prefetch.
     fn ahead(&self) -> usize {
+        if self.bulk {
+            return 1;
+        }
         let base = if self.bounded {
             self.prefetch
         } else {
@@ -961,13 +983,15 @@ impl SegmentReader {
         // The segment being read is always fetched, even past the range end.
         let end = self.end.max(read_index + 1).min(self.layout.segments.len());
         while self.next < end && self.next - self.head < ahead {
-            let (client, layout, cache, hole, index, strict) = (
+            let (client, layout, cache, hole, index, strict, bulk, budget) = (
                 Arc::clone(&self.client),
                 Arc::clone(&self.layout),
                 self.cache.clone(),
                 self.hole(self.next),
                 self.next,
                 self.strict,
+                self.bulk,
+                self.budget.clone(),
             );
             if !strict
                 && !client.may_repair(match &hole.omitted {
@@ -1054,6 +1078,9 @@ impl SegmentReader {
                     // Waiting for publication must not hold memory needed to drain other readers.
                     if let Some(access) = &hole.access {
                         access(&layout.segments[index].message_id).await?;
+                    }
+                    if bulk && let Some(budget) = &budget {
+                        bulk_yield(budget).await;
                     }
                     let leased = lease.is_some();
                     let permit = match lease {
@@ -1361,14 +1388,19 @@ impl SegmentReader {
             .pending
             .front_mut()
             .expect("index is below the segment count, so schedule queued it");
-        if let Some(urgent) = head.urgent.take() {
-            urgent.notify_one();
-        }
-        // The reader is blocked on this fetch: its download permit outranks the
-        // read-ahead bulk of parallel connections, so the first byte answers first
-        // (#386).
-        if let Some(gating) = head.gating.take() {
-            gating.store(true, Ordering::Release);
+        // A bulk read never claims the player's lane: it blocks on every fetch by design
+        // (#473), and neither the gating permit nor the unbudgeted bypass may preempt a
+        // player for it.
+        if !self.bulk {
+            if let Some(urgent) = head.urgent.take() {
+                urgent.notify_one();
+            }
+            // The reader is blocked on this fetch: its download permit outranks the
+            // read-ahead bulk of parallel connections, so the first byte answers first
+            // (#386).
+            if let Some(gating) = head.gating.take() {
+                gating.store(true, Ordering::Release);
+            }
         }
         let first = !head.waited;
         if first && let Some(watch) = &self.watch {
@@ -1760,6 +1792,15 @@ struct Hole {
     gaps: Option<Arc<Gaps>>,
     omitted: Option<Omitted>,
     item: Option<Arc<str>>,
+}
+
+/// Holds a bulk read back while any other reader waits for budget bytes (#473): an
+/// embedded subtitle extraction may take minutes, but it must never take the memory a
+/// player is queued for.
+async fn bulk_yield(budget: &Budget) {
+    while budget.waiters() > 0 {
+        tokio::time::sleep(BULK_YIELD).await;
+    }
 }
 
 /// Body sized exactly to the segment. Articles unusable on every provider are filled
