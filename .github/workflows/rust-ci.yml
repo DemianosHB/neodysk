@@ -59,7 +59,7 @@ jobs:
   lint:
     # fmt + clippy merged into one job: they share checkout and toolchain
     # instead of paying for both twice. No sccache here: clippy-driver output
-    # cannot be cached by sccache, so RUSTC_WRAPPER would only add overhead.
+    # cannot be cached by sccache.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -82,17 +82,25 @@ jobs:
   test:
     # The macOS leg stays dropped: the product ships as a Linux image only
     # (see rust/AGENTS.md) and upstream's own CI covers macOS.
-    # sccache shares compiler outputs across ALL jobs via the Actions cache
-    # (rust-cache is per-job), so deps compile once per push, not per job.
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Enable sccache when the runner exposes the Actions cache service
+        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
+        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
+        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
+        # actually present, so the build degrades gracefully instead of failing.
+        run: |
+          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+            echo "sccache: GHA cache backend enabled"
+          else
+            echo "sccache: Actions cache env not present, continuing without sccache"
+          fi
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
@@ -108,8 +116,7 @@ jobs:
 
   test-postgres:
     # Runs in parallel with the test job (public repo: minutes are free), so the
-    # PR wall-clock counts max(test, test-postgres), not the sum. Needs its own
-    # rust-cache entry (default per-job key), like before.
+    # PR wall-clock counts max(test, test-postgres), not the sum.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -122,12 +129,26 @@ jobs:
           --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
     env:
       INFINIDYSK_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Enable sccache when the runner exposes the Actions cache service
+        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
+        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
+        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
+        # actually present, so the build degrades gracefully instead of failing.
+        run: |
+          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+            echo "sccache: GHA cache backend enabled"
+          else
+            echo "sccache: Actions cache env not present, continuing without sccache"
+          fi
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: sccache
       # pg_dump/psql must match the service's major version (17); ubuntu-latest ships an older client.
       - name: Install PostgreSQL 17 client tools
         run: |
@@ -136,9 +157,6 @@ jobs:
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-17
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: sccache
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
@@ -163,13 +181,10 @@ jobs:
   build:
     # The binary embeds the built UI (rust-embed), so build rust/ui first, like rust/Dockerfile.
     # No cargo check on PRs: the lint job's clippy --workspace --all-targets already
-    # type-checks everything; the full release build runs on manual dispatch only (the
-    # Docker workflow does the real release build on tags anyway).
+    # type-checks the whole workspace. The full release build runs on manual dispatch
+    # (the Docker workflow does the real release build on tags anyway).
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -186,6 +201,19 @@ jobs:
       - name: Check the English i18n catalog
         working-directory: rust/ui
         run: npm run i18n
+      - name: Enable sccache when the runner exposes the Actions cache service
+        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
+        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
+        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
+        # actually present, so the build degrades gracefully instead of failing.
+        run: |
+          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+            echo "sccache: GHA cache backend enabled"
+          else
+            echo "sccache: Actions cache env not present, continuing without sccache"
+          fi
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: sccache
