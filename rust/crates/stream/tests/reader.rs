@@ -1022,6 +1022,66 @@ async fn a_body_stalled_midway_is_hedged() {
 }
 
 #[tokio::test]
+async fn a_stalled_read_ahead_segment_is_raced_while_the_reader_is_still_on_an_earlier_one() {
+    const STALL: Duration = Duration::from_secs(4);
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    // The first segment's trailer is held, so the reader stays on it while the window's
+    // second segment waits for a reply that does not come. Only a race started ahead of
+    // the reader keeps that reply from becoming the reader's own wait.
+    let (arrived, release) = server.hold_trailer(&corpus.articles[0].message_id);
+    let stalled = corpus.articles[1].message_id.clone();
+    server.stall_article(&stalled, 1, STALL);
+    let trace = Arc::new(Trace::new(10_000));
+    let mut reader = SegmentReader::new(client, layout, 2).with_trace(Arc::clone(&trace));
+    let reading = tokio::spawn(async move {
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        all
+    });
+
+    arrived.await.unwrap();
+    assert!(
+        raced(&trace, 1, Duration::from_secs(2)).await,
+        "the stalled read-ahead segment is raced and served before the reader reaches it"
+    );
+    release.send(()).unwrap();
+    let all = tokio::time::timeout(Duration::from_secs(5), reading)
+        .await
+        .expect("a stalled reply behind the head never holds the reader")
+        .unwrap();
+    assert!(all == corpus.data, "sequential read");
+    assert_eq!(server.stalled(&stalled), 1, "the race was served");
+    let (records, _) = trace.records();
+    assert!(
+        !records
+            .iter()
+            .any(|record| matches!(record.event, Event::Stall { segment: 1, .. })),
+        "the reader was never left waiting for the raced segment"
+    );
+}
+
+/// Whether `segment` is raced and served by that race within `within`; the reader runs on
+/// while this polls.
+async fn raced(trace: &Trace, segment: u32, within: Duration) -> bool {
+    let deadline = std::time::Instant::now() + within;
+    while std::time::Instant::now() < deadline {
+        let (records, _) = trace.records();
+        if records
+            .iter()
+            .any(|record| matches!(record.event, Event::HedgeWon { segment: at } if at == segment))
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
+
+#[tokio::test]
 async fn a_streamed_segment_that_fails_its_crc_is_still_reported() {
     const SIZE: usize = 256 * 1024;
     let corpus = Corpus::generate(1025, 2, SIZE);

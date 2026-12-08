@@ -46,6 +46,15 @@ const HEDGE_FACTOR: u32 = 2;
 const MIN_HEDGE_DELAY: Duration = Duration::from_millis(500);
 /// How long a cold window's head gets to deliver its first byte before it is raced.
 const COLD_RACE_DELAY: Duration = Duration::from_millis(250);
+/// How long a read-ahead fetch may wait on its provider connection without a reply
+/// before a duplicate races it, so a stalled successor is already re-fetched when the
+/// reader reaches it instead of stalling it for as long as its own hedge takes.
+const READ_AHEAD_HEDGE_DELAY: Duration = COLD_RACE_DELAY;
+/// Window positions, counting the head, whose stalls are raced while the reader is still
+/// on an earlier one.
+const HEDGE_WINDOW: usize = 3;
+/// Read-ahead races allowed at once, so a stalled window cannot fan out connections.
+const MAX_READ_AHEAD_HEDGES: usize = 2;
 /// Fetch times kept for the median.
 const LATENCY_SAMPLES: usize = 32;
 /// How often a late head checks again for a later arrival or spare capacity.
@@ -348,6 +357,12 @@ struct Fetch {
     gating: Option<Arc<AtomicBool>>,
     /// What it waits on, for pre-response hedging and the reader's [`Watch`].
     wait: Option<Arc<Wait>>,
+    /// Duplicate request racing this fetch while it stalls;
+    /// unbudgeted, so its bytes wait here outside the budget until the segment is read.
+    hedge: Option<JoinHandle<io::Result<(Bytes, bool)>>>,
+    /// The fetch was already replaced by its hedge's bytes, so its own time is no fetch
+    /// time to compare later fetches with.
+    hedged: bool,
 }
 
 struct Partial {
@@ -492,8 +507,6 @@ pub struct SegmentReader {
     /// its fetch is raced by a hedge before its first byte, so one slow body cannot
     /// become the player's first byte. `None` once the race is armed or the head served.
     cold: Option<usize>,
-    /// Duplicate request racing a slow head fetch; unbudgeted.
-    hedge: Option<JoinHandle<io::Result<(Bytes, bool)>>>,
     recheck: Option<Pin<Box<Sleep>>>,
     trace: Option<Arc<Trace>>,
     watch: Option<Arc<Watch>>,
@@ -559,7 +572,6 @@ impl SegmentReader {
             latencies: Vec::with_capacity(LATENCY_SAMPLES),
             latency_seq: 0,
             cold: None,
-            hedge: None,
             recheck: None,
             trace: None,
             watch: None,
@@ -862,16 +874,19 @@ impl SegmentReader {
             if let Some(fetch) = self.pending.pop_front() {
                 self.cancel(fetch, self.head);
             }
-            self.drop_hedge();
             self.head += 1;
         }
     }
 
     /// Aborts the fetch of segment `index`, unless the reader already streamed all of it:
-    /// that one finishes in the background so a CRC failure is still reported.
-    fn cancel(&self, fetch: Fetch, index: usize) {
+    /// that one finishes in the background so a CRC failure is still reported. Its hedge
+    /// is always dropped: the fetch it raced is gone.
+    fn cancel(&self, mut fetch: Fetch, index: usize) {
+        if let Some(hedge) = fetch.hedge.take() {
+            hedge.abort();
+        }
         let size = usize::try_from(self.seg_size(index)).unwrap_or(usize::MAX);
-        if fetch.partial.is_none_or(|p| p.received() < size) {
+        if fetch.partial.as_ref().is_none_or(|p| p.received() < size) {
             fetch.task.abort();
         }
     }
@@ -981,6 +996,8 @@ impl SegmentReader {
                     urgent: None,
                     gating: None,
                     wait: None,
+                    hedge: None,
+                    hedged: false,
                 });
                 self.next += 1;
                 continue;
@@ -1071,6 +1088,8 @@ impl SegmentReader {
                 urgent,
                 gating: Some(gating),
                 wait,
+                hedge: None,
+                hedged: false,
             });
             self.next += 1;
         }
@@ -1096,14 +1115,144 @@ impl SegmentReader {
         for (i, fetch) in std::mem::take(&mut self.pending).into_iter().enumerate() {
             self.cancel(fetch, self.head + i);
         }
-        self.drop_hedge();
         self.acquired = None;
         self.clear_head();
     }
 
-    fn drop_hedge(&mut self) {
-        if let Some(hedge) = self.hedge.take() {
-            hedge.abort();
+    /// Window positions whose stalls are raced while the reader is still on an earlier
+    /// one. The head is left out: it has its own race in [`Self::poll_head`].
+    fn race_positions(&self) -> std::ops::Range<usize> {
+        1..HEDGE_WINDOW.min(self.pending.len())
+    }
+
+    /// Whether a read-ahead fetch could still be raced: neither settled nor racing yet.
+    fn race_pending(&self) -> bool {
+        self.race_positions().any(|position| {
+            self.pending
+                .get(position)
+                .is_some_and(|fetch| fetch.hedge.is_none() && !fetch.task.is_finished())
+        })
+    }
+
+    /// Polls the window's read-ahead hedges and races the fetches that stall on their
+    /// provider, so a slow successor is already re-fetched when the reader reaches it
+    /// instead of stalling it for a hedge delay of its own.
+    fn poll_read_ahead(&mut self, cx: &mut Context<'_>) {
+        if self.strict || self.pending.len() < 2 {
+            return;
+        }
+        let mut settled = Vec::new();
+        for position in self.race_positions() {
+            let Some(fetch) = self.pending.get_mut(position) else {
+                continue;
+            };
+            // The fetch itself settled: its race has nothing left to win.
+            if fetch.task.is_finished() {
+                if let Some(hedge) = fetch.hedge.take() {
+                    hedge.abort();
+                }
+                continue;
+            }
+            let Some(hedge) = fetch.hedge.as_mut() else {
+                continue;
+            };
+            match Pin::new(hedge).poll(cx) {
+                Poll::Pending => {}
+                Poll::Ready(Ok(Ok((data, filled)))) => {
+                    settled.push((position, Some((data, filled))));
+                }
+                // A failed hedge leaves the fetch to finish on its own.
+                Poll::Ready(_) => settled.push((position, None)),
+            }
+        }
+        for (position, won) in settled {
+            match won {
+                Some((data, filled)) => self.serve_hedged(position, data, filled),
+                None => {
+                    if let Some(fetch) = self.pending.get_mut(position) {
+                        fetch.hedge = None;
+                    }
+                }
+            }
+        }
+        self.race_stalled();
+    }
+
+    /// Races up to [`MAX_READ_AHEAD_HEDGES`] read-ahead fetches whose provider has not
+    /// answered for [`READ_AHEAD_HEDGE_DELAY`].
+    fn race_stalled(&mut self) {
+        let mut racing = self
+            .race_positions()
+            .filter(|position| {
+                self.pending
+                    .get(*position)
+                    .is_some_and(|fetch| fetch.hedge.is_some())
+            })
+            .count();
+        for position in self.race_positions() {
+            if racing >= MAX_READ_AHEAD_HEDGES {
+                return;
+            }
+            if !self.pending.get(position).is_some_and(stalled) {
+                continue;
+            }
+            let size = u32::try_from(self.seg_size(self.head + position)).unwrap_or(u32::MAX);
+            if !self.client.can_hedge(size) {
+                continue;
+            }
+            self.spawn_hedge(position);
+            racing += 1;
+        }
+    }
+
+    /// Serves a read-ahead segment from a hedge that beat its fetch: the fetch is dropped
+    /// and its bytes wait for the reader in its place.
+    fn serve_hedged(&mut self, position: usize, data: Bytes, filled: bool) {
+        let index = self.head + position;
+        let Some(fetch) = self.pending.get_mut(position) else {
+            return;
+        };
+        fetch.hedge = None;
+        fetch.hedged = true;
+        fetch.task.abort();
+        fetch.task = tokio::spawn(async move { Ok(((data, None, filled), Duration::ZERO)) });
+        self.note(Event::HedgeWon {
+            segment: segment_id(index),
+        });
+        self.client.note_hedge(true);
+    }
+
+    /// Starts a duplicate request racing the fetch at `position` of the window.
+    fn spawn_hedge(&mut self, position: usize) {
+        let index = self.head + position;
+        let (client, layout, cache, hole) = (
+            Arc::clone(&self.client),
+            Arc::clone(&self.layout),
+            self.cache.clone(),
+            self.hole(index),
+        );
+        tracing::debug!(segment = index, position, "hedging a stalled fetch");
+        self.note(Event::Hedge {
+            segment: segment_id(index),
+        });
+        self.client.note_hedge(false);
+        let probe = self.probe(index, None, true);
+        let hedge = tokio::spawn(async move {
+            let source = Source::Hedge(cache.as_ref());
+            fetch(
+                &client,
+                source,
+                &layout.segments[index],
+                Some(&probe),
+                None,
+                &hole,
+                false,
+            )
+            .await
+        });
+        match self.pending.get_mut(position) {
+            Some(fetch) => fetch.hedge = Some(hedge),
+            None => hedge.abort(),
         }
     }
 
@@ -1174,7 +1323,6 @@ impl SegmentReader {
             .await?;
             Ok(((data, None, filled), started.elapsed()))
         });
-        self.drop_hedge();
         self.recheck = None;
         if let Some(watch) = &self.watch {
             watch.set_head(Some((segment_id(index), wait.clone())));
@@ -1183,6 +1331,9 @@ impl SegmentReader {
             .pending
             .front_mut()
             .expect("called with the failed head fetch still queued");
+        if let Some(hedge) = head.hedge.take() {
+            hedge.abort();
+        }
         let carried = head.partial.take().map_or_else(VecDeque::new, |p| p.chunks);
         *head = Fetch {
             task,
@@ -1198,6 +1349,8 @@ impl SegmentReader {
             urgent: None,
             gating: None,
             wait,
+            hedge: None,
+            hedged: false,
         };
     }
 
@@ -1223,6 +1376,7 @@ impl SegmentReader {
         }
         head.waited = true;
         let started = head.started;
+        let hedged = head.hedged;
         let waiting_for_response = head
             .wait
             .as_ref()
@@ -1245,12 +1399,15 @@ impl SegmentReader {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
-            let partial = self.pending.pop_front().and_then(|head| head.partial);
-            self.drop_hedge();
-            self.clear_head();
+            let mut head = self.pending.pop_front().expect("front was just polled");
+            // Out of the head's way: its fetch already answered.
+            if let Some(hedge) = head.hedge.take() {
+                hedge.abort();
+            }
             let (fetched, took) = result.map_err(io::Error::other)??;
-            self.diverged = diverged(partial.as_ref(), &fetched).then_some(self.head);
-            if !fetched.2 {
+            self.clear_head();
+            self.diverged = diverged(head.partial.as_ref(), &fetched).then_some(self.head);
+            if !fetched.2 && !hedged {
                 self.note_latency(took);
             }
             return Poll::Ready(Ok(fetched));
@@ -1258,29 +1415,23 @@ impl SegmentReader {
         if self.strict {
             return Poll::Pending;
         }
-        if let Some(hedge) = &mut self.hedge {
+        // A hedge already racing the head settles it, or leaves the head fetch to do so.
+        let mut racing = false;
+        if let Some(hedge) = self
+            .pending
+            .front_mut()
+            .and_then(|head| head.hedge.as_mut())
+        {
             match Pin::new(hedge).poll(cx) {
-                Poll::Ready(Ok(Ok((data, filled)))) => {
-                    self.hedge = None;
-                    let mut partial = None;
-                    if let Some(head) = self.pending.pop_front() {
-                        head.task.abort();
-                        partial = head.partial;
-                    }
-                    self.diverged = diverged(partial.as_ref(), &(data.clone(), None, filled))
-                        .then_some(self.head);
-                    self.clear_head();
-                    self.note(Event::HedgeWon {
-                        segment: segment_id(self.head),
-                    });
-                    self.client.note_hedge(true);
-                    return Poll::Ready(Ok((data, None, filled)));
-                }
+                Poll::Ready(Ok(Ok((data, filled)))) => return self.serve_hedged_head(data, filled),
                 // A failed hedge leaves the head fetch to finish on its own.
-                Poll::Ready(_) => self.hedge = None,
-                Poll::Pending => {}
+                Poll::Ready(_) => {
+                    if let Some(head) = self.pending.front_mut() {
+                        head.hedge = None;
+                    }
+                }
+                Poll::Pending => racing = true,
             }
-            return Poll::Pending;
         }
         let size = u32::try_from(self.seg_size(self.head)).unwrap_or(u32::MAX);
         let can_hedge = self.client.can_hedge(size);
@@ -1295,45 +1446,20 @@ impl SegmentReader {
             && stuck.is_some()
             && received == 0
             && now >= started + COLD_RACE_DELAY;
-        if (now >= due && (later || (waiting_for_response && can_hedge)))
-            || (cold_race && can_hedge)
+        if !racing
+            && ((now >= due && (later || (waiting_for_response && can_hedge)))
+                || (cold_race && can_hedge))
         {
-            let (client, layout, cache, hole, index) = (
-                Arc::clone(&self.client),
-                Arc::clone(&self.layout),
-                self.cache.clone(),
-                self.hole(self.head),
-                self.head,
-            );
-            tracing::debug!(
-                segment = index,
-                stuck,
-                cold = self.cold.is_some(),
-                "hedging slow segment"
-            );
-            self.note(Event::Hedge {
-                segment: segment_id(index),
-            });
-            self.client.note_hedge(false);
-            let probe = self.probe(index, None, true);
             self.cold = None;
-            self.hedge = Some(tokio::spawn(async move {
-                let source = Source::Hedge(cache.as_ref());
-                fetch(
-                    &client,
-                    source,
-                    &layout.segments[index],
-                    Some(&probe),
-                    None,
-                    &hole,
-                    false,
-                )
-                .await
-            }));
+            self.spawn_hedge(0);
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
-        let at = if now >= due { now + HEDGE_RECHECK } else { due };
+        let mut at = if now >= due { now + HEDGE_RECHECK } else { due };
+        // A read-ahead fetch that is not being raced yet still needs its own look.
+        if self.race_pending() {
+            at = at.min(now + HEDGE_RECHECK);
+        }
         let recheck = self
             .recheck
             .get_or_insert_with(|| Box::pin(sleep_until(at)));
@@ -1342,6 +1468,24 @@ impl SegmentReader {
             cx.waker().wake_by_ref();
         }
         Poll::Pending
+    }
+
+    /// Serves the head from a hedge that beat its fetch.
+    fn serve_hedged_head(&mut self, data: Bytes, filled: bool) -> Poll<io::Result<Fetched>> {
+        let mut head = self
+            .pending
+            .pop_front()
+            .expect("the front fetch holds the hedge that won");
+        head.hedge = None;
+        head.task.abort();
+        self.diverged =
+            diverged(head.partial.as_ref(), &(data.clone(), None, filled)).then_some(self.head);
+        self.clear_head();
+        self.note(Event::HedgeWon {
+            segment: segment_id(self.head),
+        });
+        self.client.note_hedge(true);
+        Poll::Ready(Ok((data, None, filled)))
     }
 }
 
@@ -1367,6 +1511,8 @@ impl SegmentReader {
             self.sync_end();
         }
         self.sample();
+        // A stalled successor is raced while the reader is still on an earlier segment.
+        self.poll_read_ahead(cx);
         let index = self.locate(self.pos);
         let data = match (&self.current, &self.previous) {
             (Some((held, (data, _, _))), _) | (_, Some((held, data))) if *held == index => data,
@@ -1548,6 +1694,22 @@ impl Drop for SegmentReader {
     fn drop(&mut self) {
         self.abort_all();
     }
+}
+
+/// Whether a read-ahead fetch is still waiting for its provider's reply after
+/// [`READ_AHEAD_HEDGE_DELAY`]: the one stall a successor shows without being read. A
+/// fetch queued behind another article on its connection swaps at [`Stage::Pipeline`],
+/// which waits by design, and one at [`Stage::Transfer`] is already receiving.
+fn stalled(fetch: &Fetch) -> bool {
+    if fetch.hedge.is_some() || fetch.task.is_finished() {
+        return false;
+    }
+    fetch.wait.as_ref().is_some_and(|wait| {
+        let view = wait.view();
+        view.stage == Stage::Reply
+            && view.provider.is_some()
+            && view.elapsed >= READ_AHEAD_HEDGE_DELAY
+    })
 }
 
 /// Whether the reader took streamed bytes that `fetched` does not start with. Filler
