@@ -41,6 +41,7 @@ impl Reader {
         cache: Option<&Arc<Cache>>,
         read_ahead: u64,
         read_ahead_repair: Option<u32>,
+        read_ahead_hedges: u32,
         trace: Option<&Arc<Trace>>,
         report: Option<&Report>,
     ) -> Result<Self, Error> {
@@ -53,7 +54,8 @@ impl Reader {
                 .map_err(|_| Error::Corrupt("omitted segment identity differs from layout"))?;
             let mut reader = SegmentReader::new(Arc::clone(client), Arc::new(layout), prefetch)
                 .with_budget(budget.clone())
-                .with_read_ahead(read_ahead_repair);
+                .with_read_ahead(read_ahead_repair)
+                .with_read_ahead_hedges(read_ahead_hedges);
             if let Some(cache) = cache {
                 reader = reader.with_cache(Arc::clone(cache));
             }
@@ -1526,6 +1528,7 @@ mod tests {
                 None,
                 read_ahead,
                 None,
+                infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
                 Some(trace),
                 None,
             )
@@ -1825,6 +1828,7 @@ mod tests {
                 None,
                 8 * SLICED as u64,
                 None,
+                infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
                 None,
                 None,
             )
@@ -1913,6 +1917,7 @@ mod tests {
             None,
             4 * SLICED as u64,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             Some(&trace),
             None,
         )
@@ -1941,8 +1946,19 @@ mod tests {
                 size: 0,
             }),
         });
-        let mut reader =
-            Reader::new(&meta, None, &client, &budget, None, 0, None, None, None).unwrap();
+        let mut reader = Reader::new(
+            &meta,
+            None,
+            &client,
+            &budget,
+            None,
+            0,
+            None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            None,
+            None,
+        )
+        .unwrap();
         reader.set_end(10);
         let mut all = Vec::new();
         reader.read_to_end(&mut all).await.unwrap();
@@ -2041,6 +2057,7 @@ mod tests {
             None,
             1 << 20,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             None,
             None,
         )
@@ -2126,6 +2143,7 @@ mod tests {
             None,
             1 << 20,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             None,
             None,
         )
@@ -2204,6 +2222,7 @@ mod tests {
             None,
             1 << 20,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             None,
             None,
         )
@@ -2290,6 +2309,7 @@ mod tests {
             None,
             1 << 20,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             None,
             None,
         )

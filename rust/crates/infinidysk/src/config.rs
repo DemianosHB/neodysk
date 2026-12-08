@@ -1290,6 +1290,9 @@ pub struct Performance {
     pub pin_cache_gb: Option<u32>,
     /// Decoded bytes all open files together may hold in flight.
     pub read_ahead_memory_mb: Option<u32>,
+    /// Segments ahead of the reader whose stalled provider reply is raced by a second
+    /// request; 0 turns the races off.
+    pub read_ahead_hedges: Option<u32>,
     pub fuse_max_readahead_kb: Option<u32>,
     pub fuse_max_background: Option<u16>,
 }
@@ -1316,6 +1319,7 @@ pub struct Tuning {
     pub disk_cache_max_age_hours: u32,
     pub pin_cache_gb: u32,
     pub read_ahead_memory_mb: u32,
+    pub read_ahead_hedges: u32,
     pub fuse_max_readahead_kb: u32,
     pub fuse_max_background: u16,
 }
@@ -1331,12 +1335,13 @@ impl Preset {
             memory_cache_mb,
             meta_cache_mb,
             read_ahead_memory_mb,
+            read_ahead_hedges,
             fuse_kb,
             fuse_background,
         ) = match self {
-            Self::Balanced => (60, 600, 64, 600, 5000, 64),
-            Self::MaxPlayback => (150, 1250, 256, 2000, 10_000, 128),
-            Self::LowResources => (20, 150, 32, 100, 1250, 32),
+            Self::Balanced => (60, 600, 64, 600, 2, 5000, 64),
+            Self::MaxPlayback => (150, 1250, 256, 2000, 3, 10_000, 128),
+            Self::LowResources => (20, 150, 32, 100, 1, 1250, 32),
         };
         Tuning {
             read_ahead_mb,
@@ -1349,6 +1354,7 @@ impl Preset {
             disk_cache_max_age_hours: 168,
             pin_cache_gb: 0,
             read_ahead_memory_mb,
+            read_ahead_hedges,
             fuse_max_readahead_kb: fuse_kb,
             fuse_max_background: fuse_background,
         }
@@ -1376,6 +1382,7 @@ impl Performance {
             read_ahead_memory_mb: self
                 .read_ahead_memory_mb
                 .unwrap_or(base.read_ahead_memory_mb),
+            read_ahead_hedges: self.read_ahead_hedges.unwrap_or(base.read_ahead_hedges),
             fuse_max_readahead_kb: self
                 .fuse_max_readahead_kb
                 .unwrap_or(base.fuse_max_readahead_kb),
@@ -1426,6 +1433,12 @@ impl Performance {
             &mut self.read_ahead_memory_mb,
             &READ_AHEAD_MEMORY_MB,
             p.read_ahead_memory_mb,
+        );
+        reset_override(
+            "performance.read_ahead_hedges",
+            &mut self.read_ahead_hedges,
+            &infinidysk_stream::READ_AHEAD_HEDGES_RANGE,
+            p.read_ahead_hedges,
         );
         reset_override(
             "performance.fuse_max_readahead_kb",
@@ -1484,6 +1497,12 @@ impl Performance {
             "Read-ahead memory",
             t.read_ahead_memory_mb,
             &READ_AHEAD_MEMORY_MB,
+        )?;
+        check(
+            "performance.read_ahead_hedges",
+            "Read-ahead races",
+            t.read_ahead_hedges,
+            &infinidysk_stream::READ_AHEAD_HEDGES_RANGE,
         )?;
         check(
             "performance.fuse_max_readahead_kb",

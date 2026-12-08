@@ -1619,7 +1619,9 @@
       "fuse_readahead": "Vorauslesen im Mount",
       "fuse_readahead_hint": "Wie weit der Kernel im Mount vorausliest. Wird nach einem Neustart wirksam.",
       "read_ahead_memory": "Vorauslese-Speicher, alle Dateien",
-      "read_ahead_memory_hint": "Obergrenze für vorausgeladene Daten über alle offenen Dateien. Wird nach einem Neustart wirksam."
+      "read_ahead_memory_hint": "Obergrenze für vorausgeladene Daten über alle offenen Dateien. Wird nach einem Neustart wirksam.",
+      "read_ahead_hedges": "Rennen im Voraus",
+      "read_ahead_hedges_hint": "Segmente vor der Wiedergabe, deren Provider noch nicht geantwortet hat, werden parallel erneut angefragt, damit ein hängender Artikel geholt ist, bevor die Wiedergabe ihn braucht. 0 schaltet die Rennen ab."
     },
     "cache": {
       "title": "Vorauslesen und Cache",
