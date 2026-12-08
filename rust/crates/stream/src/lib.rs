@@ -473,6 +473,10 @@ impl Partial {
 
 /// [`AsyncRead`] + [`AsyncSeek`] over a [`Layout`]. Keeps up to `prefetch` segments in
 /// flight ahead of the read position; a seek inside that window keeps them.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "`prewarm`, `strict`, `bulk` and `bounded` each switch one independent read mode"
+)]
 pub struct SegmentReader {
     client: Arc<Client>,
     layout: Arc<Layout>,

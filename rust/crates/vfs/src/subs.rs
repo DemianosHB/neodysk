@@ -21,6 +21,8 @@ use crate::session::Handle;
 const CAPACITY_BYTES: u64 = 512_000_000;
 /// Bytes one read of the parent takes before its cues are pushed on.
 const CHUNK: usize = 64 * 1024;
+/// Bytes per MB, for the throughput an extraction logs.
+const MB_PER_S: f64 = 1_000_000.0;
 
 /// Identity of an extracted track. The parent's metadata blob and posted size pin its
 /// bytes, so a repair that publishes a new revision reads and stores under a new key
@@ -165,15 +167,13 @@ impl Subtitles {
 
     /// Bytes of the complete extraction of `key`, when it is on disk.
     pub(crate) fn size(&self, key: &Key) -> Option<u64> {
-        self.lock(&self.done).get(key).copied()
+        lock(&self.done).get(key).copied()
     }
 
     /// The complete extraction of `key`, when it is on disk.
     pub(crate) async fn cached(&self, key: &Key) -> Option<Vec<u8>> {
         let path = self.path(key)?;
-        if self.size(key).is_none() {
-            return None;
-        }
+        self.size(key)?;
         match tokio::fs::read(&path).await {
             Ok(bytes) => Some(bytes),
             Err(error) => {
@@ -182,7 +182,7 @@ impl Subtitles {
                     reason = %error,
                     "subtitle cache entry is unreadable, extracting again"
                 );
-                self.lock(&self.done).remove(key);
+                lock(&self.done).remove(key);
                 None
             }
         }
@@ -190,16 +190,19 @@ impl Subtitles {
 
     /// Attaches to the extraction of `key`, starting one when nobody runs it.
     pub(crate) fn attach(self: &Arc<Self>, key: &Key) -> Attach {
-        let mut running = self.lock(&self.running);
+        let mut running = lock(&self.running);
         if let Some(extraction) = running.get(key) {
-            return Attach {
+            let attach = Attach {
                 extraction: Arc::clone(extraction),
                 leader: false,
             };
+            drop(running);
+            return attach;
         }
         let extraction = Arc::new(Extraction::default());
         running.insert(key.clone(), Arc::clone(&extraction));
         self.started.fetch_add(1, Ordering::Relaxed);
+        drop(running);
         Attach {
             extraction,
             leader: true,
@@ -242,7 +245,7 @@ impl Subtitles {
                 let bytes = extraction.bytes();
                 let stored = self.store(&key, &bytes).await;
                 let mb_per_s = if seconds > 0.0 {
-                    bytes.len() as f64 / 1_000_000.0 / seconds
+                    f64::from(u32::try_from(bytes.len()).unwrap_or(u32::MAX)) / MB_PER_S / seconds
                 } else {
                     0.0
                 };
@@ -271,7 +274,7 @@ impl Subtitles {
 
     /// Forgets a running extraction that never started, so the next reader tries again.
     pub(crate) fn release(&self, key: &Key) {
-        self.lock(&self.running).remove(key);
+        lock(&self.running).remove(key);
     }
 
     /// Writes one complete track and adopts its size, so `PROPFIND` and `GET` report it.
@@ -289,8 +292,7 @@ impl Subtitles {
             let _ = tokio::fs::remove_file(&partial).await;
             return false;
         }
-        self.lock(&self.done)
-            .insert(key.clone(), u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        lock(&self.done).insert(key.clone(), u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         true
     }
 
@@ -298,10 +300,12 @@ impl Subtitles {
         let dir = self.dir.as_ref()?;
         Some(dir.join(format!("{}.sub", key.0)))
     }
+}
 
-    fn lock<'a, T>(&self, mutex: &'a Mutex<T>) -> std::sync::MutexGuard<'a, T> {
-        mutex.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+/// Locks `mutex`, ignoring a panic that poisoned it: every field it guards is rebuilt
+/// from disk or replaced whole, so there is no half-written state to protect.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Every entry a previous run stored, by key and size.

@@ -315,13 +315,17 @@ async fn view(
     match resolve(&dav.vfs, path).await {
         Ok(Some(node)) => {
             let head = method == Method::HEAD;
+            let origin = Origin {
+                delivery: Delivery::WebDav,
+                client,
+                player,
+            };
             get(
                 &dav.vfs,
                 &node,
                 &headers,
                 head,
-                player,
-                client,
+                origin,
                 dav.idle_timeout(),
                 dav.subtitle_grace(),
             )
@@ -372,8 +376,11 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
                     &node,
                     headers,
                     head,
-                    None,
-                    client,
+                    Origin {
+                        delivery: Delivery::WebDav,
+                        client,
+                        player: None,
+                    },
                     dav.idle_timeout(),
                     dav.subtitle_grace(),
                 )
@@ -750,8 +757,7 @@ async fn get(
     node: &Node,
     headers: &HeaderMap,
     head: bool,
-    player: Option<String>,
-    client: String,
+    origin: Origin,
     idle_timeout: Option<Duration>,
     grace: Option<Duration>,
 ) -> Response {
@@ -798,11 +804,6 @@ async fn get(
                 return (StatusCode::RANGE_NOT_SATISFIABLE, out).into_response();
             }
         },
-    };
-    let origin = Origin {
-        delivery: Delivery::WebDav,
-        client,
-        player,
     };
     let mut reader = match vfs.open(node, origin).await {
         Ok(Some(reader)) => reader,
