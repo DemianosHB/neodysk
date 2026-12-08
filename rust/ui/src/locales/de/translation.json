@@ -16,6 +16,7 @@
       "unverified": "Sein API-Schlüssel ist verborgen und dieses Arr kann ihn nicht testen, daher wird er nicht zum Zuordnen von Importen genutzt.",
       "verified": "Bestätigt: Dieser Client sendet seine Downloads hierher."
     },
+    "checked": "· geprüft {{when}}",
     "checking": "Wird geprüft…",
     "clients": {
       "here_one": "sendet über {{count, number}} Download-Client an neodysk",
@@ -64,8 +65,11 @@
     "webhook": {
       "delivered": "Letzte Zustellung {{when}}",
       "delivery_failed": "Letzte Zustellung fehlgeschlagen: <server>{{error}}</server>",
+      "label": "Webhook",
+      "last_delivery": "Letzte Zustellung {{when}}",
       "missing": "Webhook nicht registriert: <server>{{error}}</server>",
       "no_deliveries": "Keine Zustellungen seit dem Start",
+      "not_registered": "Webhook nicht registriert: {{error}}",
       "url": "Webhook <code>{{url}}</code>"
     }
   },
@@ -1617,7 +1621,15 @@
       "read_ahead_memory_hint": "Obergrenze für vorausgeladene Daten über alle offenen Dateien. Wird nach einem Neustart wirksam."
     },
     "cache": {
-      "title": "Vorauslesen und Cache"
+      "title": "Vorauslesen und Cache",
+      "used": "{{used}} von {{total}} in Benutzung."
+    },
+    "connections": {
+      "enable": "Gesamtzahl der Anbieterverbindungen begrenzen",
+      "hint": "Begrenzt die Verbindungen zu allen deinen Usenet-Anbietern zusammen. Das eigene Verbindungslimit jedes Anbieters gilt zusätzlich; die Wiedergabe hält einen Platz vor Importen und Integritätsprüfungen frei.",
+      "label": "Verbindungen zu Anbietern",
+      "total": "Verbindungen gesamt",
+      "total_hint": "Über alle Anbieter hinweg. Die Limits je Anbieter gelten zusätzlich."
     },
     "disk_cache": {
       "age": "Aufbewahren für",
@@ -1641,18 +1653,29 @@
       "speed_hint": "{{share}} einer Gigabit-Leitung. Der Protokoll-Overhead kommt auf der Leitung mit einigen Prozent hinzu.",
       "title": "Download-Geschwindigkeit"
     },
+    "download_limit": {
+      "hint": "Begrenzt die gemeinsame Download-Geschwindigkeit aller deiner Usenet-Anbieter, damit neodysk auf einer geteilten Leitung Platz lässt. Wiedergabe und Importe teilen sich die Grenze; das Ausliefern von Dateien an Player ist nicht begrenzt."
+    },
     "memory_cache": {
       "hint": "Hält zuletzt gelesene Segmente im Arbeitsspeicher, damit Zurückspulen und ein zweiter Zuschauer derselben Datei keinen Download brauchen.",
       "label": "Arbeitsspeicher-Cache",
       "size": "Größe des Arbeitsspeicher-Caches"
     },
+    "metadata": {
+      "label": "Größe des Metadaten-Caches"
+    },
+    "pinned": {
+      "hint": "0 teilt sich das gesamte Limit des Festplatten-Caches. Angeheftete Dateien werden vorausgelesen und auf der Platte behalten.",
+      "label": "Limit für angeheftete Dateien"
+    },
     "preset": {
       "balanced": "Ausgewogen",
       "custom": "Angepasst",
       "label": "Voreinstellung",
-      "low_resources": "Wenig Ressourcen",
-      "max_playback": "Maximale Wiedergabe",
-      "meta": "{{ahead}} voraus · {{cache}} Cache"
+      "low_resources": "Ressourcenschonend",
+      "max_playback": "Beste Wiedergabe",
+      "meta": "{{ahead}} voraus · {{cache}} Cache",
+      "reset": "Zurücksetzen auf {{name}}"
     },
     "preset_blurb": {
       "balanced": "Flüssige 4K-Wiedergabe auf den meisten Rechnern.",
@@ -1670,9 +1693,12 @@
       "max_playback": "Auf „Maximale Wiedergabe“ zurücksetzen"
     },
     "since_start": {
+      "breakdown": "{{memory}} Treffer im Speicher, {{disk}} Treffer auf der Platte, {{shared}} geteilte Abrufe und {{missing}} übersprungene bekannt fehlende von {{total}} Segmenten.",
       "hits": "Seit dem Start: {{rate}} Trefferquote · {{served}} ohne Download ausgeliefert",
       "label": "Info zu Cache-Ergebnissen",
-      "no_reads": "Seit dem Start: noch keine Lesevorgänge · {{served}} ohne Download ausgeliefert",
+      "no_reads": "Seit dem Start: noch keine Lesezugriffe",
+      "rate": "Seit dem Start: {{rate}} Trefferquote",
+      "served": "{{size}} ohne Download ausgeliefert",
       "tip_one": "Von {{count, number}} Segment: {{memory, number}} Treffer im Arbeitsspeicher, {{disk, number}} Treffer auf der Festplatte, {{joined, number}} geteilte Abrufe, {{missing, number}} als fehlend bekannt und übersprungen.",
       "tip_other": "Von {{count, number}} Segmenten: {{memory, number}} Treffer im Arbeitsspeicher, {{disk, number}} Treffer auf der Festplatte, {{joined, number}} geteilte Abrufe, {{missing, number}} als fehlend bekannt und übersprungen."
     },

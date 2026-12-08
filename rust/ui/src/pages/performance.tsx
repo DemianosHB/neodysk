@@ -1,7 +1,9 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { RotateCcw } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
 import { bytes, fixed, mbps, num, pct, setting } from "../format";
+import type { MessageKey } from "../i18n";
 import { AdvancedSettings, Failure, Field, InfoTip, Loading, Locked, OptionCards, SettingsPanel, Toggle } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,10 +15,16 @@ type Perf = Schemas["Performance"];
 type Tuning = Schemas["Tuning"];
 type Key = keyof Tuning;
 
-const presets: Record<Schemas["Preset"], { title: string; blurb: string }> = {
-  balanced: { title: "Balanced", blurb: "Smooth 4K playback on most machines." },
-  max_playback: { title: "Max playback", blurb: "Deeper read-ahead and cache for fast links and many viewers." },
-  low_resources: { title: "Low resources", blurb: "Less memory and shallower read-ahead for small machines." },
+const presetTitles: Record<Schemas["Preset"], MessageKey> = {
+  balanced: "performance.preset.balanced",
+  max_playback: "performance.preset.max_playback",
+  low_resources: "performance.preset.low_resources",
+};
+
+const presetBlurbs: Record<Schemas["Preset"], MessageKey> = {
+  balanced: "performance.preset_blurb.balanced",
+  max_playback: "performance.preset_blurb.max_playback",
+  low_resources: "performance.preset_blurb.low_resources",
 };
 
 const keys: Key[] = [
@@ -60,6 +68,7 @@ export function PerformanceSettings({
   connections: number | null;
   onConnections: (value: number | null) => void;
 }) {
+  const { t } = useTranslation();
   const dir = value.disk_cache_dir;
   const view = useQuery({
     queryKey: ["performance", dir],
@@ -78,7 +87,7 @@ export function PerformanceSettings({
   const custom = keys.some((k) => value[k] != null);
   const free = view.data.free_bytes;
   const cache = view.data.cache;
-  const used = (n: number, of: number) => ` ${bytes(n, true)} of ${bytes(of, true)} in use.`;
+  const used = (n: number, of: number) => t("performance.cache.used", { used: bytes(n, true), total: bytes(of, true) });
 
   return (
     <>
@@ -86,7 +95,7 @@ export function PerformanceSettings({
       <div className="space-y-2">
         <div className="flex h-6 items-center justify-between">
           <Label>
-            Preset
+            {t("performance.preset.label")}
             <Locked locked={locked("performance.preset")} />
           </Label>
           {custom && (
@@ -99,12 +108,12 @@ export function PerformanceSettings({
               onClick={() => onChange({ ...value, ...cleared })}
             >
               <RotateCcw />
-              Reset to {presets[value.preset].title}
+              {t("performance.preset.reset", { name: t(presetTitles[value.preset]) })}
             </Button>
           )}
         </div>
         <OptionCards
-          label="Preset"
+          label={t("performance.preset.label")}
           value={value.preset}
           disabled={locked("performance.preset")}
           onChange={(preset) => onChange({ ...value, ...cleared, preset })}
@@ -112,20 +121,20 @@ export function PerformanceSettings({
             value: preset,
             title: (
               <>
-                {presets[preset].title}
-                {preset === value.preset && custom && <Badge variant="secondary">Custom</Badge>}
+                {t(presetTitles[preset])}
+                {preset === value.preset && custom && <Badge variant="secondary">{t("performance.preset.custom")}</Badge>}
               </>
             ),
-            description: presets[preset].blurb,
+            description: t(presetBlurbs[preset]),
             meta: `${setting(tuning.read_ahead_mb, "MB")} ahead · ${setting(tuning.memory_cache_mb, "MB")} cache`,
           }))}
         />
       </div>
 
-      <SettingsPanel title="Read-ahead and cache">
+      <SettingsPanel title={t("performance.cache.title")}>
         <PowerSlider
           id="read-ahead"
-          label="Read-ahead per file"
+          label={t("performance.read_ahead.label")}
           value={get("read_ahead_mb")}
           min={1}
           max={1250}
@@ -139,11 +148,11 @@ export function PerformanceSettings({
           id="memory-cache"
           label={
             <>
-              Memory cache
+              {t("performance.memory_cache.label")}
               <Locked locked={off("memory_cache_enabled")} />
             </>
           }
-          hint="Keeps recent segments in memory, so rewinds and a second viewer of the same file need no download."
+          hint={t("performance.memory_cache.hint")}
           checked={get("memory_cache_enabled")}
           disabled={off("memory_cache_enabled")}
           onChange={(v) => set("memory_cache_enabled", v)}
@@ -151,7 +160,7 @@ export function PerformanceSettings({
         {get("memory_cache_enabled") && (
           <PowerSlider
             id="memory-cache-size"
-            label="Memory cache size"
+            label={t("performance.memory_cache.size")}
             value={get("memory_cache_mb")}
             min={16}
             max={65536}
@@ -165,11 +174,11 @@ export function PerformanceSettings({
           id="disk-cache"
           label={
             <>
-              Disk cache
+              {t("performance.disk_cache.label")}
               <Locked locked={off("disk_cache_enabled")} />
             </>
           }
-          hint="Keeps segments on disk across restarts. Use a fast local disk, not the mount."
+          hint={t("performance.disk_cache.hint")}
           checked={get("disk_cache_enabled")}
           disabled={off("disk_cache_enabled")}
           onChange={(v) => set("disk_cache_enabled", v)}
@@ -180,7 +189,7 @@ export function PerformanceSettings({
               id="disk-cache-dir"
               label={
                 <>
-                  Directory
+                  {t("performance.disk_cache.dir")}
                   <Locked locked={off("disk_cache_dir")} />
                 </>
               }
@@ -199,7 +208,7 @@ export function PerformanceSettings({
             </Field>
             <NumberField
               id="disk-cache-size"
-              label="Size limit"
+              label={t("performance.disk_cache.size")}
               unit="GB"
               value={get("disk_cache_gb")}
               min={1}
@@ -211,7 +220,7 @@ export function PerformanceSettings({
             />
             <NumberField
               id="disk-cache-age"
-              label="Keep for"
+              label={t("performance.disk_cache.age")}
               unit="hours"
               value={get("disk_cache_max_age_hours")}
               min={1}
@@ -223,13 +232,13 @@ export function PerformanceSettings({
             />
             <NumberField
               id="pin-cache-size"
-              label="Pinned files limit"
+              label={t("performance.pinned.label")}
               unit="GB"
               value={get("pin_cache_gb")}
               min={0}
               max={100000}
               disabled={off("pin_cache_gb")}
-              hint="0 shares the disk cache's whole limit. Pinned files are prefetched and kept on disk."
+              hint={t("performance.pinned.hint")}
               error={invalid("performance.pin_cache_gb")}
               onChange={(v) => set("pin_cache_gb", v)}
             />
@@ -237,16 +246,16 @@ export function PerformanceSettings({
         )}
       </SettingsPanel>
 
-      <SettingsPanel title="Download speed">
+      <SettingsPanel title={t("performance.download.title")}>
         <Toggle
           id="download-limit"
           label={
             <>
-              Limit download speed
+              {t("performance.download.limit")}
               <Locked locked={locked("network.download_limit_mb_per_s")} />
             </>
           }
-          hint="Caps the combined download speed from all your Usenet providers, so neodysk leaves room on a shared connection. Playback and imports share the cap; serving files to players is not limited."
+          hint={t("performance.download_limit.hint")}
           disabled={locked("network.download_limit_mb_per_s")}
           checked={limit != null}
           onChange={(on) => onLimit(on ? DEFAULT_DOWNLOAD_LIMIT : null)}
@@ -256,16 +265,16 @@ export function PerformanceSettings({
         )}
       </SettingsPanel>
 
-      <SettingsPanel title="Provider connections">
+      <SettingsPanel title={t("performance.connections.label")}>
         <Toggle
           id="connection-cap"
           label={
             <>
-              Cap total provider connections
+              {t("performance.connections.enable")}
               <Locked locked={locked("network.max_connections")} />
             </>
           }
-          hint="Caps the connections to all your Usenet providers together. Each provider's own connection limit still applies on top; playback keeps a slot ahead of imports and health checks."
+          hint={t("performance.connections.hint")}
           disabled={locked("network.max_connections")}
           checked={connections != null}
           onChange={(on) => onConnections(on ? DEFAULT_CONNECTION_CAP : null)}
@@ -273,13 +282,13 @@ export function PerformanceSettings({
         {connections != null && (
           <NumberField
             id="connection-cap-count"
-            label="Total connections"
+            label={t("performance.connections.total")}
             unit="connections"
             value={connections}
             min={1}
             max={65535}
             disabled={locked("network.max_connections")}
-            hint="Across every provider. Per-provider limits still apply on top."
+            hint={t("performance.connections.total_hint")}
             error={invalid("network.max_connections")}
             onChange={onConnections}
           />
@@ -290,18 +299,18 @@ export function PerformanceSettings({
         <SettingsPanel>
           <PowerSlider
             id="read-ahead-memory"
-            label="Read-ahead memory, all files"
+            label={t("performance.advanced.read_ahead_memory")}
             value={get("read_ahead_memory_mb")}
             min={64}
             max={65536}
             unit="MB"
             disabled={off("read_ahead_memory_mb")}
-            hint="Upper bound on data fetched ahead across every open file. Takes effect after a restart."
+            hint={t("performance.advanced.read_ahead_memory_hint")}
             onChange={(v) => set("read_ahead_memory_mb", v)}
           />
           <PowerSlider
             id="meta-cache-size"
-            label="Metadata cache size"
+            label={t("performance.metadata.label")}
             value={get("meta_cache_mb")}
             min={16}
             max={65536}
@@ -312,23 +321,23 @@ export function PerformanceSettings({
           />
           <PowerSlider
             id="fuse-readahead"
-            label="Mount read-ahead"
+            label={t("performance.advanced.fuse_readahead")}
             value={get("fuse_max_readahead_kb")}
             min={128}
             max={65536}
             unit="KB"
             disabled={off("fuse_max_readahead_kb")}
-            hint="How far the kernel reads ahead on the mount. Takes effect after a restart."
+            hint={t("performance.advanced.fuse_readahead_hint")}
             onChange={(v) => set("fuse_max_readahead_kb", v)}
           />
           <PowerSlider
             id="fuse-background"
-            label="Mount background requests"
+            label={t("performance.advanced.fuse_background")}
             value={get("fuse_max_background")}
             min={1}
             max={1024}
             disabled={off("fuse_max_background")}
-            hint="Kernel requests in flight on the mount. Takes effect after a restart."
+            hint={t("performance.advanced.fuse_background_hint")}
             onChange={(v) => set("fuse_max_background", v)}
           />
         </SettingsPanel>
@@ -344,6 +353,7 @@ const DEFAULT_DOWNLOAD_LIMIT = 63;
 const DEFAULT_CONNECTION_CAP = 20;
 
 function DownloadLimit({ value, disabled, onChange }: { value: number; disabled: boolean; onChange: (value: number) => void }) {
+  const { t } = useTranslation();
   const at = DOWNLOAD_LIMIT_STOPS.findIndex((v) => v >= value);
   return (
     <Field
@@ -351,7 +361,7 @@ function DownloadLimit({ value, disabled, onChange }: { value: number; disabled:
       layout="row"
       label={
         <span className="flex w-full justify-between">
-          Speed
+          {t("performance.download.speed")}
           <span className="font-mono tabular-nums">{mbps(value, 3, true)}</span>
         </span>
       }
@@ -359,7 +369,7 @@ function DownloadLimit({ value, disabled, onChange }: { value: number; disabled:
     >
       <Slider
         id="download-limit-speed"
-        aria-label="Download speed limit"
+        aria-label={t("performance.download.slider")}
         min={0}
         max={DOWNLOAD_LIMIT_STOPS.length - 1}
         step={1}
@@ -496,16 +506,24 @@ function NumberField({
 
 /** Cache results since the last start, in one line. */
 function SinceStart({ view }: { view: Schemas["PerformanceView"] }) {
+  const { t } = useTranslation();
   const c = view.cache;
   const shared = c.memory_hits + c.disk_hits + c.joined;
   const total = shared + c.misses;
   return (
     <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
-      Since start: {total > 0 ? `${pct(Math.round((shared / total) * 100))} hit rate` : "no reads yet"} ·{" "}
-      {bytes(c.bytes_served, true)} served without a download
-      <InfoTip label="About cache results">
-        {num(c.memory_hits)} memory hits, {num(c.disk_hits)} disk hits, {num(c.joined)} shared fetches and {num(view.missing_hits)} known-missing
-        skips out of {num(total)} segments.
+      {total > 0
+        ? t("performance.since_start.rate", { rate: pct(Math.round((shared / total) * 100)) })
+        : t("performance.since_start.no_reads")}{" "}
+      {t("performance.since_start.served", { size: bytes(c.bytes_served, true) })}
+      <InfoTip label={t("performance.since_start.label")}>
+        {t("performance.since_start.breakdown", {
+          memory: num(c.memory_hits),
+          disk: num(c.disk_hits),
+          shared: num(c.joined),
+          missing: num(view.missing_hits),
+          total: num(total),
+        })}
       </InfoTip>
     </p>
   );
