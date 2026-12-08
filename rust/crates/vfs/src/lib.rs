@@ -60,6 +60,7 @@ pub fn open_with_client_window(
         None,
         window,
         None,
+        infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
         None,
         None,
     )?
@@ -1099,10 +1100,19 @@ impl Vfs {
     /// Like [`open_analysis`](Self::open_analysis), but uncached, for a file not stored yet.
     pub fn open_meta(&self, meta: &FileMeta) -> Result<Reader, Error> {
         let budget = self.budget();
-        Ok(
-            Reader::new(meta, None, &self.client, &budget, None, 0, None, None, None)?
-                .into_strict(),
-        )
+        Ok(Reader::new(
+            meta,
+            None,
+            &self.client,
+            &budget,
+            None,
+            0,
+            None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            None,
+            None,
+        )?
+        .into_strict())
     }
 
     /// Opens a file that is not in the tree — e.g. a play candidate streamed straight from

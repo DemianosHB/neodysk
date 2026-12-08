@@ -1528,6 +1528,7 @@ mod tests {
                 None,
                 read_ahead,
                 None,
+                infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
                 Some(trace),
                 None,
             )
@@ -1827,6 +1828,7 @@ mod tests {
                 None,
                 8 * SLICED as u64,
                 None,
+                infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
                 None,
                 None,
             )
@@ -1915,6 +1917,7 @@ mod tests {
             None,
             4 * SLICED as u64,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             Some(&trace),
             None,
         )
@@ -1943,8 +1946,19 @@ mod tests {
                 size: 0,
             }),
         });
-        let mut reader =
-            Reader::new(&meta, None, &client, &budget, None, 0, None, None, None).unwrap();
+        let mut reader = Reader::new(
+            &meta,
+            None,
+            &client,
+            &budget,
+            None,
+            0,
+            None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            None,
+            None,
+        )
+        .unwrap();
         reader.set_end(10);
         let mut all = Vec::new();
         reader.read_to_end(&mut all).await.unwrap();
@@ -2043,6 +2057,7 @@ mod tests {
             None,
             1 << 20,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             None,
             None,
         )
@@ -2128,6 +2143,7 @@ mod tests {
             None,
             1 << 20,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             None,
             None,
         )
@@ -2206,6 +2222,7 @@ mod tests {
             None,
             1 << 20,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             None,
             None,
         )
@@ -2292,6 +2309,7 @@ mod tests {
             None,
             1 << 20,
             None,
+            infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             None,
             None,
         )
