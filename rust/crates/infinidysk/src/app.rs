@@ -1324,8 +1324,9 @@ impl Live {
     }
 
     /// Whether applying `settings` needs a restart. The per-file read-ahead, the shared
-    /// read-ahead budget, the repair read-ahead window and the gap tolerance resize live;
-    /// the metadata cache capacity and the FUSE knobs are fixed at startup.
+    /// read-ahead budget, the repair read-ahead window, the read-ahead races and the gap
+    /// tolerance resize live; the metadata cache capacity and the FUSE knobs are fixed at
+    /// startup.
     pub fn restart_required(&self, settings: &Settings) -> bool {
         let tuning = settings.performance.effective();
         settings.mount.dir != self.mount_dir
