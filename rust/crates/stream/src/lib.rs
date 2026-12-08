@@ -1159,7 +1159,7 @@ impl SegmentReader {
             match Pin::new(hedge).poll(cx) {
                 Poll::Pending => {}
                 Poll::Ready(Ok(Ok((data, filled)))) => {
-                    settled.push((position, Some((data, filled))))
+                    settled.push((position, Some((data, filled))));
                 }
                 // A failed hedge leaves the fetch to finish on its own.
                 Poll::Ready(_) => settled.push((position, None)),
