@@ -185,7 +185,7 @@ function SupportPack() {
       const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1];
       const a = document.createElement("a");
       a.href = URL.createObjectURL(data);
-      a.download = name ?? "infinidysk-support.zip";
+      a.download = name ?? "neodysk-support.zip";
       a.click();
       URL.revokeObjectURL(a.href);
     },

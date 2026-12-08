@@ -1826,7 +1826,7 @@ export function Settings() {
                         saved={saved.network.public_url}
                         locked={locked("network.public_url")}
                         // An example address. i18next-instrument-ignore-next-line
-                        placeholder="https://infinidysk.example.com"
+                        placeholder="https://neodysk.example.com"
                         onPreview={(public_url) => previewChange({ public_url })}
                       />
                     ) : (
@@ -1835,7 +1835,7 @@ export function Settings() {
                         type="url"
                         className="font-mono"
                         // An example address. i18next-instrument-ignore-next-line
-                        placeholder="https://infinidysk.example.com"
+                        placeholder="https://neodysk.example.com"
                         pattern="https?://.+"
                         disabled={locked("network.public_url")}
                         value={draft.network.public_url}

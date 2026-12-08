@@ -180,7 +180,7 @@ export function Overview() {
           <AlertDescription className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <span>{t("overview.star.description")}</span>
             <Button asChild size="sm" variant="outline">
-              <a href="https://github.com/infinidysk/infinidysk" target="_blank" rel="noreferrer">
+              <a href="https://github.com/DemianosHB/neodysk" target="_blank" rel="noreferrer">
                 <Star /> {t("overview.star.action")}
               </a>
             </Button>
