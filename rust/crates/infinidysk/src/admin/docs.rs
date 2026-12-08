@@ -93,8 +93,8 @@ async fn boot() -> impl IntoResponse {
 
 /// The page asks for `scalar.js?v=<version>`, so a new version is a new URL. `private`
 /// because the file sits behind the sign-in: a shared cache must not hand it out.
-// ponytail (#369): always gzipped, since every browser accepts gzip. Inflate with `flate2` when
-// `Accept-Encoding` lacks it, if a client without gzip ever matters.
+// ponytail: always gzipped, since every browser accepts gzip. Inflate with `flate2` when
+// `Accept-Encoding` lacks it, if a client without gzip ever matters. (#369)
 async fn scalar() -> impl IntoResponse {
     (
         [

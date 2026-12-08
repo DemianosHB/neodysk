@@ -1,13 +1,13 @@
 //! Container structure checks on verified article bytes (§5.7): the top-level box chain
 //! of an MP4-family file must add up to the file's length.
 
-use infinidysk_core::crypt::{BLOCK, Cipher};
-use infinidysk_core::{FileMeta, Par2Proof, Segment, Segments};
+use infinidysk_core::crypt::{BLOCK, Cipher, Crypt};
+use infinidysk_core::{FileMeta, Par2Proof, Segment, Segments, SlicedFile};
 use infinidysk_db::Defect;
 use infinidysk_nntp::{Articles, Expect};
 
 /// Bumped whenever a rule changes, so evidence from older rules needs a fresh sighting.
-const CLASSIFIER: u8 = 2;
+const CLASSIFIER: u8 = 3;
 /// Top-level boxes walked before giving up; a plain MP4 has a handful.
 const MAX_BOXES: usize = 32;
 const MP4: &[&str] = &["mp4", "m4v", "mov"];
@@ -125,6 +125,67 @@ struct Span<'a> {
     proof: Option<&'a Par2Proof>,
 }
 
+/// One CBC chain of an encrypted file: plaintext `skip..size` of the chain, whose
+/// ciphertext starts at posted offset `at`.
+struct Chain {
+    /// Logical offset of the chain's first served byte.
+    start: u64,
+    /// Posted offset of the chain's first ciphertext block.
+    at: u64,
+    /// The chain's plaintext length, from its own first byte.
+    size: u64,
+    /// Plaintext bytes before the served bytes in the chain's first block.
+    skip: u64,
+    iv: [u8; BLOCK],
+    cipher: Cipher,
+}
+
+impl Chain {
+    /// The chain of one slice whose ciphertext starts at posted offset `at` and is `posted`
+    /// bytes long; `None` unless the slice maps exactly.
+    fn of(slice: &infinidysk_core::Slice, start: u64, at: u64) -> Option<Self> {
+        let skip = u64::from(slice.skip);
+        if skip >= BLOCK as u64 || slice.crypt.size <= skip {
+            return None;
+        }
+        if slice.posted() < slice.crypt.size.next_multiple_of(BLOCK as u64) {
+            return None;
+        }
+        Some(Self {
+            start,
+            at,
+            size: slice.crypt.size,
+            skip,
+            iv: slice.crypt.iv,
+            cipher: Cipher::new(&slice.crypt.key),
+        })
+    }
+}
+
+/// The chain of one encrypted multipart file: its parts hold the whole chain.
+fn one(crypt: &Crypt, posted: u64) -> Option<Chain> {
+    (crypt.size.next_multiple_of(BLOCK as u64) <= posted).then(|| Chain {
+        start: 0,
+        at: 0,
+        size: crypt.size,
+        skip: 0,
+        iv: crypt.iv,
+        cipher: Cipher::new(&crypt.key),
+    })
+}
+
+/// One chain per slice of a sliced file, in file order; the plaintext length they add.
+fn slices(file: &SlicedFile) -> Option<(Vec<Chain>, u64)> {
+    let (mut chains, mut start, mut at) = (Vec::new(), 0, 0);
+    for slice in &file.slices {
+        let chain = Chain::of(slice, start, at)?;
+        start += slice.size();
+        at += slice.posted();
+        chains.push(chain);
+    }
+    Some((chains, start))
+}
+
 /// Logical bytes of a file from CRC-verified bodies; never zero-filled.
 struct Bytes<'a> {
     articles: &'a dyn Articles,
@@ -133,7 +194,8 @@ struct Bytes<'a> {
     len: u64,
     /// Posted (ciphertext) length of the spans.
     raw_len: u64,
-    crypt: Option<(Cipher, [u8; BLOCK])>,
+    /// The CBC chains the postings hold, empty when the bytes are plaintext.
+    chains: Vec<Chain>,
     /// The last segment read, by flat index.
     held: Option<(usize, Vec<u8>)>,
 }
@@ -171,48 +233,65 @@ impl<'a> Bytes<'a> {
             base += segments.items.len();
             true
         };
-        let crypt = match meta {
-            FileMeta::Multipart(f) => f.crypt.as_ref(),
-            FileMeta::Nzb(_) | FileMeta::Archive(_) => None,
-            // ponytail: the walk decrypts one CBC chain, so a file of several is not
-            // assessed and keeps its evidence; give `Bytes` one chain per slice to walk it. (#344)
-            FileMeta::Sliced(_) => return None,
-        };
         let ok = meta
             .runs()
             .into_iter()
             .all(|r| push(r.segments, r.offset, r.data.start, r.data.end, r.proof));
-        if crypt.is_some_and(|c| c.size.next_multiple_of(BLOCK as u64) > len) {
-            return None;
-        }
+        let posted = len;
+        let (chains, len) = match meta {
+            FileMeta::Multipart(f) => match &f.crypt {
+                Some(crypt) => (vec![one(crypt, posted)?], crypt.size),
+                None => (Vec::new(), posted),
+            },
+            FileMeta::Sliced(file) => slices(file)?,
+            FileMeta::Nzb(_) | FileMeta::Archive(_) => (Vec::new(), posted),
+        };
         (ok && len > 0).then_some(Self {
             articles,
             spans,
-            len: crypt.map_or(len, |c| c.size),
-            raw_len: len,
-            crypt: crypt.map(|c| (Cipher::new(&c.key), c.iv)),
+            len,
+            raw_len: posted,
+            chains,
             held: None,
         })
     }
 
     /// Up to `n` bytes at `pos`; fewer only at the end of the file.
     async fn read(&mut self, pos: u64, n: usize) -> Result<Vec<u8>, String> {
-        let Some((cipher, first_iv)) = self.crypt.clone() else {
+        if self.chains.is_empty() {
             return self.raw(pos, n).await;
-        };
-        let Some(n) = usize::try_from(self.len.saturating_sub(pos))
-            .ok()
-            .map(|left| left.min(n))
-            .filter(|&n| n > 0)
-        else {
-            return Ok(Vec::new());
+        }
+        let (mut out, mut at) = (Vec::with_capacity(n), pos);
+        while out.len() < n && at < self.len {
+            let piece = self.read_chain(at, n - out.len()).await?;
+            if piece.is_empty() {
+                return Err("a chain holds no bytes where the file has some".to_owned());
+            }
+            at = at.saturating_add(u64::try_from(piece.len()).unwrap_or(u64::MAX));
+            out.extend_from_slice(&piece);
+        }
+        Ok(out)
+    }
+
+    /// Up to `n` plaintext bytes at `pos`, all from the one chain that holds it.
+    async fn read_chain(&mut self, pos: u64, n: usize) -> Result<Vec<u8>, String> {
+        let i = self
+            .chains
+            .partition_point(|c| c.start <= pos)
+            .saturating_sub(1);
+        let (at, size, skip, start, first_iv) = {
+            let chain = &self.chains[i];
+            (chain.at, chain.size, chain.skip, chain.start, chain.iv)
         };
         // CBC: the block before the first one wanted is its IV.
-        let block = pos - pos % BLOCK as u64;
+        let within = pos - start + skip;
+        let take = usize::try_from((size - within).min(u64::try_from(n).unwrap_or(u64::MAX)))
+            .map_err(|_| "read too large".to_owned())?;
+        let block = within - within % BLOCK as u64;
         let from = block.saturating_sub(BLOCK as u64);
-        let end = (pos + n as u64).next_multiple_of(BLOCK as u64);
+        let end = (within + take as u64).next_multiple_of(BLOCK as u64);
         let want = usize::try_from(end - from).map_err(|_| "read too large".to_owned())?;
-        let mut data = self.raw(from, want).await?;
+        let mut data = self.raw(at + from, want).await?;
         if data.len() < want {
             return Err("ciphertext ends before the file".to_owned());
         }
@@ -221,9 +300,9 @@ impl<'a> Bytes<'a> {
             iv.copy_from_slice(&data[..BLOCK]);
             data.drain(..BLOCK);
         }
-        cipher.decrypt(&mut iv, &mut data);
-        let within = usize::try_from(pos - block).expect("less than a block");
-        Ok(data[within..within + n].to_vec())
+        self.chains[i].cipher.decrypt(&mut iv, &mut data);
+        let first = usize::try_from(within - block).expect("less than a block");
+        Ok(data[first..first + take].to_vec())
     }
 
     /// Up to `n` posted bytes at `pos`; fewer only at the end of the spans.
@@ -380,17 +459,16 @@ pub fn judge(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use infinidysk_core::crypt::Key;
+    use infinidysk_core::{BlobId, ByteRange, FilePart, MultipartFile, Segment};
+    use infinidysk_nntp::{Body, Client, RepairKey};
+
     use super::*;
 
-    #[tokio::test]
-    async fn omitted_container_headers_use_posted_identity_and_do_not_reuse_old_evidence() {
-        use infinidysk_core::{BlobId, ByteRange, FilePart, MultipartFile, Segment};
-        use infinidysk_nntp::{Body, Client, RepairKey};
-        let nzb = BlobId::new();
-        let mut first = boxes(&[(16, b"ftyp")]);
-        first.resize(16, 0);
-        let mut second = boxes(&[(16, b"moov")]);
-        second.resize(16, 0);
+    /// Articles answering each omitted segment, by its proof's file id.
+    fn articles(nzb: BlobId, bodies: HashMap<[u8; 16], Vec<u8>>) -> Client {
         let client = Client::new([]);
         client.set_repairs(Box::new(move |key| {
             let RepairKey::Omitted(key) = key else {
@@ -407,13 +485,7 @@ mod tests {
             {
                 return None;
             }
-            let data = if key.file == [1; 16] {
-                first.clone()
-            } else if key.file == [2; 16] {
-                second.clone()
-            } else {
-                return None;
-            };
+            let data = bodies.get(&key.file)?.clone();
             Some(Box::pin(async move {
                 Ok(Some(Body {
                     announced: data.len() as u64,
@@ -425,12 +497,31 @@ mod tests {
                 }))
             }))
         }));
-        let articles = crate::check::Direct {
-            client: &client,
-            source: Some((nzb, 0)),
-            meter: None,
-        };
-        let part = |file: u8| FilePart {
+        client
+    }
+
+    /// `plain` under AES-256-CBC from `iv`, padded to whole blocks.
+    fn cbc(plain: &[u8], key: [u8; 32], iv: [u8; BLOCK]) -> Vec<u8> {
+        use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
+        let cipher = aes::Aes256::new(&Array(key));
+        let mut data = plain.to_vec();
+        data.resize(data.len().next_multiple_of(BLOCK), 0);
+        let mut prev = iv;
+        for block in data.chunks_mut(BLOCK) {
+            for (x, p) in block.iter_mut().zip(prev) {
+                *x ^= p;
+            }
+            let b: &mut Array<u8, aes::cipher::consts::U16> =
+                block.try_into().expect("whole block");
+            cipher.encrypt_block(b);
+            prev.copy_from_slice(block);
+        }
+        data
+    }
+
+    /// One 16-byte article of the same volume range, mapped under the proof of file `file`.
+    fn part(file: u8) -> FilePart {
+        FilePart {
             segments: Segments {
                 items: vec![Segment {
                     id: String::new(),
@@ -456,6 +547,28 @@ mod tests {
                 file_md5: [3; 16],
                 md5_16k: [4; 16],
             }),
+        }
+    }
+
+    #[tokio::test]
+    async fn omitted_container_headers_use_posted_identity_and_do_not_reuse_old_evidence() {
+        let nzb = BlobId::new();
+        let (mut first, mut second) = (boxes(&[(16, b"ftyp")]), boxes(&[(16, b"moov")]));
+        first.resize(16, 0);
+        second.resize(16, 0);
+        let client = articles(
+            nzb,
+            HashMap::from([
+                ([1; 16], first.clone()),
+                ([2; 16], second.clone()),
+                ([3; 16], cbc(&first, [5; 32], [6; BLOCK])),
+                ([4; 16], cbc(&second, [5; 32], [1; BLOCK])),
+            ]),
+        );
+        let articles = crate::check::Direct {
+            client: &client,
+            source: Some((nzb, 0)),
+            meter: None,
         };
         let mut meta = FileMeta::Multipart(MultipartFile {
             parts: vec![part(1), part(2)],
@@ -470,22 +583,23 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(check.status.state, infinidysk_db::HealthState::Healthy);
-        // A sliced file has several CBC chains; the walk does not assess it and its
-        // stored evidence stays.
-        let sliced = FileMeta::Sliced(infinidysk_core::SlicedFile {
-            slices: vec![infinidysk_core::Slice {
-                parts: vec![part(1), part(2)],
-                crypt: infinidysk_core::crypt::Crypt {
-                    key: infinidysk_core::crypt::Key::Aes256([5; 32]),
-                    iv: [6; 16],
-                    size: 30,
-                },
-                skip: 3,
-            }],
+        // A sliced file joins pieces that are each their own CBC chain: the walk
+        // decrypts every one of them.
+        let slice = |file: u8, iv: [u8; BLOCK], size: u64, skip: u8| infinidysk_core::Slice {
+            parts: vec![part(file)],
+            crypt: Crypt {
+                key: Key::Aes256([5; 32]),
+                iv,
+                size,
+            },
+            skip,
+        };
+        let sliced = FileMeta::Sliced(SlicedFile {
+            slices: vec![slice(3, [6; BLOCK], 16, 0), slice(4, [1; BLOCK], 16, 0)],
         });
         assert_eq!(
             walk(&articles, &sliced, "source.mp4", None).await,
-            Structure::Unrecognized
+            Structure::Sound
         );
         let held = Defect {
             source: source(&sliced),
@@ -494,14 +608,28 @@ mod tests {
             seen_at: 1,
         };
         assert_eq!(
-            judge(Some(held), &Structure::Unrecognized, held.source, 500, 50),
+            judge(
+                Some(held),
+                &Structure::Inconclusive("no look".to_owned()),
+                held.source,
+                500,
+                50
+            ),
             Verdict::Keep(held)
         );
         assert_eq!(
             source(&sliced),
-            source(&meta),
+            source(&FileMeta::Multipart(MultipartFile {
+                parts: vec![part(3), part(4)],
+                crypt: None,
+            })),
             "the source is the posted runs"
         );
+        // A slice whose parts stop short of its own chain proves nothing.
+        let short = FileMeta::Sliced(SlicedFile {
+            slices: vec![slice(3, [6; BLOCK], 48, 0)],
+        });
+        assert!(Bytes::new(&articles, &short).is_none());
         let prior = source(&meta);
         let FileMeta::Multipart(file) = &mut meta else {
             unreachable!()
@@ -559,6 +687,62 @@ mod tests {
                 .0,
             crate::check::Outcome::Inconclusive(infinidysk_nntp::Error::Repair(_))
         ));
+    }
+
+    /// The second chain of a sliced file starts mid-block, so its served bytes sit behind
+    /// `skip` in the chain's first block: the walk still maps the boxes it holds.
+    #[tokio::test]
+    async fn a_slice_is_walked_from_its_own_cipher_block() {
+        let nzb = BlobId::new();
+        // A 16-byte `ftyp` box, then a `free` box claiming 20 bytes of a 14-byte tail.
+        let (mut head, mut tail) = (boxes(&[(16, b"ftyp")]), boxes(&[(20, b"free")]));
+        head.resize(16, 0);
+        tail.resize(14, 0);
+        let plain = [head, tail].concat();
+        let second = cbc(&plain[13..], [4; 32], [3; BLOCK]);
+        assert_eq!(second.len(), 2 * BLOCK);
+        let client = articles(
+            nzb,
+            HashMap::from([
+                ([1; 16], cbc(&plain[..16], [2; 32], [1; BLOCK])),
+                ([2; 16], second[..BLOCK].to_vec()),
+                ([3; 16], second[BLOCK..].to_vec()),
+            ]),
+        );
+        let articles = crate::check::Direct {
+            client: &client,
+            source: Some((nzb, 0)),
+            meter: None,
+        };
+        let sliced = FileMeta::Sliced(SlicedFile {
+            slices: vec![
+                infinidysk_core::Slice {
+                    parts: vec![part(1)],
+                    crypt: Crypt {
+                        key: Key::Aes256([2; 32]),
+                        iv: [1; BLOCK],
+                        size: 16,
+                    },
+                    skip: 0,
+                },
+                infinidysk_core::Slice {
+                    parts: vec![part(2), part(3)],
+                    crypt: Crypt {
+                        key: Key::Aes256([4; 32]),
+                        iv: [3; BLOCK],
+                        size: 17,
+                    },
+                    skip: 3,
+                },
+            ],
+        });
+        assert_eq!(
+            walk(&articles, &sliced, "source.mp4", None).await,
+            Structure::Damaged {
+                offset: 16,
+                size: 20
+            }
+        );
     }
 
     fn boxes(list: &[(u32, &[u8; 4])]) -> Vec<u8> {
