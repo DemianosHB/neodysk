@@ -1,4 +1,217 @@
 {
+  "auth": {
+    "confirm_password": "Confirm password",
+    "cutover": {
+      "description": "Playback, WebDAV and imports pause until the switch finishes.",
+      "restarting": "Restarting…",
+      "stage": {
+        "applying": "Applying last changes",
+        "switching": "Switching",
+        "verifying": "Checking"
+      },
+      "title": "Switching to PostgreSQL"
+    },
+    "description": {
+      "password": "Use the admin account created during setup.",
+      "setup": "Create the admin account to finish setting up.",
+      "sso": "Use your identity provider.",
+      "sso_or_password": "Use {{name}} or the admin account."
+    },
+    "error": {
+      "exists": "An admin account already exists. Reload the page to sign in.",
+      "server": "<server>{{message}}</server>.",
+      "server_log": "<server>{{message}}</server>. Check the server log for details.",
+      "unreachable": "Cannot reach the server. Check that neodysk is running, then try again.",
+      "wrong": "Wrong username or password. The username is case-sensitive."
+    },
+    "failed": {
+      "cause": "What went wrong",
+      "description": "Your C# data was not changed. Until the import succeeds, the download client and WebDAV answer “unavailable”, so your Arrs and media servers wait instead of seeing an empty library.",
+      "hint": "Fix the cause first, for example a provider that cannot be reached or a missing folder. A large install takes a few minutes; restarting also retries.",
+      "retry": "Retry the import",
+      "retrying": "Importing…",
+      "tab": "Upgrade failed",
+      "title": "Upgrading from your C# install failed"
+    },
+    "mismatch": "Passwords do not match.",
+    "or": "or",
+    "password": "Password",
+    "password_hint": "At least 8 characters.",
+    "sso": {
+      "failed": "{{name}} sign-in failed. Try again. The server log says why.",
+      "failed_or_password": "{{name}} sign-in failed. Try again, or use your password. The server log says why.",
+      "off": "SSO is not set up. Sign in with your password.",
+      "sign_in": "Sign in with {{name}}"
+    },
+    "submit": {
+      "setup": "Create account",
+      "setup_pending": "Creating account…",
+      "sign_in": "Sign in",
+      "sign_in_pending": "Signing in…"
+    },
+    "tab": {
+      "setup": "Set up",
+      "sign_in": "Sign in"
+    },
+    "title": {
+      "setup": "Welcome to <wordmark />",
+      "sign_in": "Sign in to <wordmark />"
+    },
+    "unreachable": "Cannot reach the server: <server>{{error}}</server>",
+    "upgrade": {
+      "counting": "Counting…",
+      "done": {
+        "checking": "Files checked",
+        "copying": "Rows copied",
+        "directories": "Folders written",
+        "files": "Files written",
+        "nzbs": "NZBs processed"
+      },
+      "estimating": "Estimating…",
+      "finishing": "Finalizing import",
+      "phase": {
+        "checking": "Checking 1.x files",
+        "copying": "Copying 1.x PostgreSQL data",
+        "directories": "Writing folders",
+        "files": "Importing files",
+        "nzbs": "Storing NZBs"
+      },
+      "preparing": "Preparing import",
+      "reconnecting": "Connection lost. Reconnecting…",
+      "skipped": "Skipped",
+      "step": "Step {{step, number}} of {{total, number}}",
+      "step_finishing": "Finishing…",
+      "tab": "Upgrading",
+      "time_left": "Time left in this step",
+      "title": "Upgrading <wordmark />",
+      "total": {
+        "checking": "Files to check",
+        "copying": "Rows to copy",
+        "directories": "Total folders",
+        "files": "Total files",
+        "nzbs": "Total NZBs"
+      }
+    },
+    "username": "Username"
+  },
+  "backups": {
+    "action": {
+      "delete": "Delete",
+      "download": "Download",
+      "note": "Edit note",
+      "pin": "Pin",
+      "restore": "Restore…",
+      "unpin": "Unpin",
+      "verify": "Verify"
+    },
+    "check": {
+      "checked": "Checked {{time}}",
+      "failed": "Check failed",
+      "incomplete": "Incomplete",
+      "incomplete_tip": "The file is shorter than its header says.",
+      "newer": "Newer version",
+      "newer_tip": "A newer neodysk wrote it; this version cannot restore it.",
+      "unchecked": "Not checked"
+    },
+    "delete": {
+      "confirm": "Delete backup",
+      "message": "Deletes {{name}}. This cannot be undone.",
+      "message_pinned": "{{name}} is pinned. Deleting it cannot be undone.",
+      "title": "Delete this backup?"
+    },
+    "dismiss": "Dismiss",
+    "kind": {
+      "added": "Added",
+      "manual": "Manual",
+      "scheduled": "Scheduled",
+      "uploaded": "Uploaded"
+    },
+    "last": {
+      "failed": "The restore of {{backup}} did not open, so neodysk kept the database you had.",
+      "restored": "Restored {{backup}}, {{time}}.",
+      "restored_from": "Restored {{backup}} from {{date}}, {{time}}.",
+      "undo_failed": "Undo did not open the earlier database, so neodysk kept the restored one. The undo copy is still there."
+    },
+    "legacy": {
+      "button": "Delete 1.x backups",
+      "confirm": "Delete 1.x backups",
+      "found_one": "{{count, number}} backups from neodysk 1.x use {{size}}. 2.x cannot restore them.",
+      "found_other": "{{count, number}} backups from neodysk 1.x use {{size}}. 2.x cannot restore them.",
+      "message_one": "Deletes {{count, number}} backup folders from neodysk 1.x ({{size}}). They cannot be brought back.",
+      "message_other": "Deletes {{count, number}} backup folders from neodysk 1.x ({{size}}). They cannot be brought back.",
+      "title": "Delete 1.x backups?",
+      "word": "delete"
+    },
+    "list": {
+      "actions": "Actions",
+      "check": "Check",
+      "created": "Created",
+      "empty": "Run the backup now, turn on Run daily, or upload a backup you downloaded.",
+      "empty_title": "No backups yet",
+      "items": "Items",
+      "kind": "Kind",
+      "pinned": "Pinned",
+      "size": "Size",
+      "title": "Saved backups"
+    },
+    "not_applied": "neodysk restarted, but the restore was not applied. Check the logs.",
+    "note": {
+      "label": "Note",
+      "save": "Save note",
+      "title": "Edit note"
+    },
+    "restore": {
+      "confirm": "Restore",
+      "message": "Restore {{name}} from {{date}}? neodysk restarts into this backup. Settings, logins, downloads and history go back to how they were then; anything added since is gone, and imports queued then start again. You sign in with the password you had then. The current database is kept as an undo copy and replaces any earlier undo copy. Afterwards, run Remove dead links to clean up library links to downloads added since the backup.",
+      "title": "Restore this backup?",
+      "word": "restore"
+    },
+    "storage": {
+      "dir": "Backup folder",
+      "dir_hint": "Changing the folder does not move existing backups. Files you copy in must end in .sqlite and use letters, digits, spaces, dots, dashes or underscores; they then show up in the list.",
+      "keep": "Copies to keep",
+      "keep_hint": "Scheduled and manual backups. Pinned, uploaded and added backups do not count.",
+      "need": "About {{each}} each, {{total}} in all.",
+      "need_free": "About {{each}} each, {{total}} in all; {{free}} free.",
+      "title": "Storage"
+    },
+    "task": {
+      "restore_stopped": "Restore stopped",
+      "undo_stopped": "Undo stopped",
+      "verify_failed": "Verify failed",
+      "when": "{{name}}, {{time}}"
+    },
+    "unavailable": "No backups for this database",
+    "undo": {
+      "button": "Undo restore",
+      "confirm": "Undo restore",
+      "message": "Put back the database you had before the restore? neodysk restarts. Changes made since the restore are lost. The restored copy is deleted; the backup itself stays.",
+      "title": "Undo the restore?"
+    },
+    "undo_copy": {
+      "button": "Delete undo copy ({{size}})",
+      "confirm": "Delete undo copy",
+      "message": "Deletes the database you had before the restore. You can no longer undo it.",
+      "title": "Delete the undo copy?"
+    },
+    "upload": {
+      "button": "Upload backup",
+      "failed": "Uploading {{name}} failed: <error>{{error}}</error>",
+      "failed_unreachable": "Uploading {{name}} failed: The upload did not reach neodysk.",
+      "file": "Backup file",
+      "hint": "A reverse proxy may limit upload size. You can also copy the file into the backup folder; it then shows up in this list.",
+      "progress": "Uploading {{name}}",
+      "tip": "A .sqlite file from a backup download. It shows up in the list; restore checks it first."
+    },
+    "wait": {
+      "reload": "neodysk restarts when it is ready; this page reloads its data then.",
+      "restart": "Waiting for neodysk to restart.",
+      "restoring": "Restoring",
+      "step": "<step>{{step}}</step>.",
+      "step_progress": "<step>{{step}}</step>: {{done}} / {{total}}.",
+      "undoing": "Undoing the restore"
+    }
+  },
   "common": {
     "advanced_settings": "Advanced settings",
     "cancel": "Cancel",
@@ -9,14 +222,69 @@
       "keep": "Keep editing",
       "title": "Discard changes?"
     },
+    "loading": "Loading…",
     "more_actions": "More actions for {{name}}",
     "pager": {
       "next": "Next",
       "page": "Page {{page, number}}",
       "previous": "Previous"
     },
+    "selection": {
+      "clear": "Clear selection",
+      "select_all_one": "Select all {{count, number}}",
+      "select_all_other": "Select all {{count, number}}",
+      "selected_one": "{{count, number}} selected",
+      "selected_other": "{{count, number}} selected"
+    },
     "set_by_environment": "Set by environment",
     "type_to_confirm": "Type <code>{{expected}}</code> to confirm"
+  },
+  "database": {
+    "cancel": {
+      "confirm": "Cancel the move",
+      "message": "neodysk stops copying and empties the PostgreSQL database again. It keeps running on SQLite.",
+      "pending": "Cancelling…",
+      "title": "Cancel the move?"
+    },
+    "copy": {
+      "button": "Copy to PostgreSQL",
+      "confirm": "Start copying",
+      "message": "neodysk copies the library, queue, history and settings to PostgreSQL, then keeps the copy in sync while you keep using it. Nothing switches until you choose Switch to PostgreSQL. Back up <code>{{folder}}</code> before switching.",
+      "title": "Copy to PostgreSQL?"
+    },
+    "env_managed": "Set by <code>{{variable}}</code>. Remove it from the container’s environment to manage the database here.",
+    "move": {
+      "checking": "Checking…",
+      "copy": "Copy",
+      "in_sync": "In sync",
+      "not_yet": "Not yet",
+      "pending": "Changes not yet copied",
+      "problem": "Problem",
+      "switching": "Switching to PostgreSQL…",
+      "synced": "Last synced",
+      "target": "To <target>{{target}}</target>"
+    },
+    "not_now": "Not now",
+    "sqlite": "Kept in <code>{{path}}</code>. Copy it to PostgreSQL to run on a database server instead.",
+    "stage": {
+      "copying": "Copying",
+      "preparing": "Preparing",
+      "switching": "Switching",
+      "syncing": "Applying changes",
+      "verifying": "Checking"
+    },
+    "switch": {
+      "button": "Switch to PostgreSQL",
+      "confirm": "Switch",
+      "message": "neodysk restarts. Playback, WebDAV and imports pause until the switch finishes. Your SQLite file is kept as <code>{{file}}</code>.",
+      "title": "Switch to PostgreSQL?"
+    },
+    "url": {
+      "hint": "postgres://user:password@host:5432/database. Use a new, empty database. Add ?sslmode=require for a server on another machine. Percent-encode special characters in the password.",
+      "label": "PostgreSQL URL",
+      "ready": "Ready",
+      "test": "Test connection"
+    }
   },
   "explorer": {
     "details": {
@@ -125,12 +393,107 @@
       "link_update": "neodysk {{version}}. System. Update available"
     }
   },
-  "selection": {
-    "clear": "Clear selection",
-    "select_all_one": "Select all {{count, number}}",
-    "select_all_other": "Select all {{count, number}}",
-    "selected_one": "{{count, number}} selected",
-    "selected_other": "{{count, number}} selected"
+  "par2": {
+    "actions": {
+      "check": "Check availability",
+      "check_message": "Checks every article with small availability requests and a few body spot checks. It does not download the whole file or verify every byte.",
+      "check_title": "Check article availability?",
+      "label": "Article availability and PAR2 repair",
+      "needs_nzb": "Reconstruction needs the original NZB. Availability checks need no PAR2 proof.",
+      "repair": "Repair with PAR2",
+      "repair_message": "This can read a complete recovery set and saves verified replacement articles in your config folder. Existing library paths stay in place.",
+      "repair_title": "Repair original articles?"
+    },
+    "announce": {
+      "repair": {
+        "available": "PAR2 repair for {{file}}: available",
+        "cancelled": "PAR2 repair for {{file}}: cancelled",
+        "damaged": "PAR2 repair for {{file}}: damaged",
+        "deferred": "PAR2 repair for {{file}}: deferred",
+        "failed": "PAR2 repair for {{file}}: failed",
+        "queued": "PAR2 repair for {{file}}: queued",
+        "repaired": "PAR2 repair for {{file}}: repaired",
+        "running": "PAR2 repair for {{file}}: running",
+        "unavailable": "PAR2 repair for {{file}}: unavailable",
+        "verified": "PAR2 repair for {{file}}: verified"
+      },
+      "repair_unknown": "PAR2 repair for {{file}}: <state>{{state}}</state>",
+      "verify": {
+        "available": "Availability for {{file}}: available",
+        "cancelled": "Availability for {{file}}: cancelled",
+        "damaged": "Availability for {{file}}: damaged",
+        "deferred": "Availability for {{file}}: deferred",
+        "failed": "Availability for {{file}}: failed",
+        "queued": "Availability for {{file}}: queued",
+        "repaired": "Availability for {{file}}: repaired",
+        "running": "Availability for {{file}}: running",
+        "unavailable": "Availability for {{file}}: unavailable",
+        "verified": "Availability for {{file}}: verified"
+      },
+      "verify_unknown": "Availability for {{file}}: <state>{{state}}</state>"
+    },
+    "enable_hint": "Enable PAR2 repair in <link>Settings → Experiments</link> and restart first.",
+    "jobs": {
+      "cancel": "Cancel job",
+      "current": "Current job",
+      "description": "Arr replacement comes first. PAR2 repair is the fallback, and degraded files are checked before they fail. Start a check or repair for one file in the Explorer.",
+      "label": "Article checks and PAR2 repairs",
+      "list_label": "Pending work and recent results",
+      "list_title": "Pending work and latest 20 results",
+      "pending_no_storage_one": "{{count, number}} pending jobs · saved repair size unavailable",
+      "pending_no_storage_other": "{{count, number}} pending jobs · saved repair size unavailable",
+      "pending_storage_one": "{{count, number}} pending jobs · {{size}} of saved repairs",
+      "pending_storage_other": "{{count, number}} pending jobs · {{size}} of saved repairs",
+      "source_set": "Source set / import {{id}}",
+      "title": "Article checks and repairs"
+    },
+    "progress": {
+      "articles_checked_one": "{{checked, number}} of {{count, number}} articles checked",
+      "articles_checked_other": "{{checked, number}} of {{count, number}} articles checked",
+      "attempts": "Attempts used: {{attempts, number}}",
+      "from_providers": "{{size}} from providers",
+      "missing_one": "{{count, number}} missing",
+      "missing_other": "{{count, number}} missing",
+      "provider_reads_one": "{{count, number}} provider read finished · {{missing}}",
+      "provider_reads_other": "{{count, number}} provider reads finished · {{missing}}",
+      "read_for_checks": "{{size}} read for checks",
+      "retry_after": "Retry after {{time}}",
+      "saved": "{{size}} saved",
+      "verified": "{{size}} verified"
+    },
+    "status": {
+      "repair": {
+        "available": "PAR2 repair: available",
+        "cancelled": "PAR2 repair: cancelled",
+        "damaged": "PAR2 repair: damaged",
+        "deferred": "PAR2 repair: deferred",
+        "failed": "PAR2 repair: failed",
+        "queued": "PAR2 repair: queued",
+        "repaired": "PAR2 repair: repaired",
+        "running": "PAR2 repair: running",
+        "unavailable": "PAR2 repair: unavailable",
+        "verified": "PAR2 repair: verified"
+      },
+      "repair_unknown": "PAR2 repair: <state>{{state}}</state>",
+      "verify": {
+        "available": "Availability: available",
+        "cancelled": "Availability: cancelled",
+        "damaged": "Availability: damaged",
+        "deferred": "Availability: deferred",
+        "failed": "Availability: failed",
+        "queued": "Availability: queued",
+        "repaired": "Availability: repaired",
+        "running": "Availability: running",
+        "unavailable": "Availability: unavailable",
+        "verified": "Availability: verified"
+      },
+      "verify_unknown": "Availability: <state>{{state}}</state>"
+    },
+    "toast": {
+      "cancel_requested": "Cancellation requested",
+      "check_queued": "Availability check queued",
+      "repair_queued": "PAR2 repair queued"
+    }
   },
   "system": {
     "sessions": {

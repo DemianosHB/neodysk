@@ -653,15 +653,15 @@ export function SelectionBar({
           <>
             {/* Rows come and go while ids stay selected, so equal counts do not prove that every row is selected:
                 the bar never says "all", and Select all stays offered to take the current list again. */}
-            <span>{t("selection.selected", { count: selected })}</span>
+            <span>{t("common.selection.selected", { count: selected })}</span>
             {pageSelected && (
               <Button variant="link" size="sm" className={link} disabled={selectingAll} onClick={onSelectAll}>
                 {selectingAll && <Loader2 className="animate-spin" />}
-                {t("selection.select_all", { count: total })}
+                {t("common.selection.select_all", { count: total })}
               </Button>
             )}
             <Button variant="link" size="sm" className={link} onClick={onClear}>
-              {t("selection.clear")}
+              {t("common.selection.clear")}
             </Button>
           </>
         )}
