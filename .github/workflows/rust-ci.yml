@@ -28,6 +28,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  paths:
+    # The workflow also triggers on .github/** for the script and ponytail
+    # checks; when a PR changes nothing under rust/, the Rust jobs below skip
+    # instead of paying for a full toolchain install and workspace build.
+    runs-on: ubuntu-latest
+    outputs:
+      rust_changed: ${{ steps.filter.outputs.rust_changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            git fetch --quiet origin "$GITHUB_BASE_REF"
+            if git diff --name-only "origin/$GITHUB_BASE_REF" HEAD -- rust/ | grep -q .; then
+              echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "rust_changed=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
   workflow-scripts:
     runs-on: ubuntu-latest
     steps:
@@ -60,6 +84,8 @@ jobs:
     # fmt + clippy merged into one job: they share checkout and toolchain
     # instead of paying for both twice. No sccache here: clippy-driver output
     # cannot be cached by sccache.
+    needs: paths
+    if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -78,6 +104,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          # One shared key for all jobs instead of a per-job key: fewer cache
+          # entries means less pressure on the 10 GB repo cache limit, which
+          # otherwise evicts the small ~/.rustup cache (actions/cache is LRU).
+          add-job-id-key: false
       - name: cargo fmt --check
         working-directory: rust
         run: cargo fmt --all --check
@@ -88,6 +118,8 @@ jobs:
   test:
     # The macOS leg stays dropped: the product ships as a Linux image only
     # (see rust/AGENTS.md) and upstream's own CI covers macOS.
+    needs: paths
+    if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -134,6 +166,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          # One shared key for all jobs instead of a per-job key: fewer cache
+          # entries means less pressure on the 10 GB repo cache limit, which
+          # otherwise evicts the small ~/.rustup cache (actions/cache is LRU).
+          add-job-id-key: false
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest,sccache
@@ -144,6 +180,8 @@ jobs:
   test-postgres:
     # Runs in parallel with the test job (public repo: minutes are free), so the
     # PR wall-clock counts max(test, test-postgres), not the sum.
+    needs: paths
+    if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -211,11 +249,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          # One shared key for all jobs instead of a per-job key: fewer cache
+          # entries means less pressure on the 10 GB repo cache limit, which
+          # otherwise evicts the small ~/.rustup cache (actions/cache is LRU).
+          add-job-id-key: false
       - name: cargo test against PostgreSQL
         working-directory: rust
         run: cargo test -p infinidysk-db -p infinidysk -p infinidysk-import --locked
 
   deny:
+    needs: paths
+    if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -233,6 +277,8 @@ jobs:
     # (the Docker workflow does the real release build on tags anyway). On PRs the
     # cargo build is scoped to the crates the PR touched; changes to the workspace
     # manifest, lockfile or toolchain fall back to the full workspace build.
+    needs: paths
+    if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -317,6 +363,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          # One shared key for all jobs instead of a per-job key: fewer cache
+          # entries means less pressure on the 10 GB repo cache limit, which
+          # otherwise evicts the small ~/.rustup cache (actions/cache is LRU).
+          add-job-id-key: false
       - name: cargo build --release --locked
         working-directory: rust
         run: |
