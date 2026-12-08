@@ -193,7 +193,22 @@ jobs:
         run: |
           set -euo pipefail
           image="${IMAGE}:${TAG}"
-          digest="$(docker buildx imagetools inspect "${image}" | awk '/^Digest:/ {print $2; exit}')"
+          digest=""
+          for attempt in 1 2 3; do
+            if out="$(docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}' 2>/tmp/inspect.err)"; then
+              digest="$(printf '%s' "$out" | tr -d '"')"
+              break
+            fi
+            echo "imagetools inspect attempt ${attempt}/3 failed, stderr:" >&2
+            cat /tmp/inspect.err >&2
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 5))
+            fi
+          done
+          if [ -z "$digest" ]; then
+            echo "::error::docker buildx imagetools inspect ${image} failed after 3 attempts"
+            exit 1
+          fi
           marker='<!-- docker-image -->'
 
           {
