@@ -20,6 +20,7 @@ use sqlx::sqlite::{
 use tokio::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, broadcast};
 use uuid::Uuid;
 
+pub mod addon;
 mod backup;
 mod connect;
 mod fold;

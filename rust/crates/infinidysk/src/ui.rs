@@ -43,10 +43,24 @@ pub fn entry() -> Option<&'static str> {
 }
 
 fn backend(path: &str) -> bool {
+    if addon_configure_page(path) {
+        return false;
+    }
     BACKEND.iter().any(|prefix| {
         path.strip_prefix(prefix)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     })
+}
+
+/// The addon configure page (`/adapters/addon/{token}/configure`, #316) is a UI route: the
+/// rest of `/adapters` belongs to the backend, but Stremio opens this one in a browser
+/// while the user installs the addon, so the SPA answers it. Everything below it (the
+/// profile list and the pick) stays with the backend.
+fn addon_configure_page(path: &str) -> bool {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    path.strip_prefix("/adapters/addon/")
+        .and_then(|rest| rest.strip_suffix("/configure"))
+        .is_some_and(|token| !token.is_empty() && !token.contains('/'))
 }
 
 /// Answers UI requests; passes everything else on.
@@ -102,5 +116,17 @@ mod tests {
         assert!(!super::backend("/adaptersfoo"));
         assert!(!super::backend("/"));
         assert!(!super::backend("/queue"));
+    }
+
+    #[test]
+    fn only_the_addon_configure_page_falls_through_to_the_spa() {
+        // #316: Stremio opens the page in a browser, so the SPA owns this one path.
+        assert!(!super::backend("/adapters/addon/tok/configure"));
+        assert!(!super::backend("/adapters/addon/tok/configure/"));
+        // Its data routes and every other adapter route stay with the backend.
+        assert!(super::backend("/adapters/addon/tok/configure/profiles"));
+        assert!(super::backend("/adapters/addon/tok/configure/selection"));
+        assert!(super::backend("/adapters/addon/tok/manifest.json"));
+        assert!(super::backend("/adapters/addon//configure"));
     }
 }

@@ -117,6 +117,15 @@ async fn build_app(indexer_url: &str, profiles_json: &str) -> Router {
 
 /// [`build_app`] plus the state handle, for tests that inspect service internals.
 async fn build_app_with_state(indexer_url: &str, profiles_json: &str) -> (Router, Arc<Search>) {
+    let indexers = format!(r#"[{{"name":"a","url":"{indexer_url}","apiKey":"k","enabled":true}}]"#);
+    build_app_with_indexers(&indexers, profiles_json).await
+}
+
+/// [`build_app`] with the indexer list spelled out, for tests that need several indexers.
+async fn build_app_with_indexers(
+    indexers_json: &str,
+    profiles_json: &str,
+) -> (Router, Arc<Search>) {
     let path = std::env::temp_dir().join(format!("infinidysk-search-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -137,7 +146,7 @@ async fn build_app_with_state(indexer_url: &str, profiles_json: &str) -> (Router
         ),
         (
             "INFINIDYSK__INDEXERS__INDEXERS".to_owned(),
-            format!(r#"[{{"name":"a","url":"{indexer_url}","apiKey":"k","enabled":true}}]"#),
+            indexers_json.to_owned(),
         ),
         (
             "INFINIDYSK__PROFILES__PROFILES".to_owned(),
@@ -150,9 +159,11 @@ async fn build_app_with_state(indexer_url: &str, profiles_json: &str) -> (Router
     let notifier = Arc::new(
         infinidysk::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap(),
     );
-    let auth = Arc::new(Auth::load(db, Arc::clone(&config)).await.unwrap());
+    let auth = Arc::new(Auth::load(db.clone(), Arc::clone(&config)).await.unwrap());
     let settings = config.read().await.settings().clone();
     let service = Arc::new(search::service_from_settings(&settings));
+    // #316: the addon profile picks persist, so the tests install the database like the app.
+    service.install_db(db, jiff::Span::new().hours(24));
     let ctx = Arc::new(AppForkContext::new(
         config,
         auth,
@@ -222,7 +233,9 @@ async fn manifest_requires_known_token_and_addon_adapter_with_cors() {
             ])
         );
     }
-    assert_eq!(m["behaviorHints"]["configurable"], false);
+    // #316: the configure page exists for every profile; only the profile's own opt-in
+    // makes Stremio show it while installing.
+    assert_eq!(m["behaviorHints"]["configurable"], true);
     assert_eq!(m["behaviorHints"]["configurationRequired"], false);
     assert!(m["version"].as_str().is_some_and(|v| !v.is_empty()));
 
@@ -841,4 +854,233 @@ async fn failover_order_reports_matched_streams_and_rejects_empty_body() {
         .get_order("tok", "movie", "tt0133093")
         .expect("reported order stored");
     assert_eq!(order.len(), 1);
+}
+
+const TWO_PROFILES: &str = r#"[{"token":"other","name":"Other","indexerNames":["b"]},{"token":"tok","name":"My Profile","indexerNames":["a"]}]"#;
+
+/// `PUT` with a JSON body, like the configure page sends.
+async fn put_json(app: &Router, uri: &str, body: &str) -> Reply {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let code = res.status();
+    let headers = res.headers().clone();
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    Reply {
+        code,
+        headers,
+        body,
+    }
+}
+
+#[tokio::test]
+async fn manifest_requires_the_configure_step_only_when_the_profile_opts_in() {
+    let (addr, _t) = newznab_server(RSS).await;
+    let app = build_app(
+        &format!("http://{addr}/api"),
+        r#"[{"token":"tok","name":"My Profile","requireAddonConfiguration":true}]"#,
+    )
+    .await;
+
+    let r = send(&app, "GET", "/adapters/addon/tok/manifest.json", &[]).await;
+    assert_eq!(r.code, StatusCode::OK);
+    let m = r.json();
+    assert_eq!(m["behaviorHints"]["configurationRequired"], true);
+    assert_eq!(m["behaviorHints"]["configurable"], true);
+}
+
+#[tokio::test]
+async fn configure_page_lists_the_profiles_and_stores_the_pick() {
+    let (addr, _t) = newznab_server(RSS).await;
+    let app = build_app(&format!("http://{addr}/api"), TWO_PROFILES).await;
+
+    // CORS preflight, like the other adapter routes.
+    let r = send(
+        &app,
+        "OPTIONS",
+        "/adapters/addon/tok/configure/selection",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    assert_eq!(
+        r.headers.get(header::ACCESS_CONTROL_ALLOW_METHODS).unwrap(),
+        "GET, PUT, OPTIONS"
+    );
+
+    // Every configured profile is offered; nothing is picked yet.
+    let r = send(&app, "GET", "/adapters/addon/tok/configure/profiles", &[]).await;
+    assert_eq!(r.code, StatusCode::OK);
+    let body = r.json();
+    assert_eq!(body["selected"], Value::Null);
+    let profiles = body["profiles"].as_array().cloned().unwrap();
+    let tokens: Vec<&str> = profiles
+        .iter()
+        .map(|p| p["token"].as_str().unwrap())
+        .collect();
+    assert_eq!(tokens, ["tok", "other"]);
+    assert_eq!(profiles[1]["name"], "Other");
+    assert_eq!(profiles[1]["indexerNames"], serde_json::json!(["b"]));
+
+    // The pick is stored and read back.
+    let r = put_json(
+        &app,
+        "/adapters/addon/tok/configure/selection",
+        r#"{"token":"other"}"#,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["selected"], "other");
+    let r = send(&app, "GET", "/adapters/addon/tok/configure/profiles", &[]).await;
+    assert_eq!(r.json()["selected"], "other");
+
+    // An unknown profile is refused, and nothing changes.
+    let r = put_json(
+        &app,
+        "/adapters/addon/tok/configure/selection",
+        r#"{"token":"nope"}"#,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::BAD_REQUEST);
+    let r = send(&app, "GET", "/adapters/addon/tok/configure/profiles", &[]).await;
+    assert_eq!(r.json()["selected"], "other");
+
+    // Picking the addon's own profile drops the pick, and so does an empty body.
+    let r = put_json(
+        &app,
+        "/adapters/addon/tok/configure/selection",
+        r#"{"token":"tok"}"#,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK);
+    assert_eq!(r.json()["selected"], Value::Null);
+    let r = put_json(
+        &app,
+        "/adapters/addon/tok/configure/selection",
+        r#"{"token":"other"}"#,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK);
+    let r = put_json(&app, "/adapters/addon/tok/configure/selection", "{}").await;
+    assert_eq!(r.code, StatusCode::OK);
+    assert_eq!(r.json()["selected"], Value::Null);
+    let r = send(&app, "GET", "/adapters/addon/tok/configure/profiles", &[]).await;
+    assert_eq!(r.json()["selected"], Value::Null);
+
+    // Unknown addon tokens and profiles without the `addon` adapter are 404s.
+    let r = send(&app, "GET", "/adapters/addon/nope/configure/profiles", &[]).await;
+    assert_eq!(r.code, StatusCode::NOT_FOUND);
+    let r = put_json(
+        &app,
+        "/adapters/addon/nope/configure/selection",
+        r#"{"token":"other"}"#,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NOT_FOUND);
+    let newznab_only = build_app(
+        &format!("http://{addr}/api"),
+        r#"[{"token":"tok","name":"P","enabledAdapters":["newznab"]}]"#,
+    )
+    .await;
+    let r = send(
+        &newznab_only,
+        "GET",
+        "/adapters/addon/tok/configure/profiles",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_pick_decides_which_profile_searches_and_keeps_the_addon_token() {
+    let (first, first_targets) = newznab_server(RSS).await;
+    let (second, second_targets) = newznab_server(RSS).await;
+    let indexers = format!(
+        r#"[{{"name":"a","url":"http://{first}/api","apiKey":"k","enabled":true}},
+        {{"name":"b","url":"http://{second}/api","apiKey":"k","enabled":true}}]"#
+    );
+    let (app, state) = build_app_with_indexers(&indexers, TWO_PROFILES).await;
+
+    // Nothing configured: the installation searches with its own profile's indexer.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/catalog/movie/neodysk-tok/search=dune.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(first_targets.lock().unwrap().len(), 1);
+    assert!(second_targets.lock().unwrap().is_empty());
+
+    let r = put_json(
+        &app,
+        "/adapters/addon/tok/configure/selection",
+        r#"{"token":"other"}"#,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+
+    // The picked profile's indexers answer, and the addon token stays the token of what
+    // the search produces (play tokens, the NZB proxy and the failover order key on it).
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/catalog/movie/neodysk-tok/search=dune.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["metas"].as_array().unwrap().len(), 2);
+    assert_eq!(first_targets.lock().unwrap().len(), 1);
+    assert_eq!(second_targets.lock().unwrap().len(), 1);
+
+    let ct = tokio_util::sync::CancellationToken::new();
+    let outcome = state
+        .service
+        .search_text("tok", "movie", "search:dune", "dune", None, &ct, false)
+        .await
+        .expect("search runs");
+    assert_eq!(outcome.profile_token, "tok");
+    assert!(
+        !outcome.play_tokens.is_empty(),
+        "the search resolved releases"
+    );
+    assert_eq!(second_targets.lock().unwrap().len(), 2);
+    for token in &outcome.play_tokens {
+        let entry = state
+            .service
+            .cache()
+            .get(token)
+            .expect("play token resolves");
+        assert_eq!(entry.profile_token, "tok");
+    }
+
+    // A pick that names a profile removed since is ignored instead of breaking the addon.
+    state
+        .service
+        .selections()
+        .set("tok", Some("deleted"))
+        .await
+        .expect("store a stale pick");
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/catalog/movie/neodysk-tok/search=dune.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(second_targets.lock().unwrap().len(), 2);
+    assert_eq!(first_targets.lock().unwrap().len(), 2);
 }

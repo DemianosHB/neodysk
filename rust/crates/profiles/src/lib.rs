@@ -19,9 +19,11 @@ pub mod preferred;
 pub mod ratelimit;
 
 pub mod resolvers;
+pub mod selection;
 mod service;
 
 pub use resolvers::{ResolverConfig, Resolvers};
+pub use selection::AddonSelections;
 pub use service::{
     IsDeadHook, PreflightHook, SearchOutcome, SearchService, SearchSettings, WarmerHook,
 };

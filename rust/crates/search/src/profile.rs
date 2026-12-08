@@ -44,6 +44,10 @@ pub struct Profile {
     pub tv_fallback_min_results: u32,
     /// Legacy key; migrated by [`Profile::migrate_legacy`].
     pub query_fallback_min_results: Option<u32>,
+    /// Opt-in (#316): the Stremio addon asks for its `/configure` page while the user
+    /// installs it. Off means the manifest does not require the step, so installations
+    /// that predate the setting keep installing from the manifest URL alone.
+    pub require_addon_configuration: bool,
 }
 
 impl Default for Profile {
@@ -60,6 +64,7 @@ impl Default for Profile {
             movie_fallback_min_results: default_fallback_min_results(),
             tv_fallback_min_results: default_fallback_min_results(),
             query_fallback_min_results: None,
+            require_addon_configuration: false,
         }
     }
 }

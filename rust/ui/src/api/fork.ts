@@ -344,6 +344,7 @@ export type ForkDoc = {
       tvFallback: string;
       movieFallbackMinResults: number;
       tvFallbackMinResults: number;
+      requireAddonConfiguration: boolean;
     }[];
   };
   proxy: {
@@ -404,3 +405,34 @@ export type ForkDoc = {
     webhooks: import("./notifications").NotificationWebhook[];
   };
 };
+
+// --- The addon configure page (`/adapters/addon/{token}/configure`, #316) ---
+// The token in the addon URL is the credential, so these routes need no session and the
+// page works in the browser Stremio opens while installing the addon.
+
+export type ConfigureProfile = {
+  token: string;
+  name: string;
+  indexerNames: string[];
+};
+
+export type ConfigureData = {
+  /** The profile the installation searches with; `null` means its own profile. */
+  selected: string | null;
+  profiles: ConfigureProfile[];
+};
+
+export function configureProfiles(token: string): Promise<ConfigureData> {
+  return call<ConfigureData>(`/adapters/addon/${encodeURIComponent(token)}/configure/profiles`);
+}
+
+/** Stores the pick; `null` makes the installation search with its own profile again. */
+export function saveConfigureSelection(
+  token: string,
+  selected: string | null,
+): Promise<{ selected: string | null }> {
+  return call(`/adapters/addon/${encodeURIComponent(token)}/configure/selection`, {
+    method: "PUT",
+    body: JSON.stringify({ token: selected }),
+  });
+}

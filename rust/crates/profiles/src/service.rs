@@ -32,6 +32,7 @@ use crate::hits::{HitTracker, HitType};
 use crate::identity::{self, ExpectedIdentity};
 use crate::ratelimit::RateLimiter;
 use crate::resolvers::Resolvers;
+use crate::selection::AddonSelections;
 
 /// Newznab caps a single request at 100 results (v1 `SearchPageSize`).
 const SEARCH_PAGE_SIZE: usize = 100;
@@ -107,6 +108,8 @@ pub struct SearchService {
     rate_limiter: RateLimiter,
     hit_tracker: HitTracker,
     cache: ResolutionCache,
+    /// The profile each Stremio addon installation searches with (#316).
+    selections: AddonSelections,
     resolvers: Resolvers,
     is_dead: std::sync::RwLock<Option<IsDeadHook>>,
     on_preflight: std::sync::RwLock<Option<PreflightHook>>,
@@ -123,6 +126,7 @@ impl SearchService {
             rate_limiter: RateLimiter::new(),
             hit_tracker: HitTracker::new(),
             cache: ResolutionCache::new(),
+            selections: AddonSelections::new(),
             resolvers,
             is_dead: std::sync::RwLock::new(None),
             on_preflight: std::sync::RwLock::new(None),
@@ -188,20 +192,62 @@ impl SearchService {
         &self.cache
     }
 
-    /// Installs the database handle so the hit tracker and the play-token cache persist
-    /// (#63); `resolution_ttl` is the play-token retention window
-    /// (`play.resolution-cache-ttl-hours`).
-    pub fn install_db(&self, db: Db, resolution_ttl: Span) {
-        self.hit_tracker.set_db(db.clone());
-        self.cache.set_db(db, resolution_ttl);
+    /// The profile picks of the Stremio addon installations (#316).
+    #[must_use]
+    pub fn selections(&self) -> &AddonSelections {
+        &self.selections
     }
 
-    /// Loads the persisted API hits and play-token groups into memory after a restart
-    /// (#63). Returns `(hits loaded, groups loaded)`; failures are logged by the trackers.
-    pub async fn hydrate_persistence(&self) -> (usize, usize) {
+    /// Installs the database handle so the hit tracker, the play-token cache and the
+    /// addon profile picks persist (#63, #316); `resolution_ttl` is the play-token
+    /// retention window (`play.resolution-cache-ttl-hours`).
+    pub fn install_db(&self, db: Db, resolution_ttl: Span) {
+        self.hit_tracker.set_db(db.clone());
+        self.cache.set_db(db.clone(), resolution_ttl);
+        self.selections.set_db(db);
+    }
+
+    /// Loads the persisted API hits, play-token groups and addon profile picks into memory
+    /// after a restart (#63, #316). Returns `(hits loaded, groups loaded, selections
+    /// loaded)`; failures are logged by the trackers.
+    pub async fn hydrate_persistence(&self) -> (usize, usize, usize) {
         let hits = self.hit_tracker.hydrate().await;
         let groups = self.cache.hydrate(Timestamp::now()).await;
-        (hits, groups)
+        let tokens: Vec<String> = self
+            .settings
+            .read()
+            .await
+            .profiles
+            .profiles
+            .iter()
+            .map(|p| p.token.clone())
+            .collect();
+        let selections = self.selections.hydrate(&tokens).await;
+        (hits, groups, selections)
+    }
+
+    /// Every configured search profile, for the addon's configure page (#316).
+    pub async fn profiles(&self) -> Vec<Profile> {
+        self.settings.read().await.profiles.profiles.clone()
+    }
+
+    /// The profile whose indexers, ordering and fallbacks serve `profile` (#316): the pick
+    /// from the addon's configure page while that profile still exists, else `profile`
+    /// itself. The token of the addon installation stays the profile token of everything it
+    /// produces (play tokens, the NZB proxy, failover order), so only the search settings
+    /// come from the selected profile.
+    async fn serving_profile(&self, profile: Profile) -> Profile {
+        let Some(selected) = self.selections.get(&profile.token) else {
+            return profile;
+        };
+        let picked = self
+            .settings
+            .read()
+            .await
+            .profiles
+            .find_by_token(&selected)
+            .cloned();
+        picked.unwrap_or(profile)
     }
 
     #[must_use]
@@ -236,6 +282,7 @@ impl SearchService {
         let Some(profile) = self.get_profile(profile_token).await else {
             return false;
         };
+        let profile = self.serving_profile(profile).await;
         let indexer_cfg = self.settings.read().await.indexers.clone();
         let indexers = selected_indexers(&indexer_cfg, &profile);
         if indexers.is_empty() {
@@ -575,7 +622,7 @@ impl SearchService {
                 s.warden_hide_dead,
             )
         };
-        let profile = profile?;
+        let profile = self.serving_profile(profile?).await;
         let indexers = selected_indexers(&indexer_cfg, &profile);
         let global_proxy = indexer_cfg.proxy_url.clone();
         if indexers.is_empty() {
