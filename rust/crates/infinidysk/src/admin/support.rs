@@ -147,7 +147,7 @@ pub(super) async fn post_support_pack(
         }
     });
     let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
-    let file = format!("attachment; filename=\"infinidysk-support-{VERSION}-{stamp}.zip\"");
+    let file = format!("attachment; filename=\"neodysk-support-{VERSION}-{stamp}.zip\"");
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip".to_owned()),

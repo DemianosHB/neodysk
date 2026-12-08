@@ -132,7 +132,7 @@ function Start({ folder }: { folder: string }) {
           className="font-mono"
           {...notAPassword}
           // An example URL, the same in every language. i18next-instrument-ignore-next-line
-          placeholder="postgres://infinidysk:secret@db:5432/infinidysk"
+          placeholder="postgres://neodysk:secret@db:5432/neodysk"
           value={url}
           onChange={(e) => setUrl(e.target.value.trim())}
         />
