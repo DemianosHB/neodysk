@@ -58,8 +58,10 @@ jobs:
 
   lint:
     # fmt + clippy merged into one job: they share checkout and toolchain
-    # instead of paying for both twice.
+    # instead of paying for both twice. No sccache here: clippy-driver output
+    # cannot be cached by sccache, so RUSTC_WRAPPER would only add overhead.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,7 +82,13 @@ jobs:
   test:
     # The macOS leg stays dropped: the product ships as a Linux image only
     # (see rust/AGENTS.md) and upstream's own CI covers macOS.
+    # sccache shares compiler outputs across ALL jobs via the Actions cache
+    # (rust-cache is per-job), so deps compile once per push, not per job.
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,7 +101,7 @@ jobs:
           workspaces: rust
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest,sccache
       - name: cargo nextest run --workspace
         working-directory: rust
         run: cargo nextest run --workspace --locked
@@ -103,6 +111,7 @@ jobs:
     # PR wall-clock counts max(test, test-postgres), not the sum. Needs its own
     # rust-cache entry (default per-job key), like before.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:17
@@ -113,6 +122,8 @@ jobs:
           --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
     env:
       INFINIDYSK_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,6 +136,9 @@ jobs:
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-17
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: sccache
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
@@ -137,6 +151,7 @@ jobs:
 
   deny:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -147,10 +162,14 @@ jobs:
 
   build:
     # The binary embeds the built UI (rust-embed), so build rust/ui first, like rust/Dockerfile.
-    # On PRs a cargo check catches compile errors in a fraction of the release-build time;
-    # the full release build only runs on manual dispatch (the Docker workflow does the real
-    # release build on tags anyway).
+    # No cargo check on PRs: the lint job's clippy --workspace --all-targets already
+    # type-checks everything; the full release build runs on manual dispatch only (the
+    # Docker workflow does the real release build on tags anyway).
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,44 +186,15 @@ jobs:
       - name: Check the English i18n catalog
         working-directory: rust/ui
         run: npm run i18n
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: sccache
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-      - name: cargo check --workspace (pull requests)
-        if: github.event_name == 'pull_request'
-        working-directory: rust
-        run: cargo check --workspace --locked
-      - name: cargo build --release --locked (non-PR runs)
-        if: github.event_name != 'pull_request'
+      - name: cargo build --release --locked
         working-directory: rust
         run: cargo build --release --locked
-
-  fuzz-build:
-    # Builds the cargo-fuzz targets in rust/fuzz (a separate workspace built with
-    # nightly + sanitizers) so a target that no longer compiles fails the PR.
-    # Actual fuzzing runs nightly in .github/workflows/rust-fuzz.yml.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
-        working-directory: rust
-        run: rustup toolchain install
-      - name: cargo fmt --check (fuzz workspace)
-        working-directory: rust/fuzz
-        run: cargo fmt --check
-      - name: Install nightly with rust-src (cargo-fuzz rebuilds std with sanitizers)
-        run: rustup toolchain install nightly --component rust-src
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-fuzz
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust/fuzz
-      - name: cargo fuzz build (fuzz/Cargo.lock is committed)
-        working-directory: rust/fuzz
-        run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
