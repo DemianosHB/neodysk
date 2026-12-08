@@ -57,6 +57,8 @@ pub(crate) struct Opened {
     pub watch: Option<Arc<Watch>>,
     pub fences: crate::fence::Fences,
     pub failover: Option<watch::Receiver<Option<ItemId>>>,
+    /// Bulk work that must never take a permit or lane a player waits for (#473).
+    pub bulk: bool,
 }
 
 impl Opened {
@@ -86,6 +88,11 @@ impl Opened {
             self.trace.as_ref(),
             report.as_ref(),
         )?;
+        let reader = if self.bulk {
+            reader.with_bulk()
+        } else {
+            reader
+        };
         let reader = if let Some(version) = version {
             let scope = Arc::new((version.clone(), Arc::clone(meta)));
             let access: Access = Arc::new(move |id| {
