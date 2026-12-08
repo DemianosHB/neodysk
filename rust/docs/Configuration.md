@@ -62,7 +62,7 @@ Accounts have **roles** (Settings → Access): `admin` (full access, the default
 
 Media servers can use a dedicated **read-only WebDAV credential** (Settings → WebDAV): `webdav.read_only_user` / `webdav.read_only_password` (empty user = off). It may browse and stream but gets 403 on `PUT`/`DELETE`/`MKCOL`. env: `INFINIDYSK__WEBDAV__READ_ONLY_USER` / `INFINIDYSK__WEBDAV__READ_ONLY_PASSWORD`.
 
-On the mount, embedded subtitle tracks of MKV/WebM videos are exposed as virtual sibling files next to the video (`Movie.de.srt`, `Movie.en.forced.srt`), and sidecar sub files are served as the separate files they are — so Plex/Jellyfin/Infuse find subtitles during a library scan without downloading the video. Disable with `library.subtitles` (default on, env `INFINIDYSK__LIBRARY__SUBTITLES`).
+On the mount, embedded subtitle tracks of MKV/WebM videos are exposed as virtual sibling files next to the video (`Movie.de.srt`, `Movie.en.forced.srt`), and sidecar sub files are served as the separate files they are — so Plex/Jellyfin/Infuse find subtitles during a library scan without downloading the video. Disable with `library.subtitles` (default on, env `INFINIDYSK__LIBRARY__SUBTITLES`). An extracted track is stored under `performance.disk_cache_dir`/`subtitles` (about 100 KB per track, oldest dropped beyond 512 MB), so the first read of a track may answer `503` with `Retry-After` after 5 s while the rest of the video is demuxed in the background and every later read is instant, with a length, `Range` and `HEAD` support.
 
 ## Indexers
 
