@@ -20,8 +20,9 @@ http(s)://<neodysk-host>:3000/adapters/addon/<token>/manifest.json
 
 The manifest advertises:
 
-- id `nzbdav.profile.<token>`, resource `stream`, types `movie` and `series`
-- id prefixes `tt`, `tmdb`, `tvdb`, `kitsu`, `mal`, `anilist`
+- id `nzbdav.profile.<token>`, resources `stream`, `subtitles` and `catalog`, types `movie` and `series`
+- the catalog `neodysk-<token>` for both types, with the optional extras `search` and `skip` (§3f)
+- id prefixes `tt`, `tmdb`, `tvdb`, `kitsu`, `mal`, `anilist` and `search` (the catalog's own ids, §3f)
 - CORS enabled (`Access-Control-Allow-Origin: *`), so browser-based addon UIs can call it
 
 Relevant routes behind it:
@@ -29,7 +30,9 @@ Relevant routes behind it:
 | Route | Purpose |
 |---|---|
 | `GET /adapters/addon/<token>/manifest.json` | Addon manifest |
+| `GET /adapters/addon/<token>/catalog/{type}/neodysk-<token>/search=<query>.json` | Search the profile's indexers from inside the player (§3f) |
 | `GET /adapters/addon/<token>/stream/{type}/{id}.json` | Stream list for a movie/series id |
+| `GET /adapters/addon/<token>/subtitles/{type}/{id}.json` | Subtitle list for a movie/series id (§3e) |
 | `GET /adapters/addon/<token>/play/<nzbToken>.mkv` | Plays the chosen release as an on-demand stream |
 
 A parallel Newznab adapter for Prowlarr & friends lives at `/adapters/newznab/<token>/api`.
@@ -42,7 +45,7 @@ Add the manifest URL as a **custom addon** in the respective addon:
 - **Nuvio** / **Streamio**: in the addon's settings, add the manifest URL as a custom addon / custom source.
 - **Plain Stremio**: add the manifest URL directly as an addon URL.
 
-Once added, searching a movie or series in the addon returns neodysk streams; clicking one starts playback immediately via the play URL (`play.stream-mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first).
+Once added, searching a movie or series in the addon returns neodysk streams — either from another addon's metadata id or from neodysk's own catalog search (§3f); clicking one starts playback immediately via the play URL (`play.stream-mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first).
 
 ## 3a. What a stream entry carries (AIOStreams / Nuvio labels)
 
@@ -96,10 +99,30 @@ Play and stream URLs are built from `network.public_url` when set; when it is em
 
 The manifest also advertises the Stremio `subtitles` resource: `GET /adapters/addon/{token}/subtitles/{type}/{id}.json` lists the subtitle languages of every library release the content id resolves to — embedded text tracks of its MKV/WebM videos (found by the media analysis) plus sidecar `.srt`/`.ass`/`.ssa`/`.vtt` files in the release. Each entry carries `id`, `lang`, a `label` when the track has a title, and a `url` that streams the subtitle in its original format (`/view/content/…/<stem>.<lang>.srt`, signed with the WebDAV download key) — no video download needed. Like the stream resource, the route 404s for unknown tokens or when the `addon` adapter is disabled, and the installation stays a **custom addon**: the manifest URL is unchanged, it just offers one more resource. Serving can be switched off with `library.subtitles` (default on).
 
+## 3f. Searchable catalog (search from inside the player)
+
+The manifest also advertises Stremio's `catalog` resource (#318), so a Stremio- or Nuvio-based player can search your indexers directly instead of only resolving ids another addon produced:
+
+```
+GET /adapters/addon/<token>/catalog/{movie|series}/neodysk-<token>/search=<query>.json
+GET /adapters/addon/<token>/catalog/{movie|series}/neodysk-<token>/search=<query>&skip=<n>.json
+```
+
+- **One catalog per profile token** (`neodysk-<token>`), listing `movie` and `series`. The manifest declares both with the optional extras `search` and `skip`, which is what makes the addon appear in the player's search.
+- **`search`** runs the profile's indexers with the typed term: `t=movie&q=<query>&cat=2000` for movies, `t=tvsearch&q=<query>&cat=5000` for series. The usual profile settings apply — indexer selection, quality sort, preferred audio, exclude patterns, hit limits and rate limits.
+- **`skip`** pages through the results. The list depth is the same shortlist the stream route sees (`search.*`-Settings), so there is no separate paging cursor.
+- **A request without `search` returns an empty list.** The catalog has no content of its own; it only answers a search.
+- **Each tile is one release**, named after the release, with size, parsed quality, age and indexer as its description, and deduplicated by title so a release every indexer lists shows up once.
+- **The meta id carries the query** (`search:<query>`, plus `|1`, `|2`, … to keep the tiles of one search apart; `<query>` is percent-escaped). Clicking a tile therefore lands on `/stream/{type}/search:<query>.json`, which the stream route answers with a free-text search instead of an `imdbid` lookup — no server-side session is needed. For series the player appends the season/episode (`search:<query>:2:7`), which targets the episode query.
+- **No preflight on the catalog.** Listing results costs the indexer queries the shortlist needs (one page per indexer, more only until the configured depth is reached) and nothing else; the preflight that marks a release `Verified` starts with the play URL a click produces.
+
+Searching inside a player this way shows release names, not titles: the tiles are the releases neodysk found, so a click is one step away from playback. For title-level browsing keep using the catalog of a metadata addon and let this addon answer the `stream` requests.
+
 ## 4. Authentication and troubleshooting
 
 The adapter routes accept a UI session, the admin API key, or a SAB-style `?apikey=` query parameter / `X-Api-Key` header matching `sab.api_key` or `auth.api_key`. The profile token in the URL is the practical protection — treat the manifest URL like a password and do not post it publicly.
 
 - **404 on the manifest**: unknown token, or the `addon` adapter is disabled for that profile (`enabledAdapters`).
 - **No streams for an id**: check that the profile's indexers are enabled and return results for the title (see the search on the Search page), and that the id type is one of the supported prefixes.
+- **Empty catalog search**: the search runs the profile's indexers, so an empty result means the indexers have nothing under that term (and the search on the Search page is empty too). Check the indexer hit limits and the profile's indexer selection as well.
 - **Playback stalls**: watch the read trace on the Overview/System pages; the Watchdog log lists each play attempt and its outcome.

@@ -5,6 +5,10 @@
 //! - `GET /adapters/newznab/{token}/api` — Newznab adapter for a profile (token-scoped, public).
 //! - `GET|OPTIONS /adapters/addon/{token}/manifest.json` — Stremio-style addon manifest
 //!   (token-scoped, public, CORS).
+//! - `GET|OPTIONS /adapters/addon/{token}/catalog/{type}/{id}.json` — Stremio `catalog`
+//!   resource (#318): search the profile's indexers from inside the player. Each meta id
+//!   carries its query (`search:{query}`), so a click resolves in the stream route with no
+//!   server-side session.
 //! - `GET /api/search/{token}/nzb/{playToken}.nzb` — NZB proxy (v1 `NzbProxyController`).
 //! - `GET|OPTIONS /api/search/{token}/lookup` — JSON search (v1 `JsonSearchController`).
 //! - `POST|OPTIONS /adapters/addon/{token}/failover_order` — reported stream order
@@ -23,18 +27,20 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use jiff::Timestamp;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use infinidysk_indexer::NewznabClient;
 use infinidysk_indexer::models::IndexerConfig;
 use infinidysk_profiles::SearchService;
+use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::filename;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
 use infinidysk_search::profile::Profile;
 
-use crate::{ForkContext, NzbFetchError, NzbFetchRequest, VerdictDto as Verdict};
+use crate::{ForkContext, NzbFetchError, NzbFetchRequest, VerdictDto as Verdict, play};
 
 /// Shared state for the search routes. Config/auth/NZB-fetch access goes through the
 /// [`ForkContext`] seam; the service and the preferred-order store are shared handles.
@@ -83,6 +89,12 @@ pub fn router(state: Arc<Search>) -> Router {
         .route(
             "/adapters/addon/{token}/manifest.json",
             get(manifest).options(manifest_options),
+        )
+        // Same shape as the stream route: no static suffix on a parameter segment, so the
+        // `.json` suffix and the `{id}/{extra}` split are checked in the handler.
+        .route(
+            "/adapters/addon/{token}/catalog/{type}/{*file}",
+            get(catalog).options(catalog_options),
         )
         // axum allows no static suffix on a parameter segment, so the `.nzb` suffix is
         // matched via a wildcard and checked in the handler (v1 route: `{playToken}.nzb`).
@@ -729,8 +741,27 @@ struct AddonManifest {
     logo: String,
     resources: Vec<String>,
     types: Vec<String>,
+    catalogs: Vec<ManifestCatalog>,
     id_prefixes: Vec<String>,
     behavior_hints: BehaviorHints,
+}
+
+/// Stremio catalog descriptor (#318). `extra` is what makes the catalog searchable from
+/// inside the player: `search` carries the query and `skip` pages through the results.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestCatalog {
+    r#type: String,
+    id: String,
+    name: String,
+    extra: Vec<ManifestExtra>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestExtra {
+    name: String,
+    is_required: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -780,26 +811,264 @@ async fn manifest(State(state): State<Arc<Search>>, Path(token): Path<String>) -
     } else {
         profile.name.clone()
     };
+    let catalogs = ["movie", "series"]
+        .iter()
+        .map(|catalog_type| ManifestCatalog {
+            r#type: (*catalog_type).to_owned(),
+            id: catalog_id(&token),
+            name: format!("{name} search"),
+            extra: ["search", "skip"]
+                .iter()
+                .map(|extra| ManifestExtra {
+                    name: (*extra).to_owned(),
+                    is_required: false,
+                })
+                .collect(),
+        })
+        .collect();
     let manifest = AddonManifest {
         id: format!("nzbdav.profile.{token}"),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         name,
-        description:
-            "Playable Usenet streams from this InfiniDysk Search Profile's configured indexers."
-                .to_owned(),
+        description: "Playable Usenet streams and a searchable catalog from this InfiniDysk \
+                      Search Profile's configured indexers."
+            .to_owned(),
         logo: ADDON_LOGO.to_owned(),
-        resources: vec!["stream".to_owned(), "subtitles".to_owned()],
+        resources: vec![
+            "stream".to_owned(),
+            "subtitles".to_owned(),
+            "catalog".to_owned(),
+        ],
         types: vec!["movie".to_owned(), "series".to_owned()],
-        id_prefixes: ["tt", "tmdb", "tvdb", "kitsu", "mal", "anilist"]
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
+        catalogs,
+        // `search` is the meta id prefix of a catalog hit (#318); without it a client
+        // never asks the stream route for the ids the catalog hands out.
+        id_prefixes: [
+            "tt",
+            "tmdb",
+            "tvdb",
+            "kitsu",
+            "mal",
+            "anilist",
+            CATALOG_ID_PREFIX,
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect(),
         behavior_hints: BehaviorHints {
             configurable: false,
             configuration_required: false,
         },
     };
     cors_headers(Json(manifest).into_response())
+}
+
+// --- GET|OPTIONS /adapters/addon/{token}/catalog/{type}/{id}[/{extra}].json (#318) ---
+
+/// Meta id prefix of a catalog hit (#318). The id also carries the search query, and the
+/// manifest lists this prefix in `idPrefixes`, so a client asks the stream route for the
+/// ids the catalog hands out.
+pub const CATALOG_ID_PREFIX: &str = "search";
+
+/// Everything but RFC 3986's unreserved characters is escaped, so an encoded query carries
+/// no `:`, `|` or `/`: the meta id stays one URL path segment, and the `:{season}:{episode}`
+/// suffix Stremio appends to series ids stays unambiguous.
+const CATALOG_QUERY_ESCAPE: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+/// The catalog id of one profile: one catalog per token serves both types, so a client
+/// keeps them apart by type (design of #318).
+fn catalog_id(token: &str) -> String {
+    format!("neodysk-{token}")
+}
+
+/// The Stremio id of a catalog tile: `search:{escaped query}`, plus `|{tile}` for every
+/// tile after the first, so the tiles of one search keep distinct ids. The stream route
+/// reads only the query.
+#[must_use]
+pub fn catalog_meta_id(query: &str, tile: usize) -> String {
+    let escaped = utf8_percent_encode(query.trim(), CATALOG_QUERY_ESCAPE);
+    if tile == 0 {
+        format!("{CATALOG_ID_PREFIX}:{escaped}")
+    } else {
+        format!("{CATALOG_ID_PREFIX}:{escaped}|{tile}")
+    }
+}
+
+/// A clicked catalog tile: the query it was built from and the season/episode Stremio
+/// appends to series ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogHit {
+    pub query: String,
+    pub episode: Option<(i32, i32)>,
+}
+
+/// Parses a catalog meta id (#318). `None` means the id is an external content id, which
+/// the stream route resolves with `search_by_imdb` as before.
+#[must_use]
+pub fn parse_catalog_id(id: &str) -> Option<CatalogHit> {
+    let rest = id.strip_prefix(CATALOG_ID_PREFIX)?.strip_prefix(':')?;
+    let (rest, episode) = strip_episode_suffix(rest);
+    let rest = strip_tile_suffix(rest);
+    let query = percent_decode_str(rest)
+        .decode_utf8_lossy()
+        .trim()
+        .to_owned();
+    if query.is_empty() {
+        return None;
+    }
+    Some(CatalogHit { query, episode })
+}
+
+/// Strips Stremio's `:{season}:{episode}` suffix. A `:` inside a query is escaped, so two
+/// trailing integers are always that suffix.
+fn strip_episode_suffix(rest: &str) -> (&str, Option<(i32, i32)>) {
+    let Some((head, episode)) = rest.rsplit_once(':') else {
+        return (rest, None);
+    };
+    let Some((head, season)) = head.rsplit_once(':') else {
+        return (rest, None);
+    };
+    match (season.parse::<i32>(), episode.parse::<i32>()) {
+        (Ok(season), Ok(episode)) => (head, Some((season, episode))),
+        _ => (rest, None),
+    }
+}
+
+/// Strips the `|{tile}` discriminator [`catalog_meta_id`] adds.
+fn strip_tile_suffix(rest: &str) -> &str {
+    match rest.rsplit_once('|') {
+        Some((head, tile)) if !tile.is_empty() && tile.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => rest,
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogResponse {
+    metas: Vec<CatalogMeta>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogMeta {
+    id: String,
+    r#type: String,
+    name: String,
+    poster: String,
+    poster_shape: &'static str,
+    description: String,
+}
+
+async fn catalog_options() -> Response {
+    cors_headers(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Stremio's `catalog` resource (#318): the profile's indexers, searchable from inside the
+/// player. `search` runs the query, `skip` pages through the releases. A request without a
+/// query lists nothing, because browsing a catalog that has no content of its own would
+/// mean searching the indexers without a term.
+async fn catalog(
+    State(state): State<Arc<Search>>,
+    Path((token, r#type, file)): Path<(String, String, String)>,
+) -> Response {
+    let Some(path) = file.strip_suffix(".json") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // A client appends the extras to the catalog id: `{id}` or `{id}/{key}={value}&…`.
+    let (id, extras) = path
+        .split_once('/')
+        .map_or((path, ""), |(id, extras)| (id, extras));
+    state.sync_settings().await;
+    if state.service.get_profile(&token).await.is_none()
+        || !state.service.is_adapter_enabled(&token, "addon").await
+        || id != catalog_id(&token)
+        || !matches!(r#type.as_str(), "movie" | "series")
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let extras = parse_extras(extras);
+    let skip = extras
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("skip"))
+        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let Some(query) = extras
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("search"))
+        .map(|(_, value)| value.trim())
+        .filter(|query| !query.is_empty())
+    else {
+        return cors_headers(Json(CatalogResponse { metas: Vec::new() }).into_response());
+    };
+
+    let ct = CancellationToken::new();
+    // The catalog only lists releases, so it does not start a preflight; the play URL a
+    // click produces does.
+    let meta_id = catalog_meta_id(query, 0);
+    let Some(result) = state
+        .service
+        .search_text(&token, &r#type, &meta_id, query, None, &ct, false)
+        .await
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let metas: Vec<CatalogMeta> = distinct_titles(result.candidates)
+        .into_iter()
+        .enumerate()
+        .map(|(tile, candidate)| CatalogMeta {
+            id: catalog_meta_id(query, tile),
+            r#type: r#type.clone(),
+            name: candidate.title.clone(),
+            poster: ADDON_LOGO.to_owned(),
+            poster_shape: "regular",
+            description: catalog_description(&candidate),
+        })
+        .skip(skip)
+        .collect();
+    cors_headers(Json(CatalogResponse { metas }).into_response())
+}
+
+/// Splits Stremio's catalog extras (`key=value&key=value`); a client may omit any of them.
+fn parse_extras(raw: &str) -> Vec<(String, String)> {
+    raw.split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+/// One tile per distinct release title: a release every indexer lists is one result, in
+/// the profile's quality order.
+fn distinct_titles(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let mut seen = std::collections::HashSet::new();
+    candidates
+        .into_iter()
+        .filter(|candidate| seen.insert(candidate.title.to_lowercase()))
+        .collect()
+}
+
+/// The second line of a catalog tile: size, parsed quality, age and the indexer.
+fn catalog_description(candidate: &Candidate) -> String {
+    let indexer = candidate
+        .source_indexer_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&candidate.indexer_name);
+    let mut parts = vec![format!("💾 {}", play::format_bytes(candidate.size))];
+    if let Some(quality) = play::quality_label(&candidate.title) {
+        parts.push(quality);
+    }
+    if let Some(posted) = candidate.posted {
+        parts.push(format!(
+            "📅 {}",
+            play::format_age(Timestamp::now() - posted)
+        ));
+    }
+    parts.push(format!("🌐 {indexer}"));
+    parts.join(" | ")
 }
 
 // --- GET /api/search/{token}/nzb/{playToken}.nzb (v1 NzbProxyController) ---
@@ -1198,6 +1467,48 @@ mod tests {
         "/adapters/addon/tok/stream/movie/tt123.json"
             .parse()
             .unwrap()
+    }
+
+    #[test]
+    fn catalog_meta_ids_round_trip_to_their_query() {
+        // A space, a colon and a pipe in the query survive the id, and the two characters
+        // the id format itself uses stay escaped — that is what keeps the `:season:episode`
+        // suffix and the `|tile` discriminator unambiguous.
+        let query = "Star Trek: Discovery | 4K";
+        let id = catalog_meta_id(query, 0);
+        assert_eq!(id, "search:Star%20Trek%3A%20Discovery%20%7C%204K");
+        let hit = parse_catalog_id(&id).unwrap();
+        assert_eq!(hit.query, query);
+        assert_eq!(hit.episode, None);
+
+        // A tile after the first carries its discriminator; the stream route reads only
+        // the query.
+        let tile = catalog_meta_id(query, 3);
+        assert_eq!(tile, format!("{id}|3"));
+        assert_eq!(parse_catalog_id(&tile).unwrap().query, query);
+
+        // Stremio appends the season/episode to series ids.
+        let hit = parse_catalog_id(&format!("{tile}:2:07")).unwrap();
+        assert_eq!(hit.query, query);
+        assert_eq!(hit.episode, Some((2, 7)));
+    }
+
+    #[test]
+    fn parse_catalog_id_leaves_external_ids_alone() {
+        assert!(parse_catalog_id("tt0133093").is_none());
+        assert!(parse_catalog_id("tmdb:603").is_none());
+        assert!(parse_catalog_id("search").is_none());
+        assert!(
+            parse_catalog_id("search:").is_none(),
+            "an empty query is not a catalog hit"
+        );
+        // A single trailing integer is part of the query, not an episode suffix.
+        assert_eq!(
+            parse_catalog_id("search:Blade%20Runner:2049")
+                .unwrap()
+                .query,
+            "Blade Runner:2049"
+        );
     }
 
     #[test]

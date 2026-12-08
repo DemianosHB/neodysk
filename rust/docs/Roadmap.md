@@ -9,7 +9,7 @@ Community feature research (December 2026): we analyzed the fork and upstream is
 | 1 | Stream metadata + availability badge (debrid-like stream labels in AIOStreams/Nuvio) | [neodysk#314](https://github.com/DemianosHB/neodysk/issues/314) | 5 | 3 |
 | 2 | Mobile/Android TV playback hardening (Range/206, idle timeout, play.base_url, per-session diagnostics) | [neodysk#193](https://github.com/DemianosHB/neodysk/issues/193) (existing) | 5 | 4 |
 | 3 | nzbUrl dual-mode streams for clients with a native NNTP engine | [neodysk#315](https://github.com/DemianosHB/neodysk/issues/315) | 4 | 4 — the `nzbUrl` variant ships (`play.emit-nzb-url`); `servers` needs an NNTP relay here, because a scoped token cannot be resolved by the player |
-| 4 | Searchable catalog in the addon manifest (search from inside the player) | [neodysk#318](https://github.com/DemianosHB/neodysk/issues/318) | 4 | 3 |
+| 4 | Searchable catalog in the addon manifest (search from inside the player) | [neodysk#318](https://github.com/DemianosHB/neodysk/issues/318) | 4 | 3 — done: the `catalog` resource (`neodysk-<token>`, extras `search`/`skip`) hands out metas whose `search:<query>` ids the stream route resolves |
 | 5 | `/configure` page + `configurationRequired` in the addon install flow | [neodysk#316](https://github.com/DemianosHB/neodysk/issues/316) | 3 | 1 — quick win |
 | 6 | Stremio `subtitles` resource from embedded/sidecar subs | [neodysk#317](https://github.com/DemianosHB/neodysk/issues/317) | 3 | 3 — depends on [neodysk#192](https://github.com/DemianosHB/neodysk/issues/192) |
 

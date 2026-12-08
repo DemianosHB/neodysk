@@ -326,12 +326,7 @@ async fn stream(
         return StatusCode::NOT_FOUND.into_response();
     }
     let ct = CancellationToken::new();
-    let Some(result) = state
-        .search
-        .service
-        .search_by_imdb(&token, &r#type, &id, &ct, None, false, true)
-        .await
-    else {
+    let Some(result) = stream_outcome(&state, &token, &r#type, &id, &ct).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let settings = state.view().await;
@@ -370,6 +365,34 @@ async fn stream(
         })
         .collect();
     search::cors_headers(Json(StreamResponse { streams }).into_response())
+}
+
+/// The search outcome behind an addon content id: a catalog tile's `search:` id (#318) is
+/// the free-text query it was built from, every other id an external one (v1
+/// `SearchByImdbAsync`).
+async fn stream_outcome(
+    state: &Play,
+    token: &str,
+    r#type: &str,
+    id: &str,
+    ct: &CancellationToken,
+) -> Option<infinidysk_profiles::SearchOutcome> {
+    if let Some(hit) = search::parse_catalog_id(id) {
+        // The `|{tile}` discriminator is cosmetic. The query's own id is the content
+        // group, so the catalog listing and every stream request for it share one group
+        // (play-job reuse, failover order).
+        let group_id = search::catalog_meta_id(&hit.query, 0);
+        return state
+            .search
+            .service
+            .search_text(token, r#type, &group_id, &hit.query, hit.episode, ct, true)
+            .await;
+    }
+    state
+        .search
+        .service
+        .search_by_imdb(token, r#type, id, ct, None, false, true)
+        .await
 }
 
 // --- GET|OPTIONS /adapters/addon/{token}/subtitles/{type}/{id}.json (Stremio subtitles resource, #317) ---
@@ -707,7 +730,7 @@ fn build_description(
 }
 
 /// v1 `ProfileAddonFactory.FormatBytes`.
-fn format_bytes(bytes: i64) -> String {
+pub(crate) fn format_bytes(bytes: i64) -> String {
     if bytes <= 0 {
         return "?".to_owned();
     }
@@ -732,7 +755,7 @@ fn format_bytes(bytes: i64) -> String {
 }
 
 /// v1 `ProfileAddonFactory.FormatAge` (coarse units).
-fn format_age(age: jiff::SignedDuration) -> String {
+pub(crate) fn format_age(age: jiff::SignedDuration) -> String {
     let secs = age.as_secs();
     let days = secs / 86_400;
     if days >= 365 {
@@ -3034,7 +3057,7 @@ fn nzb_stream_details(nzb_bytes: &[u8]) -> Option<NzbStreamDetails> {
 }
 
 /// Short quality label parsed from the release name (#314), e.g. `1080p WEB-DL`.
-fn quality_label(title: &str) -> Option<String> {
+pub(crate) fn quality_label(title: &str) -> Option<String> {
     let q = quality::parse(Some(title));
     let resolution = match q.resolution {
         quality::RESOLUTION_4320 => Some("8K"),
