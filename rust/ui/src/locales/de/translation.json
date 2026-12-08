@@ -421,6 +421,11 @@
       "no_mount_path": "Kein stabiler Mount-Pfad; Symlinks in der Bibliothek können nicht hierauf zeigen.",
       "not_checked": "Noch nicht geprüft.",
       "nzb": "NZB",
+      "pin": "Auf Platte anheften",
+      "pinned": "Angeheftet",
+      "pinned_no": "Nein",
+      "pinned_to_disk": "Auf Platte angeheftet",
+      "pinned_yes": "Ja, bleibt auf der Platte",
       "reanalyze": "Erneut analysieren",
       "recheck": "Erneut prüfen",
       "repair": "Über Arr reparieren",
@@ -431,7 +436,8 @@
       "segments_parts_one": "{{segments, number}} in {{count, number}} Teil",
       "segments_parts_other": "{{segments, number}} in {{count, number}} Teilen",
       "size": "Größe",
-      "title": "Dateidetails"
+      "title": "Dateidetails",
+      "unpin": "Von der Platte lösen"
     },
     "empty": {
       "description": "Dateien erscheinen hier, sobald ein Download importiert wurde.",
@@ -501,6 +507,10 @@
       "subtitles_one": "{{count, number}} Untertitel",
       "subtitles_other": "{{count, number}} Untertitel",
       "title": "Medien"
+    },
+    "pin": {
+      "pinned": "Angeheftet; wird in den Platten-Cache vorgeladen",
+      "unpinned": "Gelöst; die zwischengespeicherten Teile können wieder verdrängt werden"
     },
     "reads": {
       "first_byte": "erstes Byte im Stream, Median {{time}}",
@@ -582,6 +592,8 @@
       "unchecked": "Info zu „Ungeprüft“"
     },
     "attention": {
+      "count_one": "{{count, number}} Datei",
+      "count_other": "{{count, number}} Dateien",
       "gave_up": "Die automatische Reparatur hat bei diesen Dateien aufgegeben.",
       "in_progress_one": "{{count, number}} Datei wartet auf eine erneute Prüfung oder einen Ersatz.",
       "in_progress_other": "{{count, number}} Dateien warten auf eine erneute Prüfung oder einen Ersatz.",
@@ -766,6 +778,23 @@
       "deleted": "Gelöscht",
       "replaced": "Ersetzt",
       "replacement_requested": "Ersatz angefordert"
+    },
+    "scan": {
+      "cancelled": "Abgebrochen",
+      "description": "Prüft die Artikel jeder Datei bei deinen Anbietern: kleine STAT-Anfragen plus Stichproben am Anfang, in der Mitte und am Ende des Inhalts, nie ein vollständiger Download. Die Ergebnisse erscheinen unten im Verlauf.",
+      "done": "Abgeschlossen",
+      "failed": "Fehlgeschlagen",
+      "progress": "{{done}} von {{total}} Dateien · {{articles}} Artikel geprüft · {{size}} gelesen",
+      "progress_label": "Fortschritt des Bibliotheks-Scans",
+      "start": "Bibliothek scannen",
+      "stop": "Scan stoppen",
+      "summary": "{{available}} verfügbar, {{damaged}} mit fehlenden Artikeln, {{inconclusive}} ohne Ergebnis",
+      "summary_skipped": "{{available}} verfügbar, {{damaged}} mit fehlenden Artikeln, {{inconclusive}} ohne Ergebnis, {{skipped}} übersprungen",
+      "title": "Bibliotheks-Scan",
+      "toast": {
+        "started": "Bibliotheks-Scan gestartet",
+        "stopped": "Bibliotheks-Scan gestoppt"
+      }
     },
     "schedule": {
       "due": "Fällig",
