@@ -1851,46 +1851,6 @@ async fn stream_native_variant_can_pass_the_indexer_url_through() {
     assert_eq!(streams[3]["nzbUrl"], "http://nzb.example/dune84.nzb");
 }
 
-/// The `nzbUrl` variant's server source works for a Stremio-only profile: the NZB route is
-/// part of the addon adapter's surface too (#315).
-#[tokio::test]
-async fn native_nzb_url_serves_the_nzb_for_an_addon_only_profile() {
-    let (indexer, _t) =
-        http_server(200, Box::leak(nzb_xml_par2_and_video().into_boxed_str())).await;
-    let (app, play, _db) = build_app(
-        &format!("http://{indexer}/api"),
-        r#"[{"token":"tok","name":"P","enabledAdapters":["addon"]}]"#,
-        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
-    )
-    .await;
-    let tokens = play.search.service.cache().add_group(
-        vec![candidate(
-            "<release-name>",
-            &format!("http://{indexer}/rel315.nzb"),
-            1000,
-        )],
-        "movie",
-        "tok",
-        "tt315",
-        Timestamp::now(),
-    );
-
-    let r = send(
-        &app,
-        "GET",
-        &format!("/api/search/tok/nzb/{}.nzb", tokens[0]),
-        &[],
-    )
-    .await;
-    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
-    assert_eq!(r.text(), nzb_xml_par2_and_video());
-
-    // An expired play token stays a 404 with the v1 message.
-    let r = send(&app, "GET", "/api/search/tok/nzb/deadbeefdeadbeef.nzb", &[]).await;
-    assert_eq!(r.code, StatusCode::NOT_FOUND);
-    assert_eq!(r.text(), "Link expired. Re-search to refresh.");
-}
-
 #[tokio::test]
 async fn stream_urls_use_play_base_url_only_when_public_url_is_empty() {
     let (addr, _t) = http_server(200, RSS).await;

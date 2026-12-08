@@ -444,6 +444,54 @@ async fn first_play_token(app: &Router) -> String {
     rest[..end].to_owned()
 }
 
+/// A Stremio-only profile can fetch the NZB that its own `nzbUrl` stream variant points at
+/// (#315): the play listing builds `/api/search/<token>/nzb/<playToken>.nzb`, and the route
+/// answers for the `addon` adapter too, not only for `json`/`newznab`.
+#[tokio::test]
+async fn nzb_proxy_answers_for_an_addon_only_profile() {
+    let (addr, _t) = nzb_server(rss_pointing_at, NZB_BODY).await;
+    let (app, state) = build_app_with_state(
+        &format!("http://{addr}/api"),
+        r#"[{"token":"tok","name":"P","enabledAdapters":["addon"]}]"#,
+    )
+    .await;
+
+    let tokens = state.service.cache().add_group(
+        vec![infinidysk_profiles::cache::Candidate {
+            indexer_name: "a".into(),
+            indexer_user_agent: "ua".into(),
+            nzb_url: format!("http://{addr}/get/dune.nzb"),
+            title: "<release-name>".into(),
+            size: 1000,
+            posted: None,
+            usenet_date: None,
+            poster: None,
+            grabs: None,
+            password: None,
+            proxy_url: None,
+            source_indexer_name: None,
+            language: None,
+            subs: None,
+            info_hash: None,
+            verified_available: false,
+        }],
+        "movie",
+        "tok",
+        "tt315",
+        jiff::Timestamp::now(),
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/nzb/{}.nzb", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.text(), NZB_BODY);
+}
+
 #[tokio::test]
 async fn nzb_proxy_serves_the_source_nzb_as_attachment_and_expires_tokens() {
     let (addr, targets) = nzb_server(rss_pointing_at, NZB_BODY).await;
