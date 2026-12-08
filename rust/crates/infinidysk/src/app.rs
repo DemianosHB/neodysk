@@ -697,8 +697,11 @@ pub async fn serve(
         db.clone(),
         Span::new().hours(i64::from(settings.play.resolution_cache_ttl_hours())),
     );
-    let (hits, groups) = search_service.hydrate_persistence().await;
-    info!(hits, groups, "hydrated persisted search state after start");
+    let (hits, groups, selections) = search_service.hydrate_persistence().await;
+    info!(
+        hits,
+        groups, selections, "hydrated persisted search state after start"
+    );
     let sab = Sab::new(
         Arc::clone(&queue),
         Arc::clone(&config),

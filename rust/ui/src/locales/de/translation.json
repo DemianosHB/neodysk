@@ -2683,9 +2683,12 @@
         "name": "Name",
         "profile_name": "Profilname",
         "quality_sort": "Qualitätssortierung",
-        "quality_sort_hint": "Opt-in. Die Auflösung steht immer über der Quelle."
+        "quality_sort_hint": "Opt-in. Die Auflösung steht immer über der Quelle.",
+        "require_addon_configuration": "Beim Installieren nach der Konfiguration fragen",
+        "require_addon_configuration_hint": "Stremio zeigt beim Installieren des Addons dessen Konfigurationsseite, sodass das Suchprofil dort gewählt wird, statt eine Addon-URL zu kopieren."
       },
       "group": {
+        "addon": "Stremio-Addon",
         "basics": "Grundlagen",
         "fallback": "Abfrage-Fallback",
         "ordering": "Sortierung der Ergebnisse"

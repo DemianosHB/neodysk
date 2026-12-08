@@ -4598,6 +4598,13 @@ export interface components {
              * @default null
              */
             queryFallbackMinResults: number | null;
+            /**
+             * @description Opt-in (#316): the Stremio addon asks for its `/configure` page while the user
+             *     installs it. Off means the manifest does not require the step, so installations
+             *     that predate the setting keep installing from the manifest URL alone.
+             * @default false
+             */
+            requireAddonConfiguration: boolean;
             /** @default  */
             token: string;
             /** @default Off */

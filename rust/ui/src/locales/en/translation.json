@@ -1,4 +1,24 @@
 {
+  "addon_configure": {
+    "all_indexers": "All enabled indexers",
+    "copied": "Addon URL copied",
+    "copy_failed": "The addon URL could not be copied",
+    "copy_manifest": "Copy the addon URL",
+    "description": "Choose the search profile this addon searches with",
+    "empty": "No search profiles yet. Add one under Settings \u2192 Profiles.",
+    "failed": "The profiles could not be loaded",
+    "indexers": "Indexers: {{indexers}}",
+    "legend": "Search profile",
+    "loading": "Loading profiles…",
+    "own_profile": "This addon's own profile",
+    "save": "Save choice",
+    "saved": "Choice saved",
+    "saved_hint": "Stremio searches with this profile from now on",
+    "saving": "Saving choice…",
+    "tab": "Configure addon",
+    "title": "Configure addon",
+    "unnamed": "Unnamed profile"
+  },
   "arr": {
     "add": "Add Arr instance",
     "checked": "· checked {{when}}",
@@ -2546,9 +2566,12 @@
         "name": "Name",
         "profile_name": "Profile name",
         "quality_sort": "Quality sort",
-        "quality_sort_hint": "Opt-in. Resolution always ranks above source."
+        "quality_sort_hint": "Opt-in. Resolution always ranks above source.",
+        "require_addon_configuration": "Ask for configuration when installing",
+        "require_addon_configuration_hint": "Stremio shows this addon's configure page while the addon is installed, so the search profile can be picked there instead of copying an addon URL."
       },
       "group": {
+        "addon": "Stremio addon",
         "basics": "Basics",
         "fallback": "Query fallback",
         "ordering": "Result ordering"

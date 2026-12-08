@@ -456,6 +456,19 @@ function ProfileSheet({
         {fallback("movie")}
         {fallback("tv")}
       </FieldGroup>
+      <FieldGroup title={t("settings.profiles.group.addon")}>
+        <Field
+          id="prof-edit-addon-configure"
+          label={t("settings.profiles.field.require_addon_configuration")}
+          hint={t("settings.profiles.field.require_addon_configuration_hint")}
+        >
+          <Switch
+            id="prof-edit-addon-configure"
+            checked={draft.requireAddonConfiguration}
+            onCheckedChange={(on) => set({ requireAddonConfiguration: on })}
+          />
+        </Field>
+      </FieldGroup>
     </EditorSheet>
   );
 }
@@ -494,6 +507,7 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
         tvFallback: "Off",
         movieFallbackMinResults: 3,
         tvFallbackMinResults: 3,
+        requireAddonConfiguration: false,
       },
     ]);
     setName("");

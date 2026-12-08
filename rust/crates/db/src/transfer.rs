@@ -87,6 +87,8 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     // v1-fork #63 (migration 0020): persisted search hits and play-token groups.
     ("indexer_api_hits", Key::One("id")),
     ("nzb_resolution_groups", Key::One("id")),
+    // #316: the profile each Stremio addon installation searches with (migration 0033).
+    ("addon_profile_selections", Key::One("profile_token")),
     // Outbound notification delivery status (migration 0022).
     ("notification_deliveries", Key::One("webhook_id")),
     ("unlinked_files", Key::One("item_id")),

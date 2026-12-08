@@ -871,6 +871,7 @@ Sign-in, first-run setup and the upgrade-failed screen sit outside the app shell
 - The title stays the same across states; loading, error and success render inside the same card.
 - Field errors under the field; a failed submission below the action with the input kept, focus returned to the field to fix, and API errors rewritten as "what failed, then the fix"; a blocked state as an `Alert` in the card.
 - Username fields turn off autocapitalize, autocorrect and spellcheck; usernames are case-sensitive.
+- The addon configure page (`/adapters/addon/<token>/configure`, which Stremio opens while installing an addon) uses the same shape: mark, title, one `max-w-sm` card holding a radio list of the search profiles (name, with the indexers or "all enabled indexers" as its caption), one full-width primary action ("Save choice"), a success `Alert` after saving and an `outline` action that copies the addon URL. It needs no sign-in — the token in its URL is the credential — and it never shows the rest of the app.
 
 ### API browser
 

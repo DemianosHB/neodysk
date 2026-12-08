@@ -25,6 +25,7 @@ const TracePage = named(() => import("./pages/traces"), "TracePage");
 const Watchtower = named(() => import("./pages/watchtower"), "Watchtower");
 const Watchdog = named(() => import("./pages/watchdog"), "Watchdog");
 const Search = named(() => import("./pages/search"), "Search");
+const AddonConfigure = named(() => import("./pages/addon-configure"), "AddonConfigure");
 
 // A tab from an older build asks for page chunks the server no longer has.
 addEventListener("vite:preloadError", () => window.location.reload());
@@ -41,34 +42,40 @@ const client: QueryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });
 
+// The addon configure page (#316) sits outside the shell and the sign-in gate: Stremio
+// opens it in a browser while installing the addon, and the token in its URL is the
+// credential.
 const router = createBrowserRouter(
   createRoutesFromElements(
-    <Route
-      element={
-        <Gate>
-          <Suspense fallback={<Spinner />}>
-            <Outlet />
-          </Suspense>
-        </Gate>
-      }
-    >
-      <Route element={<Layout />}>
-        <Route index element={<Navigate to="/overview" replace />} />
-        <Route path="overview" element={<Overview />} />
-        <Route path="queue" element={<Queue />} />
-        <Route path="explorer" element={<Explorer />} />
-        <Route path="health" element={<Health />} />
-        <Route path="stats" element={<Stats />} />
-        <Route path="providers" element={<Navigate to="/settings/providers" replace />} />
-        <Route path="settings/:category?" element={<Settings />} />
-        <Route path="system" element={<System />} />
-        <Route path="system/traces/:id" element={<TracePage />} />
-        <Route path="watchtower" element={<Watchtower />} />
-        <Route path="watchdog" element={<Watchdog />} />
-        <Route path="search" element={<Search />} />
-        <Route path="*" element={<Navigate to="/overview" replace />} />
+    <>
+      <Route path="adapters/addon/:token/configure" element={<AddonConfigure />} />
+      <Route
+        element={
+          <Gate>
+            <Suspense fallback={<Spinner />}>
+              <Outlet />
+            </Suspense>
+          </Gate>
+        }
+      >
+        <Route element={<Layout />}>
+          <Route index element={<Navigate to="/overview" replace />} />
+          <Route path="overview" element={<Overview />} />
+          <Route path="queue" element={<Queue />} />
+          <Route path="explorer" element={<Explorer />} />
+          <Route path="health" element={<Health />} />
+          <Route path="stats" element={<Stats />} />
+          <Route path="providers" element={<Navigate to="/settings/providers" replace />} />
+          <Route path="settings/:category?" element={<Settings />} />
+          <Route path="system" element={<System />} />
+          <Route path="system/traces/:id" element={<TracePage />} />
+          <Route path="watchtower" element={<Watchtower />} />
+          <Route path="watchdog" element={<Watchdog />} />
+          <Route path="search" element={<Search />} />
+          <Route path="*" element={<Navigate to="/overview" replace />} />
+        </Route>
       </Route>
-    </Route>,
+    </>,
   ),
 );
 

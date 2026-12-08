@@ -5,6 +5,8 @@
 //! - `GET /adapters/newznab/{token}/api` — Newznab adapter for a profile (token-scoped, public).
 //! - `GET|OPTIONS /adapters/addon/{token}/manifest.json` — Stremio-style addon manifest
 //!   (token-scoped, public, CORS).
+//! - `GET|PUT|OPTIONS /adapters/addon/{token}/configure/{profiles,selection}` — the profile
+//!   pick behind the addon's `/configure` page (#316).
 //! - `GET|OPTIONS /adapters/addon/{token}/catalog/{type}/{id}.json` — Stremio `catalog`
 //!   resource (#318): search the profile's indexers from inside the player. Each meta id
 //!   carries its query (`search:{query}`), so a click resolves in the stream route with no
@@ -24,7 +26,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use jiff::Timestamp;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -95,6 +97,16 @@ pub fn router(state: Arc<Search>) -> Router {
         .route(
             "/adapters/addon/{token}/catalog/{type}/{*file}",
             get(catalog).options(catalog_options),
+        )
+        // The Stremio install flow (#316): Stremio shows `.../configure` while the addon is
+        // installed, and that SPA page reads and writes the profile pick here.
+        .route(
+            "/adapters/addon/{token}/configure/profiles",
+            get(configure_profiles).options(configure_options),
+        )
+        .route(
+            "/adapters/addon/{token}/configure/selection",
+            put(configure_selection).options(configure_options),
         )
         // axum allows no static suffix on a parameter segment, so the `.nzb` suffix is
         // matched via a wildcard and checked in the handler (v1 route: `{playToken}.nzb`).
@@ -855,12 +867,132 @@ async fn manifest(State(state): State<Arc<Search>>, Path(token): Path<String>) -
         .iter()
         .map(|s| (*s).to_owned())
         .collect(),
+        // The configure page exists for every profile (#316); `configurationRequired` is
+        // the profile's own opt-in, so an installation nobody configured keeps installing
+        // straight from the manifest URL.
         behavior_hints: BehaviorHints {
-            configurable: false,
-            configuration_required: false,
+            configurable: true,
+            configuration_required: profile.require_addon_configuration,
         },
     };
     cors_headers(Json(manifest).into_response())
+}
+
+// --- GET /adapters/addon/{token}/configure/profiles ---
+
+/// What the configure page offers: every configured search profile, and which one the
+/// installation searches with. `selected: null` means the addon's own profile.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigureProfiles {
+    selected: Option<String>,
+    profiles: Vec<ConfigureProfile>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigureProfile {
+    token: String,
+    name: String,
+    indexer_names: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ConfigureSelectionBody {
+    /// The profile to search with; absent, empty or the addon's own token clears the pick.
+    token: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigureSelectionResponse {
+    selected: Option<String>,
+}
+
+async fn configure_options() -> Response {
+    cors_headers_with_methods(StatusCode::NO_CONTENT.into_response(), "GET, PUT, OPTIONS")
+}
+
+/// The pick as the addon route honours it: the stored selection while that profile exists,
+/// else `None` (the installation searches with its own profile).
+async fn effective_selection(state: &Search, token: &str) -> Option<String> {
+    let selected = state.service.selections().get(token)?;
+    let exists = state.service.get_profile(&selected).await.is_some();
+    (selected != token && exists).then_some(selected)
+}
+
+/// Gates shared by both configure routes: the token must be a configured profile that
+/// offers the `addon` adapter, exactly like the manifest.
+async fn configure_allowed(state: &Search, token: &str) -> bool {
+    state.service.get_profile(token).await.is_some()
+        && state.service.is_adapter_enabled(token, "addon").await
+}
+
+async fn configure_profiles(
+    State(state): State<Arc<Search>>,
+    Path(token): Path<String>,
+) -> Response {
+    state.sync_settings().await;
+    if !configure_allowed(&state, &token).await {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let selected = effective_selection(&state, &token).await;
+    let mut profiles: Vec<ConfigureProfile> = state
+        .service
+        .profiles()
+        .await
+        .into_iter()
+        .map(|p| ConfigureProfile {
+            token: p.token,
+            name: p.name,
+            indexer_names: p.indexer_names,
+        })
+        .collect();
+    // The installation's own profile first: it is the "no pick" choice every other
+    // profile is picked against.
+    profiles.sort_by_key(|p| p.token != token);
+    cors_headers(Json(ConfigureProfiles { selected, profiles }).into_response())
+}
+
+async fn configure_selection(
+    State(state): State<Arc<Search>>,
+    Path(token): Path<String>,
+    body: Option<Json<ConfigureSelectionBody>>,
+) -> Response {
+    state.sync_settings().await;
+    if !configure_allowed(&state, &token).await {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let selected = body
+        .and_then(|Json(body)| body.token)
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty() && *t != token);
+    if let Some(selected) = &selected
+        && state.service.get_profile(selected).await.is_none()
+    {
+        return cors_headers(
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "Unknown search profile."})),
+            )
+                .into_response(),
+        );
+    }
+    if let Err(e) = state
+        .service
+        .selections()
+        .set(&token, selected.as_deref())
+        .await
+    {
+        return cors_headers(
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": e})),
+            )
+                .into_response(),
+        );
+    }
+    cors_headers(Json(ConfigureSelectionResponse { selected }).into_response())
 }
 
 // --- GET|OPTIONS /adapters/addon/{token}/catalog/{type}/{id}[/{extra}].json (#318) ---

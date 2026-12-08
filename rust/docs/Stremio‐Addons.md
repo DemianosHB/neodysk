@@ -23,6 +23,8 @@ The manifest advertises:
 - id `nzbdav.profile.<token>`, resources `stream`, `subtitles` and `catalog`, types `movie` and `series`
 - the catalog `neodysk-<token>` for both types, with the optional extras `search` and `skip` (§3f)
 - id prefixes `tt`, `tmdb`, `tvdb`, `kitsu`, `mal`, `anilist` and `search` (the catalog's own ids, §3f)
+- `behaviorHints.configurable` always `true`: the addon has a configure page (§3g)
+- `behaviorHints.configurationRequired` only when the profile opts in (§3g)
 - CORS enabled (`Access-Control-Allow-Origin: *`), so browser-based addon UIs can call it
 
 Relevant routes behind it:
@@ -34,6 +36,9 @@ Relevant routes behind it:
 | `GET /adapters/addon/<token>/stream/{type}/{id}.json` | Stream list for a movie/series id |
 | `GET /adapters/addon/<token>/subtitles/{type}/{id}.json` | Subtitle list for a movie/series id (§3e) |
 | `GET /adapters/addon/<token>/play/<nzbToken>.mkv` | Plays the chosen release as an on-demand stream |
+| `GET /adapters/addon/<token>/configure` | The configure page Stremio opens while installing (§3g) |
+| `GET /adapters/addon/<token>/configure/profiles` | The profiles the page offers, and the current pick (§3g) |
+| `PUT /adapters/addon/<token>/configure/selection` | Stores the pick (§3g) |
 
 A parallel Newznab adapter for Prowlarr & friends lives at `/adapters/newznab/<token>/api`.
 
@@ -118,11 +123,22 @@ GET /adapters/addon/<token>/catalog/{movie|series}/neodysk-<token>/search=<query
 
 Searching inside a player this way shows release names, not titles: the tiles are the releases neodysk found, so a click is one step away from playback. For title-level browsing keep using the catalog of a metadata addon and let this addon answer the `stream` requests.
 
+## 3g. Configure page: pick the profile while installing (#316)
+
+Stremio shows a configure step while an addon is installed when its manifest says so, so the profile a new installation searches with is picked in the browser instead of by copying another profile's addon URL. The page is served by the UI at `/adapters/addon/<token>/configure`; its own requests go to two small JSON routes below that path. The token in the URL is the credential, so the page needs no sign-in.
+
+- **The page lists every configured search profile.** The installation's own profile comes first and means "no pick"; every other profile shows the indexers it searches. The page also offers the addon URL for copying.
+- **The pick is stored server-side**, one row per addon token (`addon_profile_selections`, migration 0033), so it survives a restart and every client of that installation sees the same profile. `PUT /adapters/addon/<token>/configure/selection` takes `{"token":"<profile token>"}`; an empty body, `{"token":null}` or the installation's own profile removes the pick. `GET /adapters/addon/<token>/configure/profiles` returns `{"selected":null|<token>,"profiles":[{"token","name","indexerNames"}]}`.
+- **What the pick changes:** the indexers, quality sort, preferred audio languages and the query fallback of every search that token serves — the Stremio addon, its Newznab adapter and its JSON lookup. The installation's own profile keeps owning its adapter switch (`enabledAdapters`) and stays the owner of every play token, the NZB proxy and the failover order, so existing links keep working.
+- **Without a pick** — and when a pick names a profile that was removed since — the installation searches with its own profile. The stale row is deleted at the next start, so an addon never breaks because a profile was deleted.
+- **`configurationRequired` is opt-in per profile** (Settings → Extras → Profiles → profile → **Stremio addon** → *Ask for configuration when installing*). Profiles without it install straight from the manifest URL as before; with it, Stremio shows the configure page during the install. `configurable` is always `true`, so the page is reachable from the addon's own settings either way.
+
 ## 4. Authentication and troubleshooting
 
 The adapter routes accept a UI session, the admin API key, or a SAB-style `?apikey=` query parameter / `X-Api-Key` header matching `sab.api_key` or `auth.api_key`. The profile token in the URL is the practical protection — treat the manifest URL like a password and do not post it publicly.
 
 - **404 on the manifest**: unknown token, or the `addon` adapter is disabled for that profile (`enabledAdapters`).
 - **No streams for an id**: check that the profile's indexers are enabled and return results for the title (see the search on the Search page), and that the id type is one of the supported prefixes.
+- **The addon searches the wrong indexers**: the installation has a stored profile pick — open `/adapters/addon/<token>/configure` and choose the profile it should search with (its own profile removes the pick).
 - **Empty catalog search**: the search runs the profile's indexers, so an empty result means the indexers have nothing under that term (and the search on the Search page is empty too). Check the indexer hit limits and the profile's indexer selection as well.
 - **Playback stalls**: watch the read trace on the Overview/System pages; the Watchdog log lists each play attempt and its outcome.
