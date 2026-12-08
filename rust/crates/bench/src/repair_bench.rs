@@ -383,9 +383,9 @@ pub(super) fn run(
         report.insert(mode.to_owned(), Value::Array(runs));
     }
     if let Some(path) = json_path {
-        std::fs::write(
+        crate::write_report(
             path,
-            serde_json::to_vec_pretty(&json!({"seed": SEED, "scenarios": report}))?,
+            &serde_json::to_vec_pretty(&json!({"seed": SEED, "scenarios": report}))?,
         )?;
     }
     Ok(())
