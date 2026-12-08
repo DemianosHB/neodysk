@@ -1178,8 +1178,8 @@ impl SegmentReader {
         self.race_stalled();
     }
 
-    /// Races up to [`MAX_READ_AHEAD_HEDGES`] read-ahead fetches that have waited on a
-    /// provider for [`READ_AHEAD_HEDGE_DELAY`] without a byte.
+    /// Races up to [`MAX_READ_AHEAD_HEDGES`] read-ahead fetches whose provider has not
+    /// answered for [`READ_AHEAD_HEDGE_DELAY`].
     fn race_stalled(&mut self) {
         let mut racing = self
             .race_positions()
@@ -1193,8 +1193,11 @@ impl SegmentReader {
             if racing >= MAX_READ_AHEAD_HEDGES {
                 return;
             }
+            if !self.pending.get(position).is_some_and(stalled) {
+                continue;
+            }
             let size = u32::try_from(self.seg_size(self.head + position)).unwrap_or(u32::MAX);
-            if !self.pending.get(position).is_some_and(stalled) || !self.client.can_hedge(size) {
+            if !self.client.can_hedge(size) {
                 continue;
             }
             self.spawn_hedge(position);
