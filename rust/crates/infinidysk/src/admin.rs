@@ -27,7 +27,7 @@ use infinidysk_profiles::SearchService;
 use infinidysk_queue::{Queue, Submission, service};
 use infinidysk_vfs::{Delivery, Session, Tracing, Vfs};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{RwLock, watch};
 use tokio_util::sync::CancellationToken;
@@ -102,6 +102,7 @@ pub struct Admin {
     paths(
         get_settings,
         put_settings,
+        patch_settings,
         get_key,
         get_catalog,
         provider_status::post_provider_check,
@@ -254,7 +255,10 @@ impl Modify for Security {
 pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
     let docs = docs::router(&auth, admin.api_docs);
     Router::new()
-        .route("/api/v1/settings", get(get_settings).put(put_settings))
+        .route(
+            "/api/v1/settings",
+            get(get_settings).put(put_settings).patch(patch_settings),
+        )
         .route("/api/v1/settings/keys/{name}", get(get_key))
         .route("/api/v1/catalog", get(get_catalog))
         .route(
@@ -577,6 +581,8 @@ pub struct ApiError {
 struct SettingsView {
     /// Secrets are masked; send the mask back to keep them.
     settings: Settings,
+    /// Changes with every save; a `PATCH` based on a stale revision is refused with 409.
+    revision: Uuid,
     /// Dotted paths fixed by environment variables.
     locked: Vec<String>,
     /// Saved changes that apply only after a restart (mount directory, built-in FUSE
@@ -591,6 +597,7 @@ struct SettingsView {
 fn view(admin: &Admin, store: &ConfigStore) -> SettingsView {
     SettingsView {
         settings: store.settings().masked(),
+        revision: store.revision(),
         locked: store.locked().collect(),
         restart_required: admin.live.restart_required(store.settings()),
         experiments: &config::EXPERIMENTS,
@@ -605,36 +612,24 @@ async fn get_settings(State(admin): State<Arc<Admin>>) -> Json<SettingsView> {
     Json(view(&admin, &store))
 }
 
-/// Replaces every setting; provider, `WebDAV` and Arr changes apply at once.
-#[utoipa::path(put, path = "/api/v1/settings", tag = "settings", request_body = Settings,
-    responses(
-        (status = 200, body = SettingsView),
-        (status = 400, body = ApiError, description = "Invalid or locked by the environment"),
-    ))]
-async fn put_settings(
-    State(admin): State<Arc<Admin>>,
-    Json(settings): Json<Settings>,
-) -> Result<Json<SettingsView>, Fail> {
-    // The probe can hang on a dead share, so it runs before the settings lock.
-    let wanted = |current: &config::Imports| {
-        let next = &settings.imports;
-        let dir = next.strm_dir.trim();
-        (next.strategy == ImportStrategy::Strm
-            && dir.starts_with('/')
-            && (current.strategy != next.strategy || current.strm_dir != dir))
-            .then(|| dir.to_owned())
-    };
-    let probed = wanted(&admin.config.read().await.settings().imports);
-    if let Some(dir) = &probed
-        && let Err(reason) = admin.live.probe_strm_dir(dir).await
-    {
-        return Err(Fail::Setting(
-            "imports.strm_dir".to_owned(),
-            format!("Cannot write STRM files in {dir:?}: {reason}"),
-        ));
-    }
-    let mut store = admin.config.write().await;
-    if let Some(dir) = wanted(&store.settings().imports)
+/// The STRM dir that a save newly points at an absolute path, so it can be probed.
+fn wanted_strm_dir(current: &config::Imports, next: &config::Imports) -> Option<String> {
+    let dir = next.strm_dir.trim();
+    (next.strategy == ImportStrategy::Strm
+        && dir.starts_with('/')
+        && (current.strategy != next.strategy || current.strm_dir != dir))
+        .then(|| dir.to_owned())
+}
+
+/// Saves `settings` under the already-held write lock and applies them; `probed` is the
+/// STRM dir checked before the lock.
+async fn save_settings(
+    admin: &Arc<Admin>,
+    store: &mut ConfigStore,
+    settings: Settings,
+    probed: Option<String>,
+) -> Result<SettingsView, Fail> {
+    if let Some(dir) = wanted_strm_dir(&store.settings().imports, &settings.imports)
         && probed.as_ref() != Some(&dir)
     {
         return Err(Fail::Setting(
@@ -647,7 +642,85 @@ async fn put_settings(
     if let Err(error) = admin.live.apply(store.settings()).await {
         return Err(Fail::Bad(format!("saved, but could not apply: {error:#}")));
     }
-    let view = view(&admin, &store);
+    Ok(view(admin, store))
+}
+
+/// Replaces every setting; provider, `WebDAV` and Arr changes apply at once.
+#[utoipa::path(put, path = "/api/v1/settings", tag = "settings", request_body = Settings,
+    responses(
+        (status = 200, body = SettingsView),
+        (status = 400, body = ApiError, description = "Invalid or locked by the environment"),
+    ))]
+async fn put_settings(
+    State(admin): State<Arc<Admin>>,
+    Json(settings): Json<Settings>,
+) -> Result<Json<SettingsView>, Fail> {
+    // The probe can hang on a dead share, so it runs before the settings lock.
+    let probed = wanted_strm_dir(
+        &admin.config.read().await.settings().imports,
+        &settings.imports,
+    );
+    if let Some(dir) = &probed
+        && let Err(reason) = admin.live.probe_strm_dir(dir).await
+    {
+        return Err(Fail::Setting(
+            "imports.strm_dir".to_owned(),
+            format!("Cannot write STRM files in {dir:?}: {reason}"),
+        ));
+    }
+    let mut store = admin.config.write().await;
+    let view = save_settings(&admin, &mut store, settings, probed).await?;
+    drop(store);
+    Ok(Json(view))
+}
+
+/// A partial settings change based on a `revision` from [`SettingsView`].
+#[derive(Deserialize, ToSchema)]
+struct SettingsPatch {
+    /// The revision the changes build on; a stale one is refused with 409.
+    revision: Uuid,
+    /// The changed sections, merged key by key onto the current settings.
+    changes: Map<String, Value>,
+}
+
+/// Applies only `changes` on top of the settings at `revision`, so a stale page cannot
+/// revert what someone else saved meanwhile.
+#[utoipa::path(patch, path = "/api/v1/settings", tag = "settings", request_body = SettingsPatch,
+    responses(
+        (status = 200, body = SettingsView),
+        (status = 400, body = ApiError, description = "Invalid or locked by the environment"),
+        (status = 409, body = ApiError, description = "The revision is stale; reload the settings and retry"),
+    ))]
+async fn patch_settings(
+    State(admin): State<Arc<Admin>>,
+    Json(patch): Json<SettingsPatch>,
+) -> Result<Json<SettingsView>, Fail> {
+    // The probe can hang on a dead share, so it runs before the settings lock.
+    let probed = {
+        let store = admin.config.read().await;
+        let merged = store
+            .merged(&patch.changes)
+            .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
+        wanted_strm_dir(&store.settings().imports, &merged.imports)
+    };
+    if let Some(dir) = &probed
+        && let Err(reason) = admin.live.probe_strm_dir(dir).await
+    {
+        return Err(Fail::Setting(
+            "imports.strm_dir".to_owned(),
+            format!("Cannot write STRM files in {dir:?}: {reason}"),
+        ));
+    }
+    let mut store = admin.config.write().await;
+    if store.revision() != patch.revision {
+        return Err(Fail::Conflict(
+            "The settings changed since this revision was read; reload them and retry".to_owned(),
+        ));
+    }
+    let merged = store
+        .merged(&patch.changes)
+        .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
+    let view = save_settings(&admin, &mut store, merged, probed).await?;
     drop(store);
     Ok(Json(view))
 }

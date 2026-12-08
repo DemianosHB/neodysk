@@ -1662,7 +1662,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Applies only `changes` on top of the settings at `revision`, so a stale page cannot
+         *     revert what someone else saved meanwhile.
+         */
+        patch: operations["patch_settings"];
         trace?: never;
     };
     "/api/v1/settings/keys/{name}": {
@@ -3252,6 +3256,15 @@ export interface components {
          * @enum {string}
          */
         Level: "error" | "warn" | "info" | "debug" | "trace";
+        /** @description Library view options (`library.*`). */
+        Library: {
+            /**
+             * @description Expose embedded subtitle tracks (MKV/WebM) and sidecar subs as separate files next
+             *     to the video on the WebDAV/FUSE mount (`library.subtitles`).
+             * @default true
+             */
+            subtitles: boolean;
+        };
         /** @description A folder of an Arr's library. */
         LibraryDir: {
             /** @description As the Arrs see it; empty when that is `path`. */
@@ -3457,6 +3470,11 @@ export interface components {
             path: string;
             /** @description FUSE requests on this read not answered yet, oldest first. */
             pending: components["schemas"]["LivePending"][];
+            /**
+             * Format: int64
+             * @description Download-permit wait this read's fetches accumulated (#386).
+             */
+            permit_wait_ms: number;
             /** Format: int64 */
             position: number;
             /** Format: int64 */
@@ -4665,7 +4683,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a24d26-afe8-73a1-8424-cbd79ac0825a
+             * @default 01a255f6-aeae-76dd-a987-3c3f91d91187
              */
             id: string;
             /**
@@ -5610,6 +5628,13 @@ export interface components {
              */
             indexers: components["schemas"]["IndexerConfig"];
             /**
+             * @description Library view options (`library.*`).
+             * @default {
+             *       "subtitles": true
+             *     }
+             */
+            library: components["schemas"]["Library"];
+            /**
              * @default {
              *       "backup": {
              *         "dir": "",
@@ -5856,6 +5881,18 @@ export interface components {
              */
             webdav: components["schemas"]["WebDav"];
         };
+        /** @description A partial settings change based on a `revision` from [`SettingsView`]. */
+        SettingsPatch: {
+            /** @description The changed sections, merged key by key onto the current settings. */
+            changes: {
+                [key: string]: unknown;
+            };
+            /**
+             * Format: uuid
+             * @description The revision the changes build on; a stale one is refused with 409.
+             */
+            revision: string;
+        };
         SettingsView: {
             /** @description Experiments `INFINIDYSK_EXPERIMENTS` switches on whatever the settings say. */
             env_experiments: string[];
@@ -5868,6 +5905,11 @@ export interface components {
              *     mount on or off, read-ahead memory, FUSE tuning, experiments, remote rclone mount).
              */
             restart_required: boolean;
+            /**
+             * Format: uuid
+             * @description Changes with every save; a `PATCH` based on a stale revision is refused with 409.
+             */
+            revision: string;
             /** @description Secrets are masked; send the mask back to keep them. */
             settings: components["schemas"]["Settings"];
         };
@@ -9630,6 +9672,47 @@ export interface operations {
             };
             /** @description Invalid or locked by the environment */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    patch_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsView"];
+                };
+            };
+            /** @description Invalid or locked by the environment */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The revision is stale; reload the settings and retry */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
