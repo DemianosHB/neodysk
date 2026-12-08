@@ -1089,6 +1089,28 @@
       "queued_again": "Queued again"
     }
   },
+  "search": {
+    "aria": "Search your indexers",
+    "description": "Query your configured indexers and queue an NZB",
+    "empty": {
+      "body": "Type a query above to search your configured Newznab indexers. Configure them under Settings → Indexers.",
+      "title": "Nothing searched yet"
+    },
+    "indexer": {
+      "failed": "{{name}}: failed ({{time}})",
+      "results_one": "{{name}}: {{count, number}} result ({{time}})",
+      "results_other": "{{name}}: {{count, number}} results ({{time}})"
+    },
+    "no_results": "No results for “{{query}}”",
+    "placeholder": "Search your indexers…",
+    "queue": "Queue",
+    "searching": "Searching…",
+    "submit": "Search",
+    "title": "Search",
+    "toast": {
+      "queued": "Queued for import"
+    }
+  },
   "system": {
     "sessions": {
       "actions": "Actions",
@@ -1271,5 +1293,45 @@
       "served": "Served at {{time}}",
       "stalled": "Reader stalled {{time}}"
     }
+  },
+  "watchdog": {
+    "clear": "Clear",
+    "clear_all": "Clear all",
+    "clear_message_one": "Delete {{count, number}} shown entry? Entries are also purged automatically over time.",
+    "clear_message_other": "Delete all {{count, number}} shown entries? Entries are also purged automatically over time.",
+    "clear_title": "Clear watchdog entries",
+    "column": {
+      "candidate": "Candidate",
+      "indexer": "Indexer",
+      "outcome": "Outcome",
+      "provider": "Provider",
+      "requested": "Requested",
+      "size": "Size",
+      "took": "Took",
+      "when": "When"
+    },
+    "empty": "No watchdog entries yet — they appear when a play verifies or queues candidates.",
+    "hint": "Entries record every play attempt (pre-verify, queue, failover). Providers show their configured nickname.",
+    "limit": "Limit",
+    "outcome": {
+      "budget_timeout": "Out of time budget",
+      "cancelled": "Cancelled",
+      "enqueue_failed": "Enqueue failed",
+      "excluded_by_pattern": "Excluded by pattern",
+      "pre_verify_available": "Pre-check: available",
+      "pre_verify_dead": "Pre-check: unavailable",
+      "pre_verify_timeout": "Pre-check: timed out",
+      "queue_completed": "Queued and completed",
+      "queue_failed": "Queue failed",
+      "streamed": "Streamed"
+    },
+    "shown_one": "{{count, number}} shown",
+    "shown_other": "{{count, number}} shown",
+    "title": "Watchdog",
+    "toast": {
+      "cleared_one": "Cleared {{count, number}} entry",
+      "cleared_other": "Cleared {{count, number}} entries"
+    },
+    "winner": "winner"
   }
 }
