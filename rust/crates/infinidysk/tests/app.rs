@@ -975,7 +975,7 @@ async fn patch_settings_applies_changes_and_refuses_a_stale_revision() {
     };
     let view = get_view().await;
     let revision = view["revision"].as_str().unwrap().to_owned();
-    assert!(!revision.is_empty());
+    assert_ne!(revision, "");
 
     // A patch applies only the given sections and returns the new revision.
     let patch = admin_request(
