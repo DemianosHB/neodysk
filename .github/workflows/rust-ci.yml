@@ -94,13 +94,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Forward the Actions cache service env for sccache
+        # The runner injects ACTIONS_CACHE_URL (cache service v1) or
+        # ACTIONS_RESULTS_URL (v2) plus ACTIONS_RUNTIME_TOKEN and the v2 marker
+        # ACTIONS_CACHE_SERVICE_V2 only into JavaScript actions, never into run:
+        # steps. A JS step re-exports whichever are present into the job env so
+        # the shell check below (and the sccache server cargo launches) can see
+        # them. Exporting empties would shadow actions/cache, so skip missing ones.
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            for (const name of ['ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL',
+                                'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_RUNTIME_TOKEN']) {
+              if (process.env[name]) core.exportVariable(name, process.env[name]);
+            }
       - name: Enable sccache when the runner exposes the Actions cache service
-        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
-        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
-        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
-        # actually present, so the build degrades gracefully instead of failing.
+        # sccache's GHA backend speaks the Actions cache service (v2 via
+        # ACTIONS_RESULTS_URL, v1 via ACTIONS_CACHE_URL) and needs
+        # ACTIONS_RUNTIME_TOKEN, which the github-script step above forwards into
+        # the job env. Only enable sccache when actually present, so the build
+        # degrades gracefully instead of failing.
         run: |
-          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+          if [ -n "${ACTIONS_RESULTS_URL:-}${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
             echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
             echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
             echo "sccache: GHA cache backend enabled"
@@ -145,13 +160,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Forward the Actions cache service env for sccache
+        # The runner injects ACTIONS_CACHE_URL (cache service v1) or
+        # ACTIONS_RESULTS_URL (v2) plus ACTIONS_RUNTIME_TOKEN and the v2 marker
+        # ACTIONS_CACHE_SERVICE_V2 only into JavaScript actions, never into run:
+        # steps. A JS step re-exports whichever are present into the job env so
+        # the shell check below (and the sccache server cargo launches) can see
+        # them. Exporting empties would shadow actions/cache, so skip missing ones.
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            for (const name of ['ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL',
+                                'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_RUNTIME_TOKEN']) {
+              if (process.env[name]) core.exportVariable(name, process.env[name]);
+            }
       - name: Enable sccache when the runner exposes the Actions cache service
-        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
-        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
-        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
-        # actually present, so the build degrades gracefully instead of failing.
+        # sccache's GHA backend speaks the Actions cache service (v2 via
+        # ACTIONS_RESULTS_URL, v1 via ACTIONS_CACHE_URL) and needs
+        # ACTIONS_RUNTIME_TOKEN, which the github-script step above forwards into
+        # the job env. Only enable sccache when actually present, so the build
+        # degrades gracefully instead of failing.
         run: |
-          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+          if [ -n "${ACTIONS_RESULTS_URL:-}${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
             echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
             echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
             echo "sccache: GHA cache backend enabled"
@@ -221,13 +251,28 @@ jobs:
       - name: Check the English i18n catalog
         working-directory: rust/ui
         run: npm run i18n
+      - name: Forward the Actions cache service env for sccache
+        # The runner injects ACTIONS_CACHE_URL (cache service v1) or
+        # ACTIONS_RESULTS_URL (v2) plus ACTIONS_RUNTIME_TOKEN and the v2 marker
+        # ACTIONS_CACHE_SERVICE_V2 only into JavaScript actions, never into run:
+        # steps. A JS step re-exports whichever are present into the job env so
+        # the shell check below (and the sccache server cargo launches) can see
+        # them. Exporting empties would shadow actions/cache, so skip missing ones.
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            for (const name of ['ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL',
+                                'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_RUNTIME_TOKEN']) {
+              if (process.env[name]) core.exportVariable(name, process.env[name]);
+            }
       - name: Enable sccache when the runner exposes the Actions cache service
-        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
-        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
-        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
-        # actually present, so the build degrades gracefully instead of failing.
+        # sccache's GHA backend speaks the Actions cache service (v2 via
+        # ACTIONS_RESULTS_URL, v1 via ACTIONS_CACHE_URL) and needs
+        # ACTIONS_RUNTIME_TOKEN, which the github-script step above forwards into
+        # the job env. Only enable sccache when actually present, so the build
+        # degrades gracefully instead of failing.
         run: |
-          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+          if [ -n "${ACTIONS_RESULTS_URL:-}${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
             echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
             echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
             echo "sccache: GHA cache backend enabled"
