@@ -7,6 +7,7 @@ import { Link } from "react-router";
 import { api, body, type Schemas } from "../api/client";
 import { ago, bucketTime, bytes, date, fixed, longDuration, millis, num, pct, rate, share, stamp } from "../format";
 import type { MessageKey } from "../i18n";
+import { deliveryLabel } from "../lib/delivery";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -466,7 +467,7 @@ const Apps = memo(function Apps({ history: h, span }: { history: History; span: 
                     {a.app || t("stats.apps.unknown")}
                   </span>
                   <Badge variant="outline" className="shrink-0">
-                    {a.delivery === "fuse" ? "FUSE" : "WebDAV"}
+                    {deliveryLabel(t, a.delivery)}
                   </Badge>
                 </div>
               </TableCell>

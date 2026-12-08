@@ -32,6 +32,7 @@ import { api, body, HttpError, type Schemas } from "../api/client";
 import type { operations } from "../api/schema";
 import { ago, bytes, duration, fixed, millis, num, rate, stamp, typedCount, typedNumber } from "../format";
 import type { MessageKey } from "../i18n";
+import { deliveryLabel } from "../lib/delivery";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -448,7 +449,7 @@ function ReadHistory({ id }: { id: string }) {
                   {ago(r.closed_at)}
                 </span>
                 <span className="min-w-0 truncate" title={r.client}>
-                  {r.delivery === "fuse" ? "FUSE" : "WebDAV"} · {bytes(r.served)}
+                  {deliveryLabel(t, r.delivery)} · {bytes(r.served)}
                   {r.first_byte_ms != null && ` · ${millis(r.first_byte_ms)}`}
                   {r.stalls > 0 && ` · ${t("explorer.reads.stalls", { count: r.stalls })}`}
                   {r.end_reason === "eof" && ` · ${t("explorer.reads.to_end")}`}

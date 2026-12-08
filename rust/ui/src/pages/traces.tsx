@@ -6,6 +6,7 @@ import { Link, useParams } from "react-router";
 import { api, body, type Schemas } from "../api/client";
 import { ago, bytes, fixed, nanos, num, pct, stamp, time } from "../format";
 import type { MessageKey } from "../i18n";
+import { deliveryLabel } from "../lib/delivery";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -257,7 +258,7 @@ export function Tracing() {
                         {trace.path.split("/").pop()}
                       </Link>
                       <div className="text-muted-foreground text-xs whitespace-normal wrap-anywhere">
-                        {trace.delivery === "fuse" ? "FUSE" : "WebDAV"} · {trace.client || t("traces.tracing.unknown_client")}
+                        {deliveryLabel(t, trace.delivery)} · {trace.client || t("traces.tracing.unknown_client")}
                         {trace.closed_at == null && <span className="text-primary"> · {t("traces.tracing.open")}</span>}
                       </div>
                     </TableCell>
@@ -439,7 +440,7 @@ export function TraceBody({ header, events }: { header: Header; events: TraceEve
     {
       id: "client",
       label: t("traces.stat.client"),
-      value: `${read.delivery === "fuse" ? "FUSE" : "WebDAV"} · ${read.client || t("traces.stat.unknown_client")}`,
+      value: `${deliveryLabel(t, read.delivery)} · ${read.client || t("traces.stat.unknown_client")}`,
     },
     { id: "read", label: t("traces.stat.read"), value: t("traces.stat.read_of", { read: bytes(read.served), size: bytes(read.size) }) },
     {

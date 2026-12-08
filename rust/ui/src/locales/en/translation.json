@@ -259,6 +259,7 @@
       "blocked": "Automatic copying was blocked by the browser",
       "manual": "Copy text"
     },
+    "delivery_play": "Play",
     "disabled": "Disabled",
     "discard": {
       "confirm": "Discard changes",
@@ -3043,7 +3044,6 @@
       "attempts": "system.sessions.attempts",
       "closed": "system.sessions.closed",
       "delivery": "system.sessions.delivery",
-      "delivery_play": "system.sessions.delivery_play",
       "details": "system.sessions.details",
       "empty_body": "system.sessions.empty_body",
       "empty_title": "system.sessions.empty_title",
