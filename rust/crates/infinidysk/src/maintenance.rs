@@ -1105,10 +1105,10 @@ impl Maintenance {
                 break;
             }
             let ids: HashSet<ItemId> = members.iter().map(|m| m.id).collect();
-            // ponytail (#341): a file opened between this check and the delete's commit loses
-            // its download under the reader, the same check-then-act as remove unlinked
-            // and health's `in_use`. The window is one transaction. Upgrade path: a
-            // reservation in `Sessions` that opens wait on while a delete holds it.
+            // ponytail: a file opened between this check and the delete's commit loses
+            // its download under the reader (#341), the same check-then-act as remove
+            // unlinked and health's `in_use`. The window is one transaction. Upgrade
+            // path: a reservation in `Sessions` that opens wait on while a delete holds it.
             match unread.activity(sessions, &ids, cutoff) {
                 Activity::Clear => {}
                 Activity::Busy => {
