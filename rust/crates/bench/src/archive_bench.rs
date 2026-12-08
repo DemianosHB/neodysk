@@ -315,7 +315,7 @@ pub fn run(
             let report = format!(
                 r#"{{"schemaVersion":1,"report":"archive-members","scenarios":{{{json}}}}}"#
             );
-            std::fs::write(path, report + "\n")?;
+            crate::write_report(path, (report + "\n").as_bytes())?;
         }
     }
     Ok(())
