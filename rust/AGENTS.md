@@ -83,6 +83,11 @@ The maintainer's Rust rules are in the private [`hoivikaj/rust-skills`](https://
 - Edition 2024, toolchain pinned in `rust-toolchain.toml`.
 - Product version lives in `version.txt` (owned by release-please); crate versions stay `0.0.0`.
 - Mark deliberate corner-cutting with a `ponytail:` comment naming the ceiling and the upgrade path.
+  Every marker also has to be listed in the collection issue
+  [#353](https://github.com/DemianosHB/neodysk/issues/353), which carries the index of all
+  markers with their tracking issue and state. Adding, removing or re-linking a marker means
+  updating #353 **in the same PR**; write the marker as `ponytail: …` with `(#NNN)` on its own
+  line or the next one, so the `ponytail` CI job sees the link.
 - `unsafe` only in crates that need it for FFI or SIMD intrinsics (allocator, for glibc `malloc_trim`), which opt in with `#![allow(unsafe_code)]`; every block needs a `// SAFETY:` comment (enforced by clippy).
 - No `unwrap` / `expect` outside tests and provably infallible cases (state the proof in the `expect` message).
 - `thiserror` in library crates, `anyhow` only at the binary edge.
