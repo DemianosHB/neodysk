@@ -239,6 +239,7 @@
       "previous": "Previous"
     },
     "save": "Save",
+    "save_changes": "Save changes",
     "saved": "Saved",
     "selection": {
       "clear": "Clear selection",
@@ -1599,6 +1600,306 @@
       "queued": "Queued for import"
     }
   },
+  "settings": {
+    "grab": {
+      "ceiling": {
+        "hint": "Latest point in the file to still switch candidates: 5–120, default 5.",
+        "label": "Failover ceiling (seconds)"
+      },
+      "stall_failover": {
+        "hint": "When the chosen candidate stalls, fail over to the next candidate instead of waiting it out.",
+        "label": "Stall failover"
+      },
+      "window": {
+        "hint": "How long without progress counts as a stall: 2–60, default 2.",
+        "label": "Stall window (seconds)"
+      }
+    },
+    "indexers": {
+      "add": "Add indexer",
+      "column": {
+        "api_key": "API key",
+        "name": "Name",
+        "on": "On",
+        "url": "URL"
+      },
+      "empty": "No indexers — add one below or sync from Prowlarr.",
+      "enable": "Enable {{name}}",
+      "field": {
+        "api_key": "API key",
+        "name": "Name",
+        "url": "URL"
+      },
+      "managed": "Managed by Prowlarr sync",
+      "placeholder": {
+        "key": "optional",
+        "name": "My indexer"
+      },
+      "remove": "Remove {{name}}",
+      "tls": {
+        "body_one": "{{names}} has <code>skipTlsVerification</code> enabled, so the API key is sent without certificate validation and can be intercepted by a network man-in-the-middle. Only keep this for self-signed indexers on a trusted LAN — see <link>accepted risks</link>.",
+        "body_other": "{{names}} have <code>skipTlsVerification</code> enabled, so the API key is sent without certificate validation and can be intercepted by a network man-in-the-middle. Only keep this for self-signed indexers on a trusted LAN — see <link>accepted risks</link>.",
+        "flag": "skipTlsVerification is on: the API key is sent without certificate validation and can be intercepted",
+        "title_one": "TLS verification is off for an indexer with an API key",
+        "title_other": "TLS verification is off for {{count, number}} indexers with an API key"
+      }
+    },
+    "play": {
+      "budget": {
+        "hint": "3–180, default 30.",
+        "label": "Total time budget (seconds)"
+      },
+      "exclude": {
+        "hint": "One regex per line. Matching candidates are skipped during playback; empty falls back to search.exclude_patterns.",
+        "label": "Playback exclude patterns"
+      },
+      "hedge": {
+        "hint": "Start a second candidate after this delay: 1–30, default 3.",
+        "label": "Hedge delay (seconds)"
+      },
+      "inspect": {
+        "hint": "Cap for inspecting archive headers of an archive-packed release in on-demand mode: 5–600, default 20. Never outlives the total time budget.",
+        "label": "Archive inspect timeout (seconds)"
+      },
+      "inspect_per_gb": {
+        "hint": "Extra inspect time per declared GB of the NZB: 0–60, default 2.",
+        "label": "Archive inspect seconds per GB"
+      },
+      "max_attempts": {
+        "hint": "1–10, default 3.",
+        "label": "Max attempts"
+      },
+      "max_candidates": {
+        "hint": "1–200, default 10.",
+        "label": "Max candidates"
+      },
+      "native_nzb": {
+        "hint": "Also list an entry per release that carries nzbUrl, fileIdx and fileMustInclude, for players with their own Usenet engine (Nuvio, Stremio). Off by default: those players need their own provider access, and every other client keeps using the play URL.",
+        "label": "Native NZB streams"
+      },
+      "negative_cache": {
+        "hint": "1–1440, default 5.",
+        "label": "Candidate negative cache (minutes)"
+      },
+      "nzb_url_source": {
+        "hint": "Neodysk serves the NZB itself, so the indexer API key stays here; the indexer URL passes the candidate's URL through unchanged, which saves one request but gives the player the indexer key.",
+        "indexer": "Pass the indexer URL through",
+        "label": "NZB URL source",
+        "server": "Serve from neodysk (default)"
+      },
+      "resolution_cache": {
+        "hint": "1–720, default 168.",
+        "label": "Resolution cache TTL (hours)"
+      },
+      "samples": {
+        "hint": "1–10, default 3.",
+        "label": "Body samples per candidate"
+      },
+      "stall_marking": {
+        "hint": "Candidates that abort on a serving stall are remembered, so a warm player retry skips them instead of re-stalling on the same winner. Advisory only; fails open when every candidate is marked.",
+        "label": "Stall negative marking"
+      },
+      "stall_marking_lifetime": {
+        "hint": "1–1440, default 15.",
+        "label": "Stall mark lifetime (minutes)"
+      },
+      "stream_mode": {
+        "direct": "On demand (default)",
+        "hint": "On demand streams the chosen release directly from Usenet over the play URL, so playback starts after the first segments. Download first queues the release completely and plays the library file after the download, which large releases delay by minutes.",
+        "label": "Stream mode",
+        "queue": "Download first, then play"
+      },
+      "subtitles": {
+        "hint": "Prefer releases with subtitles when ranking candidates.",
+        "label": "Prefer subtitles"
+      },
+      "verify": {
+        "body": "Body spot checks",
+        "hint": "How candidates are checked before playback: none, stat (NNTP STAT only), body (STAT plus article body spot checks).",
+        "label": "Verification mode",
+        "none": "None",
+        "stat": "STAT"
+      },
+      "watchdog": {
+        "hint": "Watchdog verifies and warms likely candidates before playback.",
+        "label": "Watchdog"
+      }
+    },
+    "preflight": {
+      "indexer_wait": {
+        "hint": "How long to wait for indexer responses during preflight: 0–120, default 5.",
+        "label": "Indexer max wait (seconds)"
+      },
+      "max_attempts": {
+        "hint": "1–50, default 20.",
+        "label": "Max candidates to try"
+      },
+      "mode": {
+        "full": "Full",
+        "hint": "off = no preflight. The harder the mode, the more is verified before playback: light, standard, full.",
+        "label": "Mode",
+        "light": "Light",
+        "off": "Off",
+        "standard": "Standard"
+      },
+      "ttl": {
+        "hint": "How long a preflight result is reused: 10–1800, default 120.",
+        "label": "Result TTL (seconds)"
+      }
+    },
+    "profiles": {
+      "add": "Add profile",
+      "all_indexers": "all",
+      "column": {
+        "addon_url": "Addon URL",
+        "indexers": "Indexers",
+        "name": "Name",
+        "token": "Token"
+      },
+      "copy_manifest": "Copy addon URL of {{name}}",
+      "edit": "Edit {{name}}",
+      "edit_unnamed": "Edit profile",
+      "empty": "No profiles — add one to expose the Stremio/Newznab adapters.",
+      "fallback": {
+        "broad": "Broad — title + episode, then a whole-show query",
+        "hint_off": "No second query when the first search comes back short.",
+        "hint_on": "Runs the broader query when the first search returns fewer results than this.",
+        "off": "Off — no second query",
+        "title": "Title — retry with a title-only query"
+      },
+      "field": {
+        "audio": "Preferred audio languages",
+        "audio_hint": "Ordered bias, never a filter. Earlier entries rank first; leave empty to disable.",
+        "fallback_movie": "Movie query fallback",
+        "fallback_tv": "TV query fallback",
+        "indexers": "Indexers",
+        "indexers_hint": "Leave all unchecked to use every enabled indexer.",
+        "name": "Name",
+        "profile_name": "Profile name",
+        "quality_sort": "Quality sort",
+        "quality_sort_hint": "Opt-in. Resolution always ranks above source."
+      },
+      "group": {
+        "basics": "Basics",
+        "fallback": "Query fallback",
+        "ordering": "Result ordering"
+      },
+      "indexer": "Indexer {{name}}",
+      "indexer_disabled": "disabled",
+      "manifest": "manifest",
+      "no_indexers": "No indexers configured yet. Add some under the Indexers settings.",
+      "placeholder": {
+        "profile_name": "e.g. My Stremio profile"
+      },
+      "quality_sort": {
+        "off": "Off — keep grabs, size and posted-date order",
+        "resolution": "Resolution — prefer 2160p, then 1080p, 720p, SD",
+        "resolution_source": "Resolution + source — resolution first, then Remux/BluRay/WEB-DL/…"
+      },
+      "remove": "Remove {{name}}",
+      "sheet": {
+        "description": "Quality sort, audio languages and fallback behaviour apply to every search through this profile."
+      },
+      "threshold_movie": "Movie fallback threshold",
+      "threshold_tv": "TV fallback threshold"
+    },
+    "prowlarr": {
+      "field": {
+        "interval": "Sync interval (min)",
+        "url": "Prowlarr URL"
+      },
+      "placeholder": {
+        "api_key": "Prowlarr API key"
+      },
+      "state": {
+        "configured": "configured",
+        "error": "error",
+        "not_configured": "not configured",
+        "ok": "ok"
+      },
+      "status": {
+        "last_attempt": "last attempt {{when}}",
+        "last_success": "last success {{when}}",
+        "never": "no attempt yet",
+        "remote_one": "{{count, number}} remote indexer (+{{added}} ~{{updated}} −{{removed}})",
+        "remote_other": "{{count, number}} remote indexers (+{{added}} ~{{updated}} −{{removed}})"
+      },
+      "sync_enabled": "Automatic pull-sync",
+      "sync_now": "Sync now",
+      "toast": {
+        "failed": "Sync failed: {{error}}",
+        "synced": "Synced: +{{added}} ~{{updated}} −{{removed}}"
+      }
+    },
+    "repair": {
+      "intro": "PAR2 repair itself is an experiment (Settings → Experiments) and has no other settings. These options control the fork's read-ahead repair: while a stream is active, its prefetch window widens so missing or corrupt articles are found and repaired before playback reaches them. The player never waits for a repair.",
+      "readahead": {
+        "hint": "Requires PAR2 gap repair (experiment). Applies to new streams after saving.",
+        "label": "Read-ahead PAR2 repair"
+      },
+      "window": {
+        "hint": "How far ahead of the read head the window widens: 5–600, default 45.",
+        "label": "Window (seconds)"
+      }
+    },
+    "search": {
+      "exclude": {
+        "hint": "One regex per line (bare body or /body/flags). Matching titles drop out of results. play.excludePatterns falls back to this list.",
+        "label": "Exclude patterns"
+      },
+      "resolvers": {
+        "hint": "TVmaze/Wikidata/Kitsu/anime-lists lookups for search and profiles.",
+        "label": "External-ID resolvers"
+      },
+      "retrieval_agent": {
+        "hint": "Sent when downloading NZBs; default SABnzbd/5.1.0.",
+        "label": "NZB retrieval User-Agent"
+      },
+      "search_agent": {
+        "hint": "Sent on indexer search requests.",
+        "label": "Indexer search User-Agent"
+      }
+    },
+    "watchtower": {
+      "auto_throughput": "Auto throughput staging",
+      "cap_keep": {
+        "label": "When capped, keep",
+        "newest": "Newest",
+        "oldest": "Oldest"
+      },
+      "daily_budget": "Daily resolve budget",
+      "enabled": "Watchtower enabled",
+      "grabs_per_resolve": "Grabs per resolve",
+      "keepfresh_base": "Keep-fresh base (s)",
+      "keepfresh_max": "Keep-fresh max (s)",
+      "max_per_series": "Max episodes per series (0 = all)",
+      "min_grabs": "Min grabs",
+      "profile": {
+        "label": "Search profile token",
+        "placeholder": "empty = first profile"
+      },
+      "ranking": {
+        "label": "Ranking",
+        "largest": "Largest first",
+        "watchdog": "Watchdog (health first)"
+      },
+      "recent_per_series": "Recent episodes per series",
+      "scope": {
+        "all_aired": "All aired",
+        "label": "Series scope"
+      },
+      "season_bundle_fallback": "Episode fallback for parked season bundles",
+      "season_bundles": "Season bundles for complete seasons",
+      "shortlist_depth": "Shortlist depth",
+      "size_ceiling": "Size ceiling (0 = none)",
+      "size_floor": "Size floor (bytes)",
+      "sync_interval": "Source sync interval (s)",
+      "unavailable_retry": "Unavailable retry (s)",
+      "verbose_logging": "Verbose logging",
+      "verify_samples": "Verify sample count",
+      "verify_timeout": "Verify timeout (s)"
+    }
+  },
   "stats": {
     "apps": {
       "app": "App",
@@ -2072,6 +2373,62 @@
       "segment": "Segment",
       "served": "Served at {{time}}",
       "stalled": "Reader stalled {{time}}"
+    }
+  },
+  "warden": {
+    "backbone_scope": "Scope corroboration to the local providers' backbones",
+    "behaviour": "Behaviour",
+    "column": {
+      "checked": "Checked",
+      "entries": "Entries",
+      "name": "Name",
+      "on": "On",
+      "trust": "Trust",
+      "url": "URL"
+    },
+    "dialog": {
+      "add": "Add",
+      "description": "A remote dead-release list, fetched on its refresh interval.",
+      "name_placeholder": "e.g. nzbindex dead list",
+      "title": "Add warden source"
+    },
+    "field": {
+      "max_entries": "Max entries per source",
+      "name": "Name",
+      "quorum": "Quorum (corroborating sources)",
+      "refresh": "Refresh (h)",
+      "trust": "Trust",
+      "url": "URL"
+    },
+    "hide_dead": "Hide dead releases from search results",
+    "sources": {
+      "add": "Add source",
+      "empty": "Only the local list — add a remote source to corroborate.",
+      "enable": "Enable {{name}}",
+      "export": "Export sources",
+      "export_all": "Export all",
+      "import": "Import sources",
+      "import_all": "Import all",
+      "local": "local",
+      "never": "never",
+      "remove": "Remove {{name}}",
+      "title": "Sources",
+      "trust_of": "Trust of {{name}}"
+    },
+    "stat": {
+      "dead_entries": "Dead entries",
+      "effective": "Effective (quorum)",
+      "local_list": "Local list",
+      "sources": "Sources"
+    },
+    "toast": {
+      "import_failed": "Import failed: {{error}}",
+      "imported": "Imported"
+    },
+    "trust": {
+      "corroborate": "Corroborate",
+      "full": "Full trust",
+      "observe": "Observe"
     }
   },
   "watchdog": {

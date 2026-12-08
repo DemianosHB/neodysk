@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useSaveSettings, useSettings } from "../settings";
 import { Failure, Field, Loading, Locked, SettingsPanel, SettingsSection, Toggle } from "../ui";
@@ -46,6 +47,7 @@ type SectionProps = { title: string; description: string };
 
 /** Repair settings (`repair.*`): read-ahead repair window for active streams. */
 export function RepairSettings({ title, description }: SectionProps) {
+  const { t } = useTranslation();
   const { settings, save, view, locked } = usePanel();
   if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
   const r = view.settings.repair;
@@ -53,23 +55,19 @@ export function RepairSettings({ title, description }: SectionProps) {
     save.mutate({ ...view.settings, repair: { ...r, ...next } }, { onError: (e) => toast.error((e as Error).message) });
   return (
     <PanelFrame title={title} description={description} settings={settings}>
-      <p className="text-muted-foreground text-sm">
-        PAR2 repair itself is an experiment (Settings → Experiments) and has no other settings. These options control the
-        fork's read-ahead repair: while a stream is active, its prefetch window widens so missing or corrupt articles are
-        found and repaired before playback reaches them. The player never waits for a repair.
-      </p>
+      <p className="text-muted-foreground text-sm">{t("settings.repair.intro")}</p>
       <Toggle
         id="repair-readahead"
-        label={<>Read-ahead PAR2 repair <Locked locked={locked("repair.readahead_enabled")} /></>}
-        hint="Requires PAR2 gap repair (experiment). Applies to new streams after saving."
+        label={<>{t("settings.repair.readahead.label")} <Locked locked={locked("repair.readahead_enabled")} /></>}
+        hint={t("settings.repair.readahead.hint")}
         checked={r.readahead_enabled}
         disabled={locked("repair.readahead_enabled")}
         onChange={(on) => patch({ readahead_enabled: on })}
       />
       <Field
         id="repair-readahead-window"
-        label={<>Window (seconds) <Locked locked={locked("repair.readahead_window_seconds")} /></>}
-        hint="How far ahead of the read head the window widens: 5–600, default 45."
+        label={<>{t("settings.repair.window.label")} <Locked locked={locked("repair.readahead_window_seconds")} /></>}
+        hint={t("settings.repair.window.hint")}
       >
         <Input
           id="repair-readahead-window"
@@ -88,6 +86,7 @@ export function RepairSettings({ title, description }: SectionProps) {
 
 /** Search settings (`search.*`): exclude patterns and user agents. */
 export function SearchSettings({ title, description }: SectionProps) {
+  const { t } = useTranslation();
   const { settings, save, view, locked } = usePanel();
   if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
   const s = view.settings.search;
@@ -97,8 +96,8 @@ export function SearchSettings({ title, description }: SectionProps) {
     <PanelFrame title={title} description={description} settings={settings}>
       <Field
         id="search-exclude"
-        label={<>Exclude patterns <Locked locked={locked("search.exclude_patterns")} /></>}
-        hint="One regex per line (bare body or /body/flags). Matching titles drop out of results. play.excludePatterns falls back to this list."
+        label={<>{t("settings.search.exclude.label")} <Locked locked={locked("search.exclude_patterns")} /></>}
+        hint={t("settings.search.exclude.hint")}
       >
         <Textarea
           id="search-exclude"
@@ -111,8 +110,8 @@ export function SearchSettings({ title, description }: SectionProps) {
       </Field>
       <Field
         id="search-user-agent"
-        label={<>NZB retrieval User-Agent <Locked locked={locked("search.user_agent")} /></>}
-        hint="Sent when downloading NZBs; default SABnzbd/5.1.0."
+        label={<>{t("settings.search.retrieval_agent.label")} <Locked locked={locked("search.user_agent")} /></>}
+        hint={t("settings.search.retrieval_agent.hint")}
       >
         <Input
           id="search-user-agent"
@@ -124,8 +123,8 @@ export function SearchSettings({ title, description }: SectionProps) {
       </Field>
       <Field
         id="search-search-user-agent"
-        label={<>Indexer search User-Agent <Locked locked={locked("search.search_user_agent")} /></>}
-        hint="Sent on indexer search requests."
+        label={<>{t("settings.search.search_agent.label")} <Locked locked={locked("search.search_user_agent")} /></>}
+        hint={t("settings.search.search_agent.hint")}
       >
         <Input
           id="search-search-user-agent"
@@ -137,8 +136,8 @@ export function SearchSettings({ title, description }: SectionProps) {
       </Field>
       <Toggle
         id="search-resolvers"
-        label={<>External-ID resolvers <Locked locked={locked("search.resolvers_enabled")} /></>}
-        hint="TVmaze/Wikidata/Kitsu/anime-lists lookups for search and profiles."
+        label={<>{t("settings.search.resolvers.label")} <Locked locked={locked("search.resolvers_enabled")} /></>}
+        hint={t("settings.search.resolvers.hint")}
         checked={s.resolvers_enabled}
         disabled={locked("search.resolvers_enabled")}
         onChange={(on) => patch({ resolvers_enabled: on })}
@@ -149,6 +148,7 @@ export function SearchSettings({ title, description }: SectionProps) {
 
 /** Preflight settings (`preflight.*`): background verification of candidates. */
 export function PreflightSettings({ title, description }: SectionProps) {
+  const { t } = useTranslation();
   const { settings, save, view, locked } = usePanel();
   if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
   const p = view.settings.preflight;
@@ -162,26 +162,26 @@ export function PreflightSettings({ title, description }: SectionProps) {
     <PanelFrame title={title} description={description} settings={settings}>
       <Field
         id="preflight-mode"
-        label={<>Mode <Locked locked={locked("preflight.mode")} /></>}
-        hint="off = no preflight. The harder the mode, the more is verified before playback: light, standard, full."
+        label={<>{t("settings.preflight.mode.label")} <Locked locked={locked("preflight.mode")} /></>}
+        hint={t("settings.preflight.mode.hint")}
       >
         <Select value={p.mode} onValueChange={(v) => patch({ mode: v })} disabled={locked("preflight.mode")}>
           <SelectTrigger id="preflight-mode"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="off">Off</SelectItem>
-            <SelectItem value="light">Light</SelectItem>
-            <SelectItem value="standard">Standard</SelectItem>
-            <SelectItem value="full">Full</SelectItem>
+            <SelectItem value="off">{t("settings.preflight.mode.off")}</SelectItem>
+            <SelectItem value="light">{t("settings.preflight.mode.light")}</SelectItem>
+            <SelectItem value="standard">{t("settings.preflight.mode.standard")}</SelectItem>
+            <SelectItem value="full">{t("settings.preflight.mode.full")}</SelectItem>
           </SelectContent>
         </Select>
       </Field>
-      <Field id="preflight-max-attempts" label={<>Max candidates to try <Locked locked={locked("preflight.maxAttempts")} /></>} hint="1–50, default 20.">
+      <Field id="preflight-max-attempts" label={<>{t("settings.preflight.max_attempts.label")} <Locked locked={locked("preflight.maxAttempts")} /></>} hint={t("settings.preflight.max_attempts.hint")}>
         <Input id="preflight-max-attempts" type="number" min={1} max={50} className="font-mono" disabled={locked("preflight.maxAttempts")} value={p.maxAttempts} onChange={num("maxAttempts", 1, 50)} />
       </Field>
-      <Field id="preflight-ttl" label={<>Result TTL (seconds) <Locked locked={locked("preflight.ttlSeconds")} /></>} hint="How long a preflight result is reused: 10–1800, default 120.">
+      <Field id="preflight-ttl" label={<>{t("settings.preflight.ttl.label")} <Locked locked={locked("preflight.ttlSeconds")} /></>} hint={t("settings.preflight.ttl.hint")}>
         <Input id="preflight-ttl" type="number" min={10} max={1800} className="font-mono" disabled={locked("preflight.ttlSeconds")} value={p.ttlSeconds} onChange={num("ttlSeconds", 10, 1800)} />
       </Field>
-      <Field id="preflight-indexer-wait" label={<>Indexer max wait (seconds) <Locked locked={locked("preflight.indexerMaxWaitSeconds")} /></>} hint="How long to wait for indexer responses during preflight: 0–120, default 5.">
+      <Field id="preflight-indexer-wait" label={<>{t("settings.preflight.indexer_wait.label")} <Locked locked={locked("preflight.indexerMaxWaitSeconds")} /></>} hint={t("settings.preflight.indexer_wait.hint")}>
         <Input id="preflight-indexer-wait" type="number" min={0} max={120} className="font-mono" disabled={locked("preflight.indexerMaxWaitSeconds")} value={p.indexerMaxWaitSeconds} onChange={num("indexerMaxWaitSeconds", 0, 120)} />
       </Field>
     </PanelFrame>
@@ -190,6 +190,7 @@ export function PreflightSettings({ title, description }: SectionProps) {
 
 /** Playback settings (`play.*`): candidate selection, verification and failover. */
 export function PlaySettings({ title, description }: SectionProps) {
+  const { t } = useTranslation();
   const { settings, save, view, locked } = usePanel();
   if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
   const p = view.settings.play;
@@ -199,7 +200,16 @@ export function PlaySettings({ title, description }: SectionProps) {
     (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "hedgeDelaySeconds" | "maxCandidates" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours", min: number, max: number) =>
     (e: React.ChangeEvent<HTMLInputElement>) =>
       patch({ [key]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } as Partial<typeof p>);
-  const numField = (id: string, path: string, label: string, hint: string, key: Parameters<typeof num>[0], min: number, max: number, value: number) => (
+  const numField = (
+    id: string,
+    path: string,
+    label: string,
+    hint: string,
+    key: Parameters<typeof num>[0],
+    min: number,
+    max: number,
+    value: number,
+  ) => (
     <Field id={id} label={<>{label} <Locked locked={locked(path)} /></>} hint={hint}>
       <Input id={id} type="number" min={min} max={max} className="font-mono" disabled={locked(path)} value={value} onChange={num(key, min, max)} />
     </Field>
@@ -208,55 +218,145 @@ export function PlaySettings({ title, description }: SectionProps) {
     <PanelFrame title={title} description={description} settings={settings}>
       <Field
         id="play-stream-mode"
-        label={<>Stream mode <Locked locked={locked("play.streamMode")} /></>}
-        hint="On demand streams the chosen release directly from Usenet over the play URL, so playback starts after the first segments. Download first queues the release completely and plays the library file after the download, which large releases delay by minutes."
+        label={<>{t("settings.play.stream_mode.label")} <Locked locked={locked("play.streamMode")} /></>}
+        hint={t("settings.play.stream_mode.hint")}
       >
         <Select value={p.streamMode} onValueChange={(v) => patch({ streamMode: v })} disabled={locked("play.streamMode")}>
           <SelectTrigger id="play-stream-mode"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="direct">On demand (default)</SelectItem>
-            <SelectItem value="queue">Download first, then play</SelectItem>
+            <SelectItem value="direct">{t("settings.play.stream_mode.direct")}</SelectItem>
+            <SelectItem value="queue">{t("settings.play.stream_mode.queue")}</SelectItem>
           </SelectContent>
         </Select>
       </Field>
       <Field
         id="play-verify-mode"
-        label={<>Verification mode <Locked locked={locked("play.verifyMode")} /></>}
-        hint="How candidates are checked before playback: none, stat (NNTP STAT only), body (STAT plus article body spot checks)."
+        label={<>{t("settings.play.verify.label")} <Locked locked={locked("play.verifyMode")} /></>}
+        hint={t("settings.play.verify.hint")}
       >
         <Select value={p.verifyMode} onValueChange={(v) => patch({ verifyMode: v })} disabled={locked("play.verifyMode")}>
           <SelectTrigger id="play-verify-mode"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="none">None</SelectItem>
-            <SelectItem value="stat">STAT</SelectItem>
-            <SelectItem value="body">Body spot checks</SelectItem>
+            <SelectItem value="none">{t("settings.play.verify.none")}</SelectItem>
+            <SelectItem value="stat">{t("settings.play.verify.stat")}</SelectItem>
+            <SelectItem value="body">{t("settings.play.verify.body")}</SelectItem>
           </SelectContent>
         </Select>
       </Field>
-      {numField("play-verify-samples", "play.verifySampleCount", "Body samples per candidate", "1–10, default 3.", "verifySampleCount", 1, 10, p.verifySampleCount)}
-      {numField("play-budget", "play.totalBudgetSeconds", "Total time budget (seconds)", "3–180, default 30.", "totalBudgetSeconds", 3, 180, p.totalBudgetSeconds)}
-      {numField("play-inspect-timeout", "play.archiveInspectTimeoutSeconds", "Archive inspect timeout (seconds)", "Cap for inspecting archive headers of an archive-packed release in on-demand mode: 5–600, default 20. Never outlives the total time budget.", "archiveInspectTimeoutSeconds", 5, 600, p.archiveInspectTimeoutSeconds)}
-      {numField("play-inspect-per-gb", "play.archiveInspectTimeoutSecondsPerGb", "Archive inspect seconds per GB", "Extra inspect time per declared GB of the NZB: 0–60, default 2.", "archiveInspectTimeoutSecondsPerGb", 0, 60, p.archiveInspectTimeoutSecondsPerGb)}
-      {numField("play-hedge", "play.hedgeDelaySeconds", "Hedge delay (seconds)", "Start a second candidate after this delay: 1–30, default 3.", "hedgeDelaySeconds", 1, 30, p.hedgeDelaySeconds)}
-      {numField("play-max-candidates", "play.maxCandidates", "Max candidates", "1–200, default 10.", "maxCandidates", 1, 200, p.maxCandidates)}
-      {numField("play-max-attempts", "play.maxAttempts", "Max attempts", "1–10, default 3.", "maxAttempts", 1, 10, p.maxAttempts)}
-      <Toggle id="play-prefer-subtitles" label={<>Prefer subtitles <Locked locked={locked("play.preferSubtitles")} /></>} hint="Prefer releases with subtitles when ranking candidates." checked={p.preferSubtitles} disabled={locked("play.preferSubtitles")} onChange={(on) => patch({ preferSubtitles: on })} />
-      <Toggle id="play-watchdog" label={<>Watchdog <Locked locked={locked("play.watchdogEnabled")} /></>} hint="Watchdog verifies and warms likely candidates before playback." checked={p.watchdogEnabled} disabled={locked("play.watchdogEnabled")} onChange={(on) => patch({ watchdogEnabled: on })} />
+      {numField(
+        "play-verify-samples",
+        "play.verifySampleCount",
+        t("settings.play.samples.label"),
+        t("settings.play.samples.hint"),
+        "verifySampleCount",
+        1,
+        10,
+        p.verifySampleCount,
+      )}
+      {numField(
+        "play-budget",
+        "play.totalBudgetSeconds",
+        t("settings.play.budget.label"),
+        t("settings.play.budget.hint"),
+        "totalBudgetSeconds",
+        3,
+        180,
+        p.totalBudgetSeconds,
+      )}
+      {numField(
+        "play-inspect-timeout",
+        "play.archiveInspectTimeoutSeconds",
+        t("settings.play.inspect.label"),
+        t("settings.play.inspect.hint"),
+        "archiveInspectTimeoutSeconds",
+        5,
+        600,
+        p.archiveInspectTimeoutSeconds,
+      )}
+      {numField(
+        "play-inspect-per-gb",
+        "play.archiveInspectTimeoutSecondsPerGb",
+        t("settings.play.inspect_per_gb.label"),
+        t("settings.play.inspect_per_gb.hint"),
+        "archiveInspectTimeoutSecondsPerGb",
+        0,
+        60,
+        p.archiveInspectTimeoutSecondsPerGb,
+      )}
+      {numField(
+        "play-hedge",
+        "play.hedgeDelaySeconds",
+        t("settings.play.hedge.label"),
+        t("settings.play.hedge.hint"),
+        "hedgeDelaySeconds",
+        1,
+        30,
+        p.hedgeDelaySeconds,
+      )}
+      {numField(
+        "play-max-candidates",
+        "play.maxCandidates",
+        t("settings.play.max_candidates.label"),
+        t("settings.play.max_candidates.hint"),
+        "maxCandidates",
+        1,
+        200,
+        p.maxCandidates,
+      )}
+      {numField(
+        "play-max-attempts",
+        "play.maxAttempts",
+        t("settings.play.max_attempts.label"),
+        t("settings.play.max_attempts.hint"),
+        "maxAttempts",
+        1,
+        10,
+        p.maxAttempts,
+      )}
+      <Toggle id="play-prefer-subtitles" label={<>{t("settings.play.subtitles.label")} <Locked locked={locked("play.preferSubtitles")} /></>} hint={t("settings.play.subtitles.hint")} checked={p.preferSubtitles} disabled={locked("play.preferSubtitles")} onChange={(on) => patch({ preferSubtitles: on })} />
+      <Toggle id="play-watchdog" label={<>{t("settings.play.watchdog.label")} <Locked locked={locked("play.watchdogEnabled")} /></>} hint={t("settings.play.watchdog.hint")} checked={p.watchdogEnabled} disabled={locked("play.watchdogEnabled")} onChange={(on) => patch({ watchdogEnabled: on })} />
       <Toggle
         id="play-stall-marking"
-        label={<>Stall negative marking <Locked locked={locked("play.stallNegativeMarkingEnabled")} /></>}
-        hint="Candidates that abort on a serving stall are remembered, so a warm player retry skips them instead of re-stalling on the same winner. Advisory only; fails open when every candidate is marked."
+        label={<>{t("settings.play.stall_marking.label")} <Locked locked={locked("play.stallNegativeMarkingEnabled")} /></>}
+        hint={t("settings.play.stall_marking.hint")}
         checked={p.stallNegativeMarkingEnabled}
         disabled={locked("play.stallNegativeMarkingEnabled")}
         onChange={(on) => patch({ stallNegativeMarkingEnabled: on })}
       />
-      {numField("play-stall-minutes", "play.stallNegativeMarkingMinutes", "Stall mark lifetime (minutes)", "1–1440, default 15.", "stallNegativeMarkingMinutes", 1, 1440, p.stallNegativeMarkingMinutes)}
-      {numField("play-neg-cache", "play.candidateNegativeCacheMinutes", "Candidate negative cache (minutes)", "1–1440, default 5.", "candidateNegativeCacheMinutes", 1, 1440, p.candidateNegativeCacheMinutes)}
-      {numField("play-res-cache", "play.resolutionCacheTtlHours", "Resolution cache TTL (hours)", "1–720, default 168.", "resolutionCacheTtlHours", 1, 720, p.resolutionCacheTtlHours)}
+      {numField(
+        "play-stall-minutes",
+        "play.stallNegativeMarkingMinutes",
+        t("settings.play.stall_marking_lifetime.label"),
+        t("settings.play.stall_marking_lifetime.hint"),
+        "stallNegativeMarkingMinutes",
+        1,
+        1440,
+        p.stallNegativeMarkingMinutes,
+      )}
+      {numField(
+        "play-neg-cache",
+        "play.candidateNegativeCacheMinutes",
+        t("settings.play.negative_cache.label"),
+        t("settings.play.negative_cache.hint"),
+        "candidateNegativeCacheMinutes",
+        1,
+        1440,
+        p.candidateNegativeCacheMinutes,
+      )}
+      {numField(
+        "play-res-cache",
+        "play.resolutionCacheTtlHours",
+        t("settings.play.resolution_cache.label"),
+        t("settings.play.resolution_cache.hint"),
+        "resolutionCacheTtlHours",
+        1,
+        720,
+        p.resolutionCacheTtlHours,
+      )}
       <Toggle
         id="play-emit-nzb-url"
-        label={<>Native NZB streams <Locked locked={locked("play.emitNzbUrl")} /></>}
-        hint="Also list an entry per release that carries nzbUrl, fileIdx and fileMustInclude for players with their own Usenet engine (Nuvio, Stremio). Off by default: such players need their own provider access, and every other client keeps using the play URL."
+        label={<>{t("settings.play.native_nzb.label")} <Locked locked={locked("play.emitNzbUrl")} /></>}
+        hint={t("settings.play.native_nzb.hint")}
         checked={p.emitNzbUrl}
         disabled={locked("play.emitNzbUrl")}
         onChange={(on) => patch({ emitNzbUrl: on })}
@@ -264,22 +364,22 @@ export function PlaySettings({ title, description }: SectionProps) {
       {p.emitNzbUrl ? (
         <Field
           id="play-nzb-url-source"
-          label={<>NZB URL source <Locked locked={locked("play.nzbUrlSource")} /></>}
-          hint="Neodysk serves the NZB itself (the indexer API key stays here), or the candidate's indexer URL is passed through unchanged, which saves the one request but gives the player your indexer key."
+          label={<>{t("settings.play.nzb_url_source.label")} <Locked locked={locked("play.nzbUrlSource")} /></>}
+          hint={t("settings.play.nzb_url_source.hint")}
         >
           <Select value={p.nzbUrlSource} onValueChange={(v) => patch({ nzbUrlSource: v })} disabled={locked("play.nzbUrlSource")}>
             <SelectTrigger id="play-nzb-url-source"><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="server">Serve from neodysk (default)</SelectItem>
-              <SelectItem value="indexer">Pass the indexer URL through</SelectItem>
+              <SelectItem value="server">{t("settings.play.nzb_url_source.server")}</SelectItem>
+              <SelectItem value="indexer">{t("settings.play.nzb_url_source.indexer")}</SelectItem>
             </SelectContent>
           </Select>
         </Field>
       ) : null}
       <Field
         id="play-exclude"
-        label={<>Playback exclude patterns <Locked locked={locked("play.excludePatterns")} /></>}
-        hint="One regex per line. Matching candidates are skipped during playback; empty falls back to search.exclude_patterns."
+        label={<>{t("settings.play.exclude.label")} <Locked locked={locked("play.excludePatterns")} /></>}
+        hint={t("settings.play.exclude.hint")}
       >
         <Textarea
           id="play-exclude"
@@ -296,6 +396,7 @@ export function PlaySettings({ title, description }: SectionProps) {
 
 /** Stall failover settings (`grab.*`): what happens when a chosen candidate stalls during playback. */
 export function GrabSettings({ title, description }: SectionProps) {
+  const { t } = useTranslation();
   const { settings, save, view, locked } = usePanel();
   if (!view) return <PanelFrame title={title} description={description} settings={settings}><Loading /></PanelFrame>;
   const g = view.settings.grab;
@@ -307,16 +408,16 @@ export function GrabSettings({ title, description }: SectionProps) {
     <PanelFrame title={title} description={description} settings={settings}>
       <Toggle
         id="grab-stall-failover"
-        label={<>Stall failover <Locked locked={locked("grab.stallFailoverEnabled")} /></>}
-        hint="When the chosen candidate stalls, fail over to the next candidate instead of waiting it out."
+        label={<>{t("settings.grab.stall_failover.label")} <Locked locked={locked("grab.stallFailoverEnabled")} /></>}
+        hint={t("settings.grab.stall_failover.hint")}
         checked={g.stallFailoverEnabled}
         disabled={locked("grab.stallFailoverEnabled")}
         onChange={(on) => patch({ stallFailoverEnabled: on })}
       />
-      <Field id="grab-window" label={<>Stall window (seconds) <Locked locked={locked("grab.stallFailoverWindowSeconds")} /></>} hint="How long without progress counts as a stall: 2–60, default 2.">
+      <Field id="grab-window" label={<>{t("settings.grab.window.label")} <Locked locked={locked("grab.stallFailoverWindowSeconds")} /></>} hint={t("settings.grab.window.hint")}>
         <Input id="grab-window" type="number" min={2} max={60} className="font-mono" disabled={locked("grab.stallFailoverWindowSeconds")} value={g.stallFailoverWindowSeconds} onChange={num("stallFailoverWindowSeconds", 2, 60)} />
       </Field>
-      <Field id="grab-ceiling" label={<>Failover ceiling (seconds) <Locked locked={locked("grab.stallFailoverCeilingSeconds")} /></>} hint="Latest point in the file to still switch candidates: 5–120, default 5.">
+      <Field id="grab-ceiling" label={<>{t("settings.grab.ceiling.label")} <Locked locked={locked("grab.stallFailoverCeilingSeconds")} /></>} hint={t("settings.grab.ceiling.hint")}>
         <Input id="grab-ceiling" type="number" min={5} max={120} className="font-mono" disabled={locked("grab.stallFailoverCeilingSeconds")} value={g.stallFailoverCeilingSeconds} onChange={num("stallFailoverCeilingSeconds", 5, 120)} />
       </Field>
     </PanelFrame>
