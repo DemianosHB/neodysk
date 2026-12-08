@@ -57,7 +57,7 @@ jobs:
         run: bash .github/scripts/check-ponytails.sh
 
   lint:
-    # fmt + clippy merged into one job: they share checkout, toolchain and cache
+    # fmt + clippy merged into one job: they share checkout and toolchain
     # instead of paying for both twice.
     runs-on: ubuntu-latest
     steps:
@@ -70,7 +70,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          shared-key: rust-ci
       - name: cargo fmt --check
         working-directory: rust
         run: cargo fmt --all --check
@@ -79,16 +78,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
-    # The workspace suite is split into shards that run in parallel (free on this
-    # public repo) to cut wall-clock time. The PostgreSQL-backed tests run once,
-    # in shard 1, against the service container; shards 2-3 skip the pg client
-    # install. The macOS leg stays dropped: the product ships as a Linux image
-    # only (see rust/AGENTS.md) and upstream's own CI covers macOS.
+    # Single job (no sharding: nextest --partition splits execution only, every
+    # shard would still build the whole workspace, and 3 parallel full builds on
+    # 2-vCPU runners were slower than one). The PostgreSQL-backed tests run in
+    # this same job against the service container, reusing the warm target dir.
+    # The macOS leg stays dropped: the product ships as a Linux image only
+    # (see rust/AGENTS.md) and upstream's own CI covers macOS.
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:17
@@ -102,8 +98,7 @@ jobs:
         with:
           persist-credentials: false
       # pg_dump/psql must match the service's major version (17); ubuntu-latest ships an older client.
-      - name: Install PostgreSQL 17 client tools (shard 1 only)
-        if: matrix.shard == 1
+      - name: Install PostgreSQL 17 client tools
         run: |
           sudo apt-get update
           sudo sh -c 'echo "deb http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
@@ -116,15 +111,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          shared-key: rust-ci
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest
-      - name: cargo nextest run --workspace (shard ${{ matrix.shard }}/3)
+      - name: cargo nextest run --workspace
         working-directory: rust
-        run: cargo nextest run --workspace --locked --partition count:${{ matrix.shard }}/3
-      - name: cargo test against PostgreSQL (shard 1 only)
-        if: matrix.shard == 1
+        run: cargo nextest run --workspace --locked
+      - name: cargo test against PostgreSQL
         working-directory: rust
         env:
           INFINIDYSK_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
@@ -168,7 +161,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          shared-key: rust-ci
       - name: cargo check --workspace (pull requests)
         if: github.event_name == 'pull_request'
         working-directory: rust
