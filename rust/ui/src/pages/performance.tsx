@@ -38,6 +38,7 @@ const keys: Key[] = [
   "disk_cache_max_age_hours",
   "pin_cache_gb",
   "read_ahead_memory_mb",
+  "read_ahead_hedges",
   "fuse_max_readahead_kb",
   "fuse_max_background",
 ];
@@ -319,6 +320,22 @@ export function PerformanceSettings({
             hint={`About ${num(Math.round((get("meta_cache_mb") * 1_000_000) / 112))} segment records, so reopening a file skips fetching and decoding its metadata. Takes effect after a restart.`}
             onChange={(v) => set("meta_cache_mb", v)}
           />
+          <Field
+            id="read-ahead-races"
+            label={t("performance.advanced.read_ahead_hedges")}
+            hint={t("performance.advanced.read_ahead_hedges_hint")}
+          >
+            <Input
+              id="read-ahead-races"
+              type="number"
+              min={0}
+              max={8}
+              className="font-mono"
+              disabled={off("read_ahead_hedges")}
+              value={get("read_ahead_hedges")}
+              onChange={(e) => set("read_ahead_hedges", Number(e.target.value))}
+            />
+          </Field>
           <PowerSlider
             id="fuse-readahead"
             label={t("performance.advanced.fuse_readahead")}

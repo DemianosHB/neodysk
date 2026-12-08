@@ -53,9 +53,12 @@ const COLD_RACE_DELAY: Duration = Duration::from_millis(250);
 /// before a duplicate races it, so a stalled successor is already re-fetched when the
 /// reader reaches it instead of stalling it for as long as its own hedge takes.
 const READ_AHEAD_HEDGE_DELAY: Duration = COLD_RACE_DELAY;
-/// Window positions, counting the head, whose stalls are raced while the reader is still
-/// on an earlier one.
-const HEDGE_WINDOW: usize = 3;
+/// Read-ahead races per reader by default: segments ahead of the reader whose provider
+/// has not answered yet are raced by a duplicate request.
+pub const DEFAULT_READ_AHEAD_HEDGES: u32 = 2;
+/// Allowed read-ahead races: `0` turns them off, so a stalled successor is only raced
+/// once the reader waits on it.
+pub const READ_AHEAD_HEDGES_RANGE: std::ops::RangeInclusive<u32> = 0..=8;
 /// Read-ahead races allowed at once, so a stalled window cannot fan out connections.
 const MAX_READ_AHEAD_HEDGES: usize = 2;
 /// Fetch times kept for the median.
@@ -479,6 +482,8 @@ pub struct SegmentReader {
     strict: bool,
     budget: Option<Budget>,
     cache: Option<Arc<Cache>>,
+    /// Segments ahead of the reader whose stalled fetch is raced by a duplicate.
+    read_ahead_hedges: u32,
     /// Segments from here on are fetched only when read: the caller's range ends before.
     end: usize,
     /// The caller's range end in bytes, so `end` can be recomputed if the run heals.
@@ -562,6 +567,7 @@ impl SegmentReader {
             strict: false,
             budget: None,
             cache: None,
+            read_ahead_hedges: DEFAULT_READ_AHEAD_HEDGES,
             end,
             end_at: u64::MAX,
             bounded: false,
@@ -621,6 +627,18 @@ impl SegmentReader {
     #[must_use]
     pub const fn with_prewarm(mut self, prewarm: bool) -> Self {
         self.prewarm = prewarm;
+        self
+    }
+
+    /// Read-ahead races: up to `segments` fetches ahead of the reader whose provider has
+    /// not answered yet are raced by a duplicate, so a stalled successor is refetched
+    /// before the reader reaches it. `0` turns them off.
+    #[must_use]
+    pub fn with_read_ahead_hedges(mut self, segments: u32) -> Self {
+        self.read_ahead_hedges = segments.clamp(
+            *READ_AHEAD_HEDGES_RANGE.start(),
+            *READ_AHEAD_HEDGES_RANGE.end(),
+        );
         self
     }
 
@@ -1147,9 +1165,9 @@ impl SegmentReader {
     }
 
     /// Window positions whose stalls are raced while the reader is still on an earlier
-    /// one. The head is left out: it has its own race in [`Self::poll_head`].
-    fn race_positions(&self) -> std::ops::Range<usize> {
-        1..HEDGE_WINDOW.min(self.pending.len())
+    /// one, as [`race_positions`] maps them.
+    fn race_positions(&self) -> std::ops::RangeInclusive<usize> {
+        race_positions(self.read_ahead_hedges, self.pending.len())
     }
 
     /// Whether a read-ahead fetch could still be raced: neither settled nor racing yet.
@@ -1728,6 +1746,14 @@ impl Drop for SegmentReader {
     }
 }
 
+/// Window positions to race for `hedges` read-ahead races over a window of `window`
+/// fetches. The head is left out, it has its own race, and no position passes the last
+/// fetch of the window.
+fn race_positions(hedges: u32, window: usize) -> std::ops::RangeInclusive<usize> {
+    let hedges = usize::try_from(hedges).unwrap_or(usize::MAX);
+    1..=hedges.min(window.saturating_sub(1))
+}
+
 /// Whether a read-ahead fetch is still waiting for its provider's reply after
 /// [`READ_AHEAD_HEDGE_DELAY`]: the one stall a successor shows without being read. A
 /// fetch queued behind another article on its connection swaps at [`Stage::Pipeline`],
@@ -2209,6 +2235,40 @@ mod tests {
         // Disabled again: rate never widens.
         let reader = reader.with_read_ahead(None);
         assert_eq!(reader.ahead(), stock);
+    }
+
+    #[test]
+    fn read_ahead_races_follow_the_configured_window() {
+        // Off: nothing ahead of the head is raced.
+        assert!(race_positions(0, 8).is_empty());
+        assert_eq!(race_positions(2, 8).collect::<Vec<_>>(), [1, 2]);
+        // Never past the last fetch the window actually queued.
+        assert_eq!(race_positions(8, 3).collect::<Vec<_>>(), [1, 2]);
+        assert!(race_positions(8, 1).is_empty());
+        assert!(race_positions(8, 0).is_empty());
+    }
+
+    #[test]
+    fn the_read_ahead_race_builder_clamps_to_its_range() {
+        let reader = |hedges: u32| {
+            let segments = (0..4)
+                .map(|i| Segment {
+                    message_id: format!("seg-{i}@test"),
+                    size: 100,
+                    expect: None,
+                    trusted: false,
+                })
+                .collect();
+            SegmentReader::new(
+                Arc::new(Client::new([])),
+                Arc::new(Layout::new(segments)),
+                4,
+            )
+            .with_read_ahead_hedges(hedges)
+        };
+        assert_eq!(reader(0).read_ahead_hedges, 0);
+        assert_eq!(reader(99).read_ahead_hedges, *READ_AHEAD_HEDGES_RANGE.end());
+        assert_eq!(reader(3).read_ahead_hedges, 3);
     }
 
     #[test]

@@ -4225,6 +4225,13 @@ export interface components {
             preset: components["schemas"]["Preset"];
             /**
              * Format: int32
+             * @description Segments ahead of the reader whose stalled provider reply is raced by a second
+             *     request; 0 turns the races off.
+             * @default null
+             */
+            read_ahead_hedges: number | null;
+            /**
+             * Format: int32
              * @description Bytes each open file fetches ahead of the reader.
              * @default null
              */
@@ -5707,6 +5714,7 @@ export interface components {
              *       "meta_cache_mb": null,
              *       "pin_cache_gb": null,
              *       "preset": "balanced",
+             *       "read_ahead_hedges": null,
              *       "read_ahead_mb": null,
              *       "read_ahead_memory_mb": null
              *     }
@@ -6121,6 +6129,8 @@ export interface components {
             meta_cache_mb: number;
             /** Format: int32 */
             pin_cache_gb: number;
+            /** Format: int32 */
+            read_ahead_hedges: number;
             /** Format: int32 */
             read_ahead_mb: number;
             /** Format: int32 */
