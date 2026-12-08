@@ -253,6 +253,29 @@ export function PlaySettings({ title, description }: SectionProps) {
       {numField("play-stall-minutes", "play.stallNegativeMarkingMinutes", "Stall mark lifetime (minutes)", "1–1440, default 15.", "stallNegativeMarkingMinutes", 1, 1440, p.stallNegativeMarkingMinutes)}
       {numField("play-neg-cache", "play.candidateNegativeCacheMinutes", "Candidate negative cache (minutes)", "1–1440, default 5.", "candidateNegativeCacheMinutes", 1, 1440, p.candidateNegativeCacheMinutes)}
       {numField("play-res-cache", "play.resolutionCacheTtlHours", "Resolution cache TTL (hours)", "1–720, default 168.", "resolutionCacheTtlHours", 1, 720, p.resolutionCacheTtlHours)}
+      <Toggle
+        id="play-emit-nzb-url"
+        label={<>Native NZB streams <Locked locked={locked("play.emitNzbUrl")} /></>}
+        hint="Also list an entry per release that carries nzbUrl, fileIdx and fileMustInclude for players with their own Usenet engine (Nuvio, Stremio). Off by default: such players need their own provider access, and every other client keeps using the play URL."
+        checked={p.emitNzbUrl}
+        disabled={locked("play.emitNzbUrl")}
+        onChange={(on) => patch({ emitNzbUrl: on })}
+      />
+      {p.emitNzbUrl ? (
+        <Field
+          id="play-nzb-url-source"
+          label={<>NZB URL source <Locked locked={locked("play.nzbUrlSource")} /></>}
+          hint="Neodysk serves the NZB itself (the indexer API key stays here), or the candidate's indexer URL is passed through unchanged, which saves the one request but gives the player your indexer key."
+        >
+          <Select value={p.nzbUrlSource} onValueChange={(v) => patch({ nzbUrlSource: v })} disabled={locked("play.nzbUrlSource")}>
+            <SelectTrigger id="play-nzb-url-source"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="server">Serve from neodysk (default)</SelectItem>
+              <SelectItem value="indexer">Pass the indexer URL through</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+      ) : null}
       <Field
         id="play-exclude"
         label={<>Playback exclude patterns <Locked locked={locked("play.excludePatterns")} /></>}

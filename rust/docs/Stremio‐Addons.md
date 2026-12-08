@@ -50,6 +50,7 @@ Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV
 
 - `name` (`[NZB] <indexer>`), `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer, and `Ready`/`Verified` markers plus language flags
 - `url`: the absolute play URL (`…/adapters/addon/<token>/play/<nzbToken>.mkv`)
+- `nzbUrl` instead of `url`: the native variant (§3b) that a player with its own Usenet engine plays, only listed when `play.emit-nzb-url` is on
 - `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
 - `behaviorHints`: `filename`, `videoSize`, `bingeGroup` (`nzbdav|<indexer>|<type>`), `notWebReady`
 - `meta`: `indexer`, `inLibrary`, `availability` (`available` when preflight-verified), `par2` (whether the NZB carries PAR2 recovery blocks), `languages`, `subtitleLanguages`
@@ -59,11 +60,30 @@ The same `availability` marker appears on search results (`/api/search-indexers`
 
 The installation stays a **custom addon**: nothing about how AIOStreams, Nuvio or Stremio install the manifest URL changes; the entries above are what AIOStreams sees and labels.
 
-## 3b. Stable play URLs behind a reverse proxy
+## 3b. Native NZB streams (`nzbUrl`) for players with their own Usenet engine
+
+Some players bring their own Usenet engine and read a release straight from the providers instead of through a play URL — Nuvio's built-in Usenet streaming and Stremio's own NZB support are the two examples. For those, the stream listing can carry Stremio's `nzbUrl` source:
+
+- `play.emit-nzb-url` (default **off**, env `INFINIDYSK__PLAY__EMIT_NZB_URL`) adds a **second entry per candidate** next to the play-URL entry. It is off by default, so nothing changes for existing clients.
+- `play.nzb-url-source` picks where `nzbUrl` points. `server` (default) serves the NZB from neodysk itself (`/api/search/<token>/nzb/<nzbToken>.nzb`) — one small request that the app answers from the indexer, and the indexer API key stays in the settings. `indexer` passes the candidate's indexer URL through unchanged: it saves that request, but the player then receives your indexer URL, API key included.
+
+The extra entry carries:
+
+- `name` `[NZB] <indexer> · native` and a 📡 `Native NNTP` marker in `description`, so it stays distinguishable from the play-URL entry of the same release
+- `nzbUrl`: the NZB to play, as described above
+- `fileIdx` and `fileMustInclude`, when the release is preflight-verified and its NZB is cached: the index of the streamed video file and a case-insensitive regex (`/<file>|<release>/i`) that matches it, so the player picks the same file neodysk would have streamed
+- no `url`: the entry is a source of its own, and a stream object names exactly one source
+- `behaviorHints.bingeGroup` ends in `|native`, and `failoverId`/`extra.failoverId` are `<nzbToken>-native`, so auto-play and grouping keep the two variants apart
+
+**`servers` is deliberately not sent.** That field holds real provider connection strings (`nntps://user:pass@host:563/4`), so emitting it would hand every client — and anything in between, such as a hosted AIOStreams instance — the provider credentials. A scoped token instead of the credentials only works if neodysk terminates the NNTP connection itself, which needs its own listener, TLS certificate and token revocation; that is a separate piece of work, so the `nzbUrl` variant is for players that **already have their own provider or NNTP settings**, which the two players above do.
+
+The play-URL entry stays first and unchanged, so a client that ignores `nzbUrl` keeps streaming through neodysk.
+
+## 3c. Stable play URLs behind a reverse proxy
 
 Play and stream URLs are built from `network.public_url` when set; when it is empty, the play-scoped `play.base-url` is used instead (env `INFINIDYSK__PLAY__BASE_URL`); when both are empty, the request's own host (or `X-Forwarded-Host`/`X-Forwarded-Proto` behind a proxy) is used. Set one of the two so players keep working play URLs across restarts and proxy changes.
 
-## 3c. Playback hardening and session diagnostics
+## 3d. Playback hardening and session diagnostics
 
 - The play route answers `Range` requests with `206 Partial Content` and an exact `Content-Range` for arbitrary offsets (mobile/TV players seek aggressively), and `416` with `bytes */<size>` past the end. Idle streams are reaped after the configured timeout, so a paused player does not hold a read open forever.
 - A click resolves a download that is already finished or still running by its play content group (`{type}:{id}`) as well as by release file name, so a release re-imported under another name still redirects to the file you have instead of starting a second download.
@@ -72,7 +92,7 @@ Play and stream URLs are built from `network.public_url` when set; when it is em
 - Every direct-play response carries a validator: `ETag` from the content hash of the segments the stream reads, `Last-Modified` from the release date when the indexer reports one, and `Content-Disposition: inline` with the release name (an ASCII name plus the UTF-8 one). A player that reconnects or resumes can validate what it holds, and a `HEAD` costs no stream. When an `If-Range` validator no longer matches the release being served — the usual case after a mid-stream failover swap — the `Range` is ignored and the whole file is sent, so a player never gets a slice of a different entity labelled as a continuation.
 - Live and recent streaming sessions are inspectable in the UI under **System → Sessions** and via the admin API: `GET /api/v1/sessions` (list, optional `?player=` filter) and `GET /api/v1/sessions/{id}` (per-session detail: delivery, bytes served, position, stalls, seeks, provider-attempt summary when traced). This is the server-side counterpart of Nuvio's player diagnostics overlay.
 
-## 3d. Subtitle selection (`subtitles` resource)
+## 3e. Subtitle selection (`subtitles` resource)
 
 The manifest also advertises the Stremio `subtitles` resource: `GET /adapters/addon/{token}/subtitles/{type}/{id}.json` lists the subtitle languages of every library release the content id resolves to — embedded text tracks of its MKV/WebM videos (found by the media analysis) plus sidecar `.srt`/`.ass`/`.ssa`/`.vtt` files in the release. Each entry carries `id`, `lang`, a `label` when the track has a title, and a `url` that streams the subtitle in its original format (`/view/content/…/<stem>.<lang>.srt`, signed with the WebDAV download key) — no video download needed. Like the stream resource, the route 404s for unknown tokens or when the `addon` adapter is disabled, and the installation stays a **custom addon**: the manifest URL is unchanged, it just offers one more resource. Serving can be switched off with `library.subtitles` (default on).
 
