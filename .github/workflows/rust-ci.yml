@@ -201,8 +201,8 @@ jobs:
     # No cargo check on PRs: the lint job's clippy --workspace --all-targets already
     # type-checks the whole workspace. The full release build runs on manual dispatch
     # (the Docker workflow does the real release build on tags anyway). On PRs the
-    # cargo build is scoped to the crates the PR touched; changes outside rust/crates
-    # (Cargo.toml/lock, toolchain) fall back to the full workspace build.
+    # cargo build is scoped to the crates the PR touched; changes to the workspace
+    # manifest, lockfile or toolchain fall back to the full workspace build.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -255,8 +255,8 @@ jobs:
           # there is no merge base for a three-dot diff. Comparing the tips directly
           # can only over-approximate the touched crates, never miss one.
           base="origin/$GITHUB_BASE_REF"
-          if git diff --name-only "$base" HEAD -- rust/ ':!rust/crates' | grep -q .; then
-            echo "Non-crate files under rust/ changed; building the full workspace"
+          if git diff --name-only "$base" HEAD -- rust/Cargo.toml rust/Cargo.lock rust/rust-toolchain.toml | grep -q .; then
+            echo "Workspace manifest, lockfile or toolchain changed; building the full workspace"
             exit 0
           fi
           dirs=$(git diff --name-only "$base" HEAD -- rust/crates | cut -d/ -f3 | sort -u)
