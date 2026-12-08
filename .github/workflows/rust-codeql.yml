@@ -3,17 +3,13 @@ name: Rust CodeQL
 # SAST for the Rust port on the `rust` branch, mirroring v1-codeql.yml on the
 # archived v1 line (tag v1-archive). Analyzes language `rust` over rust/** and
 # uploads SARIF to the repo's
-# Security tab (needs security-events: write). Triggers on rust/** changes,
+# Security tab (needs security-events: write). Triggers on rust/** changes in PRs,
 # weekly (Wed 06:00 UTC, so new CodeQL queries are picked up even when the code
-# did not change) and manually. All actions are pinned to commit SHAs with a
+# did not change) and manually; the push trigger was removed on purpose (merged
+# PRs re-analyzed the same tree). All actions are pinned to commit SHAs with a
 # `# vX.Y.Z` comment, and checkouts do not persist credentials (see #98).
 
 on:
-  push:
-    branches: [rust]
-    paths:
-      - "rust/**"
-      - ".github/workflows/rust-codeql.yml"
   pull_request:
     branches: [rust]
     paths:

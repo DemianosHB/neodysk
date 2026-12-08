@@ -8,21 +8,20 @@ name: Rust dependency audit
 #   - outdated: cargo outdated. Reports crates with newer releases but does not
 #               block (continue-on-error). To make freshness a required check,
 #               drop continue-on-error and add --exit-code 1.
-# Triggers on rust/** changes and weekly (Mon 06:00 UTC), so newly published
-# advisories are caught even when no dependency changed. Path-filtered on
-# purpose and NOT a required check, same as rust-ci.yml; run it manually via
-# workflow_dispatch.
+# Triggers on dependency changes (Cargo.toml/lock, deny.toml, vendor/) and weekly
+# (Mon 06:00 UTC), so newly published advisories are caught even when no dependency
+# changed; the push trigger was removed on purpose (merged PRs re-ran the same
+# tree). Path-filtered on purpose and NOT a required check, same as rust-ci.yml;
+# run it manually via workflow_dispatch.
 
 on:
   pull_request:
     branches: [rust]
     paths:
-      - "rust/**"
-      - ".github/workflows/rust-deps-audit.yml"
-  push:
-    branches: [rust]
-    paths:
-      - "rust/**"
+      - "rust/Cargo.toml"
+      - "rust/Cargo.lock"
+      - "rust/deny.toml"
+      - "rust/vendor/**"
       - ".github/workflows/rust-deps-audit.yml"
   schedule:
     - cron: "0 6 * * 1"

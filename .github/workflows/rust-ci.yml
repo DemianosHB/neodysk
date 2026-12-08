@@ -4,17 +4,12 @@ name: Rust CI
 # the v1 (.NET) line is archived (tag v1-archive) with its own v1-* workflows.
 # The workflow is path-filtered on
 # purpose and is NOT a required check: .NET-only PRs must not be blocked when it skips.
-# It triggers on rust/** changes plus the workflow scripts under .github/, so CI-only
-# PRs on a branch without the workspace never start it; run it manually via
-# workflow_dispatch.
+# It triggers on rust/** changes plus the workflow scripts under .github/ on pull requests
+# and manual dispatch. The push trigger was removed on purpose: a merged PR used to re-run
+# the whole suite on the same tree the PR run had already covered. Coverage moved to
+# rust-coverage.yml (scheduled), so PRs no longer pay for the instrumented re-run.
 on:
   pull_request:
-    branches: [rust]
-    paths:
-      - "rust/**"
-      - ".github/scripts/**"
-      - ".github/workflows/**"
-  push:
     branches: [rust]
     paths:
       - "rust/**"
@@ -61,20 +56,9 @@ jobs:
       - name: Every ponytail marker links its tracking issue
         run: bash .github/scripts/check-ponytails.sh
 
-  fmt:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
-        working-directory: rust
-        run: rustup toolchain install
-      - name: cargo fmt --check
-        working-directory: rust
-        run: cargo fmt --all --check
-
-  clippy:
+  lint:
+    # fmt + clippy merged into one job: they share checkout, toolchain and cache
+    # instead of paying for both twice.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -86,67 +70,25 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+          shared-key: rust-ci
+      - name: cargo fmt --check
+        working-directory: rust
+        run: cargo fmt --all --check
       - name: cargo clippy (warnings are errors)
         working-directory: rust
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
-    # Upstream runs this on macOS arm64 as well. This fork drops the macOS leg: the
-    # product ships as a Linux image only (macOS is development/benchmarking, see
-    # rust/AGENTS.md), this workflow is not a required check, and the fork has no
-    # guaranteed macOS runners, so the leg queued until the run was cancelled.
-    # Upstream's own CI still covers the macOS build; re-add the leg here if
-    # self-hosted macOS runners ever become available.
+    # The workspace suite is split into shards that run in parallel (free on this
+    # public repo) to cut wall-clock time. The PostgreSQL-backed tests run once,
+    # in shard 1, against the service container; shards 2-3 skip the pg client
+    # install. The macOS leg stays dropped: the product ships as a Linux image
+    # only (see rust/AGENTS.md) and upstream's own CI covers macOS.
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
-        working-directory: rust
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-nextest
-      - name: cargo nextest run --workspace
-        working-directory: rust
-        run: cargo nextest run --workspace --locked
-
-  coverage:
-    # llvm-cov coverage for the Rust line: runs the same suite via nextest with
-    # profiling instrumentation and publishes the lcov report as a PR artifact.
-    # Coverage is informational only and never fails the build.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
-        working-directory: rust
-        run: rustup toolchain install
-      - name: Install llvm-tools-preview (coverage instrumentation)
-        working-directory: rust
-        run: rustup component add llvm-tools-preview
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-nextest,cargo-llvm-cov
-      - name: cargo llvm-cov nextest (lcov report)
-        working-directory: rust
-        run: cargo llvm-cov nextest --workspace --locked --lcov --output-path lcov.info
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rust-coverage-lcov
-          path: rust/lcov.info
-          retention-days: 14
-
-  test-postgres:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       postgres:
         image: postgres:17
@@ -155,14 +97,13 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
-    env:
-      INFINIDYSK_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # pg_dump/psql must match the service's major version (17); ubuntu-latest ships an older client.
-      - name: Install PostgreSQL 17 client tools
+      - name: Install PostgreSQL 17 client tools (shard 1 only)
+        if: matrix.shard == 1
         run: |
           sudo apt-get update
           sudo sh -c 'echo "deb http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
@@ -175,8 +116,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-      - name: cargo test against PostgreSQL
+          shared-key: rust-ci
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest
+      - name: cargo nextest run --workspace (shard ${{ matrix.shard }}/3)
         working-directory: rust
+        run: cargo nextest run --workspace --locked --partition count:${{ matrix.shard }}/3
+      - name: cargo test against PostgreSQL (shard 1 only)
+        if: matrix.shard == 1
+        working-directory: rust
+        env:
+          INFINIDYSK_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: cargo test -p infinidysk-db -p infinidysk -p infinidysk-import --locked
 
   deny:
@@ -191,6 +142,9 @@ jobs:
 
   build:
     # The binary embeds the built UI (rust-embed), so build rust/ui first, like rust/Dockerfile.
+    # On PRs a cargo check catches compile errors in a fraction of the release-build time;
+    # the full release build only runs on manual dispatch (the Docker workflow does the real
+    # release build on tags anyway).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -214,7 +168,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-      - name: cargo build --release --locked
+          shared-key: rust-ci
+      - name: cargo check --workspace (pull requests)
+        if: github.event_name == 'pull_request'
+        working-directory: rust
+        run: cargo check --workspace --locked
+      - name: cargo build --release --locked (non-PR runs)
+        if: github.event_name != 'pull_request'
         working-directory: rust
         run: cargo build --release --locked
 

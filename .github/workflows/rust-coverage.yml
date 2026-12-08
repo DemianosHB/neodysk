@@ -1,0 +1,46 @@
+name: Rust coverage
+
+# llvm-cov coverage for the Rust line: runs the same suite via nextest with
+# profiling instrumentation and publishes the lcov report as an artifact.
+# Moved out of rust-ci.yml: coverage is informational only and never fails the
+# build, so it no longer runs on every PR (that doubled the test suite per PR).
+# Runs weekly and on manual dispatch.
+on:
+  schedule:
+    - cron: "0 6 * * 0" # Sundays 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - name: Install llvm-tools-preview (coverage instrumentation)
+        working-directory: rust
+        run: rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest,cargo-llvm-cov
+      - name: cargo llvm-cov nextest (lcov report)
+        working-directory: rust
+        run: cargo llvm-cov nextest --workspace --locked --lcov --output-path lcov.info
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage-lcov
+          path: rust/lcov.info
+          retention-days: 14
