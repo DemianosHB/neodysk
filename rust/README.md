@@ -126,6 +126,7 @@ Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 
 - Streaming over the built-in FUSE mount and WebDAV, with one memory and disk segment cache shared by both; individual files can be pinned to the disk cache ("keep on disk")
 - Subtitles without downloading the video: sidecar `.srt`/`.ass` files and embedded MKV/WebM subtitle tracks are served as separate files on the mount (`Movie.de.srt` next to `Movie.mkv`), and the Stremio addon offers a `subtitles` resource (`library.subtitles`, default on)
+- Search from inside the player: the Stremio addon advertises a `catalog` resource (`neodysk-<token>`, extras `search` and `skip`), so Stremio/Nuvio can search the profile's indexers and play the results through the same stream route
 - SABnzbd API for Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr
 - Symlink or STRM import: symlinks for Plex and other apps on the mount host, STRM files for Emby, Jellyfin and Kodi without the mount
 - NZBs with plain files, multipart files and stored RAR4, RAR5 and 7z members, including encrypted members when the NZB name or metadata carries the password

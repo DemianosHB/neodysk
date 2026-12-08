@@ -388,6 +388,67 @@ async fn stream_route_lists_candidates_with_play_urls() {
 }
 
 #[tokio::test]
+async fn stream_route_resolves_a_catalog_search_id() {
+    let (addr, targets) = http_server(200, RSS).await;
+    let (app, play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+
+    // A catalog tile's id (#318) carries the query it was built from, so the route searches
+    // the indexers by text instead of resolving an external id.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/search:dune.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let streams = r.json()["streams"].as_array().cloned().unwrap();
+    assert_eq!(streams.len(), 2);
+    assert_eq!(
+        streams[0]["behaviorHints"]["filename"],
+        "Dune.2024.2160p.WEB-DL"
+    );
+    let recorded = targets.lock().unwrap().clone();
+    assert!(recorded[0].contains("t=movie"), "{}", recorded[0]);
+    assert!(recorded[0].contains("q=dune"), "{}", recorded[0]);
+
+    // The `|{tile}` discriminator is cosmetic: the play-token group is the query's, so the
+    // catalog listing and every stream request for it share one content group.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/search:dune%7C3.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert!(
+        play.search
+            .service
+            .cache()
+            .get_by_content_group("movie:search:dune")
+            .is_some(),
+        "the tile's group is the query's group"
+    );
+
+    // For series Stremio appends the season/episode, and the query is episode-targeted.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/series/search:dune:2:7.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let recorded = targets.lock().unwrap().clone();
+    let series_query = recorded.last().unwrap().clone();
+    assert!(series_query.contains("t=tvsearch"), "{series_query}");
+    assert!(series_query.contains("q=dune"), "{series_query}");
+    assert!(series_query.contains("season=2"), "{series_query}");
+    assert!(series_query.contains("ep=7"), "{series_query}");
+}
+
+#[tokio::test]
 async fn stream_route_play_urls_use_reachable_host_when_public_url_unset() {
     let (addr, _t) = http_server(200, RSS).await;
     let (app, _play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
