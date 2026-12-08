@@ -1214,6 +1214,80 @@ async fn a_broken_track_gets_its_album_searched_through_lidarr() {
     );
 }
 
+/// An album holds several files while the Arr names it by one id, so its replacement links
+/// through the library file the delivery deleted, never through the album id alone (#361).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_album_replacement_links_through_the_file_the_arr_deleted() {
+    let (articles, len) = mkv("track");
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (db, item, job) = import(&server, &articles, len).await;
+    // The Arr holds the imported file as its trackfile 41, at the path its history names.
+    db.record_owner(
+        uuid::Uuid::nil(),
+        item.id,
+        Some(41),
+        "/music/A/01.mp4",
+        Some(job),
+    )
+    .await
+    .unwrap();
+    let log: Log = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new()
+        .fallback(other_arr)
+        .with_state(Arc::clone(&log));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (_tx, arr) = watch::channel(vec![Arr {
+        id: uuid::Uuid::nil(),
+        name: "lidarr".to_owned(),
+        profile: Profile::Lidarr,
+        url,
+        api_key: "k".to_owned(),
+    }]);
+    let (_settings_tx, settings) = watch::channel(Settings::default());
+    let health = Health::new(db.clone(), client(&server), arr, settings)
+        .unwrap()
+        .with_arr_wait(Duration::ZERO);
+    assert!(health.request_repair(item.id).await.unwrap());
+    assert!(health.step().await.unwrap());
+    let (_, status) = db.health(item.id).await.unwrap().unwrap();
+    assert_eq!(status.state, HealthState::Hidden);
+
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let successor = Item::child(&content, "next.mkv", infinidysk_core::ItemKind::NzbFile).unwrap();
+    db.insert(std::slice::from_ref(&successor), &[])
+        .await
+        .unwrap();
+    // A delivery that names no replaced file links nothing: the album id alone cannot tell
+    // which track replaced which.
+    infinidysk_health::replacement_imported(
+        &db,
+        uuid::Uuid::nil(),
+        "album",
+        &[9],
+        &[],
+        successor.id,
+        "next",
+    )
+    .await
+    .unwrap();
+    assert!(!db.replacement_linked(item.id).await.unwrap());
+    // The delivery that names the track it deleted links the attempt that replaced it.
+    infinidysk_health::replacement_imported(
+        &db,
+        uuid::Uuid::nil(),
+        "album",
+        &[9],
+        &["/music/A/01.mp4"],
+        successor.id,
+        "next",
+    )
+    .await
+    .unwrap();
+    assert!(db.replacement_linked(item.id).await.unwrap());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_broken_book_file_gets_its_book_searched_through_chaptarr() {
     let (calls, job) = repair_through(Profile::Chaptarr).await;
@@ -1902,6 +1976,7 @@ async fn failed_replacement(scenario: Scenario) {
                 uuid::Uuid::nil(),
                 "episode",
                 &[5],
+                &[],
                 other.id,
                 "other",
             )
@@ -1939,6 +2014,7 @@ async fn failed_replacement(scenario: Scenario) {
                 uuid::Uuid::nil(),
                 "episode",
                 &[5],
+                &[],
                 successor.id,
                 "fallback",
             )
@@ -2121,6 +2197,7 @@ async fn failed_replacement(scenario: Scenario) {
                     uuid::Uuid::nil(),
                     "episode",
                     &[5],
+                    &[],
                     file.id,
                     download,
                 )
@@ -2760,25 +2837,21 @@ async fn replacements_of_one_episode_stop_at_the_cap_even_after_a_good_successor
     log.1.store(false, Ordering::Relaxed);
     // The Arr's grab arrives after the request.
     let (successor, _) = add("next.nzb", b.clone()).await;
-    let imported = |kind| {
+    let imported = |kind, deleted: &'static [&'static str]| {
         infinidysk_health::replacement_imported(
             &db,
             uuid::Uuid::nil(),
             kind,
             &[5],
+            deleted,
             successor.id,
             "next",
         )
     };
-    imported("album").await.unwrap();
-    assert!(
-        !db.replacement_linked(broken.id).await.unwrap(),
-        "an album id cannot tell which track replaced which"
-    );
     // A successor repairing by the user's request has proved nothing yet.
     let (_, unchecked) = db.health(successor.id).await.unwrap().unwrap();
     assert!(health.request_repair(successor.id).await.unwrap());
-    imported("episode").await.unwrap();
+    imported("episode", &[]).await.unwrap();
     assert!(db.replacement_linked(broken.id).await.unwrap());
     assert_eq!(
         latest(db.clone()).await.repair,
@@ -2818,6 +2891,7 @@ async fn replacements_of_one_episode_stop_at_the_cap_even_after_a_good_successor
         uuid::Uuid::nil(),
         "episode",
         &[5],
+        &[],
         successor.id,
         "next",
     )
@@ -2847,6 +2921,7 @@ async fn replacements_of_one_episode_stop_at_the_cap_even_after_a_good_successor
         uuid::Uuid::nil(),
         "episode",
         &[5],
+        &[],
         successor.id,
         "next",
     )
@@ -3034,6 +3109,7 @@ async fn a_replacement_the_arr_queued_reports_to_the_file_it_replaced() {
         uuid::Uuid::nil(),
         "episode",
         &[5],
+        &[],
         successor.id,
         "QUEUED-1",
     )
@@ -3534,6 +3610,7 @@ async fn a_file_created_before_the_request_does_not_claim_it() {
             uuid::Uuid::nil(),
             "episode",
             &[5],
+            &[],
             successor,
             "import",
         )
@@ -3775,6 +3852,7 @@ async fn outlasted_wait(late: bool) {
         uuid::Uuid::nil(),
         "episode",
         &[5],
+        &[],
         successor.id,
         "new",
     )
@@ -3974,6 +4052,7 @@ async fn a_linked_replacement_reports_before_the_replaced_file_is_deleted() {
             uuid::Uuid::nil(),
             "episode",
             &[5],
+            &[],
             successor.id,
             successor.created_at,
             "new",

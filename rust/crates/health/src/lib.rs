@@ -2255,29 +2255,34 @@ fn check_verdict(result: HealthResult) -> CheckVerdict {
 
 /// Links `successor`, which Arr `instance` imported from `download` for media `ids` of
 /// `kind`, to the files recent automatic replacements of that media removed, and reports
-/// its first conclusive health check if one already ran. Safe to repeat: a retried
+/// its first conclusive health check if one already ran. `deleted` are the library files
+/// the Arr removed for it: an album or book keeps several files under one media id, so only
+/// the attempt whose file is among them is linked (#361). Safe to repeat: a retried
 /// delivery finishes a report an earlier one did not.
 pub async fn replacement_imported(
     db: &Db,
     instance: uuid::Uuid,
     kind: &str,
     ids: &[i64],
+    deleted: &[&str],
     successor: ItemId,
     download: &str,
 ) -> Result<(), Error> {
-    // ponytail: an album or book has several files and repairs are counted per album or
-    // book, so its id cannot tell which file replaced which (#361); their outcome stays
-    // unknown. Linking them needs the replaced file's track or part recorded with the attempt.
-    if matches!(kind, "album" | "book") {
-        return Ok(());
-    }
     let Some(item) = db.item(successor).await? else {
         return Ok(());
     };
     // The file's own creation time, not this delivery's: a webhook delivered again later
     // must not link attempts that started after the file arrived.
-    db.link_replacement(instance, kind, ids, successor, item.created_at, download)
-        .await?;
+    db.link_replacement(
+        instance,
+        kind,
+        ids,
+        deleted,
+        successor,
+        item.created_at,
+        download,
+    )
+    .await?;
     // Read after the link commits: a check that ran before it found nothing to report to.
     // The kept result is the check's own, never a state the user caused, and each outcome
     // is claimed once, so both may report.

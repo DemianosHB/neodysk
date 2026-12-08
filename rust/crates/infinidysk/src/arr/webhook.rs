@@ -374,7 +374,7 @@ impl Discovery {
                 }
                 let job = download_id.and_then(|d| Uuid::parse_str(&d).ok());
                 if let Some(job) = job {
-                    self.adopt(db, arr, JobId(job), files, media.as_ref())
+                    self.adopt(db, arr, JobId(job), files, media.as_ref(), &replaced)
                         .await?;
                 }
             }
@@ -417,7 +417,8 @@ impl Discovery {
 
     /// Records `arr` as the owner of the items of job `job` it imported as `files` for
     /// `media`. A single file is linked to the files recent automatic replacements of that
-    /// media removed.
+    /// media removed; `replaced` are the library files the delivery deleted for it, which
+    /// tell an album's or book's files apart.
     async fn adopt(
         &self,
         db: &Db,
@@ -425,6 +426,7 @@ impl Discovery {
         job: JobId,
         files: Vec<File>,
         media: Option<&Media>,
+        replaced: &[File],
     ) -> Result<(), Failure> {
         let Some(dir) = db.job_dir(job).await? else {
             return Ok(());
@@ -432,6 +434,7 @@ impl Discovery {
         // The media ids belong to the whole delivery; with several files none can be
         // said to replace them all.
         let media = media.filter(|_| files.len() == 1);
+        let deleted: Vec<&str> = replaced.iter().map(|file| file.path.as_str()).collect();
         let storage = db.history_entry(job).await?.and_then(|h| h.storage);
         let mut history = None;
         for file in files {
@@ -465,6 +468,7 @@ impl Discovery {
                         arr.id,
                         media.kind,
                         &media.ids,
+                        &deleted,
                         item.id,
                         &job.to_string(),
                     )

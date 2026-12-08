@@ -1296,6 +1296,7 @@ async fn additive_migration_keeps_existing_files_and_starts_their_generation_at_
     for mut fixture in fixtures().await {
         fixture.db.close().await;
         let old_schema = "DROP TABLE replacement_reports;
+            DROP TABLE replacement_deleted;
             DROP TABLE replacement_imports;
             DROP TABLE replacement_results;
             DROP TABLE replacement_media;
