@@ -611,7 +611,7 @@ async fn exercise(db: &Db) {
     replacement_charges(db).await;
     repair_requests(db).await;
     replacement_links(db).await;
-    album_replacements(db, arr, &out).await;
+    album_replacements(db, arr, &content).await;
     takeovers_and_late_records(db).await;
     assert_eq!(db.queue().await.expect("query"), []);
     assert_eq!(
@@ -1677,11 +1677,12 @@ async fn album_replacements(db: &Db, arr: uuid::Uuid, parent: &Item) {
     use infinidysk_db::replacements::Admission;
 
     let now = infinidysk_db::now_ms();
+    let album = Item::child(parent, "replacement-album", ItemKind::Directory).expect("valid");
     let (one, two) = (
-        Item::child(parent, "01.flac", ItemKind::NzbFile).expect("valid"),
-        Item::child(parent, "02.flac", ItemKind::NzbFile).expect("valid"),
+        Item::child(&album, "01.flac", ItemKind::NzbFile).expect("valid"),
+        Item::child(&album, "02.flac", ItemKind::NzbFile).expect("valid"),
     );
-    db.insert(&[one.clone(), two.clone()], &[])
+    db.insert(&[album.clone(), one.clone(), two.clone()], &[])
         .await
         .expect("insert");
     db.record_owner(arr, one.id, Some(11), "/music/A/01.flac", None)
@@ -1734,6 +1735,7 @@ async fn album_replacements(db: &Db, arr: uuid::Uuid, parent: &Item) {
         "without the file it deleted, an album id cannot tell which track replaced which"
     );
     assert!(!db.replacement_linked(one.id).await.expect("query"));
+    db.delete_item(album.id).await.expect("delete");
 }
 
 /// A file the user asked to repair, with an unfinished attempt that charged episode 31 and
