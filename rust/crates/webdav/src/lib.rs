@@ -793,9 +793,6 @@ async fn get(
     if end != u64::MAX {
         out.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
     }
-    // The first chunk is read before the status line, so providers that cannot serve it
-    // yield a retryable 503 instead of a body cut short. Missing articles never fail
-    // here: they are zero-filled and reported to health.
     let fence = match node {
         Node::Item(item) | Node::IdFile(item) => vfs.coordinated_fence(item.id),
         _ => None,
@@ -803,15 +800,28 @@ async fn get(
     let session = reader.session().cloned();
     let mut reader = reader.take(end - start);
     let pool = Arc::new(Mutex::new(Vec::new()));
-    let first = match body::chunk(&mut reader, fence.as_ref(), &pool).await {
-        Ok(first) => first,
-        Err(error) => {
-            tracing::warn!(reason = %error, "webdav read failed before the response started");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [(header::RETRY_AFTER, HeaderValue::from_static("5"))],
-            )
-                .into_response();
+    // A sized read returns its first chunk before the status line, so a provider that
+    // cannot serve it yields a retryable 503 instead of a body cut short. Missing
+    // articles never fail here: they are zero-filled and reported to health.
+    //
+    // A size-unknown read (a virtual subtitle file) cannot follow that rule: its first
+    // chunk only exists once the demuxer reaches a subtitle block, which lies minutes
+    // into the parent read. Holding the status line that long leaves the client with
+    // silence (#473), so the response starts now and streams the cues as they are
+    // demuxed; a failing parent read ends the body instead of answering 503.
+    let first = if size.is_none() {
+        None
+    } else {
+        match body::chunk(&mut reader, fence.as_ref(), &pool).await {
+            Ok(first) => first,
+            Err(error) => {
+                tracing::warn!(reason = %error, "webdav read failed before the response started");
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, HeaderValue::from_static("5"))],
+                )
+                    .into_response();
+            }
         }
     };
     let chunks = stream::try_unfold(
@@ -827,7 +837,12 @@ async fn get(
     .inspect_err(|error| {
         tracing::warn!(reason = %error, "webdav read failed mid-stream");
     });
-    let body = idle_guarded_body(chunks, session, vfs.sessions(), idle_timeout);
+    let sessions = vfs.sessions();
+    let body = if size.is_none() {
+        idle_guarded_body_awaiting_first_chunk(chunks, session, sessions, idle_timeout)
+    } else {
+        idle_guarded_body(chunks, session, sessions, idle_timeout)
+    };
     (status, out, body).into_response()
 }
 
@@ -844,12 +859,43 @@ pub fn idle_guarded_body<S>(
 where
     S: Stream<Item = std::io::Result<Bytes>> + Send + 'static,
 {
+    guarded_body(stream, session, sessions, limit, true)
+}
+
+/// [`idle_guarded_body`](Self::idle_guarded_body) for a stream whose first chunk is not
+/// there yet: its producer has to reach the data first (a virtual subtitle file waits for
+/// the demuxer to find a cue). Neither the cut nor the reap starts before that first chunk,
+/// because that wait is the extraction working, not the client idling.
+pub fn idle_guarded_body_awaiting_first_chunk<S>(
+    stream: S,
+    session: Option<Arc<Session>>,
+    sessions: &Arc<Sessions>,
+    limit: Option<Duration>,
+) -> Body
+where
+    S: Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+{
+    guarded_body(stream, session, sessions, limit, false)
+}
+
+fn guarded_body<S>(
+    stream: S,
+    session: Option<Arc<Session>>,
+    sessions: &Arc<Sessions>,
+    limit: Option<Duration>,
+    producing: bool,
+) -> Body
+where
+    S: Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+{
     let last_poll = Arc::new(AtomicU64::new(now_ns()));
     let done = Arc::new(AtomicBool::new(false));
+    let producing = Arc::new(AtomicBool::new(producing));
     if let Some(limit) = limit {
         let sessions = Arc::clone(sessions);
         let last_poll = Arc::clone(&last_poll);
         let done = Arc::clone(&done);
+        let producing = Arc::clone(&producing);
         tokio::spawn(async move {
             let Some(session) = session else { return };
             let tick = (limit / 2).max(Duration::from_millis(100));
@@ -857,6 +903,9 @@ where
                 tokio::time::sleep(tick).await;
                 if done.load(Ordering::Relaxed) {
                     return;
+                }
+                if !producing.load(Ordering::Relaxed) {
+                    continue;
                 }
                 if age(last_poll.load(Ordering::Relaxed)).is_some_and(|gap| gap >= limit) {
                     tracing::warn!(
@@ -874,16 +923,19 @@ where
         limit,
         last_poll,
         done,
+        producing,
     })
 }
 
 /// Stamps every poll and, when one comes in after a gap of at least `limit`, ends the
-/// stream with a timeout error instead of serving a client that stalled.
+/// stream with a timeout error instead of serving a client that stalled. Polls before the
+/// first chunk pass, so the guard starts when the stream starts.
 struct IdleWatch<S> {
     inner: Pin<Box<S>>,
     limit: Option<Duration>,
     last_poll: Arc<AtomicU64>,
     done: Arc<AtomicBool>,
+    producing: Arc<AtomicBool>,
 }
 
 impl<S> Stream for IdleWatch<S>
@@ -894,20 +946,28 @@ where
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        let last = this.last_poll.swap(now_ns(), Ordering::Relaxed);
-        if let Some(limit) = this.limit
-            && age(last).is_some_and(|gap| gap >= limit)
-        {
-            tracing::warn!(
-                seconds = limit.as_secs(),
-                "webdav read closed: the client stopped consuming the response"
-            );
-            return Poll::Ready(Some(Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "the client stopped consuming the response",
-            ))));
+        if this.producing.load(Ordering::Relaxed) {
+            let last = this.last_poll.swap(now_ns(), Ordering::Relaxed);
+            if let Some(limit) = this.limit
+                && age(last).is_some_and(|gap| gap >= limit)
+            {
+                tracing::warn!(
+                    seconds = limit.as_secs(),
+                    "webdav read closed: the client stopped consuming the response"
+                );
+                return Poll::Ready(Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "the client stopped consuming the response",
+                ))));
+            }
         }
-        this.inner.as_mut().poll_next(cx)
+        let polled = this.inner.as_mut().poll_next(cx);
+        if matches!(&polled, Poll::Ready(Some(Ok(_))))
+            && !this.producing.swap(true, Ordering::Relaxed)
+        {
+            this.last_poll.store(now_ns(), Ordering::Relaxed);
+        }
+        polled
     }
 }
 

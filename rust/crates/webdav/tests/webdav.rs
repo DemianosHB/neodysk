@@ -18,7 +18,9 @@ use infinidysk_db::{Db, HistoryEntry, Item, JobStatus, ProbeAttempt, ProbeOutcom
 use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_queue::Queue;
 use infinidysk_stream::Budget;
-use infinidysk_testkit::{LoopbackServer, SAMPLE_SRT, post, sample_media_info, sample_mkv};
+use infinidysk_testkit::{
+    LoopbackServer, SAMPLE_SRT, post, sample_media_info, sample_mkv, sample_mkv_padded,
+};
 use infinidysk_vfs::Vfs;
 use infinidysk_webdav::{Access, Auth, WebDav, router, sign_view, strm_key};
 use sha2::{Digest as _, Sha256};
@@ -949,4 +951,79 @@ async fn embedded_subtitles_are_listed_and_streamed_as_virtual_files() {
     .await;
     let xml = String::from_utf8(body(r).await).unwrap();
     assert!(!xml.contains("a.de.srt"), "{xml}");
+}
+
+/// A GET of a virtual subtitle file answers before the first cue exists: the parent MKV is
+/// demuxed lazily, so the headers must not wait for the demuxer to reach a subtitle block.
+#[tokio::test]
+async fn a_virtual_subtitle_answers_before_its_first_cue_is_demuxed() {
+    // The first subtitle block sits six articles into the parent, so holding that article
+    // holds the whole cue back while the response has long started.
+    let padding = 6 * ARTICLE;
+    let data = sample_mkv_padded(padding);
+    let (server, app, file, _, vfs, dav) = setup(&data).await;
+    dav.set_idle_timeout(1);
+    let db = vfs.db();
+    db.request_media_probe(file.id, 1).await.unwrap();
+    db.finish_media_probe(
+        file.id,
+        1,
+        &ProbeAttempt {
+            at: 2,
+            outcome: ProbeOutcome::Discovered,
+            reason: None,
+            info: Some(&sample_media_info()),
+        },
+    )
+    .await
+    .unwrap();
+    let (arrived, release) = server.hold_article(&format!("a-{}@loopback", padding / ARTICLE));
+
+    let r = tokio::time::timeout(
+        Duration::from_secs(2),
+        send(
+            &app,
+            "GET",
+            "/content/tv/my%20job/a.de.srt",
+            &[("authorization", BASIC)],
+            Vec::new(),
+        ),
+    )
+    .await
+    .expect("the headers arrive while the first cue is still demuxing");
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        r.headers()["content-type"].to_str().unwrap(),
+        "application/x-subrip"
+    );
+    assert!(
+        r.headers().get(header::CONTENT_LENGTH).is_none(),
+        "a size-unknown subtitle file is served chunked"
+    );
+    // The cue waits on the provider: the body stays empty, but the read must not be reaped
+    // as an idle client, and the response must not be cut.
+    let mut body = r.into_body();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1500), body.frame())
+            .await
+            .is_err(),
+        "nothing to serve before the first cue arrives"
+    );
+    tokio::time::timeout(Duration::from_secs(5), arrived)
+        .await
+        .expect("the read reaches the article that carries the first cue")
+        .unwrap();
+    assert_eq!(
+        vfs.sessions().open().len(),
+        1,
+        "waiting for the first cue is not client idleness"
+    );
+
+    release.send(()).unwrap();
+    let rest = tokio::time::timeout(Duration::from_secs(5), body.collect())
+        .await
+        .expect("the subtitle completes once its cue is served")
+        .unwrap()
+        .to_bytes();
+    assert_eq!(rest, SAMPLE_SRT.as_bytes());
 }
