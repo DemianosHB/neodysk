@@ -246,6 +246,7 @@
       "title": "Speicher"
     },
     "task": {
+      "restore_failed": "Die Wiederherstellung ist fehlgeschlagen.",
       "restore_stopped": "Wiederherstellung abgebrochen",
       "undo_stopped": "Rückgängigmachen abgebrochen",
       "verify_failed": "Prüfung fehlgeschlagen",
@@ -289,6 +290,10 @@
     "clear_filters": "Filter zurücksetzen",
     "close": "Schließen",
     "copied": "Kopiert",
+    "copy": {
+      "blocked": "Das automatische Kopieren wurde vom Browser blockiert",
+      "manual": "Text kopieren"
+    },
     "disabled": "Deaktiviert",
     "discard": {
       "confirm": "Änderungen verwerfen",
@@ -1041,6 +1046,7 @@
         "blurb": "Schreibt eine Kopie der Bibliotheksdatenbank in den Backup-Ordner und behält die neuesten Kopien.",
         "confirm": "Schreibt eine Kopie, etwa so groß wie der belegte Platz der Datenbank plus gespeicherte Reparaturbytes. Importe und Wiedergabe laufen weiter.",
         "run_now": "Datenbank jetzt sichern?",
+        "schedule": "Täglich ausführen: Datenbank sichern",
         "tip": "Kopiert die SQLite-Bibliotheksdatenbank (Einstellungen, Anmeldedaten, Downloads, Verlauf und Dateidetails) und verifizierte Reparaturbytes, während neodysk weiterläuft. Jede Kopie wird geprüft und erhält eine SHA-256-Prüfsumme. Nach einer guten Kopie werden die ältesten geplanten und manuellen Backups über „Zu behaltende Kopien“ hinaus gelöscht; angeheftete, hochgeladene und hinzugefügte Backups bleiben. Fehlt im Backup-Ordner Platz für die Kopie plus eine Reserve, stoppt die Aufgabe, ohne etwas zu löschen. Sie läuft als erste im Fenster, vor den Aufgaben, die löschen. Das eingebaute Sichern und Wiederherstellen unterstützt nur SQLite. Bei PostgreSQL stoppst du neodysk, erstellst mit pg_dump einen Datenbank-Dump und kopierst das Reparaturverzeichnis in deinem Konfigurationsordner (standardmäßig /config/repairs) als zusammengehöriges Paar. Zum Wiederherstellen lädst du den Dump in eine neue, leere Datenbank, prüfst, dass der Import ohne Fehler abgeschlossen wurde, und legst dann diese Datenbank und das passende Reparaturverzeichnis zurück, bevor du neodysk neu startest. Ein Dump allein kann die Reparaturbytes nicht wiederherstellen. Beim Start werden fehlende Reparaturen zur erneuten Prüfung markiert.",
         "title": "Datenbank sichern"
       },
@@ -1049,6 +1055,7 @@
         "blurb": "Gibt Speicher, den die Datenbank nicht mehr nutzt, an die Festplatte zurück.",
         "confirm": "Importe und andere Schreibvorgänge warten, bis die Aufgabe fertig ist; bei einer großen Datenbank kann das eine Minute dauern.",
         "run_now": "Datenbank jetzt komprimieren?",
+        "schedule": "Täglich ausführen: Datenbank komprimieren",
         "tip": "Läuft in jedem Fenster, sobald mindestens 25 % und 100 MB einer Datenbankdatei frei werden können; „Jetzt ausführen“ gibt auch kleinere Mengen frei. Die Aufgabe umfasst die Bibliotheksdatenbank und den Metrikspeicher und überspringt eine Datei, wenn auf ihrer Festplatte kein Platz für die doppelte Größe oder im Temp-Ordner kein Platz für ihre Größe ist. Sie wartet, solange Importe laufen, und Schreibvorgänge warten, solange sie läuft. Eine PostgreSQL-Datenbank wird übersprungen; PostgreSQL gibt Speicher selbst frei.",
         "title": "Datenbank komprimieren"
       },
@@ -1057,6 +1064,7 @@
         "blurb": "Entfernt Symlinks und STRM-Dateien in der Bibliothek, deren Datei fehlt, und lässt das Arr erneut suchen.",
         "confirm": "Gefundene tote Links werden entfernt, und die Arrs suchen erneut nach den Medien. Starte zuerst einen Probelauf, um die Liste zu sehen.",
         "run_now": "Tote Links jetzt entfernen?",
+        "schedule": "Täglich ausführen: Tote Links entfernen",
         "tip": "Ein Link ist tot, wenn die Datei, auf die er verweist, aus neodysk gelöscht wurde, zum Beispiel durch eine Integritätsprüfung. Die Aufgabe entfernt den Link und lässt dann jedes Sonarr oder Radarr, das ihn führt, diese Datei verwerfen und nach den überwachten Episoden oder dem Film suchen. Suchen zählen zum selben Limit wie bei Integritätsprüfungen; ein Link, dessen Medien zuletzt zu oft gesucht wurden, wartet auf einen späteren Lauf. Die Aufgabe stoppt ohne Änderungen, wenn ein Bibliotheksordner nicht lesbar ist oder ein Arr nicht antwortet. Sind mehr als 5 % der Links tot, wartet sie auf deine Prüfung der Liste.",
         "title": "Tote Links entfernen"
       },
@@ -1064,6 +1072,7 @@
         "about": "Info zu „Unverknüpfte Dateien entfernen“",
         "blurb": "Löscht Dateien, auf die kein Symlink und keine STRM-Datei in deiner Bibliothek verweist.",
         "confirm": "Dateien, die ein Lauf vor mindestens 20 Stunden als unverknüpft erkannt hat, werden aus neodysk gelöscht und lassen sich nicht zurückholen. Erstmals als unverknüpft erkannte Dateien warten auf einen späteren Lauf. Starte zuerst einen Probelauf, um die Liste zu sehen.",
+        "schedule": "Täglich ausführen: Nicht verknüpfte Dateien entfernen",
         "tip": "Eine Datei ist unverknüpft, wenn kein Symlink und keine STRM-Datei in deinen Bibliotheksordnern auf sie verweist und sie nicht mehr im Download-Verlauf steht. Dateien, die du nur über den Mount oder WebDAV abspielst, gelten als unverknüpft. Eine Datei wird erst entfernt, wenn zwei Läufe im Abstand von mindestens 20 Stunden sie beide als unverknüpft erkannt haben; fehlt ein Bibliotheksordner bei einem Lauf, kostet das also nichts. Ein Probelauf listet auf, was entfernt würde, ohne etwas zu löschen oder zu vermerken. Die Aufgabe stoppt ohne zu löschen, wenn ein Bibliotheksordner leer oder nicht lesbar ist oder ein Arr-Stammordner außerhalb deiner Bibliotheksordner liegt. Sie wartet auf deine Prüfung der Liste, wenn mehr als 90 % der geprüften Dateien neu unverknüpft sind, wenn seit dem letzten Lauf ein Bibliotheksordner aus den Einstellungen entfernt wurde oder wenn mehr als 20 Dateien neu unverknüpft sind und diese mehr als 10 % der Dateien ausmachen, die der letzte Lauf als verknüpft erkannt hat; mit der Bestätigung beginnt für diese Dateien die 20-stündige Wartezeit. Nach dem Entfernen eines Bibliotheksordners beginnt die Wartezeit jeder Datei von vorn.",
         "title": "Unverknüpfte Dateien entfernen"
       },
@@ -1072,6 +1081,7 @@
         "blurb": "Löscht infrage kommende Downloads, sobald sie eine Weile niemand abgespielt hat.",
         "confirm": "Downloads, die im Zeitraum niemand abgespielt hat, werden samt Verlauf aus neodysk gelöscht und lassen sich nicht zurückholen. Starte zuerst einen Probelauf, um die Liste zu sehen.",
         "run_now": "Ungelesene Downloads jetzt entfernen?",
+        "schedule": "Täglich ausführen: Ungelesene Downloads entfernen",
         "tip": "Für Downloads, die kein Arr importiert, etwa solche, die du von Hand hinzufügst und über den Mount oder WebDAV abspielst. Ein Download wird samt Verlauf entfernt, sobald keine seiner Dateien für die eingestellte Zahl an Tagen über FUSE oder WebDAV abgespielt wurde. Als Wiedergabe zählt, wenn ein einzelnes Öffnen einer Datei 10 MB oder 1 % der Datei liest, je nachdem, was kleiner ist; Wiedergabezeiten werden höchstens einmal pro Tag und Datei gespeichert, ein Download bleibt also mindestens einen Tag länger als eingestellt. In Ordnern, die ein aktiviertes Arr nutzt, kommen nur Downloads infrage, die ein Streaming-Client mit dem Schlüssel für ungelesene Downloads aus Einstellungen › Download-Client hinzugefügt hat. Wenn du Kategorieordner angibst, prüft die Bereinigung nur diese Ordner. Ein Download bleibt vollständig erhalten, wenn eine seiner Dateien geöffnet ist, von einem Arr importiert wurde oder aus deinen Bibliotheksordnern verlinkt ist, oder wenn der Verlauf eines anderen Downloads in ihn verweist. Links zählen nach dem Stand des letzten Lesens deiner Bibliotheksordner, kurz bevor der Lauf etwas entfernt, und Arr-Kategorien nach der letzten Prüfung des jeweiligen Arr; ein danach angelegter Link oder eine danach angelegte Kategorie hält einen Download also nicht. Jeder Lauf entfernt höchstens 100 Downloads, die ältesten zuerst. Wiedergabezeiten werden ab dem ersten Start einer Version mit dieser Aufgabe erfasst und nach einer Wiederherstellung erneut von vorn; bis ein ganzer Zeitraum erfasst ist, entfernt ein Lauf nichts und nennt, ab wann er es kann. Eine Wiedergabe kurz vor einem Absturz wird eventuell nicht gespeichert. Ist der Verlauf gelöscht, gilt als Abschlusszeit des Downloads der Zeitpunkt, an dem sein Ordner angelegt wurde.",
         "title": "Ungelesene Downloads entfernen"
       }
@@ -1105,6 +1115,7 @@
       "total_files_other": "{{count, number}} Dateien",
       "total_links_one": "{{count, number}} Link",
       "total_links_other": "{{count, number}} Links",
+      "unread_confirm_note": "Gelöscht werden nur aufgelistete Downloads, die beim Bestätigen noch infrage kommen, samt ihrem Verlauf: noch ungelesen und außerhalb von Arr-Ordnern, außer sie wurden mit dem Schlüssel für ungelesene Downloads hinzugefügt.",
       "unread_note": "Gelöscht werden nur aufgelistete Downloads, die beim Bestätigen noch ungelesen sind und außerhalb von Arr-Ordnern liegen, samt ihrem Verlauf."
     },
     "review": {
@@ -1308,6 +1319,8 @@
       "active_reads": "Aktive Lesevorgänge",
       "article_cap": "von {{size}} Limit",
       "article_memory": "Artikelspeicher",
+      "busy_connections_one": "{{count, number}} belegte Verbindung",
+      "busy_connections_other": "{{count, number}} belegte Verbindungen",
       "connections_one": "{{count, number}} Verbindung",
       "connections_other": "{{count, number}} Verbindungen",
       "empty": "Gerade wird nichts gelesen. Dateien, die über den Mount oder WebDAV geöffnet werden, erscheinen hier.",
@@ -2434,6 +2447,7 @@
       },
       "error_count_one": "{{count, number}} Fehler",
       "error_count_other": "{{count, number}} Fehler",
+      "fallback": "Ausweichstufe {{level, number}}",
       "latency_tip": "Dauer der Wiedergabeanfragen: Median, dann 95. und 99. Perzentil.",
       "missing_about": "Info zu fehlenden Artikeln",
       "missing_count_one": "{{count, number}} fehlt",
@@ -2608,7 +2622,7 @@
       "off": "Eingebauter FUSE-Mount aus"
     },
     "release_notes": {
-      "description": "Was sich in jedem Release geändert hat, neueste zuerst.",
+      "description": "Was sich in welcher Version geändert hat, neueste zuerst.",
       "installed": "Installiert",
       "title": "Versionshinweise"
     },
@@ -2677,7 +2691,8 @@
       "built_after": "gebaut nach {{version}}",
       "import_report": "Importbericht ansehen",
       "name": "neodysk {{version}}",
-      "release_notes": "Versionshinweise ansehen"
+      "release_notes": "Versionshinweise ansehen",
+      "update_available": "{{version}} verfügbar"
     }
   },
   "traces": {

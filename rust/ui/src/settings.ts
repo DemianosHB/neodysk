@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, body, type Schemas } from "./api/client";
+import i18n from "./i18n";
 import type { ForkDoc } from "./api/fork";
 
 // The generated schema predates the v1-fork sections; they are typed in `api/fork.ts`.
@@ -7,10 +8,12 @@ export type Settings = Schemas["Settings"] & ForkDoc;
 
 export type SettingsView = Omit<Schemas["SettingsView"], "settings"> & { settings: Settings };
 
-export function useSettings() {
+/** `refetchInterval` reloads the settings while a page is open, for pages that must notice changes made elsewhere. */
+export function useSettings(refetchInterval?: number) {
   return useQuery({
     queryKey: ["settings"],
     queryFn: async () => (await body(api.GET("/api/v1/settings"))) as SettingsView,
+    refetchInterval,
   });
 }
 
@@ -100,7 +103,7 @@ export async function waitForRestart(
       const backups = await get(api.GET("/api/v1/backups", { signal: AbortSignal.timeout(POLL_REQUEST_MS) }));
       if (backups?.status === 401) return "signed-out";
       const mine = backups?.data?.attempt?.id === attempt ? backups.data.attempt : null;
-      if (mine?.state === "failed") throw new Error(mine.reason ?? "The restore failed.");
+      if (mine?.state === "failed") throw new Error(mine.reason ?? i18n.t("backups.task.restore_failed"));
       staging = mine?.state === "staging";
     }
     if (staging) deadline = null;
@@ -165,6 +168,6 @@ export async function copyText(text: string): Promise<void> {
     if (active instanceof HTMLElement) active.focus({ preventScroll: true });
   }
   if (copied) return;
-  window.prompt("Copy text", text);
-  throw new Error("Automatic copying was blocked by the browser");
+  window.prompt(i18n.t("common.copy.manual"), text);
+  throw new Error(i18n.t("common.copy.blocked"));
 }
