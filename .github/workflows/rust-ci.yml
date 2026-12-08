@@ -251,12 +251,15 @@ jobs:
         id: touched
         run: |
           git fetch --quiet origin "$GITHUB_BASE_REF"
-          base="origin/$GITHUB_BASE_REF...HEAD"
-          if git diff --name-only "$base" -- rust/ ':!rust/crates' | grep -q .; then
+          # Two-dot diff on purpose: the checkout is shallow (fetch-depth: 1), so
+          # there is no merge base for a three-dot diff. Comparing the tips directly
+          # can only over-approximate the touched crates, never miss one.
+          base="origin/$GITHUB_BASE_REF"
+          if git diff --name-only "$base" HEAD -- rust/ ':!rust/crates' | grep -q .; then
             echo "Non-crate files under rust/ changed; building the full workspace"
             exit 0
           fi
-          dirs=$(git diff --name-only "$base" -- rust/crates | cut -d/ -f3 | sort -u)
+          dirs=$(git diff --name-only "$base" HEAD -- rust/crates | cut -d/ -f3 | sort -u)
           if [ -z "$dirs" ]; then
             exit 0
           fi
