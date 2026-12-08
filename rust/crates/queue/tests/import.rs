@@ -3668,13 +3668,14 @@ async fn open(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn stored_rar_volumes_inside_an_encrypted_7z_become_one_playable_file() {
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
     const SPLIT: usize = 100_000;
     let video = noisy_mkv(31, 2 * SPLIT + 12_345);
     let vols = rar4_set("video.mkv", &video, SPLIT, 0x30, false);
     assert_eq!(vols.len(), 3);
     // An ordinary encrypted video next to the set stays one encrypted member.
     let plain = noisy_mkv(32, 40_000);
-    let (_server, db, history) = import_encrypted_7z(&[
+    let (server, db, history) = import_encrypted_7z(&[
         ("inner.rar", &vols[0]),
         ("inner.r00", &vols[1]),
         ("inner.r01", &vols[2]),
@@ -3687,7 +3688,6 @@ async fn stored_rar_volumes_inside_an_encrypted_7z_become_one_playable_file() {
         "{:?}",
         history.fail_message
     );
-    // The import completes; RAR volumes inside the encrypted 7z stay as files (upstream #2068).
     let job = db.item_by_path("/content/tv/job").await.unwrap().unwrap();
     let paths: Vec<String> = db
         .children(job.id)
@@ -3696,48 +3696,93 @@ async fn stored_rar_volumes_inside_an_encrypted_7z_become_one_playable_file() {
         .into_iter()
         .map(|i| i.path)
         .collect();
-    assert_eq!(paths.len(), 4, "{paths:?}");
-    assert!(paths.iter().any(|p| p.ends_with("job.mkv")));
+    assert_eq!(paths.len(), 2, "{paths:?}");
+
+    // The three volumes are one video: a chain per encrypted volume it lies in.
+    let mut set = None;
+    let mut member = None;
+    for path in &paths {
+        match meta(&db, path).await {
+            Some(FileMeta::Sliced(file)) => set = Some((path, file)),
+            Some(FileMeta::Multipart(file)) if file.crypt.is_some() => member = Some(path),
+            other => panic!("unexpected meta for {path}: {other:?}"),
+        }
+    }
+    let (path, file) = set.expect("the set imported as one file");
+    assert_eq!(file.slices.len(), 3, "one chain per encrypted volume");
+    assert!(
+        member.is_some(),
+        "the plain member stays one chain: {paths:?}"
+    );
+    let vfs = vfs_on(&server, &db);
+    let (size, mut reader) = open(&vfs, path).await;
+    assert_eq!(size, video.len() as u64);
+    let mut all = Vec::new();
+    reader.read_to_end(&mut all).await.unwrap();
+    assert!(all == video, "the whole video reads back");
+    for at in [SPLIT - 32, 2 * SPLIT - 32] {
+        reader
+            .seek(std::io::SeekFrom::Start(at as u64))
+            .await
+            .unwrap();
+        let mut buf = vec![0; 64];
+        reader.read_exact(&mut buf).await.unwrap();
+        assert!(buf == video[at..at + 64], "read at {at}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn archives_inside_an_encrypted_7z_that_cannot_stream_say_why() {
+    use tokio::io::AsyncReadExt as _;
     let video = noisy_mkv(33, 150_000);
-    // Encrypted inner members now import as one playable video (upstream #2068).
+    // A member that is encrypted on top of the volume needs the volume's plaintext
+    // before its own; one reader cannot hold both chains.
     let vols = rar4_set("video.mkv", &video, 100_000, 0x30, true);
     let (_server, _db, history) =
         import_encrypted_7z(&[("inner.rar", &vols[0]), ("inner.r00", &vols[1])]).await;
-    assert_eq!(
-        history.status,
-        JobStatus::Completed,
-        "{:?}",
-        history.fail_message
+    assert_eq!(history.status, JobStatus::Failed);
+    let reason = history.fail_message.expect("a failed import says why");
+    assert!(
+        reason.contains("encrypted inside an encrypted archive member"),
+        "{reason}"
     );
 
-    // Compressed inner members now import as one playable video (upstream #2068).
+    // A compressed member is decoded from bytes no decoder decrypts.
     let vols = rar4_set("video.mkv", &video, 100_000, 0x33, false);
     let (_server, _db, history) =
         import_encrypted_7z(&[("inner.rar", &vols[0]), ("inner.r00", &vols[1])]).await;
-    assert_eq!(
-        history.status,
-        JobStatus::Completed,
-        "{:?}",
-        history.fail_message
-    );
+    assert_eq!(history.status, JobStatus::Failed);
+    let reason = history.fail_message.expect("a failed import says why");
+    assert!(reason.contains("cannot be streamed"), "{reason}");
 
-    // A 7z inside an encrypted 7z stays a file.
+    // A stored 7z inside an encrypted 7z opens like any other archive.
     let inner = sevenzip(&[("video.mkv", &video)]);
-    let (_server, db, history) = import_encrypted_7z(&[("inner.7z", &inner)]).await;
+    let (server, db, history) = import_encrypted_7z(&[("inner.7z", &inner)]).await;
     assert_eq!(
         history.status,
         JobStatus::Completed,
         "{:?}",
         history.fail_message
     );
-    assert!(matches!(
-        meta(&db, "/content/tv/job/inner.7z").await,
-        Some(FileMeta::Multipart(m)) if m.crypt.is_some()
-    ));
+    let job = db.item_by_path("/content/tv/job").await.unwrap().unwrap();
+    let paths: Vec<String> = db
+        .children(job.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.path)
+        .collect();
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    let Some(FileMeta::Sliced(file)) = meta(&db, &paths[0]).await else {
+        panic!("the inner archive's member is one chain per encrypted volume")
+    };
+    assert_eq!(file.slices.len(), 1);
+    let vfs = vfs_on(&server, &db);
+    let (size, mut reader) = open(&vfs, &paths[0]).await;
+    assert_eq!(size, video.len() as u64);
+    let mut all = Vec::new();
+    reader.read_to_end(&mut all).await.unwrap();
+    assert!(all == video, "the whole video reads back");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3790,9 +3835,13 @@ async fn a_blocked_member_of_an_encrypted_rar_set_is_left_out_before_it_is_mappe
         .into_iter()
         .map(|i| i.path)
         .collect();
-    assert_eq!(paths.len(), 2, "the RAR volumes stay as files: {paths:?}");
-    assert!(paths.iter().any(|p| p.ends_with("inner.rar")));
-    assert!(paths.iter().any(|p| p.ends_with("inner.r00")));
+    // The blocked sidecar is gone and the split member is one video.
+    assert_eq!(paths.len(), 1, "{paths:?}");
+    let Some(FileMeta::Sliced(file)) = meta(&db, &paths[0]).await else {
+        panic!("the split member is one chain per encrypted volume")
+    };
+    assert_eq!(file.slices.len(), 2, "{paths:?}");
+    assert!(!paths.iter().any(|p| p.ends_with("info.nfo")), "{paths:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

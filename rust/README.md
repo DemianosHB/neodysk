@@ -145,7 +145,7 @@ Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 
 Addon routes are not in 2.x yet. Search, indexers, Prowlarr, Watchtower, Preflight and Warden are not planned. The [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison) has the full list.
 
-Stored (uncompressed) members of RAR, 7z and ZIP archives stream on demand, as do deflate-compressed ZIP members, LZMA2-compressed 7z members and packed RAR members (`archives.stream_compressed`, on by default). Encrypted and other compressed archives cannot be streamed; neodysk detects them and fails the import with a clear reason.
+Stored (uncompressed) members of RAR, 7z and ZIP archives stream on demand, as do deflate-compressed ZIP members, LZMA2-compressed 7z members and packed RAR members (`archives.stream_compressed`, on by default). An archive that itself sits inside an encrypted archive member opens like any other: its stored members import as one file, joined from the encrypted pieces they are spread over. A member that is compressed or encrypted on top of its encrypted volume, and other compressed archives, cannot be streamed; neodysk detects them and fails the import with a clear reason.
 
 ### PAR2 repair
 

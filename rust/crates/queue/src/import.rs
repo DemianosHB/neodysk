@@ -18,7 +18,7 @@ use infinidysk_core::crypt::{BLOCK, Cipher, Crypt};
 use infinidysk_core::trace::{self, Causes, Probe, Trace};
 use infinidysk_core::{
     ArchiveFile, BlobId, ByteRange, Codec, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof,
-    Segment, Segments, SlicedFile, media, name::fold, repair::Omitted,
+    Segment, Segments, Slice, SlicedFile, media, name::fold, repair::Omitted,
 };
 use infinidysk_db::FirstCheck;
 use infinidysk_nntp::{ArticleFuture, Articles, Body, Client, Expect, Workload};
@@ -1859,11 +1859,104 @@ struct Member {
     crypt: Option<Encryption>,
     open: bool,
     parts: Vec<FilePart>,
-    /// Where the member starts in its volume's plaintext, and that volume's chain, when the
-    /// volume itself is encrypted: the member's parts then hold ciphertext.
-    plain_start: u64,
-    vol_at: usize,
-    vol_crypt: Option<Crypt>,
+    /// The volume plaintext ranges the set lays this member out in, in volume order.
+    pieces: Vec<Piece>,
+}
+
+/// One volume's plaintext bytes of a member, as the set lays them out.
+struct Piece {
+    /// Index into the set's volumes.
+    vol: usize,
+    /// The member's plaintext range in that volume.
+    plain: Range<u64>,
+    /// The member continues in a later volume.
+    split: bool,
+}
+
+/// The meta of a member the set lays out as `pieces` of `vols`. Plaintext parts when every
+/// volume is plaintext, or one CBC chain per encrypted volume it lies in. `own` is the
+/// member's own encryption, when its headers carry one.
+async fn member_meta(
+    job: &Job,
+    name: &str,
+    own: Option<Crypt>,
+    pieces: &[Piece],
+    vols: &[&Volume],
+) -> Result<FileMeta, Error> {
+    let mut plain = Vec::with_capacity(pieces.len());
+    let mut chains = Vec::new();
+    for (i, piece) in pieces.iter().enumerate() {
+        let Some(vol) = vols.get(piece.vol).copied() else {
+            return Err(failed(format!("{name}: the set lost a volume")));
+        };
+        let split = piece.split || i + 1 < pieces.len();
+        plain.extend(vol.part(piece.plain.clone(), split)?);
+        if vol.crypt.is_some() {
+            chains.push(encrypted_piece(job, name, vol, piece, split).await?);
+        }
+    }
+    match (own, chains.is_empty()) {
+        (Some(_), false) => Err(Error::Unsupported(format!(
+            "{name}: encrypted inside an encrypted archive member"
+        ))),
+        (Some(crypt), true) => Ok(FileMeta::Multipart(MultipartFile {
+            parts: plain,
+            crypt: Some(crypt),
+        })),
+        (None, true) => Ok(FileMeta::Multipart(MultipartFile {
+            parts: plain,
+            crypt: None,
+        })),
+        (None, false) if chains.len() == pieces.len() => {
+            Ok(FileMeta::Sliced(SlicedFile { slices: chains }))
+        }
+        (None, false) => Err(Error::Unsupported(format!(
+            "{name}: a set that mixes encrypted and plain volumes cannot be streamed"
+        ))),
+    }
+}
+
+/// The chain `piece` holds in its encrypted volume: its parts cover the ciphertext blocks
+/// that hold the member's plaintext, `skip` the bytes before them in the first block.
+async fn encrypted_piece(
+    job: &Job,
+    name: &str,
+    vol: &Volume,
+    piece: &Piece,
+    split: bool,
+) -> Result<Slice, Error> {
+    if !vol.slices.is_empty() {
+        return Err(Error::Unsupported(format!(
+            "{name}: a member of a file joined from several encrypted pieces cannot be streamed"
+        )));
+    }
+    let Some(crypt) = &vol.crypt else {
+        return Err(failed(format!(
+            "{name}: no chain to read the volume through"
+        )));
+    };
+    let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
+    let (start, end) = (piece.plain.start, piece.plain.end);
+    if end > crypt.size {
+        return Err(Error::Missing(format!(
+            "{name}: archive headers point past the end of the volume"
+        )));
+    }
+    let at = start - start % block;
+    if end.next_multiple_of(block) > vol.size() {
+        return Err(Error::Missing(format!(
+            "{name}: archive volumes end before the encrypted file"
+        )));
+    }
+    Ok(Slice {
+        parts: vol.part(at..end, split)?,
+        crypt: Crypt {
+            key: crypt.key.clone(),
+            iv: vol.chain_iv(job, start).await?,
+            size: end - at,
+        },
+        skip: u8::try_from(start - at).expect("less than a block"),
+    })
 }
 
 /// Reads `vols` as one group of RAR volumes. `named` says their file names put them in
@@ -1894,6 +1987,7 @@ async fn rar_set(
         scans.sort_by_key(|(_, v, _)| v.number);
     }
 
+    let volumes: Vec<&Volume> = scans.iter().map(|(vol, _, _)| vol).collect();
     let mut members: Vec<Member> = Vec::new();
     let mut headless = HashSet::new();
     for (vol_at, (vol, _, entries)) in scans.iter().enumerate() {
@@ -1920,13 +2014,16 @@ async fn rar_set(
                     crypt: e.crypt.clone(),
                     open: false,
                     parts: Vec::new(),
-                    plain_start: e.data.start,
-                    vol_at,
-                    vol_crypt: vol.crypt.clone(),
+                    pieces: Vec::new(),
                 });
                 members.last_mut().expect("pushed above")
             };
             member.parts.extend(part);
+            member.pieces.push(Piece {
+                vol: vol_at,
+                plain: e.data.clone(),
+                split: e.split_after,
+            });
             member.stored &= e.stored;
             member.encrypted |= e.encrypted;
             member.open = e.split_after;
@@ -1976,7 +2073,22 @@ async fn rar_set(
             job.unreadable(set, error, &m.name, m.size)?;
             continue;
         }
-        let len: u64 = m.parts.iter().map(|p| p.data.len()).sum();
+        let encrypted = m
+            .pieces
+            .iter()
+            .any(|p| volumes.get(p.vol).is_some_and(|v| v.crypt.is_some()));
+        if rar_packed && encrypted {
+            job.unreadable(
+                set,
+                Error::Unsupported(format!(
+                    "{}: a compressed member inside an encrypted member cannot be streamed",
+                    m.name
+                )),
+                &m.name,
+                m.size,
+            )?;
+            continue;
+        }
         let crypt = match (&m.crypt, m.size) {
             (Some(enc), Some(size)) if m.encrypted => {
                 match member_crypt(job, &m.name, enc, size).await {
@@ -1992,56 +2104,16 @@ async fn rar_set(
             }
             _ => None,
         };
-        // A member of an encrypted volume holds ciphertext in its parts; the output carries
-        // the volume's key, the IV of the member's first cipher block and the member's
-        // plaintext size, so streaming decrypts it like the volume itself.
-        let crypt = match (crypt, &m.vol_crypt) {
-            (Some(_), Some(_)) => {
-                job.unreadable(
-                    set,
-                    Error::Unsupported(format!(
-                        "{}: encrypted inside an encrypted archive member",
-                        m.name
-                    )),
-                    &m.name,
-                    m.size,
-                )?;
-                continue;
-            }
-            (Some(crypt), None) => Some(crypt),
-            (None, Some(vol_crypt)) => {
-                let Some((vol, _, _)) = scans.get(m.vol_at) else {
-                    continue;
-                };
-                let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
-                let Some(size) = m.size.filter(|_| m.plain_start % block == 0) else {
-                    job.unreadable(
-                        set,
-                        Error::Unsupported(format!(
-                            "{}: inside an encrypted member, a file must start on a cipher block boundary",
-                            m.name
-                        )),
-                        &m.name,
-                        m.size,
-                    )?;
-                    continue;
-                };
-                let iv = vol.chain_iv(job, m.plain_start).await?;
-                Some(Crypt {
-                    key: vol_crypt.key.clone(),
-                    iv,
-                    size,
-                })
-            }
-            (None, None) => None,
-        };
-        // Encrypted data is padded to whole blocks.
-        let posted = |size: u64| match &crypt {
+        let len: u64 = m.pieces.iter().map(|p| p.plain.end - p.plain.start).sum();
+        // A member's own encryption pads its data to whole blocks; bytes held in an
+        // encrypted volume are cut to the member's plaintext.
+        let expected = |size: u64| match &crypt {
             Some(_) => size.next_multiple_of(BLOCK as u64),
             None => size,
         };
         if !rar_packed
-            && ((m.encrypted && crypt.is_none()) || m.size.is_some_and(|size| posted(size) != len))
+            && ((m.encrypted && crypt.is_none())
+                || m.size.is_some_and(|size| expected(size) != len))
         {
             return Err(Error::Missing(format!(
                 "{}: RAR volumes are missing or inconsistent",
@@ -2074,13 +2146,17 @@ async fn rar_set(
                 });
                 continue;
             }
-            let meta = MultipartFile {
-                parts: m.parts,
-                crypt,
+            let meta = match member_meta(job, &m.name, crypt, &m.pieces, &volumes).await {
+                Ok(meta) => meta,
+                Err(error @ (Error::Unsupported(_) | Error::Password(_))) => {
+                    job.unreadable(set, error, &m.name, m.size)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             out.push(Output {
                 path,
-                meta: FileMeta::Multipart(meta),
+                meta,
                 origin: Origin {
                     source: NameSource::ArchiveHeader,
                     set,
@@ -2131,12 +2207,14 @@ async fn scan_rar(
             .map_err(|e| archive_error(&vol.name, &e))?
         {
             rar::Step::Need { offset, len } => {
-                // Volumes may end without an end-of-archive header.
-                if offset >= vol.size() {
+                // Volumes may end without an end-of-archive header. Headers sit in the
+                // volume's plaintext, which is shorter than its ciphertext.
+                let plain = vol.plain_size();
+                if offset >= plain {
                     break;
                 }
                 let have = buf.len() as u64;
-                if offset == at && (have >= len || at + have >= vol.size()) {
+                if offset == at && (have >= len || at + have >= plain) {
                     return Err(Error::Missing(format!(
                         "{}: RAR headers run past the end of the volume",
                         vol.name
@@ -2181,18 +2259,20 @@ async fn sevenzip_set(
     if numbers.iter().enumerate().any(|(i, n)| *n as usize != i) {
         return Err(Error::Missing(format!("{name}: 7z volumes are missing")));
     }
+    // 7z offsets index the archive's plaintext, which is shorter than an encrypted
+    // volume's ciphertext once it is padded to whole blocks.
     let starts: Vec<u64> = vols
         .iter()
         .scan(0, |start, v| {
             let s = *start;
-            *start += v.size();
+            *start += v.plain_size();
             Some(s)
         })
         .collect();
     let total = starts
         .last()
         .zip(vols.last())
-        .map_or(0, |(s, v)| s + v.size());
+        .map_or(0, |(s, v)| s + v.plain_size());
 
     let mut reader = sevenzip::Reader::new();
     let (mut at, mut buf) = (0, Vec::new());
@@ -2211,7 +2291,7 @@ async fn sevenzip_set(
                 }
                 buf.clear();
                 for (v, &start) in vols.iter().zip(&starts) {
-                    let end = start + v.size();
+                    let end = start + v.plain_size();
                     if end <= offset || start >= offset + len {
                         continue;
                     }
@@ -2261,18 +2341,21 @@ async fn sevenzip_set(
             .filter(|_| codec.is_some())
             .map(|p| p.range.clone());
         let range = e.data.clone().or(packed_range);
-        let parts = match &range {
+        let pieces = match &range {
             Some(range) => {
-                let mut parts = Vec::new();
-                for (v, &start) in vols.iter().zip(&starts) {
-                    let end = start + v.size();
+                let mut pieces = Vec::new();
+                for (vol, &start) in (0..).zip(&starts) {
+                    let end = start + vols[vol].plain_size();
                     if end <= range.start || start >= range.end {
                         continue;
                     }
-                    let local = range.start.max(start) - start..range.end.min(end) - start;
-                    parts.extend(v.part(local, range.end > end)?);
+                    pieces.push(Piece {
+                        vol,
+                        plain: range.start.max(start) - start..range.end.min(end) - start,
+                        split: range.end > end,
+                    });
                 }
-                parts
+                pieces
             }
             None if e.size == 0 => Vec::new(),
             None => {
@@ -2282,75 +2365,58 @@ async fn sevenzip_set(
                 continue;
             }
         };
-        // A member of an encrypted volume holds ciphertext in its parts; the output carries
-        // the volume's key, the IV of the member's first cipher block and the member's
-        // plaintext size, so streaming decrypts it like the volume itself.
-        let vol_crypt = vols.iter().find_map(|v| v.crypt.clone());
-        let crypt = match (&e.crypt, &vol_crypt) {
-            (Some(_), Some(_)) => {
-                job.unreadable(
-                    set,
-                    Error::Unsupported(format!(
-                        "{}: encrypted inside an encrypted archive member",
-                        e.name
-                    )),
-                    &e.name,
-                    Some(e.size),
-                )?;
-                continue;
-            }
-            (Some(enc), None) => match member_crypt(job, &e.name, enc, e.size).await {
+        let encrypted = pieces
+            .iter()
+            .any(|p| vols.get(p.vol).is_some_and(|v| v.crypt.is_some()));
+        // A compressed member is decoded from its packed bytes, which the decoders read
+        // without a chain, so one inside an encrypted volume cannot be streamed.
+        if codec.is_some() && encrypted {
+            job.unreadable(
+                set,
+                Error::Unsupported(format!(
+                    "{}: a compressed member inside an encrypted member cannot be streamed",
+                    e.name
+                )),
+                &e.name,
+                Some(e.size),
+            )?;
+            continue;
+        }
+        let own = match &e.crypt {
+            Some(enc) => match member_crypt(job, &e.name, enc, e.size).await {
                 Ok(crypt) => Some(crypt),
                 Err(error) => {
                     job.unreadable(set, error, &e.name, Some(e.size))?;
                     continue;
                 }
             },
-            (None, Some(vol_crypt)) => {
-                match &e.data {
-                    Some(range) => {
-                        let block = u64::try_from(BLOCK).unwrap_or(u64::MAX);
-                        let Some((vol, start)) = vols.iter().zip(&starts).find(|(v, s)| {
-                            range.start >= **s && range.start < **s + v.plain_size()
-                        }) else {
-                            return Err(Error::Missing(format!(
-                                "{name}: 7z headers point past the end of the archive"
-                            )));
-                        };
-                        let at = range.start - *start;
-                        if at % block != 0 {
-                            job.unreadable(
-                            set,
-                            Error::Unsupported(format!(
-                                "{}: inside an encrypted member, a file must start on a cipher block boundary",
-                                e.name
-                            )),
-                            &e.name,
-                            Some(e.size),
-                        )?;
-                            continue;
-                        }
-                        let iv = vol.chain_iv(job, at).await?;
-                        Some(Crypt {
-                            key: vol_crypt.key.clone(),
-                            iv,
-                            size: e.size,
-                        })
-                    }
-                    None => None,
-                }
-            }
-            (None, None) => None,
+            None => None,
         };
         let path = path_of(&e.name);
         if !path.is_empty() {
+            let views: Vec<&Volume> = vols.iter().collect();
             let meta = match codec {
-                Some(codec) => FileMeta::Archive(ArchiveFile {
-                    parts,
-                    codec,
-                    plain: e.size,
-                }),
-                None => FileMeta::Multipart(MultipartFile { parts, crypt }),
+                // Compressed members decode from their packed ranges, which lie in plain
+                // volumes: a compressed member in an encrypted one was refused above.
+                Some(codec) => {
+                    let mut parts = Vec::new();
+                    for piece in &pieces {
+                        parts.extend(vols[piece.vol].part(piece.plain.clone(), piece.split)?);
+                    }
+                    FileMeta::Archive(ArchiveFile {
+                        parts,
+                        codec,
+                        plain: e.size,
+                    })
+                }
+                None => match member_meta(job, &e.name, own, &pieces, &views).await {
+                    Ok(meta) => meta,
+                    Err(error @ (Error::Unsupported(_) | Error::Password(_))) => {
+                        job.unreadable(set, error, &e.name, Some(e.size))?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                },
             };
             out.push(Output {
                 path,
@@ -2382,7 +2448,7 @@ async fn zip_set(
         )));
     }
     let vol = vols.pop().expect("one volume above");
-    let size = vol.size();
+    let size = vol.plain_size();
     // The end-of-central-directory record and the directory sit at the archive's end;
     // 2 MiB covers the directory of any realistic release within the inspect budget.
     let tail_len = size.min(2 * 1024 * 1024);
@@ -2412,14 +2478,41 @@ async fn zip_set(
             .data_offset(&local)
             .map_err(|e| archive_error(&name, &e))?;
         let data_end = data_start.saturating_add(e.compressed_size);
-        let parts = vol.part(data_start..data_end, false)?;
+        let piece = Piece {
+            vol: 0,
+            plain: data_start..data_end,
+            split: false,
+        };
         let meta = match e.method {
-            zip::Method::Stored => FileMeta::Multipart(MultipartFile { parts, crypt: None }),
-            zip::Method::Deflate if job.stream_compressed => FileMeta::Archive(ArchiveFile {
-                parts,
-                codec: Codec::Deflate,
-                plain: e.size,
-            }),
+            zip::Method::Stored => {
+                match member_meta(job, &e.name, None, std::slice::from_ref(&piece), &[&vol]).await {
+                    Ok(meta) => meta,
+                    Err(error @ (Error::Unsupported(_) | Error::Password(_))) => {
+                        job.unreadable(set, error, &e.name, Some(e.size))?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            zip::Method::Deflate if job.stream_compressed && vol.crypt.is_none() => {
+                FileMeta::Archive(ArchiveFile {
+                    parts: vol.part(data_start..data_end, false)?,
+                    codec: Codec::Deflate,
+                    plain: e.size,
+                })
+            }
+            zip::Method::Deflate if job.stream_compressed => {
+                job.unreadable(
+                    set,
+                    Error::Unsupported(format!(
+                        "{}: a compressed member inside an encrypted member cannot be streamed",
+                        e.name
+                    )),
+                    &e.name,
+                    Some(e.size),
+                )?;
+                continue;
+            }
             zip::Method::Deflate => {
                 job.unreadable(
                     set,
@@ -2531,11 +2624,9 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
             let Some((leaf, dir)) = o.path.split_last() else {
                 continue;
             };
-            // ponytail: archives inside encrypted members stay files; mapping their
-            // members needs reads of decrypted volumes threaded through `Volume::part`. (#344)
-            if matches!(&o.meta, FileMeta::Multipart(m) if m.crypt.is_some())
-                || matches!(&o.meta, FileMeta::Sliced(_))
-            {
+            // A file joined from several separately encrypted pieces has no single chain
+            // to read an archive's headers through, so one stays a file.
+            if matches!(&o.meta, FileMeta::Sliced(_)) {
                 job.opaque(std::slice::from_ref(&o));
                 out.push(o);
                 continue;
