@@ -1795,6 +1795,9 @@
       "primary": "Primär",
       "still_missing": "Weiterhin fehlende Artikel"
     },
+    "levels": {
+      "hint": "Anbieter auf einer Stufe teilen sich die Last; die nächste Stufe holt nur Artikel, die den Stufen darüber fehlen."
+    },
     "locked": "Die Anbieter sind über Umgebungsvariablen festgelegt und lassen sich hier nicht ändern.",
     "proxy": {
       "clear_password": "Gespeichertes Passwort löschen",
@@ -1846,8 +1849,9 @@
     "row": {
       "drag": "Auf eine andere Stufe ziehen",
       "edit": "{{name}} bearbeiten",
+      "last_speed_test": "Letzter Geschwindigkeitstest {{when}}",
       "move": "{{name}} verschieben",
-      "no_tls": "ohne TLS",
+      "no_tls": "kein TLS",
       "speed": "<rate>{{rate}}</rate> {{when}}",
       "speed_direct": "<rate>{{rate}}</rate> direkt {{when}}",
       "speed_socks5": "<rate>{{rate}}</rate> über SOCKS5 {{when}}",
@@ -1865,6 +1869,7 @@
       "custom": "Eigener Server",
       "description_add": "Wähle deinen Anbieter oder gib einen eigenen Server ein.",
       "description_edit": "Änderungen gelten sofort für neue Verbindungen.",
+      "endpoint": "{{host}}:{{port}} · TLS",
       "group": {
         "account": "Konto",
         "connections": "Verbindungen",
@@ -1872,6 +1877,7 @@
         "server": "Server"
       },
       "hostname": "Hostname",
+      "hostname_placeholder": "news.example.com",
       "logged_in": "Angemeldet",
       "login_failed": "Anmeldung mit diesen Einstellungen fehlgeschlagen. <server>{{error}}</server>",
       "name": "Anzeigename",
@@ -1903,21 +1909,39 @@
     },
     "test": {
       "already_fastest": "Tiefe {{depth, number}} ist bereits die schnellste.",
+      "apply": {
+        "plain_one": "Port {{port}} übernehmen (unverschlüsselt) · {{count, number}} Verbindung",
+        "plain_other": "Port {{port}} übernehmen (unverschlüsselt) · {{count, number}} Verbindungen",
+        "ssl_one": "Port {{port}} übernehmen (SSL) · {{count, number}} Verbindung",
+        "ssl_other": "Port {{port}} übernehmen (SSL) · {{count, number}} Verbindungen"
+      },
+      "combo": {
+        "failed": "fehlgeschlagen",
+        "plain_one": "{{port}} unverschlüsselt · {{count, number}} Verbindung",
+        "plain_other": "{{port}} unverschlüsselt · {{count, number}} Verbindungen",
+        "ssl_one": "{{port}} SSL · {{count, number}} Verbindung",
+        "ssl_other": "{{port}} SSL · {{count, number}} Verbindungen",
+        "unchanged": "Die gespeicherten Einstellungen entsprechen bereits der besten Kombination."
+      },
+      "combos_more_one": "{{count, number}} weitere Kombination gemessen",
+      "combos_more_other": "{{count, number}} weitere Kombinationen gemessen",
       "connections_testing_one": "{{count, number}} Verbindung beim Testen",
       "connections_testing_other": "{{count, number}} Verbindungen beim Testen",
       "depth": "Tiefe {{depth, number}}",
       "description_speed": "Lädt Testartikel mit den gespeicherten Einstellungen des Anbieters: 5 Sekunden zum Aufwärmen, dann 20 Sekunden Messung. Stoppt, wenn eine Wiedergabe startet. Die Daten zählen zum Kontingent des Anbieters; eine schnelle Leitung kann mehrere GB verbrauchen.",
-      "description_tune": "Misst die Pipeline-Tiefen 1, 4, 8 und 16 mit je 4 Verbindungen pro aktiviertem Anbieter für jeweils 13 Sekunden und speichert die schnellste. Stoppt, wenn eine Wiedergabe startet. Die Daten zählen zum Kontingent des Anbieters; eine schnelle Leitung kann mehrere GB verbrauchen.",
+      "description_tune": "Probiert Port-/Sicherheits-Kombinationen (SSL 563/443/993, unverschlüsselt 119) mal Verbindungszahlen (4/8/16/32, begrenzt durch das Konto) durch und danach die Pipeline-Tiefen 1, 4, 8 und 16, je 13 Sekunden pro Messung; Ports, die der Anbieter nicht unterstützt, werden übersprungen. Speichert die schnellste Tiefe; die beste Kombination wird nur mit „Anwenden“ übernommen. Stoppt, wenn eine Wiedergabe startet. Die Daten werden auf das Kontingent des Anbieters angerechnet; eine schnelle Leitung kann mehrere GB verbrauchen.",
       "direct": "Direkt",
       "downloaded": "{{size}} in {{time}}",
       "failed_one": "{{count, number}} fehlgeschlagen",
       "failed_other": "{{count, number}} fehlgeschlagen",
       "left": "noch {{time}}",
       "not_saved": "Beste Tiefe {{depth, number}}; nicht gespeichert.",
+      "plain_warning": "Unverschlüsselte Verbindung ohne TLS: Anmeldung und alle Artikeldaten werden unverschlüsselt gesendet.",
       "proxied": "Dieser Test nutzt deinen SOCKS5-Proxy. Der Proxy kann den gemessenen Durchsatz beeinflussen.",
       "saved": "Tiefe {{depth, number}} gespeichert (vorher {{was, number}}).",
       "start_speed": "Geschwindigkeitstest starten",
       "start_tune": "Automatische Abstimmung starten",
+      "start_tune_existing": "Abstimmung starten",
       "starting": "Wird gestartet…",
       "state": {
         "cancelled": "Gestoppt",
@@ -1926,10 +1950,21 @@
         "pending": "Wartet",
         "running": "Läuft"
       },
+      "status": {
+        "done_one": "{{size}} in {{took}} · {{count, number}} Verbindung · Tiefe {{depth}}",
+        "done_other": "{{size}} in {{took}} · {{count, number}} Verbindungen · Tiefe {{depth}}",
+        "failed_one": "{{size}} in {{took}} · {{count, number}} Verbindung · Tiefe {{depth}} · {{failed, number}} fehlgeschlagen",
+        "failed_other": "{{size}} in {{took}} · {{count, number}} Verbindungen · Tiefe {{depth}} · {{failed, number}} fehlgeschlagen",
+        "left_one": "{{size}} in {{took}} · {{count, number}} Verbindung · Tiefe {{depth}} · noch {{left}} s",
+        "left_other": "{{size}} in {{took}} · {{count, number}} Verbindungen · Tiefe {{depth}} · noch {{left}} s",
+        "warming_one": "{{size}} in {{took}} · {{count, number}} Verbindung · Tiefe {{depth}} · Aufwärmen",
+        "warming_other": "{{size}} in {{took}} · {{count, number}} Verbindungen · Tiefe {{depth}} · Aufwärmen"
+      },
       "stop": "Stoppen",
       "title_speed": "Geschwindigkeitstest",
       "title_speed_named": "Geschwindigkeitstest {{name}}",
       "title_tune": "Pipeline automatisch abstimmen",
+      "title_tune_named": "Verbindungen abstimmen: {{name}}",
       "via_socks5": "Über SOCKS5",
       "warming": "Aufwärmen"
     },
