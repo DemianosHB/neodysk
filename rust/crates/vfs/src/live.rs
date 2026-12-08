@@ -49,6 +49,7 @@ pub(crate) struct Opened {
     pub cache: Option<Arc<Cache>>,
     pub read_ahead: u64,
     pub read_ahead_repair: Option<u32>,
+    pub read_ahead_hedges: u32,
     pub trace: Option<Arc<Trace>>,
     pub report: Option<FaultReport>,
     pub gaps: Option<(GapEntries, bool)>,
@@ -83,6 +84,7 @@ impl Opened {
             self.cache.as_ref(),
             self.read_ahead,
             self.read_ahead_repair,
+            self.read_ahead_hedges,
             self.trace.as_ref(),
             report.as_ref(),
         )?;

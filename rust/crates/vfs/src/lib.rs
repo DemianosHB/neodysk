@@ -275,6 +275,7 @@ pub struct Vfs {
     read_ahead: AtomicU64,
     /// Read-ahead PAR2 repair window in seconds for files opened from now on; 0 disables.
     read_ahead_repair: AtomicU32,
+    read_ahead_hedges: AtomicU32,
     /// Damage caps for gap-tolerant media; off, every file stops at its 3rd fill in a row.
     gap_tolerance: AtomicBool,
     /// Whether embedded subtitle tracks are exposed as virtual sibling files (`library.subtitles`).
@@ -357,6 +358,7 @@ impl Vfs {
             publisher: false,
             read_ahead: AtomicU64::new(read_ahead),
             read_ahead_repair: AtomicU32::new(0),
+            read_ahead_hedges: AtomicU32::new(infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES),
             gap_tolerance: AtomicBool::new(true),
             subtitles: AtomicBool::new(true),
             gaps: Arc::default(),
@@ -374,6 +376,14 @@ impl Vfs {
     #[must_use]
     pub fn with_meta_cache(mut self, bytes: u64) -> Self {
         self.metas = metas(bytes);
+        self
+    }
+
+    /// Read-ahead races for files opened from now on, as
+    /// [`set_read_ahead_hedges`](Self::set_read_ahead_hedges).
+    #[must_use]
+    pub fn with_read_ahead_hedges(self, segments: u32) -> Self {
+        self.set_read_ahead_hedges(segments);
         self
     }
 
@@ -501,6 +511,12 @@ impl Vfs {
     pub fn set_read_ahead_repair(&self, window_seconds: Option<u32>) {
         self.read_ahead_repair
             .store(window_seconds.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    /// Read-ahead races for files opened from now on: segments ahead of the reader whose
+    /// stalled provider reply is raced by a duplicate request. `0` turns them off.
+    pub fn set_read_ahead_hedges(&self, segments: u32) {
+        self.read_ahead_hedges.store(segments, Ordering::Relaxed);
     }
 
     /// Whether gap-tolerant media may play past damage up to the health caps.
@@ -976,6 +992,7 @@ impl Vfs {
                         let window = self.read_ahead_repair.load(Ordering::Relaxed);
                         (window > 0).then_some(window)
                     },
+                    read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
                     trace: session.trace(),
                     report: self.report.clone(),
                     gaps: Some((
@@ -1013,6 +1030,7 @@ impl Vfs {
                         let window = self.read_ahead_repair.load(Ordering::Relaxed);
                         (window > 0).then_some(window)
                     },
+                    read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
                     trace: session.trace(),
                     report: self.report.clone(),
                     gaps: Some((
@@ -1051,6 +1069,7 @@ impl Vfs {
             cache: self.cache.clone(),
             read_ahead: 0,
             read_ahead_repair: None,
+            read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
             trace: None,
             report: None,
             gaps: None,
@@ -1138,6 +1157,7 @@ impl Vfs {
                 let window = self.read_ahead_repair.load(Ordering::Relaxed);
                 (window > 0).then_some(window)
             },
+            read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
             trace: session.trace(),
             report: self.report.clone(),
             gaps: Some((

@@ -447,6 +447,7 @@ pub async fn serve(
     )
     .with_cache(Arc::clone(&cache))
     .with_meta_cache(u64::from(tuning.meta_cache_mb) * MB)
+    .with_read_ahead_hedges(tuning.read_ahead_hedges)
     .with_report(Arc::new(move |id, version, index, fault| {
         // Fails only at shutdown, when nobody records damage anymore.
         let _ = fault_tx.send((id, version, index, fault));
@@ -1304,6 +1305,7 @@ impl Live {
         self.dav.vfs.set_budget(
             usize::try_from(u64::from(tuning.read_ahead_memory_mb) * MB).unwrap_or(usize::MAX),
         );
+        self.dav.vfs.set_read_ahead_hedges(tuning.read_ahead_hedges);
         self.dav.vfs.set_read_ahead_repair(
             (settings.repair.readahead_enabled && infinidysk_core::experiment("par2-repair"))
                 .then_some(settings.repair.readahead_window_seconds),

@@ -1587,6 +1587,8 @@
       "fuse_background_hint": "Kernel requests in flight on the mount. Takes effect after a restart.",
       "fuse_readahead": "Mount read-ahead",
       "fuse_readahead_hint": "How far the kernel reads ahead on the mount. Takes effect after a restart.",
+      "read_ahead_hedges": "Read-ahead races",
+      "read_ahead_hedges_hint": "Segments ahead of the player whose provider has not answered yet are requested again in parallel, so a stalled article is fetched before playback reaches it. 0 turns the races off.",
       "read_ahead_memory": "Read-ahead memory, all files",
       "read_ahead_memory_hint": "Upper bound on data fetched ahead across every open file. Takes effect after a restart."
     },

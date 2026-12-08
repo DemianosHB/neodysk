@@ -41,6 +41,7 @@ impl Reader {
         cache: Option<&Arc<Cache>>,
         read_ahead: u64,
         read_ahead_repair: Option<u32>,
+        read_ahead_hedges: u32,
         trace: Option<&Arc<Trace>>,
         report: Option<&Report>,
     ) -> Result<Self, Error> {
@@ -53,7 +54,8 @@ impl Reader {
                 .map_err(|_| Error::Corrupt("omitted segment identity differs from layout"))?;
             let mut reader = SegmentReader::new(Arc::clone(client), Arc::new(layout), prefetch)
                 .with_budget(budget.clone())
-                .with_read_ahead(read_ahead_repair);
+                .with_read_ahead(read_ahead_repair)
+                .with_read_ahead_hedges(read_ahead_hedges);
             if let Some(cache) = cache {
                 reader = reader.with_cache(Arc::clone(cache));
             }
