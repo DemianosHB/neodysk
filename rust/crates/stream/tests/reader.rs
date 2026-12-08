@@ -1046,7 +1046,7 @@ async fn a_stalled_read_ahead_segment_is_raced_while_the_reader_is_still_on_an_e
     arrived.await.unwrap();
     assert!(
         raced(&trace, 1, Duration::from_secs(2)).await,
-        "the stalled read-ahead segment is raced before the reader reaches it"
+        "the stalled read-ahead segment is raced and served before the reader reaches it"
     );
     release.send(()).unwrap();
     let all = tokio::time::timeout(Duration::from_secs(5), reading)
@@ -1064,14 +1064,15 @@ async fn a_stalled_read_ahead_segment_is_raced_while_the_reader_is_still_on_an_e
     );
 }
 
-/// Whether `segment` is raced within `within`; the reader runs while this polls.
+/// Whether `segment` is raced and served by that race within `within`; the reader runs on
+/// while this polls.
 async fn raced(trace: &Trace, segment: u32, within: Duration) -> bool {
     let deadline = std::time::Instant::now() + within;
     while std::time::Instant::now() < deadline {
         let (records, _) = trace.records();
         if records
             .iter()
-            .any(|record| matches!(record.event, Event::Hedge { segment: at } if at == segment))
+            .any(|record| matches!(record.event, Event::HedgeWon { segment: at } if at == segment))
         {
             return true;
         }

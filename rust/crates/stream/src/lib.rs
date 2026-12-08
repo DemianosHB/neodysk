@@ -1693,25 +1693,20 @@ impl Drop for SegmentReader {
     }
 }
 
-/// Whether a read-ahead fetch has waited on a provider connection for
-/// [`READ_AHEAD_HEDGE_DELAY`] without a byte: a reply that never came, or a body that
-/// never started. A fetch queued behind another article on its connection
-/// ([`Stage::Pipeline`]) is not stalled: it waits for that article, and racing it would
-/// only duplicate the traffic.
+/// Whether a read-ahead fetch is still waiting for its provider's reply after
+/// [`READ_AHEAD_HEDGE_DELAY`]: the one stall a successor shows without being read. A
+/// fetch queued behind another article on its connection swaps at [`Stage::Pipeline`],
+/// which waits by design, and one at [`Stage::Transfer`] is already receiving.
 fn stalled(fetch: &Fetch) -> bool {
     if fetch.hedge.is_some() || fetch.task.is_finished() {
         return false;
     }
-    let Some(view) = fetch.wait.as_ref().map(|wait| wait.view()) else {
-        return false;
-    };
-    let no_bytes = match &fetch.partial {
-        // A streamed body shows its bytes: none at all is a body that has not started.
-        Some(partial) => partial.received() == 0,
-        // A whole body is not visible while it arrives, so only its missing reply stalls it.
-        None => view.stage == Stage::Reply,
-    };
-    view.provider.is_some() && no_bytes && view.elapsed >= READ_AHEAD_HEDGE_DELAY
+    fetch.wait.as_ref().is_some_and(|wait| {
+        let view = wait.view();
+        view.stage == Stage::Reply
+            && view.provider.is_some()
+            && view.elapsed >= READ_AHEAD_HEDGE_DELAY
+    })
 }
 
 /// Whether the reader took streamed bytes that `fetched` does not start with. Filler
