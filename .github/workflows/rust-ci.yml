@@ -78,12 +78,30 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
-    # Single job (no sharding: nextest --partition splits execution only, every
-    # shard would still build the whole workspace, and 3 parallel full builds on
-    # 2-vCPU runners were slower than one). The PostgreSQL-backed tests run in
-    # this same job against the service container, reusing the warm target dir.
     # The macOS leg stays dropped: the product ships as a Linux image only
     # (see rust/AGENTS.md) and upstream's own CI covers macOS.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest
+      - name: cargo nextest run --workspace
+        working-directory: rust
+        run: cargo nextest run --workspace --locked
+
+  test-postgres:
+    # Runs in parallel with the test job (public repo: minutes are free), so the
+    # PR wall-clock counts max(test, test-postgres), not the sum. Needs its own
+    # rust-cache entry (default per-job key), like before.
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -93,6 +111,8 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    env:
+      INFINIDYSK_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,16 +131,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-nextest
-      - name: cargo nextest run --workspace
-        working-directory: rust
-        run: cargo nextest run --workspace --locked
       - name: cargo test against PostgreSQL
         working-directory: rust
-        env:
-          INFINIDYSK_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: cargo test -p infinidysk-db -p infinidysk -p infinidysk-import --locked
 
   deny:
