@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
 import { ago, bucketTime, bytes, clock, duration, fixed, millis, num, pct, rate, seconds, share, stamp } from "../format";
 import type { MessageKey } from "../i18n";
+import { deliveryLabel } from "../lib/delivery";
 import { copyText } from "../settings";
 import { cn } from "@/lib/utils";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -180,7 +181,7 @@ export function Overview() {
           <AlertDescription className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <span>{t("overview.star.description")}</span>
             <Button asChild size="sm" variant="outline">
-              <a href="https://github.com/infinidysk/infinidysk" target="_blank" rel="noreferrer">
+              <a href="https://github.com/DemianosHB/neodysk" target="_blank" rel="noreferrer">
                 <Star /> {t("overview.star.action")}
               </a>
             </Button>
@@ -556,7 +557,7 @@ function Now({ live }: { live: Live }) {
                     <ReleaseName name={displayName(r.path)} />
                   </div>
                   <div className="text-muted-foreground text-xs whitespace-normal wrap-anywhere">
-                    {r.delivery === "fuse" ? "FUSE" : "WebDAV"} · <Client client={r.client} /> · {t("overview.now.opened", { ago: ago(r.opened_at) })}
+                    {deliveryLabel(t, r.delivery)} · <Client client={r.client} /> · {t("overview.now.opened", { ago: ago(r.opened_at) })}
                   </div>
                   <Sources sources={r.sources} />
                 </TableCell>
@@ -1013,7 +1014,7 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
                             <ReleaseName name={displayName(latest.path)} />
                           </span>
                           <span className="text-muted-foreground block text-xs whitespace-normal wrap-anywhere">
-                            {latest.delivery === "fuse" ? "FUSE" : "WebDAV"} · {caller(latest.client).name || t("overview.reads.unknown_client")} ·{" "}
+                            {deliveryLabel(t, latest.delivery)} · {caller(latest.client).name || t("overview.reads.unknown_client")} ·{" "}
                             {t("overview.reads.opens", { count: g.length })}
                             <span className="sm:hidden"> · {ago(latest.closed_at)}</span>
                             {stalls > 0 && <span className="text-warning-text sm:hidden"> · {t("overview.reads.stall_count", { count: stalls })}</span>}
@@ -1089,7 +1090,7 @@ function ReadRow({ read: r, nested }: { read: Read; nested?: boolean }) {
                 <ReleaseName name={displayName(r.path)} />
               </div>
               <div className="text-muted-foreground text-xs whitespace-normal wrap-anywhere">
-                {r.delivery === "fuse" ? "FUSE" : "WebDAV"} · <Client client={r.client} />
+                {deliveryLabel(t, r.delivery)} · <Client client={r.client} />
                 {r.end_reason === "eof" && <> · {t("overview.reads.to_the_end")}</>}
                 <span className="sm:hidden"> · {ago(r.closed_at)}</span>
                 {r.stalls > 0 && <span className="text-warning-text sm:hidden"> · {t("overview.reads.stall_count", { count: r.stalls })}</span>}

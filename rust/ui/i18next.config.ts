@@ -14,7 +14,8 @@ export default defineConfig({
     // Our own components count too, with the props that carry their text.
     acceptedTags: "all",
     acceptedAttributes: [...recommendedAcceptedAttributes, "hint", "message", "confirm", "submit", "empty", "add", "expected"],
-    // Files whose text is not converted to message IDs yet. A conversion deletes its files from this list.
+    // Files that never carry page text: generated API code and vendored UI primitives. A page or
+    // feature file is converted to message IDs and never listed here.
     ignore: [
       "src/api/client.ts",
       "src/api/fork.ts",
@@ -45,11 +46,7 @@ export default defineConfig({
       "src/components/ui/tooltip.tsx",
       "src/lib/field.ts",
       "src/lib/utils.ts",
-      "src/library.tsx",
       "src/live.ts",
-      "src/pages/arr.tsx",
-      "src/pages/performance.tsx",
-      "src/pages/settings.tsx",
       "src/theme.ts",
     ],
   },

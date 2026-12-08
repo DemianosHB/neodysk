@@ -13,6 +13,16 @@
 //! verifier shares the preflight verifier (no separate High-priority gate); the request is not
 //! tied to client disconnect via `RequestAborted` but to the total budget token.
 //!
+//! Fork addition `play.emit-nzb-url` (default off, #315): the stream listing adds a second
+//! entry per candidate that carries Stremio's `nzbUrl` (plus `fileIdx` and
+//! `fileMustInclude`) instead of a play URL, so a client with a native NNTP engine streams
+//! the release from the providers itself and this app stays out of the media path. The NZB
+//! URL points at this app's `/api/search/{token}/nzb/{playToken}.nzb` route, so the indexer
+//! API key stays in the settings; `play.nzb-url-source = indexer` passes the candidate's
+//! indexer URL through instead. `servers` is not emitted: a real connection string would
+//! expose the provider credentials in the adapter response, and a scoped token can only be
+//! resolved by an NNTP relay this app does not run (see `docs/Stremio‐Addons.md`).
+//!
 //! A click resolves a completed or running job by its play content group (`{type}:{id}`) as
 //! well as by file name, so a release re-imported under another name still redirects (#388),
 //! and every click leaves a watchdog row — the coalesced follower and the in-flight wait
@@ -65,6 +75,7 @@ use infinidysk_queue::nzb;
 use infinidysk_queue::{Queue, Submission};
 use infinidysk_search::sorter::QualitySortMode;
 use infinidysk_search::{audio, language, quality};
+use infinidysk_settings::Play as PlaySettings;
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 
 use crate::failover::DirectLink;
@@ -234,11 +245,22 @@ struct StreamItem {
     name: String,
     description: String,
     title: String,
-    url: String,
+    /// This app's own on-demand play URL. Absent on the `nzbUrl` variant (#315), which
+    /// hands the NZB to a client that streams from the providers itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    /// Stremio `nzbUrl` (#315): the NZB of this candidate, so a client with a native
+    /// NNTP engine can stream it without this app in the media path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nzb_url: Option<String>,
     /// Index of the streamed video file inside the NZB (#314); absent when the NZB is
     /// not cached, e.g. when the candidate was not preflight-verified.
     #[serde(skip_serializing_if = "Option::is_none")]
     file_idx: Option<u32>,
+    /// Stremio `fileMustInclude` (#315): a regex matching the streamed video file, so the
+    /// client picks the file this app would have streamed. Absent with `file_idx`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_must_include: Option<String>,
     behavior_hints: StreamBehaviorHints,
     meta: StreamMeta,
     failover_id: String,
@@ -304,12 +326,7 @@ async fn stream(
         return StatusCode::NOT_FOUND.into_response();
     }
     let ct = CancellationToken::new();
-    let Some(result) = state
-        .search
-        .service
-        .search_by_imdb(&token, &r#type, &id, &ct, None, false, true)
-        .await
-    else {
+    let Some(result) = stream_outcome(&state, &token, &r#type, &id, &ct).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let settings = state.view().await;
@@ -334,19 +351,48 @@ async fn stream(
         .candidates
         .iter()
         .zip(result.play_tokens.iter())
-        .map(|(c, play_token)| {
-            create_stream(
+        .flat_map(|(c, play_token)| {
+            create_streams(
                 c,
                 &result.r#type,
                 &token,
                 play_token,
                 &base_url,
                 &ready,
+                &settings.play,
                 &state,
             )
         })
         .collect();
     search::cors_headers(Json(StreamResponse { streams }).into_response())
+}
+
+/// The search outcome behind an addon content id: a catalog tile's `search:` id (#318) is
+/// the free-text query it was built from, every other id an external one (v1
+/// `SearchByImdbAsync`).
+async fn stream_outcome(
+    state: &Play,
+    token: &str,
+    r#type: &str,
+    id: &str,
+    ct: &CancellationToken,
+) -> Option<infinidysk_profiles::SearchOutcome> {
+    if let Some(hit) = search::parse_catalog_id(id) {
+        // The `|{tile}` discriminator is cosmetic. The query's own id is the content
+        // group, so the catalog listing and every stream request for it share one group
+        // (play-job reuse, failover order).
+        let group_id = search::catalog_meta_id(&hit.query, 0);
+        return state
+            .search
+            .service
+            .search_text(token, r#type, &group_id, &hit.query, hit.episode, ct, true)
+            .await;
+    }
+    state
+        .search
+        .service
+        .search_by_imdb(token, r#type, id, ct, None, false, true)
+        .await
 }
 
 // --- GET|OPTIONS /adapters/addon/{token}/subtitles/{type}/{id}.json (Stremio subtitles resource, #317) ---
@@ -489,16 +535,27 @@ fn view_url(base: &str, path: &str, settings: &PlayView) -> String {
     format!("{base}/view{encoded}?downloadKey={}", settings.download_key)
 }
 
-/// v1 `ProfileAddonFactory.CreateStream`.
-fn create_stream(
+/// v1 `ProfileAddonFactory.CreateStream`, plus the fork's `nzbUrl` variant (#315).
+///
+/// Returns the play-URL stream this app serves, and — with `play.emit-nzb-url` — a second
+/// stream per candidate that carries `nzbUrl` instead of a play URL, so a client with a
+/// native NNTP engine can read the release from the providers itself. Two separate entries,
+/// not one entry with both sources: the Stremio stream format defines exactly one source per
+/// stream, and a client that cannot stream Usenet keeps picking the play URL entry.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "v1 `CreateStream` arguments plus the play settings the fork variant needs"
+)]
+fn create_streams(
     c: &Candidate,
     r#type: &str,
     token: &str,
     play_token: &str,
     base_url: &str,
     ready: &HashSet<String>,
+    play: &PlaySettings,
     state: &Play,
-) -> StreamItem {
+) -> Vec<StreamItem> {
     let ty = r#type;
     let indexer = if c
         .source_indexer_name
@@ -528,6 +585,23 @@ fn create_stream(
         .as_ref()
         .and_then(|h| h.nzb_bytes.as_deref())
         .and_then(|bytes| nzb_stream_details(bytes));
+    let file_idx = nzb_details.as_ref().map(|d| d.file_index);
+    let par2 = nzb_details.as_ref().map(|d| d.par2);
+    let base = base_url.trim_end_matches('/');
+    let hints = |binge_group: String| StreamBehaviorHints {
+        filename: search::sanitize_file_name(&c.title),
+        video_size: c.size.max(0),
+        binge_group,
+        not_web_ready: true,
+    };
+    let meta = || StreamMeta {
+        indexer: indexer.clone(),
+        in_library: in_library.then_some(true),
+        availability: verified_available.then_some("available".to_owned()),
+        par2,
+        languages: (!audio_languages.is_empty()).then_some(audio_languages.clone()),
+        subtitle_languages: (!subtitle_languages.is_empty()).then_some(subtitle_languages.clone()),
+    };
     let description = build_description(
         c,
         &indexer,
@@ -536,34 +610,85 @@ fn create_stream(
         &audio_languages,
         &subtitle_languages,
     );
-    StreamItem {
+    let native_label = play.emit_nzb_url.then(|| native_description(&description));
+    let mut items = vec![StreamItem {
         name: format!("[NZB] {indexer}"),
         title: description.clone(),
         description,
-        url: format!(
-            "{}/adapters/addon/{token}/play/{play_token}.mkv",
-            base_url.trim_end_matches('/')
-        ),
-        file_idx: nzb_details.map(|(idx, _)| idx),
-        behavior_hints: StreamBehaviorHints {
-            filename: search::sanitize_file_name(&c.title),
-            video_size: c.size.max(0),
-            binge_group: format!("nzbdav|{indexer}|{ty}"),
-            not_web_ready: true,
-        },
-        meta: StreamMeta {
-            indexer,
-            in_library: in_library.then_some(true),
-            availability: verified_available.then_some("available".to_owned()),
-            par2: nzb_details.map(|(_, par2)| par2),
-            languages: (!audio_languages.is_empty()).then_some(audio_languages),
-            subtitle_languages: (!subtitle_languages.is_empty()).then_some(subtitle_languages),
-        },
+        url: Some(format!(
+            "{base}/adapters/addon/{token}/play/{play_token}.mkv"
+        )),
+        nzb_url: None,
+        file_idx,
+        file_must_include: None,
+        behavior_hints: hints(format!("nzbdav|{indexer}|{ty}")),
+        meta: meta(),
         failover_id: play_token.to_owned(),
         extra: StreamExtra {
             failover_id: play_token.to_owned(),
         },
+    }];
+    if let Some(native) = native_label {
+        let nzb_url = if play.nzb_url_source() == "indexer" {
+            c.nzb_url.trim().to_owned()
+        } else {
+            format!("{base}/api/search/{token}/nzb/{play_token}.nzb")
+        };
+        if !nzb_url.is_empty() {
+            let file_must_include = nzb_details.as_ref().map(|d| file_must_include(d, &c.title));
+            items.push(StreamItem {
+                name: format!("[NZB] {indexer} · native"),
+                title: native.clone(),
+                description: native,
+                url: None,
+                nzb_url: Some(nzb_url),
+                file_idx,
+                file_must_include,
+                behavior_hints: hints(format!("nzbdav|{indexer}|{ty}|native")),
+                meta: meta(),
+                failover_id: format!("{play_token}-native"),
+                extra: StreamExtra {
+                    failover_id: format!("{play_token}-native"),
+                },
+            });
+        }
     }
+    items
+}
+
+/// The `nzbUrl` variant's label: the same release description plus a marker, so the two
+/// entries for one release stay distinguishable in the client's stream list (#315).
+fn native_description(description: &str) -> String {
+    format!("{description}\n📡 Native NNTP")
+}
+
+/// Stremio `fileMustInclude` (#315): the streamed video file's name and the release name as
+/// one case-insensitive regex, in the `/…/i` form of the SDK's examples.
+fn file_must_include(details: &NzbStreamDetails, release: &str) -> String {
+    let name = details
+        .file_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(&details.file_name);
+    let release = release.trim();
+    if release.is_empty() || name.eq_ignore_ascii_case(release) {
+        format!("/{}/i", regex_escape(name))
+    } else {
+        format!("/{}|{}/i", regex_escape(name), regex_escape(release))
+    }
+}
+
+/// Escapes the regex metacharacters of a literal file or release name, so a name with dots or
+/// brackets matches itself instead of acting as a pattern.
+fn regex_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if "\\^$.|?*+()[]{}/".contains(ch) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// v1 `ProfileAddonFactory.BuildDescription`.
@@ -605,7 +730,7 @@ fn build_description(
 }
 
 /// v1 `ProfileAddonFactory.FormatBytes`.
-fn format_bytes(bytes: i64) -> String {
+pub(crate) fn format_bytes(bytes: i64) -> String {
     if bytes <= 0 {
         return "?".to_owned();
     }
@@ -630,7 +755,7 @@ fn format_bytes(bytes: i64) -> String {
 }
 
 /// v1 `ProfileAddonFactory.FormatAge` (coarse units).
-fn format_age(age: jiff::SignedDuration) -> String {
+pub(crate) fn format_age(age: jiff::SignedDuration) -> String {
     let secs = age.as_secs();
     let days = secs / 86_400;
     if days >= 365 {
@@ -2910,18 +3035,29 @@ pub fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
         .max_by_key(|f| f.bytes())
 }
 
-/// `(file index, has PAR2)` of the streamed video file in a cached NZB (#314); `None`
-/// when the NZB does not parse or has no streamable video file.
-fn nzb_stream_details(nzb_bytes: &[u8]) -> Option<(u32, bool)> {
+/// The streamed video file of a cached NZB: where it sits, what it is called, and whether
+/// the release carries PAR2 recovery blocks (#314, #315).
+struct NzbStreamDetails {
+    file_index: u32,
+    file_name: String,
+    par2: bool,
+}
+
+/// The details above from a cached NZB; `None` when the NZB does not parse or has no
+/// streamable video file.
+fn nzb_stream_details(nzb_bytes: &[u8]) -> Option<NzbStreamDetails> {
     let doc = nzb::parse(nzb_bytes).ok()?;
     let picked = pick_stream_file(&doc)?;
     let idx = doc.files.iter().position(|f| std::ptr::eq(f, picked))?;
-    let par2 = doc.files.iter().any(is_par2_file);
-    Some((u32::try_from(idx).ok()?, par2))
+    Some(NzbStreamDetails {
+        file_index: u32::try_from(idx).ok()?,
+        file_name: picked.name().to_owned(),
+        par2: doc.files.iter().any(is_par2_file),
+    })
 }
 
 /// Short quality label parsed from the release name (#314), e.g. `1080p WEB-DL`.
-fn quality_label(title: &str) -> Option<String> {
+pub(crate) fn quality_label(title: &str) -> Option<String> {
     let q = quality::parse(Some(title));
     let resolution = match q.resolution {
         quality::RESOLUTION_4320 => Some("8K"),

@@ -388,6 +388,67 @@ async fn stream_route_lists_candidates_with_play_urls() {
 }
 
 #[tokio::test]
+async fn stream_route_resolves_a_catalog_search_id() {
+    let (addr, targets) = http_server(200, RSS).await;
+    let (app, play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+
+    // A catalog tile's id (#318) carries the query it was built from, so the route searches
+    // the indexers by text instead of resolving an external id.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/search:dune.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let streams = r.json()["streams"].as_array().cloned().unwrap();
+    assert_eq!(streams.len(), 2);
+    assert_eq!(
+        streams[0]["behaviorHints"]["filename"],
+        "Dune.2024.2160p.WEB-DL"
+    );
+    let recorded = targets.lock().unwrap().clone();
+    assert!(recorded[0].contains("t=movie"), "{}", recorded[0]);
+    assert!(recorded[0].contains("q=dune"), "{}", recorded[0]);
+
+    // The `|{tile}` discriminator is cosmetic: the play-token group is the query's, so the
+    // catalog listing and every stream request for it share one content group.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/search:dune%7C3.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert!(
+        play.search
+            .service
+            .cache()
+            .get_by_content_group("movie:search:dune")
+            .is_some(),
+        "the tile's group is the query's group"
+    );
+
+    // For series Stremio appends the season/episode, and the query is episode-targeted.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/series/search:dune:2:7.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let recorded = targets.lock().unwrap().clone();
+    let series_query = recorded.last().unwrap().clone();
+    assert!(series_query.contains("t=tvsearch"), "{series_query}");
+    assert!(series_query.contains("q=dune"), "{series_query}");
+    assert!(series_query.contains("season=2"), "{series_query}");
+    assert!(series_query.contains("ep=7"), "{series_query}");
+}
+
+#[tokio::test]
 async fn stream_route_play_urls_use_reachable_host_when_public_url_unset() {
     let (addr, _t) = http_server(200, RSS).await;
     let (app, _play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
@@ -726,6 +787,24 @@ async fn play_503_when_all_candidates_dead() {
     );
     assert_eq!(r.headers.get(header::RETRY_AFTER).unwrap(), "5");
     let _ = Duration::from_secs(0);
+}
+
+#[test]
+fn play_native_nzb_variant_is_off_and_server_sourced_by_default() {
+    use infinidysk::config::Play;
+    let p = Play::default();
+    assert!(!p.emit_nzb_url, "#315 is opt-in");
+    assert_eq!(p.nzb_url_source(), "server");
+    let p = Play {
+        nzb_url_source: "indexer".to_owned(),
+        ..Play::default()
+    };
+    assert_eq!(p.nzb_url_source(), "indexer");
+    let p = Play {
+        nzb_url_source: "bogus".to_owned(),
+        ..Play::default()
+    };
+    assert_eq!(p.nzb_url_source(), "server");
 }
 
 #[test]
@@ -1705,6 +1784,132 @@ async fn stream_entries_carry_file_idx_par2_availability_and_quality() {
     assert!(s2.get("fileIdx").is_none(), "{s2}");
     assert!(s2["meta"].get("par2").is_none(), "{s2}");
     assert!(s2["meta"].get("availability").is_none(), "{s2}");
+}
+
+#[tokio::test]
+async fn stream_entries_carry_no_native_variant_by_default() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, _play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let streams = r.json()["streams"].as_array().cloned().unwrap_or_default();
+    assert_eq!(streams.len(), 2, "one entry per candidate: {streams:?}");
+    for s in &streams {
+        assert!(s.get("nzbUrl").is_none(), "#315 is opt-in: {s}");
+        assert!(s.get("fileMustInclude").is_none(), "{s}");
+        assert!(s["url"].as_str().unwrap().contains("/play/"), "{s}");
+    }
+}
+
+#[tokio::test]
+async fn stream_native_variant_points_at_the_nzb_route_with_the_play_token() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, _play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__PLAY__EMIT_NZB_URL", "true")],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    cache.set_verified(
+        "http://nzb.example/dune.nzb",
+        Some(nzb_xml_par2_and_video().into_bytes()),
+        infinidysk::preflight::Verdict::Available,
+        None,
+        Duration::from_secs(300),
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let streams = r.json()["streams"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        streams.len(),
+        4,
+        "play URL and nzbUrl variant each: {streams:?}"
+    );
+    let play = &streams[0];
+    let native = &streams[1];
+    assert!(play.get("nzbUrl").is_none(), "{play}");
+    // The variant carries no play URL: it is a source of its own, not a second URL.
+    assert!(native.get("url").is_none(), "{native}");
+    // The variant points at this app's NZB route, with the same play token and profile, so
+    // the indexer URL (and the API key it carries) stays in the settings.
+    let play_url = play["url"].as_str().unwrap();
+    let token = play_url
+        .rsplit_once("/play/")
+        .unwrap()
+        .1
+        .strip_suffix(".mkv")
+        .unwrap();
+    let nzb_url = native["nzbUrl"].as_str().unwrap();
+    assert!(
+        nzb_url.ends_with(&format!("/api/search/tok/nzb/{token}.nzb")),
+        "{nzb_url}"
+    );
+    // The file hints name the file this app would stream: index 1, its name and the release
+    // name as one case-insensitive regex.
+    assert_eq!(native["fileIdx"], 1, "{native}");
+    assert_eq!(
+        native["fileMustInclude"],
+        r"/release-name\.mkv|Dune\.2024\.2160p\.WEB-DL/i"
+    );
+    // Labelled apart from the play entry, so both are pickable in the client's list.
+    assert_ne!(native["name"], play["name"]);
+    assert!(
+        native["description"]
+            .as_str()
+            .unwrap()
+            .contains("Native NNTP")
+    );
+    assert!(
+        native["behaviorHints"]["bingeGroup"]
+            .as_str()
+            .unwrap()
+            .ends_with("|native")
+    );
+    // A candidate without a cached NZB keeps the variant, without the file hints.
+    let uncached = &streams[3];
+    assert!(uncached.get("fileIdx").is_none(), "{uncached}");
+    assert!(uncached.get("fileMustInclude").is_none(), "{uncached}");
+}
+
+#[tokio::test]
+async fn stream_native_variant_can_pass_the_indexer_url_through() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, _p, _d) = build_app(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__PLAY__EMIT_NZB_URL", "true"),
+            ("INFINIDYSK__PLAY__NZB_URL_SOURCE", "indexer"),
+        ],
+    )
+    .await;
+
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let streams = r.json()["streams"].as_array().cloned().unwrap_or_default();
+    assert_eq!(streams[1]["nzbUrl"], "http://nzb.example/dune.nzb");
+    assert_eq!(streams[3]["nzbUrl"], "http://nzb.example/dune84.nzb");
 }
 
 #[tokio::test]

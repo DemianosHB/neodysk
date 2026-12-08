@@ -193,12 +193,35 @@ async fn manifest_requires_known_token_and_addon_adapter_with_cors() {
     let m = r.json();
     assert_eq!(m["id"], "nzbdav.profile.tok");
     assert_eq!(m["name"], "My Profile");
-    assert_eq!(m["resources"], serde_json::json!(["stream", "subtitles"]));
+    assert_eq!(
+        m["resources"],
+        serde_json::json!(["stream", "subtitles", "catalog"])
+    );
     assert_eq!(m["types"], serde_json::json!(["movie", "series"]));
     assert_eq!(
         m["idPrefixes"],
-        serde_json::json!(["tt", "tmdb", "tvdb", "kitsu", "mal", "anilist"])
+        serde_json::json!(["tt", "tmdb", "tvdb", "kitsu", "mal", "anilist", "search"])
     );
+    // #318: one searchable catalog per profile token, for both types, with `search` and
+    // `skip` as its optional extras.
+    let catalogs = m["catalogs"].as_array().unwrap();
+    assert_eq!(catalogs.len(), 2);
+    for (catalog, catalog_type) in catalogs.iter().zip(["movie", "series"]) {
+        assert_eq!(catalog["type"], catalog_type);
+        assert_eq!(catalog["id"], "neodysk-tok");
+        assert!(
+            catalog["name"]
+                .as_str()
+                .is_some_and(|n| n.contains("My Profile"))
+        );
+        assert_eq!(
+            catalog["extra"],
+            serde_json::json!([
+                {"name": "search", "isRequired": false},
+                {"name": "skip", "isRequired": false}
+            ])
+        );
+    }
     assert_eq!(m["behaviorHints"]["configurable"], false);
     assert_eq!(m["behaviorHints"]["configurationRequired"], false);
     assert!(m["version"].as_str().is_some_and(|v| !v.is_empty()));
@@ -213,6 +236,104 @@ async fn manifest_requires_known_token_and_addon_adapter_with_cors() {
     assert_eq!(r.code, StatusCode::NOT_FOUND);
     let r = send(&app2, "GET", "/adapters/newznab/tok/api?t=caps", &[]).await;
     assert_eq!(r.code, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn catalog_route_searches_the_profile_indexers() {
+    let (addr, targets) = newznab_server(RSS).await;
+    let app = build_app(&format!("http://{addr}/api"), PROFILES).await;
+
+    // CORS preflight, like the other addon resources.
+    let r = send(
+        &app,
+        "OPTIONS",
+        "/adapters/addon/tok/catalog/movie/neodysk-tok/search=dune.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    assert_eq!(
+        r.headers.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(),
+        "*"
+    );
+
+    // The query reaches the indexers as a movie search; every release is one meta.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/catalog/movie/neodysk-tok/search=dune.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let metas = r.json()["metas"].as_array().cloned().unwrap();
+    assert_eq!(metas.len(), 2);
+    assert_eq!(metas[0]["name"], "Dune.2024.2160p.WEB-DL");
+    assert_eq!(metas[0]["type"], "movie");
+    // The meta id carries the query, so the stream route can resolve it later.
+    assert_eq!(metas[0]["id"], "search:dune");
+    assert_eq!(metas[1]["id"], "search:dune|1");
+    assert_eq!(metas[0]["posterShape"], "regular");
+    let description = metas[0]["description"].as_str().unwrap();
+    assert!(description.contains("💾 4.88 KB"), "{description}");
+    assert!(description.contains("4K"), "{description}");
+    assert!(description.contains("🌐 a"), "{description}");
+    let recorded = targets.lock().unwrap().clone();
+    assert!(recorded[0].contains("t=movie"), "{}", recorded[0]);
+    assert!(recorded[0].contains("q=dune"), "{}", recorded[0]);
+    assert!(recorded[0].contains("cat=2000"), "{}", recorded[0]);
+    // The catalog itself starts no preflight, so it never touches the providers.
+    assert_eq!(recorded.len(), 1);
+
+    // `skip` pages the same list; ids keep the tile index of the full list.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/catalog/movie/neodysk-tok/search=dune&skip=1.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let metas = r.json()["metas"].as_array().cloned().unwrap();
+    assert_eq!(metas.len(), 1);
+    assert_eq!(metas[0]["id"], "search:dune|1");
+
+    // Series searches use the tv category and a query the addon asked for.
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/catalog/series/neodysk-tok/search=dune.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["metas"][0]["type"], "series");
+    let recorded = targets.lock().unwrap().clone();
+    let series_query = recorded.last().unwrap().clone();
+    assert!(series_query.contains("t=tvsearch"), "{series_query}");
+    assert!(series_query.contains("cat=5000"), "{series_query}");
+
+    // Without a query the catalog lists nothing (browsing it would search without a term).
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/catalog/movie/neodysk-tok.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK);
+    assert_eq!(r.json()["metas"], serde_json::json!([]));
+
+    // Unknown token, foreign catalog id, foreign type and a missing `.json` are 404s.
+    for uri in [
+        "/adapters/addon/nope/catalog/movie/neodysk-nope/search=dune.json",
+        "/adapters/addon/tok/catalog/movie/other/search=dune.json",
+        "/adapters/addon/tok/catalog/channel/neodysk-tok/search=dune.json",
+        "/adapters/addon/tok/catalog/movie/neodysk-tok/search=dune",
+    ] {
+        let r = send(&app, "GET", uri, &[]).await;
+        assert_eq!(r.code, StatusCode::NOT_FOUND, "{uri}");
+    }
 }
 
 #[tokio::test]
@@ -442,6 +563,54 @@ async fn first_play_token(app: &Router) -> String {
     let rest = &xml[start..];
     let end = rest.find(".nzb<").expect("token terminated");
     rest[..end].to_owned()
+}
+
+/// A Stremio-only profile can fetch the NZB that its own `nzbUrl` stream variant points at
+/// (#315): the play listing builds `/api/search/<token>/nzb/<playToken>.nzb`, and the route
+/// answers for the `addon` adapter too, not only for `json`/`newznab`.
+#[tokio::test]
+async fn nzb_proxy_answers_for_an_addon_only_profile() {
+    let (addr, _t) = nzb_server(rss_pointing_at, NZB_BODY).await;
+    let (app, state) = build_app_with_state(
+        &format!("http://{addr}/api"),
+        r#"[{"token":"tok","name":"P","enabledAdapters":["addon"]}]"#,
+    )
+    .await;
+
+    let tokens = state.service.cache().add_group(
+        vec![infinidysk_profiles::cache::Candidate {
+            indexer_name: "a".into(),
+            indexer_user_agent: "ua".into(),
+            nzb_url: format!("http://{addr}/get/dune.nzb"),
+            title: "<release-name>".into(),
+            size: 1000,
+            posted: None,
+            usenet_date: None,
+            poster: None,
+            grabs: None,
+            password: None,
+            proxy_url: None,
+            source_indexer_name: None,
+            language: None,
+            subs: None,
+            info_hash: None,
+            verified_available: false,
+        }],
+        "movie",
+        "tok",
+        "tt315",
+        jiff::Timestamp::now(),
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/nzb/{}.nzb", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.text(), NZB_BODY);
 }
 
 #[tokio::test]

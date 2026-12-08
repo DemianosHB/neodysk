@@ -4264,6 +4264,13 @@ export interface components {
              */
             candidateNegativeCacheMinutes: number;
             /**
+             * @description Fork (#315): also list an `nzbUrl` stream variant per candidate, for clients
+             *     with a native NNTP engine. Off by default, because such clients need their own
+             *     provider access and every existing client must keep working unchanged.
+             * @default false
+             */
+            emitNzbUrl: boolean;
+            /**
              * @description v1 `play.exclude-patterns`, fallback `search.exclude-patterns`.
              * @default
              */
@@ -4293,6 +4300,14 @@ export interface components {
              * @default 3
              */
             maxCandidates: number;
+            /**
+             * @description Fork (#315): where the `nzbUrl` variant points. `server` (default) serves the NZB
+             *     from this app (`/api/search/{token}/nzb/{playToken}.nzb`), so the indexer API key
+             *     stays here; `indexer` passes the candidate's indexer URL through unchanged and
+             *     saves the one request, at the cost of handing the client the indexer key.
+             * @default server
+             */
+            nzbUrlSource: string;
             /**
              * @description v1 default true.
              * @default true
@@ -5672,11 +5687,13 @@ export interface components {
              *       "archiveInspectTimeoutSecondsPerGb": 2,
              *       "baseUrl": "",
              *       "candidateNegativeCacheMinutes": 5,
+             *       "emitNzbUrl": false,
              *       "excludePatterns": "",
              *       "geometryCacheTtlSeconds": 3600,
              *       "hedgeDelaySeconds": 3,
              *       "maxAttempts": 10,
              *       "maxCandidates": 3,
+             *       "nzbUrlSource": "server",
              *       "preferSubtitles": true,
              *       "resolutionCacheTtlHours": 168,
              *       "stallNegativeMarkingEnabled": false,

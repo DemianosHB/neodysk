@@ -309,10 +309,18 @@ pub async fn serve(
         db.close().await;
         return Ok(Exit::Stopped);
     }
-    let listener =
-        crate::upgrade::serve_import(listener, &db, &boot.config_dir, &default_cache_dir, &cancel)
-            .await
-            .context("serving the C# import")?;
+    // Boxed: the import server is a second axum wiring future, and `serve` holds the whole
+    // settings snapshot across its awaits. Keeping it inline pushed `serve` over clippy's
+    // `large_futures` limit; the box costs one allocation per boot.
+    let listener = Box::pin(crate::upgrade::serve_import(
+        listener,
+        &db,
+        &boot.config_dir,
+        &default_cache_dir,
+        &cancel,
+    ))
+    .await
+    .context("serving the C# import")?;
     if cancel.is_cancelled() {
         db.close().await;
         return Ok(Exit::Stopped);

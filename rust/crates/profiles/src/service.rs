@@ -1,7 +1,8 @@
 //! Profile-scoped search execution, ported from `backend/Services/SearchProfileService.cs`
 //! (v1 fork): per-indexer paged Newznab queries (100/page, max 50 pages), per-indexer hit
 //! limits + rate limiting, exclude patterns, dedupe by `NzbUrl`, quality/audio ordering,
-//! strict identity matching, fallback text queries and IMDB/external-ID query building.
+//! strict identity matching, fallback text queries, IMDB/external-ID query building and the
+//! free-text query behind the addon's searchable catalog (#318).
 //!
 //! Watchtower candidate warming, Warden dead-hiding and preflight start are hook-driven;
 //! the corresponding hooks (`warmer`/`is_dead`/`on_preflight`) are optional and wired by
@@ -516,6 +517,39 @@ impl SearchService {
         .await
     }
 
+    /// Fork addition (#318): a free-text search for the addon's `catalog` resource. The
+    /// user's search string takes the place of the external id, so the query carries `q`
+    /// and the type's category; `episode` adds the season/episode the addon was asked for.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "search()'s request shape, with the free-text query and its episode"
+    )]
+    pub async fn search_text(
+        &self,
+        profile_token: &str,
+        r#type: &str,
+        id: &str,
+        query: &str,
+        episode: Option<(i32, i32)>,
+        ct: &CancellationToken,
+        start_preflight: bool,
+    ) -> Option<SearchOutcome> {
+        let Some(query_params) = text_query(r#type, query, episode) else {
+            return Some(empty_outcome(profile_token, r#type, id));
+        };
+        self.search(
+            profile_token,
+            r#type,
+            id,
+            &query_params,
+            ct,
+            Some(query.trim()),
+            false,
+            start_preflight,
+        )
+        .await
+    }
+
     /// v1 `SearchAsync`.
     #[expect(
         clippy::too_many_arguments,
@@ -616,7 +650,15 @@ impl SearchService {
                 || filename::episode_compatible(Some(&h.item.title), req_season, req_episode)
         };
 
-        if fallback_mode != FallbackMode::Off && deduped.len() < fallback_threshold {
+        // A free-text query (#318, the addon's catalog) is already the broadest form the
+        // fallback would produce, so repeating it would only spend indexer API hits.
+        let already_textual = param(query_params, "q").is_some()
+            && param(query_params, "imdbid").is_none()
+            && param(query_params, "tvdbid").is_none();
+        if !already_textual
+            && fallback_mode != FallbackMode::Off
+            && deduped.len() < fallback_threshold
+        {
             let variants = self
                 .build_fallback_queries(r#type, query_params, client_query, fallback_mode, ct)
                 .await;
@@ -1165,6 +1207,37 @@ async fn add_warmed_season_bundle(
             candidates.push(p);
         }
     }
+}
+
+/// The Newznab parameters of a free-text search (#318): the query plus the type's
+/// category, and the season/episode when the addon asked for one. `None` for a type the
+/// addon does not catalog or for an empty query.
+fn text_query(
+    r#type: &str,
+    query: &str,
+    episode: Option<(i32, i32)>,
+) -> Option<Vec<(String, String)>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    let (t, cat) = match r#type {
+        "movie" => ("movie", "2000"),
+        "series" => ("tvsearch", "5000"),
+        _ => return None,
+    };
+    let mut params = vec![
+        ("t".to_owned(), t.to_owned()),
+        ("q".to_owned(), query.to_owned()),
+        ("cat".to_owned(), cat.to_owned()),
+    ];
+    if r#type == "series"
+        && let Some((season, episode)) = episode
+    {
+        params.push(("season".to_owned(), season.to_string()));
+        params.push(("ep".to_owned(), episode.to_string()));
+    }
+    Some(params)
 }
 
 fn empty_outcome(profile_token: &str, r#type: &str, id: &str) -> SearchOutcome {

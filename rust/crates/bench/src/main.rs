@@ -50,6 +50,15 @@ const PLAIN: Impairment = Impairment {
     bandwidth: None,
 };
 
+fn write_report(path: &str, contents: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = std::path::Path::new(path).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, contents)
+}
+
 struct Scenario {
     name: &'static str,
     articles: usize,
@@ -251,7 +260,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(path) = json_path {
         let report =
             format!(r#"{{"schemaVersion":1,"report":"nntp-whole-path","scenarios":{{{json}}}}}"#);
-        std::fs::write(path, report + "\n")?;
+        write_report(&path, (report + "\n").as_bytes())?;
     }
     if SEEK_SCENARIO.contains(filter.as_str()) {
         seeks(&server_rt, &client_rt)?;
@@ -712,4 +721,20 @@ fn print_trace(s: &Summary) {
         s.hedges,
         s.dropped,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_report_creates_missing_parent_dirs() {
+        let dir =
+            std::env::temp_dir().join(format!("infinidysk-bench-test-{}", std::process::id()));
+        let path = dir.join("scrap").join("report.json");
+        let path_str = path.to_str().unwrap().to_owned();
+        write_report(&path_str, b"{}").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

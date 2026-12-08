@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { CircleAlert, Info, Loader2, Pencil, PlugZap, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
 import { ago, num } from "../format";
@@ -40,6 +41,7 @@ const typeName = (p: Schemas["ArrProfile"]) => p[0]!.toUpperCase() + p.slice(1);
 
 /** The Arr list; each change saves at once, like Providers. */
 export function ArrInstances({ title, description }: { title: string; description: string }) {
+  const { t } = useTranslation();
   const settings = useSettings();
   const save = useSaveSettings();
   const [editing, setEditing] = useState<Arr | null>(null);
@@ -69,7 +71,7 @@ export function ArrInstances({ title, description }: { title: string; descriptio
   const addButton = (variant: "default" | "outline") => (
     <Button variant={variant} disabled={locked} onClick={add}>
       <Plus />
-      Add Arr instance
+      {t("arr.add")}
     </Button>
   );
 
@@ -78,13 +80,13 @@ export function ArrInstances({ title, description }: { title: string; descriptio
       {locked && (
         <Alert>
           <Info />
-          <AlertDescription>Arr instances are set by environment variables and cannot be changed here.</AlertDescription>
+          <AlertDescription>{t("arr.locked")}</AlertDescription>
         </Alert>
       )}
       {save.isError && editing === null && <Failure error={save.error} />}
       {arr.length === 0 ? (
-        <Empty title="No Arr instances" action={!locked && addButton("outline")}>
-          Add Sonarr, Radarr or another Arr so broken files can be replaced.
+        <Empty title={t("arr.empty.title")} action={!locked && addButton("outline")}>
+          {t("arr.empty.description")}
         </Empty>
       ) : (
         <ul className="bg-card divide-y rounded-lg border">
@@ -94,7 +96,7 @@ export function ArrInstances({ title, description }: { title: string; descriptio
                 <div className="flex items-center gap-2">
                   <span className="truncate font-medium">{a.name}</span>
                   <Badge variant="secondary">{typeName(a.profile)}</Badge>
-                  {a.enabled === false && <Badge variant="outline">Disabled</Badge>}
+                  {a.enabled === false && <Badge variant="outline">{t("common.disabled")}</Badge>}
                 </div>
                 <div className="text-muted-foreground truncate font-mono text-xs">{a.url}</div>
                 {a.enabled !== false && <Summary status={status?.instances.find((s) => s.id === a.id)} />}
@@ -114,8 +116,8 @@ export function ArrInstances({ title, description }: { title: string; descriptio
                     icon={<Trash2 />}
                     label={`Remove ${a.name}`}
                     title={`Remove ${a.name}?`}
-                    message="It is no longer asked to replace broken files."
-                    confirm="Remove"
+                    message={t("arr.remove.message")}
+                    confirm={t("common.remove")}
                     onConfirm={() => store(arr.filter((x) => x.id !== a.id))}
                   />
                 )}
@@ -140,17 +142,18 @@ export function ArrInstances({ title, description }: { title: string; descriptio
 
 /** One line on what discovery last found: connection, SABnzbd clients pointing here, webhook trouble. */
 function Summary({ status }: { status?: ArrStatus }) {
+  const { t } = useTranslation();
   if (!status) return null;
   if (status.checked_at_ms == null)
     return (
       <Status tone="muted" className="text-xs">
-        Checking…
+        {t("arr.checking")}
       </Status>
     );
   if (status.error)
     return (
       <div className="flex min-w-0 items-center gap-2 text-xs">
-        <Status tone="destructive">Not connected</Status>
+        <Status tone="destructive">{t("arr.not_connected")}</Status>
         <span className="text-muted-foreground truncate">{status.error}</span>
         <Retry size="xs" />
       </div>
@@ -160,7 +163,7 @@ function Summary({ status }: { status?: ArrStatus }) {
   const issue = webhook ?? (status.warnings.length > 0 ? "a setting needs changing" : null);
   return (
     <div className="flex min-w-0 items-start gap-2 text-xs">
-      <Status tone={issue || here === 0 ? "warning" : "success"}>Connected</Status>
+      <Status tone={issue || here === 0 ? "warning" : "success"}>{t("arr.connected")}</Status>
       <span className="text-muted-foreground min-w-0 text-pretty">
         {here === 0 ? "add neodysk as a SABnzbd download client in this Arr" : `sends to neodysk through ${num(here)} download client${here === 1 ? "" : "s"}`}
         {issue && ` · ${issue}`}
@@ -171,6 +174,7 @@ function Summary({ status }: { status?: ArrStatus }) {
 
 /** Checks every Arr again now, instead of waiting for the next automatic retry. */
 function Retry({ size }: { size: "xs" | "sm" }) {
+  const { t } = useTranslation();
   const client = useQueryClient();
   const retry = useMutation({
     mutationFn: () => body(api.POST("/api/v1/arr/discover")),
@@ -181,7 +185,7 @@ function Retry({ size }: { size: "xs" | "sm" }) {
     <>
       <Button type="button" variant="outline" size={size} className="shrink-0" disabled={retry.isPending} onClick={() => retry.mutate()}>
         {retry.isPending ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-        Retry
+        {t("arr.retry")}
       </Button>
       {retry.isError && (
         <span role="alert" className="text-destructive text-xs">
@@ -212,6 +216,7 @@ function ArrSheet({
   onSave: (arr: Arr) => void;
   onClose: () => void;
 }) {
+  const { t } = useTranslation();
   const [draft, setDraft] = useState<Arr | null>(arr);
   useEffect(() => setDraft(arr), [arr]);
   const set = (patch: Partial<Arr>) => setDraft((d) => (d ? { ...d, ...patch } : d));
@@ -233,7 +238,7 @@ function ArrSheet({
       {draft && (
         <>
           <fieldset disabled={locked} className="space-y-4">
-            <Field id="arr-type" label="Type" layout="horizontal">
+            <Field id="arr-type" label={t("arr.sheet.type")} layout="horizontal">
               <Select value={draft.profile} onValueChange={(profile) => set({ profile: profile as Arr["profile"] })}>
                 <SelectTrigger id="arr-type" className="w-full">
                   <SelectValue />
@@ -247,10 +252,10 @@ function ArrSheet({
                 </SelectContent>
               </Select>
             </Field>
-            <Field id="arr-name" label="Name" layout="horizontal">
+            <Field id="arr-name" label={t("arr.sheet.name")} layout="horizontal">
               <Input id="arr-name" required value={draft.name} onChange={(e) => set({ name: e.target.value })} />
             </Field>
-            <Field id="arr-url" label="URL" layout="horizontal">
+            <Field id="arr-url" label={t("arr.sheet.url")} layout="horizontal">
               <Input
                 id="arr-url"
                 type="url"
@@ -261,7 +266,7 @@ function ArrSheet({
                 onChange={(e) => set({ url: e.target.value.trim() })}
               />
             </Field>
-            <Field id="arr-key" label="API key" layout="horizontal">
+            <Field id="arr-key" label={t("arr.sheet.api_key")} layout="horizontal">
               <Input
                 id="arr-key"
                 type="password"
@@ -275,7 +280,7 @@ function ArrSheet({
             </Field>
             <Toggle
               id="arr-enabled"
-              label="Enabled"
+              label={t("common.enabled")}
               disabled={locked}
               checked={draft.enabled ?? true}
               onChange={(enabled) => set({ enabled })}
@@ -283,7 +288,7 @@ function ArrSheet({
           </fieldset>
           <ArrTest key={`${draft.profile}|${draft.url}|${draft.api_key}`} arr={draft} />
           {existing && draft.enabled !== false && status && (
-            <FieldGroup title="Discovered">
+            <FieldGroup title={t("arr.sheet.discovered")}>
               <Discovered status={status} />
             </FieldGroup>
           )}
@@ -295,6 +300,7 @@ function ArrSheet({
 
 // Remounted (keyed) when the type, URL or key changes, so a stale result never shows.
 function ArrTest({ arr }: { arr: Arr }) {
+  const { t } = useTranslation();
   const test = useMutation({ mutationFn: () => body(api.POST("/api/v1/arr/test", { body: arr })) });
   const result = test.data;
   const failed = test.error?.message ?? result?.error;
@@ -307,7 +313,7 @@ function ArrTest({ arr }: { arr: Arr }) {
         onClick={() => test.mutate()}
       >
         {test.isPending ? <Loader2 className="animate-spin" /> : <PlugZap />}
-        Test connection
+        {t("common.test_connection")}
       </Button>
       {failed ? (
         <p className="text-destructive flex items-start gap-2">
@@ -317,7 +323,8 @@ function ArrTest({ arr }: { arr: Arr }) {
       ) : (
         result && (
           <Status tone="success">
-            Connected<span className="text-muted-foreground font-mono">v{result.version}</span>
+            {t("arr.connected")}
+            <span className="text-muted-foreground font-mono">v{result.version}</span>
           </Status>
         )
       )}
@@ -337,20 +344,23 @@ const bindings: Record<Schemas["ArrBinding"], { label: string; variant: "seconda
 
 // What discovery last found for one saved Arr: its SABnzbd clients and which point here.
 function Discovered({ status }: { status: ArrStatus }) {
+  const { t } = useTranslation();
   if (status.checked_at_ms == null) {
     return (
       <p className="text-muted-foreground flex items-center gap-2">
         <Loader2 className="size-4 animate-spin" />
-        Looking for download clients…
+        {t("arr.discovered.looking")}
       </p>
     );
   }
   return (
     <div className="space-y-2">
       <p className="flex flex-wrap items-center gap-x-2">
-        <Status tone={status.error ? "destructive" : "success"}>{status.error ? "Not connected" : "Connected"}</Status>
+        <Status tone={status.error ? "destructive" : "success"}>
+          {status.error ? t("arr.not_connected") : t("arr.connected")}
+        </Status>
         {status.version && <span className="text-muted-foreground font-mono">v{status.version}</span>}
-        <span className="text-muted-foreground">· checked {ago(status.checked_at_ms)}</span>
+        <span className="text-muted-foreground">{t("arr.checked", { when: ago(status.checked_at_ms) })}</span>
       </p>
       {status.error && (
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -361,8 +371,8 @@ function Discovered({ status }: { status: ArrStatus }) {
           <Retry size="sm" />
         </div>
       )}
-      {(!status.error || status.clients.length > 0) && <p className="text-muted-foreground">SABnzbd download clients</p>}
-      {status.clients.length === 0 && !status.error && <p>None. Add this install to the Arr as a SABnzbd download client.</p>}
+      {(!status.error || status.clients.length > 0) && <p className="text-muted-foreground">{t("arr.discovered.clients")}</p>}
+      {status.clients.length === 0 && !status.error && <p>{t("arr.discovered.none")}</p>}
       {status.clients.length > 0 && (
         <ul className="divide-y rounded-md border">
           {status.clients.map((c) => (
@@ -392,11 +402,12 @@ function Discovered({ status }: { status: ArrStatus }) {
 
 // Our webhook on the Arr; missed deliveries are only a warning since reconciliation covers them.
 function Webhook({ status }: { status: ArrStatus }) {
+  const { t } = useTranslation();
   if (status.webhook_error) {
     return (
       <p className="flex items-start gap-2 text-warning-text">
         <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-        Webhook not registered: {status.webhook_error}
+        {t("arr.webhook.not_registered", { error: status.webhook_error })}
       </p>
     );
   }
@@ -404,15 +415,19 @@ function Webhook({ status }: { status: ArrStatus }) {
   return (
     <div className="text-muted-foreground space-y-1">
       <p className="truncate" title={status.webhook_url}>
-        Webhook <span className="font-mono">{status.webhook_url}</span>
+        {t("arr.webhook.label")} <span className="font-mono">{status.webhook_url}</span>
       </p>
       {status.delivery_error ? (
         <p className="flex items-start gap-2 text-warning-text">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" />
-          Last delivery failed: {status.delivery_error}
+          {t("arr.webhook.delivery_failed", { error: status.delivery_error })}
         </p>
       ) : (
-        <p>{status.delivery_at_ms != null ? `Last delivery ${ago(status.delivery_at_ms)}` : "No deliveries since start"}</p>
+        <p>
+          {status.delivery_at_ms != null
+            ? t("arr.webhook.last_delivery", { when: ago(status.delivery_at_ms) })
+            : t("arr.webhook.no_deliveries")}
+        </p>
       )}
     </div>
   );

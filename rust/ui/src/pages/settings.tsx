@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -18,15 +19,16 @@ import { cn } from "@/lib/utils";
 import { api, body, HttpError, type Schemas } from "../api/client";
 import { useAuth } from "../auth";
 import { num, pct } from "../format";
+import type { MessageKey } from "../i18n";
 import { copyPending, copyText, MASK, notAPassword, type Settings as Doc, useRestart, useSaveSettings, useSettings } from "../settings";
-import { LibraryPanel, PreviewDialog, type PreviewRequest, previewTitle } from "../library";
+import { LibraryPanel, PreviewDialog, type PreviewKind, previewKind, type PreviewRequest } from "../library";
 import { BackupsPanel } from "../backups";
+import { MaintenancePanel } from "../maintenance";
+import { DatabasePanel } from "../database";
 import { IndexersPanel, ProfilesPanel, ProwlarrPanel, WatchtowerSettings } from "./fork-settings";
 import { GrabSettings, PlaySettings, PreflightSettings, RepairSettings, SearchSettings } from "./v1-behavior-settings";
 import { WardenPanel } from "./warden";
 import { NotificationsPanel } from "./notifications";
-import { MaintenancePanel } from "../maintenance";
-import { DatabasePanel } from "../database";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -69,9 +71,19 @@ import { ArrInstances } from "./arr";
 import { PerformanceSettings } from "./performance";
 import { Providers } from "./providers";
 
-const strategies: { value: Schemas["ImportStrategy"]; title: string; blurb: string }[] = [
-  { value: "symlinks", title: "Symlinks", blurb: "Plex, or any media server that sees the mount" },
-  { value: "strm", title: "STRM files", blurb: "Emby, Jellyfin or Kodi without the mount" },
+const strategies: { value: Schemas["ImportStrategy"]; title: MessageKey; blurb: MessageKey; switchTo: MessageKey }[] = [
+  {
+    value: "symlinks",
+    title: "settings.library.strategy.symlinks.title",
+    blurb: "settings.library.strategy.symlinks.blurb",
+    switchTo: "settings.library.strategy.symlinks.switch",
+  },
+  {
+    value: "strm",
+    title: "settings.library.strategy.strm.title",
+    blurb: "settings.library.strategy.strm.blurb",
+    switchTo: "settings.library.strategy.strm.switch",
+  },
 ];
 
 const inlineLink = "hover:text-foreground relative underline underline-offset-4 after:absolute after:-inset-y-1 after:inset-x-0";
@@ -92,199 +104,178 @@ function rebase(draft: unknown, base: unknown, next: unknown): unknown {
   return Object.fromEntries(Object.keys(next).map((k) => [k, rebase(draft[k], base[k], next[k])]));
 }
 
+type Group = "platform" | "automation" | "extras" | "system";
+
+/** The shown name of each group. The group ID, not its name, keys and filters the lists. */
+const groupLabels: Record<Group, MessageKey> = {
+  platform: "settings.group.platform",
+  automation: "settings.group.automation",
+  extras: "settings.group.extras",
+  system: "settings.group.system",
+};
+
 const categories = [
-  {
-    group: "Platform",
-    slug: "providers",
-    title: "Providers",
-    description: "Usenet servers used for imports, health checks and playback",
-  },
-  {
-    group: "Platform",
-    slug: "webdav",
-    title: "WebDAV",
-    description: "Credentials for media servers and other WebDAV clients",
-  },
-  { group: "Platform", slug: "mount", title: "Mount", description: "Where the library appears on this machine, as the Arrs see it" },
-  {
-    group: "Platform",
-    slug: "performance",
-    title: "Performance",
-    description: "Read-ahead, caching and download speed",
-  },
-  {
-    group: "Automation",
-    slug: "arr",
-    title: "Arr instances",
-    description: "Used to repair: when a file loses articles, the Arr that imported it is asked for a replacement",
-  },
-  {
-    group: "Automation",
-    slug: "library",
-    title: "Library",
-    description: "How imported files reach your media server, and the library folders they land in",
-  },
-  {
-    group: "Automation",
-    slug: "imports",
-    title: "Imports",
-    description: "How queued NZBs are checked and handed to your Arrs",
-  },
-  {
-    group: "Automation",
-    slug: "health",
-    title: "Health monitoring",
-    description: "Checks that imported files are still complete at your providers, and what happens when they are not",
-  },
-  {
-    group: "Automation",
-    slug: "download-client",
-    title: "Download client",
-    description: "Add neodysk to Sonarr, Radarr and the other Arrs as a SABnzbd client with these details",
-  },
-  {
-    group: "Extras",
-    slug: "watchtower",
-    title: "Watchtower",
-    description: "Automatic grabs: list sources, expanders, resolve and keep-fresh",
-  },
-  {
-    group: "Extras",
-    slug: "indexers",
-    title: "Indexers",
-    description: "Newznab/Prowlarr indexers used by search and profiles",
-  },
-  {
-    group: "Extras",
-    slug: "profiles",
-    title: "Profiles",
-    description: "Token-addressable search profiles exposed as Stremio/Newznab adapters",
-  },
-  {
-    group: "Extras",
-    slug: "prowlarr",
-    title: "Prowlarr",
-    description: "Pull-sync of indexers from a Prowlarr server",
-  },
-  {
-    group: "Extras",
-    slug: "warden",
-    title: "Warden",
-    description: "Dead-release list shared from remote sources; dead releases are hidden from results",
-  },
-  {
-    group: "Extras",
-    slug: "repair",
-    title: "Repairs",
-    description: "Read-ahead repair window for active streams; PAR2 itself stays an experiment",
-  },
-  {
-    group: "Extras",
-    slug: "search",
-    title: "Search",
-    description: "Exclude patterns and user agents for NZB retrieval and indexer search",
-  },
-  {
-    group: "Extras",
-    slug: "preflight",
-    title: "Preflight",
-    description: "Background verification of candidates before playback",
-  },
-  {
-    group: "Extras",
-    slug: "play",
-    title: "Playback",
-    description: "Candidate selection, verification and stall handling during playback",
-  },
-  {
-    group: "Extras",
-    slug: "grab",
-    title: "Stall failover",
-    description: "Fail over to the next candidate when the chosen one stalls during playback",
-  },
-  {
-    group: "System",
-    slug: "access",
-    title: "Access",
-    description: "Who must sign in to this web UI and the admin API, and the key scripts use. WebDAV and the download client keep their own credentials",
-  },
-  {
-    group: "System",
-    slug: "network",
-    title: "Network",
-    description: "How Arrs and browsers reach neodysk, and how it identifies clients behind a reverse proxy",
-  },
-  {
-    group: "System",
-    slug: "database",
-    title: "Database",
-    description: "Where neodysk keeps its library, queue and history, and moving it to PostgreSQL",
-  },
-  {
-    group: "System",
-    slug: "backups",
-    title: "Backups",
-    description: "Copies of the library database you can download, upload and restore",
-  },
-  {
-    group: "System",
-    slug: "notifications",
-    title: "Notifications",
-    description: "Outbound webhooks (Gotify, ntfy or any JSON receiver) for health, repair, watchtower and import events",
-  },
-  {
-    group: "System",
-    slug: "maintenance",
-    title: "Maintenance",
-    description: "Housekeeping jobs you can run now, try as a dry run, or schedule for a daily window",
-  },
-  {
-    group: "System",
-    slug: "experiments",
-    title: "Experiments",
-    description: "Unfinished streaming changes you can switch on while they are measured",
-  },
-] as const;
+  { group: "platform", slug: "providers" },
+  { group: "platform", slug: "webdav" },
+  { group: "platform", slug: "mount" },
+  { group: "platform", slug: "performance" },
+  { group: "automation", slug: "arr" },
+  { group: "automation", slug: "library" },
+  { group: "automation", slug: "imports" },
+  { group: "automation", slug: "health" },
+  { group: "automation", slug: "download-client" },
+  { group: "extras", slug: "watchtower" },
+  { group: "extras", slug: "indexers" },
+  { group: "extras", slug: "profiles" },
+  { group: "extras", slug: "prowlarr" },
+  { group: "extras", slug: "warden" },
+  { group: "extras", slug: "notifications" },
+  { group: "extras", slug: "repair" },
+  { group: "extras", slug: "search" },
+  { group: "extras", slug: "preflight" },
+  { group: "extras", slug: "play" },
+  { group: "extras", slug: "grab" },
+  { group: "system", slug: "access" },
+  { group: "system", slug: "network" },
+  { group: "system", slug: "database" },
+  { group: "system", slug: "backups" },
+  { group: "system", slug: "maintenance" },
+  { group: "system", slug: "experiments" },
+] as const satisfies readonly { group: Group; slug: string }[];
+
+type Slug = (typeof categories)[number]["slug"];
+
+/** The shown name of each category. */
+const categoryTitles: Record<Slug, MessageKey> = {
+  providers: "settings.category.providers.title",
+  webdav: "settings.category.webdav.title",
+  mount: "settings.category.mount.title",
+  performance: "settings.category.performance.title",
+  arr: "settings.category.arr.title",
+  library: "settings.category.library.title",
+  imports: "settings.category.imports.title",
+  health: "settings.category.health.title",
+  "download-client": "settings.category.download_client.title",
+  watchtower: "settings.category.watchtower.title",
+  indexers: "settings.category.indexers.title",
+  profiles: "settings.category.profiles.title",
+  prowlarr: "settings.category.prowlarr.title",
+  warden: "settings.category.warden.title",
+  notifications: "settings.category.notifications.title",
+  repair: "settings.category.repair.title",
+  search: "settings.category.search.title",
+  preflight: "settings.category.preflight.title",
+  play: "settings.category.play.title",
+  grab: "settings.category.grab.title",
+  access: "settings.category.access.title",
+  network: "settings.category.network.title",
+  database: "settings.category.database.title",
+  backups: "settings.category.backups.title",
+  maintenance: "settings.category.maintenance.title",
+  experiments: "settings.category.experiments.title",
+};
+
+/** The line under each category name. */
+const categoryDescriptions: Record<Slug, MessageKey> = {
+  providers: "settings.category.providers.description",
+  webdav: "settings.category.webdav.description",
+  mount: "settings.category.mount.description",
+  performance: "settings.category.performance.description",
+  arr: "settings.category.arr.description",
+  library: "settings.category.library.description",
+  imports: "settings.category.imports.description",
+  health: "settings.category.health.description",
+  "download-client": "settings.category.download_client.description",
+  watchtower: "settings.category.watchtower.description",
+  indexers: "settings.category.indexers.description",
+  profiles: "settings.category.profiles.description",
+  prowlarr: "settings.category.prowlarr.description",
+  warden: "settings.category.warden.description",
+  notifications: "settings.category.notifications.description",
+  repair: "settings.category.repair.description",
+  search: "settings.category.search.description",
+  preflight: "settings.category.preflight.description",
+  play: "settings.category.play.description",
+  grab: "settings.category.grab.description",
+  access: "settings.category.access.description",
+  network: "settings.category.network.description",
+  database: "settings.category.database.description",
+  backups: "settings.category.backups.description",
+  maintenance: "settings.category.maintenance.description",
+  experiments: "settings.category.experiments.description",
+};
+
+/** The discard dialog of each category, one whole message each, because a category name is not inserted into a sentence. */
+const categoryDiscards: Record<Slug, MessageKey> = {
+  providers: "settings.category.providers.discard",
+  webdav: "settings.category.webdav.discard",
+  mount: "settings.category.mount.discard",
+  performance: "settings.category.performance.discard",
+  arr: "settings.category.arr.discard",
+  library: "settings.category.library.discard",
+  imports: "settings.category.imports.discard",
+  health: "settings.category.health.discard",
+  "download-client": "settings.category.download_client.discard",
+  watchtower: "settings.category.watchtower.discard",
+  indexers: "settings.category.indexers.discard",
+  profiles: "settings.category.profiles.discard",
+  prowlarr: "settings.category.prowlarr.discard",
+  warden: "settings.category.warden.discard",
+  notifications: "settings.category.notifications.discard",
+  repair: "settings.category.repair.discard",
+  search: "settings.category.search.discard",
+  preflight: "settings.category.preflight.discard",
+  play: "settings.category.play.discard",
+  grab: "settings.category.grab.discard",
+  access: "settings.category.access.discard",
+  network: "settings.category.network.discard",
+  database: "settings.category.database.discard",
+  backups: "settings.category.backups.discard",
+  maintenance: "settings.category.maintenance.discard",
+  experiments: "settings.category.experiments.discard",
+};
 
 const groups = [...new Set(categories.map((c) => c.group))];
 
 type Category = (typeof categories)[number];
 
 function Section({ category, children }: { category: Category; children: ReactNode }) {
+  const { t } = useTranslation();
   return (
-    <SettingsSection title={category.title} description={category.description}>
+    <SettingsSection title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])}>
       {children}
     </SettingsSection>
   );
 }
 
 function CategoryNav({ current }: { current: Category }) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   return (
     <div>
       <Select value={current.slug} onValueChange={(slug) => void navigate(`/settings/${slug}`)}>
-        <SelectTrigger aria-label="Settings category" className="w-full md:hidden">
+        <SelectTrigger aria-label={t("settings.nav.category")} className="w-full md:hidden">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           {groups.map((group) => (
             <SelectGroup key={group}>
-              <SelectLabel>{group}</SelectLabel>
+              <SelectLabel>{t(groupLabels[group])}</SelectLabel>
               {categories
                 .filter((c) => c.group === group)
                 .map((c) => (
                   <SelectItem key={c.slug} value={c.slug}>
-                    {c.title}
+                    {t(categoryTitles[c.slug])}
                   </SelectItem>
                 ))}
             </SelectGroup>
           ))}
         </SelectContent>
       </Select>
-      <nav aria-label="Settings" className="hidden flex-col gap-5 md:flex">
+      <nav aria-label={t("settings.title")} className="hidden flex-col gap-5 md:flex">
         {groups.map((group) => (
           <div key={group} className="flex flex-col gap-0.5">
-            <p className="text-muted-foreground px-2 pb-1 text-xs font-medium tracking-wide uppercase">{group}</p>
+            <p className="text-muted-foreground px-2 pb-1 text-xs font-medium tracking-wide uppercase">{t(groupLabels[group])}</p>
             {categories
               .filter((c) => c.group === group)
               .map((c) => (
@@ -298,7 +289,7 @@ function CategoryNav({ current }: { current: Category }) {
                     )
                   }
                 >
-                  {c.title}
+                  {t(categoryTitles[c.slug])}
                 </NavLink>
               ))}
           </div>
@@ -308,6 +299,9 @@ function CategoryNav({ current }: { current: Category }) {
   );
 }
 
+/** The placeholder of a stored secret. Dots read the same in every language. */
+const MASK_DOTS = "••••••••";
+
 /** A stored secret shows as hidden; typing replaces it, and keys can be revealed or generated. */
 function SecretField({
   id,
@@ -315,6 +309,7 @@ function SecretField({
   value,
   locked,
   readOnly,
+  copyLabel,
   generate,
   reveal,
   noAutofill,
@@ -328,32 +323,43 @@ function SecretField({
   label: string;
   value: string;
   locked: boolean;
+  /** The label of the Copy button: "Copy API key". */
+  copyLabel: string;
   /** Shown and copied only; `action` changes it. */
   readOnly?: boolean;
   generate?: boolean;
-  /** Settings path of a key the server may reveal. */
-  reveal?: "sab.api_key" | "sab.unread_api_key" | "auth.api_key" | "webdav.download_key" | "imports.strm_key";
+  /** Settings path of a key the server may reveal, and the label of the Reveal button: "Reveal API key". */
+  reveal?: { path: "sab.api_key" | "sab.unread_api_key" | "auth.api_key" | "webdav.download_key" | "imports.strm_key"; label: string };
   /** Not a sign-in password, so password managers stay away. */
   noAutofill?: boolean;
   hint?: string;
-  tip?: string;
-  error?: string;
+  /** `about` labels the tip button: "About STRM key". */
+  tip?: { about: string; text: string };
+  error?: ReactNode;
   action?: ReactNode;
   onChange: (value: string) => void;
 }) {
+  const { t } = useTranslation();
   const [shown, setShown] = useState(false);
   const [revealed, setRevealed] = useState<string>();
-  const [failed, setFailed] = useState<string>();
+  const [failed, setFailed] = useState<ReactNode>();
   const stored = value === MASK;
   const plain = stored ? revealed : value;
-  const name = /^[A-Z]{2}/.test(label) ? label : label.toLowerCase();
   // A plain password is a short control; keys with buttons need the full width.
   const short = !generate && !reveal && !action;
   const loadKey = async (): Promise<string> => {
-    if (!reveal) throw new Error("This key cannot be revealed");
-    return (await body(api.GET("/api/v1/settings/keys/{name}", { params: { path: { name: reveal } } }))).value;
+    if (!reveal) throw new Error(t("settings.secret.cannot_reveal"));
+    return (await body(api.GET("/api/v1/settings/keys/{name}", { params: { path: { name: reveal.path } } }))).value;
   };
-  const reason = (e: unknown) => (e instanceof Error ? e.message : "Could not reveal the key");
+  // The server's reason, or the browser's when the request failed, is English; this page's own messages are not.
+  const reason = (e: unknown): ReactNode =>
+    e instanceof HttpError || e instanceof TypeError ? (
+      <span lang="en">{e.message}</span>
+    ) : e instanceof Error ? (
+      e.message
+    ) : (
+      t("settings.secret.reveal_failed")
+    );
   const show = () => {
     setFailed(undefined);
     void loadKey().then(setRevealed, (e: unknown) => setFailed(reason(e)));
@@ -374,7 +380,7 @@ function SecretField({
             }),
           );
     void copied
-      .then(() => toast.success("Copied"))
+      .then(() => toast.success(t("common.copied")))
       // A key that failed to load already shows its reason under the field.
       .catch((e: Error) => keyFailed || toast.error(e.message));
   };
@@ -385,11 +391,11 @@ function SecretField({
       label={
         <>
           {label}
-          {tip && <InfoTip label={`About ${name}`}>{tip}</InfoTip>}
+          {tip && <InfoTip label={tip.about}>{tip.text}</InfoTip>}
           <Locked locked={locked} />
         </>
       }
-      hint={!stored && value && generate && !reveal ? "Copy it now; it is hidden once saved." : hint}
+      hint={!stored && value && generate && !reveal ? t("settings.secret.copy_now") : hint}
       error={failed ?? error}
     >
       <div className="flex flex-wrap gap-2">
@@ -399,7 +405,7 @@ function SecretField({
           className={cn("flex-1 font-mono", !short && "min-w-64")}
           {...(reveal || noAutofill ? notAPassword : { autoComplete: "new-password" })}
           disabled={locked || readOnly}
-          placeholder={stored ? "••••••••" : "Not set"}
+          placeholder={stored ? MASK_DOTS : t("settings.secret.not_set")}
           value={stored ? (revealed ?? "") : value}
           onChange={(e) => {
             setRevealed(undefined);
@@ -407,12 +413,12 @@ function SecretField({
           }}
         />
         {reveal && stored && !revealed && (
-          <IconButton variant="outline" size="icon" label={`Reveal ${name}`} onClick={show}>
+          <IconButton variant="outline" size="icon" label={reveal.label} onClick={show}>
             <Eye />
           </IconButton>
         )}
         {(plain || (reveal && stored)) && (
-          <IconButton variant="outline" size="icon" label={`Copy ${name}`} onClick={copy}>
+          <IconButton variant="outline" size="icon" label={copyLabel} onClick={copy}>
             <Copy />
           </IconButton>
         )}
@@ -427,7 +433,7 @@ function SecretField({
             }}
           >
             <KeyRound />
-            Generate
+            {t("settings.secret.generate")}
           </Button>
         )}
         {!locked && action}
@@ -437,7 +443,23 @@ function SecretField({
 }
 
 /** A value to paste elsewhere: shown read-only beside its label, with a Copy button. */
-function CopyField({ id, label, value, placeholder, hint }: { id: string; label: string; value: string; placeholder?: string; hint?: ReactNode }) {
+function CopyField({
+  id,
+  label,
+  copyLabel,
+  value,
+  placeholder,
+  hint,
+}: {
+  id: string;
+  label: string;
+  /** The label of the Copy button: "Copy host". */
+  copyLabel: string;
+  value: string;
+  placeholder?: string;
+  hint?: ReactNode;
+}) {
+  const { t } = useTranslation();
   return (
     <Field id={id} layout="row" label={label} hint={hint}>
       <div className="flex gap-2">
@@ -446,10 +468,10 @@ function CopyField({ id, label, value, placeholder, hint }: { id: string; label:
           <IconButton
             variant="outline"
             size="icon"
-            label={`Copy ${label.toLowerCase()}`}
+            label={copyLabel}
             onClick={() =>
               void copyText(value)
-                .then(() => toast.success("Copied"))
+                .then(() => toast.success(t("common.copied")))
                 .catch((e: Error) => toast.error(e.message))
             }
           >
@@ -475,6 +497,7 @@ function PreviewedInput({
   placeholder?: string;
   onPreview: (value: string) => void;
 }) {
+  const { t } = useTranslation();
   const [value, setValue] = useState(saved);
   useEffect(() => setValue(saved), [saved]);
   return (
@@ -489,7 +512,7 @@ function PreviewedInput({
       />
       {value.trim() !== saved && (
         <Button type="button" variant="outline" onClick={() => onPreview(value.trim())}>
-          Preview change
+          {t("settings.preview_change")}
         </Button>
       )}
     </div>
@@ -500,21 +523,23 @@ type LibraryDir = Schemas["LibraryDir"];
 
 /** Library folders as seen here, each with the path the Arrs see it under. */
 function LibraryDirs({ value, locked, onChange }: { value: LibraryDir[]; locked: boolean; onChange: (value: LibraryDir[]) => void }) {
+  const { t } = useTranslation();
   const set = (i: number, dir: Partial<LibraryDir>) => onChange(value.map((d, j) => (j === i ? { ...d, ...dir } : d)));
   return (
     <div className="space-y-2">
-      {value.length === 0 && <p className="text-muted-foreground text-xs">None. Switching changes only new downloads.</p>}
+      {value.length === 0 && <p className="text-muted-foreground text-xs">{t("settings.library.dirs.empty")}</p>}
       {value.length > 0 && (
         <div className="text-muted-foreground hidden grid-cols-[1fr_1fr_2rem] gap-2 text-xs sm:grid" aria-hidden>
-          <span>Folder here</span>
-          <span>As the Arrs see it</span>
+          <span>{t("settings.library.dirs.here")}</span>
+          <span>{t("settings.library.dirs.arr")}</span>
         </div>
       )}
       {value.map((d, i) => (
         <div key={i} className="grid grid-cols-[1fr_auto] gap-2 sm:grid-cols-[1fr_1fr_auto]">
           <Input
-            aria-label="Folder here"
+            aria-label={t("settings.library.dirs.here")}
             className="font-mono"
+            // A path is the same in every language. i18next-instrument-ignore-next-line
             placeholder="/media/tv"
             pattern="/.*"
             required
@@ -523,7 +548,7 @@ function LibraryDirs({ value, locked, onChange }: { value: LibraryDir[]; locked:
             onChange={(e) => set(i, { path: e.target.value })}
           />
           <Input
-            aria-label="Folder as the Arrs see it"
+            aria-label={t("settings.library.dirs.arr_label")}
             className="order-last col-span-2 font-mono sm:order-none sm:col-span-1"
             // Empty means the same path, so the folder here is the example.
             placeholder={d.path || "/tv"}
@@ -534,7 +559,7 @@ function LibraryDirs({ value, locked, onChange }: { value: LibraryDir[]; locked:
           />
           <IconButton
             size="icon"
-            label={`Remove folder ${num(i + 1)}`}
+            label={t("settings.library.dirs.remove", { index: i + 1 })}
             disabled={locked}
             onClick={() => onChange(value.filter((_, j) => j !== i))}
           >
@@ -543,18 +568,15 @@ function LibraryDirs({ value, locked, onChange }: { value: LibraryDir[]; locked:
         </div>
       ))}
       <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => onChange([...value, { path: "", arr_path: "" }])}>
-        <Plus /> Add folder
+        <Plus /> {t("settings.library.dirs.add")}
       </Button>
     </div>
   );
 }
 
-function plural(n: number, one: string) {
-  return `${num(n)} ${one}${n === 1 ? "" : "s"}`;
-}
-
 /** Offers a restart when a save starts needing one, and keeps offering it until then. */
 function RestartBanner({ required }: { required: boolean }) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const was = useRef(required);
   useEffect(() => {
@@ -569,7 +591,7 @@ function RestartBanner({ required }: { required: boolean }) {
   const run = () =>
     restart.mutate(undefined, {
       onSuccess: () => {
-        toast.success("Restarted");
+        toast.success(t("settings.restart.done"));
         setOpen(false);
       },
     });
@@ -579,10 +601,10 @@ function RestartBanner({ required }: { required: boolean }) {
       {required && (
         <Alert className="mb-6">
           <TriangleAlert className="text-warning-text" />
-          <AlertDescription>Some changes take effect after a restart.</AlertDescription>
+          <AlertDescription>{t("settings.restart.banner")}</AlertDescription>
           <AlertAction>
             <Button type="button" variant="outline" size="xs" disabled={restart.isPending} onClick={() => setOpen(true)}>
-              Restart
+              {t("settings.restart.open")}
             </Button>
           </AlertAction>
         </Alert>
@@ -590,22 +612,22 @@ function RestartBanner({ required }: { required: boolean }) {
       <AlertDialog open={open} onOpenChange={(o) => !restart.isPending && setOpen(o)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Restart neodysk now?</AlertDialogTitle>
+            <AlertDialogTitle>{t("settings.restart.title")}</AlertDialogTitle>
             <AlertDialogDescription>
-              The mount directory, mount file dates, read-ahead memory, FUSE tuning and experiments apply after a restart, which takes a few seconds.{" "}
-              {reads + imports === 0
-                ? "Nothing is streaming or importing right now."
-                : [
-                    reads > 0 && `${plural(reads, "open stream")} will stop; press play again afterwards.`,
-                    imports > 0 && `${plural(imports, "import")} will continue after the restart.`,
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
+              {/* Whole sentences, each its own message, shown one after another. */}
+              {[
+                t("settings.restart.description"),
+                reads + imports === 0 && t("settings.restart.idle"),
+                reads > 0 && t("settings.restart.streams", { count: reads }),
+                imports > 0 && t("settings.restart.imports", { count: imports }),
+              ]
+                .filter(Boolean)
+                .join(" ")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {restart.isError && <Failure error={restart.error} />}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={restart.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={restart.isPending}>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction
               disabled={restart.isPending}
               onClick={(e) => {
@@ -615,10 +637,10 @@ function RestartBanner({ required }: { required: boolean }) {
             >
               {restart.isPending ? (
                 <>
-                  <Loader2 className="animate-spin" /> Restarting…
+                  <Loader2 className="animate-spin" /> {t("settings.restart.restarting")}
                 </>
               ) : (
-                "Restart now"
+                t("settings.restart.confirm")
               )}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -635,32 +657,30 @@ const API_DOCS = "https://www.infinidysk.com/v2/reference/api/";
  * `browser` is undefined while the status loads, so neither the button nor the hint flashes.
  */
 function ApiReference({ browser }: { browser: boolean | undefined }) {
-  const links: [string, string][] = [
-    [API_DOCS, "Read the API docs"],
-    ["/api/v1/openapi.json", "Open the OpenAPI spec"],
+  const { t } = useTranslation();
+  const links: { href: string; text: MessageKey }[] = [
+    { href: API_DOCS, text: "settings.access.api.docs" },
+    { href: "/api/v1/openapi.json", text: "settings.access.api.spec" },
   ];
-  if (browser) links.push(["/api/v1/docs", "Open the API browser"]);
+  // t("settings.access.api.browser")
+  if (browser) links.push({ href: "/api/v1/docs", text: "settings.access.api.browser" });
   return (
     <Field
-      label="API reference"
+      label={t("settings.access.api.label")}
       hint={
-        <>
-          Scripts send the key above in an <code>X-Api-Key</code> header. The spec needs no sign-in.
-          {browser === false && (
-            <>
-              {" "}
-              Start infinidysk with <code>INFINIDYSK_API_DOCS=true</code> to try calls in the API browser.
-            </>
-          )}
-        </>
+        browser === false ? (
+          <Trans i18nKey="settings.access.api.hint_no_browser" components={{ code: <code /> }} />
+        ) : (
+          <Trans i18nKey="settings.access.api.hint" components={{ code: <code /> }} />
+        )
       }
     >
       <div className="flex flex-wrap gap-2">
-        {links.map(([href, text]) => (
+        {links.map(({ href, text }) => (
           <Button key={href} variant="outline" size="sm" asChild>
             <a href={href} target="_blank" rel="noreferrer">
               <ExternalLink />
-              {text}
+              {t(text)}
             </a>
           </Button>
         ))}
@@ -669,7 +689,18 @@ function ApiReference({ browser }: { browser: boolean | undefined }) {
   );
 }
 
+/** The end of "Save or discard your changes first, then …", one whole message per preview. */
+const refusedMessages: Record<PreviewKind, MessageKey> = {
+  symlinks: "settings.save.refused.symlinks",
+  strm: "settings.save.refused.strm",
+  new_key: "settings.save.refused.new_key",
+  public_url: "settings.save.refused.public_url",
+  mount_dir: "settings.save.refused.mount_dir",
+  saved: "settings.save.refused.saved",
+};
+
 export function Settings() {
+  const { t } = useTranslation();
   const { category: slug } = useParams();
   const category = categories.find((c) => c.slug === slug);
   const settings = useSettings();
@@ -734,9 +765,9 @@ export function Settings() {
   const passwordOffRefusal = !passwordOff
     ? undefined
     : ssoEdited
-      ? "Save the SSO changes and sign in with SSO again before turning password sign-in off."
+      ? t("settings.access.local_login.refused_edited")
       : !proven
-        ? "Sign in with SSO using the saved settings before turning password sign-in off."
+        ? t("settings.access.local_login.refused_unproven")
         : undefined;
   // Setting SSO up keeps password sign-in on until an SSO sign-in has worked.
   const oidc = (v: Partial<Schemas["Oidc"]>) =>
@@ -752,14 +783,15 @@ export function Settings() {
     save.mutate(draft, {
       onSuccess: (view) => {
         reset(view.settings);
-        toast.success("Settings saved");
+        toast.success(t("settings.save.done"));
       },
     });
   };
-  const label = (text: string, path: string, tip?: ReactNode) => (
+  /** A setting's label. `tip.about` labels the tip button: "About library folders". */
+  const label = (text: string, path: string, tip?: { about: string; text: ReactNode }) => (
     <>
       {text}
-      {tip && <InfoTip label={`About ${text.toLowerCase()}`}>{tip}</InfoTip>}
+      {tip && <InfoTip label={tip.about}>{tip.text}</InfoTip>}
       <Locked locked={locked(path)} />
     </>
   );
@@ -775,8 +807,13 @@ export function Settings() {
     [path, ...also].every((p) => same(at(draft, p), at(submitted.current, p)))
       ? save.error.message
       : undefined;
+  /** `invalid()` for a field on this page: the server writes the message, so it is marked as English. */
+  const fieldError = (path: string, ...also: string[]) => {
+    const message = invalid(path, ...also);
+    return message && <span lang="en">{message}</span>;
+  };
   const address = new URL(URL.canParse(saved.network.public_url) ? saved.network.public_url : location.origin);
-  const addressHint = saved.network.public_url ? "From the Public URL." : "As this browser reaches neodysk.";
+  const addressHint = saved.network.public_url ? t("settings.address.public_url") : t("settings.address.browser");
   /** Changes that convert library files go through a preview of the saved settings. */
   const previewChange = (req: PreviewRequest) => {
     if (dirty) setRefused(req);
@@ -785,79 +822,112 @@ export function Settings() {
 
   return (
     <>
-      <PageHeader title="Settings" description="Saved changes apply right away unless noted" tab={[category.title, "Settings"]} />
+      <PageHeader title={t("settings.title")} description={t("settings.description")} tab={[t(categoryTitles[category.slug]), t("settings.title")]} />
       <RestartBanner required={view.restart_required} />
       <div className="grid gap-6 md:grid-cols-[12rem_1fr] md:gap-10">
         <CategoryNav current={category} />
         <div className="min-w-0">
-          {category.slug === "providers" && <Providers title={category.title} description={category.description} />}
-          {category.slug === "arr" && <ArrInstances title={category.title} description={category.description} />}
-          {category.slug === "database" && <DatabasePanel title={category.title} description={category.description} />}
-          {category.slug === "watchtower" && <WatchtowerSettings title={category.title} description={category.description} />}
-          {category.slug === "indexers" && <IndexersPanel title={category.title} description={category.description} />}
-          {category.slug === "profiles" && <ProfilesPanel title={category.title} description={category.description} />}
-          {category.slug === "prowlarr" && <ProwlarrPanel title={category.title} description={category.description} />}
-          {category.slug === "warden" && <WardenPanel title={category.title} description={category.description} />}
-          {category.slug === "notifications" && <NotificationsPanel title={category.title} description={category.description} />}
-          {category.slug === "repair" && <RepairSettings title={category.title} description={category.description} />}
-          {category.slug === "search" && <SearchSettings title={category.title} description={category.description} />}
-          {category.slug === "preflight" && <PreflightSettings title={category.title} description={category.description} />}
-          {category.slug === "play" && <PlaySettings title={category.title} description={category.description} />}
-          {category.slug === "grab" && <GrabSettings title={category.title} description={category.description} />}
+          {category.slug === "providers" && <Providers title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />}
+          {category.slug === "arr" && <ArrInstances title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />}
+          {category.slug === "database" && <DatabasePanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />}
+          {category.slug === "watchtower" && (
+            <WatchtowerSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "indexers" && (
+            <IndexersPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "profiles" && (
+            <ProfilesPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "prowlarr" && (
+            <ProwlarrPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "warden" && (
+            <WardenPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "notifications" && (
+            <NotificationsPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "repair" && (
+            <RepairSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "search" && (
+            <SearchSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "preflight" && (
+            <PreflightSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "play" && (
+            <PlaySettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
+          {category.slug === "grab" && (
+            <GrabSettings title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+          )}
           <form id="settings" onSubmit={submit}>
             {category.slug === "download-client" && (
               <Section category={category}>
-                <SettingsPanel title="Connection">
-                  <CopyField id="sab-host" label="Host" value={address.hostname} hint={addressHint} />
+                <SettingsPanel title={t("settings.sab.connection")}>
+                  <CopyField
+                    id="sab-host"
+                    label={t("settings.sab.host")}
+                    copyLabel={t("settings.sab.copy_host")}
+                    value={address.hostname}
+                    hint={addressHint}
+                  />
                   <CopyField
                     id="sab-port"
-                    label="Port"
+                    label={t("settings.sab.port")}
+                    copyLabel={t("settings.sab.copy_port")}
                     value={address.port || (address.protocol === "https:" ? "443" : "80")}
                   />
-                  <Field id="sab-ssl" layout="row" label="Use SSL">
-                    <Input id="sab-ssl" readOnly value={address.protocol === "https:" ? "Yes" : "No"} />
+                  <Field id="sab-ssl" layout="row" label={t("settings.sab.ssl")}>
+                    <Input id="sab-ssl" readOnly value={address.protocol === "https:" ? t("settings.sab.ssl_yes") : t("settings.sab.ssl_no")} />
                   </Field>
                   <CopyField
                     id="sab-url-base"
-                    label="URL base"
+                    label={t("settings.sab.url_base")}
+                    copyLabel={t("settings.sab.copy_url_base")}
                     value={address.pathname.replace(/\/+$/, "")}
+                    // The missing-value mark is the same in every language. i18next-instrument-ignore-next-line
                     placeholder="–"
-                    hint={address.pathname.replace(/\/+$/, "") ? undefined : "None. Leave URL base empty in the Arr."}
+                    hint={address.pathname.replace(/\/+$/, "") ? undefined : t("settings.sab.url_base_empty")}
                   />
                   <SecretField
                     id="sab-key"
-                    label="API key"
+                    label={t("settings.sab.api_key")}
+                    copyLabel={t("settings.sab.api_key_copy")}
                     value={draft.sab.api_key}
                     locked={locked("sab.api_key")}
                     generate
-                    reveal="sab.api_key"
+                    reveal={{ path: "sab.api_key", label: t("settings.sab.api_key_reveal") }}
                     onChange={(api_key) => patch("sab", { api_key })}
                   />
                   <SecretField
                     id="sab-unread-key"
-                    label="Unread cleanup key"
+                    label={t("settings.sab.unread_key")}
+                    copyLabel={t("settings.sab.unread_key_copy")}
                     value={draft.sab.unread_api_key}
                     locked={locked("sab.unread_api_key")}
                     generate
-                    reveal="sab.unread_api_key"
-                    hint="Optional. Use it in streaming clients only; Arrs keep the API key."
-                    tip="URLs a client adds with this key may be removed by Remove unread downloads, even in category folders an Arr uses. The key can add URLs and read the queue and history, nothing else."
-                    error={invalid("sab.unread_api_key", "sab.api_key")}
+                    reveal={{ path: "sab.unread_api_key", label: t("settings.sab.unread_key_reveal") }}
+                    hint={t("settings.sab.unread_key_hint")}
+                    tip={{ about: t("settings.sab.unread_key_about"), text: t("settings.sab.unread_key_tip") }}
+                    error={fieldError("sab.unread_api_key", "sab.api_key")}
                     action={
                       draft.sab.unread_api_key === MASK && (
                         <Button type="button" variant="outline" onClick={() => patch("sab", { unread_api_key: "" })}>
-                          Clear saved key
+                          {t("settings.sab.clear_key")}
                         </Button>
                       )
                     }
                     onChange={(unread_api_key) => patch("sab", { unread_api_key })}
                   />
                 </SettingsPanel>
-                <SettingsPanel title="Categories">
+                <SettingsPanel title={t("settings.sab.categories")}>
                   <Field
                     id="categories"
-                    label={label("Categories", "sab.categories")}
-                    hint="Categories available to SAB clients for organizing imported NZBs. Only letters, numbers, and dashes are allowed."
+                    label={label(t("settings.sab.categories"), "sab.categories")}
+                    hint={t("settings.sab.categories_hint")}
                   >
                     <TagInput
                       id="categories"
@@ -869,9 +939,9 @@ export function Settings() {
                   <Field
                     id="manual-category"
                     layout="row"
-                    label={label("Default category", "sab.manual_category")}
-                    hint="For NZBs sent without a category."
-                    error={invalid("sab.manual_category")}
+                    label={label(t("settings.sab.default_category"), "sab.manual_category")}
+                    hint={t("settings.sab.default_category_hint")}
+                    error={fieldError("sab.manual_category")}
                   >
                     <Select
                       disabled={locked("sab.manual_category")}
@@ -897,16 +967,16 @@ export function Settings() {
             {category.slug === "library" && (
               <Section category={category}>
                 <div className="space-y-1.5">
-                  <Label>{label("Import strategy", "imports.strategy")}</Label>
+                  <Label>{label(t("settings.library.strategy.label"), "imports.strategy")}</Label>
                   <div className="grid gap-2 sm:grid-cols-2">
-                    {strategies.map(({ value, title, blurb }) =>
+                    {strategies.map(({ value, title, blurb, switchTo }) =>
                       saved.imports.strategy === value ? (
                         <div key={value} className={cn(choiceCard, "border-primary ring-primary ring-1")}>
                           <span className="flex items-center gap-1.5 font-medium">
-                            {title}
-                            <Badge variant="secondary">Current</Badge>
+                            {t(title)}
+                            <Badge variant="secondary">{t("settings.library.strategy.current")}</Badge>
                           </span>
-                          <span className="text-muted-foreground mt-1 block text-xs">{blurb}</span>
+                          <span className="text-muted-foreground mt-1 block text-xs">{t(blurb)}</span>
                         </div>
                       ) : (
                         <button
@@ -916,10 +986,10 @@ export function Settings() {
                           onClick={() => previewChange({ strategy: value })}
                           className={cn(choiceCard, "hover:bg-accent/60")}
                         >
-                          <span className="font-medium">{title}</span>
-                          <span className="text-muted-foreground mt-1 block text-xs">{blurb}</span>
+                          <span className="font-medium">{t(title)}</span>
+                          <span className="text-muted-foreground mt-1 block text-xs">{t(blurb)}</span>
                           <span className="text-primary mt-2 flex items-center gap-1 text-xs font-medium">
-                            Switch to {title}
+                            {t(switchTo)}
                             <ArrowRight className="size-3.5" />
                           </span>
                         </button>
@@ -928,20 +998,13 @@ export function Settings() {
                   </div>
                   <p className="text-muted-foreground text-xs">
                     {saved.imports.strategy === "symlinks" ? (
-                      <>
-                        Symlinks point into the mount, so it must be up here and on the media server’s host (
-                        <Link to="/settings/mount" className={inlineLink}>
-                          Settings → Mount
-                        </Link>
-                        ).
-                      </>
+                      <Trans
+                        i18nKey="settings.library.strategy.note_symlinks"
+                        components={{ settings_link: <Link to="/settings/mount" className={inlineLink} /> }}
+                      />
                     ) : (
-                      <>
-                        Each video becomes a small file holding a playback link to neodysk, so media servers need no mount.
-                        Release subtitles are copied beside it.
-                      </>
-                    )}{" "}
-                    Switching shows a preview, then converts the files in your library folders.
+                      t("settings.library.strategy.note_strm")
+                    )}
                   </p>
                 </div>
                 <LibraryPanel onPreview={previewChange} />
@@ -949,21 +1012,17 @@ export function Settings() {
                   draft.arr_instances.some((a) => a.enabled && (a.profile === "lidarr" || a.profile === "chaptarr")) && (
                     <Alert>
                       <TriangleAlert className="text-warning-text" />
-                      <AlertDescription>
-                        Lidarr and Chaptarr cannot import STRM files, so their downloads still arrive as symlinks, which need the
-                        mount.
-                      </AlertDescription>
+                      <AlertDescription>{t("settings.library.no_strm_arrs")}</AlertDescription>
                     </Alert>
                   )}
-                <SettingsPanel title="Folders">
+                <SettingsPanel title={t("settings.library.dirs.panel")}>
                   <Field
-                    label={label(
-                      "Library folders",
-                      "imports.library_dirs",
-                      "Switching converts the symlinks and STRM files in them; nothing outside these folders is touched.",
-                    )}
-                    hint="Your Arrs' library folders. Leave “As the Arrs see it” empty when the path is the same."
-                    error={invalid("imports.library_dirs")}
+                    label={label(t("settings.library.dirs.label"), "imports.library_dirs", {
+                      about: t("settings.library.dirs.about"),
+                      text: t("settings.library.dirs.tip"),
+                    })}
+                    hint={t("settings.library.dirs.hint")}
+                    error={fieldError("imports.library_dirs")}
                   >
                     <LibraryDirs
                       value={draft.imports.library_dirs}
@@ -973,12 +1032,12 @@ export function Settings() {
                   </Field>
                 </SettingsPanel>
                 {saved.imports.strategy === "strm" && (
-                  <SettingsPanel title="STRM">
+                  <SettingsPanel title={t("settings.library.strm.panel")}>
                     <Field
                       id="strm-dir"
-                      label={label("Completed STRM directory", "imports.strm_dir")}
-                      hint="An absolute path, shared with your Arrs: each download’s STRM files are written here for them to import. Created if missing."
-                      error={invalid("imports.strm_dir")}
+                      label={label(t("settings.library.strm.dir"), "imports.strm_dir")}
+                      hint={t("settings.library.strm.dir_hint")}
+                      error={fieldError("imports.strm_dir")}
                     >
                       <Input
                         id="strm-dir"
@@ -991,15 +1050,12 @@ export function Settings() {
                       />
                     </Field>
                     <Field
-                      label="Playback address"
+                      label={t("settings.library.strm.address")}
                       hint={
-                        <>
-                          The Public URL from{" "}
-                          <Link to="/settings/network" className={inlineLink}>
-                            Settings → Network
-                          </Link>
-                          . Media servers, and players that open the link directly, must reach it.
-                        </>
+                        <Trans
+                          i18nKey="settings.library.strm.address_hint"
+                          components={{ settings_link: <Link to="/settings/network" className={inlineLink} /> }}
+                        />
                       }
                     >
                       {draft.network.public_url ? (
@@ -1009,23 +1065,24 @@ export function Settings() {
                       ) : (
                         <Alert variant="destructive">
                           <CircleAlert />
-                          <AlertDescription>Set a Public URL first; STRM files cannot be written without it.</AlertDescription>
+                          <AlertDescription>{t("settings.library.strm.no_address")}</AlertDescription>
                         </Alert>
                       )}
                     </Field>
                     <SecretField
                       id="strm-key"
-                      label="STRM key"
+                      label={t("settings.library.strm.key")}
+                      copyLabel={t("settings.library.strm.key_copy")}
                       value={draft.imports.strm_key}
                       locked={locked("imports.strm_key")}
                       readOnly
-                      reveal="imports.strm_key"
-                      hint="Signs the playback link in each STRM file."
-                      tip="A new key rewrites every STRM file; the previous key keeps playing until nothing used it for 7 days."
+                      reveal={{ path: "imports.strm_key", label: t("settings.library.strm.key_reveal") }}
+                      hint={t("settings.library.strm.key_hint")}
+                      tip={{ about: t("settings.library.strm.key_about"), text: t("settings.library.strm.key_tip") }}
                       action={
                         <Button type="button" variant="outline" onClick={() => previewChange({ new_key: true })}>
                           <KeyRound />
-                          New key
+                          {t("settings.library.strm.new_key")}
                         </Button>
                       }
                       onChange={(strm_key) => patch("imports", { strm_key })}
@@ -1037,22 +1094,25 @@ export function Settings() {
 
             {category.slug === "imports" && (
               <Section category={category}>
-                <SettingsPanel title="Imports">
+                <SettingsPanel title={t("settings.imports.panel")}>
                   <Field
                     id="queue-concurrency"
                     layout="row"
                     label={
                       <span className="flex w-full justify-between">
-                        {label("Imports at once", "queue.concurrency", "Playback always goes first. Lowering it lets running imports finish.")}
+                        {label(t("settings.imports.concurrency"), "queue.concurrency", {
+                          about: t("settings.imports.concurrency_about"),
+                          text: t("settings.imports.concurrency_tip"),
+                        })}
                         <span className="font-mono tabular-nums">{num(draft.queue.concurrency)}</span>
                       </span>
                     }
-                    hint="More clear a long queue sooner but share your provider connections."
-                    error={invalid("queue.concurrency")}
+                    hint={t("settings.imports.concurrency_hint")}
+                    error={fieldError("queue.concurrency")}
                   >
                     <Slider
                       id="queue-concurrency"
-                      aria-label="Imports at once"
+                      aria-label={t("settings.imports.concurrency")}
                       min={1}
                       max={10}
                       step={1}
@@ -1066,18 +1126,18 @@ export function Settings() {
                     layout="row"
                     label={
                       <span className="flex w-full flex-wrap items-center justify-between gap-2">
-                        {label("Import sample size", "health.import_check_percent")}
+                        {label(t("settings.imports.sample"), "health.import_check_percent")}
                         <span className="font-mono tabular-nums">
-                          {draft.health.import_check_percent === 100 ? "Every segment" : pct(draft.health.import_check_percent)}
+                          {draft.health.import_check_percent === 100 ? t("settings.every_segment") : pct(draft.health.import_check_percent)}
                         </span>
                       </span>
                     }
-                    hint="Checked before an import completes. At 100%, a passed import counts as its first health check; the whole file is not downloaded."
-                    error={invalid("health.import_check_percent")}
+                    hint={t("settings.imports.sample_hint")}
+                    error={fieldError("health.import_check_percent")}
                   >
                     <Slider
                       id="health-import-percent"
-                      aria-label="Import sample size"
+                      aria-label={t("settings.imports.sample")}
                       min={5}
                       max={100}
                       step={5}
@@ -1087,35 +1147,30 @@ export function Settings() {
                     />
                   </Field>
                   <Field
-                    label={label("Blocked files", "queue.extra_blocklist")}
-                    hint={
-                      <>
-                        Filename patterns left out of every import, on top of the built-in list of executables and junk.{" "}
-                        <code>*</code> matches any run of characters and <code>?</code> one; case is ignored.
-                      </>
-                    }
+                    label={label(t("settings.imports.blocklist"), "queue.extra_blocklist")}
+                    hint={<Trans i18nKey="settings.imports.blocklist_hint" components={{ code: <code /> }} />}
                   >
                     <TextList
                       value={draft.queue.extra_blocklist}
                       locked={locked("queue.extra_blocklist")}
                       onChange={(extra_blocklist) => patch("queue", { extra_blocklist })}
-                      item={(n) => `Blocked pattern ${num(n)}`}
-                      remove={(n) => `Remove blocked pattern ${num(n)}`}
-                      add="Add pattern"
+                      item={(n) => t("settings.imports.blocklist_item", { index: n })}
+                      remove={(n) => t("settings.imports.blocklist_remove", { index: n })}
+                      add={t("settings.imports.blocklist_add")}
+                      // A filename pattern is the same in every language. i18next-instrument-ignore-next-line
                       placeholder="*.txt"
-                      empty="None. Only the built-in list applies."
+                      empty={t("settings.imports.blocklist_empty")}
                     />
                   </Field>
                   <Field
                     id="queue-retention"
                     layout="row"
-                    label={label(
-                      "Keep unused NZBs (days)",
-                      "queue.nzb_retention_days",
-                      "So the same NZB sent again reuses it. History itself is forgotten after 30 days; downloads stay.",
-                    )}
-                    hint="How long an NZB stays stored after its job and files are gone. 0 deletes it at once."
-                    error={invalid("queue.nzb_retention_days")}
+                    label={label(t("settings.imports.retention"), "queue.nzb_retention_days", {
+                      about: t("settings.imports.retention_about"),
+                      text: t("settings.imports.retention_tip"),
+                    })}
+                    hint={t("settings.imports.retention_hint")}
+                    error={fieldError("queue.nzb_retention_days")}
                   >
                     <Input
                       id="queue-retention"
@@ -1130,15 +1185,14 @@ export function Settings() {
                     />
                   </Field>
                 </SettingsPanel>
-                <SettingsPanel title="Arr queue">
+                <SettingsPanel title={t("settings.imports.arr_queue")}>
                   <Toggle
                     id="queue-management"
-                    label={label(
-                      "Clear stuck imports",
-                      "arr.queue_management",
-                      "Such as samples or files the Arr already has. Bad releases are blocklisted so the Arr searches again; anything else stays for you to settle.",
-                    )}
-                    hint="Removes finished downloads the Arr will not import for a known reason."
+                    label={label(t("settings.imports.clear_stuck"), "arr.queue_management", {
+                      about: t("settings.imports.clear_stuck_about"),
+                      text: t("settings.imports.clear_stuck_tip"),
+                    })}
+                    hint={t("settings.imports.clear_stuck_hint")}
                     disabled={locked("arr.queue_management")}
                     checked={draft.arr.queue_management}
                     onChange={(queue_management) => patch("arr", { queue_management })}
@@ -1149,11 +1203,11 @@ export function Settings() {
 
             {category.slug === "health" && (
               <Section category={category}>
-                <SettingsPanel title="Checks">
+                <SettingsPanel title={t("settings.health.checks")}>
                   <Toggle
                     id="health-enabled"
-                    label={label("Routine checks", "health.enabled")}
-                    hint="Checks every file on a schedule that slows as it ages. Re-checks you start and problems found during playback are handled either way."
+                    label={label(t("settings.health.routine"), "health.enabled")}
+                    hint={t("settings.health.routine_hint")}
                     disabled={locked("health.enabled")}
                     checked={draft.health.enabled}
                     onChange={(enabled) => patch("health", { enabled })}
@@ -1163,18 +1217,18 @@ export function Settings() {
                     layout="row"
                     label={
                       <span className="flex w-full flex-wrap items-center justify-between gap-2">
-                        {label("Health sample size", "health.check_percent")}
+                        {label(t("settings.health.sample"), "health.check_percent")}
                         <span className="font-mono tabular-nums">
-                          {draft.health.check_percent === 100 ? "Every segment" : pct(draft.health.check_percent)}
+                          {draft.health.check_percent === 100 ? t("settings.every_segment") : pct(draft.health.check_percent)}
                         </span>
                       </span>
                     }
-                    hint="Used for scheduled checks, re-checks and playback reports. At 100%, every article is checked for availability; the whole file is not downloaded."
-                    error={invalid("health.check_percent")}
+                    hint={t("settings.health.sample_hint")}
+                    error={fieldError("health.check_percent")}
                   >
                     <Slider
                       id="health-percent"
-                      aria-label="Health sample size"
+                      aria-label={t("settings.health.sample")}
                       min={5}
                       max={100}
                       step={5}
@@ -1185,22 +1239,21 @@ export function Settings() {
                   </Field>
                   <Toggle
                     id="health-media"
-                    label={label(
-                      "Analyze media automatically",
-                      "health.media_probe",
-                      "ffprobe reads each container, only while nothing is streaming or importing, and again as the file ages. The Docker image includes ffprobe.",
-                    )}
-                    hint="Lists codecs, resolution and audio tracks once a file passes its first check, and again as it ages."
+                    label={label(t("settings.health.media"), "health.media_probe", {
+                      about: t("settings.health.media_about"),
+                      text: t("settings.health.media_tip"),
+                    })}
+                    hint={t("settings.health.media_hint")}
                     disabled={locked("health.media_probe")}
                     checked={draft.health.media_probe}
                     onChange={(media_probe) => patch("health", { media_probe })}
                   />
                 </SettingsPanel>
-                <SettingsPanel title="Repair">
+                <SettingsPanel title={t("settings.health.repair")}>
                   <Toggle
                     id="health-repair"
-                    label={label("Replace broken files automatically", "health.auto_repair")}
-                    hint="Asks the Arr that imported a broken file to find another release. When off, broken files wait in Needs action."
+                    label={label(t("settings.health.auto_repair"), "health.auto_repair")}
+                    hint={t("settings.health.auto_repair_hint")}
                     disabled={locked("health.auto_repair")}
                     checked={draft.health.auto_repair}
                     onChange={(auto_repair) => patch("health", { auto_repair })}
@@ -1209,8 +1262,8 @@ export function Settings() {
                     <Field
                       id="health-unowned"
                       layout="row"
-                      label={label("Broken files not imported by an Arr", "health.unowned_action")}
-                      hint="Files added by hand or by an Arr that is no longer configured cannot be replaced."
+                      label={label(t("settings.health.unowned"), "health.unowned_action")}
+                      hint={t("settings.health.unowned_hint")}
                     >
                       <Select
                         disabled={locked("health.unowned_action")}
@@ -1221,16 +1274,16 @@ export function Settings() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="delete">Delete them</SelectItem>
-                          <SelectItem value="action_needed">Keep them in Needs action</SelectItem>
+                          <SelectItem value="delete">{t("settings.health.unowned_delete")}</SelectItem>
+                          <SelectItem value="action_needed">{t("settings.health.unowned_keep")}</SelectItem>
                         </SelectContent>
                       </Select>
                     </Field>
                   )}
                   <Toggle
                     id="health-tolerance"
-                    label={label("Keep files with small gaps", "health.degraded_tolerance")}
-                    hint="A video missing a few small pieces keeps playing, with a brief glitch, instead of being replaced."
+                    label={label(t("settings.health.tolerance"), "health.degraded_tolerance")}
+                    hint={t("settings.health.tolerance_hint")}
                     disabled={locked("health.degraded_tolerance")}
                     checked={draft.health.degraded_tolerance}
                     onChange={(degraded_tolerance) => patch("health", { degraded_tolerance })}
@@ -1241,8 +1294,8 @@ export function Settings() {
 
             {category.slug === "backups" && (
               <BackupsPanel
-                title={category.title}
-                description={category.description}
+                title={t(categoryTitles[category.slug])}
+                description={t(categoryDescriptions[category.slug])}
                 value={draft.maintenance}
                 locked={locked}
                 onChange={(maintenance) => setDraft((d) => (d ? { ...d, maintenance } : d))}
@@ -1268,10 +1321,7 @@ export function Settings() {
               <Section category={category}>
                 <Alert>
                   <TriangleAlert className="text-warning-text" />
-                  <AlertDescription>
-                    An experiment can make playback slower as well as faster. Each applies after a restart; turn it off again if
-                    anything gets worse.
-                  </AlertDescription>
+                  <AlertDescription>{t("settings.experiments.warning")}</AlertDescription>
                 </Alert>
                 <SettingsPanel>
                   {view.experiments.map((e) => {
@@ -1282,11 +1332,12 @@ export function Settings() {
                         id={`experiment-${e.name}`}
                         label={
                           <>
-                            {e.title}
+                            {/* Experiment titles and descriptions come from the server. */}
+                            <span lang="en">{e.title}</span>
                             <Locked locked={forced || locked("experiments")} />
                           </>
                         }
-                        hint={e.description}
+                        hint={<span lang="en">{e.description}</span>}
                         disabled={forced || locked("experiments")}
                         checked={forced || draft.experiments.includes(e.name)}
                         onChange={(on) =>
@@ -1311,9 +1362,15 @@ export function Settings() {
 
             {category.slug === "webdav" && (
               <Section category={category}>
-                <SettingsPanel title="Connection">
-                  <CopyField id="dav-address" label="Address" value={address.href} hint={addressHint} />
-                  <Field id="dav-user" layout="row" label={label("Username", "webdav.user")} error={invalid("webdav.user")}>
+                <SettingsPanel title={t("settings.webdav.connection")}>
+                  <CopyField
+                    id="dav-address"
+                    label={t("settings.webdav.address")}
+                    copyLabel={t("settings.webdav.address_copy")}
+                    value={address.href}
+                    hint={addressHint}
+                  />
+                  <Field id="dav-user" layout="row" label={label(t("settings.webdav.user"), "webdav.user")} error={fieldError("webdav.user")}>
                     <Input
                       id="dav-user"
                       required
@@ -1325,19 +1382,20 @@ export function Settings() {
                   </Field>
                   <SecretField
                     id="dav-password"
-                    label="Password"
+                    label={t("settings.webdav.password")}
+                    copyLabel={t("settings.webdav.password_copy")}
                     value={draft.webdav.password}
                     locked={locked("webdav.password")}
                     onChange={(password) => patch("webdav", { password })}
                   />
                 </SettingsPanel>
-                <SettingsPanel title="Read-only login">
+                <SettingsPanel title={t("settings.webdav.read_only.panel")}>
                   <Field
                     id="dav-ro-user"
                     layout="row"
-                    label={label("Username", "webdav.read_only_user")}
-                    hint="A second WebDAV login that can browse and stream but never upload or delete. Empty turns it off."
-                    error={invalid("webdav.read_only_user")}
+                    label={label(t("settings.webdav.user"), "webdav.read_only_user")}
+                    hint={t("settings.webdav.read_only.user_hint")}
+                    error={fieldError("webdav.read_only_user")}
                   >
                     <Input
                       id="dav-ro-user"
@@ -1349,37 +1407,38 @@ export function Settings() {
                   </Field>
                   <SecretField
                     id="dav-ro-password"
-                    label="Password"
+                    label={t("settings.webdav.password")}
+                    copyLabel={t("settings.webdav.password_copy")}
                     value={draft.webdav.read_only_password}
                     locked={locked("webdav.read_only_password")}
                     noAutofill
-                    error={invalid("webdav.read_only_password")}
+                    error={fieldError("webdav.read_only_password")}
                     onChange={(read_only_password) => patch("webdav", { read_only_password })}
                   />
                 </SettingsPanel>
-                <SettingsPanel title="Download links">
+                <SettingsPanel title={t("settings.webdav.links")}>
                   <SecretField
                     id="dav-download-key"
-                    label="Download key"
+                    label={t("settings.webdav.download_key")}
+                    copyLabel={t("settings.webdav.download_key_copy")}
                     value={draft.webdav.download_key}
                     locked={locked("webdav.download_key")}
                     generate
-                    reveal="webdav.download_key"
-                    hint="Lets /view links play without a login."
+                    reveal={{ path: "webdav.download_key", label: t("settings.webdav.download_key_reveal") }}
+                    hint={t("settings.webdav.download_key_hint")}
                     onChange={(download_key) => patch("webdav", { download_key })}
                   />
                 </SettingsPanel>
-                <SettingsPanel title="Playback">
+                <SettingsPanel title={t("settings.webdav.playback")}>
                   <Field
                     id="dav-idle-timeout"
                     layout="row"
-                    label={label(
-                      "Idle timeout (seconds)",
-                      "webdav.idle_timeout_seconds",
-                      "A player that stops reading a stream for this long is cut off, so the read closes and leaves Active Reads even while its connection stays open. 0 keeps streams open until the player disconnects.",
-                    )}
-                    hint="Applies to every newly opened stream; already open streams keep running."
-                    error={invalid("webdav.idle_timeout_seconds")}
+                    label={label(t("settings.webdav.idle_timeout"), "webdav.idle_timeout_seconds", {
+                      about: t("settings.webdav.idle_timeout_about"),
+                      text: t("settings.webdav.idle_timeout_tip"),
+                    })}
+                    hint={t("settings.webdav.idle_timeout_hint")}
+                    error={fieldError("webdav.idle_timeout_seconds")}
                   >
                     <Input
                       id="dav-idle-timeout"
@@ -1394,23 +1453,24 @@ export function Settings() {
                     />
                   </Field>
                 </SettingsPanel>
-                <SettingsPanel title="Remote rclone mount">
+                <SettingsPanel title={t("settings.webdav.rclone")}>
                   <Toggle
                     id="rclone-rc-enabled"
-                    label={label("Notify rclone of directory changes", "rclone_rc.enabled")}
-                    hint="For an external WebDAV mount when the built-in FUSE mount is not available. Takes effect after a restart."
+                    label={label(t("settings.webdav.rclone_notify"), "rclone_rc.enabled")}
+                    hint={t("settings.webdav.rclone_notify_hint")}
                     disabled={locked("rclone_rc.enabled")}
                     checked={draft.rclone_rc.enabled}
                     onChange={(enabled) => patch("rclone_rc", { enabled })}
                   />
                   {/* Saving checks the URL even when off, so a rejected one stays editable. */}
                   {(draft.rclone_rc.enabled || rejected("rclone_rc.url")) && (
-                    <Field id="rclone-rc-url" label={label("RC URL", "rclone_rc.url")} error={invalid("rclone_rc.url")}>
+                    <Field id="rclone-rc-url" label={label(t("settings.webdav.rc_url"), "rclone_rc.url")} error={fieldError("rclone_rc.url")}>
                       <Input
                         id="rclone-rc-url"
                         type="url"
                         required={draft.rclone_rc.enabled}
                         autoComplete="off"
+                        // An example address. i18next-instrument-ignore-next-line
                         placeholder="https://rclone.example:5572/"
                         disabled={locked("rclone_rc.url")}
                         value={draft.rclone_rc.url}
@@ -1420,17 +1480,18 @@ export function Settings() {
                   )}
                   {draft.rclone_rc.enabled && (
                     <>
-                      <Field id="rclone-rc-fs" layout="row" label={label("VFS name (optional)", "rclone_rc.fs")} error={invalid("rclone_rc.fs")}>
+                      <Field id="rclone-rc-fs" layout="row" label={label(t("settings.webdav.rc_fs"), "rclone_rc.fs")} error={fieldError("rclone_rc.fs")}>
                         <Input
                           id="rclone-rc-fs"
                           autoComplete="off"
+                          // An example rclone remote name. i18next-instrument-ignore-next-line
                           placeholder="library:"
                           disabled={locked("rclone_rc.fs")}
                           value={draft.rclone_rc.fs}
                           onChange={(e) => patch("rclone_rc", { fs: e.target.value })}
                         />
                       </Field>
-                      <Field id="rclone-rc-user" layout="row" label={label("RC username", "rclone_rc.user")} error={invalid("rclone_rc.user")}>
+                      <Field id="rclone-rc-user" layout="row" label={label(t("settings.webdav.rc_user"), "rclone_rc.user")} error={fieldError("rclone_rc.user")}>
                         <Input
                           id="rclone-rc-user"
                           autoComplete="off"
@@ -1441,15 +1502,16 @@ export function Settings() {
                       </Field>
                       <SecretField
                         id="rclone-rc-password"
-                        label="RC password"
+                        label={t("settings.webdav.rc_password")}
+                        copyLabel={t("settings.webdav.rc_password_copy")}
                         value={draft.rclone_rc.password}
                         locked={locked("rclone_rc.password")}
                         noAutofill
-                        error={invalid("rclone_rc.password")}
+                        error={fieldError("rclone_rc.password")}
                         action={
                           draft.rclone_rc.password === MASK && (
                             <Button type="button" variant="outline" onClick={() => patch("rclone_rc", { password: "" })}>
-                              Clear saved password
+                              {t("settings.webdav.clear_password")}
                             </Button>
                           )
                         }
@@ -1468,25 +1530,33 @@ export function Settings() {
                     <div className="space-y-0.5">
                       <Status tone={!status.mount.enabled ? "muted" : status.mount.mounted ? "success" : "warning"}>
                         <span className="font-medium">
-                          {!status.mount.enabled ? "Built-in FUSE mount off" : status.mount.mounted ? "Mounted" : "Not mounted"}
+                          {!status.mount.enabled
+                            ? t("settings.mount.status_off")
+                            : status.mount.mounted
+                              ? t("settings.mount.status_mounted")
+                              : t("settings.mount.status_unmounted")}
                         </span>
                       </Status>
-                      {status.mount.reason && <p className="text-muted-foreground text-xs">{status.mount.reason}</p>}
+                      {status.mount.reason && (
+                        <p lang="en" className="text-muted-foreground text-xs">
+                          {status.mount.reason}
+                        </p>
+                      )}
                     </div>
                   )}
                   <Toggle
                     id="mount-fuse"
-                    label={label("Built-in FUSE mount", "mount.fuse")}
-                    hint="Turn off if you do not use the built-in FUSE mount. Takes effect after a restart."
+                    label={label(t("settings.mount.fuse"), "mount.fuse")}
+                    hint={t("settings.mount.fuse_hint")}
                     disabled={locked("mount.fuse")}
                     checked={draft.mount.fuse}
                     onChange={(fuse) => patch("mount", { fuse })}
                   />
                   <Field
                     id="mount-dir"
-                    label={label("Directory", "mount.dir")}
-                    hint="An absolute path. Takes effect after a restart; symlinks in your library folders are rewritten then."
-                    error={invalid("mount.dir")}
+                    label={label(t("settings.mount.dir"), "mount.dir")}
+                    hint={t("settings.mount.dir_hint")}
+                    error={fieldError("mount.dir")}
                   >
                     <PreviewedInput
                       id="mount-dir"
@@ -1497,12 +1567,8 @@ export function Settings() {
                   </Field>
                   <Toggle
                     id="mount-epoch-times"
-                    label={label("Disable file timestamps", "mount.epoch_times")}
-                    hint={
-                      <>
-                        Every file shows a 1970 date. Turn on if your old rclone mount used <code>--no-modtime</code>, before your media server scans, so it does not re-read every file. Takes effect after a restart.
-                      </>
-                    }
+                    label={label(t("settings.mount.epoch"), "mount.epoch_times")}
+                    hint={<Trans i18nKey="settings.mount.epoch_hint" components={{ code: <code /> }} />}
                     disabled={locked("mount.epoch_times")}
                     checked={draft.mount.epoch_times}
                     onChange={(epoch_times) => patch("mount", { epoch_times })}
@@ -1528,53 +1594,57 @@ export function Settings() {
 
             {category.slug === "access" && (
               <Section category={category}>
-                <SettingsPanel title="Sign-in">
+                <SettingsPanel title={t("settings.access.sign_in")}>
                   <div className="space-y-3">
-                    <Label>{label("Require sign-in", "auth.mode")}</Label>
+                    <Label>{label(t("settings.access.mode.label"), "auth.mode")}</Label>
                     <OptionCards
-                      label="Require sign-in"
+                      label={t("settings.access.mode.label")}
                       value={draft.auth.mode}
                       disabled={locked("auth.mode")}
                       onChange={(mode) => patch("auth", { mode })}
                       options={[
-                        { value: "required", title: "Always", description: "Everyone signs in, wherever they connect from." },
+                        {
+                          value: "required",
+                          title: t("settings.access.mode.required"),
+                          description: t("settings.access.mode.required_description"),
+                        },
                         {
                           value: "local",
-                          title: "Except on the local network",
-                          description:
-                            "Anyone on your local network can change settings and reveal keys. A reverse proxy must set X-Forwarded-For, or every visitor counts as local.",
+                          title: t("settings.access.mode.local"),
+                          description: t("settings.access.mode.local_description"),
                         },
                         {
                           value: "disabled",
-                          title: "Never",
-                          description: "Anyone who can reach neodysk can change settings and reveal keys.",
+                          title: t("settings.access.mode.disabled"),
+                          description: t("settings.access.mode.disabled_description"),
                         },
                       ]}
                     />
                     {draft.auth.mode === "disabled" && (
                       <Alert>
                         <TriangleAlert className="text-warning-text" />
-                        <AlertDescription>Only use this behind your own authentication.</AlertDescription>
+                        <AlertDescription>{t("settings.access.mode.disabled_warning")}</AlertDescription>
                       </Alert>
                     )}
                   </div>
                   <Password />
                 </SettingsPanel>
                 {auth.data?.role === "admin" && (
-                  <SettingsPanel title="Users">
+                  <SettingsPanel title={t("settings.access.users.panel")}>
                     <UsersPanel />
                   </SettingsPanel>
                 )}
-                <SettingsPanel title="Single sign-on">
+                <SettingsPanel title={t("settings.access.sso.panel")}>
                   <Field
                     id="oidc-display-name"
-                    label={label("Display name", "auth.oidc.display_name")}
-                    hint="Shown on the sign-in page as Sign in with this name."
-                    error={invalid("auth.oidc.display_name")}
+                    label={label(t("settings.access.sso.display_name"), "auth.oidc.display_name")}
+                    hint={t("settings.access.sso.display_name_hint")}
+                    error={fieldError("auth.oidc.display_name")}
                   >
                     <Input
                       id="oidc-display-name"
                       autoComplete="off"
+                      // The default display name, an abbreviation. i18next-instrument-ignore-next-line
                       placeholder="SSO"
                       disabled={locked("auth.oidc.display_name")}
                       value={draft.auth.oidc.display_name}
@@ -1583,13 +1653,12 @@ export function Settings() {
                   </Field>
                   <Field
                     id="oidc-issuer"
-                    label={label(
-                      "Issuer URL",
-                      "auth.oidc.issuer",
-                      "Your identity provider’s issuer, exactly as it publishes it. Leave empty to turn SSO off.",
-                    )}
-                    hint="Such as https://auth.example.com/application/o/neodysk/ or https://keycloak.example.com/realms/media."
-                    error={invalid("auth.oidc.issuer")}
+                    label={label(t("settings.access.sso.issuer"), "auth.oidc.issuer", {
+                      about: t("settings.access.sso.issuer_about"),
+                      text: t("settings.access.sso.issuer_tip"),
+                    })}
+                    hint={t("settings.access.sso.issuer_hint")}
+                    error={fieldError("auth.oidc.issuer")}
                   >
                     <Input
                       id="oidc-issuer"
@@ -1600,7 +1669,7 @@ export function Settings() {
                       onChange={(e) => oidc({ issuer: e.target.value })}
                     />
                   </Field>
-                  <Field id="oidc-client-id" label={label("Client ID", "auth.oidc.client_id")} error={invalid("auth.oidc.client_id")}>
+                  <Field id="oidc-client-id" label={label(t("settings.access.sso.client_id"), "auth.oidc.client_id")} error={fieldError("auth.oidc.client_id")}>
                     <Input
                       id="oidc-client-id"
                       autoComplete="off"
@@ -1611,23 +1680,21 @@ export function Settings() {
                   </Field>
                   <SecretField
                     id="oidc-client-secret"
-                    label="Client secret"
+                    label={t("settings.access.sso.client_secret")}
+                    copyLabel={t("settings.access.sso.client_secret_copy")}
                     value={draft.auth.oidc.client_secret}
                     locked={locked("auth.oidc.client_secret")}
                     noAutofill
-                    error={invalid("auth.oidc.client_secret")}
+                    error={fieldError("auth.oidc.client_secret")}
                     onChange={(client_secret) => oidc({ client_secret })}
                   />
                   <Field
                     id="oidc-redirect-uri"
-                    label={label("Redirect URI", "auth.oidc.redirect_uri")}
+                    label={label(t("settings.access.sso.redirect_uri"), "auth.oidc.redirect_uri")}
                     hint={
-                      <>
-                        Register exactly this address at your identity provider. Empty uses <code>{callback}</code> when the server
-                        sees the same address; behind a TLS proxy, set the public URL or list the proxy under trusted proxies.
-                      </>
+                      <Trans i18nKey="settings.access.sso.redirect_uri_hint" values={{ callback }} components={{ code: <code /> }} />
                     }
-                    error={invalid("auth.oidc.redirect_uri")}
+                    error={fieldError("auth.oidc.redirect_uri")}
                   >
                     <Input
                       id="oidc-redirect-uri"
@@ -1639,10 +1706,11 @@ export function Settings() {
                       onChange={(e) => oidc({ redirect_uri: e.target.value })}
                     />
                   </Field>
-                  <Field id="oidc-scopes" label={label("Scopes", "auth.oidc.scopes")} error={invalid("auth.oidc.scopes")}>
+                  <Field id="oidc-scopes" label={label(t("settings.access.sso.scopes"), "auth.oidc.scopes")} error={fieldError("auth.oidc.scopes")}>
                     <Input
                       id="oidc-scopes"
                       className="font-mono"
+                      // OpenID scope names. i18next-instrument-ignore-next-line
                       placeholder="openid profile email"
                       disabled={locked("auth.oidc.scopes")}
                       value={draft.auth.oidc.scopes}
@@ -1651,9 +1719,9 @@ export function Settings() {
                   </Field>
                   <Field
                     id="oidc-username-claim"
-                    label={label("Username claim", "auth.oidc.username_claim")}
-                    hint="Falls back to preferred_username, email, then sub."
-                    error={invalid("auth.oidc.username_claim")}
+                    label={label(t("settings.access.sso.username_claim"), "auth.oidc.username_claim")}
+                    hint={t("settings.access.sso.username_claim_hint")}
+                    error={fieldError("auth.oidc.username_claim")}
                   >
                     <Input
                       id="oidc-username-claim"
@@ -1665,13 +1733,14 @@ export function Settings() {
                   </Field>
                   <Field
                     id="oidc-role-claim"
-                    label={label("Role claim", "auth.oidc.role_claim")}
-                    hint="ID-token claim that decides the role: a string or a list of strings. Empty signs everyone in read-only."
-                    error={invalid("auth.oidc.role_claim")}
+                    label={label(t("settings.access.sso.role_claim"), "auth.oidc.role_claim")}
+                    hint={t("settings.access.sso.role_claim_hint")}
+                    error={fieldError("auth.oidc.role_claim")}
                   >
                     <Input
                       id="oidc-role-claim"
                       className="font-mono"
+                      // The conventional claim name, a technical value. i18next-instrument-ignore-next-line
                       placeholder="roles"
                       disabled={locked("auth.oidc.role_claim")}
                       value={draft.auth.oidc.role_claim}
@@ -1680,9 +1749,9 @@ export function Settings() {
                   </Field>
                   <Field
                     id="oidc-admin-role"
-                    label={label("Admin role", "auth.oidc.admin_role")}
-                    hint="The role claim value that signs in as admin; any other value is read-only."
-                    error={invalid("auth.oidc.admin_role")}
+                    label={label(t("settings.access.sso.admin_role"), "auth.oidc.admin_role")}
+                    hint={t("settings.access.sso.admin_role_hint")}
+                    error={fieldError("auth.oidc.admin_role")}
                   >
                     <Input
                       id="oidc-admin-role"
@@ -1696,13 +1765,13 @@ export function Settings() {
                     <div className="space-y-2">
                       <Toggle
                         id="local-login"
-                        label={label("Password sign-in", "auth.local_login")}
+                        label={label(t("settings.access.local_login.label"), "auth.local_login")}
                         hint={
                           !ssoSaved
-                            ? "Always on while SSO is off."
+                            ? t("settings.access.local_login.sso_off")
                             : saved.auth.local_login && draft.auth.local_login && !proven
-                              ? "To turn this off, first sign in with SSO using the saved settings."
-                              : "Off: only SSO signs in. If your identity provider is down, set INFINIDYSK__AUTH__LOCAL_LOGIN=true and restart."
+                              ? t("settings.access.local_login.unproven")
+                              : t("settings.access.local_login.off")
                         }
                         checked={draft.auth.local_login || !ssoSaved}
                         disabled={
@@ -1714,27 +1783,23 @@ export function Settings() {
                     </div>
                   )}
                 </SettingsPanel>
-                <SettingsPanel title="Admin API">
+                <SettingsPanel title={t("settings.access.api.panel")}>
                   <SecretField
                     id="admin-key"
-                    label="API key"
+                    label={t("settings.access.api.key")}
+                    copyLabel={t("settings.access.api.key_copy")}
                     value={draft.auth.api_key}
                     locked={locked("auth.api_key")}
                     generate
-                    reveal="auth.api_key"
-                    hint="For scripts and scrapers calling the admin API."
+                    reveal={{ path: "auth.api_key", label: t("settings.access.api.key_reveal") }}
+                    hint={t("settings.access.api.key_hint")}
                     onChange={(api_key) => patch("auth", { api_key })}
                   />
                   <ApiReference browser={status?.api_docs} />
                   <Toggle
                     id="prometheus"
-                    label={label("Prometheus metrics", "metrics.prometheus")}
-                    hint={
-                      <>
-                        Serves <code>/metrics</code>. Scrapers send <code>Authorization: Bearer</code> with the admin API key; scripts
-                        can also use an <code>X-Api-Key</code> header.
-                      </>
-                    }
+                    label={label(t("settings.access.prometheus"), "metrics.prometheus")}
+                    hint={<Trans i18nKey="settings.access.prometheus_hint" components={{ code: <code /> }} />}
                     disabled={locked("metrics.prometheus")}
                     checked={draft.metrics.prometheus}
                     onChange={(prometheus) => patch("metrics", { prometheus })}
@@ -1748,19 +1813,19 @@ export function Settings() {
                 <SettingsPanel>
                   <Field
                     id="public-url"
-                    label={label(
-                      "Public URL",
-                      "network.public_url",
-                      "Used for Arr webhooks and in STRM playback links. When empty, webhooks use the address each Arr already uses for its SABnzbd client.",
-                    )}
-                    hint="The address Arrs and browsers use to reach neodysk, such as your HTTPS reverse-proxy address. STRM files need it set."
-                    error={invalid("network.public_url")}
+                    label={label(t("settings.network.public_url"), "network.public_url", {
+                      about: t("settings.network.public_url_about"),
+                      text: t("settings.network.public_url_tip"),
+                    })}
+                    hint={t("settings.network.public_url_hint")}
+                    error={fieldError("network.public_url")}
                   >
                     {saved.imports.strategy === "strm" ? (
                       <PreviewedInput
                         id="public-url"
                         saved={saved.network.public_url}
                         locked={locked("network.public_url")}
+                        // An example address. i18next-instrument-ignore-next-line
                         placeholder="https://neodysk.example.com"
                         onPreview={(public_url) => previewChange({ public_url })}
                       />
@@ -1769,6 +1834,7 @@ export function Settings() {
                         id="public-url"
                         type="url"
                         className="font-mono"
+                        // An example address. i18next-instrument-ignore-next-line
                         placeholder="https://neodysk.example.com"
                         pattern="https?://.+"
                         disabled={locked("network.public_url")}
@@ -1778,43 +1844,38 @@ export function Settings() {
                     )}
                   </Field>
                   <Field
-                    label={label(
-                      "Trusted proxies",
-                      "network.trusted_proxies",
-                      "The client it names is used for read history and local-network sign-in. Every local range is trusted by default; make sure your reverse proxy sets X-Forwarded-For.",
-                    )}
-                    hint={
-                      <>
-                        Proxies whose <code>X-Forwarded-For</code> header is believed. Addresses or CIDR ranges, such as{" "}
-                        <code>172.18.0.0/16</code>.
-                      </>
-                    }
-                    error={invalid("network.trusted_proxies")}
+                    label={label(t("settings.network.proxies"), "network.trusted_proxies", {
+                      about: t("settings.network.proxies_about"),
+                      text: t("settings.network.proxies_tip"),
+                    })}
+                    hint={<Trans i18nKey="settings.network.proxies_hint" components={{ code: <code /> }} />}
+                    error={fieldError("network.trusted_proxies")}
                   >
                     <TextList
                       value={draft.network.trusted_proxies}
                       locked={locked("network.trusted_proxies")}
                       onChange={(trusted_proxies) => patch("network", { trusted_proxies })}
-                      item={(n) => `Trusted proxy ${num(n)}`}
-                      remove={(n) => `Remove trusted proxy ${num(n)}`}
-                      add="Add proxy"
+                      item={(n) => t("settings.network.proxies_item", { index: n })}
+                      remove={(n) => t("settings.network.proxies_remove", { index: n })}
+                      add={t("settings.network.proxies_add")}
+                      // An address range is the same in every language. i18next-instrument-ignore-next-line
                       placeholder="172.18.0.0/16"
-                      empty="None. Clients are shown by the address that connected."
+                      empty={t("settings.network.proxies_empty")}
                     />
                   </Field>
                   <Field
                     id="proxy-socks5"
-                    label={label(
-                      "Outbound SOCKS5 proxy",
-                      "proxy.socks5",
-                      "All non-local outbound traffic — NNTP provider connections and HTTP (indexers, metadata resolvers, rclone RC) — is tunneled through this proxy, e.g. a Gluetun container on the same Docker network. DNS is resolved by the proxy and TLS stays end-to-end between client and server. Loopback addresses and single-label Docker service names always connect directly.",
-                    )}
-                    hint="socks5://host:port (socks5h:// is accepted and normalized); empty disables the proxy. Can also be pinned with INFINIDYSK__PROXY__SOCKS5. Applies to new connections after saving."
-                    error={invalid("proxy.socks5")}
+                    label={label(t("settings.network.socks5"), "proxy.socks5", {
+                      about: t("settings.network.socks5_about"),
+                      text: t("settings.network.socks5_tip"),
+                    })}
+                    hint={t("settings.network.socks5_hint")}
+                    error={fieldError("proxy.socks5")}
                   >
                     <Input
                       id="proxy-socks5"
                       className="font-mono"
+                      // An example address, the same in every language. i18next-instrument-ignore-next-line
                       placeholder="socks5://gluetun:1080"
                       disabled={locked("proxy.socks5")}
                       value={draft.proxy.socks5}
@@ -1823,17 +1884,17 @@ export function Settings() {
                   </Field>
                   <Field
                     id="proxy-socks5-bypass"
-                    label={label(
-                      "Proxy bypass",
-                      "proxy.socks5_bypass",
-                      "Hosts that always connect directly: host names (also covering their subdomains), domain suffixes (.lan or *.lan), IP addresses, CIDR ranges, or * for everything.",
-                    )}
-                    hint="Comma-separated list. Can also be pinned with INFINIDYSK__PROXY__SOCKS5_BYPASS."
-                    error={invalid("proxy.socks5_bypass")}
+                    label={label(t("settings.network.socks5_bypass"), "proxy.socks5_bypass", {
+                      about: t("settings.network.socks5_bypass_about"),
+                      text: t("settings.network.socks5_bypass_tip"),
+                    })}
+                    hint={t("settings.network.socks5_bypass_hint")}
+                    error={fieldError("proxy.socks5_bypass")}
                   >
                     <Input
                       id="proxy-socks5-bypass"
                       className="font-mono"
+                      // Example hosts, the same in every language. i18next-instrument-ignore-next-line
                       placeholder="umbrel.internal, news.eweka.nl, .lan, 192.168.0.0/16"
                       disabled={locked("proxy.socks5_bypass")}
                       value={draft.proxy.socks5_bypass}
@@ -1842,12 +1903,11 @@ export function Settings() {
                   </Field>
                   <Toggle
                     id="fetch-allow-private"
-                    label={label(
-                      "Fetch NZBs from local addresses",
-                      "network.fetch_allow_private",
-                      "Lets the SABnzbd-compatible addurl and the admin queue-from-URL download NZB files from loopback, LAN and other private addresses, for example a local indexer proxy. Off by default, so an API key cannot make the server fetch internal services. Link-local and cloud-metadata addresses such as 169.254.169.254 stay blocked either way. Can also be pinned with INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE.",
-                    )}
-                    hint="Turn on when the NZB URL host is local, e.g. http://prowlarr:9696 or http://localhost:8080."
+                    label={label(t("settings.network.fetch_allow_private"), "network.fetch_allow_private", {
+                      about: t("settings.network.fetch_allow_private_about"),
+                      text: t("settings.network.fetch_allow_private_tip"),
+                    })}
+                    hint={t("settings.network.fetch_allow_private_hint")}
                     disabled={locked("network.fetch_allow_private")}
                     checked={draft.network.fetch_allow_private}
                     onChange={(on) => patch("network", { fetch_allow_private: on })}
@@ -1861,7 +1921,7 @@ export function Settings() {
       <PreviewDialog request={preview} onClose={() => setPreview(null)} />
       <DiscardDialog
         open={blocker.state === "blocked"}
-        description={`Your unsaved changes to ${category.title} will be lost.`}
+        description={t(categoryDiscards[category.slug])}
         onKeep={() => blocker.reset?.()}
         onDiscard={() => {
           reset(view.settings);
@@ -1875,10 +1935,15 @@ export function Settings() {
           {save.isError || (refused && dirty) ? (
             <p role="alert" className="text-destructive mr-auto flex items-start gap-2">
               <CircleAlert className="mt-0.5 size-4 shrink-0" />
-              {save.isError ? save.error.message : `Save or discard your changes first, then ${previewTitle(refused!).toLowerCase()}.`}
+              {save.isError ? (
+                // The server writes this reason, so it stays English on a translated page.
+                <span lang="en">{save.error.message}</span>
+              ) : (
+                t(refusedMessages[previewKind(refused!)])
+              )}
             </p>
           ) : (
-            <span className="text-muted-foreground mr-auto">You have unsaved changes.</span>
+            <span className="text-muted-foreground mr-auto">{t("settings.save.unsaved")}</span>
           )}
           <Button
             type="button"
@@ -1889,11 +1954,11 @@ export function Settings() {
               save.reset();
             }}
           >
-            Discard
+            {t("settings.save.discard")}
           </Button>
           <Button form="settings" disabled={!dirty || save.isPending}>
             {save.isPending && <Loader2 className="animate-spin" />}
-            {save.isPending ? "Saving changes…" : "Save changes"}
+            {save.isPending ? t("settings.save.saving") : t("settings.save.save")}
           </Button>
         </div>
       )}
@@ -1902,6 +1967,7 @@ export function Settings() {
 }
 
 function Password() {
+  const { t } = useTranslation();
   const client = useQueryClient();
   const auth = useAuth();
   const [open, setOpen] = useState(false);
@@ -1911,7 +1977,7 @@ function Password() {
     mutationFn: () => body(api.PUT("/api/v1/auth/password", { body: { current_password: current, password } })),
     onSuccess: () => {
       close();
-      toast.success("Password changed");
+      toast.success(t("settings.access.password.changed"));
       void client.invalidateQueries({ queryKey: ["auth"] });
     },
   });
@@ -1925,20 +1991,18 @@ function Password() {
   if (!auth.data?.account) {
     return (
       <p className="text-muted-foreground text-xs">
-        {auth.data?.sso
-          ? "No admin account; sign-in uses SSO. If your identity provider is down, set INFINIDYSK__AUTH__MODE=local and restart, then open neodysk from your local network."
-          : "No admin account exists yet. When sign-in is required, the next visit asks you to create one."}
+        {auth.data?.sso ? t("settings.access.password.no_account_sso") : t("settings.access.password.no_account")}
       </p>
     );
   }
   return (
     <div className="flex items-start justify-between gap-4">
       <div>
-        <p className="text-sm font-medium">Password</p>
-        <p className="text-muted-foreground mt-1 text-xs">Changing it signs out every other password session.</p>
+        <p className="text-sm font-medium">{t("settings.access.password.label")}</p>
+        <p className="text-muted-foreground mt-1 text-xs">{t("settings.access.password.hint")}</p>
       </div>
       <Button type="button" variant="outline" onClick={() => setOpen(true)}>
-        Change password
+        {t("settings.access.password.change")}
       </Button>
       <Dialog open={open} onOpenChange={(next) => !next && guard.requestClose()}>
         <DialogContent>
@@ -1952,10 +2016,10 @@ function Password() {
             }}
           >
             <DialogHeader>
-              <DialogTitle>Change password</DialogTitle>
-              <DialogDescription>Every other session is signed out.</DialogDescription>
+              <DialogTitle>{t("settings.access.password.change")}</DialogTitle>
+              <DialogDescription>{t("settings.access.password.dialog_description")}</DialogDescription>
             </DialogHeader>
-            <Field id="current-password" label="Current password">
+            <Field id="current-password" label={t("settings.access.password.current")}>
               <Input
                 id="current-password"
                 type="password"
@@ -1965,7 +2029,7 @@ function Password() {
                 onChange={(e) => setCurrent(e.target.value)}
               />
             </Field>
-            <Field id="new-password" label="New password" hint="At least 8 characters.">
+            <Field id="new-password" label={t("settings.access.password.new")} hint={t("settings.access.password.new_hint")}>
               <Input
                 id="new-password"
                 type="password"
@@ -1979,11 +2043,11 @@ function Password() {
             {change.isError && <Failure error={change.error} />}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={guard.requestClose}>
-                Cancel
+                {t("common.cancel")}
               </Button>
               <Button disabled={change.isPending}>
                 {change.isPending && <Loader2 className="animate-spin" />}
-                Change password
+                {t("settings.access.password.change")}
               </Button>
             </DialogFooter>
           </form>
@@ -1993,9 +2057,9 @@ function Password() {
     </div>
   );
 }
-
 /** The sign-in accounts and their roles. Admin-only: read-only accounts cannot list or change users. */
 function UsersPanel() {
+  const { t } = useTranslation();
   const client = useQueryClient();
   const users = useQuery({
     queryKey: ["auth", "users"],
@@ -2009,7 +2073,7 @@ function UsersPanel() {
     onSuccess: () => {
       setUsername("");
       setPassword("");
-      toast.success("Read-only account created");
+      toast.success(t("settings.access.users.created"));
       invalidate();
     },
   });
@@ -2017,7 +2081,7 @@ function UsersPanel() {
     mutationFn: (name: string) =>
       body(api.DELETE("/api/v1/auth/users/{username}", { params: { path: { username: name } } })),
     onSuccess: () => {
-      toast.success("Account deleted; its sessions end");
+      toast.success(t("settings.access.users.deleted"));
       invalidate();
     },
   });
@@ -2030,16 +2094,18 @@ function UsersPanel() {
           {users.data.map((u) => (
             <li key={u.username} className="flex items-center gap-3 py-2">
               <span className="min-w-0 flex-1 truncate font-mono text-sm">{u.username}</span>
-              <Badge variant={u.role === "admin" ? "default" : "secondary"}>{u.role === "admin" ? "Admin" : "Read-only"}</Badge>
+              <Badge variant={u.role === "admin" ? "default" : "secondary"}>
+                {u.role === "admin" ? t("settings.access.users.role_admin") : t("settings.access.users.role_read_only")}
+              </Badge>
               {u.role !== "admin" && (
                 <ConfirmButton
-                  label={`Delete ${u.username}`}
+                  label={t("settings.access.users.delete", { name: u.username })}
                   icon={<Trash2 />}
                   variant="destructive"
                   size="icon-sm"
-                  title={`Delete ${u.username}?`}
-                  message="Its sessions end immediately; it cannot be undone."
-                  confirm="Delete"
+                  title={t("settings.access.users.delete_title", { name: u.username })}
+                  message={t("settings.access.users.delete_message")}
+                  confirm={t("settings.access.users.delete_confirm")}
                   onConfirm={() => remove.mutate(u.username)}
                 />
               )}
@@ -2055,17 +2121,21 @@ function UsersPanel() {
           add.mutate();
         }}
       >
-        <Field id="new-user-name" label="New read-only user">
+        <Field id="new-user-name" label={t("settings.access.users.new")}>
           <Input
             id="new-user-name"
             autoComplete="off"
             required
-            placeholder="Username"
+            placeholder={t("settings.access.users.username")}
             value={username}
             onChange={(e) => setUsername(e.target.value)}
           />
         </Field>
-        <Field id="new-user-password" label="Password" hint="At least 8 characters.">
+        <Field
+          id="new-user-password"
+          label={t("settings.access.users.password")}
+          hint={t("settings.access.password.new_hint")}
+        >
           <Input
             id="new-user-password"
             type="password"
@@ -2079,14 +2149,12 @@ function UsersPanel() {
         <div className="flex items-end">
           <Button type="submit" variant="outline" disabled={add.isPending}>
             {add.isPending ? <Loader2 className="animate-spin" /> : <Plus />}
-            Add read-only user
+            {t("settings.access.users.add")}
           </Button>
         </div>
       </form>
       {(add.isError || remove.isError) && <Failure error={(add.error ?? remove.error) as Error} />}
-      <p className="text-muted-foreground text-xs">
-        Read-only accounts browse the UI and stream over WebDAV, but cannot change settings, the queue, health or users.
-      </p>
+      <p className="text-muted-foreground text-xs">{t("settings.access.users.hint")}</p>
     </div>
   );
 }
