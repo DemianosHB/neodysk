@@ -298,6 +298,7 @@
       "blocked": "Das automatische Kopieren wurde vom Browser blockiert",
       "manual": "Text kopieren"
     },
+    "delivery_play": "Wiedergabe",
     "disabled": "Deaktiviert",
     "discard": {
       "confirm": "Änderungen verwerfen",
@@ -3183,7 +3184,6 @@
       "attempts": "Anbieter-Versuche",
       "closed": "geschlossen",
       "delivery": "Zugriff",
-      "delivery_play": "Wiedergabe",
       "details": "Sitzungsdetails",
       "empty_body": "Öffne eine Datei über den Mount, WebDAV oder einen Player, um sie hier zu sehen.",
       "empty_title": "Noch keine Sitzungen",

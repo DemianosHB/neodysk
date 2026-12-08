@@ -23,6 +23,7 @@ import { Link, useSearchParams } from "react-router";
 import { api, body, HttpError, type Schemas } from "../api/client";
 import { ago, bytes, date, fixed, num, stamp, time } from "../format";
 import type { MessageKey } from "../i18n";
+import { deliveryLabel } from "../lib/delivery";
 import { jobTitles } from "../maintenance";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -725,8 +726,6 @@ function Sessions() {
     queryFn: () => getJson<SessionDto>(`/api/v1/sessions/${open}`),
     enabled: open != null,
   });
-  const delivery = (d: SessionDto["delivery"]) =>
-    d === "play" ? t("system.sessions.delivery_play") : d === "webdav" ? "WebDAV" : "FUSE";
   return (
     <section className="mb-6">
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -768,7 +767,7 @@ function Sessions() {
                       </div>
                     </TableCell>
                     <TableCell className="hidden sm:table-cell">
-                      <Badge variant="outline">{delivery(s.delivery)}</Badge>
+                      <Badge variant="outline">{deliveryLabel(t, s.delivery)}</Badge>
                     </TableCell>
                     <TableCell className="hidden text-right tabular-nums md:table-cell">
                       {bytes(s.served)}
