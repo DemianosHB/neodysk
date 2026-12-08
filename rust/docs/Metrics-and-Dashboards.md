@@ -52,7 +52,7 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 | Series | Type | Labels | Meaning |
 |---|---|---|---|
 | `infinidysk_segment_requests_total` | counter | `outcome` (`hit`, `miss`, `hedge`, `failover`, `repair`) | Segments by how they were served: cache hit, provider fetch (hedged ones included), hedge race started, failover that served (a won hedge or a later provider after a miss), local repair |
-| `infinidysk_hedge_failovers_total` | counter | `result` (`started`, `won`) | Hedge races started, and how many beat the original fetch. Races of the segment being read and of stalled segments further ahead in the read-ahead window both count |
+| `infinidysk_hedge_failovers_total` | counter | `result` (`started`, `won`) | Hedge races started, and how many beat the original fetch. Races of the segment being read (no reply yet, or a body that went silent mid-article) and of stalled segments further ahead in the read-ahead window all count |
 | `infinidysk_cache_hits_total` | counter | `tier` (`memory`, `disk`, `shared`) | Segments served from a cache tier without a provider request of their own |
 | `infinidysk_cache_misses_total` | counter | — | Segments fetched from providers |
 | `infinidysk_cache_bytes_served_total` | counter | — | Bytes served from the cache |

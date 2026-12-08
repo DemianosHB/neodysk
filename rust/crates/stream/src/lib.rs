@@ -44,6 +44,9 @@ const MIN_PREWARM_BYTES: u64 = 8 * 1024 * 1024;
 /// or sooner while it still waits for a response and the preferred provider has room.
 const HEDGE_FACTOR: u32 = 2;
 const MIN_HEDGE_DELAY: Duration = Duration::from_millis(500);
+/// Shortest silence that makes a body transfer hedgeable. A live provider sends a
+/// body in small, steady reads; a longer gap is a lost connection or a stuck provider.
+const MIN_TRANSFER_STALL: Duration = Duration::from_secs(1);
 /// How long a cold window's head gets to deliver its first byte before it is raced.
 const COLD_RACE_DELAY: Duration = Duration::from_millis(250);
 /// How long a read-ahead fetch may wait on its provider connection without a reply
@@ -1395,13 +1398,10 @@ impl SegmentReader {
         head.waited = true;
         let started = head.started;
         let hedged = head.hedged;
-        let waiting_for_response = head
-            .wait
-            .as_ref()
-            .is_some_and(|wait| matches!(wait.view().stage, Stage::Pipeline | Stage::Reply));
+        let view = head.wait.as_ref().map(|wait| wait.view());
         // The provider the head fetch is on, when it has connected to one: the cold
         // window's race waits for it, so it races a body already on a connection.
-        let stuck = head.wait.as_ref().and_then(|wait| wait.view().provider);
+        let stuck = view.and_then(|view| view.provider);
         // Bytes of the streamed body so far; the cold window's race stops at the first.
         let received = head.partial.as_ref().map_or(usize::MAX, Partial::received);
         if let Poll::Ready(result) = Pin::new(&mut head.task).poll(cx) {
@@ -1453,7 +1453,15 @@ impl SegmentReader {
         }
         let size = u32::try_from(self.seg_size(self.head)).unwrap_or(u32::MAX);
         let can_hedge = self.client.can_hedge(size);
-        let due = started + self.hedge_delay();
+        let hedge_delay = self.hedge_delay();
+        let due = started + hedge_delay;
+        // No reply yet, or a body that stopped arriving: either way the provider, not the
+        // link, holds it up, so spare capacity elsewhere may win.
+        let held_up = view.is_some_and(|view| match view.stage {
+            Stage::Pipeline | Stage::Reply => true,
+            Stage::Transfer => view.quiet >= hedge_delay.max(MIN_TRANSFER_STALL),
+            _ => false,
+        });
         // With nothing behind the head (end of file) there is no later arrival to wait for.
         let later =
             self.pending.len() == 1 || self.pending.iter().skip(1).any(|f| f.task.is_finished());
@@ -1465,8 +1473,7 @@ impl SegmentReader {
             && received == 0
             && now >= started + COLD_RACE_DELAY;
         if !racing
-            && ((now >= due && (later || (waiting_for_response && can_hedge)))
-                || (cold_race && can_hedge))
+            && ((now >= due && (later || (held_up && can_hedge))) || (cold_race && can_hedge))
         {
             self.cold = None;
             self.spawn_hedge(0);
