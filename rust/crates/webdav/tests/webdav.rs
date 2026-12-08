@@ -953,12 +953,12 @@ async fn embedded_subtitles_are_listed_and_streamed_as_virtual_files() {
     assert!(!xml.contains("a.de.srt"), "{xml}");
 }
 
-/// A GET of a virtual subtitle file answers before the first cue exists: the parent MKV is
+/// A GET of a virtual subtitle file answers before its first cue exists: the parent MKV is
 /// demuxed lazily, so the headers must not wait for the demuxer to reach a subtitle block.
 #[tokio::test]
 async fn a_virtual_subtitle_answers_before_its_first_cue_is_demuxed() {
-    // The first subtitle block sits six articles into the parent, so holding that article
-    // holds the whole cue back while the response has long started.
+    // The first subtitle block sits six articles into the parent, so delaying that article
+    // keeps the whole cue back while the response has long started.
     let padding = 6 * ARTICLE;
     let data = sample_mkv_padded(padding);
     let (server, app, file, _, vfs, dav) = setup(&data).await;
@@ -977,10 +977,11 @@ async fn a_virtual_subtitle_answers_before_its_first_cue_is_demuxed() {
     )
     .await
     .unwrap();
-    let (arrived, release) = server.hold_article(&format!("a-{}@loopback", padding / ARTICLE));
+    let cue = format!("a-{}@loopback", padding / ARTICLE);
+    server.stall_article(&cue, 8, Duration::from_secs(3));
 
     let r = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(1),
         send(
             &app,
             "GET",
@@ -990,7 +991,7 @@ async fn a_virtual_subtitle_answers_before_its_first_cue_is_demuxed() {
         ),
     )
     .await
-    .expect("the headers arrive while the first cue is still demuxing");
+    .expect("the headers arrive while the first cue is still on its way");
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(
         r.headers()["content-type"].to_str().unwrap(),
@@ -1009,18 +1010,17 @@ async fn a_virtual_subtitle_answers_before_its_first_cue_is_demuxed() {
             .is_err(),
         "nothing to serve before the first cue arrives"
     );
-    tokio::time::timeout(Duration::from_secs(5), arrived)
-        .await
-        .expect("the read reaches the article that carries the first cue")
-        .unwrap();
+    assert!(
+        server.stalled(&cue) > 0,
+        "the read asked for the article that carries the first cue"
+    );
     assert_eq!(
         vfs.sessions().open().len(),
         1,
         "waiting for the first cue is not client idleness"
     );
 
-    release.send(()).unwrap();
-    let rest = tokio::time::timeout(Duration::from_secs(5), body.collect())
+    let rest = tokio::time::timeout(Duration::from_secs(10), body.collect())
         .await
         .expect("the subtitle completes once its cue is served")
         .unwrap()
