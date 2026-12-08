@@ -2179,6 +2179,8 @@
       "prometheus_hint": "Stellt <code>/metrics</code> bereit. Scraper senden <code>Authorization: Bearer</code> mit dem Admin-API-Schlüssel; Skripte können auch einen <code>X-Api-Key</code>-Header verwenden.",
       "sign_in": "Anmeldung",
       "sso": {
+        "admin_role": "Admin-Rolle",
+        "admin_role_hint": "Der Wert im Rollen-Claim, der als Admin anmeldet; jeder andere Wert ist schreibgeschützt.",
         "client_id": "Client-ID",
         "client_secret": "Client-Geheimnis",
         "client_secret_copy": "Client-Geheimnis kopieren",
@@ -2191,9 +2193,27 @@
         "panel": "Single Sign-On",
         "redirect_uri": "Redirect-URI",
         "redirect_uri_hint": "Trage genau diese Adresse bei deinem Identitätsanbieter ein. Bleibt das Feld leer, wird <code>{{callback}}</code> verwendet, wenn der Server dieselbe Adresse sieht; hinter einem TLS-Proxy setze die öffentliche URL oder trage den Proxy unter „Vertrauenswürdige Proxys“ ein.",
+        "role_claim": "Claim für die Rolle",
+        "role_claim_hint": "Claim im ID-Token, der die Rolle bestimmt: ein String oder eine Liste von Strings. Leer meldet alle schreibgeschützt an.",
         "scopes": "Scopes",
         "username_claim": "Claim für den Benutzernamen",
         "username_claim_hint": "Ersatzweise werden preferred_username, email und dann sub verwendet."
+      },
+      "users": {
+        "add": "Schreibgeschützten Benutzer hinzufügen",
+        "created": "Schreibgeschütztes Konto erstellt",
+        "delete": "{{name}} löschen",
+        "delete_confirm": "Löschen",
+        "delete_message": "Seine Sitzungen enden sofort; das lässt sich nicht rückgängig machen.",
+        "delete_title": "{{name}} löschen?",
+        "deleted": "Konto gelöscht; seine Sitzungen enden",
+        "hint": "Schreibgeschützte Konten durchsuchen die Oberfläche und streamen über WebDAV, können aber weder Einstellungen noch Warteschlange, Integrität oder Benutzer ändern.",
+        "new": "Neuer schreibgeschützter Benutzer",
+        "panel": "Benutzer",
+        "password": "Passwort",
+        "role_admin": "Admin",
+        "role_read_only": "Schreibgeschützt",
+        "username": "Benutzername"
       }
     },
     "address": {
@@ -2231,6 +2251,11 @@
         "discard": "Deine ungespeicherten Änderungen unter Experimente gehen verloren.",
         "title": "Experimente"
       },
+      "grab": {
+        "description": "Auf den nächsten Kandidaten wechseln, wenn der gewählte während der Wiedergabe stockt",
+        "discard": "Deine ungespeicherten Änderungen unter Stall-Failover gehen verloren.",
+        "title": "Stall-Failover"
+      },
       "health": {
         "description": "Prüfung, ob importierte Dateien bei deinen Anbietern noch vollständig sind, und was passiert, wenn nicht",
         "discard": "Deine ungespeicherten Änderungen unter Integritätsüberwachung gehen verloren.",
@@ -2240,6 +2265,11 @@
         "description": "Wie NZBs in der Warteschlange geprüft und an deine Arrs übergeben werden",
         "discard": "Deine ungespeicherten Änderungen unter Importe gehen verloren.",
         "title": "Importe"
+      },
+      "indexers": {
+        "description": "Newznab- und Prowlarr-Indexer für Suche und Profile",
+        "discard": "Deine ungespeicherten Änderungen unter Indexer gehen verloren.",
+        "title": "Indexer"
       },
       "library": {
         "description": "Wie importierte Dateien zu deinem Medienserver gelangen und in welchen Bibliotheksordnern sie landen",
@@ -2257,19 +2287,64 @@
         "title": "Mount"
       },
       "network": {
-        "description": "Wie Arrs und Browser neodysk erreichen, wie es Clients hinter einem Reverse-Proxy erkennt und ob es nach neuen Versionen sucht",
+        "description": "Wie Arrs und Browser neodysk erreichen und wie es Clients hinter einem Reverse-Proxy erkennt",
         "discard": "Deine ungespeicherten Änderungen unter Netzwerk gehen verloren.",
         "title": "Netzwerk"
+      },
+      "notifications": {
+        "description": "Ausgehende Webhooks (Gotify, ntfy oder beliebiger JSON-Empfänger) für Integritäts-, Reparatur-, Watchtower- und Import-Ereignisse",
+        "discard": "Deine ungespeicherten Änderungen unter Benachrichtigungen gehen verloren.",
+        "title": "Benachrichtigungen"
       },
       "performance": {
         "description": "Vorauslesen, Caching und Download-Geschwindigkeit",
         "discard": "Deine ungespeicherten Änderungen unter Leistung gehen verloren.",
         "title": "Leistung"
       },
+      "play": {
+        "description": "Kandidatenauswahl, Prüfung und Umgang mit Stockungen während der Wiedergabe",
+        "discard": "Deine ungespeicherten Änderungen unter Wiedergabe gehen verloren.",
+        "title": "Wiedergabe"
+      },
+      "preflight": {
+        "description": "Prüfung von Kandidaten im Hintergrund vor der Wiedergabe",
+        "discard": "Deine ungespeicherten Änderungen unter Vorabprüfung gehen verloren.",
+        "title": "Vorabprüfung"
+      },
+      "profiles": {
+        "description": "Token-adressierbare Suchprofile, bereitgestellt als Stremio- und Newznab-Adapter",
+        "discard": "Deine ungespeicherten Änderungen unter Profile gehen verloren.",
+        "title": "Profile"
+      },
       "providers": {
         "description": "Usenet-Server für Importe, Integritätsprüfungen und Wiedergabe",
         "discard": "Deine ungespeicherten Änderungen unter Anbieter gehen verloren.",
         "title": "Anbieter"
+      },
+      "prowlarr": {
+        "description": "Indexer per Pull aus einem Prowlarr-Server übernehmen",
+        "discard": "Deine ungespeicherten Änderungen unter Prowlarr gehen verloren.",
+        "title": "Prowlarr"
+      },
+      "repair": {
+        "description": "Reparaturfenster per Vorauslesen für aktive Streams; PAR2 selbst bleibt ein Experiment",
+        "discard": "Deine ungespeicherten Änderungen unter Reparaturen gehen verloren.",
+        "title": "Reparaturen"
+      },
+      "search": {
+        "description": "Ausschlussmuster und User-Agents für NZB-Abruf und Indexer-Suche",
+        "discard": "Deine ungespeicherten Änderungen unter Suche gehen verloren.",
+        "title": "Suche"
+      },
+      "warden": {
+        "description": "Liste toter Releases aus entfernten Quellen; tote Releases werden aus den Ergebnissen ausgeblendet",
+        "discard": "Deine ungespeicherten Änderungen unter Warden gehen verloren.",
+        "title": "Warden"
+      },
+      "watchtower": {
+        "description": "Automatische Grabs: Listenquellen, Expander, Auflösen und Frischhalten",
+        "discard": "Deine ungespeicherten Änderungen unter Watchtower gehen verloren.",
+        "title": "Watchtower"
       },
       "webdav": {
         "description": "Zugangsdaten für Medienserver und andere WebDAV-Clients",
@@ -2306,6 +2381,7 @@
     },
     "group": {
       "automation": "Automatisierung",
+      "extras": "Extras",
       "platform": "Plattform",
       "system": "System"
     },
@@ -2444,6 +2520,10 @@
       "category": "Einstellungsbereich"
     },
     "network": {
+      "fetch_allow_private": "NZBs von lokalen Adressen laden",
+      "fetch_allow_private_about": "Über NZBs von lokalen Adressen laden",
+      "fetch_allow_private_hint": "Einschalten, wenn der Host der NZB-Adresse lokal ist, z. B. http://prowlarr:9696 oder http://localhost:8080.",
+      "fetch_allow_private_tip": "Erlaubt dem SABnzbd-kompatiblen addurl und dem Admin-Abruf per URL, NZB-Dateien von Loopback-, LAN- und anderen privaten Adressen zu laden, etwa von einem lokalen Indexer-Proxy. Standardmäßig aus, damit ein API-Schlüssel den Server nicht interne Dienste abrufen lassen kann. Link-Local- und Cloud-Metadaten-Adressen wie 169.254.169.254 bleiben in jedem Fall gesperrt. Lässt sich auch mit INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE festlegen.",
       "proxies": "Vertrauenswürdige Proxys",
       "proxies_about": "Info zu vertrauenswürdigen Proxys",
       "proxies_add": "Proxy hinzufügen",
@@ -2456,6 +2536,14 @@
       "public_url_about": "Info zu öffentlicher URL",
       "public_url_hint": "Die Adresse, über die Arrs und Browser neodysk erreichen, etwa die HTTPS-Adresse deines Reverse-Proxys. STRM-Dateien brauchen sie.",
       "public_url_tip": "Wird für Arr-Webhooks und in STRM-Wiedergabelinks verwendet. Wenn leer, nutzen Webhooks die Adresse, die jedes Arr bereits für seinen SABnzbd-Client verwendet.",
+      "socks5": "Ausgehender SOCKS5-Proxy",
+      "socks5_about": "Über ausgehenden SOCKS5-Proxy",
+      "socks5_bypass": "Proxy-Ausnahmen",
+      "socks5_bypass_about": "Über Proxy-Ausnahmen",
+      "socks5_bypass_hint": "Kommagetrennte Liste. Lässt sich auch mit INFINIDYSK__PROXY__SOCKS5_BYPASS festlegen.",
+      "socks5_bypass_tip": "Hosts, die sich immer direkt verbinden: Hostnamen (einschließlich ihrer Subdomains), Domain-Endungen (.lan oder *.lan), IP-Adressen, CIDR-Bereiche oder * für alles.",
+      "socks5_hint": "socks5://host:port (socks5h:// wird akzeptiert und normalisiert); leer schaltet den Proxy aus. Lässt sich auch mit INFINIDYSK__PROXY__SOCKS5 festlegen. Gilt für neue Verbindungen nach dem Speichern.",
+      "socks5_tip": "Der gesamte nicht-lokale ausgehende Verkehr – NNTP-Verbindungen zu Anbietern und HTTP (Indexer, Metadaten-Auflöser, rclone-RC) – läuft durch diesen Proxy, etwa einen Gluetun-Container im selben Docker-Netz. Die DNS-Auflösung übernimmt der Proxy, TLS bleibt Ende-zu-Ende zwischen Client und Server. Loopback-Adressen und einteilige Docker-Dienstnamen verbinden sich immer direkt.",
       "update_check": "Nach neuen Versionen suchen",
       "update_check_hint": "Fragt einmal pro Stunde bei der Image-Registry (<code>ghcr.io</code>) nach, ob ein neueres Release erschienen ist. Wenn aus, wird keine Anfrage gestellt und System bietet kein Update an.",
       "updates": "Updates"
@@ -2781,9 +2869,14 @@
       "download_key_copy": "Download-Schlüssel kopieren",
       "download_key_hint": "Damit lassen sich /view-Links ohne Anmeldung abspielen.",
       "download_key_reveal": "Download-Schlüssel anzeigen",
+      "idle_timeout": "Leerlauf-Timeout (Sekunden)",
+      "idle_timeout_about": "Über Leerlauf-Timeout",
+      "idle_timeout_hint": "Gilt für jeden neu geöffneten Stream; bereits offene Streams laufen weiter.",
+      "idle_timeout_tip": "Ein Player, der einen Stream so lange nicht mehr liest, wird getrennt, sodass der Lesevorgang endet und aus den aktiven Lesevorgängen verschwindet, auch wenn seine Verbindung offen bleibt. 0 hält Streams offen, bis der Player die Verbindung trennt.",
       "links": "Download-Links",
       "password": "Passwort",
       "password_copy": "Passwort kopieren",
+      "playback": "Wiedergabe",
       "rc_fs": "VFS-Name (optional)",
       "rc_password": "RC-Passwort",
       "rc_password_copy": "RC-Passwort kopieren",
@@ -2792,6 +2885,10 @@
       "rclone": "Externer rclone-Mount",
       "rclone_notify": "rclone über Verzeichnisänderungen benachrichtigen",
       "rclone_notify_hint": "Für einen externen WebDAV-Mount, wenn der eingebaute FUSE-Mount nicht verfügbar ist. Wird nach einem Neustart wirksam.",
+      "read_only": {
+        "panel": "Schreibgeschütztes Login",
+        "user_hint": "Ein zweites WebDAV-Login, das stöbern und streamen, aber niemals hochladen oder löschen kann. Leer schaltet es aus."
+      },
       "user": "Benutzername"
     }
   },
