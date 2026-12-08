@@ -1064,6 +1064,46 @@ async fn a_stalled_read_ahead_segment_is_raced_while_the_reader_is_still_on_an_e
     );
 }
 
+#[tokio::test]
+async fn read_ahead_races_can_be_turned_off() {
+    const STALL: Duration = Duration::from_secs(4);
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let (arrived, release) = server.hold_trailer(&corpus.articles[0].message_id);
+    let stalled = corpus.articles[1].message_id.clone();
+    server.stall_article(&stalled, 1, STALL);
+    let trace = Arc::new(Trace::new(10_000));
+    let mut reader = SegmentReader::new(client, layout, 2)
+        .with_read_ahead_hedges(0)
+        .with_trace(Arc::clone(&trace));
+    let reading = tokio::spawn(async move {
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        all
+    });
+
+    arrived.await.unwrap();
+    // Off: the window's second segment is not raced while the reader is on the first.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let (records, _) = trace.records();
+    assert!(
+        !records
+            .iter()
+            .any(|record| matches!(record.event, Event::Hedge { .. })),
+        "nothing is raced ahead of the reader"
+    );
+    release.send(()).unwrap();
+    let all = tokio::time::timeout(Duration::from_secs(5), reading)
+        .await
+        .expect("the stalled successor is raced once the reader waits on it")
+        .unwrap();
+    assert!(all == corpus.data, "sequential read");
+    assert_eq!(server.stalled(&stalled), 1, "the head's own race served it");
+}
+
 /// Whether `segment` is raced and served by that race within `within`; the reader runs on
 /// while this polls.
 async fn raced(trace: &Trace, segment: u32, within: Duration) -> bool {
