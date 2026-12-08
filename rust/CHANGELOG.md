@@ -1,5 +1,62 @@
 # Changelog
 
+## [2.4.0](https://github.com/DemianosHB/neodysk/compare/v2.3.0...v2.4.0) (2026-12-08)
+
+
+### Features
+
+* **adapters:** native NZB streams for players with their own Usenet engine ([#457](https://github.com/DemianosHB/neodysk/issues/457)) ([d3d875d](https://github.com/DemianosHB/neodysk/commit/d3d875df9f82f718a91469e9185e03243f9c4f42))
+* **addon:** configure the Stremio addon profile while installing ([0c7dd21](https://github.com/DemianosHB/neodysk/commit/0c7dd215d22f05a95809cd3ef0d28e35c1ef8aad))
+* **addon:** pick the search profile while installing the Stremio addon ([#462](https://github.com/DemianosHB/neodysk/issues/462)) ([0c7dd21](https://github.com/DemianosHB/neodysk/commit/0c7dd215d22f05a95809cd3ef0d28e35c1ef8aad))
+* **addon:** search the profile's indexers from inside the player ([4c271a7](https://github.com/DemianosHB/neodysk/commit/4c271a7b6a836dde790d2da1e490c4d57eda9fd7)), closes [#318](https://github.com/DemianosHB/neodysk/issues/318)
+* **addon:** search your indexers from inside the Stremio player ([#460](https://github.com/DemianosHB/neodysk/issues/460)) ([4c271a7](https://github.com/DemianosHB/neodysk/commit/4c271a7b6a836dde790d2da1e490c4d57eda9fd7))
+* **api:** PATCH /api/v1/settings with revision and 409 on stale writes ([#466](https://github.com/DemianosHB/neodysk/issues/466)) ([f66f7c2](https://github.com/DemianosHB/neodysk/commit/f66f7c206d22e14ab2d0c6bfb0584459f6c7473a))
+* **health:** an album's or book's replacement is linked to the track it replaced ([#464](https://github.com/DemianosHB/neodysk/issues/464)) ([a006319](https://github.com/DemianosHB/neodysk/commit/a006319193c0f7c3677ab5438e34c0bb9648758e))
+* **library:** subtitles as WebDAV/FUSE files and a Stremio subtitles resource ([#422](https://github.com/DemianosHB/neodysk/issues/422)) ([6ab01f9](https://github.com/DemianosHB/neodysk/commit/6ab01f95adce1deba63cc327d8358ffe3f2faaa6))
+* **play:** a renamed release plays from what you have, and every click counts ([#432](https://github.com/DemianosHB/neodysk/issues/432)) ([44c2331](https://github.com/DemianosHB/neodysk/commit/44c2331cb6c82e9756682d77f49079a25ecc9977))
+* **play:** content-group history match, coalesced-click records and an event-driven in-flight wait ([#388](https://github.com/DemianosHB/neodysk/issues/388)) ([44c2331](https://github.com/DemianosHB/neodysk/commit/44c2331cb6c82e9756682d77f49079a25ecc9977))
+* **play:** validators, If-Range and play metrics on the direct-play response ([#387](https://github.com/DemianosHB/neodysk/issues/387)) ([1888075](https://github.com/DemianosHB/neodysk/commit/1888075b77b38d06fb88a67cd8857c6f322691af))
+* **play:** validators, save-as name and outcome metrics on the direct-play response ([#431](https://github.com/DemianosHB/neodysk/issues/431)) ([1888075](https://github.com/DemianosHB/neodysk/commit/1888075b77b38d06fb88a67cd8857c6f322691af))
+* **queue:** RAR volumes stored in an encrypted archive become one video ([#467](https://github.com/DemianosHB/neodysk/issues/467)) ([5aa8496](https://github.com/DemianosHB/neodysk/commit/5aa84962eb4d89eb44179caf4037d138dc41c178))
+* **ui:** the Arr and performance screens speak German ([#450](https://github.com/DemianosHB/neodysk/issues/450)) ([e848b4c](https://github.com/DemianosHB/neodysk/commit/e848b4c2d7e35ffb844d4d6ab65113f2f72804cf))
+* **ui:** the explorer, health and queue pages speak German ([#434](https://github.com/DemianosHB/neodysk/issues/434)) ([3ab401d](https://github.com/DemianosHB/neodysk/commit/3ab401dad5cbf2a04da2fff715862760e780abdb))
+* **ui:** the fork settings panels speak German ([#447](https://github.com/DemianosHB/neodysk/issues/447)) ([f89c953](https://github.com/DemianosHB/neodysk/commit/f89c9537a2ef3676754645f237dedbbcaa32f25f))
+* **ui:** the notification webhook settings speak German ([#444](https://github.com/DemianosHB/neodysk/issues/444)) ([2c96153](https://github.com/DemianosHB/neodysk/commit/2c961533ee2d9ae2e3b4725b31a5b937dbcf7cf7))
+* **ui:** the overview, statistics, system and maintenance screens speak German ([#442](https://github.com/DemianosHB/neodysk/issues/442)) ([0741e5e](https://github.com/DemianosHB/neodysk/commit/0741e5e4cb8e7f71dbc3d745444d9dec5b70b259))
+* **ui:** the provider screens speak German ([#449](https://github.com/DemianosHB/neodysk/issues/449)) ([2e736b2](https://github.com/DemianosHB/neodysk/commit/2e736b2c1a5c8c90b73dddd4bca483f965125a8e))
+* **ui:** the search and watchdog pages speak German ([#441](https://github.com/DemianosHB/neodysk/issues/441)) ([6073193](https://github.com/DemianosHB/neodysk/commit/607319342096b12ccd629bf36efc06525585e662))
+* **ui:** the settings and library screens speak German ([#451](https://github.com/DemianosHB/neodysk/issues/451)) ([02d8774](https://github.com/DemianosHB/neodysk/commit/02d8774152fa28a5ffda839aa8cf9c918b897156))
+* **ui:** the setup, database, backup and PAR2 screens speak German ([#433](https://github.com/DemianosHB/neodysk/issues/433)) ([a5eb00d](https://github.com/DemianosHB/neodysk/commit/a5eb00de128f4181b4000d1db3dec07fb83deb13))
+* **ui:** the tracing and player screens speak German ([#435](https://github.com/DemianosHB/neodysk/issues/435)) ([991662f](https://github.com/DemianosHB/neodysk/commit/991662f2d4447f0eb218a3ad1a8290a292cc48a2))
+* **ui:** the warden panel speaks German ([#446](https://github.com/DemianosHB/neodysk/issues/446)) ([b652746](https://github.com/DemianosHB/neodysk/commit/b65274638a944485ded0a90b5b3a5c76c07c97c8))
+* **ui:** the watchtower page speaks German ([#445](https://github.com/DemianosHB/neodysk/issues/445)) ([05554d2](https://github.com/DemianosHB/neodysk/commit/05554d2ce4a4c53d799faff5509fe88c1065124c))
+
+
+### Bug Fixes
+
+* a reassigned Arr file keeps its symlink and a silent provider fails over in seconds ([#456](https://github.com/DemianosHB/neodysk/issues/456)) ([0c82a55](https://github.com/DemianosHB/neodysk/commit/0c82a55d20542f362a4f44a4dae84adf0902c707))
+* **bench:** create parent directories for --json report output ([#458](https://github.com/DemianosHB/neodysk/issues/458)) ([8288006](https://github.com/DemianosHB/neodysk/commit/828800663928cac2d784a3405d3c8dbf5ddcadf4))
+* **health:** check the container of a file joined from encrypted pieces ([#465](https://github.com/DemianosHB/neodysk/issues/465)) ([aa56c67](https://github.com/DemianosHB/neodysk/commit/aa56c67af54aeb3a401c890519bd11f411efea55))
+* **play:** archive-packed releases start playing without re-measuring their volumes ([#427](https://github.com/DemianosHB/neodysk/issues/427)) ([4b6bb5d](https://github.com/DemianosHB/neodysk/commit/4b6bb5d7f5a1811a58f7d70aa8e77930d8f713ca))
+* **play:** repeat clicks on unstreamable archive releases skip the re-inspection ([#428](https://github.com/DemianosHB/neodysk/issues/428)) ([16dbe7c](https://github.com/DemianosHB/neodysk/commit/16dbe7c220db5b07c7d3eadd653377a7975d8803))
+* **stream:** a blocked read's fetch outranks parallel read-ahead bulk for a download permit ([#429](https://github.com/DemianosHB/neodysk/issues/429)) ([e19062f](https://github.com/DemianosHB/neodysk/commit/e19062fd0ced2b13dcf4f44015e9af406b553fcd))
+* **stream:** end silent provider bodies and race a cold window's head ([b90af4e](https://github.com/DemianosHB/neodysk/commit/b90af4ee0955a41916500fe14360af90ae813dc9))
+* **stream:** playback no longer stalls on a silent provider connection ([#426](https://github.com/DemianosHB/neodysk/issues/426)) ([b90af4e](https://github.com/DemianosHB/neodysk/commit/b90af4ee0955a41916500fe14360af90ae813dc9))
+* **ui:** a play read says Play, not WebDAV ([#461](https://github.com/DemianosHB/neodysk/issues/461)) ([c9da2c2](https://github.com/DemianosHB/neodysk/commit/c9da2c2bb3e6656c82cd8cfc74e353b063f27735))
+* **ui:** the interface says neodysk everywhere ([#452](https://github.com/DemianosHB/neodysk/issues/452)) ([0c67abb](https://github.com/DemianosHB/neodysk/commit/0c67abbee5c0ff927cddc06456a3bec129f1a09d))
+
+
+### Documentation
+
+* **agents:** require every UI change to be translatable ([#448](https://github.com/DemianosHB/neodysk/issues/448)) ([012ebea](https://github.com/DemianosHB/neodysk/commit/012ebea7dbbc66ab51a5e47787d9a5721243974b))
+* **ui:** mark the i18n conversion complete in DESIGN.md and the lint config ([#453](https://github.com/DemianosHB/neodysk/issues/453)) ([5ccfe57](https://github.com/DemianosHB/neodysk/commit/5ccfe5724f122c4591108d9bab740cc5eef4a887))
+
+
+### Build System
+
+* **yenc:** replace rapidyenc with simd-yenc and remove the CMake build ([5800956](https://github.com/DemianosHB/neodysk/commit/58009567babe09d2808d0ca9fa665c82d6f6fbab)), closes [#132](https://github.com/DemianosHB/neodysk/issues/132)
+* **yenc:** replace rapidyenc with the simd-yenc Rust crate ([#430](https://github.com/DemianosHB/neodysk/issues/430)) ([5800956](https://github.com/DemianosHB/neodysk/commit/58009567babe09d2808d0ca9fa665c82d6f6fbab))
+
 ## [2.3.0](https://github.com/DemianosHB/neodysk/compare/v2.2.0...v2.3.0) (2026-12-06)
 
 
