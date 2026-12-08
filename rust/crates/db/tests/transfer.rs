@@ -293,7 +293,7 @@ async fn seed(s: &Sqlite) -> Seeded {
     )
     .await
     .expect("replacement");
-    db.link_replacement(instance, "movie", &[1], &[], file.id, 11, "job")
+    db.link_replacement(instance, "movie", &[1], &["/tv/a.mkv"], file.id, 11, "job")
         .await
         .expect("import");
     // The first check of a file is kept for a late import.
