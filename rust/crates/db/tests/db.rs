@@ -611,6 +611,7 @@ async fn exercise(db: &Db) {
     replacement_charges(db).await;
     repair_requests(db).await;
     replacement_links(db).await;
+    album_replacements(db, arr, &out).await;
     takeovers_and_late_records(db).await;
     assert_eq!(db.queue().await.expect("query"), []);
     assert_eq!(
@@ -1280,7 +1281,7 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
     );
     let successor = ItemId::new();
     let linked = db
-        .link_replacement(arr, "episode", &[1, 3], successor, 25 + W, "job")
+        .link_replacement(arr, "episode", &[1, 3], &[], successor, 25 + W, "job")
         .await
         .expect("link");
     let items: Vec<_> = linked.iter().map(|r| r.item).collect();
@@ -1289,7 +1290,7 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
     assert!(!items.contains(&first_file), "outside the window");
     assert!(!items.contains(&pack), "episode 4 is not covered");
     assert_eq!(
-        db.link_replacement(arr, "episode", &[1], successor, 26 + W, "job")
+        db.link_replacement(arr, "episode", &[1], &[], successor, 26 + W, "job")
             .await
             .expect("link"),
         []
@@ -1298,7 +1299,7 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
     assert!(!db.replacement_linked(pack).await.expect("query"));
     let other = ItemId::new();
     let linked = db
-        .link_replacement(arr, "episode", &[3, 4], other, 26 + W, "job")
+        .link_replacement(arr, "episode", &[3, 4], &[], other, 26 + W, "job")
         .await
         .expect("link");
     assert_eq!(
@@ -1324,13 +1325,13 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
     let replayed = ItemId::new();
     let newer = allowed(begin(replayed, &[6], 30 + W).await.expect("begin"));
     assert_eq!(
-        db.link_replacement(arr, "episode", &[6], ItemId::new(), 29 + W, "job")
+        db.link_replacement(arr, "episode", &[6], &[], ItemId::new(), 29 + W, "job")
             .await
             .expect("link"),
         []
     );
     let linked = db
-        .link_replacement(arr, "episode", &[6], ItemId::new(), 31 + W, "job")
+        .link_replacement(arr, "episode", &[6], &[], ItemId::new(), 31 + W, "job")
         .await
         .expect("link");
     assert_eq!(
@@ -1393,7 +1394,7 @@ async fn replacement_links(db: &Db) {
     let tied = ItemId::new();
     let early = ItemId::new();
     let link = |ids: &'static [i64], successor, at| {
-        db.link_replacement(arr, "episode", ids, successor, at, "early")
+        db.link_replacement(arr, "episode", ids, &[], successor, at, "early")
     };
     assert_eq!(link(&[41], early, 5_000).await.expect("link"), []);
     let attempt = allowed(begin(tied, &[41], 5_000).await.expect("begin"));
@@ -1431,13 +1432,13 @@ async fn replacement_links(db: &Db) {
     }
     let pack_successor = ItemId::new();
     assert_eq!(
-        db.link_replacement(arr, "episode", &[42], pack_successor, 6_001, "p")
+        db.link_replacement(arr, "episode", &[42], &[], pack_successor, 6_001, "p")
             .await
             .expect("link"),
         []
     );
     let linked = db
-        .link_replacement(arr, "episode", &[42, 43], pack_successor, 6_001, "p")
+        .link_replacement(arr, "episode", &[42, 43], &[], pack_successor, 6_001, "p")
         .await
         .expect("link");
     assert_eq!(
@@ -1452,7 +1453,7 @@ async fn replacement_links(db: &Db) {
         .await
         .expect("await");
     let link = |successor, download| {
-        db.link_replacement(arr, "episode", &[61], successor, 7_001, download)
+        db.link_replacement(arr, "episode", &[61], &[], successor, 7_001, download)
     };
     assert_eq!(link(ItemId::new(), "other").await.expect("link"), []);
     let linked = link(ItemId::new(), "grabbed").await.expect("link");
@@ -1476,6 +1477,7 @@ async fn replacement_links(db: &Db) {
             arr,
             "episode",
             &[64],
+            &[],
             ItemId::new(),
             7_001,
             &job.to_string(),
@@ -1489,7 +1491,7 @@ async fn replacement_links(db: &Db) {
     // Its import recorded first links when the download becomes known.
     let late = ItemId::new();
     let late_attempt = allowed(begin(late, &[62], 7_000).await.expect("begin"));
-    db.link_replacement(arr, "episode", &[62], ItemId::new(), 6_999, "known")
+    db.link_replacement(arr, "episode", &[62], &[], ItemId::new(), 6_999, "known")
         .await
         .expect("link");
     assert!(!db.replacement_linked(late).await.expect("query"));
@@ -1505,7 +1507,7 @@ async fn replacement_links(db: &Db) {
         db.begin_waiting_replacement(item, "/content/x.mkv", arr, "episode", ids, 7_000)
     };
     let waited = allowed(wait(waiting, &[70]).await.expect("begin"));
-    db.link_replacement(arr, "episode", &[70], ItemId::new(), 7_001, "other")
+    db.link_replacement(arr, "episode", &[70], &[], ItemId::new(), 7_001, "other")
         .await
         .expect("link");
     assert!(!db.replacement_linked(waiting).await.expect("query"));
@@ -1517,7 +1519,7 @@ async fn replacement_links(db: &Db) {
         "the other download's file stays unlinked"
     );
     let grabbed = ItemId::new();
-    db.link_replacement(arr, "episode", &[70], grabbed, 7_002, "grabbed")
+    db.link_replacement(arr, "episode", &[70], &[], grabbed, 7_002, "grabbed")
         .await
         .expect("link");
     assert_eq!(
@@ -1527,13 +1529,13 @@ async fn replacement_links(db: &Db) {
     // A wait that found no grab links only a file created after the delete that follows.
     let searched = ItemId::new();
     let search = allowed(wait(searched, &[71]).await.expect("begin"));
-    db.link_replacement(arr, "episode", &[71], ItemId::new(), 7_001, "during")
+    db.link_replacement(arr, "episode", &[71], &[], ItemId::new(), 7_001, "during")
         .await
         .expect("link");
     db.found_no_grab(search, 7_002).await.expect("end");
     assert!(!db.replacement_linked(searched).await.expect("query"));
     let after = ItemId::new();
-    db.link_replacement(arr, "episode", &[71], after, 7_003, "after")
+    db.link_replacement(arr, "episode", &[71], &[], after, 7_003, "after")
         .await
         .expect("link");
     assert_eq!(
@@ -1566,7 +1568,7 @@ async fn replacement_links(db: &Db) {
     db.requested_replacement(attempt, file.created_at - 1)
         .await
         .expect("update");
-    db.link_replacement(arr, "episode", &[63], file.id, file.created_at, "d")
+    db.link_replacement(arr, "episode", &[63], &[], file.id, file.created_at, "d")
         .await
         .expect("link");
     let written = db
@@ -1587,7 +1589,7 @@ async fn replacement_links(db: &Db) {
             .await
             .expect("begin"),
     );
-    db.link_replacement(arr, "episode", &[63], file.id, file.created_at, "d")
+    db.link_replacement(arr, "episode", &[63], &[], file.id, file.created_at, "d")
         .await
         .expect("link");
     assert_eq!(
@@ -1614,9 +1616,17 @@ async fn replacement_links(db: &Db) {
             .await
             .expect("begin"),
     );
-    db.link_replacement(arr, "episode", &[72], checked.id, checked.created_at, "v")
-        .await
-        .expect("link");
+    db.link_replacement(
+        arr,
+        "episode",
+        &[72],
+        &[],
+        checked.id,
+        checked.created_at,
+        "v",
+    )
+    .await
+    .expect("link");
     assert_eq!(
         db.replacement_successor(attempt).await.expect("query"),
         Some(checked.id)
@@ -1659,6 +1669,71 @@ async fn replacement_links(db: &Db) {
     db.prune_replacements(i64::MAX).await.expect("prune");
     db.delete_item(file.id).await.expect("delete");
     db.delete_item(checked.id).await.expect("delete");
+}
+
+/// An album or book holds several files while its media is one id, so its replacements link
+/// through the library file the import deleted, never through the id alone (#361).
+async fn album_replacements(db: &Db, arr: uuid::Uuid, parent: &Item) {
+    use infinidysk_db::replacements::Admission;
+
+    let now = infinidysk_db::now_ms();
+    let (one, two) = (
+        Item::child(parent, "01.flac", ItemKind::NzbFile).expect("valid"),
+        Item::child(parent, "02.flac", ItemKind::NzbFile).expect("valid"),
+    );
+    db.insert(&[one.clone(), two.clone()], &[])
+        .await
+        .expect("insert");
+    db.record_owner(arr, one.id, Some(11), "/music/A/01.flac", None)
+        .await
+        .expect("owner");
+    db.record_owner(arr, two.id, Some(12), "/music/A/02.flac", None)
+        .await
+        .expect("owner");
+    let begin = |item: ItemId| {
+        db.begin_replacement(item, "/music/A/x.flac", arr, "album", &[7], false, now)
+    };
+    let Admission::Allowed { attempt: first, .. } = begin(one.id).await.expect("begin") else {
+        panic!("the first track is admitted");
+    };
+    let Admission::Allowed {
+        attempt: second, ..
+    } = begin(two.id).await.expect("begin")
+    else {
+        panic!("the second track is admitted");
+    };
+    assert_ne!(first, second);
+
+    let linked = db
+        .link_replacement(
+            arr,
+            "album",
+            &[7],
+            &["/music/A/02.flac"],
+            ItemId::new(),
+            now + 1,
+            "job",
+        )
+        .await
+        .expect("link");
+    assert_eq!(
+        linked.iter().map(|r| r.attempt).collect::<Vec<_>>(),
+        [second],
+        "only the track whose file the import deleted"
+    );
+    assert!(db.replacement_linked(two.id).await.expect("query"));
+    assert!(!db.replacement_linked(one.id).await.expect("query"));
+
+    let linked = db
+        .link_replacement(arr, "album", &[7], &[], ItemId::new(), now + 2, "other")
+        .await
+        .expect("link");
+    assert_eq!(
+        linked,
+        [],
+        "without the file it deleted, an album id cannot tell which track replaced which"
+    );
+    assert!(!db.replacement_linked(one.id).await.expect("query"));
 }
 
 /// A file the user asked to repair, with an unfinished attempt that charged episode 31 and
@@ -1880,7 +1955,7 @@ async fn takeovers_and_late_records(db: &Db) {
     // The import of the download the Arr queued arrives before the wait is recorded.
     let early = ItemId::new();
     let link = |ids: &'static [i64], successor, imported_at, download| {
-        db.link_replacement(arr, "episode", ids, successor, imported_at, download)
+        db.link_replacement(arr, "episode", ids, &[], successor, imported_at, download)
     };
     assert_eq!(
         link(&[32], early, at + 10, "Download-1")
@@ -2151,8 +2226,17 @@ async fn replacement_charges(db: &Db) {
     let tracked = track().await.expect("track");
     assert_eq!(track().await.expect("track"), tracked, "tracked once");
     fill(&[9], 3, 16 * DAY).await;
-    let link =
-        |download| db.link_replacement(arr, "episode", &[9], ItemId::new(), 16 * DAY - 1, download);
+    let link = |download| {
+        db.link_replacement(
+            arr,
+            "episode",
+            &[9],
+            &[],
+            ItemId::new(),
+            16 * DAY - 1,
+            download,
+        )
+    };
     assert_eq!(link("other").await.expect("link"), []);
     let linked = link("queued-1").await.expect("link");
     assert_eq!(linked.iter().map(|r| r.item).collect::<Vec<_>>(), [queued]);
@@ -2238,9 +2322,17 @@ async fn replacement_charges(db: &Db) {
     db.requested_replacement(linked, 19 * DAY)
         .await
         .expect("update");
-    db.link_replacement(arr, "episode", &[140], ItemId::new(), 19 * DAY + 1, "d")
-        .await
-        .expect("link");
+    db.link_replacement(
+        arr,
+        "episode",
+        &[140],
+        &[],
+        ItemId::new(),
+        19 * DAY + 1,
+        "d",
+    )
+    .await
+    .expect("link");
     assert!(db.replacement_linked(done).await.expect("query"));
     let Admission::Allowed {
         attempt: next,
@@ -2268,7 +2360,15 @@ async fn replacement_charges(db: &Db) {
     .await
     .expect("track");
     let link = |download| {
-        db.link_replacement(arr, "episode", &[21], ItemId::new(), 18 * DAY + 1, download)
+        db.link_replacement(
+            arr,
+            "episode",
+            &[21],
+            &[],
+            ItemId::new(),
+            18 * DAY + 1,
+            download,
+        )
     };
     assert_eq!(link("unrelated").await.expect("link"), []);
     let linked = link("want").await.expect("link");
@@ -2355,6 +2455,7 @@ async fn replacement_charges(db: &Db) {
             arr,
             "episode",
             &[25],
+            &[],
             ItemId::new(),
             20 * DAY + 5,
             "unrelated",
@@ -2370,6 +2471,7 @@ async fn replacement_charges(db: &Db) {
             arr,
             "episode",
             &[25],
+            &[],
             ItemId::new(),
             20 * DAY + 11,
             "fallback",
@@ -2396,7 +2498,15 @@ async fn replacement_charges(db: &Db) {
     );
     db.start_fallback(late_wait, searched).await.expect("start");
     let after_window = db
-        .link_replacement(arr, "episode", &[26], ItemId::new(), 21 * DAY + W + 5, "f")
+        .link_replacement(
+            arr,
+            "episode",
+            &[26],
+            &[],
+            ItemId::new(),
+            21 * DAY + W + 5,
+            "f",
+        )
         .await
         .expect("link");
     assert_eq!(
@@ -2432,7 +2542,7 @@ async fn replacement_charges(db: &Db) {
     db.requested_replacement(allowed(attempt), at)
         .await
         .expect("update");
-    db.link_replacement(arr, "episode", &[22], file.id, file.created_at, "job")
+    db.link_replacement(arr, "episode", &[22], &[], file.id, file.created_at, "job")
         .await
         .expect("link");
     let written = db
@@ -3698,7 +3808,8 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
     db.close().await;
     let pool = sqlx::SqlitePool::connect(&url).await.expect("open");
     sqlx::raw_sql(
-        "DROP TABLE replacement_reports; DROP TABLE replacement_imports; \
+        "DROP TABLE replacement_reports; DROP TABLE replacement_deleted; \
+         DROP TABLE replacement_imports; \
          DROP TABLE replacement_results; DROP TABLE replacement_media; \
          DROP TABLE replacement_attempts; DROP TABLE unlinked_files; \
          DROP INDEX items_parent_name_folded; DROP INDEX items_unfolded; \

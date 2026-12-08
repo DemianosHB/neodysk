@@ -98,9 +98,11 @@ pub(crate) const KEEP_RESULT: &str = "INSERT INTO replacement_results (item_id, 
 /// Pairs of an attempt and a recorded import of a file that replaces it
 /// ([`Db::link_replacement`]), earliest import first. The join starts from the media the
 /// two share, so attempts for other media are never read; the import must then cover
-/// every piece of media the attempt covers. An attempt whose repair waits for the Arr's
-/// grab ([`Db::begin_waiting_replacement`]) is not linked until the wait ends. `$1` is the
-/// window; `$2` is what `$filter` names.
+/// every piece of media the attempt covers. An album or book holds several files while its
+/// media is one id, so its attempts link only through the file the import deleted (#361);
+/// without that file they stay unlinked rather than guessing at a track or part. An attempt
+/// whose repair waits for the Arr's grab ([`Db::begin_waiting_replacement`]) is not linked
+/// until the wait ends. `$1` is the window; `$2` is what `$filter` names.
 macro_rules! imported {
     ($filter:literal) => {
         concat!(
@@ -115,6 +117,10 @@ macro_rules! imported {
              AND COALESCE(a.eligible_from, a.created_at) > i.imported_at - $1 \
              AND (a.awaited = i.download OR (a.awaited IS NULL \
              AND COALESCE(a.eligible_from, a.created_at) < i.imported_at)) \
+             AND (a.kind NOT IN ('album', 'book') OR (a.replaced_path IS NOT NULL \
+             AND EXISTS (SELECT 1 FROM replacement_deleted d \
+             WHERE d.successor = i.successor AND d.instance_id = i.instance_id \
+             AND d.path = a.replaced_path))) \
              AND NOT EXISTS (SELECT 1 FROM replacement_media n WHERE n.attempt_id = a.id \
              AND NOT EXISTS (SELECT 1 FROM replacement_imports j \
              WHERE j.successor = i.successor AND j.instance_id = a.instance_id \
@@ -427,17 +433,29 @@ impl Db {
                 tx.rollback().await?;
                 Admission::SearchLimited
             } else {
+                // The file this instance holds of the item, as the Arr names it: the one
+                // thing that tells an album's or book's replacement from another file's
+                // (#361). Read before the call that may delete it.
+                let replaced: Option<String> = sqlx::query_scalar(
+                    "SELECT path FROM arr_owners WHERE instance_id = $1 AND item_id = $2",
+                )
+                .bind(instance)
+                .bind(item.0)
+                .fetch_optional(&mut *tx)
+                .await?;
                 let (attempt, new) = if let Some(attempt) = open {
                     if granted && continued.is_none() {
                         sqlx::query(
                             "UPDATE replacement_attempts \
-                             SET instance_id = $2, kind = $3, created_at = $4 \
+                             SET instance_id = $2, kind = $3, created_at = $4, \
+                             replaced_path = $5 \
                              WHERE id = $1 AND instance_id IS NULL",
                         )
                         .bind(attempt)
                         .bind(instance)
                         .bind(kind)
                         .bind(now)
+                        .bind(replaced.as_deref())
                         .execute(&mut *tx)
                         .await?;
                     }
@@ -446,8 +464,8 @@ impl Db {
                     let attempt = Uuid::now_v7();
                     sqlx::query(
                         "INSERT INTO replacement_attempts \
-                         (id, item_id, path, instance_id, kind, created_at) \
-                         VALUES ($1, $2, $3, $4, $5, $6)",
+                         (id, item_id, path, instance_id, kind, created_at, replaced_path) \
+                         VALUES ($1, $2, $3, $4, $5, $6, $7)",
                     )
                     .bind(attempt)
                     .bind(item.0)
@@ -455,6 +473,7 @@ impl Db {
                     .bind(instance)
                     .bind(kind)
                     .bind(now)
+                    .bind(replaced.as_deref())
                     .execute(&mut *tx)
                     .await?;
                     (attempt, true)
@@ -531,10 +550,18 @@ impl Db {
                 attempt
             } else {
                 let attempt = Uuid::now_v7();
+                let replaced: Option<String> = sqlx::query_scalar(
+                    "SELECT path FROM arr_owners WHERE instance_id = $1 AND item_id = $2",
+                )
+                .bind(instance)
+                .bind(item.0)
+                .fetch_optional(&mut *tx)
+                .await?;
                 sqlx::query(
                     "INSERT INTO replacement_attempts \
-                     (id, item_id, path, instance_id, kind, created_at, requested_at, awaited) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $6, $7)",
+                     (id, item_id, path, instance_id, kind, created_at, requested_at, awaited, \
+                     replaced_path) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8)",
                 )
                 .bind(attempt)
                 .bind(item.0)
@@ -543,6 +570,7 @@ impl Db {
                 .bind(kind)
                 .bind(now)
                 .bind(awaited.as_deref())
+                .bind(replaced.as_deref())
                 .execute(&mut *tx)
                 .await?;
                 attempt
@@ -906,7 +934,11 @@ impl Db {
     /// Records `successor` as the file that replaced the files of recent attempts through
     /// Arr `instance` whose media of `kind` it covers entirely (`ids`), where none was
     /// recorded yet; returns those files. An attempt for media the successor covers only
-    /// in part is left unlinked: one file of several cannot vouch for the rest.
+    /// in part is left unlinked: one file of several cannot vouch for the rest. An album
+    /// or book holds several files under one media id, so its attempts link only through
+    /// the library file the import deleted (`deleted`, as the Arr named them): an attempt
+    /// whose file is not among them stays unlinked instead of claiming the outcome of a
+    /// track or part it never replaced (#361).
     ///
     /// `imported_at` is when `successor` was created (Unix ms). Only attempts whose latest
     /// request started in the window before it, and strictly before it, count: the
@@ -924,6 +956,7 @@ impl Db {
         instance: Uuid,
         kind: &str,
         ids: &[i64],
+        deleted: &[&str],
         successor: ItemId,
         imported_at: i64,
         download: &str,
@@ -934,6 +967,12 @@ impl Db {
                       (id, successor, instance_id, kind, media_id, download, imported_at) \
                       VALUES ($1, $2, $3, $4, $5, $6, $7) \
                       ON CONFLICT (successor, instance_id, kind, media_id) DO NOTHING";
+        // Kept with the import, so an attempt recorded after this delivery still links
+        // through the file it replaced; see `imported!`.
+        let removed = "INSERT INTO replacement_deleted \
+                       (id, successor, instance_id, path, imported_at) \
+                       VALUES ($1, $2, $3, $4, $5) \
+                       ON CONFLICT (successor, instance_id, path) DO NOTHING";
         // The media an attempt covers changes only under this lock; the link must see one set.
         let _serial = self.replacements.lock().await;
         let linked = on!(self, pool => {
@@ -946,6 +985,16 @@ impl Db {
                     .bind(kind)
                     .bind(id)
                     .bind(&download)
+                    .bind(imported_at)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            for path in deleted {
+                sqlx::query(removed)
+                    .bind(Uuid::now_v7())
+                    .bind(successor.0)
+                    .bind(instance)
+                    .bind(*path)
                     .bind(imported_at)
                     .execute(&mut *tx)
                     .await?;
@@ -1037,6 +1086,7 @@ impl Db {
                         WHERE m.attempt_id = replacement_attempts.id AND m.charged_at >= $1)";
         let results = "DELETE FROM replacement_results WHERE checked_at < $1";
         let imports = "DELETE FROM replacement_imports WHERE imported_at < $1";
+        let removed = "DELETE FROM replacement_deleted WHERE imported_at < $1";
         let reports = "DELETE FROM replacement_reports WHERE reported_at < $1 \
                        AND NOT EXISTS (SELECT 1 FROM replacement_attempts a \
                        WHERE a.item_id = replacement_reports.item_id \
@@ -1045,6 +1095,7 @@ impl Db {
             sqlx::query(attempts).bind(before).execute(pool).await?;
             sqlx::query(results).bind(before).execute(pool).await?;
             sqlx::query(imports).bind(before).execute(pool).await?;
+            sqlx::query(removed).bind(before).execute(pool).await?;
             sqlx::query(reports).bind(before).execute(pool).await?;
         });
         Ok(())

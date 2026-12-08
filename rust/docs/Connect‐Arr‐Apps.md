@@ -29,7 +29,7 @@ With an Arr connected, neodysk:
 - registers a webhook in the Arr, so it knows which library file came from which download;
 - keeps a file and its symlink when the Arr reassigns it in place instead of deleting it — for example when Sonarr replaces the file record of a multi-part episode. The file stays owned, its next rename or delete still matches it, and neodysk looks the new file id up half a minute later (checking the Arr's import history first, so a file another download imported is never claimed), which keeps **Repair via Arr** working for it;
 - clears stuck queue entries the Arr cannot import (already imported, not an upgrade, sample, needs extraction) and, where it helps, blocklists the release and searches again;
-- asks the Arr for a replacement when health checks find a broken file — at most 3 automatic replacements per episode, movie, album or book per Arr in any 14 days; when a replacement is imported, its first conclusive health check is reported in the replaced file's history.
+- asks the Arr for a replacement when health checks find a broken file — at most 3 automatic replacements per episode, movie, album or book per Arr in any 14 days; when a replacement is imported, its first conclusive health check is reported in the replaced file's history. An album or book holds several files, so that link goes through the library file the Arr reports as deleted: the outcome lands on the track or part it actually replaced, and a delivery that names no deleted file leaves it unknown instead of guessing.
 
 Queue clearing is on by default. To handle stuck entries yourself, turn off **Clear stuck imports** under **Settings → Automation → Imports → Arr queue**.
 
