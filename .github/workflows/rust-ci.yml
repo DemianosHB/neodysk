@@ -200,7 +200,9 @@ jobs:
     # The binary embeds the built UI (rust-embed), so build rust/ui first, like rust/Dockerfile.
     # No cargo check on PRs: the lint job's clippy --workspace --all-targets already
     # type-checks the whole workspace. The full release build runs on manual dispatch
-    # (the Docker workflow does the real release build on tags anyway).
+    # (the Docker workflow does the real release build on tags anyway). On PRs the
+    # cargo build is scoped to the crates the PR touched; changes outside rust/crates
+    # (Cargo.toml/lock, toolchain) fall back to the full workspace build.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -244,9 +246,32 @@ jobs:
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
+      - name: Resolve the crates touched by this PR
+        if: github.event_name == 'pull_request'
+        id: touched
+        run: |
+          git fetch --quiet origin "$GITHUB_BASE_REF"
+          base="origin/$GITHUB_BASE_REF...HEAD"
+          if git diff --name-only "$base" -- rust/ ':!rust/crates' | grep -q .; then
+            echo "Non-crate files under rust/ changed; building the full workspace"
+            exit 0
+          fi
+          dirs=$(git diff --name-only "$base" -- rust/crates | cut -d/ -f3 | sort -u)
+          if [ -z "$dirs" ]; then
+            exit 0
+          fi
+          mapfile -t darr <<< "$dirs"
+          pkgs=$(cargo metadata --no-deps --format-version 1 --manifest-path rust/Cargo.toml \
+            | jq -r --args '.packages[] | select(.manifest_path as $m | $ARGS.positional | any(. as $d | $m | endswith("/crates/" + $d + "/Cargo.toml"))) | .name' "${darr[@]}" \
+            | sort -u | tr '\n' ' ')
+          echo "Touched crates: $pkgs"
+          echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
       - name: cargo build --release --locked
         working-directory: rust
-        run: cargo build --release --locked
+        run: |
+          pkgs=""
+          for p in ${{ steps.touched.outputs.pkgs }}; do pkgs="$pkgs -p $p"; done
+          cargo build --release --locked $pkgs
