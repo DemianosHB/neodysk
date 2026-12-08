@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { useTranslation } from "react-i18next";
+import type { MessageKey } from "../i18n";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, TriangleAlert } from "lucide-react";
 import { api, body, type Schemas } from "../api/client";
@@ -42,16 +44,25 @@ function useStartTest() {
   });
 }
 
-const states: Record<Run["state"], [Tone, string]> = {
-  pending: ["muted", "Waiting"],
-  running: ["primary", "Running"],
-  done: ["success", "Done"],
-  failed: ["destructive", "Failed"],
-  cancelled: ["warning", "Stopped"],
+const stateTones: Record<Run["state"], Tone> = {
+  pending: "muted",
+  running: "primary",
+  done: "success",
+  failed: "destructive",
+  cancelled: "warning",
+};
+
+const stateLabels: Record<Run["state"], MessageKey> = {
+  pending: "providers.test.state.pending",
+  running: "providers.test.state.running",
+  done: "providers.test.state.done",
+  failed: "providers.test.state.failed",
+  cancelled: "providers.test.state.cancelled",
 };
 
 /** Explains a provider test, starts it, then shows progress and results; closing it stops a running test. */
 export function ProviderTestDialog({ target, onClose }: { target: TestTarget | null; onClose: () => void }) {
+  const { t } = useTranslation();
   const client = useQueryClient();
   const tests = useProviderTests();
   const start = useStartTest();
@@ -84,24 +95,21 @@ export function ProviderTestDialog({ target, onClose }: { target: TestTarget | n
           <DialogTitle>
             {tune
               ? target?.id
-                ? `Tune connections ${target.name ?? ""} `.trim()
-                : "Auto-tune pipeline"
+                ? t("providers.test.title_tune_named", { name: target.name ?? "" })
+                : t("providers.auto_tune")
               : ready && target.name
-                ? `Speed test ${target.name}`
-                : "Speed test"}
+                ? t("providers.test.title_speed_named", { name: target.name })
+                : t("providers.test.title_speed")}
           </DialogTitle>
           <DialogDescription>
-            {tune
-              ? "Sweeps port/security combos (SSL 563/443/993, plain 119) x connection counts (4/8/16/32, capped by the account) and then pipeline depths 1, 4, 8 and 16, 13 seconds per measurement; ports the provider does not support are skipped. Saves the fastest depth; the best combo is applied only when you choose Apply. Stops if playback starts."
-              : "Downloads test articles at the provider’s saved settings: 5 seconds to warm up, then 20 measured. Stops if playback starts."}{" "}
-            The data counts against a provider’s quota; a fast line can use several GB.
+            {tune ? t("providers.test.description_tune") : t("providers.test.description_speed")}
           </DialogDescription>
         </DialogHeader>
         {tests.isError && <Failure error={tests.error} />}
         {ready ? null : !job ? (
           <div className="text-muted-foreground flex items-center gap-2">
             <Loader2 className="size-4 animate-spin" />
-            Starting…
+            {t("providers.test.starting")}
           </div>
         ) : (
           <ul className="space-y-4">
@@ -116,19 +124,23 @@ export function ProviderTestDialog({ target, onClose }: { target: TestTarget | n
           {ready ? (
             <>
               <Button variant="outline" onClick={close}>
-                Cancel
+                {t("common.cancel")}
               </Button>
               <Button disabled={start.isPending} onClick={() => start.mutate(target)}>
                 {start.isPending && <Loader2 className="animate-spin" />}
-                {tune ? (target.id === null ? "Start auto-tune" : "Start tune") : "Start speed test"}
+                {tune
+                  ? target.id === null
+                    ? t("providers.test.start_tune")
+                    : t("providers.test.start_tune_existing")
+                  : t("providers.test.start_speed")}
               </Button>
             </>
           ) : running ? (
             <Button variant="outline" disabled={cancel.isPending} onClick={() => cancel.mutate()}>
-              Stop
+              {t("providers.test.stop")}
             </Button>
           ) : (
-            <Button onClick={close}>Close</Button>
+            <Button onClick={close}>{t("common.close")}</Button>
           )}
         </DialogFooter>
       </DialogContent>
@@ -137,12 +149,14 @@ export function ProviderTestDialog({ target, onClose }: { target: TestTarget | n
 }
 
 function RunView({ job, run }: { job: Job; run: Run }) {
-  const [tone, label] = states[run.state];
+  const { t } = useTranslation();
+  const tone = stateTones[run.state];
+  const label = stateLabels[run.state];
   return (
     <li className="space-y-2">
       <div className="flex items-center justify-between gap-3">
         <span className="truncate font-medium">{run.name}</span>
-        <Status tone={tone}>{label}</Status>
+        <Status tone={tone}>{t(label)}</Status>
       </div>
       <p className="text-muted-foreground min-h-4 text-xs" aria-live="polite">
         {run.phase}
@@ -156,22 +170,35 @@ function RunView({ job, run }: { job: Job; run: Run }) {
           <ApplyRecommendation run={run} />
         </>
       )}
-      {run.error && <p className="text-destructive text-sm">{run.error}</p>}
+      {run.error && (
+        <p className="text-destructive text-sm" lang="en">
+          {run.error}
+        </p>
+      )}
     </li>
   );
 }
 
 function SpeedResult({ run }: { run: Run }) {
+  const { t } = useTranslation();
   const s = run.sample;
   if (!s) return null;
   const left = Math.max(0, Math.ceil((s.duration_ms - s.elapsed_ms) / 1000));
+  const size = bytes(s.bytes);
+  const took = seconds(s.elapsed_ms, 0);
+  const count = run.connections;
+  const depth = num(s.depth);
   return (
     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
       <span className={cn("font-mono text-lg font-medium tabular-nums", s.warming && "text-muted-foreground")}>{mbps(s.mb_per_s)}</span>
       <span className="text-muted-foreground text-xs tabular-nums">
-        {bytes(s.bytes)} in {seconds(s.elapsed_ms, 0)} · {num(run.connections)} connections · depth {num(s.depth)}
-        {s.failed > 0 && ` · ${num(s.failed)} failed`}
-        {run.state === "running" && (s.warming ? " · warming up" : ` · ${fixed(left)} s left`)}
+        {run.state === "running" && !s.warming
+          ? t("providers.test.status.left", { size, took, count, depth, left: fixed(left) })
+          : s.failed > 0
+            ? t("providers.test.status.failed", { size, took, count, depth, failed: s.failed })
+            : run.state === "running"
+              ? t("providers.test.status.warming", { size, took, count, depth })
+              : t("providers.test.status.done", { size, took, count, depth })}
       </span>
     </div>
   );
@@ -180,6 +207,7 @@ function SpeedResult({ run }: { run: Run }) {
 const DEPTHS = [1, 4, 8, 16];
 
 function DepthChart({ run }: { run: Run }) {
+  const { t } = useTranslation();
   const samples = new Map<number, Sample>(run.depths.map((s) => [s.depth, s]));
   const top = Math.max(1, ...run.depths.map((s) => s.mb_per_s));
   return (
@@ -189,7 +217,7 @@ function DepthChart({ run }: { run: Run }) {
         const best = run.recommended_depth === depth;
         return (
           <div key={depth} className="grid grid-cols-[4.5rem_1fr_6rem] items-center gap-2 text-xs">
-            <span className="text-muted-foreground">Depth {num(depth)}</span>
+            <span className="text-muted-foreground">{t("providers.test.depth", { depth: num(depth) })}</span>
             <div className="bg-muted h-2 overflow-hidden rounded-full">
               <div
                 className={cn("h-full rounded-full transition-[width]", best ? "bg-success" : "bg-primary/70")}
@@ -204,18 +232,24 @@ function DepthChart({ run }: { run: Run }) {
         <p className="text-sm">
           {run.applied
             ? run.recommended_depth === run.current_depth
-              ? `Depth ${num(run.current_depth)} is already the fastest.`
-              : `Saved depth ${num(run.recommended_depth)} (was ${num(run.current_depth)}).`
-            : `Best depth ${num(run.recommended_depth)}; not saved.`}
+              ? t("providers.test.already_fastest", { depth: num(run.current_depth) })
+              : t("providers.test.saved", {
+                  depth: num(run.recommended_depth),
+                  was: num(run.current_depth),
+                })
+            : t("providers.test.not_saved", { depth: num(run.recommended_depth) })}
         </p>
       )}
-      <p className="text-muted-foreground text-xs">{num(run.connections)} connections while testing</p>
+      <p className="text-muted-foreground text-xs">
+        {t("providers.test.connections_testing", { count: run.connections })}
+      </p>
     </div>
   );
 }
 
 /** The port/security/connections combos a tune measured, fastest first. */
 function ComboChart({ run }: { run: Run }) {
+  const { t } = useTranslation();
   const recommended = run.recommended;
   const combos = [...run.combos].sort((a, b) => b.mb_per_s - a.mb_per_s);
   if (combos.length === 0) return null;
@@ -231,7 +265,9 @@ function ComboChart({ run }: { run: Run }) {
         return (
           <div key={`${c.tls}-${c.port}-${c.connections}`} className="grid grid-cols-[7.5rem_1fr_6rem] items-center gap-2 text-xs">
             <span className="text-muted-foreground">
-              {c.port} {c.tls ? "SSL" : "plain"} · {c.connections}
+              {c.tls
+                ? t("providers.test.combo.ssl", { port: c.port, count: c.connections })
+                : t("providers.test.combo.plain", { port: c.port, count: c.connections })}
             </span>
             <div className="bg-muted h-2 overflow-hidden rounded-full">
               <div
@@ -239,17 +275,22 @@ function ComboChart({ run }: { run: Run }) {
                 style={{ width: `${(c.mb_per_s / top) * 100}%` }}
               />
             </div>
-            <span className={cn("text-right tabular-nums", best && "font-medium")}>{c.articles === 0 ? "failed" : mbps(c.mb_per_s)}</span>
+            <span className={cn("text-right tabular-nums", best && "font-medium")}>{c.articles === 0 ? t("providers.test.combo.failed") : mbps(c.mb_per_s)}</span>
           </div>
         );
       })}
-      {combos.length > 8 && <p className="text-muted-foreground text-xs">{combos.length - 8} more combos measured</p>}
+      {combos.length > 8 && (
+        <p className="text-muted-foreground text-xs">
+          {t("providers.test.combos_more", { count: combos.length - 8 })}
+        </p>
+      )}
     </div>
   );
 }
 
 /** Saves a tune run's recommended port/security/connections into the provider settings. */
 function ApplyRecommendation({ run }: { run: Run }) {
+  const { t } = useTranslation();
   const settings = useSettings();
   const save = useSaveSettings();
   const recommended = run.recommended;
@@ -261,7 +302,7 @@ function ApplyRecommendation({ run }: { run: Run }) {
     current.tls === recommended.tls &&
     current.max_connections === recommended.connections;
   if (unchanged) {
-    return <p className="text-muted-foreground text-xs">The saved settings already match the best combo.</p>;
+    return <p className="text-muted-foreground text-xs">{t("providers.test.combo.unchanged")}</p>;
   }
   const apply = () => {
     if (!settings.data) return;
@@ -277,12 +318,14 @@ function ApplyRecommendation({ run }: { run: Run }) {
       {!recommended.tls && (
         <p className="text-warning-text flex items-center gap-1.5 text-xs">
           <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
-          Plain connection without TLS: the login and all article data are sent unencrypted.
+          {t("providers.test.plain_warning")}
         </p>
       )}
       <Button size="sm" variant="outline" disabled={save.isPending} onClick={apply}>
         {save.isPending && <Loader2 className="animate-spin" />}
-        Apply port {recommended.port} ({recommended.tls ? "SSL" : "plain"}) · {recommended.connections} connections
+        {recommended.tls
+          ? t("providers.test.apply.ssl", { port: recommended.port, count: recommended.connections })
+          : t("providers.test.apply.plain", { port: recommended.port, count: recommended.connections })}
       </Button>
     </div>
   );

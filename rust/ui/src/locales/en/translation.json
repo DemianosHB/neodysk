@@ -223,12 +223,14 @@
       "blocked": "Automatic copying was blocked by the browser",
       "manual": "Copy text"
     },
+    "disabled": "Disabled",
     "discard": {
       "confirm": "Discard changes",
       "description": "Your unsaved changes will be lost.",
       "keep": "Keep editing",
       "title": "Discard changes?"
     },
+    "enabled": "Enabled",
     "loading": "Loading…",
     "more_actions": "More actions for {{name}}",
     "no_results": "No results found",
@@ -238,6 +240,7 @@
       "page": "Page {{page, number}}",
       "previous": "Previous"
     },
+    "remove": "Remove",
     "save": "Save",
     "save_changes": "Save changes",
     "saved": "Saved",
@@ -251,6 +254,7 @@
     "set_by_environment": "Set by environment",
     "show_fewer": "Show fewer",
     "show_more": "Show more",
+    "test_connection": "Test connection",
     "type_to_confirm": "Type <code>{{expected}}</code> to confirm"
   },
   "database": {
@@ -1471,6 +1475,168 @@
     "trace_hint": "Turns on read tracing for 15 minutes and reloads, so this playback is traced",
     "unsupported_format": "The browser cannot play this format ({{message}}).",
     "yes": "yes"
+  },
+  "providers": {
+    "add": "Add provider",
+    "auto_tune": "Auto-tune pipeline",
+    "backbones": {
+      "label": "About backbones",
+      "tip": "Providers on the same backbone store the same articles, so a miss on one counts for all."
+    },
+    "connection": {
+      "connected": "Connected",
+      "failing": "Can’t connect",
+      "login_rejected": "Login rejected",
+      "paused": "Paused",
+      "waiting": "Not connected yet"
+    },
+    "connection_hint": {
+      "connected": "Logged in; the last connection opened fine.",
+      "failing": "No connection could be opened; the reason is below.",
+      "login_rejected": "The provider refused the username, password or account. New connections wait, then one tries again.",
+      "paused": "Requests failed, so this provider rests before the next try.",
+      "waiting": "Nothing has needed this provider since it was saved."
+    },
+    "connections_depth_one": "{{count, number}} connection · depth {{depth, number}}",
+    "connections_depth_other": "{{count, number}} connections · depth {{depth, number}}",
+    "empty": {
+      "description": "Add a Usenet provider to start importing and streaming.",
+      "title": "No providers yet"
+    },
+    "level": {
+      "drop_new": "Drop here to make a new fallback level",
+      "fallback": "Fallback {{level, number}}",
+      "primary": "Primary",
+      "still_missing": "Articles still missing"
+    },
+    "levels": {
+      "hint": "Providers on one level share the load; the next level only fetches articles the levels above it miss."
+    },
+    "locked": "Providers are set by environment variables and cannot be changed here.",
+    "proxy": {
+      "port": "Port"
+    },
+    "remove": {
+      "description": "Imports and playback stop using this provider right away.",
+      "title": "Remove {{name}}?"
+    },
+    "reset": {
+      "action": "Reset usage",
+      "description": "Usage starts over from now. A provider that hit its quota is used again right away.",
+      "title": "Reset usage of {{name}}",
+      "today": "Make today the monthly reset day",
+      "used": "Already used (GB)",
+      "used_hint": "Data used elsewhere this period, if any."
+    },
+    "retry_login": {
+      "action": "Retry login",
+      "pending": "Retrying…"
+    },
+    "row": {
+      "drag": "Drag to another level",
+      "last_speed_test": "Last speed test {{when}}",
+      "move": "Move {{name}}",
+      "no_tls": "no TLS",
+      "twin": "Same backbone as {{name}}: covers its outages, not its missing articles"
+    },
+    "sheet": {
+      "add_anyway": "Add anyway",
+      "backbone": "Backbone",
+      "backbone_hint": "Providers on the same backbone share articles, so a miss on one is not retried on the other.",
+      "backbone_none": "Unknown (its own group)",
+      "connections": "Connections",
+      "connections_hint": "Your plan’s connection limit.",
+      "custom": "Custom server",
+      "description_add": "Pick your provider, or enter a custom server.",
+      "description_edit": "Changes apply to new connections right away.",
+      "endpoint": "{{host}}:{{port}} · TLS",
+      "group": {
+        "account": "Account",
+        "quota": "Quota"
+      },
+      "hostname": "Hostname",
+      "hostname_placeholder": "news.example.com",
+      "logged_in": "Logged in",
+      "login_failed": "Could not log in with these settings. <server>{{error}}</server>",
+      "name": "Display name",
+      "password": "Password",
+      "period_block": "Never (block)",
+      "period_monthly": "Monthly",
+      "pipeline": "Pipeline depth",
+      "pipeline_hint": "Requests per connection; Auto-tune sets it.",
+      "profile": "Provider",
+      "profile_placeholder": "Pick your provider",
+      "quota": "Download quota",
+      "quota_gb": "Quota (GB)",
+      "quota_hint_block": "Usage only resets when you reset it. At the cap, other providers take over.",
+      "quota_hint_monthly": "Usage resets at 00:00 UTC on the reset day; short months reset on their last day. At the cap, other providers take over.",
+      "quota_hint_off": "For plans with a data cap. Usage is tracked either way.",
+      "quota_period": "Resets",
+      "reset_day": "Reset day",
+      "save_anyway": "Save anyway",
+      "server": "Server",
+      "title_add": "Add provider",
+      "title_edit": "Edit {{name}}",
+      "tls": "Use TLS",
+      "use_custom": "Use a custom server",
+      "username": "Username"
+    },
+    "test": {
+      "already_fastest": "Depth {{depth, number}} is already the fastest.",
+      "apply": {
+        "plain_one": "Apply port {{port}} (plain) · {{count, number}} connection",
+        "plain_other": "Apply port {{port}} (plain) · {{count, number}} connections",
+        "ssl_one": "Apply port {{port}} (SSL) · {{count, number}} connection",
+        "ssl_other": "Apply port {{port}} (SSL) · {{count, number}} connections"
+      },
+      "combo": {
+        "failed": "failed",
+        "plain_one": "{{port}} plain · {{count, number}} connection",
+        "plain_other": "{{port}} plain · {{count, number}} connections",
+        "ssl_one": "{{port}} SSL · {{count, number}} connection",
+        "ssl_other": "{{port}} SSL · {{count, number}} connections",
+        "unchanged": "The saved settings already match the best combo."
+      },
+      "combos_more_one": "{{count, number}} more combo measured",
+      "combos_more_other": "{{count, number}} more combos measured",
+      "connections_testing_one": "{{count, number}} connection while testing",
+      "connections_testing_other": "{{count, number}} connections while testing",
+      "depth": "Depth {{depth, number}}",
+      "description_speed": "Downloads test articles at the provider’s saved settings: 5 seconds to warm up, then 20 measured. Stops if playback starts. The data counts against a provider’s quota; a fast line can use several GB.",
+      "description_tune": "Sweeps port/security combos (SSL 563/443/993, plain 119) x connection counts (4/8/16/32, capped by the account) and then pipeline depths 1, 4, 8 and 16, 13 seconds per measurement; ports the provider does not support are skipped. Saves the fastest depth; the best combo is applied only when you choose Apply. Stops if playback starts. The data counts against a provider’s quota; a fast line can use several GB.",
+      "not_saved": "Best depth {{depth, number}}; not saved.",
+      "plain_warning": "Plain connection without TLS: the login and all article data are sent unencrypted.",
+      "saved": "Saved depth {{depth, number}} (was {{was, number}}).",
+      "start_speed": "Start speed test",
+      "start_tune": "Start auto-tune",
+      "start_tune_existing": "Start tune",
+      "starting": "Starting…",
+      "state": {
+        "cancelled": "Stopped",
+        "done": "Done",
+        "failed": "Failed",
+        "pending": "Waiting",
+        "running": "Running"
+      },
+      "status": {
+        "done_one": "{{size}} in {{took}} · {{count, number}} connection · depth {{depth}}",
+        "done_other": "{{size}} in {{took}} · {{count, number}} connections · depth {{depth}}",
+        "failed_one": "{{size}} in {{took}} · {{count, number}} connection · depth {{depth}} · {{failed, number}} failed",
+        "failed_other": "{{size}} in {{took}} · {{count, number}} connections · depth {{depth}} · {{failed, number}} failed",
+        "left_one": "{{size}} in {{took}} · {{count, number}} connection · depth {{depth}} · {{left}} s left",
+        "left_other": "{{size}} in {{took}} · {{count, number}} connections · depth {{depth}} · {{left}} s left",
+        "warming_one": "{{size}} in {{took}} · {{count, number}} connection · depth {{depth}} · warming up",
+        "warming_other": "{{size}} in {{took}} · {{count, number}} connections · depth {{depth}} · warming up"
+      },
+      "stop": "Stop",
+      "title_speed": "Speed test",
+      "title_speed_named": "Speed test {{name}}",
+      "title_tune_named": "Tune connections {{name}}"
+    },
+    "test_running": "Test running",
+    "usage": {
+      "exhausted": "Quota used up"
+    }
   },
   "queue": {
     "action": {
