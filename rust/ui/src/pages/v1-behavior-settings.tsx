@@ -353,6 +353,29 @@ export function PlaySettings({ title, description }: SectionProps) {
         720,
         p.resolutionCacheTtlHours,
       )}
+      <Toggle
+        id="play-emit-nzb-url"
+        label={<>{t("settings.play.native_nzb.label")} <Locked locked={locked("play.emitNzbUrl")} /></>}
+        hint={t("settings.play.native_nzb.hint")}
+        checked={p.emitNzbUrl}
+        disabled={locked("play.emitNzbUrl")}
+        onChange={(on) => patch({ emitNzbUrl: on })}
+      />
+      {p.emitNzbUrl ? (
+        <Field
+          id="play-nzb-url-source"
+          label={<>{t("settings.play.nzb_url_source.label")} <Locked locked={locked("play.nzbUrlSource")} /></>}
+          hint={t("settings.play.nzb_url_source.hint")}
+        >
+          <Select value={p.nzbUrlSource} onValueChange={(v) => patch({ nzbUrlSource: v })} disabled={locked("play.nzbUrlSource")}>
+            <SelectTrigger id="play-nzb-url-source"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="server">{t("settings.play.nzb_url_source.server")}</SelectItem>
+              <SelectItem value="indexer">{t("settings.play.nzb_url_source.indexer")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+      ) : null}
       <Field
         id="play-exclude"
         label={<>{t("settings.play.exclude.label")} <Locked locked={locked("play.excludePatterns")} /></>}

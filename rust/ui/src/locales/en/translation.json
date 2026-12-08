@@ -2440,9 +2440,19 @@
         "hint": "1–200, default 10.",
         "label": "Max candidates"
       },
+      "native_nzb": {
+        "hint": "Also list an entry per release that carries nzbUrl, fileIdx and fileMustInclude, for players with their own Usenet engine (Nuvio, Stremio). Off by default: those players need their own provider access, and every other client keeps using the play URL.",
+        "label": "Native NZB streams"
+      },
       "negative_cache": {
         "hint": "1–1440, default 5.",
         "label": "Candidate negative cache (minutes)"
+      },
+      "nzb_url_source": {
+        "hint": "Neodysk serves the NZB itself, so the indexer API key stays here; the indexer URL passes the candidate's URL through unchanged, which saves one request but gives the player the indexer key.",
+        "indexer": "Pass the indexer URL through",
+        "label": "NZB URL source",
+        "server": "Serve from neodysk (default)"
       },
       "resolution_cache": {
         "hint": "1–720, default 168.",

@@ -848,8 +848,11 @@ async fn nzb_proxy(
     if state.service.get_profile(&token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
+    // `addon` too: the stream listing's `nzbUrl` variant points here (#315), so a profile
+    // that only enables the Stremio addon can hand the NZB to a native NNTP client.
     if !state.service.is_adapter_enabled(&token, "json").await
         && !state.service.is_adapter_enabled(&token, "newznab").await
+        && !state.service.is_adapter_enabled(&token, "addon").await
     {
         return StatusCode::NOT_FOUND.into_response();
     }

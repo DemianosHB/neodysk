@@ -389,6 +389,8 @@ export type ForkDoc = {
     candidateNegativeCacheMinutes: number;
     resolutionCacheTtlHours: number;
     excludePatterns: string;
+    emitNzbUrl: boolean;
+    nzbUrlSource: string;
   };
   archives: {
     stream_compressed: boolean;

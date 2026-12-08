@@ -55,6 +55,10 @@ impl Preflight {
 /// v1 `play.*` — the play/failover path (Phase 3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the play.* keys are independent switches, like the watchtower.* ones"
+)]
 pub struct Play {
     /// `direct` | `queue` — `direct` streams the winning candidate on demand from the
     /// play URL without queueing a download first (default); `queue` downloads the
@@ -98,6 +102,15 @@ pub struct Play {
     /// Fork (#193): external base URL for addon stream/play URLs, used only when
     /// `network.public_url` is empty. Empty by default.
     pub base_url: String,
+    /// Fork (#315): also list an `nzbUrl` stream variant per candidate, for clients
+    /// with a native NNTP engine. Off by default, because such clients need their own
+    /// provider access and every existing client must keep working unchanged.
+    pub emit_nzb_url: bool,
+    /// Fork (#315): where the `nzbUrl` variant points. `server` (default) serves the NZB
+    /// from this app (`/api/search/{token}/nzb/{playToken}.nzb`), so the indexer API key
+    /// stays here; `indexer` passes the candidate's indexer URL through unchanged and
+    /// saves the one request, at the cost of handing the client the indexer key.
+    pub nzb_url_source: String,
 }
 
 impl Default for Play {
@@ -121,6 +134,8 @@ impl Default for Play {
             geometry_cache_ttl_seconds: 3600,
             exclude_patterns: String::new(),
             base_url: String::new(),
+            emit_nzb_url: false,
+            nzb_url_source: "server".to_owned(),
         }
     }
 }
@@ -183,6 +198,15 @@ impl Play {
     #[must_use]
     pub fn geometry_cache_ttl_seconds(&self) -> u32 {
         self.geometry_cache_ttl_seconds.clamp(60, 86_400)
+    }
+    /// `server` | `indexer`; anything else falls back to `server`, which keeps the
+    /// indexer API key on this side.
+    #[must_use]
+    pub fn nzb_url_source(&self) -> &str {
+        match self.nzb_url_source.as_str() {
+            "indexer" => "indexer",
+            _ => "server",
+        }
     }
 }
 

@@ -2577,9 +2577,19 @@
         "hint": "1–200, Standard 10.",
         "label": "Maximale Kandidaten"
       },
+      "native_nzb": {
+        "hint": "Listet zusätzlich je Release einen Eintrag mit nzbUrl, fileIdx und fileMustInclude, für Player mit eigener Usenet-Engine (Nuvio, Stremio). Standardmäßig aus: solche Player brauchen eigenen Provider-Zugang, alle anderen Clients nutzen weiter die Play-URL.",
+        "label": "Native NZB-Streams"
+      },
       "negative_cache": {
         "hint": "1–1440, Standard 5.",
         "label": "Negativ-Cache für Kandidaten (Minuten)"
+      },
+      "nzb_url_source": {
+        "hint": "Neodysk liefert die NZB selbst, dann bleibt der Indexer-API-Key hier; die Indexer-URL reicht die Kandidaten-URL unverändert durch, das spart eine Anfrage, gibt dem Player aber den Indexer-Key.",
+        "indexer": "Indexer-URL durchreichen",
+        "label": "Quelle der NZB-URL",
+        "server": "Von neodysk liefern (Standard)"
       },
       "resolution_cache": {
         "hint": "1–720, Standard 168.",
