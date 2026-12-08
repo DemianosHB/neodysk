@@ -1,4 +1,39 @@
 {
+  "arr": {
+    "add": "Add Arr instance",
+    "checked": "· checked {{when}}",
+    "checking": "Checking…",
+    "connected": "Connected",
+    "discovered": {
+      "clients": "SABnzbd download clients",
+      "looking": "Looking for download clients…",
+      "none": "None. Add this install to the Arr as a SABnzbd download client."
+    },
+    "empty": {
+      "description": "Add Sonarr, Radarr or another Arr so broken files can be replaced.",
+      "title": "No Arr instances"
+    },
+    "locked": "Arr instances are set by environment variables and cannot be changed here.",
+    "not_connected": "Not connected",
+    "remove": {
+      "message": "It is no longer asked to replace broken files."
+    },
+    "retry": "Retry",
+    "sheet": {
+      "api_key": "API key",
+      "discovered": "Discovered",
+      "name": "Name",
+      "type": "Type",
+      "url": "URL"
+    },
+    "webhook": {
+      "delivery_failed": "Last delivery failed: <server>{{error}}</server>",
+      "label": "Webhook",
+      "last_delivery": "Last delivery {{when}}",
+      "no_deliveries": "No deliveries since start",
+      "not_registered": "Webhook not registered: {{error}}"
+    }
+  },
   "auth": {
     "confirm_password": "Confirm password",
     "cutover": {
@@ -1392,6 +1427,78 @@
       "cancel_requested": "Cancellation requested",
       "check_queued": "Availability check queued",
       "repair_queued": "PAR2 repair queued"
+    }
+  },
+  "performance": {
+    "advanced": {
+      "fuse_background": "Mount background requests",
+      "fuse_background_hint": "Kernel requests in flight on the mount. Takes effect after a restart.",
+      "fuse_readahead": "Mount read-ahead",
+      "fuse_readahead_hint": "How far the kernel reads ahead on the mount. Takes effect after a restart.",
+      "read_ahead_memory": "Read-ahead memory, all files",
+      "read_ahead_memory_hint": "Upper bound on data fetched ahead across every open file. Takes effect after a restart."
+    },
+    "cache": {
+      "title": "Read-ahead and cache",
+      "used": "{{used}} of {{total}} in use."
+    },
+    "connections": {
+      "enable": "Cap total provider connections",
+      "hint": "Caps the connections to all your Usenet providers together. Each provider's own connection limit still applies on top; playback keeps a slot ahead of imports and health checks.",
+      "label": "Provider connections",
+      "total": "Total connections",
+      "total_hint": "Across every provider. Per-provider limits still apply on top."
+    },
+    "disk_cache": {
+      "age": "Keep for",
+      "dir": "Directory",
+      "hint": "Keeps segments on disk across restarts. Use a fast local disk, not the mount.",
+      "label": "Disk cache",
+      "size": "Size limit"
+    },
+    "download": {
+      "limit": "Limit download speed",
+      "slider": "Download speed limit",
+      "speed": "Speed",
+      "title": "Download speed"
+    },
+    "download_limit": {
+      "hint": "Caps the combined download speed from all your Usenet providers, so neodysk leaves room on a shared connection. Playback and imports share the cap; serving files to players is not limited."
+    },
+    "memory_cache": {
+      "hint": "Keeps recent segments in memory, so rewinds and a second viewer of the same file need no download.",
+      "label": "Memory cache",
+      "size": "Memory cache size"
+    },
+    "metadata": {
+      "label": "Metadata cache size"
+    },
+    "pinned": {
+      "hint": "0 shares the disk cache's whole limit. Pinned files are prefetched and kept on disk.",
+      "label": "Pinned files limit"
+    },
+    "preset": {
+      "balanced": "Balanced",
+      "custom": "Custom",
+      "label": "Preset",
+      "low_resources": "Low resources",
+      "max_playback": "Max playback",
+      "reset": "Reset to {{name}}"
+    },
+    "preset_blurb": {
+      "balanced": "Smooth 4K playback on most machines.",
+      "low_resources": "Less memory and shallower read-ahead for small machines.",
+      "max_playback": "Deeper read-ahead and cache for fast links and many viewers."
+    },
+    "read_ahead": {
+      "label": "Read-ahead per file"
+    },
+    "since_start": {
+      "breakdown": "{{memory}} memory hits, {{disk}} disk hits, {{shared}} shared fetches and {{missing}} known-missing skips out of {{total}} segments.",
+      "label": "About cache results",
+      "no_reads": "Since start: no reads yet",
+      "rate": "Since start: {{rate}} hit rate",
+      "served": "{{size}} served without a download"
     }
   },
   "player": {

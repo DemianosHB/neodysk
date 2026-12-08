@@ -47,8 +47,6 @@ export default defineConfig({
       "src/lib/utils.ts",
       "src/library.tsx",
       "src/live.ts",
-      "src/pages/arr.tsx",
-      "src/pages/performance.tsx",
       "src/pages/settings.tsx",
       "src/theme.ts",
     ],
