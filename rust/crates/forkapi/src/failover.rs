@@ -382,14 +382,19 @@ impl Failover {
             });
             drop(items);
         }
-        // The open reader subscribed the root's inbox when the stream was opened; every
-        // swap of the chain delivers there.
-        if self.vfs.failover_to(root, next.id) {
+        // Advance the chain before notifying the reader: a stall that observes the
+        // swap must already see the new chain head, otherwise it is dropped by the
+        // engaged flag of the previous head and the chain stops one hop early (#382).
+        {
             let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(state) = items.get_mut(&current) {
                 state.swapped_to = Some(next.id);
             }
             drop(items);
+        }
+        // The open reader subscribed the root's inbox when the stream was opened; every
+        // swap of the chain delivers there.
+        if self.vfs.failover_to(root, next.id) {
             // The swap served this click from another release: the watchdog trail of the
             // click that opened the stream keeps that attempt (#388).
             if let Some((click_id, content_type, requested_title)) = click {
@@ -415,6 +420,16 @@ impl Failover {
                 );
             }
             tracing::info!(stream = %stream, item = %current, next = %next.id, "switched the running stream to another release");
+        } else {
+            // Nobody is reading the root's inbox: roll the chain back so a later
+            // stall of this stream retries the same hop instead of skipping it.
+            let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(state) = items.get_mut(&current)
+                && state.swapped_to == Some(next.id)
+            {
+                state.swapped_to = None;
+            }
+            drop(items);
         }
     }
 }

@@ -1,0 +1,69 @@
+name: Rust fuzz build
+
+# Builds the cargo-fuzz targets in rust/fuzz (a separate workspace built with
+# nightly + sanitizers) so a target that no longer compiles fails fast. Split out
+# of rust-ci.yml and path-filtered: the nightly+sanitizer build only runs when
+# rust/fuzz/** (or this workflow) changes, not on every PR. Actual fuzzing runs
+# nightly in rust-fuzz.yml.
+on:
+  pull_request:
+    branches: [rust]
+    paths:
+      - "rust/fuzz/**"
+      - ".github/workflows/rust-fuzz-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-fuzz-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enable sccache when the runner exposes the Actions cache service
+        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
+        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
+        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
+        # actually present, so the build degrades gracefully instead of failing.
+        run: |
+          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+            echo "sccache: GHA cache backend enabled"
+          else
+            echo "sccache: Actions cache env not present, continuing without sccache"
+          fi
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - name: cargo fmt --check (fuzz workspace)
+        working-directory: rust/fuzz
+        run: cargo fmt --check
+      - name: Install nightly with rust-src (cargo-fuzz rebuilds std with sanitizers)
+        run: rustup toolchain install nightly --component rust-src
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-fuzz,sccache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/fuzz
+      - name: cargo fuzz build (fuzz/Cargo.lock is committed)
+        working-directory: rust/fuzz
+        run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu

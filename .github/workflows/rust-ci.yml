@@ -4,17 +4,12 @@ name: Rust CI
 # the v1 (.NET) line is archived (tag v1-archive) with its own v1-* workflows.
 # The workflow is path-filtered on
 # purpose and is NOT a required check: .NET-only PRs must not be blocked when it skips.
-# It triggers on rust/** changes plus the workflow scripts under .github/, so CI-only
-# PRs on a branch without the workspace never start it; run it manually via
-# workflow_dispatch.
+# It triggers on rust/** changes plus the workflow scripts under .github/ on pull requests
+# and manual dispatch. The push trigger was removed on purpose: a merged PR used to re-run
+# the whole suite on the same tree the PR run had already covered. Coverage moved to
+# rust-coverage.yml (scheduled), so PRs no longer pay for the instrumented re-run.
 on:
   pull_request:
-    branches: [rust]
-    paths:
-      - "rust/**"
-      - ".github/scripts/**"
-      - ".github/workflows/**"
-  push:
     branches: [rust]
     paths:
       - "rust/**"
@@ -61,47 +56,63 @@ jobs:
       - name: Every ponytail marker links its tracking issue
         run: bash .github/scripts/check-ponytails.sh
 
-  fmt:
+  lint:
+    # fmt + clippy merged into one job: they share checkout and toolchain
+    # instead of paying for both twice. No sccache here: clippy-driver output
+    # cannot be cached by sccache.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
-        working-directory: rust
-        run: rustup toolchain install
-      - name: cargo fmt --check
-        working-directory: rust
-        run: cargo fmt --all --check
-
-  clippy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
-          persist-credentials: false
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
+      - name: cargo fmt --check
+        working-directory: rust
+        run: cargo fmt --all --check
       - name: cargo clippy (warnings are errors)
         working-directory: rust
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
-    # Upstream runs this on macOS arm64 as well. This fork drops the macOS leg: the
-    # product ships as a Linux image only (macOS is development/benchmarking, see
-    # rust/AGENTS.md), this workflow is not a required check, and the fork has no
-    # guaranteed macOS runners, so the leg queued until the run was cancelled.
-    # Upstream's own CI still covers the macOS build; re-add the leg here if
-    # self-hosted macOS runners ever become available.
+    # The macOS leg stays dropped: the product ships as a Linux image only
+    # (see rust/AGENTS.md) and upstream's own CI covers macOS.
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Enable sccache when the runner exposes the Actions cache service
+        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
+        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
+        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
+        # actually present, so the build degrades gracefully instead of failing.
+        run: |
+          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+            echo "sccache: GHA cache backend enabled"
+          else
+            echo "sccache: Actions cache env not present, continuing without sccache"
+          fi
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
@@ -110,43 +121,16 @@ jobs:
           workspaces: rust
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest,sccache
       - name: cargo nextest run --workspace
         working-directory: rust
         run: cargo nextest run --workspace --locked
 
-  coverage:
-    # llvm-cov coverage for the Rust line: runs the same suite via nextest with
-    # profiling instrumentation and publishes the lcov report as a PR artifact.
-    # Coverage is informational only and never fails the build.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
-        working-directory: rust
-        run: rustup toolchain install
-      - name: Install llvm-tools-preview (coverage instrumentation)
-        working-directory: rust
-        run: rustup component add llvm-tools-preview
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-nextest,cargo-llvm-cov
-      - name: cargo llvm-cov nextest (lcov report)
-        working-directory: rust
-        run: cargo llvm-cov nextest --workspace --locked --lcov --output-path lcov.info
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rust-coverage-lcov
-          path: rust/lcov.info
-          retention-days: 14
-
   test-postgres:
+    # Runs in parallel with the test job (public repo: minutes are free), so the
+    # PR wall-clock counts max(test, test-postgres), not the sum.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:17
@@ -161,6 +145,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Enable sccache when the runner exposes the Actions cache service
+        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
+        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
+        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
+        # actually present, so the build degrades gracefully instead of failing.
+        run: |
+          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+            echo "sccache: GHA cache backend enabled"
+          else
+            echo "sccache: Actions cache env not present, continuing without sccache"
+          fi
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: sccache
       # pg_dump/psql must match the service's major version (17); ubuntu-latest ships an older client.
       - name: Install PostgreSQL 17 client tools
         run: |
@@ -169,6 +169,12 @@ jobs:
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-17
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
@@ -181,6 +187,7 @@ jobs:
 
   deny:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -191,7 +198,13 @@ jobs:
 
   build:
     # The binary embeds the built UI (rust-embed), so build rust/ui first, like rust/Dockerfile.
+    # No cargo check on PRs: the lint job's clippy --workspace --all-targets already
+    # type-checks the whole workspace. The full release build runs on manual dispatch
+    # (the Docker workflow does the real release build on tags anyway). On PRs the
+    # cargo build is scoped to the crates the PR touched; changes outside rust/crates
+    # (Cargo.toml/lock, toolchain) fall back to the full workspace build.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,39 +221,60 @@ jobs:
       - name: Check the English i18n catalog
         working-directory: rust/ui
         run: npm run i18n
+      - name: Enable sccache when the runner exposes the Actions cache service
+        # sccache's GHA backend needs ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN/
+        # ACTIONS_RESULTS_URL, which the runner does not inject into run: steps as
+        # workflow env. Forward them via GITHUB_ENV and only enable sccache when
+        # actually present, so the build degrades gracefully instead of failing.
+        run: |
+          if [ -n "${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
+            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+            echo "sccache: GHA cache backend enabled"
+          else
+            echo "sccache: Actions cache env not present, continuing without sccache"
+          fi
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: sccache
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
+      - name: Resolve the crates touched by this PR
+        if: github.event_name == 'pull_request'
+        id: touched
+        run: |
+          git fetch --quiet origin "$GITHUB_BASE_REF"
+          # Two-dot diff on purpose: the checkout is shallow (fetch-depth: 1), so
+          # there is no merge base for a three-dot diff. Comparing the tips directly
+          # can only over-approximate the touched crates, never miss one.
+          base="origin/$GITHUB_BASE_REF"
+          if git diff --name-only "$base" HEAD -- rust/ ':!rust/crates' | grep -q .; then
+            echo "Non-crate files under rust/ changed; building the full workspace"
+            exit 0
+          fi
+          dirs=$(git diff --name-only "$base" HEAD -- rust/crates | cut -d/ -f3 | sort -u)
+          if [ -z "$dirs" ]; then
+            exit 0
+          fi
+          mapfile -t darr <<< "$dirs"
+          pkgs=$(cargo metadata --no-deps --format-version 1 --manifest-path rust/Cargo.toml \
+            | jq -r --args '.packages[] | select(.manifest_path as $m | $ARGS.positional | any(. as $d | $m | endswith("/crates/" + $d + "/Cargo.toml"))) | .name' "${darr[@]}" \
+            | sort -u | tr '\n' ' ')
+          echo "Touched crates: $pkgs"
+          echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
       - name: cargo build --release --locked
         working-directory: rust
-        run: cargo build --release --locked
-
-  fuzz-build:
-    # Builds the cargo-fuzz targets in rust/fuzz (a separate workspace built with
-    # nightly + sanitizers) so a target that no longer compiles fails the PR.
-    # Actual fuzzing runs nightly in .github/workflows/rust-fuzz.yml.
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
-        working-directory: rust
-        run: rustup toolchain install
-      - name: cargo fmt --check (fuzz workspace)
-        working-directory: rust/fuzz
-        run: cargo fmt --check
-      - name: Install nightly with rust-src (cargo-fuzz rebuilds std with sanitizers)
-        run: rustup toolchain install nightly --component rust-src
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: cargo-fuzz
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust/fuzz
-      - name: cargo fuzz build (fuzz/Cargo.lock is committed)
-        working-directory: rust/fuzz
-        run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
+        run: |
+          pkgs=""
+          for p in ${{ steps.touched.outputs.pkgs }}; do pkgs="$pkgs -p $p"; done
+          cargo build --release --locked $pkgs

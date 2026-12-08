@@ -3,22 +3,15 @@ name: Rust CodeQL
 # SAST for the Rust port on the `rust` branch, mirroring v1-codeql.yml on the
 # archived v1 line (tag v1-archive). Analyzes language `rust` over rust/** and
 # uploads SARIF to the repo's
-# Security tab (needs security-events: write). Triggers on rust/** changes,
-# weekly (Wed 06:00 UTC, so new CodeQL queries are picked up even when the code
-# did not change) and manually. All actions are pinned to commit SHAs with a
+# Security tab (needs security-events: write). Triggers weekly (Wed 06:00 UTC,
+# so new CodeQL queries are picked up even when the code did not change) and
+# manually. PR and push triggers were removed on purpose: the buildless Rust
+# analyze takes ~12 min and set the PR wall-clock once the test job got faster;
+# merged PRs re-analyzed the same tree the PR run had covered. Re-add the
+# pull_request trigger if PR-level code-scanning annotations are wanted back. All actions are pinned to commit SHAs with a
 # `# vX.Y.Z` comment, and checkouts do not persist credentials (see #98).
 
 on:
-  push:
-    branches: [rust]
-    paths:
-      - "rust/**"
-      - ".github/workflows/rust-codeql.yml"
-  pull_request:
-    branches: [rust]
-    paths:
-      - "rust/**"
-      - ".github/workflows/rust-codeql.yml"
   schedule:
     - cron: "0 6 * * 3"
   workflow_dispatch:
@@ -45,6 +38,12 @@ jobs:
 
       # The extractor may shell out to cargo for workspace metadata, so the
       # pinned toolchain must be present even in buildless mode.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
       - name: Install the pinned toolchain (rust/rust-toolchain.toml)
         working-directory: rust
         run: rustup toolchain install
