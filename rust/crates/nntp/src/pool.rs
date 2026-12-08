@@ -365,7 +365,7 @@ struct Request {
 }
 
 impl Request {
-    fn answer(mut self, result: Reply, decode: Duration) {
+    fn answer(mut self, result: Reply, decode: Duration, transfer: Duration) {
         let reply = self.reply.take();
         let bytes = match &result {
             Ok(Some(body)) => u32::try_from(body.data.len()).unwrap_or(u32::MAX),
@@ -377,7 +377,7 @@ impl Request {
             Ok(_) => Outcome::Retrieved,
             Err(error) => outcome(error),
         };
-        self.record(ended, bytes, decode);
+        self.record(ended, bytes, decode, transfer);
         if let Some(reply) = reply.filter(|r| !r.is_closed()) {
             let _ = reply.send(result);
         } else if let (Ok(Some(body)), Some(sink)) =
@@ -387,7 +387,7 @@ impl Request {
         }
     }
 
-    fn record(&mut self, outcome: Outcome, bytes: u32, decode: Duration) {
+    fn record(&mut self, outcome: Outcome, bytes: u32, decode: Duration, transfer: Duration) {
         self.recorded = true;
         if let Some(stats) = &self.tag.stats {
             stats.record(self.tag.workload, outcome, bytes, self.started.elapsed());
@@ -397,6 +397,7 @@ impl Request {
             outcome,
             bytes,
             decode_ns: u32::try_from(decode.as_nanos()).unwrap_or(u32::MAX),
+            transfer_ns: u32::try_from(transfer.as_nanos()).unwrap_or(u32::MAX),
         });
     }
 }
@@ -408,12 +409,17 @@ impl Drop for Request {
         }
         // Unanswered: the connection died, or the caller left before it was sent.
         if self.reply.as_ref().is_none_or(oneshot::Sender::is_closed) {
-            self.record(Outcome::Cancelled, 0, Duration::ZERO);
+            self.record(Outcome::Cancelled, 0, Duration::ZERO, Duration::ZERO);
         } else {
             // Re-dispatched, so not a provider failure; the error that ended the
             // connection is counted on the request it hit.
             self.tag.stats = None;
-            self.record(Outcome::NotRetrieved(Reason::Network), 0, Duration::ZERO);
+            self.record(
+                Outcome::NotRetrieved(Reason::Network),
+                0,
+                Duration::ZERO,
+                Duration::ZERO,
+            );
         }
     }
 }
@@ -1518,7 +1524,7 @@ async fn run(
             let head = in_flight.pop_front();
             dropped(&host, &error, in_flight.len() + rx.len());
             if let Some(request) = head {
-                request.answer(Err(error), Duration::ZERO);
+                request.answer(Err(error), Duration::ZERO, Duration::ZERO);
             }
             return;
         }
@@ -1542,16 +1548,20 @@ async fn run(
             request.tag.stats.as_deref(),
             request.tag.workload,
         )));
+        // The reply arrived here: how long the body then takes is its own throughput.
+        let mut replied_at = None;
         let result = match request.command {
             Command::Body => conn
                 .read_body_with(request.tag.progress.as_ref(), request.tag.expect, || {
                     request.tag.step(Step::Receiving { provider });
+                    replied_at = Some(Instant::now());
                 })
                 .await
                 .map(Some),
             Command::Head => conn
                 .read_head_with(request.tag.begin, || {
                     request.tag.step(Step::Receiving { provider });
+                    replied_at = Some(Instant::now());
                 })
                 .await
                 .map(Some),
@@ -1571,7 +1581,8 @@ async fn run(
             dropped(&host, error, in_flight.len() + rx.len());
         }
         // A dropped receiver means the caller was cancelled; the reply is drained anyway.
-        request.answer(result, timing.decode);
+        let transfer = replied_at.map_or(Duration::ZERO, |at| at.elapsed());
+        request.answer(result, timing.decode, transfer);
         if !reusable {
             return;
         }
@@ -1599,7 +1610,7 @@ fn enqueue(conn: &mut Connection, in_flight: &mut VecDeque<Request>, request: Re
     };
     match sent {
         Ok(()) => in_flight.push_back(request),
-        Err(error) => request.answer(Err(error), Duration::ZERO),
+        Err(error) => request.answer(Err(error), Duration::ZERO, Duration::ZERO),
     }
 }
 

@@ -114,6 +114,10 @@ pub enum Step {
         bytes: u32,
         /// Of the time since [`Receiving`](Self::Receiving), spent decoding.
         decode_ns: u32,
+        /// The whole wait since [`Receiving`](Self::Receiving): the body's delivery and
+        /// decode. With `bytes` it is the body's own throughput, so a stall can tell a
+        /// slow article from a provider's bandwidth split over parallel bodies.
+        transfer_ns: u32,
     },
 }
 
@@ -734,6 +738,14 @@ pub struct Summary {
     pub hedges_won: u32,
     /// Attempts sent behind other requests on their connection.
     pub queued_behind: u32,
+    /// Provider bodies with a measured transfer, and their bytes and transfer time
+    /// summed: per-body throughput is what tells a slow article from a provider's
+    /// bandwidth split over parallel bodies.
+    pub bodies: u32,
+    pub body_bytes: u64,
+    pub body_ns: u64,
+    /// Bodies transferring at the same time, the most seen.
+    pub bodies_at_once: u32,
     /// Bytes and connection time spent reading replies nobody waited for anymore.
     pub drained_bytes: u64,
     pub drained_ns: u64,
@@ -781,6 +793,15 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// Decimal MB/s over the measured bodies: their bytes over the transfer time they
+    /// spent, bodies in flight at the same time counted in full. `None` while none is
+    /// measured.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // Byte counters stay far below 2^52.
+    pub fn body_mb_per_s(&self) -> Option<f64> {
+        (self.body_ns > 0).then(|| self.body_bytes as f64 / self.body_ns as f64 * 1_000.0)
+    }
+
     /// `records` in time order, up to the last of them.
     #[must_use]
     pub fn of(records: &[Record], dropped: u64) -> Self {
@@ -807,6 +828,8 @@ impl Summary {
         let mut asked = None;
         let mut requests = Requests::default();
         let mut ended = false;
+        // Bodies between their reply and their end right now.
+        let mut transferring = 0_u32;
         for record in records {
             match record.event {
                 Event::Opened { before_ns, .. } => {
@@ -832,6 +855,25 @@ impl Summary {
                     hedge,
                     step,
                 } => {
+                    match step {
+                        Step::Receiving { .. } => {
+                            transferring = transferring.saturating_add(1);
+                            summary.bodies_at_once = summary.bodies_at_once.max(transferring);
+                        }
+                        Step::Done {
+                            bytes, transfer_ns, ..
+                        } => {
+                            transferring = transferring.saturating_sub(1);
+                            if bytes > 0 && transfer_ns > 0 {
+                                summary.bodies += 1;
+                                summary.body_bytes =
+                                    summary.body_bytes.saturating_add(u64::from(bytes));
+                                summary.body_ns =
+                                    summary.body_ns.saturating_add(u64::from(transfer_ns));
+                            }
+                        }
+                        _ => {}
+                    }
                     let timeline = steps.entry((segment, hedge)).or_default();
                     if let Step::Connected { ahead, .. } = step
                         && ahead > 0
@@ -968,6 +1010,7 @@ mod tests {
             outcome,
             bytes: 100,
             decode_ns: 0,
+            transfer_ns: 0,
         };
         probe.step(done(2, Outcome::Retrieved));
         probe.step(done(0, Outcome::NotFound));
@@ -1011,6 +1054,7 @@ mod tests {
                         outcome: Outcome::Retrieved,
                         bytes: 1,
                         decode_ns: 5,
+                        transfer_ns: 20,
                     },
                 ),
             ),
@@ -1066,12 +1110,52 @@ mod tests {
     }
 
     #[test]
+    fn per_body_throughput_tells_a_slow_article_from_shared_bandwidth() {
+        let receiving = |segment| step(segment, Step::Receiving { provider: 0 });
+        let done = |segment, bytes, transfer_ns| {
+            step(
+                segment,
+                Step::Done {
+                    provider: 0,
+                    outcome: Outcome::Retrieved,
+                    bytes,
+                    decode_ns: 0,
+                    transfer_ns,
+                },
+            )
+        };
+        // Two bodies at once, each delivering 500 kB in half a second: 1 MB/s each over
+        // 1 s of summed transfer time, however the provider's bandwidth was split.
+        let records = [
+            at(0, receiving(0)),
+            at(10, receiving(1)),
+            at(500_000_000, done(0, 500_000, 500_000_000)),
+            at(510_000_000, done(1, 500_000, 500_000_000)),
+        ];
+        let summary = Summary::of(&records, 0);
+        assert_eq!(summary.bodies, 2);
+        assert_eq!(summary.body_bytes, 1_000_000);
+        assert_eq!(summary.body_ns, 1_000_000_000);
+        assert_eq!(summary.bodies_at_once, 2);
+        let mb_per_s = summary.body_mb_per_s().unwrap();
+        assert!((mb_per_s - 1.0).abs() < 1e-6, "{mb_per_s}");
+
+        // A body that never delivered, and a trace without bodies, measure nothing.
+        let failed = [at(0, receiving(0)), at(5, done(0, 0, 0))];
+        let summary = Summary::of(&failed, 0);
+        assert_eq!((summary.bodies, summary.body_ns), (0, 0));
+        assert!(summary.body_mb_per_s().is_none());
+        assert!(Summary::of(&[], 0).body_mb_per_s().is_none());
+    }
+
+    #[test]
     fn counts_drained_replies_queued_attempts_and_idle_stalls() {
         let done = |outcome, bytes| Step::Done {
             provider: 0,
             outcome,
             bytes,
             decode_ns: 0,
+            transfer_ns: 0,
         };
         let sample = |idle_connections| Event::Sample {
             in_flight: 0,

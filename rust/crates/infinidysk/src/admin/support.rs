@@ -85,6 +85,11 @@ Timing terms
                  kernel, its page cache or the player had it; the pack cannot tell which.
   client_ns      Time between stream reads (Idle events). Includes ordering and lock
                  waits; not proof the player paused.
+  bodies         Provider bodies the trace measured, their bytes and their transfer
+                 time (reply to last byte), summed. bytes / (time / 1e9) / 1e6 is the
+                 per-body MB/s; with bodies_at_once, the most bodies one provider was
+                 delivering at the same time, it tells a slow article from a provider's
+                 bandwidth split over parallel bodies.
 
 What a pack cannot show: time a request spent in the kernel before the daemon got it,
 reads the kernel answered from its page cache, what the player did, and which thread a

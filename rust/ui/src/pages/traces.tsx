@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
 import { api, body, type Schemas } from "../api/client";
-import { ago, bytes, fixed, nanos, num, pct, stamp, time } from "../format";
+import { ago, bytes, fixed, mbps, nanos, num, pct, stamp, time } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
 import { cn } from "@/lib/utils";
@@ -29,6 +29,11 @@ type Summary = {
   hedges: number;
   hedges_won: number;
   queued_behind: number;
+  // Absent in traces from servers that did not measure per-body throughput.
+  bodies?: number;
+  body_bytes?: number;
+  body_ns?: number;
+  bodies_at_once?: number;
   drained_bytes: number;
   drained_ns: number;
   stall_idle_ns: number;
@@ -67,7 +72,7 @@ type SegmentStep =
   | { step: "connected"; provider: number; ahead: number; connection: number }
   | { step: "reading"; provider: number }
   | { step: "receiving"; provider: number }
-  | { step: "done"; provider: number; outcome: Outcome; bytes: number; decode_ns: number };
+  | { step: "done"; provider: number; outcome: Outcome; bytes: number; decode_ns: number; transfer_ns?: number };
 type TraceEvent = { at_ns: number } & (
   | { type: "open"; size: number }
   | { type: "seek"; from: number; to: number }
@@ -467,6 +472,23 @@ export function TraceBody({ header, events }: { header: Header; events: TraceEve
       label: t("traces.stat.attempts"),
       value: s.failed > 0 ? `${num(s.attempts)} · ${t("traces.stat.failed", { count: s.failed })}` : num(s.attempts),
       warn: s.failed > 0,
+    },
+    {
+      id: "body-throughput",
+      label: t("traces.stat.body_throughput"),
+      value:
+        s.body_ns != null && s.body_ns > 0
+          ? `${mbps(((s.body_bytes ?? 0) / (s.body_ns / 1e9)) / 1e6)} · ${t("traces.stat.bodies", { count: s.bodies ?? 0 })}`
+          : "–",
+      about: t("traces.stat.body_throughput_about"),
+      hint: t("traces.stat.body_throughput_hint"),
+    },
+    {
+      id: "bodies-at-once",
+      label: t("traces.stat.bodies_at_once"),
+      value: s.bodies_at_once ? num(s.bodies_at_once) : "–",
+      about: t("traces.stat.bodies_at_once_about"),
+      hint: t("traces.stat.bodies_at_once_hint"),
     },
     {
       id: "hedges",
