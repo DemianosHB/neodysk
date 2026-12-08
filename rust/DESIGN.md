@@ -927,7 +927,7 @@ Voice: direct (say what it does), action-oriented (what happens, not what we bui
 
 ### Translations
 
-English is the source. Its text lives in one catalog, `ui/src/locales/en/translation.json`, and a component names a message by its ID: `t("layout.account.sign_out")`. Every other language is one more catalog, `ui/src/locales/<tag>/translation.json`, which the browser loads only when that language is in use. The library is i18next with react-i18next, set up in `ui/src/i18n.ts`; `i18next-cli` runs the checks. The conversion is in progress: `lint.ignore` in `ui/i18next.config.ts` lists the files that still hold English text, and a conversion deletes its files from that list.
+English is the source. Its text lives in one catalog, `ui/src/locales/en/translation.json`, and a component names a message by its ID: `t("layout.account.sign_out")`. Every other language is one more catalog, `ui/src/locales/<tag>/translation.json`, which the browser loads only when that language is in use. The library is i18next with react-i18next, set up in `ui/src/i18n.ts`; `i18next-cli` runs the checks. Every screen is converted: `lint.ignore` in `ui/i18next.config.ts` lists only files that never carry page text (generated API code, vendored UI primitives), and a page or feature file is never added to it.
 
 **Messages**
 
@@ -974,7 +974,7 @@ English is the source. Its text lives in one catalog, `ui/src/locales/en/transla
 - `tsc` (part of `npm run build`) fails on a key that is not in the English catalog.
 - `npm run i18n` runs in CI after the build and writes nothing. `i18next-cli extract --ci --dry-run` fails when code uses a key the catalog lacks, when the catalog holds a key no code uses, and when the keys are not sorted. `i18next-cli lint` fails on text outside the catalog in the converted files, and on a `t()` call whose values do not match the placeholders. Text that is right as it is (the product name, a technical placeholder) takes the comment `i18next-instrument-ignore-next-line`, with the reason.
 - `npx i18next-cli extract` without the flags sorts the catalog and removes unused keys. It also adds a key the catalog lacks, with the ID as its text, so read its diff.
-- To see what is not converted, run `localStorage.setItem("language", "cimode")` in the browser console and reload. Converted text shows its ID; text that still reads English is not converted, or comes from the server. `localStorage.removeItem("language")` undoes it.
+- To see the message IDs behind the text, run `localStorage.setItem("language", "cimode")` in the browser console and reload. Converted text shows its ID; text that still reads English comes from the server or is a deliberate exception (the product name, a technical placeholder). `localStorage.removeItem("language")` undoes it.
 
 ## Accessibility
 
