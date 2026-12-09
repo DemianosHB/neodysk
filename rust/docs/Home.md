@@ -29,6 +29,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Search and profiles](Search-and-Profiles) — indexers, search profiles and manual search
 - [Everyday usage](Everyday-Usage) — watching, requesting, searching, library health
 - [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight) — automatic grabs, the dead-release list and background verification
+- [Direct play and failover](Direct-play-and-failover) — how a play click streams a release, and what happens when it stalls
 - [Configuration](Configuration) — config directory, environment variables, proxy, experiments
 - [Accounts and access](Accounts-and-Access) — users, roles, API keys, read-only WebDAV credential
 - [Remote access](Remote-Access) — VPN and HTTPS reverse proxy for safe access from anywhere

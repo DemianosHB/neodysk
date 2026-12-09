@@ -14,6 +14,7 @@
 - [Search and profiles](Search-and-Profiles)
 - [Everyday usage](Everyday-Usage)
 - [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)
+- [Direct play and failover](Direct-play-and-failover)
 - [Configuration](Configuration)
 - [Accounts and access](Accounts-and-Access)
 - [Remote access](Remote-Access)

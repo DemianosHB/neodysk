@@ -21,10 +21,10 @@ http(s)://<neodysk-host>:3000/adapters/addon/<token>/manifest.json
 The manifest advertises:
 
 - id `nzbdav.profile.<token>`, resources `stream`, `subtitles` and `catalog`, types `movie` and `series`
-- the catalog `neodysk-<token>` for both types, with the optional extras `search` and `skip` (§3f)
-- id prefixes `tt`, `tmdb`, `tvdb`, `kitsu`, `mal`, `anilist` and `search` (the catalog's own ids, §3f)
-- `behaviorHints.configurable` always `true`: the addon has a configure page (§3g)
-- `behaviorHints.configurationRequired` only when the profile opts in (§3g)
+- the catalog `neodysk-<token>` for both types, with the optional extras `search` and `skip` ([searchable catalog](#searchable-catalog-search-from-inside-the-player))
+- id prefixes `tt`, `tmdb`, `tvdb`, `kitsu`, `mal`, `anilist` and `search` (the catalog's own ids, [searchable catalog](#searchable-catalog-search-from-inside-the-player))
+- `behaviorHints.configurable` always `true`: the addon has a configure page ([configure page](#configure-page-pick-the-profile-while-installing-316))
+- `behaviorHints.configurationRequired` only when the profile opts in ([configure page](#configure-page-pick-the-profile-while-installing-316))
 - CORS enabled (`Access-Control-Allow-Origin: *`), so browser-based addon UIs can call it
 
 Relevant routes behind it:
@@ -32,13 +32,13 @@ Relevant routes behind it:
 | Route | Purpose |
 |---|---|
 | `GET /adapters/addon/<token>/manifest.json` | Addon manifest |
-| `GET /adapters/addon/<token>/catalog/{type}/neodysk-<token>/search=<query>.json` | Search the profile's indexers from inside the player (§3f) |
+| `GET /adapters/addon/<token>/catalog/{type}/neodysk-<token>/search=<query>.json` | Search the profile's indexers from inside the player ([searchable catalog](#searchable-catalog-search-from-inside-the-player)) |
 | `GET /adapters/addon/<token>/stream/{type}/{id}.json` | Stream list for a movie/series id |
-| `GET /adapters/addon/<token>/subtitles/{type}/{id}.json` | Subtitle list for a movie/series id (§3e) |
+| `GET /adapters/addon/<token>/subtitles/{type}/{id}.json` | Subtitle list for a movie/series id ([subtitle selection](#subtitle-selection-subtitles-resource)) |
 | `GET /adapters/addon/<token>/play/<nzbToken>.mkv` | Plays the chosen release as an on-demand stream |
-| `GET /adapters/addon/<token>/configure` | The configure page Stremio opens while installing (§3g) |
-| `GET /adapters/addon/<token>/configure/profiles` | The profiles the page offers, and the current pick (§3g) |
-| `PUT /adapters/addon/<token>/configure/selection` | Stores the pick (§3g) |
+| `GET /adapters/addon/<token>/configure` | The configure page Stremio opens while installing ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
+| `GET /adapters/addon/<token>/configure/profiles` | The profiles the page offers, and the current pick ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
+| `PUT /adapters/addon/<token>/configure/selection` | Stores the pick ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
 
 A parallel Newznab adapter for Prowlarr & friends lives at `/adapters/newznab/<token>/api`.
 
@@ -50,15 +50,15 @@ Add the manifest URL as a **custom addon** in the respective addon:
 - **Nuvio** / **Streamio**: in the addon's settings, add the manifest URL as a custom addon / custom source.
 - **Plain Stremio**: add the manifest URL directly as an addon URL.
 
-Once added, searching a movie or series in the addon returns neodysk streams — either from another addon's metadata id or from neodysk's own catalog search (§3f); clicking one starts playback immediately via the play URL (`play.stream-mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first).
+Once added, searching a movie or series in the addon returns neodysk streams — either from another addon's metadata id or from neodysk's own catalog search ([searchable catalog](#searchable-catalog-search-from-inside-the-player)); clicking one starts playback immediately via the play URL (`play.stream-mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first).
 
-## 3a. What a stream entry carries (AIOStreams / Nuvio labels)
+## Stream entries and labels (AIOStreams / Nuvio)
 
 Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV-style entries, so clients can show meaningful labels and sort/filter like they do for debrid streams:
 
 - `name` (`[NZB] <indexer>`), `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer, and `Ready`/`Verified` markers plus language flags
 - `url`: the absolute play URL (`…/adapters/addon/<token>/play/<nzbToken>.mkv`)
-- `nzbUrl` instead of `url`: the native variant (§3b) that a player with its own Usenet engine plays, only listed when `play.emit-nzb-url` is on
+- `nzbUrl` instead of `url`: the native variant ([native NZB streams](#native-nzb-streams-nzburl)) that a player with its own Usenet engine plays, only listed when `play.emit-nzb-url` is on
 - `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
 - `behaviorHints`: `filename`, `videoSize`, `bingeGroup` (`nzbdav|<indexer>|<type>`), `notWebReady`
 - `meta`: `indexer`, `inLibrary`, `availability` (`available` when preflight-verified), `par2` (whether the NZB carries PAR2 recovery blocks), `languages`, `subtitleLanguages`
@@ -68,7 +68,7 @@ The same `availability` marker appears on search results (`/api/search-indexers`
 
 The installation stays a **custom addon**: nothing about how AIOStreams, Nuvio or Stremio install the manifest URL changes; the entries above are what AIOStreams sees and labels.
 
-## 3b. Native NZB streams (`nzbUrl`) for players with their own Usenet engine
+## Native NZB streams (`nzbUrl`)
 
 Some players bring their own Usenet engine and read a release straight from the providers instead of through a play URL — Nuvio's built-in Usenet streaming and Stremio's own NZB support are the two examples. For those, the stream listing can carry Stremio's `nzbUrl` source:
 
@@ -87,11 +87,11 @@ The extra entry carries:
 
 The play-URL entry stays first and unchanged, so a client that ignores `nzbUrl` keeps streaming through neodysk.
 
-## 3c. Stable play URLs behind a reverse proxy
+## Stable play URLs behind a reverse proxy
 
 Play and stream URLs are built from `network.public_url` when set; when it is empty, the play-scoped `play.base-url` is used instead (env `INFINIDYSK__PLAY__BASE_URL`); when both are empty, the request's own host (or `X-Forwarded-Host`/`X-Forwarded-Proto` behind a proxy) is used. Set one of the two so players keep working play URLs across restarts and proxy changes.
 
-## 3d. Playback hardening and session diagnostics
+## Playback hardening and session diagnostics
 
 - The play route answers `Range` requests with `206 Partial Content` and an exact `Content-Range` for arbitrary offsets (mobile/TV players seek aggressively), and `416` with `bytes */<size>` past the end. Idle streams are reaped after the configured timeout, so a paused player does not hold a read open forever.
 - A click resolves a download that is already finished or still running by its play content group (`{type}:{id}`) as well as by release file name, so a release re-imported under another name still redirects to the file you have instead of starting a second download.
@@ -100,11 +100,11 @@ Play and stream URLs are built from `network.public_url` when set; when it is em
 - Every direct-play response carries a validator: `ETag` from the content hash of the segments the stream reads, `Last-Modified` from the release date when the indexer reports one, and `Content-Disposition: inline` with the release name (an ASCII name plus the UTF-8 one). A player that reconnects or resumes can validate what it holds, and a `HEAD` costs no stream. When an `If-Range` validator no longer matches the release being served — the usual case after a mid-stream failover swap — the `Range` is ignored and the whole file is sent, so a player never gets a slice of a different entity labelled as a continuation.
 - Live and recent streaming sessions are inspectable in the UI under **System → Sessions** and via the admin API: `GET /api/v1/sessions` (list, optional `?player=` filter) and `GET /api/v1/sessions/{id}` (per-session detail: delivery, bytes served, position, stalls, seeks, provider-attempt summary when traced). This is the server-side counterpart of Nuvio's player diagnostics overlay.
 
-## 3e. Subtitle selection (`subtitles` resource)
+## Subtitle selection (`subtitles` resource)
 
 The manifest also advertises the Stremio `subtitles` resource: `GET /adapters/addon/{token}/subtitles/{type}/{id}.json` lists the subtitle languages of every library release the content id resolves to — embedded text tracks of its MKV/WebM videos (found by the media analysis) plus sidecar `.srt`/`.ass`/`.ssa`/`.vtt` files in the release. Each entry carries `id`, `lang`, a `label` when the track has a title, and a `url` that streams the subtitle in its original format (`/view/content/…/<stem>.<lang>.srt`, signed with the WebDAV download key) — no video download needed. Like the stream resource, the route 404s for unknown tokens or when the `addon` adapter is disabled, and the installation stays a **custom addon**: the manifest URL is unchanged, it just offers one more resource. Serving can be switched off with `library.subtitles` (default on).
 
-## 3f. Searchable catalog (search from inside the player)
+## Searchable catalog (search from inside the player)
 
 The manifest also advertises Stremio's `catalog` resource (#318), so a Stremio- or Nuvio-based player can search your indexers directly instead of only resolving ids another addon produced:
 
@@ -123,7 +123,7 @@ GET /adapters/addon/<token>/catalog/{movie|series}/neodysk-<token>/search=<query
 
 Searching inside a player this way shows release names, not titles: the tiles are the releases neodysk found, so a click is one step away from playback. For title-level browsing keep using the catalog of a metadata addon and let this addon answer the `stream` requests.
 
-## 3g. Configure page: pick the profile while installing (#316)
+## Configure page: pick the profile while installing (#316)
 
 Stremio shows a configure step while an addon is installed when its manifest says so, so the profile a new installation searches with is picked in the browser instead of by copying another profile's addon URL. The page is served by the UI at `/adapters/addon/<token>/configure`; its own requests go to two small JSON routes below that path. The token in the URL is the credential, so the page needs no sign-in.
 
