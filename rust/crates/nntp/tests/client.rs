@@ -727,7 +727,7 @@ async fn check_identity(chunks: Vec<Vec<u8>>, data: &[u8], right: Expect, wrong:
     let progress = Progress {
         tx,
         wanted: Arc::new(AtomicBool::new(true)),
-        gating: Arc::new(AtomicBool::new(false)),
+        demand: infinidysk_nntp::Demand::read_ahead(),
         watch: None,
     };
     let fetch = |expect| {
@@ -997,7 +997,7 @@ async fn progress_copies_nothing_until_wanted_then_sends_from_the_start() {
     let progress = Progress {
         tx,
         wanted: Arc::new(AtomicBool::new(false)),
-        gating: Arc::new(AtomicBool::new(false)),
+        demand: infinidysk_nntp::Demand::read_ahead(),
         watch: None,
     };
     let id = &corpus.articles[0].message_id;
