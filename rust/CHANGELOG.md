@@ -1,5 +1,45 @@
 # Changelog
 
+## [2.5.0](https://github.com/DemianosHB/neodysk/compare/v2.4.0...v2.5.0) (2026-12-09)
+
+
+### Features
+
+* a read trace measures each provider body's own throughput ([9ea7483](https://github.com/DemianosHB/neodysk/commit/9ea74832e102e82bd90c7a9bfc598162596d2c23))
+* **arr:** clear Arr queue entries that can never be imported ([#508](https://github.com/DemianosHB/neodysk/issues/508)) ([83ba7c3](https://github.com/DemianosHB/neodysk/commit/83ba7c3679dc1cc325a045dda79f89504f21fb36))
+* **arr:** remove Arr queue entries that can never be imported ([83ba7c3](https://github.com/DemianosHB/neodysk/commit/83ba7c3679dc1cc325a045dda79f89504f21fb36))
+* **import:** analyze each STRM import and write the Kodi sidecar beside it ([d560071](https://github.com/DemianosHB/neodysk/commit/d560071cd5aa54c1958099153a335925932703d9)), closes [#321](https://github.com/DemianosHB/neodysk/issues/321)
+* **import:** see what an altmount install would carry over before migrating it ([#500](https://github.com/DemianosHB/neodysk/issues/500)) ([59fc2c6](https://github.com/DemianosHB/neodysk/commit/59fc2c6f19f541866df284c244fe1de3f24fcc6a))
+* **import:** STRM imports can be analyzed up front, so Kodi and the Explorer show duration and codecs ([#485](https://github.com/DemianosHB/neodysk/issues/485)) ([d560071](https://github.com/DemianosHB/neodysk/commit/d560071cd5aa54c1958099153a335925932703d9))
+* **library:** a dead library link can be searched again instead of being removed ([#507](https://github.com/DemianosHB/neodysk/issues/507)) ([5116474](https://github.com/DemianosHB/neodysk/commit/5116474a6f2a48edfe59cae89f1144ec18bb9b6d))
+* **library:** embedded subtitles extract once, cache on disk and never hold a client in silence ([#480](https://github.com/DemianosHB/neodysk/issues/480)) ([e1b4702](https://github.com/DemianosHB/neodysk/commit/e1b470268bffbd278c6a52f277d2d9f3f3152927))
+* **mount, webdav:** a refused write is now visible in the log and in notifications ([#509](https://github.com/DemianosHB/neodysk/issues/509)) ([9ad4849](https://github.com/DemianosHB/neodysk/commit/9ad48490dae0c3a152b4bf29088eb7cf65ebfcfb))
+* **mount, webdav:** report every write the read-only share refuses ([9ad4849](https://github.com/DemianosHB/neodysk/commit/9ad48490dae0c3a152b4bf29088eb7cf65ebfcfb))
+* **mount:** delete downloads from the FUSE mount, for categories no Arr uses ([#497](https://github.com/DemianosHB/neodysk/issues/497)) ([de2afb0](https://github.com/DemianosHB/neodysk/commit/de2afb0810d359ed87f1d9edc1b06d3fcb1ea4a8))
+* **mount:** FUSE clients delete downloads in categories no Arr uses ([de2afb0](https://github.com/DemianosHB/neodysk/commit/de2afb0810d359ed87f1d9edc1b06d3fcb1ea4a8))
+* **queue:** a season pack arrives one episode at a time, in Sonarr's layout ([#510](https://github.com/DemianosHB/neodysk/issues/510)) ([362e46e](https://github.com/DemianosHB/neodysk/commit/362e46ebce6b65f73cd08e00e9885724852fbe4e))
+* **queue:** an NZB preview shows what an import would publish before you queue it ([#486](https://github.com/DemianosHB/neodysk/issues/486)) ([f9db808](https://github.com/DemianosHB/neodysk/commit/f9db80842cc256cb909b7af821010f2d0a3150af))
+* read traces show each article's own throughput, so a slow provider stands out ([#475](https://github.com/DemianosHB/neodysk/issues/475)) ([9ea7483](https://github.com/DemianosHB/neodysk/commit/9ea74832e102e82bd90c7a9bfc598162596d2c23))
+* **sab:** NZB fetches can be limited to your indexers' hosts and hosts you allow ([#505](https://github.com/DemianosHB/neodysk/issues/505)) ([feae386](https://github.com/DemianosHB/neodysk/commit/feae386db2cd1acc1a5082aef492bee29d31c657))
+* **sab:** Sonarr and Radarr work with SABnzbd's default URL base ([#483](https://github.com/DemianosHB/neodysk/issues/483)) ([32a6bf5](https://github.com/DemianosHB/neodysk/commit/32a6bf50dff0690b40017ba22cca042990b0d3f5))
+* **stream:** the read-ahead rescue window is a performance setting ([#476](https://github.com/DemianosHB/neodysk/issues/476)) ([b69b78f](https://github.com/DemianosHB/neodysk/commit/b69b78f50e5741ff7da8a8528ca06c5fa53c8555))
+* **ui:** best-practice settings recommendations panel, strictly opt-in ([#511](https://github.com/DemianosHB/neodysk/issues/511)) ([c1f56d2](https://github.com/DemianosHB/neodysk/commit/c1f56d22eeafb5104ffcdd9c9a6225847ba8d474))
+* **webdav:** delete downloads from a file manager, for categories no Arr uses ([#496](https://github.com/DemianosHB/neodysk/issues/496)) ([5dbe9bc](https://github.com/DemianosHB/neodysk/commit/5dbe9bcf87a27660a1de2a9a7a966aab216b6b9f))
+
+
+### Bug Fixes
+
+* **deps:** bump the npm minor/patch group in the UI ([db2a36c](https://github.com/DemianosHB/neodysk/commit/db2a36c7a32f5804b23bf7d5988ca09eee10469b))
+* **deps:** patch updates for the UI fonts, React Query and Radix ([#498](https://github.com/DemianosHB/neodysk/issues/498)) ([db2a36c](https://github.com/DemianosHB/neodysk/commit/db2a36c7a32f5804b23bf7d5988ca09eee10469b))
+* **health:** encrypted releases are checked against the bytes a player gets ([#503](https://github.com/DemianosHB/neodysk/issues/503)) ([3273c87](https://github.com/DemianosHB/neodysk/commit/3273c871c8857d41f2eb67378652297f2d1f125c))
+* **nntp:** a provider that used up its quota no longer makes missing articles look unavailable ([#495](https://github.com/DemianosHB/neodysk/issues/495)) ([2b4a5d8](https://github.com/DemianosHB/neodysk/commit/2b4a5d8bd0806dced2afca9d50fac832f8396f20))
+* **nntp:** a spent provider quota no longer masks missing articles elsewhere ([2b4a5d8](https://github.com/DemianosHB/neodysk/commit/2b4a5d8bd0806dced2afca9d50fac832f8396f20))
+* **stream:** a seek or a new player no longer waits behind another player's read-ahead ([#502](https://github.com/DemianosHB/neodysk/issues/502)) ([20cc492](https://github.com/DemianosHB/neodysk/commit/20cc4921c3348876c80c003b6819807e56106c2a))
+* **stream:** playback no longer stalls on a slow article further ahead in the window ([#474](https://github.com/DemianosHB/neodysk/issues/474)) ([3a0b262](https://github.com/DemianosHB/neodysk/commit/3a0b2627f06af9963436ea8e87201219492655cf))
+* **stream:** playback recovers in about a second when a provider goes silent mid-article ([#481](https://github.com/DemianosHB/neodysk/issues/481)) ([f902e93](https://github.com/DemianosHB/neodysk/commit/f902e935c4fc72c2b5bdd50b70bde1837f9d1670))
+* **stream:** recover quickly when a provider goes silent mid-article ([f902e93](https://github.com/DemianosHB/neodysk/commit/f902e935c4fc72c2b5bdd50b70bde1837f9d1670))
+* **stream:** seeks and new streams no longer wait behind read-ahead ([20cc492](https://github.com/DemianosHB/neodysk/commit/20cc4921c3348876c80c003b6819807e56106c2a))
+
 ## [2.4.0](https://github.com/DemianosHB/neodysk/compare/v2.3.0...v2.4.0) (2026-12-08)
 
 
