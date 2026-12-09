@@ -940,6 +940,203 @@ async fn removes_dead_links_and_has_the_arr_search_again() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// Calls a fake Sonarr received during [`a_reported_dead_link_can_be_searched_again`]:
+/// (method and path, body). Its own log, so the other tests' Arr stays out of it.
+static REGRABS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+/// A Sonarr listing `a.mkv` as file 9 of `/tv/Show`, whose episode 101 is monitored.
+async fn fake_sonarr_for_regrabs(req: Request) -> Json<Value> {
+    let path = req.uri().path().to_owned();
+    let method = req.method().to_string();
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(req.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap_or(Value::Null);
+    let file = json!({ "id": 9, "path": "/tv/Show/a.mkv", "seriesId": 5 });
+    Json(match (method.as_str(), path.as_str()) {
+        ("GET", "/api/v3/system/status") => json!({ "appName": "Sonarr", "version": "4.0.0" }),
+        ("GET", "/api/v3/series") => json!([{ "id": 5 }]),
+        ("GET", "/api/v3/episodefile") => json!([file]),
+        ("GET", "/api/v3/episodefile/9") => file,
+        ("GET", "/api/v3/episode") => {
+            json!([{ "id": 101, "episodeFileId": 9, "monitored": true }])
+        }
+        ("GET", "/api/v3/rootfolder") => json!([{ "path": "/tv" }]),
+        ("DELETE", _) | ("POST", "/api/v3/command") => {
+            REGRABS
+                .lock()
+                .unwrap()
+                .push((format!("{method} {path}"), body));
+            json!({})
+        }
+        (_, _) => json!([]),
+    })
+}
+
+/// A reported dead link has a second way out: the Arr searches the media again and the
+/// link stays, so nothing on disk changes and a later confirm cannot remove it.
+#[tokio::test]
+async fn a_reported_dead_link_can_be_searched_again_and_kept() {
+    let root = std::env::temp_dir().join(format!("infinidysk-regrab-{}", ItemId::new()));
+    let (lib, mount) = (root.join("lib"), root.join("mnt"));
+    let show = lib.join("Show");
+    fs::create_dir_all(&show).unwrap();
+    fs::create_dir_all(mount.join(".ids")).unwrap();
+
+    let sonarr_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sonarr = sonarr_listener.local_addr().unwrap();
+    let fake = axum::Router::new().fallback(fake_sonarr_for_regrabs);
+    tokio::spawn(async move { axum::serve(sonarr_listener, fake).await });
+
+    let (addr, server, cancel) =
+        start(&root, &[("INFINIDYSK__IMPORTS__STRM_KEY", "strmkey")]).await;
+    let (_, view) = admin(addr, "GET", "/api/v1/settings", "").await;
+    let mut settings = view["settings"].clone();
+    settings["arr_instances"] = json!([{
+        "id": ItemId::new().0, "name": "series", "profile": "sonarr",
+        "url": format!("http://{sonarr}"), "api_key": "k",
+    }]);
+    settings["imports"]["library_dirs"] = json!([{ "path": lib, "arr_path": "/tv" }]);
+    settings["network"]["public_url"] = json!("http://media.example");
+    settings["health"]["enabled"] = json!(false);
+    let (code, refused) = admin(addr, "PUT", "/api/v1/settings", &settings.to_string()).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{refused}");
+
+    let db = Db::connect(&format!(
+        "sqlite:{}",
+        root.join("infinidysk.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    let (_, live) = download(&db, "live", &["l.mkv"]).await;
+    let pointer = |id: ItemId| format!("{}/{}", mount.display(), id.ids_path());
+    std::os::unix::fs::symlink(pointer(live[0].id), show.join("live.mkv")).unwrap();
+    let missing = ItemId::new();
+    std::os::unix::fs::symlink(pointer(missing), show.join("a.mkv")).unwrap();
+    let gone = ItemId::new().ids_path();
+    let key = infinidysk_webdav::strm_key("strmkey", &gone);
+    fs::write(
+        show.join("c.strm"),
+        format!("http://media.example/view/{gone}?downloadKey={key}&extension=mkv"),
+    )
+    .unwrap();
+    let present = |name: &str| fs::symlink_metadata(show.join(name)).is_ok();
+
+    // Two dead links of three: more than a usual run removes, so the run holds for review.
+    let report = run(addr, &format!("{DEAD}/run"), json!({ "dry_run": true })).await;
+    assert_eq!(report["outcome"], "held", "{report}");
+    assert_eq!(
+        (report["checked"].as_u64(), report["unlinked"].as_u64()),
+        (Some(3), Some(2))
+    );
+    let at_ms = report["at_ms"].as_i64().unwrap();
+    let listed = |page: &Value| -> Vec<(String, String, Value)> {
+        page["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                (
+                    f["path"].as_str().unwrap().to_owned(),
+                    f["id"].as_str().unwrap().to_owned(),
+                    f["arrs"].clone(),
+                )
+            })
+            .collect()
+    };
+    let (_, page) = admin(addr, "GET", &format!("{DEAD}/report"), "").await;
+    let dead = listed(&page)
+        .into_iter()
+        .find(|(path, _, _)| path.ends_with("/a.mkv"))
+        .unwrap();
+    assert_eq!(dead.2, json!(["series"]), "Sonarr lists it: {page}");
+    let strm = listed(&page)
+        .into_iter()
+        .find(|(path, _, _)| path.ends_with("/c.strm"))
+        .unwrap();
+    assert_eq!(strm.2, json!([]), "no Arr lists it: {page}");
+
+    // The link stays, and Sonarr searches its episode again without dropping the record.
+    let search =
+        |item: &str, path: &str, at_ms: i64| json!({ "at_ms": at_ms, "item": item, "path": path });
+    let body = search(&dead.1, &dead.0, at_ms);
+    let (code, done) = admin(
+        addr,
+        "POST",
+        &format!("{DEAD}/report/search"),
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{done}");
+    assert_eq!(done["arrs"], json!(["series"]), "{done}");
+    assert!(done["reason"].is_null(), "{done}");
+    assert!(present("a.mkv"), "searching again keeps the link");
+    assert_eq!(
+        *REGRABS.lock().unwrap(),
+        [(
+            "POST /api/v3/command".to_owned(),
+            json!({ "name": "EpisodeSearch", "episodeIds": [101] })
+        )],
+        "a search, and nothing that drops the file record"
+    );
+
+    // The entry leaves the report, so confirming the rest cannot remove the link the Arr
+    // is on its way to replace.
+    let (_, page) = admin(addr, "GET", &format!("{DEAD}/report"), "").await;
+    assert_eq!(
+        listed(&page),
+        [(strm.0.clone(), strm.1.clone(), json!([]))],
+        "{page}"
+    );
+    assert_eq!(page["report"]["unlinked"], 1);
+    let (code, again) = admin(
+        addr,
+        "POST",
+        &format!("{DEAD}/report/search"),
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 404 Not Found", "{again}");
+
+    // A link no Arr lists has nothing to search, and a stale report is refused.
+    let (code, refusal) = admin(
+        addr,
+        "POST",
+        &format!("{DEAD}/report/search"),
+        &search(&strm.1, &strm.0, at_ms).to_string(),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request", "{refusal}");
+    let (code, _) = admin(
+        addr,
+        "POST",
+        &format!("{DEAD}/report/search"),
+        &search(&strm.1, &strm.0, at_ms - 1).to_string(),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 409 Conflict");
+
+    // Only the reported link is gone from the list; the STRM file still goes on confirm.
+    let report = run(
+        addr,
+        &format!("{DEAD}/report/confirm"),
+        json!({ "at_ms": at_ms }),
+    )
+    .await;
+    assert_eq!(report["removed"], 1, "{report}");
+    assert!(!present("c.strm"));
+    for name in ["a.mkv", "live.mkv"] {
+        assert!(present(name), "{name} was removed");
+    }
+
+    db.close().await;
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+    let _ = fs::remove_dir_all(root);
+}
+
 /// An install whose import from 1.x never finished bringing back the files it skipped
 /// keeps its library links to them: after the upgrade, remove dead links holds them for
 /// review, even below the usual hold share, until the admin confirms one run.

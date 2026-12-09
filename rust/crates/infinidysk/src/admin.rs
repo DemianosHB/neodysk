@@ -214,6 +214,7 @@ pub struct Admin {
         maintenance::post_cancel,
         maintenance::get_report,
         maintenance::post_confirm,
+        maintenance::post_search,
         maintenance::delete_report,
         database::get_database,
         database::post_database_check,
@@ -454,6 +455,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/maintenance/{job}/report/confirm",
             post(maintenance::post_confirm),
+        )
+        .route(
+            "/api/v1/maintenance/{job}/report/search",
+            post(maintenance::post_search),
         )
         .route("/api/v1/database", get(database::get_database))
         .route(

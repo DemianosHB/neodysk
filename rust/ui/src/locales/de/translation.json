@@ -1073,7 +1073,7 @@
         "confirm": "Gefundene tote Links werden entfernt, und die Arrs suchen erneut nach den Medien. Starte zuerst einen Probelauf, um die Liste zu sehen.",
         "run_now": "Tote Links jetzt entfernen?",
         "schedule": "Täglich ausführen: Tote Links entfernen",
-        "tip": "Ein Link ist tot, wenn die Datei, auf die er verweist, aus neodysk gelöscht wurde, zum Beispiel durch eine Integritätsprüfung. Die Aufgabe entfernt den Link und lässt dann jedes Sonarr oder Radarr, das ihn führt, diese Datei verwerfen und nach den überwachten Episoden oder dem Film suchen. Suchen zählen zum selben Limit wie bei Integritätsprüfungen; ein Link, dessen Medien zuletzt zu oft gesucht wurden, wartet auf einen späteren Lauf. Die Aufgabe stoppt ohne Änderungen, wenn ein Bibliotheksordner nicht lesbar ist oder ein Arr nicht antwortet. Sind mehr als 5 % der Links tot, wartet sie auf deine Prüfung der Liste.",
+        "tip": "Ein Link ist tot, wenn die Datei, auf die er verweist, aus neodysk gelöscht wurde, zum Beispiel durch eine Integritätsprüfung. Die Aufgabe entfernt den Link und lässt dann jedes Sonarr oder Radarr, das ihn führt, diese Datei verwerfen und nach den überwachten Episoden oder dem Film suchen. Suchen zählen zum selben Limit wie bei Integritätsprüfungen; ein Link, dessen Medien zuletzt zu oft gesucht wurden, wartet auf einen späteren Lauf. Die Aufgabe stoppt ohne Änderungen, wenn ein Bibliotheksordner nicht lesbar ist oder ein Arr nicht antwortet. Sind mehr als 5 % der Links tot, wartet sie auf deine Prüfung der Liste. Im Bericht kannst du außerdem einen gelisteten Link erneut suchen lassen: Der Link bleibt, gesendet wird nur die Suche.",
         "title": "Tote Links entfernen"
       },
       "remove_unlinked": {
@@ -1117,6 +1117,9 @@
       "remove_links_other": "{{count, number}} Links entfernen",
       "removed": "Entfernt",
       "save_first": "Speichere zuerst diese Einstellungen.",
+      "search_again": "Erneut suchen",
+      "search_again_note": "„Erneut suchen“ bittet die Arrs, die einen Link führen, noch einmal nach den Medien zu suchen. Der Link bleibt, es wird nichts entfernt, und der Eintrag verschwindet aus dieser Liste, bis der Ersatz ankommt.",
+      "search_again_started": "{{arrs}} sucht erneut",
       "total_downloads_one": "{{count, number}} Download",
       "total_downloads_other": "{{count, number}} Downloads",
       "total_files_one": "{{count, number}} Datei",

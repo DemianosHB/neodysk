@@ -1,8 +1,8 @@
 //! What a library conversion asks of Sonarr and Radarr
 //! (`infinidysk-lab:docs/strm-support-proposal.md` §4.5): rescan one series or movie, then give
-//! the files it re-imported back the details and monitoring the rescan reset. Removing a dead
-//! library link (`infinidysk-lab:docs/maintenance-policy.md`) deletes the file record it was
-//! and searches the media again.
+//! the files it re-imported back the details and monitoring the rescan reset. A dead library
+//! link (`infinidysk-lab:docs/maintenance-policy.md`) is either searched again while its record
+//! stays, or removed with its record and searched again.
 
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -127,6 +127,29 @@ pub async fn monitored(
         .collect())
 }
 
+/// The command that searches the episodes or movie `ids` of `media` again.
+fn search(media: Media, ids: &[i64]) -> Value {
+    match media {
+        Media::Series(_) => json!({ "name": "EpisodeSearch", "episodeIds": ids }),
+        Media::Movie(_) => json!({ "name": "MoviesSearch", "movieIds": ids }),
+    }
+}
+
+/// Asks the Arr to search the episodes or movie `ids` of `media` again and keeps its library
+/// file records, so the links to them stay as they are.
+pub async fn search_media(
+    http: &reqwest::Client,
+    arr: &Arr,
+    media: Media,
+    ids: &[i64],
+) -> Result<(), Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let s = Session::open(http, arr).await?;
+    send(s.call(Method::POST, "command").json(&search(media, ids))).await
+}
+
 /// Asks the Arr to rescan the files of `media`; returns the command id.
 pub async fn rescan(http: &reqwest::Client, arr: &Arr, media: Media) -> Result<i64, Error> {
     let body = match media {
@@ -207,15 +230,9 @@ pub async fn replace_file(
     file: &MediaFile,
     ids: &[i64],
 ) -> Result<bool, Error> {
-    let (kind, search) = match file.media {
-        Media::Series(_) => (
-            "episodefile",
-            json!({ "name": "EpisodeSearch", "episodeIds": ids }),
-        ),
-        Media::Movie(_) => (
-            "moviefile",
-            json!({ "name": "MoviesSearch", "movieIds": ids }),
-        ),
+    let kind = match file.media {
+        Media::Series(_) => "episodefile",
+        Media::Movie(_) => "moviefile",
     };
     let s = Session::open(http, arr).await?;
     let at = format!("{kind}/{}", file.id);
@@ -233,7 +250,11 @@ pub async fn replace_file(
     }
     send(s.call(Method::DELETE, &at)).await?;
     if !ids.is_empty() {
-        send(s.call(Method::POST, "command").json(&search)).await?;
+        send(
+            s.call(Method::POST, "command")
+                .json(&search(file.media, ids)),
+        )
+        .await?;
     }
     Ok(true)
 }

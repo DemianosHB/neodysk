@@ -1045,7 +1045,7 @@
         "confirm": "Dead links it finds are removed and the Arrs search for their media again. Run a dry run first to see the list.",
         "run_now": "Remove dead links now?",
         "schedule": "Run daily: Remove dead links",
-        "tip": "A link is dead when the file it points to was deleted from neodysk, for example by a health check. The job removes the link, then has each Sonarr or Radarr that lists it drop that file and search for its monitored episodes or movie. Searches count toward the same limit health checks use; a link whose media was searched too often lately waits for a later run. It stops without changing anything if a library folder is unreadable or an Arr does not answer. If more than 5% of links are dead, it waits for you to review the list.",
+        "tip": "A link is dead when the file it points to was deleted from neodysk, for example by a health check. The job removes the link, then has each Sonarr or Radarr that lists it drop that file and search for its monitored episodes or movie. Searches count toward the same limit health checks use; a link whose media was searched too often lately waits for a later run. It stops without changing anything if a library folder is unreadable or an Arr does not answer. If more than 5% of links are dead, it waits for you to review the list. In the report you can also have an Arr search one listed link again: the link stays and only the search is sent.",
         "title": "Remove dead links"
       },
       "remove_unlinked": {
@@ -1089,6 +1089,9 @@
       "remove_links_other": "Remove {{count, number}} links",
       "removed": "Removed",
       "save_first": "Save these settings first.",
+      "search_again": "Search again",
+      "search_again_note": "Search again asks the Arrs that list a link to look for the media once more. The link stays, nothing is removed, and the entry leaves this list until the replacement arrives.",
+      "search_again_started": "Asked {{arrs}} to search again",
       "total_downloads_one": "{{count, number}} download",
       "total_downloads_other": "{{count, number}} downloads",
       "total_files_one": "{{count, number}} file",
