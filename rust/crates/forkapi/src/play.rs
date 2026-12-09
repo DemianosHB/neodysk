@@ -2093,9 +2093,10 @@ async fn run_batch(
                         (Some(response), CommitReason::Completed, None)
                     }
                     Some(_) => {
-                        debug!(
+                        info!(
                             url = %redact::credentials(&best.candidate.nzb_url),
-                            "play direct stream: head read failed (503); marking candidate failed"
+                            reason = "the head read failed",
+                            "play direct stream: candidate unservable; trying the next one"
                         );
                         // The winner's head read failed, so the candidates the hedge never
                         // fired are the batch's only remaining way to play this click: fire
@@ -2967,16 +2968,26 @@ async fn stream_direct(
     }
     let mut body = handle.take(remaining);
     let mut first = vec![0u8; usize::try_from(remaining.min(FIRST_CHUNK)).unwrap_or(usize::MAX)];
-    match body.read(&mut first).await {
-        // The streamable file has size > 0, so an immediate EOF means nothing could be
-        // served: same retryable 503 as a failed read, never the zero-filled buffer.
-        Ok(0) | Err(_) => {
-            state.counters.record(PlayOutcome::Unservable);
-            close_session(&session);
-            return Some(unservable());
-        }
-        Ok(n) => first.truncate(n),
+    // The streamable file has size > 0, so an immediate EOF means nothing could be served:
+    // the same retryable 503 as a failed read, never the zero-filled buffer.
+    let head = body.read(&mut first).await;
+    let reason = match &head {
+        Ok(0) => Some("the first read ended before any byte".to_owned()),
+        Err(error) => Some(error.to_string()),
+        Ok(_) => None,
+    };
+    if let Some(reason) = reason {
+        warn!(
+            url = %redact::credentials(&pv.candidate.nzb_url),
+            name = %name,
+            reason = %reason,
+            "play direct stream: the head could not be read; answering a retryable 503"
+        );
+        state.counters.record(PlayOutcome::Unservable);
+        close_session(&session);
+        return Some(unservable());
     }
+    first.truncate(head.unwrap_or(0));
     // The release's first segment was zero-filled at every provider, so the head of this
     // response is not the release's own. A retryable 503 lets the caller try another
     // candidate instead of handing the player a header of filler (#526).
