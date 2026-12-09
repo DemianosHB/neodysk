@@ -643,7 +643,7 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
 /// A swap to a release of another length ends the read. The response announced a
 /// `Content-Length` and an `ETag` for the release it opened, so serving bytes of another
 /// length under that claim would truncate the body or run past it. The read fails instead,
-/// and the client's next request gets the new entity with the new ETag (#526).
+/// and the client's next request gets the new entity with the new `ETag` (#526).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_swap_to_a_release_of_another_length_ends_the_read() {
     let mut data_a: Vec<u8> = (0..5 * ARTICLE)
@@ -727,7 +727,7 @@ async fn a_swap_to_a_release_of_another_length_ends_the_read() {
 
     failover.observe(item, &[1, 2, 3, 4], &[]);
 
-    let mut swapped = vfs.failover_inbox(item);
+    let swapped = vfs.failover_inbox(item);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         if swapped.has_changed().unwrap_or(false) {
