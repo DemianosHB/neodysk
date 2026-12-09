@@ -38,6 +38,16 @@ pub enum ArrQueueIssue {
     PartialQueue { read: usize, total: Option<usize> },
 }
 
+/// A download in an Arr queue that holds still and whose import the Arr will not settle
+/// itself, with every message its entries carry.
+struct Stuck {
+    download_id: String,
+    entries: Vec<Entry>,
+    /// Whether this read saw every entry of the download.
+    whole: bool,
+    messages: Vec<String>,
+}
+
 impl Discovery {
     /// Polls the queues while `arr.queue_management` is on. Instances are polled one after
     /// another, so two polls of one instance never overlap.
@@ -45,7 +55,8 @@ impl Discovery {
         let db = self.queue.db().clone();
         loop {
             tokio::time::sleep(POLL).await;
-            let on = self.config.read().await.settings().arr.queue_management;
+            let options = self.config.read().await.settings().arr.clone();
+            let on = options.queue_management;
             let known: Vec<(Arr, Vec<String>)> = self
                 .lock()
                 .values_mut()
@@ -71,8 +82,15 @@ impl Discovery {
                 } else {
                     match arr_queue::queue(&self.http, &arr).await {
                         Ok(queue) => (
-                            self.settle(&db, &arr, &ours, queue.entries, queue.cut)
-                                .await,
+                            self.settle(
+                                &db,
+                                &arr,
+                                &ours,
+                                queue.entries,
+                                queue.cut,
+                                options.remove_unimportable,
+                            )
+                            .await,
                             Some(queue.completeness),
                         ),
                         Err(error) => {
@@ -97,6 +115,8 @@ impl Discovery {
     /// until a later poll reads all of them: removing it, blocklisting it or taking it for
     /// a ghost needs every entry. It is still shown when the entries read already leave
     /// it to the user: a message without a rule does that whatever the other entries say.
+    /// `unimportable` is `arr.remove_unimportable`: with it on, a download the Arr will
+    /// never import by itself is removed too, without a blocklist or a new search.
     async fn settle(
         &self,
         db: &Db,
@@ -104,8 +124,55 @@ impl Discovery {
         ours: &[String],
         entries: Vec<Entry>,
         cut: Option<String>,
+        unimportable: bool,
     ) -> Vec<ArrQueueIssue> {
         let _writing = db.write_permit().await;
+        let mut issues = Vec::new();
+        for download in self.stuck(db, ours, entries, cut.as_deref()).await {
+            let Stuck {
+                download_id,
+                entries,
+                whole,
+                messages,
+            } = download;
+            if messages.is_empty() {
+                if whole && self.ghost(arr, &download_id).await {
+                    self.act(db, arr, &entries, Action::Remove).await;
+                }
+                continue;
+            }
+            let action = arr_queue::action(&messages);
+            let never = (unimportable && action.is_none())
+                .then(|| arr_queue::unimportable(&messages))
+                .flatten();
+            match (action, never) {
+                (Some(_), _) | (None, Some(_)) if !whole => tracing::debug!(
+                    arr = %arr.name, download = %download_id,
+                    "a download at the end of a partly read Arr queue waits for a full read"
+                ),
+                (Some(action), _) => self.act(db, arr, &entries, action).await,
+                (None, Some(reason)) => {
+                    self.discard(arr, &entries, reason).await;
+                }
+                (None, None) => issues.push(ArrQueueIssue::Download {
+                    title: entries[0].title.clone(),
+                    messages,
+                }),
+            }
+        }
+        issues
+    }
+
+    /// The downloads in `entries` that hold still: ours, every entry completed and
+    /// settled, our own job and past its grace period. `cut` names the download this read
+    /// may not hold whole; nothing is done to it until a later read does.
+    async fn stuck(
+        &self,
+        db: &Db,
+        ours: &[String],
+        entries: Vec<Entry>,
+        cut: Option<&str>,
+    ) -> Vec<Stuck> {
         let mut downloads: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
         for entry in entries {
             if ours.iter().any(|c| c.eq_ignore_ascii_case(&entry.client)) {
@@ -115,9 +182,8 @@ impl Discovery {
                     .push(entry);
             }
         }
-        let mut issues = Vec::new();
+        let mut stuck = Vec::new();
         for (download_id, entries) in downloads {
-            let whole = cut.as_ref() != Some(&download_id);
             if !entries.iter().all(|e| {
                 e.status.eq_ignore_ascii_case("completed")
                     && SETTLED.iter().any(|s| s.eq_ignore_ascii_case(&e.state))
@@ -143,25 +209,80 @@ impl Discovery {
                     messages.push(m.clone());
                 }
             }
-            let action = if messages.is_empty() {
-                (whole && self.ghost(arr, &download_id).await).then_some(Action::Remove)
-            } else {
-                arr_queue::action(&messages)
+            stuck.push(Stuck {
+                whole: cut != Some(download_id.as_str()),
+                download_id,
+                entries,
+                messages,
+            });
+        }
+        stuck
+    }
+
+    /// Removes the downloads of `instance` whose import the Arr will never attempt by
+    /// itself; `None` when discovery does not know that instance. Works whatever
+    /// `arr.remove_unimportable` says, and never blocklists or searches: the releases are
+    /// usually sound, the Arr only cannot place them.
+    pub async fn remove_unimportable(&self, instance: Uuid) -> Result<Option<usize>, String> {
+        let Some((arr, ours)) = ({
+            let known = self.lock();
+            known.get(&instance).map(|k| {
+                let ours: Vec<String> = k
+                    .clients
+                    .iter()
+                    .filter(|(_, b)| *b == ArrBinding::Verified)
+                    .map(|(c, _)| c.name.clone())
+                    .collect();
+                (k.arr.clone(), ours)
+            })
+        }) else {
+            return Ok(None);
+        };
+        let queue = arr_queue::queue(&self.http, &arr)
+            .await
+            .map_err(|error| error.to_string())?;
+        let db = self.queue.db().clone();
+        let _writing = db.write_permit().await;
+        let mut removed = 0;
+        for download in self
+            .stuck(&db, &ours, queue.entries, queue.cut.as_deref())
+            .await
+        {
+            let Some(reason) = download
+                .whole
+                .then(|| arr_queue::unimportable(&download.messages))
+                .flatten()
+            else {
+                continue;
             };
-            match action {
-                Some(_) if !whole => tracing::debug!(
-                    arr = %arr.name, download = %download_id,
-                    "a download at the end of a partly read Arr queue waits for a full read"
-                ),
-                Some(action) => self.act(db, arr, &entries, action).await,
-                None if !messages.is_empty() => issues.push(ArrQueueIssue::Download {
-                    title: entries[0].title.clone(),
-                    messages,
-                }),
-                None => {}
+            if self.discard(&arr, &download.entries, reason).await {
+                removed += 1;
             }
         }
-        issues
+        Ok(Some(removed))
+    }
+
+    /// Removes a download's queue entry without a blocklist and without asking for a
+    /// search: the Arr only cannot place a release that is otherwise sound. Returns
+    /// whether the Arr took it.
+    async fn discard(&self, arr: &Arr, entries: &[Entry], reason: &str) -> bool {
+        let first = &entries[0];
+        match arr_queue::remove(&self.http, arr, first.id, None, std::future::ready(false)).await {
+            Ok(_) => {
+                tracing::info!(
+                    arr = %arr.name, download = %first.download_id, %reason,
+                    "removed an Arr queue entry the Arr cannot import by itself"
+                );
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    arr = %arr.name, download = %first.download_id, reason = %error,
+                    "removing an Arr queue entry the Arr cannot import by itself failed"
+                );
+                false
+            }
+        }
     }
 
     /// The Arr imported from this download, so a lingering entry for it is a leftover.

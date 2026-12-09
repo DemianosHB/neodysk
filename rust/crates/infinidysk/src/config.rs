@@ -943,12 +943,16 @@ pub enum UnownedAction {
 pub struct ArrOptions {
     /// Clear downloads whose import is stuck for a known reason from the Arr queues.
     pub queue_management: bool,
+    /// Also clear downloads of an Arr queue the Arr will never import by itself, such as a
+    /// release it cannot match to an item; these are removed without a blocklist.
+    pub remove_unimportable: bool,
 }
 
 impl Default for ArrOptions {
     fn default() -> Self {
         Self {
             queue_management: true,
+            remove_unimportable: false,
         }
     }
 }

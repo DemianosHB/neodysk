@@ -1765,6 +1765,124 @@ async fn queue_management(addr: SocketAddr, database_url: &str) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     series_queue_issues(addr, deadline, |issues| *issues == json!([user])).await;
+
+    // A download the Arr will never import by itself is left alone while
+    // `arr.remove_unimportable` is off, and shown to the user instead.
+    let never = JobId::new();
+    let db = infinidysk_db::Db::connect(database_url).await.unwrap();
+    db.add_history(
+        &HistoryEntry {
+            id: never,
+            created_at: 1,
+            file_name: "job.nzb".to_owned(),
+            job_name: "job".to_owned(),
+            category: "tv".to_owned(),
+            status: JobStatus::Completed,
+            total_bytes: 1,
+            download_seconds: 1,
+            fail_message: None,
+            download_dir: None,
+            nzb_blob: None,
+            storage: None,
+            indexer_name: None,
+        },
+        &[],
+        &[],
+    )
+    .await
+    .unwrap();
+    db.close().await;
+    let never_message = "Found matching series via grab history, but release was matched to \
+                        series by ID. Automatic import is not possible.";
+    *QUEUE.lock().unwrap() = vec![record(50, never, "sab 1", never_message)];
+    let shown = json!({ "kind": "download", "title": "release", "messages": [never_message] });
+    series_queue_issues(addr, step(), |issues| *issues == json!([shown])).await;
+    assert!(!REMOVED.lock().unwrap().contains(&removed(50)));
+
+    // The manual action clears it whether the setting is on or not, and removes only: no
+    // blocklist and no search.
+    let (code, body) = send(
+        addr,
+        &admin_request(
+            "POST",
+            "/api/v1/arr/queue/remove-unimportable",
+            &json!({ "instance": series_instance(addr).await }).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["removed"], 1);
+    assert_eq!(
+        *REMOVED.lock().unwrap(),
+        [removed(7), removed(20), removed(30), take_only(50)]
+    );
+
+    // With `arr.remove_unimportable` on, the next poll removes such a download itself.
+    {
+        let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+        let found: Value = serde_json::from_str(&body).unwrap();
+        let change = json!({
+            "revision": found["revision"],
+            "changes": { "arr": { "remove_unimportable": true } },
+        });
+        let patch = admin_request("PATCH", "/api/v1/settings", &change.to_string());
+        assert_eq!(status(addr, &patch).await, "HTTP/1.1 200 OK");
+    }
+    let automatic = JobId::new();
+    let db = infinidysk_db::Db::connect(database_url).await.unwrap();
+    db.add_history(
+        &HistoryEntry {
+            id: automatic,
+            created_at: 1,
+            file_name: "job.nzb".to_owned(),
+            job_name: "job".to_owned(),
+            category: "tv".to_owned(),
+            status: JobStatus::Completed,
+            total_bytes: 1,
+            download_seconds: 1,
+            fail_message: None,
+            download_dir: None,
+            nzb_blob: None,
+            storage: None,
+            indexer_name: None,
+        },
+        &[],
+        &[],
+    )
+    .await
+    .unwrap();
+    db.close().await;
+    *QUEUE.lock().unwrap() = vec![record(51, automatic, "sab 1", never_message)];
+    let deadline = step();
+    while !REMOVED.lock().unwrap().contains(&take_only(51)) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the unimportable download was not removed"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    series_queue_issues(addr, deadline, |issues| *issues == json!([])).await;
+}
+
+/// The removals of the fake Sonarr that take the download from the client only, leaving
+/// the release unblocklisted and unsearched.
+fn take_only(id: i64) -> String {
+    format!("/sonarr/api/v3/queue/{id}?removeFromClient=true&blocklist=false&skipRedownload=true")
+}
+
+/// The id of the Arr named `series`, as its status reports it.
+async fn series_instance(addr: SocketAddr) -> String {
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/arr/status", "")).await;
+    let found: Value = serde_json::from_str(&body).unwrap();
+    found["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == "series")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 /// The `queue_issues` of the Arr named `series` once `done` accepts them.
