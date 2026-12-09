@@ -860,7 +860,7 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
             requested_title: "<release-name>".to_owned(),
         },
     );
-    let mut watch = failover.watch_session(
+    let watch = failover.watch_session(
         Arc::clone(vfs.sessions()),
         session.id,
         item,
