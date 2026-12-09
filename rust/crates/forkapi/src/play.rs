@@ -3035,6 +3035,14 @@ fn if_range_holds(
     if validator.starts_with('"') || validator.starts_with("W/") {
         return etag.is_some_and(|etag| etag.as_bytes() == validator.as_bytes());
     }
+    // A client that sends the entity tag without its quotes asked for the same entity: RFC
+    // 9110 makes the quoting mandatory, so this only widens what resumes (§526).
+    if let Some(etag) = etag.and_then(|etag| etag.to_str().ok()) {
+        let unquoted = etag.strip_prefix('"').and_then(|e| e.strip_suffix('"'));
+        if unquoted.is_some_and(|etag| etag == validator) {
+            return true;
+        }
+    }
     modified.is_some_and(|modified| modified.as_bytes() == validator.as_bytes())
 }
 
@@ -4121,6 +4129,7 @@ mod tests {
         assert!(holds("\"abc\""), "the served entity continues the range");
         assert!(!holds("\"other\""), "another entity must not be continued");
         assert!(!holds("W/\"abc\""), "a weak validator never matches");
+        assert!(holds("abc"), "an unquoted entity tag means the same entity");
         assert!(
             holds("Thu, 01 Jan 2026 00:00:00 GMT"),
             "a matching date continues the range"
