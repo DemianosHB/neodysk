@@ -857,6 +857,7 @@
       "health": "Integrität",
       "overview": "Übersicht",
       "queue": "Warteschlange",
+      "recommendations": "Empfehlungen",
       "search": "Suche",
       "settings": "Einstellungen",
       "stats": "Statistik",
@@ -2182,6 +2183,53 @@
       "queued_again": "Erneut eingereiht"
     }
   },
+  "recommendations": {
+    "applied": "Empfehlung übernommen",
+    "count_one": "{{count, number}} Empfehlung",
+    "count_other": "{{count, number}} Empfehlungen",
+    "description": "Bei jedem Aufruf dieser Seite gegen Best Practices geprüft. Übernimmst du eine Empfehlung, wird genau die genannte Änderung gespeichert, und der Rest deiner Einstellungen bleibt unverändert.",
+    "empty": {
+      "action": "Einstellungen öffnen",
+      "hint": "Jede Einstellung, die die Analyse prüft, entspricht den Best Practices.",
+      "title": "Keine Empfehlungen"
+    },
+    "enable": "Aktivieren",
+    "failed": "Die Empfehlung konnte nicht übernommen werden",
+    "rules": {
+      "arr": {
+        "remove_unimportable": {
+          "off": "Lösche Downloads aus Arr-Warteschlangen, die niemals importiert werden können, z. B. Releases, die ein Arr keinem Eintrag zuordnen kann."
+        }
+      },
+      "imports": {
+        "strm_probe": {
+          "off": "Analysiere jeden STRM-Import nach Abschluss einmal mit ffprobe und schreibe die .nfo des Medienservers daneben."
+        }
+      },
+      "network": {
+        "max_connections": {
+          "high": "Das Gesamt-Verbindungslimit ({{cap, number}}) liegt über dem, was deine Anbieter zusammen öffnen ({{total, number}}); senke es auf {{total, number}}.",
+          "unset": "Es ist kein Gesamt-Verbindungslimit gesetzt, während deine Anbieter zusammen {{total, number}} Verbindungen öffnen; begrenze sie auf {{total, number}}."
+        }
+      },
+      "numeric": {
+        "value_below_default": "{{path}} ist {{value, number}} und liegt unter dem Standard von {{default, number}}.",
+        "value_too_high": "{{path}} ist {{value, number}} und liegt weit über dem Standard von {{default, number}}."
+      },
+      "provider": {
+        "max_connections": {
+          "high": "{{name}} öffnet {{connections, number}} Verbindungen mit je {{depth, number}} Artikeln in Arbeit, sodass viele Artikel gleichzeitig im Speicher liegen; {{recommended, number}} Verbindungen sind der Standard."
+        }
+      },
+      "unknown": "Der Server hat eine Empfehlung gemeldet, die diese Oberfläche noch nicht kennt."
+    },
+    "severity": {
+      "info": "Tipp",
+      "warning": "Warnung"
+    },
+    "stale": "Die Einstellungen wurden inzwischen geändert; sie wurden neu geladen",
+    "title": "Empfehlungen"
+  },
   "search": {
     "aria": "Indexer durchsuchen",
     "description": "Deine eingerichteten Indexer abfragen und eine NZB einreihen",
@@ -2840,45 +2888,6 @@
         "failed": "Synchronisierung fehlgeschlagen: {{error}}",
         "synced": "Synchronisiert: +{{added}} ~{{updated}} −{{removed}}"
       }
-    },
-    "recommendations": {
-      "applied": "Empfehlung übernommen",
-      "enable": "Aktivieren",
-      "failed": "Die Empfehlung konnte nicht übernommen werden",
-      "rules": {
-        "arr": {
-          "remove_unimportable": {
-            "off": "Lösche Downloads aus Arr-Warteschlangen, die niemals importiert werden können, z. B. Releases, die ein Arr keinem Eintrag zuordnen kann."
-          }
-        },
-        "imports": {
-          "strm_probe": {
-            "off": "Analysiere jeden STRM-Import nach Abschluss einmal mit ffprobe und schreibe die .nfo des Medienservers daneben."
-          }
-        },
-        "network": {
-          "max_connections": {
-            "high": "Das Gesamt-Verbindungslimit ({{cap, number}}) liegt über dem, was deine Anbieter zusammen öffnen ({{total, number}}); senke es auf {{total, number}}.",
-            "unset": "Es ist kein Gesamt-Verbindungslimit gesetzt, während deine Anbieter zusammen {{total, number}} Verbindungen öffnen; begrenze sie auf {{total, number}}."
-          }
-        },
-        "numeric": {
-          "value_below_default": "{{path}} ist {{value, number}} und liegt unter dem Standard von {{default, number}}.",
-          "value_too_high": "{{path}} ist {{value, number}} und liegt weit über dem Standard von {{default, number}}."
-        },
-        "provider": {
-          "max_connections": {
-            "high": "{{name}} öffnet {{connections, number}} Verbindungen mit je {{depth, number}} Artikeln in Arbeit, sodass viele Artikel gleichzeitig im Speicher liegen; {{recommended, number}} Verbindungen sind der Standard."
-          }
-        },
-        "unknown": "Der Server hat eine Empfehlung gemeldet, die diese Oberfläche noch nicht kennt."
-      },
-      "severity": {
-        "info": "Tipp",
-        "warning": "Warnung"
-      },
-      "stale": "Die Einstellungen wurden inzwischen geändert; sie wurden neu geladen",
-      "title": "Empfehlungen"
     },
     "repair": {
       "intro": "Die PAR2-Reparatur selbst ist ein Experiment (Einstellungen → Experimente) und hat keine weiteren Einstellungen. Diese Optionen steuern die Vorauslese-Reparatur dieses Forks: Während ein Stream läuft, weitet sich sein Vorauslesefenster, damit fehlende oder beschädigte Artikel gefunden und repariert sind, bevor die Wiedergabe sie erreicht. Der Player wartet nie auf eine Reparatur.",

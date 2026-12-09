@@ -25,6 +25,7 @@ const TracePage = named(() => import("./pages/traces"), "TracePage");
 const Watchtower = named(() => import("./pages/watchtower"), "Watchtower");
 const Watchdog = named(() => import("./pages/watchdog"), "Watchdog");
 const Search = named(() => import("./pages/search"), "Search");
+const Recommendations = named(() => import("./pages/recommendations"), "Recommendations");
 const AddonConfigure = named(() => import("./pages/addon-configure"), "AddonConfigure");
 
 // A tab from an older build asks for page chunks the server no longer has.
@@ -72,6 +73,7 @@ const router = createBrowserRouter(
           <Route path="watchtower" element={<Watchtower />} />
           <Route path="watchdog" element={<Watchdog />} />
           <Route path="search" element={<Search />} />
+          <Route path="recommendations" element={<Recommendations />} />
           <Route path="*" element={<Navigate to="/overview" replace />} />
         </Route>
       </Route>
