@@ -63,6 +63,16 @@ Two global caps sit on top of the per-provider limits, in **Settings → Perform
 - **Download speed limit** (`network.download_limit_mb_per_s`, in MB/s decimal): caps the combined download speed from all providers together, shared by the FUSE mount and WebDAV. While the limit is active, prefetch and background work (imports, health checks, repair) are throttled before active playback reads. Serving files to players is not limited. env: `INFINIDYSK__NETWORK__DOWNLOAD_LIMIT_MB_PER_S`
 - **Total provider connections** (`network.max_connections`): caps the connections to all Usenet providers together; each provider's own connection limit still applies on top, and playback keeps a slot ahead of background work. env: `INFINIDYSK__NETWORK__MAX_CONNECTIONS`
 
+## Settings recommendations
+
+The **Settings** page shows a **Recommendations** panel at the top. A server-side analyzer (`GET /api/v1/settings/recommendations`) checks the saved settings against best practices and reports each finding with a stable rule id and the exact change that would apply it:
+
+- recommended-but-off toggles (for example clearing Arr queue entries that can never be imported, or probing STRM imports with ffprobe),
+- per-provider connection counts far above the default, with the memory multiplier (connections × articles in flight per connection), and a missing or oversized total connection cap,
+- numeric settings far above their default (more than 5×) or below it.
+
+The analyzer only reports; it never changes config by itself. **Enable** on a recommendation sends that change through the same revision-checked settings save as the rest of the page (`PATCH /api/v1/settings`), so applying is always a deliberate click and a stale page is refused instead of overwriting newer changes. A default or automatic value never produces a recommendation.
+
 ## Notifications
 
 Outbound notifications for health, repair, watchtower and import events are configured in **Settings → Notifications** as a list of webhooks (`notifications.webhooks[]`). Each webhook has a name, URL, format, enable toggle, subscribed events (empty = all) and an optional secret.
