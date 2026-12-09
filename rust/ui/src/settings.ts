@@ -25,6 +25,14 @@ export function useCatalog() {
   });
 }
 
+/** The server-computed best-practice recommendations for the current settings. */
+export function useRecommendations() {
+  return useQuery({
+    queryKey: ["settings", "recommendations"],
+    queryFn: async () => (await body(api.GET("/api/v1/settings/recommendations"))) as Schemas["Recommendation"][],
+  });
+}
+
 /** Saves the whole settings document; masked secrets sent back unchanged are kept. */
 export function useSaveSettings() {
   const client = useQueryClient();
