@@ -340,6 +340,28 @@ pub struct MaintenanceFile {
     removable_ms: Option<i64>,
     /// Dead links: the Arrs that list the link as a library file.
     arrs: Vec<String>,
+    /// Dead links: what searching the media again needs, per Arr that lists the link.
+    #[serde(skip)]
+    owners: Vec<DeadLinkOwner>,
+}
+
+/// A dead link's Arr library file: enough to have the Arr search the media again without
+/// dropping the record and the link it feeds.
+#[derive(Clone)]
+struct DeadLinkOwner {
+    arr: Uuid,
+    media: Media,
+    file: i64,
+}
+
+impl DeadLinkOwner {
+    /// What `Db::reserve_searches` names the media kind.
+    fn kind(&self) -> &'static str {
+        match self.media {
+            Media::Series(_) => "episode",
+            Media::Movie(_) => "movie",
+        }
+    }
 }
 
 /// One finished run, kept for the run history.
@@ -789,6 +811,7 @@ impl Maintenance {
                 removed: false,
                 removable_ms: sightings.get(&f.id).map(|first| first + UNLINKED_GRACE_MS),
                 arrs: Vec::new(),
+                owners: Vec::new(),
             })
             .collect();
         let due_at = run.due_by.map_or(at, |by| by.min(at));
@@ -999,6 +1022,7 @@ impl Maintenance {
                 removed: false,
                 removable_ms: None,
                 arrs: Vec::new(),
+                owners: Vec::new(),
             });
             found.push((root, members));
         }
@@ -1247,6 +1271,16 @@ impl Maintenance {
                     .into_iter()
                     .flatten()
                     .map(|(arr, _)| arr.name.clone())
+                    .collect(),
+                owners: listed
+                    .get(&l.path)
+                    .into_iter()
+                    .flatten()
+                    .map(|(arr, file)| DeadLinkOwner {
+                        arr: arr.id,
+                        media: file.media,
+                        file: file.id,
+                    })
                     .collect(),
             })
             .collect();
@@ -2090,6 +2124,24 @@ pub struct MaintenanceConfirm {
     at_ms: i64,
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct DeadLinkSearchRequest {
+    /// The report's `at_ms`.
+    at_ms: i64,
+    /// The missing item the link names.
+    item: Uuid,
+    /// The link or STRM file, as the report lists it.
+    path: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DeadLinkSearch {
+    /// The Arrs asked to search the media again, by name.
+    arrs: Vec<String>,
+    /// Why nothing was searched, when nothing was; absent when every Arr was asked.
+    reason: Option<String>,
+}
+
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct PageQuery {
@@ -2222,6 +2274,146 @@ pub async fn post_confirm(
         due_by: Some(report.at_ms),
     })?;
     Ok(Json(admin.maintenance.view().await))
+}
+
+/// Has the Arrs that list a reported dead link search its media again and keeps the link,
+/// so nothing on disk changes. The entry leaves the report, so a later confirm cannot
+/// remove a link that is on its way back.
+#[utoipa::path(post, path = "/api/v1/maintenance/{job}/report/search", tag = "maintenance",
+    params(("job" = MaintenanceJob, Path)), request_body = DeadLinkSearchRequest,
+    responses((status = 200, body = DeadLinkSearch),
+        (status = 400, body = ApiError, description = "no Arr lists this link"),
+        (status = 404, body = ApiError),
+        (status = 409, body = ApiError, description = "the report changed or the link is gone")))]
+pub async fn post_search(
+    State(admin): State<Arc<Admin>>,
+    UrlPath(job): UrlPath<MaintenanceJob>,
+    Json(body): Json<DeadLinkSearchRequest>,
+) -> Result<Json<DeadLinkSearch>, Fail> {
+    if job != MaintenanceJob::RemoveDeadLinks {
+        return Err(Fail::Bad(
+            "only remove dead links can search a file again".to_owned(),
+        ));
+    }
+    let link = {
+        let state = admin.maintenance.lock();
+        let report = state.reports.get(&job).ok_or(Fail::NotFound)?;
+        if report.at_ms != body.at_ms {
+            return Err(Fail::Conflict(
+                "this report changed; run the job again".to_owned(),
+            ));
+        }
+        let link = report
+            .files
+            .iter()
+            .find(|f| f.id == body.item && f.path == body.path)
+            .cloned()
+            .ok_or(Fail::NotFound)?;
+        drop(state);
+        link
+    };
+    if link.removed {
+        return Err(Fail::Conflict("this link is already removed".to_owned()));
+    }
+    if link.owners.is_empty() {
+        return Err(Fail::Bad(
+            "no Arr lists this link as a library file".to_owned(),
+        ));
+    }
+
+    let maintenance = &admin.maintenance;
+    let settings = maintenance.settings().await;
+    let http = maintenance.parts.discovery.http();
+    let arrs = crate::app::arr_instances(&settings.arr_instances);
+    let mut monitored: HashMap<(Uuid, Media), Vec<(i64, i64)>> = HashMap::new();
+    let mut searched = Vec::new();
+    let mut reason = None;
+    for owner in &link.owners {
+        let Some(arr) = arrs.iter().find(|a| a.id == owner.arr) else {
+            warn!(
+                arr = %owner.arr,
+                path = %body.path,
+                reason = "the Arr is not configured anymore",
+                "could not search a dead library link again"
+            );
+            reason = Some("an Arr that listed this link is not configured anymore".to_owned());
+            continue;
+        };
+        let all = match monitored.entry((arr.id, owner.media)) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => match arr_library::monitored(http, arr, owner.media).await {
+                Ok(all) => e.insert(all),
+                Err(error) => {
+                    warn!(
+                        arr = %arr.name,
+                        path = %body.path,
+                        reason = %error,
+                        "could not search a dead library link again"
+                    );
+                    reason = Some(format!("{} did not answer", arr.name));
+                    continue;
+                }
+            },
+        };
+        let ids: Vec<i64> = all
+            .iter()
+            .filter(|(_, file)| *file == owner.file)
+            .map(|(id, _)| *id)
+            .collect();
+        if ids.is_empty() {
+            reason = Some(format!("{} does not monitor this file", arr.name));
+            continue;
+        }
+        if !maintenance
+            .parts
+            .db
+            .reserve_searches(arr.id, owner.kind(), &ids, now_ms())
+            .await?
+        {
+            reason = Some(format!(
+                "{} searched this media too often lately; try again later",
+                arr.name
+            ));
+            continue;
+        }
+        match arr_library::search_media(http, arr, owner.media, &ids).await {
+            Ok(()) => {
+                info!(
+                    arr = %arr.name,
+                    path = %body.path,
+                    "had an Arr search a dead library link again"
+                );
+                searched.push(arr.name.clone());
+            }
+            Err(error) => {
+                warn!(
+                    arr = %arr.name,
+                    path = %body.path,
+                    reason = %error,
+                    "could not search a dead library link again"
+                );
+                reason = Some(format!("{} did not answer", arr.name));
+            }
+        }
+    }
+
+    if !searched.is_empty() {
+        let mut state = maintenance.lock();
+        if let Some(report) = state.reports.get_mut(&job)
+            && report.at_ms == body.at_ms
+            && let Some(index) = report
+                .files
+                .iter()
+                .position(|f| f.id == body.item && f.path == body.path)
+        {
+            report.files.remove(index);
+            report.unlinked = report.unlinked.saturating_sub(1);
+        }
+    }
+    Ok(Json(DeadLinkSearch {
+        arrs: searched,
+        reason,
+    }))
 }
 
 /// Forgets the latest report.
