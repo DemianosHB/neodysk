@@ -74,13 +74,15 @@ Two global caps sit on top of the per-provider limits, in **Settings → Platfor
 
 ## Settings recommendations
 
-The **Settings** page shows a **Recommendations** panel at the top. A server-side analyzer (`GET /api/v1/settings/recommendations`) checks the saved settings against best practices and reports each finding with a stable rule id and the exact change that would apply it:
+**Recommendations** is a page of its own in the sidebar, between **System** and **Settings**. A server-side analyzer (`GET /api/v1/settings/recommendations`) checks the saved settings against best practices and reports each finding with a stable rule id and the exact change that would apply it:
 
 - recommended-but-off toggles (for example clearing Arr queue entries that can never be imported, or probing STRM imports with ffprobe),
 - per-provider connection counts far above the default, with the memory multiplier (connections × articles in flight per connection), and a missing or oversized total connection cap,
 - numeric settings far above their default (more than 5×) or below it.
 
-The analyzer only reports; it never changes config by itself. **Enable** on a recommendation sends that change through the same revision-checked settings save as the rest of the page (`PATCH /api/v1/settings`), so applying is always a deliberate click and a stale page is refused instead of overwriting newer changes. A default or automatic value never produces a recommendation.
+The analyzer only reports; it never changes config by itself. **Enable** on a recommendation sends that change through the same revision-checked settings save as the settings page (`PATCH /api/v1/settings`), so applying is always a deliberate click and a stale page is refused instead of overwriting newer changes. A default or automatic value never produces a recommendation.
+
+The findings stay off the settings themselves: the **Settings** page keeps only its own sections and carries a small **Recommendations** button in its header with the number of open findings, and the sidebar entry carries the same count, toned as a warning while at least one finding is a warning. An empty page says that every checked setting matches the best practice.
 
 ## Notifications
 

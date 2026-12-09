@@ -12,6 +12,7 @@ import {
   Gauge,
   HardDrive,
   Languages,
+  Lightbulb,
   ListOrdered,
   type LucideIcon,
   LogOut,
@@ -49,6 +50,7 @@ import { languages, type MessageKey, setLanguage, storedLanguage } from "./i18n"
 import { LibraryBanner } from "./library";
 import { liveRefresh } from "./live";
 import { MaintenanceNow } from "./maintenance";
+import { useRecommendations } from "./settings";
 import { setTheme, type Theme, useTheme } from "./theme";
 import { Loading } from "./ui";
 
@@ -62,6 +64,7 @@ const pages: { to: string; label: MessageKey; icon: LucideIcon }[] = [
   { to: "/watchdog", label: "layout.nav.watchdog", icon: ShieldAlert },
   { to: "/search", label: "layout.nav.search", icon: Search },
   { to: "/system", label: "layout.nav.system", icon: Terminal },
+  { to: "/recommendations", label: "layout.nav.recommendations", icon: Lightbulb },
   { to: "/settings", label: "layout.nav.settings", icon: Settings },
 ];
 
@@ -316,6 +319,7 @@ function useNavCounts(): Record<string, NavCount[]> {
     queryFn: () => body(api.GET("/api/v1/arr/status")),
     refetchInterval: 30_000,
   }).data;
+  const recommendations = useRecommendations().data ?? [];
   const actionNeeded = summary?.find((s) => s.state === "action_needed")?.files ?? 0;
   const arrIssues = arr?.instances.reduce((n, i) => n + i.queue_issues.filter((issue) => issue.kind === "download").length, 0) ?? 0;
   const queueCounts: NavCount[] = [];
@@ -323,7 +327,13 @@ function useNavCounts(): Record<string, NavCount[]> {
   if (arrIssues) queueCounts.push({ count: arrIssues, label: t("layout.count.arr_issues", { count: arrIssues }), warning: true });
   const healthCounts: NavCount[] = [];
   if (actionNeeded) healthCounts.push({ count: actionNeeded, label: t("layout.count.action_needed", { count: actionNeeded }), warning: true });
-  return { "/queue": queueCounts, "/health": healthCounts };
+  const recommendationCounts: NavCount[] = [];
+  if (recommendations.length) {
+    const count = recommendations.length;
+    const warning = recommendations.some((r) => r.severity === "warning");
+    recommendationCounts.push({ count, label: t("recommendations.count", { count }), warning });
+  }
+  return { "/queue": queueCounts, "/health": healthCounts, "/recommendations": recommendationCounts };
 }
 
 export function Nav() {
