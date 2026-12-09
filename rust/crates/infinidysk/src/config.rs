@@ -674,6 +674,9 @@ pub struct Imports {
     /// Analyze each STRM import with ffprobe once it completes, and write the media
     /// server's `.nfo` beside the STRM (`imports.strm_probe`).
     pub strm_probe: bool,
+    /// Name each file of a season pack after its `SxxExx` tag, in Sonarr's
+    /// `<series>/Season NN` folders (`imports.season_pack_split`).
+    pub season_pack_split: bool,
     /// Folders holding the Arrs' libraries, walked when pointers change form.
     pub library_dirs: Vec<LibraryDir>,
     /// Exact chmod for handoff files and the folders made for them, as 3-4 octal digits
@@ -761,6 +764,7 @@ impl Default for Imports {
             strm_dir: "/data/completed-downloads".to_owned(),
             strm_key: Secret::default(),
             strm_probe: false,
+            season_pack_split: true,
             library_dirs: Vec::new(),
             handoff_permissions: None,
         }

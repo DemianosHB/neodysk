@@ -3,6 +3,7 @@
 
 pub mod blob;
 pub mod crypt;
+pub mod episode;
 pub mod gate;
 pub mod matroska;
 pub mod media;

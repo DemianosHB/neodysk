@@ -35,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
+use infinidysk_core::episode::episode_code;
 use infinidysk_core::gate::BenchmarkGate;
 use infinidysk_db::Db;
 use infinidysk_db::watchtower::{
@@ -296,12 +297,12 @@ fn is_unresolved_title(title: &str, content_id: &str) -> bool {
 fn compose_imdb_title(base_title: &str, content_id: &str) -> String {
     let parts: Vec<&str> = content_id.split(':').collect();
     if parts.len() >= 3
-        && let (Ok(season), Ok(episode)) = (parts[1].parse::<i32>(), parts[2].parse::<i32>())
+        && let (Ok(season), Ok(episode)) = (parts[1].parse::<u32>(), parts[2].parse::<u32>())
     {
-        return format!("{base_title} S{season:02}E{episode:02}");
+        return format!("{base_title} {}", episode_code(season, episode));
     }
     if parts.len() == 2
-        && let Ok(season) = parts[1].parse::<i32>()
+        && let Ok(season) = parts[1].parse::<u32>()
     {
         return format!("{base_title} S{season:02}");
     }
