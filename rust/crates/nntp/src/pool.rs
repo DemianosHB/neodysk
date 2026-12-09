@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use infinidysk_core::trace::{Outcome, Probe, Reason, Step};
+use infinidysk_core::trace::{Outcome, Probe, Reason, Step, duration_ns};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::article::{Body, Expect};
@@ -436,8 +436,8 @@ impl Request {
             provider: self.tag.provider,
             outcome,
             bytes,
-            decode_ns: u32::try_from(decode.as_nanos()).unwrap_or(u32::MAX),
-            transfer_ns: u32::try_from(transfer.as_nanos()).unwrap_or(u32::MAX),
+            decode_ns: duration_ns(decode),
+            transfer_ns: duration_ns(transfer),
         });
     }
 }

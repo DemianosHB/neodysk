@@ -28,7 +28,7 @@ These only apply to **encrypted** members, members that are compressed or encryp
 
 ### Playback stalls
 
-Check the Traces page for where the read stalled, the provider priority levels, and the read-ahead/PAR2 experiment settings. Two numbers there separate a slow article from a provider splitting its bandwidth: **Body throughput** is each article's own speed (bytes over the time from the reply to the last byte), **Bodies at once** is the most articles one provider delivered at the same time. A low body throughput with a single body at once is a slow provider or article; a moderate one with several bodies at once means the connections shared one provider's bandwidth. Health checks and PAR2 repair fix damaged files over time; **Repair via Arr** comes before PAR2.
+Check the Traces page for where the read stalled, the provider priority levels, and the read-ahead/PAR2 experiment settings. Two numbers there separate a slow article from a provider splitting its bandwidth: **Body throughput** is each article's own speed (bytes over the time from the reply to the last byte, however many seconds that took), **Bodies at once** is the most articles one provider delivered at the same time. A low body throughput with a single body at once is a slow provider or article; a moderate one with several bodies at once means the connections shared one provider's bandwidth. Health checks and PAR2 repair fix damaged files over time; **Repair via Arr** comes before PAR2.
 
 ### How the stream engine avoids stalls (internals)
 
