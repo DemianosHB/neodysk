@@ -67,12 +67,24 @@ fn track_entry(number: u64, track_type: u64, codec: &str, lang: &str) -> Vec<u8>
 /// The sample MKV: track 1 video, track 2 `S_TEXT/UTF8` deu, track 3 `S_TEXT/ASS` eng.
 #[must_use]
 pub fn sample_mkv() -> Vec<u8> {
+    sample_mkv_padded(0)
+}
+
+/// [`sample_mkv`] with the first video block stretched to `video` payload bytes, so the
+/// subtitle blocks start that much later in the file (and in a later article).
+#[must_use]
+pub fn sample_mkv_padded(video: usize) -> Vec<u8> {
     let mut tracks = track_entry(1, 1, "V_MPEG4/ISO/AVC", "und");
     tracks.extend_from_slice(&track_entry(2, 0x11, "S_TEXT/UTF8", "deu"));
     tracks.extend_from_slice(&track_entry(3, 0x11, "S_TEXT/ASS", "eng"));
     let tracks = element(0x1654_AE6B, &tracks);
     let mut cluster = Vec::new();
-    cluster.extend_from_slice(&block(1, b"video-frame"));
+    let first_video = if video == 0 {
+        b"video-frame".to_vec()
+    } else {
+        vec![0u8; video]
+    };
+    cluster.extend_from_slice(&block(1, &first_video));
     cluster.extend_from_slice(&block(2, b"1\n00:00:01,000 --> 00:00:02,000\nHallo"));
     cluster.extend_from_slice(&block(
         3,

@@ -43,6 +43,12 @@ const LINKS: &str = "/completed-symlinks";
 const MAX_NZB: usize = infinidysk_queue::nzb::MAX_UPLOAD;
 /// Bytes per body chunk streamed to the client.
 const CHUNK: usize = 256 * 1024;
+/// Seconds a subtitle read waits for the first cue before it answers `503` with
+/// `Retry-After`: the demuxer has to reach a subtitle block first, and a media server
+/// should fail cleanly instead of holding the connection in silence (#473).
+pub const SUBTITLE_GRACE_SECS: u64 = 5;
+/// `Retry-After` on a subtitle read that has nothing to serve yet.
+const RETRY_AFTER: HeaderValue = HeaderValue::from_static("5");
 const ALLOW: &str = "OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE";
 /// Longer `X-Forwarded-For` headers are ignored as malformed.
 const MAX_FORWARDED_BYTES: usize = 4096;
@@ -91,6 +97,9 @@ pub struct WebDav {
     pub access: RwLock<Access>,
     /// Seconds a streamed response may go unconsumed before the read is closed; 0 disables.
     pub idle_timeout_secs: AtomicU64,
+    /// Seconds a subtitle read waits for its first cue before answering `503`; 0 waits
+    /// for as long as the extraction runs.
+    pub subtitle_grace_secs: AtomicU64,
 }
 
 pub struct Access {
@@ -234,6 +243,20 @@ impl WebDav {
             secs => Some(Duration::from_secs(secs)),
         }
     }
+
+    /// Sets how long a subtitle read waits for its first cue, in seconds; 0 waits for as
+    /// long as the extraction runs.
+    pub fn set_subtitle_grace(&self, seconds: u64) {
+        self.subtitle_grace_secs.store(seconds, Ordering::Relaxed);
+    }
+
+    /// How long a subtitle read waits for its first cue, if bounded.
+    pub fn subtitle_grace(&self) -> Option<Duration> {
+        match self.subtitle_grace_secs.load(Ordering::Relaxed) {
+            0 => None,
+            secs => Some(Duration::from_secs(secs)),
+        }
+    }
 }
 
 pub fn router(state: Arc<WebDav>) -> Router {
@@ -292,14 +315,19 @@ async fn view(
     match resolve(&dav.vfs, path).await {
         Ok(Some(node)) => {
             let head = method == Method::HEAD;
+            let origin = Origin {
+                delivery: Delivery::WebDav,
+                client,
+                player,
+            };
             get(
                 &dav.vfs,
                 &node,
                 &headers,
                 head,
-                player,
-                client,
+                origin,
                 dav.idle_timeout(),
+                dav.subtitle_grace(),
             )
             .await
         }
@@ -348,9 +376,13 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
                     &node,
                     headers,
                     head,
-                    None,
-                    client,
+                    Origin {
+                        delivery: Delivery::WebDav,
+                        client,
+                        player: None,
+                    },
                     dav.idle_timeout(),
+                    dav.subtitle_grace(),
                 )
                 .await),
                 Ok(None) => Ok(StatusCode::NOT_FOUND.into_response()),
@@ -725,9 +757,9 @@ async fn get(
     node: &Node,
     headers: &HeaderMap,
     head: bool,
-    player: Option<String>,
-    client: String,
+    origin: Origin,
     idle_timeout: Option<Duration>,
+    grace: Option<Duration>,
 ) -> Response {
     if node.kind() == Kind::Dir {
         return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, ALLOW)]).into_response();
@@ -773,11 +805,6 @@ async fn get(
             }
         },
     };
-    let origin = Origin {
-        delivery: Delivery::WebDav,
-        client,
-        player,
-    };
     let mut reader = match vfs.open(node, origin).await {
         Ok(Some(reader)) => reader,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -793,9 +820,6 @@ async fn get(
     if end != u64::MAX {
         out.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
     }
-    // The first chunk is read before the status line, so providers that cannot serve it
-    // yield a retryable 503 instead of a body cut short. Missing articles never fail
-    // here: they are zero-filled and reported to health.
     let fence = match node {
         Node::Item(item) | Node::IdFile(item) => vfs.coordinated_fence(item.id),
         _ => None,
@@ -803,16 +827,54 @@ async fn get(
     let session = reader.session().cloned();
     let mut reader = reader.take(end - start);
     let pool = Arc::new(Mutex::new(Vec::new()));
-    let first = match body::chunk(&mut reader, fence.as_ref(), &pool).await {
-        Ok(first) => first,
-        Err(error) => {
-            tracing::warn!(reason = %error, "webdav read failed before the response started");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                [(header::RETRY_AFTER, HeaderValue::from_static("5"))],
-            )
-                .into_response();
-        }
+    // A sized read returns its first chunk before the status line, so a provider that
+    // cannot serve it yields a retryable 503 instead of a body cut short. Missing
+    // articles never fail here: they are zero-filled and reported to health.
+    //
+    // A size-unknown read (a virtual subtitle file not extracted yet) only has a chunk
+    // once the demuxer reaches a subtitle block, which can lie minutes into the parent
+    // read. It waits `grace` for that first cue and otherwise answers 503 with
+    // `Retry-After`, so a media server fails cleanly instead of timing out on silence
+    // (#473). The extraction runs on its own: the retry is a cache hit or a live stream.
+    let first = match size {
+        Some(_) => match body::chunk(&mut reader, fence.as_ref(), &pool).await {
+            Ok(first) => first,
+            Err(error) => {
+                tracing::warn!(reason = %error, "webdav read failed before the response started");
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, RETRY_AFTER)],
+                )
+                    .into_response();
+            }
+        },
+        None => match tokio::time::timeout(
+            grace.unwrap_or(Duration::ZERO),
+            first_chunk(&mut reader, fence.as_ref(), &pool),
+        )
+        .await
+        {
+            Ok(Ok(first)) => first,
+            Ok(Err(error)) => {
+                tracing::warn!(reason = %error, "webdav read failed before the response started");
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, RETRY_AFTER)],
+                )
+                    .into_response();
+            }
+            Err(_elapsed) => {
+                tracing::info!(
+                    seconds = grace.unwrap_or_default().as_secs(),
+                    "subtitle is still being extracted, the client may retry"
+                );
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, RETRY_AFTER)],
+                )
+                    .into_response();
+            }
+        },
     };
     let chunks = stream::try_unfold(
         (reader, fence, first, pool),
@@ -827,8 +889,20 @@ async fn get(
     .inspect_err(|error| {
         tracing::warn!(reason = %error, "webdav read failed mid-stream");
     });
-    let body = idle_guarded_body(chunks, session, vfs.sessions(), idle_timeout);
+    // A shared extraction keeps running whether or not this client consumes it, so an
+    // idle subtitle response pins no provider read (#473); sized reads keep the guard.
+    let limit = if size.is_none() { None } else { idle_timeout };
+    let body = idle_guarded_body(chunks, session, vfs.sessions(), limit);
     (status, out, body).into_response()
+}
+
+/// The first body chunk of `reader`, for the grace window around it.
+async fn first_chunk<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    fence: Option<&infinidysk_vfs::ReadFence>,
+    pool: &Arc<Mutex<Vec<bytes::BytesMut>>>,
+) -> std::io::Result<Option<Bytes>> {
+    body::chunk(reader, fence, pool).await
 }
 
 /// Wraps a streamed response body so a client that stops consuming it for `limit` is cut

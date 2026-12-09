@@ -125,7 +125,7 @@ Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 **In 2.x now**
 
 - Streaming over the built-in FUSE mount and WebDAV, with one memory and disk segment cache shared by both; individual files can be pinned to the disk cache ("keep on disk")
-- Subtitles without downloading the video: sidecar `.srt`/`.ass` files and embedded MKV/WebM subtitle tracks are served as separate files on the mount (`Movie.de.srt` next to `Movie.mkv`), and the Stremio addon offers a `subtitles` resource (`library.subtitles`, default on)
+- Subtitles without downloading the video: sidecar `.srt`/`.ass` files and embedded MKV/WebM subtitle tracks are served as separate files on the mount (`Movie.de.srt` next to `Movie.mkv`), a subtitle read streams its cues as they are demuxed instead of waiting for the first one, and the extracted track is cached so a repeat read has a length and instant bytes, and the Stremio addon offers a `subtitles` resource (`library.subtitles`, default on)
 - Search from inside the player: the Stremio addon advertises a `catalog` resource (`neodysk-<token>`, extras `search` and `skip`), so Stremio/Nuvio can search the profile's indexers and play the results through the same stream route
 - SABnzbd API for Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr
 - Symlink or STRM import: symlinks for Plex and other apps on the mount host, STRM files for Emby, Jellyfin and Kodi without the mount

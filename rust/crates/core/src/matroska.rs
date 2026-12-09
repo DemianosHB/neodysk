@@ -64,7 +64,9 @@ fn read_vint(buf: &[u8], pos: usize, keep_marker: bool) -> Option<(u64, usize)> 
     }
     let mut value = u64::from(first);
     if !keep_marker {
-        value &= !(1u64 << (7 * len));
+        // The marker is the highest set bit of the first byte, so it sits at bit
+        // `8 - len` of that byte, not at bit `7 * len` of the shifted value.
+        value &= !(1u64 << (8 - len));
     }
     for &b in &buf[pos + 1..pos + len] {
         value = (value << 8) | u64::from(b);
@@ -538,6 +540,26 @@ mod tests {
         assert!(text.contains("[Events]\n"));
         assert!(text.contains("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n"));
         assert!(!text.contains("Hallo"));
+    }
+
+    /// A video block larger than 126 bytes needs a size vint of two bytes or more, as every
+    /// real block does; the subtitle blocks behind it must still be found.
+    #[test]
+    fn extracts_after_a_block_whose_size_needs_a_long_vint() {
+        let mut cluster_payload = block(1, &vec![7u8; 4096]);
+        cluster_payload.extend_from_slice(&block(2, b"1\n00:00:01,000 --> 00:00:02,000\nHallo"));
+        let cluster = element(CLUSTER, &cluster_payload);
+        let mut segment = element(TRACKS, &track_entry(2, 0x11, "S_TEXT/UTF8", "deu"));
+        segment.extend_from_slice(&cluster);
+        let mut data = element(EBML, &[]);
+        data.extend_from_slice(&element(SEGMENT, &segment));
+        let mut ex = Extractor::new(0);
+        let mut out = Vec::new();
+        for chunk in data.chunks(512) {
+            out.extend_from_slice(&ex.push(chunk));
+        }
+        out.extend_from_slice(&ex.finish());
+        assert_eq!(out, b"1\n00:00:01,000 --> 00:00:02,000\nHallo\n");
     }
 
     #[test]

@@ -18,9 +18,11 @@ use infinidysk_db::{Db, HistoryEntry, Item, JobStatus, ProbeAttempt, ProbeOutcom
 use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_queue::Queue;
 use infinidysk_stream::Budget;
-use infinidysk_testkit::{LoopbackServer, SAMPLE_SRT, post, sample_media_info, sample_mkv};
+use infinidysk_testkit::{
+    LoopbackServer, SAMPLE_SRT, post, sample_media_info, sample_mkv, sample_mkv_padded,
+};
 use infinidysk_vfs::Vfs;
-use infinidysk_webdav::{Access, Auth, WebDav, router, sign_view, strm_key};
+use infinidysk_webdav::{Access, Auth, SUBTITLE_GRACE_SECS, WebDav, router, sign_view, strm_key};
 use sha2::{Digest as _, Sha256};
 use tower::ServiceExt;
 use tracing::Level;
@@ -100,7 +102,9 @@ async fn setup_published(
         backbone: None,
     }]));
 
-    let path = std::env::temp_dir().join(format!("infinidysk-webdav-{}.sqlite", ItemId::new()));
+    let dir = std::env::temp_dir().join(format!("infinidysk-webdav-{}", ItemId::new()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("db.sqlite");
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
         .unwrap();
@@ -161,13 +165,15 @@ async fn setup_published(
             1 << 20,
             "/mnt",
         )
-        .with_repair_publisher(),
+        .with_repair_publisher()
+        .with_subtitle_cache(&dir),
     );
     let (legacy, previous) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let dav = Arc::new(WebDav {
         vfs: Arc::clone(&vfs),
         queue: Arc::new(Queue::new(db, client)),
         idle_timeout_secs: AtomicU64::new(0),
+        subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
         access: RwLock::new(Access {
             auth: Auth::Basic(infinidysk_webdav::Basic {
                 admin: infinidysk_webdav::Credential {
@@ -949,4 +955,215 @@ async fn embedded_subtitles_are_listed_and_streamed_as_virtual_files() {
     .await;
     let xml = String::from_utf8(body(r).await).unwrap();
     assert!(!xml.contains("a.de.srt"), "{xml}");
+}
+
+/// The virtual subtitle file of `setup`'s video, URL-encoded for a request.
+const SUBTITLE: &str = "/content/tv/my%20job/a.de.srt";
+/// The same path decoded, for the vfs lookup.
+const SUBTITLE_PATH: &str = "/content/tv/my job/a.de.srt";
+
+/// Records the media analysis that lists `id`'s subtitle streams.
+async fn analyze(db: &Db, id: ItemId) {
+    db.request_media_probe(id, 1).await.unwrap();
+    db.finish_media_probe(
+        id,
+        1,
+        &ProbeAttempt {
+            at: 2,
+            outcome: ProbeOutcome::Discovered,
+            reason: None,
+            info: Some(&sample_media_info()),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Waits until a virtual subtitle file reports a size, i.e. its extraction finished and
+/// was stored.
+async fn until_size(vfs: &Vfs) -> u64 {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(Some(node)) = vfs.lookup(SUBTITLE_PATH).await
+                && let Some(size) = node.size_opt()
+            {
+                return size;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the extraction finishes and stores its track")
+}
+
+/// A subtitle whose first cue lies late in the parent streams that cue once the demuxer
+/// reaches it, and the track it stored is served from the cache afterwards with a known
+/// length, ranges and `HEAD` (#473).
+#[tokio::test]
+async fn a_virtual_subtitle_streams_its_first_cue_then_serves_the_cache() {
+    // The first subtitle block sits six articles into the parent, so delaying that article
+    // keeps the whole cue back while the extraction runs.
+    let padding = 6 * ARTICLE;
+    let data = sample_mkv_padded(padding);
+    let (server, app, file, _, vfs, _dav) = setup(&data).await;
+    analyze(vfs.db(), file.id).await;
+    server.stall_article(
+        &format!("a-{}@loopback", padding / ARTICLE),
+        8,
+        Duration::from_millis(500),
+    );
+
+    // The first read waits for the cue and then streams the whole track.
+    let r = send(
+        &app,
+        "GET",
+        SUBTITLE,
+        &[("authorization", BASIC)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        r.headers()["content-type"].to_str().unwrap(),
+        "application/x-subrip"
+    );
+    assert!(
+        r.headers().get(header::CONTENT_LENGTH).is_none(),
+        "a track that is still being extracted is served chunked"
+    );
+    assert_eq!(body(r).await, SAMPLE_SRT.as_bytes());
+
+    // The extraction stored the track, so its size is known from now on.
+    assert_eq!(until_size(&vfs).await, SAMPLE_SRT.len() as u64);
+    let length = SAMPLE_SRT.len().to_string();
+    let r = send(
+        &app,
+        "GET",
+        SUBTITLE,
+        &[("authorization", BASIC)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-length"].to_str().unwrap(), length);
+    assert_eq!(body(r).await, SAMPLE_SRT.as_bytes());
+
+    // A cached track supports ranges and HEAD, like any other file with a length.
+    let r = send(
+        &app,
+        "GET",
+        SUBTITLE,
+        &[("authorization", BASIC), ("range", "bytes=0-3")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body(r).await, &SAMPLE_SRT.as_bytes()[..4]);
+    let r = send(
+        &app,
+        "HEAD",
+        SUBTITLE,
+        &[("authorization", BASIC)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-length"].to_str().unwrap(), length);
+
+    // One extraction served all of it.
+    assert_eq!(vfs.subtitle_extractions(), 1);
+}
+
+/// A cue that misses the grace window answers `503` with `Retry-After` instead of holding
+/// the connection in silence, and the extraction it started finishes on its own, so the
+/// retry is a cache hit (#473).
+#[tokio::test]
+async fn a_virtual_subtitle_that_misses_the_grace_window_answers_retry_after() {
+    let padding = 6 * ARTICLE;
+    let data = sample_mkv_padded(padding);
+    let (server, app, file, _, vfs, dav) = setup(&data).await;
+    dav.set_subtitle_grace(1);
+    analyze(vfs.db(), file.id).await;
+    server.stall_article(
+        &format!("a-{}@loopback", padding / ARTICLE),
+        8,
+        Duration::from_secs(3),
+    );
+
+    let r = tokio::time::timeout(
+        Duration::from_secs(2),
+        send(
+            &app,
+            "GET",
+            SUBTITLE,
+            &[("authorization", BASIC)],
+            Vec::new(),
+        ),
+    )
+    .await
+    .expect("the response arrives within the grace window");
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.headers()["retry-after"].to_str().unwrap(), "5");
+
+    // The extraction kept running after the response ended: the retry is instant.
+    assert_eq!(until_size(&vfs).await, SAMPLE_SRT.len() as u64);
+    let r = send(
+        &app,
+        "GET",
+        SUBTITLE,
+        &[("authorization", BASIC)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        r.headers()["content-length"].to_str().unwrap(),
+        SAMPLE_SRT.len().to_string()
+    );
+    assert_eq!(body(r).await, SAMPLE_SRT.as_bytes());
+    assert_eq!(vfs.subtitle_extractions(), 1);
+}
+
+/// Two readers of a track that is still being extracted share one extraction (#473).
+#[tokio::test]
+async fn concurrent_subtitle_reads_share_one_extraction() {
+    let padding = 6 * ARTICLE;
+    let data = sample_mkv_padded(padding);
+    let (server, app, file, _, vfs, _dav) = setup(&data).await;
+    analyze(vfs.db(), file.id).await;
+    server.stall_article(
+        &format!("a-{}@loopback", padding / ARTICLE),
+        8,
+        Duration::from_millis(500),
+    );
+
+    let (first, second) = tokio::join!(
+        async {
+            let r = send(
+                &app,
+                "GET",
+                SUBTITLE,
+                &[("authorization", BASIC)],
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::OK);
+            body(r).await
+        },
+        async {
+            let r = send(
+                &app,
+                "GET",
+                SUBTITLE,
+                &[("authorization", BASIC)],
+                Vec::new(),
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::OK);
+            body(r).await
+        }
+    );
+    assert_eq!(first, SAMPLE_SRT.as_bytes());
+    assert_eq!(second, SAMPLE_SRT.as_bytes());
+    assert_eq!(vfs.subtitle_extractions(), 1);
 }

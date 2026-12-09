@@ -14,6 +14,7 @@ pub mod rar;
 mod reader;
 mod scope;
 mod session;
+mod subs;
 
 use std::collections::HashMap;
 use std::hash::RandomState;
@@ -155,6 +156,9 @@ pub struct SubtitleFile {
     pub ext: &'static str,
     /// Virtual file name, `<stem>.<lang>[.forced][.sdh].<ext>`.
     pub name: String,
+    /// Bytes of the extracted track, once it is cached; `None` while it still has to be
+    /// extracted (#473).
+    pub size: Option<u64>,
 }
 
 impl SubtitleFile {
@@ -211,8 +215,8 @@ impl Node {
         self.size_opt().unwrap_or(0)
     }
 
-    /// Bytes a read returns, when known; `None` for a virtual subtitle file, whose size
-    /// is only known once its track is extracted.
+    /// Bytes a read returns, when known; `None` for a virtual subtitle file that is not
+    /// extracted yet (#473).
     #[must_use]
     pub fn size_opt(&self) -> Option<u64> {
         match self {
@@ -220,7 +224,7 @@ impl Node {
             Self::Item(item) | Self::IdFile(item) => Some(item.size.unwrap_or(0)),
             Self::Nzb(entry) => Some(entry.nzb_size),
             Self::Link { target, .. } => Some(target.len() as u64),
-            Self::Subtitle(_) => None,
+            Self::Subtitle(sub) => sub.size,
             _ => Some(0),
         }
     }
@@ -281,6 +285,9 @@ pub struct Vfs {
     gap_tolerance: AtomicBool,
     /// Whether embedded subtitle tracks are exposed as virtual sibling files (`library.subtitles`).
     subtitles: AtomicBool,
+    /// Extracted subtitle tracks, shared by every reader and persisted when configured
+    /// (#473).
+    subs_cache: Arc<subs::Subtitles>,
     /// Holes of recently read files, shared by all their readers.
     gaps: GapEntries,
     /// Posted geometry provider quorums measured, keyed by a file's content hash, so an
@@ -362,6 +369,7 @@ impl Vfs {
             read_ahead_hedges: AtomicU32::new(infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES),
             gap_tolerance: AtomicBool::new(true),
             subtitles: AtomicBool::new(true),
+            subs_cache: subs::Subtitles::disabled(),
             gaps: Arc::default(),
             geometry: Arc::new(GeometryCache::new(DEFAULT_GEOMETRY_TTL)),
             failovers: Mutex::new(HashMap::new()),
@@ -370,6 +378,21 @@ impl Vfs {
             metas: metas(META_CACHE_BYTES),
             deleted: Arc::default(),
         }
+    }
+
+    /// Persists extracted subtitle tracks under `cache_dir`, so a repeat read is served
+    /// from disk with a known size instead of re-demuxing the parent (#473).
+    #[must_use]
+    pub fn with_subtitle_cache(mut self, cache_dir: &std::path::Path) -> Self {
+        self.subs_cache = subs::Subtitles::new(cache_dir);
+        self
+    }
+
+    /// Extractions started since the process began, for the tests that prove one track is
+    /// extracted once (#473).
+    #[must_use]
+    pub fn subtitle_extractions(&self) -> u64 {
+        self.subs_cache.started()
     }
 
     /// Rebuilds the decoded-metadata cache with `bytes` of capacity, dropping what it
@@ -663,14 +686,15 @@ impl Vfs {
                 ext,
             );
             if candidate == name {
-                return Ok(Some(SubtitleFile {
+                return Ok(Some(self.sized(SubtitleFile {
                     parent: parent.clone(),
                     dir: dir.to_owned(),
                     ordinal: stream.ordinal,
                     lang: infinidysk_core::subs::lang2(stream.language.as_deref().unwrap_or("und")),
                     ext,
                     name: candidate,
-                }));
+                    size: None,
+                })));
             }
         }
         Ok(None)
@@ -717,17 +741,24 @@ impl Vfs {
                 if taken.contains(name.as_str()) {
                     continue;
                 }
-                out.push(Node::Subtitle(SubtitleFile {
+                out.push(Node::Subtitle(self.sized(SubtitleFile {
                     parent: video.clone(),
                     dir: dir.to_owned(),
                     ordinal: stream.ordinal,
                     lang: infinidysk_core::subs::lang2(stream.language.as_deref().unwrap_or("und")),
                     ext,
                     name,
-                }));
+                    size: None,
+                })));
             }
         }
         Ok(out)
+    }
+
+    /// `sub` with the size of its cached extraction, when a previous read stored it.
+    fn sized(&self, mut sub: SubtitleFile) -> SubtitleFile {
+        sub.size = self.subs_cache.size(&subs::Key::of(&sub));
+        sub
     }
 
     async fn lookup_id(&self, rest: &[&str]) -> Result<Option<Node>, Error> {
@@ -1004,52 +1035,102 @@ impl Vfs {
                     watch: Some(session.watch()),
                     fences: self.fences.clone(),
                     failover: Some(self.failover_inbox(item.id)),
+                    bulk: false,
                 }
                 .reader(&meta, source, version)?;
                 Ok(Some(Handle::new(reader, Some(session))))
             }
             Node::Subtitle(sub) if self.subtitles_enabled() => {
-                let Opening {
-                    item: current,
-                    meta,
-                    source,
-                    version,
-                    _lease,
-                } = self.opening(&sub.parent).await?;
-                let session =
-                    self.sessions
-                        .start(current.id, sub.path(), current.size.unwrap_or(0), origin);
-                let failover_id = current.id;
-                let reader = live::Opened {
-                    db: self.db.clone(),
-                    item: current,
-                    client: Arc::clone(&self.client),
-                    budget: self.budget(),
-                    cache: self.cache.clone(),
-                    read_ahead: self.read_ahead.load(Ordering::Relaxed),
-                    read_ahead_repair: {
-                        let window = self.read_ahead_repair.load(Ordering::Relaxed);
-                        (window > 0).then_some(window)
-                    },
-                    read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
-                    trace: session.trace(),
-                    report: self.report.clone(),
-                    gaps: Some((
-                        Arc::clone(&self.gaps),
-                        self.gap_tolerance.load(Ordering::Relaxed),
-                    )),
-                    geometry: None,
-                    watch: Some(session.watch()),
-                    fences: self.fences.clone(),
-                    failover: Some(self.failover_inbox(failover_id)),
-                }
-                .reader(&meta, source, version)?;
-                let reader =
-                    Reader::Subtitles(Box::new(reader::SubtitlesReader::new(reader, sub.ordinal)));
-                Ok(Some(Handle::new(reader, Some(session))))
+                self.open_subtitle(sub, origin).await
             }
             _ => Ok(None),
         }
+    }
+
+    /// A virtual subtitle file: its cached extraction when a previous read stored it,
+    /// otherwise the bytes of the shared extraction as they are demuxed (#473). The
+    /// extraction runs on its own task, so a client that stops waiting does not restart
+    /// it for the next one.
+    async fn open_subtitle(
+        &self,
+        sub: &SubtitleFile,
+        origin: Origin,
+    ) -> Result<Option<Handle>, Error> {
+        let key = subs::Key::of(sub);
+        if let Some(bytes) = self.subs_cache.cached(&key).await {
+            return Ok(Some(Handle::new(Reader::Memory(Cursor::new(bytes)), None)));
+        }
+        let attach = self.subs_cache.attach(&key);
+        if attach.leader {
+            let Some(extracted) = self.extraction_reader(sub, origin.clone()).await? else {
+                attach.extraction.finish(&Err(
+                    Error::Corrupt("the parent file is not readable").to_string()
+                ));
+                self.subs_cache.release(&key);
+                return Ok(None);
+            };
+            let cache = Arc::clone(&self.subs_cache);
+            let extraction = Arc::clone(&attach.extraction);
+            let path = sub.path();
+            tokio::spawn(async move {
+                cache.drive(key, extracted, extraction, path).await;
+            });
+        }
+        let session = self.sessions.start(
+            sub.parent.id,
+            sub.path(),
+            sub.parent.size.unwrap_or(0),
+            origin,
+        );
+        let reader = Reader::Shared(Box::new(subs::Subtitles::follower(&attach.extraction)));
+        Ok(Some(Handle::new(reader, Some(session))))
+    }
+
+    /// The parent's bytes, demuxed down to `sub`'s track, read with bulk priority: an
+    /// extraction never competes with a player (#473).
+    async fn extraction_reader(
+        &self,
+        sub: &SubtitleFile,
+        origin: Origin,
+    ) -> Result<Option<Handle>, Error> {
+        let Opening {
+            item: current,
+            meta,
+            source,
+            version,
+            _lease,
+        } = self.opening(&sub.parent).await?;
+        let session =
+            self.sessions
+                .start(current.id, sub.path(), current.size.unwrap_or(0), origin);
+        let failover_id = current.id;
+        let reader = live::Opened {
+            db: self.db.clone(),
+            item: current,
+            client: Arc::clone(&self.client),
+            budget: self.budget(),
+            cache: self.cache.clone(),
+            read_ahead: self.read_ahead.load(Ordering::Relaxed),
+            read_ahead_repair: {
+                let window = self.read_ahead_repair.load(Ordering::Relaxed);
+                (window > 0).then_some(window)
+            },
+            read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
+            trace: session.trace(),
+            report: self.report.clone(),
+            gaps: Some((
+                Arc::clone(&self.gaps),
+                self.gap_tolerance.load(Ordering::Relaxed),
+            )),
+            geometry: None,
+            watch: Some(session.watch()),
+            fences: self.fences.clone(),
+            failover: Some(self.failover_inbox(failover_id)),
+            bulk: true,
+        }
+        .reader(&meta, source, version)?;
+        let reader = Reader::Subtitles(Box::new(reader::SubtitlesReader::new(reader, sub.ordinal)));
+        Ok(Some(Handle::new(reader, Some(session))))
     }
 
     /// A reader for media analysis: shared cache, minimum read window, no session or
@@ -1078,6 +1159,7 @@ impl Vfs {
             watch: None,
             fences: self.fences.clone(),
             failover: None,
+            bulk: false,
         }
         .reader(&meta, source, version)?;
         if let Reader::Live(live) = &mut reader {
@@ -1178,6 +1260,7 @@ impl Vfs {
             watch: Some(session.watch()),
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(item_id)),
+            bulk: false,
         }
         .reader(&Arc::new(meta.clone()), None, Some(version))?;
         Ok(Handle::new(reader, Some(session)))

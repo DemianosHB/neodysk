@@ -29,6 +29,8 @@ pub enum Reader {
     Live(Box<crate::live::LiveReader>),
     /// One embedded subtitle track extracted on the fly from a Matroska/WebM parent (#192).
     Subtitles(Box<SubtitlesReader>),
+    /// One embedded subtitle track as its shared extraction produces it (#473).
+    Shared(Box<crate::subs::SharedSubtitles>),
 }
 
 impl Reader {
@@ -360,7 +362,7 @@ impl Reader {
 
     pub(crate) fn with_access(self, access: Access) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_access(access)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_access(access);
@@ -381,7 +383,7 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_gaps(self, gaps: Arc<Gaps>) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_gaps(gaps)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_gaps(gaps);
@@ -402,7 +404,7 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_item(self, item: impl std::fmt::Display + Copy) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_item(item)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_item(item);
@@ -423,7 +425,7 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_watch(self, watch: Arc<Watch>) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_watch(watch)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_watch(watch);
@@ -440,11 +442,33 @@ impl Reader {
         }
     }
 
+    /// Reads as bulk work an embedded subtitle extraction owns (#473): one segment at a
+    /// time, never a permit or lane a player is waiting for.
+    #[must_use]
+    pub(crate) fn with_bulk(self) -> Self {
+        match self {
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
+            Self::Segments(r) => Self::Segments(r.with_bulk()),
+            Self::Parts(mut r) => {
+                r.inner = r.inner.with_bulk();
+                Self::Parts(r)
+            }
+            Self::Crypt(mut r) => {
+                r.inner.inner = r.inner.inner.with_bulk();
+                Self::Crypt(r)
+            }
+            Self::Decode(mut r) => {
+                r.inner.inner = r.inner.inner.with_bulk();
+                Self::Decode(r)
+            }
+        }
+    }
+
     /// Fails reads instead of serving bytes that are not exactly as posted.
     #[must_use]
     pub(crate) fn into_strict(self) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) => self,
+            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_strict()),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_strict();
@@ -464,7 +488,7 @@ impl Reader {
     /// The caller reads no further than `end`, so read-ahead stops there.
     pub fn set_end(&mut self, end: u64) {
         match self {
-            Self::Memory(_) | Self::Subtitles(_) => {}
+            Self::Memory(_) | Self::Subtitles(_) | Self::Shared(_) => {}
             Self::Live(r) => r.set_end(end),
             Self::Segments(r) => r.set_end(end),
             Self::Parts(r) => r.set_end(end),
@@ -490,6 +514,7 @@ impl AsyncRead for Reader {
             Self::Decode(r) => Pin::new(r).poll_read(cx, buf),
             Self::Live(r) => Pin::new(r).poll_read(cx, buf),
             Self::Subtitles(r) => Pin::new(r.as_mut()).poll_read(cx, buf),
+            Self::Shared(r) => Pin::new(r.as_mut()).poll_read(cx, buf),
         }
     }
 }
@@ -504,6 +529,7 @@ impl AsyncSeek for Reader {
             Self::Decode(r) => Pin::new(r).start_seek(position),
             Self::Live(r) => Pin::new(r).start_seek(position),
             Self::Subtitles(r) => Pin::new(r.as_mut()).start_seek(position),
+            Self::Shared(r) => Pin::new(r.as_mut()).start_seek(position),
         }
     }
 
@@ -516,6 +542,7 @@ impl AsyncSeek for Reader {
             Self::Decode(r) => Pin::new(r).poll_complete(cx),
             Self::Live(r) => Pin::new(r).poll_complete(cx),
             Self::Subtitles(r) => Pin::new(r.as_mut()).poll_complete(cx),
+            Self::Shared(r) => Pin::new(r.as_mut()).poll_complete(cx),
         }
     }
 }
