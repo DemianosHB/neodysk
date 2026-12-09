@@ -30,6 +30,12 @@ Pinning needs the disk cache enabled (Settings → Performance → "Disk cache")
 - **Watchtower:** upgrades it found and grabbed for you; the **Watchdog** log lists recent play attempts.
 - **System page:** version, mount, disk cache (including the pinned size), support pack (for bug reports), backups, maintenance.
 
+## Clean up dead library links
+
+When a file leaves neodysk — a health check replaced it, your history was cleared, or an import from 1.x skipped it — the symlink or STRM file an Arr wrote into your library folder points at nothing, and Plex, Jellyfin or Kodi shows a broken entry. The **Remove dead links** job (System → Maintenance, scheduled by default) walks your library folders, resolves every symlink and STRM file to the item it names, and compares that with the library database. A link stays while its item exists, even when the file itself is gone from the disk.
+
+A run that finds more than 5% of your links dead waits for you to review the list, as does an install whose import from 1.x may have skipped files. Each listed link names the Arrs that own it and offers **Search again**: the Arr searches its monitored episodes or movie again while the link stays as it is, so nothing is removed and the replacement lands on the same path. Confirming the report instead removes the remaining links — only links and STRM files, never content — and has each Arr drop that library record and search again. If a library folder is unreadable or an Arr does not answer, the run stops without changing anything and says why.
+
 ## Get notified about problems
 
 Set up notifications (Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).
