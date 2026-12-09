@@ -678,6 +678,59 @@ async fn webdav_stream_preserves_first_bytes_and_ranges() {
     }
 }
 
+/// One warning: its message and `reason` field.
+#[derive(Default)]
+struct Warning {
+    message: String,
+    reason: Option<String>,
+}
+
+/// Every warning a request logged.
+#[derive(Clone, Default)]
+struct Warnings(Arc<Mutex<Vec<Warning>>>);
+
+impl Warnings {
+    /// The reasons of the warnings with this message.
+    fn reasons(&self, message: &str) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|warning| warning.message == message)
+            .filter_map(|warning| warning.reason.clone())
+            .collect()
+    }
+}
+
+impl<S: tracing::Subscriber> Layer<S> for Warnings {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        #[derive(Default)]
+        struct Fields {
+            message: String,
+            reason: Option<String>,
+        }
+        impl Visit for Fields {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                let text = format!("{value:?}").trim_matches('"').to_owned();
+                match field.name() {
+                    "message" => self.message = text,
+                    "reason" => self.reason = Some(text),
+                    _ => {}
+                }
+            }
+        }
+        if *event.metadata().level() != Level::WARN {
+            return;
+        }
+        let mut fields = Fields::default();
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(Warning {
+            message: fields.message,
+            reason: fields.reason,
+        });
+    }
+}
+
 /// Reasons of `webdav read failed mid-stream` warnings.
 #[derive(Clone, Default)]
 struct MidStream(Arc<Mutex<Vec<String>>>);
@@ -835,6 +888,9 @@ async fn read_only_credential_reads_but_never_mutates() {
 
     // Mutating methods are refused for it, allowed for the admin credential, and each
     // refusal says why and is reported once per attempt (the receiver throttles).
+    let warnings = Warnings::default();
+    let _warned =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
     let nzb: Vec<u8> = br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file poster="p" name="x.nzb" subject="s"><groups><group>g</group></groups><segments><segment bytes="1" number="1">a@b</segment></segments></file></nzb>"#.to_vec();
     let attempts = [
         ("PUT", "/nzbs/movies/x.nzb"),
@@ -849,6 +905,11 @@ async fn read_only_credential_reads_but_never_mutates() {
         let text = String::from_utf8(body(r).await).expect("text body");
         assert!(text.contains("read-only"), "{method} {uri}: {text}");
     }
+    assert_eq!(
+        warnings.reasons("refused a write over WebDAV"),
+        vec!["the read-only credential may not write"; attempts.len()],
+        "one warning per attempt"
+    );
     assert_eq!(
         *reported.lock().unwrap(),
         [
@@ -889,6 +950,45 @@ async fn read_only_credential_reads_but_never_mutates() {
     )
     .await;
     assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// A delete the engine refuses as read-only (nothing may delete here) is reported like
+/// any other refused write, and still answers `403`.
+#[tokio::test]
+async fn a_delete_refused_as_read_only_is_reported() {
+    let data = vec![9u8; ARTICLE];
+    let warnings = Warnings::default();
+    let _warned =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(warnings.clone()));
+    let (_server, app, file, _counters, _vfs, dav) = setup(&data).await;
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    dav.set_events(Arc::new({
+        let reported = Arc::clone(&reported);
+        move |event: WriteRejected| {
+            reported.lock().unwrap().push((event.path, event.client));
+        }
+    }));
+    let uri = file.path.replace(' ', "%20");
+    let r = send(
+        &app,
+        "DELETE",
+        &uri,
+        &[
+            ("authorization", BASIC),
+            ("user-agent", "PlexMediaServer/1.40"),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        *reported.lock().unwrap(),
+        [(file.path.clone(), "PlexMediaServer/1.40".to_owned())]
+    );
+    assert_eq!(
+        warnings.reasons("refused a WebDAV delete"),
+        ["the file is read-only"],
+    );
 }
 
 #[tokio::test]
