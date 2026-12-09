@@ -51,6 +51,7 @@ const eventLabels: Record<NotificationEventKind, MessageKey> = {
   "queue.import.failed": "notifications.event.import_failed",
   "provider.unreachable": "notifications.event.provider_unreachable",
   takedown: "notifications.event.takedown",
+  "write.rejected": "notifications.event.write_rejected",
 };
 
 function emptyWebhook(): NotificationWebhook {

@@ -1,7 +1,8 @@
 //! FUSE mount of the virtual tree. Linux only.
 //!
 //! Read-write only so apps can delete their links after an import (accepted, nothing
-//! changes); every other write fails with `EROFS`.
+//! changes); every other write fails with `EROFS`, is logged once per attempt, and is
+//! reported to the event hook.
 //!
 //! Inodes map to tree paths in a short-held table, so a slow lookup never blocks reads;
 //! each open file owns one engine [`File`].
@@ -89,6 +90,16 @@ const INTERRUPT_RECHECK: Duration = Duration::from_millis(20);
 /// A handle position nobody knows: after an error.
 const UNKNOWN: u64 = u64::MAX;
 
+/// A write the read-only mount refused; the binary turns it into a notification.
+pub struct WriteRejected {
+    pub path: String,
+    /// The process behind the request, as read history names it.
+    pub caller: String,
+}
+
+/// What [`Config::events`] installs.
+pub type EventHook = Arc<dyn Fn(WriteRejected) + Send + Sync>;
+
 pub struct Config {
     pub mount_dir: PathBuf,
     /// Owner of every file (PUID/PGID).
@@ -102,6 +113,8 @@ pub struct Config {
     pub max_background: u16,
     /// Media files report 1970 times, as an rclone mount with `--no-modtime` did.
     pub epoch_times: bool,
+    /// Called once per refused write, on every attempt; the receiver throttles.
+    pub events: Option<EventHook>,
 }
 
 /// Keeps the tree mounted until `cancel` fires: clears a stale mount first, remounts with
@@ -208,6 +221,7 @@ async fn mount(
     // The kernel keeps up to two readahead windows of reads in flight.
     fs.order_span = 2 * u64::from(config.max_readahead) + u64::from(config.max_read);
     fs.epoch_times = config.epoch_times;
+    fs.events = config.events.clone();
     fs.max_background = config.max_background;
     let session = Session::new(options);
     // The helper's connection reads requests without a blocking-pool hop each, so root
@@ -567,6 +581,8 @@ struct Fs {
     epoch_times: bool,
     /// Background requests the INIT reply asks the kernel to keep in flight.
     max_background: u16,
+    /// Called for every write the read-only mount refuses.
+    events: Option<EventHook>,
 }
 
 impl Drop for Fs {
@@ -1084,6 +1100,7 @@ impl Fs {
             epoch_times: false,
             // The kernel's own default until the mount sets the configured limit.
             max_background: 12,
+            events: None,
         }
     }
 
@@ -1105,6 +1122,30 @@ impl Fs {
             () = token.cancelled() => Err(libc::EINTR.into()),
             result = request => result,
         }
+    }
+
+    /// One warning plus the event hook for a write the read-only mount refused.
+    fn refused_write(&self, path: &str, caller: &str, op: &'static str) {
+        warn!(
+            path,
+            op,
+            caller,
+            surface = "fuse",
+            reason = "the mount is read-only",
+            "refused a write on the FUSE mount"
+        );
+        if let Some(events) = &self.events {
+            events(WriteRejected {
+                path: path.to_owned(),
+                caller: caller.to_owned(),
+            });
+        }
+    }
+
+    /// [`Self::refused_write`] for a request whose caller this session still has to read.
+    async fn refuse(&self, req: &Request, path: &str, op: &'static str) {
+        let caller = self.caller(req).await;
+        self.refused_write(path, &caller, op);
     }
 
     fn path(&self, ino: Inode) -> Result<Arc<str>> {
@@ -1203,15 +1244,17 @@ impl Fs {
 
     async fn delete(&self, req: &Request, parent: Inode, name: &OsStr, is_dir: bool) -> Result<()> {
         let path = child_path(&self.path(parent)?, name)?;
+        let op = if is_dir { "rmdir" } else { "unlink" };
         let node = self.node(&path).await?;
         if !matches!(node, Node::Item(_)) {
-            return if self.vfs.delete_link(&node).await {
-                Ok(())
-            } else {
-                Err(libc::EROFS.into())
-            };
+            if self.vfs.delete_link(&node).await {
+                return Ok(());
+            }
+            self.refuse(req, &path, op).await;
+            return Err(libc::EROFS.into());
         }
         if !self.vfs.can_remove() {
+            self.refuse(req, &path, op).await;
             return Err(libc::EROFS.into());
         }
         match (is_dir, node.kind() == Kind::Dir) {
@@ -1223,7 +1266,10 @@ impl Fs {
         match self.vfs.remove(&node, false, Delivery::Fuse, &client).await {
             Ok(Removal::Removed) => Ok(()),
             Ok(Removal::NotFound) => Err(libc::ENOENT.into()),
-            Ok(Removal::ReadOnly) => Err(libc::EROFS.into()),
+            Ok(Removal::ReadOnly) => {
+                self.refused_write(&path, &client, op);
+                Err(libc::EROFS.into())
+            }
             Ok(Removal::Refused(reason)) => {
                 debug!(%path, %client, reason, "refused a FUSE delete");
                 Err(libc::EACCES.into())
@@ -1440,12 +1486,14 @@ impl Filesystem for Fs {
     /// best effort after an import; resizing would change content.
     async fn setattr(
         &self,
-        _req: Request,
+        req: Request,
         inode: Inode,
         _fh: Option<u64>,
         set_attr: SetAttr,
     ) -> Result<ReplyAttr> {
         if set_attr.size.is_some() {
+            self.refuse(&req, &self.describe(inode, None), "setattr")
+                .await;
             return Err(libc::EROFS.into());
         }
         guarded("setattr", async {
@@ -1460,54 +1508,64 @@ impl Filesystem for Fs {
 
     async fn symlink(
         &self,
-        _req: Request,
-        _parent: Inode,
-        _name: &OsStr,
+        req: Request,
+        parent: Inode,
+        name: &OsStr,
         _link: &OsStr,
     ) -> Result<ReplyEntry> {
+        self.refuse(&req, &self.describe(parent, Some(name)), "symlink")
+            .await;
         Err(libc::EROFS.into())
     }
 
     async fn mknod(
         &self,
-        _req: Request,
-        _parent: Inode,
-        _name: &OsStr,
+        req: Request,
+        parent: Inode,
+        name: &OsStr,
         _mode: u32,
         _rdev: u32,
     ) -> Result<ReplyEntry> {
+        self.refuse(&req, &self.describe(parent, Some(name)), "mknod")
+            .await;
         Err(libc::EROFS.into())
     }
 
     async fn mkdir(
         &self,
-        _req: Request,
-        _parent: Inode,
-        _name: &OsStr,
+        req: Request,
+        parent: Inode,
+        name: &OsStr,
         _mode: u32,
         _umask: u32,
     ) -> Result<ReplyEntry> {
+        self.refuse(&req, &self.describe(parent, Some(name)), "mkdir")
+            .await;
         Err(libc::EROFS.into())
     }
 
     async fn rename(
         &self,
-        _req: Request,
-        _parent: Inode,
-        _name: &OsStr,
+        req: Request,
+        parent: Inode,
+        name: &OsStr,
         _new_parent: Inode,
         _new_name: &OsStr,
     ) -> Result<()> {
+        self.refuse(&req, &self.describe(parent, Some(name)), "rename")
+            .await;
         Err(libc::EROFS.into())
     }
 
     async fn link(
         &self,
-        _req: Request,
+        req: Request,
         _inode: Inode,
-        _new_parent: Inode,
-        _new_name: &OsStr,
+        new_parent: Inode,
+        new_name: &OsStr,
     ) -> Result<ReplyEntry> {
+        self.refuse(&req, &self.describe(new_parent, Some(new_name)), "link")
+            .await;
         Err(libc::EROFS.into())
     }
 
@@ -1519,6 +1577,7 @@ impl Filesystem for Fs {
             .begin_op("open", req.unique, inode, started);
         let open = async {
             if flags & libc::O_ACCMODE.cast_unsigned() != libc::O_RDONLY.cast_unsigned() {
+                self.refuse(&req, &self.describe(inode, None), "open").await;
                 return Err(libc::EROFS.into());
             }
             let path = self.path(inode)?;
@@ -1844,6 +1903,73 @@ mod tests {
             0,
             CancellationToken::new(),
         )
+    }
+
+    #[tokio::test]
+    async fn every_refused_write_warns_and_names_the_path_and_caller() {
+        let mut fs = test_fs().await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        fs.events = Some(Arc::new({
+            let seen = Arc::clone(&seen);
+            move |event: WriteRejected| {
+                lock(&seen).push((event.path, event.caller));
+            }
+        }));
+
+        let refused = |result: Result<ReplyEntry>| result.err().map(libc::c_int::from);
+        assert_eq!(
+            refused(
+                fs.mkdir(Request::default(), ROOT, OsStr::new("new"), 0o777, 0)
+                    .await
+            ),
+            Some(-libc::EROFS)
+        );
+        assert_eq!(
+            refused(
+                fs.symlink(
+                    Request::default(),
+                    ROOT,
+                    OsStr::new("link"),
+                    OsStr::new("target"),
+                )
+                .await
+            ),
+            Some(-libc::EROFS)
+        );
+        // The kernel never resizes a file on a read-only mount, so this is a refusal too.
+        assert_eq!(
+            fs.setattr(
+                Request::default(),
+                ROOT,
+                None,
+                SetAttr {
+                    size: Some(1),
+                    ..SetAttr::default()
+                },
+            )
+            .await
+            .err()
+            .map(libc::c_int::from),
+            Some(-libc::EROFS)
+        );
+        assert_eq!(
+            *lock(&seen),
+            [
+                (
+                    "/new".to_owned(),
+                    "pid unavailable \u{b7} uid 0 gid 0".to_owned()
+                ),
+                (
+                    "/link".to_owned(),
+                    "pid unavailable \u{b7} uid 0 gid 0".to_owned()
+                ),
+                (
+                    "/".to_owned(),
+                    "pid unavailable \u{b7} uid 0 gid 0".to_owned()
+                ),
+            ],
+            "one report per attempt, naming the path and the caller"
+        );
     }
 
     #[tokio::test]

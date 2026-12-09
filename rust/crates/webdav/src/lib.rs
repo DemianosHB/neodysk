@@ -2,7 +2,8 @@
 //!
 //! Read-only except `/nzbs/<category>/<file>`, where `PUT` queues an NZB and `DELETE`
 //! drops a queued one — and only for the admin credential; the optional read-only
-//! credential gets 403 on mutating methods. Links under `/completed-symlinks` appear as
+//! credential gets 403 on mutating methods, and every refused write is logged and
+//! reported to the event hook. Links under `/completed-symlinks` appear as
 //! `<name>.rclonelink` files whose body is the link target.
 
 mod body;
@@ -49,6 +50,8 @@ const CHUNK: usize = 256 * 1024;
 pub const SUBTITLE_GRACE_SECS: u64 = 5;
 /// `Retry-After` on a subtitle read that has nothing to serve yet.
 const RETRY_AFTER: HeaderValue = HeaderValue::from_static("5");
+/// The `403` body of a refused write, so a client sees why it was refused.
+const READ_ONLY: &str = "This WebDAV share is read-only; writes are refused.";
 const ALLOW: &str = "OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE";
 /// Longer `X-Forwarded-For` headers are ignored as malformed.
 const MAX_FORWARDED_BYTES: usize = 4096;
@@ -95,12 +98,24 @@ pub struct WebDav {
     pub queue: Arc<Queue>,
     /// Swapped when settings change.
     pub access: RwLock<Access>,
+    /// Called once per refused write, on every attempt; the receiver throttles.
+    pub events: RwLock<Option<EventHook>>,
     /// Seconds a streamed response may go unconsumed before the read is closed; 0 disables.
     pub idle_timeout_secs: AtomicU64,
     /// Seconds a subtitle read waits for its first cue before answering `503`; 0 waits
     /// for as long as the extraction runs.
     pub subtitle_grace_secs: AtomicU64,
 }
+
+/// A write the read-only share refused; the binary turns it into a notification.
+pub struct WriteRejected {
+    pub path: String,
+    /// The user agent and address of the writer, as read history names it.
+    pub client: String,
+}
+
+/// What [`WebDav::set_events`] installs.
+pub type EventHook = Arc<dyn Fn(WriteRejected) + Send + Sync>;
 
 pub struct Access {
     pub auth: Auth,
@@ -231,6 +246,26 @@ impl WebDav {
         self.access.read().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Installs the hook every refused write is reported to.
+    pub fn set_events(&self, on_event: EventHook) {
+        *self.events.write().unwrap_or_else(PoisonError::into_inner) = Some(on_event);
+    }
+
+    /// Reports a refused write to the hook, when one is installed.
+    fn rejected(&self, path: &str, client: &str) {
+        let events = self
+            .events
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(events) = events {
+            events(WriteRejected {
+                path: path.to_owned(),
+                client: client.to_owned(),
+            });
+        }
+    }
+
     /// Sets the idle timeout for streamed reads, in seconds; 0 disables it.
     pub fn set_idle_timeout(&self, seconds: u64) {
         self.idle_timeout_secs.store(seconds, Ordering::Relaxed);
@@ -353,7 +388,19 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
             "OPTIONS" | "PROPFIND" | "GET" | "HEAD"
         )
     {
-        return StatusCode::FORBIDDEN.into_response();
+        let path = normalize(&path);
+        let client = client(
+            request.headers(),
+            peer(request.extensions()),
+            &dav.access().trusted_proxies,
+        );
+        tracing::warn!(
+            path, %client, surface = "webdav", op = request.method().as_str(),
+            reason = "the read-only credential may not write",
+            "refused a write over WebDAV"
+        );
+        dav.rejected(&path, &client);
+        return read_only();
     }
     let path = normalize(&path);
     let method = request.method().clone();
@@ -487,6 +534,16 @@ fn forwarded(headers: &HeaderMap, peer: IpAddr, trusted: &[IpNet]) -> Option<IpA
         }
     }
     client
+}
+
+/// The `403` for a mutating request, stating why it was refused.
+fn read_only() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        READ_ONLY,
+    )
+        .into_response()
 }
 
 fn failed(error: &infinidysk_vfs::Error) -> Response {
@@ -1066,7 +1123,17 @@ async fn delete(dav: &WebDav, path: &str, client: &str) -> Result<Response, infi
     Ok(match removal {
         Removal::Removed => StatusCode::NO_CONTENT.into_response(),
         Removal::NotFound => StatusCode::NOT_FOUND.into_response(),
-        Removal::ReadOnly => StatusCode::FORBIDDEN.into_response(),
+        Removal::ReadOnly => {
+            tracing::warn!(
+                path,
+                client,
+                surface = "webdav",
+                reason = "the file is read-only",
+                "refused a WebDAV delete"
+            );
+            dav.rejected(path, client);
+            StatusCode::FORBIDDEN.into_response()
+        }
         Removal::Refused(reason) => {
             tracing::debug!(path, client, reason, "refused a WebDAV delete");
             StatusCode::FORBIDDEN.into_response()

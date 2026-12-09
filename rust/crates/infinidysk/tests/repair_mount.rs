@@ -175,6 +175,7 @@ async fn committed_repairs_replace_cached_pages_for_both_open_aliases() {
             max_readahead: 1_000_000,
             max_background: 16,
             epoch_times: false,
+            events: None,
         },
         state,
         cancel.clone(),
