@@ -27,6 +27,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Connect Arr apps](Connect‐Arr‐Apps) — Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks
 - [Stremio addons](Stremio‐Addons) — Nuvio, Streamio, AiOstreams via the search-profile addon manifest
 - [Everyday usage](Everyday-Usage) — watching, requesting, searching, library health
+- [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight) — automatic grabs, the dead-release list and background verification
 - [Configuration](Configuration) — config directory, environment variables, proxy, experiments
 - [Accounts and access](Accounts-and-Access) — users, roles, API keys, read-only WebDAV credential
 - [Remote access](Remote-Access) — VPN and HTTPS reverse proxy for safe access from anywhere

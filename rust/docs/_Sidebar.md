@@ -12,6 +12,7 @@
 - [Connect Arr apps](Connect‐Arr‐Apps)
 - [Stremio addons](Stremio‐Addons)
 - [Everyday usage](Everyday-Usage)
+- [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)
 - [Configuration](Configuration)
 - [Accounts and access](Accounts-and-Access)
 - [Remote access](Remote-Access)

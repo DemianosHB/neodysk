@@ -17,11 +17,16 @@ Plain-language definitions of the terms used across this wiki and the neodysk UI
 | **STRM file** | A tiny text file containing a link to the media instead of the media itself (used for Emby, Jellyfin, Kodi). |
 | **Symlink** | A file-system pointer to the media inside the mount (used for Plex and apps on the mount host). |
 | **PAR2** | Repair data posted alongside a release. neodysk can use it to fix damaged segments while streaming or via health checks. |
+| **Preflight** | A fork feature that verifies search candidates in the background by probing sample articles, so dead releases are skipped before playback. |
 | **yEnc** | The encoding used for most Usenet articles; neodysk decodes it on the fly. |
 | **Health check** | A periodic verification that a library file's articles are still available and intact; broken files get repaired or replaced. |
-| **Watchtower** | Watches your library for better releases (e.g. higher quality) and grabs them automatically. |
+| **Watchtower** | The fork's automatic grabber: a wanted list of movies and series, fed by list sources, that searches, verifies and grabs the best release for each item. |
+| **Watchdog** | The log of every play attempt and its outcome (Watchdog page); the server-side counterpart of a player's diagnostics. |
+| **Warden** | The fork's dead-release list: releases known to be incomplete are hidden from search results. Can be shared from remote sources. |
 | **Search profile** | Your personal rule set for search: preferred quality, languages, things to exclude. Each profile can also be exposed as a Stremio addon. |
 | **Stremio addon** | A plugin for Stremio-based apps (Nuvio, Streamio, AiOstreams) that lists streams; neodysk can act as one and play results directly from Usenet. |
+| **Stall failover** | When a direct play stalls, the stream swaps to the next candidate of the content group mid-play — one hop per stall. |
+| **Geometry healing** | When an NZB's segment sizes are wrong, a provider quorum measures the actual posting layout and caches it per file, so playback starts with the first byte immediately. |
 | **Support pack** | A redacted diagnostic bundle from the System page, attached to bug reports. |
 | **Read trace** | A detailed log of a single playback read, showing where a stream stalled (Traces page). |
 
