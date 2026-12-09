@@ -2157,6 +2157,262 @@ async fn an_nzb_inspection_reports_files_stores_nothing_and_runs_one_at_a_time()
     server.await.unwrap().unwrap();
 }
 
+/// A multipart `POST /api/v1/nzb/preview` of `fields` (name, file name, value), with `query`
+/// (such as `?probe=1`) appended to the path.
+fn preview_request(key: &str, query: &str, fields: &[(&str, Option<&str>, &str)]) -> String {
+    use std::fmt::Write as _;
+
+    let mut form = String::new();
+    for (name, file, value) in fields {
+        let file = file.map_or_else(String::new, |f| format!("; filename=\"{f}\""));
+        write!(
+            form,
+            "--b\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n\r\n{value}\r\n"
+        )
+        .unwrap();
+    }
+    form.push_str("--b--\r\n");
+    format!(
+        "POST /api/v1/nzb/preview{query} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+         {key}Content-Type: multipart/form-data; boundary=b\r\n\
+         Content-Length: {}\r\n\r\n{form}",
+        form.len()
+    )
+}
+
+/// The NZB of one release whose single file `name` is posted as `articles`.
+fn nzb_release(name: &str, articles: &[infinidysk_testkit::Article]) -> String {
+    use std::fmt::Write as _;
+
+    let mut segments = String::new();
+    for (number, article) in articles.iter().enumerate() {
+        write!(
+            segments,
+            "<segment bytes=\"1021\" number=\"{}\">{}</segment>",
+            number + 1,
+            article.message_id
+        )
+        .unwrap();
+    }
+    format!(
+        "<?xml version=\"1.0\"?><nzb><file poster=\"p\" date=\"0\" subject=\"{name}\">\
+         <groups><group>a.b</group></groups><segments>{segments}</segments></file></nzb>"
+    )
+}
+
+/// Sets `providers` to a loopback server through the admin API.
+async fn use_provider(addr: SocketAddr, provider: &infinidysk_testkit::LoopbackServer) {
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].take();
+    settings["providers"] = json!([{
+        "hostname": "127.0.0.1", "port": provider.addr().port(), "tls": false,
+    }]);
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    assert_eq!(status(addr, &put).await, "HTTP/1.1 200 OK");
+}
+
+#[tokio::test]
+async fn nzb_preview_needs_the_admin_key_and_a_source() {
+    let (addr, cancel, server, _) = start().await;
+    let nzb = [("nzb", Some("job.nzb"), NZB)];
+    assert_eq!(
+        status(addr, &preview_request("", "", &nzb)).await,
+        "HTTP/1.1 401 Unauthorized"
+    );
+    for request in [
+        admin_request("POST", "/api/v1/nzb/preview", "{}"),
+        preview_request(ADMIN_KEY, "", &[("name", None, "job.nzb")]),
+        preview_request(ADMIN_KEY, "", &[("nzb", Some("job.nzb"), "<nzb/>")]),
+        preview_request(ADMIN_KEY, "", &[("url", None, "ftp://h/x.nzb")]),
+    ] {
+        assert_eq!(status(addr, &request).await, "HTTP/1.1 400 Bad Request");
+    }
+
+    let spec = "GET /api/v1/openapi.json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    let (_, body) = send(addr, spec).await;
+    let spec: Value = serde_json::from_str(&body).unwrap();
+    let operation = &spec["paths"]["/api/v1/nzb/preview"]["post"];
+    assert_eq!(
+        operation["requestBody"]["content"]["multipart/form-data"]["schema"]["$ref"],
+        "#/components/schemas/PreviewUpload"
+    );
+    assert_eq!(
+        operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/NzbPreview"
+    );
+    assert!(operation["responses"]["409"].is_object());
+    assert_eq!(operation["parameters"][0]["name"], "probe");
+    assert_eq!(operation["parameters"][0]["in"], "query");
+    for name in [
+        "NzbPreview",
+        "PreviewAvailability",
+        "InspectedFile",
+        "InspectedArchive",
+        "InspectDiagnostics",
+    ] {
+        let schema = &spec["components"]["schemas"][name];
+        let required = schema["required"].as_array().unwrap();
+        for field in schema["properties"].as_object().unwrap().keys() {
+            assert!(
+                required.iter().any(|value| value == field),
+                "{name}.{field} must be required even when nullable"
+            );
+        }
+    }
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn an_nzb_preview_reports_files_without_storing_and_samples_availability_on_request() {
+    use infinidysk_testkit::{LoopbackServer, post};
+
+    let mut clip = vec![7u8; 4000];
+    clip[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+    let articles = post("c", "Clip.mkv", &clip, 1000);
+    let nzb = nzb_release("Clip.mkv", &articles);
+    let provider = LoopbackServer::start(articles).await.unwrap();
+    let (addr, cancel, server, _) = start().await;
+    use_provider(addr, &provider).await;
+
+    let fields = [
+        ("name", None, "Readable Release.nzb"),
+        ("nzb", Some("job.nzb"), nzb.as_str()),
+    ];
+    let (code, body) = send(addr, &preview_request(ADMIN_KEY, "", &fields)).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let report: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(report["name"], "Readable Release");
+    assert_eq!(report["declared_bytes"], 4000);
+    assert_eq!(report["manifest_complete"], true);
+    assert_eq!(
+        report["files"],
+        json!([{
+            "raw_path": "Clip.mkv", "planned_name": "Readable Release.mkv", "size_bytes": 4000,
+            "media_extension": "mkv", "name_source": "subject",
+            "archive_set_id": null, "nesting_depth": 0,
+        }])
+    );
+    assert_eq!(report["archives"], json!([]));
+    assert_eq!(report["availability"], Value::Null);
+    assert_eq!(
+        provider.stat_commands(),
+        0,
+        "a preview without ?probe=1 asks no provider about availability"
+    );
+
+    let (code, body) = send(addr, &preview_request(ADMIN_KEY, "?probe=1", &fields)).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let report: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        report["availability"],
+        json!({
+            "articles": 3,
+            "complete_files": 1,
+            "missing_files": [],
+            "unanswered_files": [],
+            "truncated": false,
+        })
+    );
+    assert!(
+        provider.stat_commands() > 0,
+        "the availability sample asked the provider"
+    );
+
+    for path in ["/api/v1/queue", "/api/v1/history"] {
+        let (_, body) = send(addr, &admin_request("GET", path, "")).await;
+        assert_eq!(body, "[]", "{path}");
+    }
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+/// Answers every HTTP request with `body` as `name.nzb`, until the returned token is
+/// cancelled.
+async fn serve_nzb(name: &'static str, body: Vec<u8>) -> (SocketAddr, CancellationToken) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    tokio::spawn(async move {
+        loop {
+            let accepted = tokio::select! {
+                () = stop.cancelled() => break,
+                accepted = listener.accept() => accepted,
+            };
+            let Ok((mut stream, _)) = accepted else {
+                break;
+            };
+            let body = body.clone();
+            tokio::spawn(async move {
+                let mut head = [0u8; 2048];
+                let _ = stream.read(&mut head).await;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\
+                     Content-Disposition: attachment; filename=\"{name}\"\r\n\
+                     Connection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(reply.as_bytes()).await.unwrap();
+                stream.write_all(&body).await.unwrap();
+            });
+        }
+    });
+    (addr, cancel)
+}
+
+#[tokio::test]
+async fn an_nzb_preview_fetches_a_url_and_reports_missing_articles() {
+    use infinidysk_testkit::{LoopbackServer, post};
+
+    let mut clip = vec![7u8; 4000];
+    clip[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+    let articles = post("c", "Clip.mkv", &clip, 1000);
+    // `Gone.mkv` is listed by the NZB and posted nowhere.
+    let mut nzb = nzb_release("Clip.mkv", &articles);
+    nzb = nzb.replace(
+        "</nzb>",
+        "<file poster=\"p\" date=\"0\" subject=\"Gone.mkv\"><groups><group>a.b</group></groups>\
+         <segments><segment bytes=\"100\" number=\"1\">gone-1@loopback</segment></segments></file></nzb>",
+    );
+    let provider = LoopbackServer::start(articles).await.unwrap();
+    let (source, stop) = serve_nzb("Remote Release.nzb", nzb.into_bytes()).await;
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [(
+            "INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE",
+            "true".to_owned(),
+        )],
+    )
+    .await;
+    use_provider(addr, &provider).await;
+
+    let url = format!("http://{source}/get/x.nzb");
+    let (code, body) = send(
+        addr,
+        &preview_request(ADMIN_KEY, "?probe=1", &[("url", None, &url)]),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let report: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(report["name"], "Remote Release");
+    let availability = &report["availability"];
+    assert_eq!(
+        availability["missing_files"],
+        json!(["Gone.mkv"]),
+        "{report}"
+    );
+    assert_eq!(availability["truncated"], false);
+
+    for path in ["/api/v1/queue", "/api/v1/history"] {
+        let (_, body) = send(addr, &admin_request("GET", path, "")).await;
+        assert_eq!(body, "[]", "{path}");
+    }
+    stop.cancel();
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn overview_reports_indexer_scoreboard_and_api_usage() {
     let (addr, cancel, server, database_url) = start().await;

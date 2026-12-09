@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Download, Info, Loader2, Pause, Play, RotateCcw, Search, Trash2, TriangleAlert, Upload } from "lucide-react";
+import { ChevronRight, Download, Eye, Info, Loader2, Pause, Play, RotateCcw, Search, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageHeader, Pager, Panel, ReleaseName, RowActions, Status } from "../ui";
+import { NzbPreviewDialog } from "../nzb-preview";
 
 const RING = 2 * Math.PI * 6;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -262,6 +263,8 @@ function AddNzbs() {
   const client = useQueryClient();
   const settings = useSettings();
   const input = useRef<HTMLInputElement>(null);
+  const previewInput = useRef<HTMLInputElement>(null);
+  const [previewed, setPreviewed] = useState<File | null>(null);
   const [category, setCategory] = useState<string>();
   const sab = settings.data?.settings.sab;
   // Radix Select throws on an empty item value, so blanks never reach it.
@@ -319,6 +322,10 @@ function AddNzbs() {
         {upload.isPending ? <Loader2 className="animate-spin" /> : <Upload />}
         {t("queue.add.button")}
       </Button>
+      <Button size="sm" variant="outline" disabled={!sab} onClick={() => previewInput.current?.click()}>
+        <Eye />
+        {t("preview.action")}
+      </Button>
       <input
         ref={input}
         type="file"
@@ -331,6 +338,18 @@ function AddNzbs() {
           if (files.length > 0) upload.mutate(files);
         }}
       />
+      <input
+        ref={previewInput}
+        type="file"
+        accept=".nzb,.gz,.bz2,application/x-nzb,application/gzip,application/x-bzip2,application/octet-stream"
+        hidden
+        onChange={(e) => {
+          const [file] = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (file) setPreviewed(file);
+        }}
+      />
+      <NzbPreviewDialog source={previewed && { file: previewed }} onClose={() => setPreviewed(null)} />
     </div>
   );
 }

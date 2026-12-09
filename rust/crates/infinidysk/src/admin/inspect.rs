@@ -38,14 +38,14 @@ pub(super) struct NzbInspection {
     /// Whether the inner file list is complete. An archive left as a file is listed in
     /// `files` without its members. Such an archive, a reached limit or an unfinished
     /// plan makes this false. It says nothing about passwords or article availability.
-    manifest_complete: bool,
-    files: Vec<InspectedFile>,
-    archives: Vec<InspectedArchive>,
-    diagnostics: InspectDiagnostics,
+    pub(super) manifest_complete: bool,
+    pub(super) files: Vec<InspectedFile>,
+    pub(super) archives: Vec<InspectedArchive>,
+    pub(super) diagnostics: InspectDiagnostics,
 }
 
 #[derive(Serialize, ToSchema)]
-struct InspectedFile {
+pub(super) struct InspectedFile {
     /// The path as posted or as stored in the archive, made safe for a file system.
     /// Match on this.
     raw_path: String,
@@ -77,7 +77,7 @@ enum InspectNameSource {
 
 /// Volumes an import reads as one set. RAR volumes whose names name no set form one set.
 #[derive(Serialize, ToSchema)]
-struct InspectedArchive {
+pub(super) struct InspectedArchive {
     archive_set_id: usize,
     archive_type: InspectArchiveType,
     /// 0 when the volumes are posted files; one more for each archive opened to reach
@@ -132,7 +132,7 @@ enum InspectAccess {
 }
 
 #[derive(Serialize, ToSchema)]
-struct InspectDiagnostics {
+pub(super) struct InspectDiagnostics {
     /// Names of the NZB files whose first article every provider reported missing; observed,
     /// not inferred. A corrupt copy or an article for another part of the file is not listed.
     missing_first_segments: Vec<String>,
@@ -266,7 +266,7 @@ fn failure(failure: Failure) -> InspectFailure {
     }
 }
 
-fn view(report: Inspection) -> NzbInspection {
+pub(super) fn view(report: Inspection) -> NzbInspection {
     let ms = |from: Option<Duration>, to: Option<Duration>| {
         Some(u64::try_from(to?.saturating_sub(from?).as_millis()).unwrap_or(u64::MAX))
     };
