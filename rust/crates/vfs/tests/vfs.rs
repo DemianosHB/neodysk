@@ -549,6 +549,142 @@ fn completed(job: &Item) -> HistoryEntry {
 }
 
 #[tokio::test]
+async fn a_season_pack_shows_under_its_series_and_season() {
+    let path = std::env::temp_dir().join(format!("infinidysk-vfs-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let tv = Item::child(&content, "tv", ItemKind::Directory).unwrap();
+    let job = Item::child(&tv, "Show.S01.1080p", ItemKind::Directory).unwrap();
+    let season = Item::child(&job, "Season 01", ItemKind::Directory).unwrap();
+    let e01 = Item::child(&season, "Show.Name.S01E01.1080p.mkv", ItemKind::NzbFile).unwrap();
+    let e02 = Item::child(&season, "Show.Name.S01E02.1080p.mkv", ItemKind::NzbFile).unwrap();
+    let srt = Item::child(&season, "Show.Name.S01E01.en.srt", ItemKind::NzbFile).unwrap();
+    let cover = Item::child(&season, "cover.jpg", ItemKind::NzbFile).unwrap();
+    let single = Item::child(&tv, "Single.S02E03.1080p", ItemKind::Directory).unwrap();
+    let one = Item::child(&single, "Single.Show.S02E03.1080p.mkv", ItemKind::NzbFile).unwrap();
+    db.insert(std::slice::from_ref(&tv), &[]).await.unwrap();
+    db.add_history(
+        &completed(&job),
+        &[
+            job.clone(),
+            season.clone(),
+            e01.clone(),
+            e02.clone(),
+            srt.clone(),
+            cover.clone(),
+        ],
+        &[],
+    )
+    .await
+    .unwrap();
+    db.add_history(&completed(&single), &[single.clone(), one.clone()], &[])
+        .await
+        .unwrap();
+    let vfs = Vfs::new(
+        db.clone(),
+        Arc::new(Client::new([])),
+        Budget::new(1),
+        0,
+        "/mnt",
+    );
+    let pack = "/completed-symlinks/tv/Show.S01.1080p";
+    let show = "/completed-symlinks/tv/Show.S01.1080p/Show Name/Season 01";
+
+    assert_eq!(
+        names(&vfs, pack).await,
+        ["Show Name", "Season 01"],
+        "the split, plus the release folder that still holds what it leaves alone"
+    );
+    assert_eq!(
+        names(&vfs, &format!("{pack}/Season 01")).await,
+        ["cover.jpg"]
+    );
+    assert_eq!(
+        names(&vfs, &format!("{pack}/Show Name")).await,
+        ["Season 01"]
+    );
+    assert_eq!(
+        names(&vfs, show).await,
+        [
+            "Show Name S01E01.en.srt",
+            "Show Name S01E01.mkv",
+            "Show Name S01E02.mkv",
+        ]
+    );
+    assert_eq!(
+        vfs.lookup(&format!("{pack}/Season 01/Show.Name.S01E01.1080p.mkv"))
+            .await
+            .unwrap()
+            .map(|node| node.name()),
+        Some("Show.Name.S01E01.1080p.mkv".to_owned()),
+        "a path an app already holds keeps answering while no listing shows it"
+    );
+
+    let episode = vfs
+        .lookup(&format!("{show}/Show Name S01E01.mkv"))
+        .await
+        .unwrap()
+        .unwrap();
+    let target = vfs.id_link(e01.id);
+    assert_eq!(episode.kind(), Kind::Symlink);
+    assert_eq!(episode.size(), target.len() as u64);
+    assert_eq!(
+        String::from_utf8(read_all(&vfs, &episode).await).unwrap(),
+        target
+    );
+    assert_eq!(
+        vfs.link_path(&e01).await.unwrap(),
+        format!("/mnt{show}/Show Name S01E01.mkv"),
+        "the explorer reports where the file shows"
+    );
+    assert_eq!(
+        vfs.link_path(&cover).await.unwrap(),
+        format!("/mnt{pack}/Season 01/cover.jpg")
+    );
+    assert_eq!(
+        names(&vfs, "/completed-symlinks/tv/Single.S02E03.1080p").await,
+        ["Single.Show.S02E03.1080p.mkv"],
+        "a release of one episode keeps today's layout"
+    );
+
+    // The setting off shows the release layout again.
+    vfs.set_season_pack_split(false);
+    assert_eq!(names(&vfs, pack).await, ["Season 01"]);
+    assert_eq!(
+        vfs.lookup(&format!("{pack}/Show Name/Season 01/Show Name S01E01.mkv"))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        vfs.lookup(&format!("{show}/Show Name S01E01.mkv"))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        vfs.link_path(&e01).await.unwrap(),
+        format!("/mnt{pack}/Season 01/Show.Name.S01E01.1080p.mkv")
+    );
+    vfs.set_season_pack_split(true);
+
+    // An app that deleted an episode takes it out of both layouts.
+    assert!(vfs.delete_link(&episode).await);
+    assert_eq!(
+        names(&vfs, show).await,
+        ["Show Name S01E01.en.srt", "Show Name S01E02.mkv"]
+    );
+    assert_eq!(
+        vfs.lookup(&format!("{pack}/Season 01/Show.Name.S01E01.1080p.mkv"))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
 async fn deleted_completed_links_hide_without_changing_what_is_stored() {
     let path = std::env::temp_dir().join(format!("infinidysk-vfs-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))

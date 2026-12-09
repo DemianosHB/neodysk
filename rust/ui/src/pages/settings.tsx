@@ -1039,6 +1039,19 @@ export function Settings() {
                     />
                   </Field>
                 </SettingsPanel>
+                <SettingsPanel title={t("settings.library.season_packs.panel")}>
+                  <Toggle
+                    id="season-pack-split"
+                    label={label(t("settings.library.season_packs.split"), "imports.season_pack_split", {
+                      about: t("settings.library.season_packs.split_about"),
+                      text: t("settings.library.season_packs.split_tip"),
+                    })}
+                    hint={t("settings.library.season_packs.split_hint")}
+                    disabled={locked("imports.season_pack_split")}
+                    checked={draft.imports.season_pack_split}
+                    onChange={(season_pack_split) => patch("imports", { season_pack_split })}
+                  />
+                </SettingsPanel>
                 {saved.imports.strategy === "strm" && (
                   <SettingsPanel title={t("settings.library.strm.panel")}>
                     <Field

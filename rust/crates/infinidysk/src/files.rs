@@ -201,7 +201,7 @@ fn node_entry(node: &Node, parent: &str) -> FileEntry {
         Node::Item(item) | Node::IdFile(item) | Node::Links(Some(item)) => {
             item_entry(item, path, kind)
         }
-        Node::Link { item, target } => FileEntry {
+        Node::Link { item, target } | Node::PackLink { item, target, .. } => FileEntry {
             target: Some(target.clone()),
             ..item_entry(item, path, kind)
         },
@@ -464,13 +464,17 @@ async fn job_of(admin: &Admin, item: &Item) -> Result<Option<HistoryEntry>, Fail
 
 /// Mount paths that reach `item`: its `/completed-symlinks` mirror while its download is
 /// completed, and its `/.ids` entry.
-fn links(admin: &Admin, item: &Item, job: Option<&HistoryEntry>) -> Vec<String> {
+async fn links(admin: &Admin, item: &Item, job: Option<&HistoryEntry>) -> Vec<String> {
     let mut out = Vec::new();
-    let mount = admin.live.mount_dir().trim_end_matches('/');
-    if job.is_some_and(|j| j.status == JobStatus::Completed)
-        && let Some(rest) = item.path.strip_prefix("/content")
-    {
-        out.push(format!("{mount}/completed-symlinks{rest}"));
+    if job.is_some_and(|j| j.status == JobStatus::Completed) && item.path.starts_with("/content/") {
+        match admin.vfs.link_path(item).await {
+            Ok(path) => out.push(path),
+            Err(error) => tracing::warn!(
+                item = %item.id,
+                reason = %error,
+                "could not read the mount path"
+            ),
+        }
     }
     if item.kind != ItemKind::Directory {
         out.push(admin.vfs.id_link(item.id));
@@ -549,7 +553,7 @@ pub async fn get_file(
     Ok(Json(FileDetails {
         entry,
         checks: checks.into_iter().map(Into::into).collect(),
-        links: links(&admin, &item, job.as_ref()),
+        links: links(&admin, &item, job.as_ref()).await,
         job: job.map(Into::into),
         segments,
         contents,
@@ -816,7 +820,7 @@ pub async fn get_removal(
         files: stats.files,
         directories: stats.directories,
         bytes: stats.bytes,
-        links: links(&admin, &item, job.as_ref()),
+        links: links(&admin, &item, job.as_ref()).await,
         job: job.map(Into::into),
         kept,
         folder: containing_folder(&item),

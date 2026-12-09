@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use infinidysk_core::{FileMeta, ItemId, media};
+use infinidysk_core::{FileMeta, ItemId, episode, media};
 use infinidysk_db::{Db, Handoff, Item};
 use infinidysk_queue::{HandoffJob, HandoffWriter, Written};
 use infinidysk_vfs::Vfs;
@@ -42,6 +42,8 @@ struct Config {
     strm_key: String,
     /// Write the media server's `.nfo` beside each STRM once an analysis found its streams.
     strm_probe: bool,
+    /// Name each episode of a season pack after its `SxxExx` tag, in its own season folder.
+    season_pack_split: bool,
     mount_dir: String,
     handoff_perms: Option<Mode>,
 }
@@ -54,6 +56,7 @@ impl Config {
             public_url: s.network.public_url.clone(),
             strm_key: s.imports.strm_key.0.clone(),
             strm_probe: s.imports.strm_probe,
+            season_pack_split: s.imports.season_pack_split,
             mount_dir: s.mount.dir.trim_end_matches('/').to_owned(),
             handoff_perms: s.imports.handoff_mode(),
         }
@@ -150,21 +153,45 @@ impl Writer {
         }
         let storage = format!("{}/{}/{}", c.strm_dir, job.category, job.folder);
         let paths: Vec<&[String]> = job.files.iter().map(|f| f.path).collect();
+        let layout = if c.season_pack_split {
+            episode::season_pack_layout(&paths)
+        } else {
+            vec![None; paths.len()]
+        };
         let mut writes: Vec<(PathBuf, Vec<u8>, Handoff)> = Vec::new();
-        for (file, strm) in job.files.iter().zip(strm_names(&paths)) {
+        for ((file, strm), placement) in job
+            .files
+            .iter()
+            .zip(strm_names(&paths, &layout))
+            .zip(&layout)
+        {
             let Some((name, dirs)) = file.path.split_last() else {
                 continue;
             };
-            let dir = dirs.iter().fold(PathBuf::from(&storage), |p, d| p.join(d));
+            let dir = match placement {
+                Some(p) => p
+                    .dirs
+                    .iter()
+                    .fold(PathBuf::from(&storage), |d, part| d.join(part)),
+                None => dirs.iter().fold(PathBuf::from(&storage), |p, d| p.join(d)),
+            };
             let (target, bytes, size) = if let Some(strm) = strm {
                 let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
                 let url = c.strm_url(file.item, ext);
                 (dir.join(strm), url.into_bytes(), None)
             } else if is_subtitle(name) {
+                let sub = match placement {
+                    Some(p) => format!(
+                        "{}.{}",
+                        p.stem,
+                        name.rsplit_once('.').map_or("", |(_, e)| e)
+                    ),
+                    None => name.clone(),
+                };
                 match self.read(file.meta).await {
                     Ok(bytes) => {
                         let size = bytes.len() as u64;
-                        (dir.join(name), bytes, Some(size))
+                        (dir.join(sub), bytes, Some(size))
                     }
                     Err(reason) => {
                         warn!(job = %job.job, file = %name, %reason, "subtitle left out of the handoff");
@@ -399,24 +426,34 @@ pub fn is_subtitle(name: &str) -> bool {
 }
 
 /// The STRM name of each video among `paths` (components below the job folder):
-/// `<stem>.strm`, or `<name>.strm` where videos in one folder share a stem.
-fn strm_names(paths: &[&[String]]) -> Vec<Option<String>> {
+/// `<stem>.strm`, or `<name>.strm` where videos in one folder share a stem; a video the
+/// season pack layout places is named by its episode tag instead.
+fn strm_names(paths: &[&[String]], layout: &[Option<episode::Placement>]) -> Vec<Option<String>> {
     let key = |path: &[String]| {
         let (name, dirs) = path.split_last()?;
         let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
         media::is_video(name).then(|| (dirs.join("/").to_lowercase(), stem.to_lowercase()))
     };
     let mut stems: HashMap<(String, String), usize> = HashMap::new();
-    for path in paths {
-        if let Some(k) = key(path) {
+    for (path, placement) in paths.iter().zip(layout) {
+        if placement.is_none()
+            && let Some(k) = key(path)
+        {
             *stems.entry(k).or_default() += 1;
         }
     }
     paths
         .iter()
-        .map(|path| {
-            let k = key(path)?;
+        .zip(layout)
+        .map(|(path, placement)| {
             let name = path.last()?;
+            if !media::is_video(name) {
+                return None;
+            }
+            if let Some(placement) = placement {
+                return Some(format!("{}.strm", placement.stem));
+            }
+            let k = key(path)?;
             Some(if stems[&k] > 1 {
                 format!("{name}.strm")
             } else {
@@ -821,6 +858,163 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_season_pack_is_handed_off_episode_by_episode() {
+        let subtitle = b"1\n00:00:01,000 --> 00:00:02,000\nhello\n".repeat(500);
+        let articles = post("s", "a.en.srt", &subtitle, 4096);
+        let server = LoopbackServer::start(articles.clone()).await.unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 2,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        };
+        let client = Arc::new(Client::new([Provider {
+            pool: Pool::new(endpoint, config, Downloads::new(8)).unwrap(),
+            key: String::new(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let dir = std::env::temp_dir().join(format!("infinidysk-handoff-{}", ItemId::new()));
+        let db = Db::connect(&format!(
+            "sqlite:{}",
+            dir.with_extension("sqlite").display()
+        ))
+        .await
+        .unwrap();
+        let vfs = Arc::new(Vfs::new(
+            db.clone(),
+            client,
+            Budget::new(1 << 20),
+            0,
+            "/mnt",
+        ));
+        let mut settings = Settings::default();
+        settings.mount.dir = "/mnt".into();
+        settings.imports.strategy = ImportStrategy::Strm;
+        settings.imports.strm_dir = dir.display().to_string();
+        settings.imports.strm_key.0 = "key".into();
+        settings.network.public_url = "https://media.example".into();
+        let writer = Writer::new(Arc::clone(&vfs), (1000, 1000), &settings);
+
+        let sub_meta = FileMeta::Nzb(NzbFile {
+            segments: Segments {
+                items: articles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| Segment {
+                        id: a.message_id.clone(),
+                        size: u32::try_from(4096.min(subtitle.len() - i * 4096)).unwrap(),
+                        fallbacks: Vec::new(),
+                    })
+                    .collect(),
+                ..Segments::default()
+            },
+            proof: None,
+        });
+        let video = FileMeta::Nzb(NzbFile {
+            segments: Segments::default(),
+            proof: None,
+        });
+        let path = |p: &str| p.split('/').map(str::to_owned).collect::<Vec<_>>();
+        let names = [
+            "Show.Name.S01E01.1080p.WEB-DL-GRP.mkv",
+            "Show.Name.S01E02.1080p.WEB-DL-GRP.mkv",
+            "Show.Name.S01E01.en.srt",
+        ];
+        let (first, second, srt) = (path(names[0]), path(names[1]), path(names[2]));
+        let ids = [ItemId::new(), ItemId::new(), ItemId::new()];
+        let job = |folder: &'static str| HandoffJob {
+            job: JobId::new(),
+            category: "tv",
+            folder,
+            kinds: &[media::Kind::Video],
+            files: [(&first, &video), (&second, &video), (&srt, &sub_meta)]
+                .iter()
+                .zip(ids)
+                .map(|((path, meta), item)| HandoffFile {
+                    item,
+                    path: path.as_slice(),
+                    meta,
+                })
+                .collect(),
+        };
+
+        let written = writer.hand_off(job("job")).await.unwrap();
+        let season = dir.join("tv/job/Show Name/Season 01");
+        assert_eq!(written.storage, dir.join("tv/job").display().to_string());
+        let strm = fs::read_to_string(season.join("Show Name S01E01.strm")).unwrap();
+        assert_eq!(strm, Config::new(&settings).strm_url(ids[0], "mkv"));
+        assert!(season.join("Show Name S01E02.strm").exists());
+        assert_eq!(
+            fs::read(season.join("Show Name S01E01.en.srt")).unwrap(),
+            subtitle
+        );
+        assert!(
+            !dir.join("tv/job/Show.Name.S01E01.1080p.WEB-DL-GRP.strm")
+                .exists(),
+            "a pack's episodes leave the release layout"
+        );
+        let mut recorded: Vec<&str> = written.files.iter().map(|f| f.path.as_str()).collect();
+        recorded.sort_unstable();
+        assert_eq!(
+            recorded,
+            [
+                season.join("Show Name S01E01.en.srt"),
+                season.join("Show Name S01E01.strm"),
+                season.join("Show Name S01E02.strm"),
+            ]
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+        );
+
+        // The setting off keeps the release layout, as does a release of one episode.
+        let mut off = settings.clone();
+        off.imports.season_pack_split = false;
+        let plain = Writer::new(Arc::clone(&vfs), (1000, 1000), &off);
+        let written = plain.hand_off(job("off")).await.unwrap();
+        assert!(
+            dir.join("tv/off/Show.Name.S01E01.1080p.WEB-DL-GRP.strm")
+                .exists()
+        );
+        assert_eq!(written.files.len(), 3);
+        let one = path("Show.Name.S03E07.1080p.mkv");
+        let single = HandoffJob {
+            folder: "single",
+            files: vec![HandoffFile {
+                item: ItemId::new(),
+                path: one.as_slice(),
+                meta: &video,
+            }],
+            ..job("single")
+        };
+        let written = writer.hand_off(single).await.unwrap();
+        assert_eq!(
+            written.files,
+            [Handoff {
+                path: dir
+                    .join("tv/single/Show.Name.S03E07.1080p.strm")
+                    .display()
+                    .to_string(),
+                item: written.files[0].item,
+                job: written.files[0].job,
+                size: None,
+            }]
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn nothing_is_written_beside_a_strm_without_the_setting_or_the_strategy() {
         let dir = std::env::temp_dir().join(format!("infinidysk-handoff-{}", ItemId::new()));
         fs::create_dir_all(&dir).unwrap();
@@ -1081,7 +1275,7 @@ mod tests {
         ];
         let paths: Vec<&[String]> = paths.iter().map(Vec::as_slice).collect();
         assert_eq!(
-            strm_names(&paths),
+            strm_names(&paths, &[None, None, None, None, None]),
             [
                 Some("a.strm".to_owned()),
                 None,
@@ -1101,6 +1295,7 @@ mod tests {
             public_url: "https://media.example/dysk".to_owned(),
             strm_key: "k".to_owned(),
             strm_probe: false,
+            season_pack_split: true,
             mount_dir: String::new(),
             handoff_perms: None,
         };
