@@ -752,6 +752,14 @@ export function Settings() {
     setRefused(null);
   };
   const saved = view.settings;
+  // The hosts of the enabled indexers: always on the NZB-fetch allowlist, never typed by hand.
+  const indexerHosts = [
+    ...new Set(
+      draft.indexers.indexers
+        .filter((indexer) => indexer.enabled)
+        .flatMap((indexer) => (URL.canParse(indexer.url) ? [new URL(indexer.url).hostname.toLowerCase()] : [])),
+    ),
+  ].filter((host) => host !== "");
   const ssoSaved = saved.auth.oidc.issuer !== "";
   const proven = auth.data?.method === "sso" && auth.data.sso_current;
   // What the SSO proof covers: not the display name, and the public URL only while it supplies the redirect URI.
@@ -1928,6 +1936,44 @@ export function Settings() {
                     checked={draft.network.fetch_allow_private}
                     onChange={(on) => patch("network", { fetch_allow_private: on })}
                   />
+                  <Toggle
+                    id="fetch-allowlist"
+                    label={label(t("settings.network.fetch_allowlist"), "network.fetch_allowlist_enabled", {
+                      about: t("settings.network.fetch_allowlist_about"),
+                      text: t("settings.network.fetch_allowlist_tip"),
+                    })}
+                    hint={t("settings.network.fetch_allowlist_hint")}
+                    disabled={locked("network.fetch_allowlist_enabled")}
+                    checked={draft.network.fetch_allowlist_enabled}
+                    onChange={(on) => patch("network", { fetch_allowlist_enabled: on })}
+                  />
+                  <Field
+                    label={label(t("settings.network.fetch_allow_hosts"), "network.fetch_allow_hosts", {
+                      about: t("settings.network.fetch_allow_hosts_about"),
+                      text: t("settings.network.fetch_allow_hosts_tip"),
+                    })}
+                    hint={t("settings.network.fetch_allow_hosts_hint")}
+                    error={fieldError("network.fetch_allow_hosts")}
+                  >
+                    <div className="space-y-2">
+                      <TextList
+                        value={draft.network.fetch_allow_hosts}
+                        locked={locked("network.fetch_allow_hosts")}
+                        onChange={(fetch_allow_hosts) => patch("network", { fetch_allow_hosts })}
+                        item={(n) => t("settings.network.fetch_allow_hosts_item", { index: n })}
+                        remove={(n) => t("settings.network.fetch_allow_hosts_remove", { index: n })}
+                        add={t("settings.network.fetch_allow_hosts_add")}
+                        // An example host name is the same in every language. i18next-instrument-ignore-next-line
+                        placeholder="indexer.example.com"
+                        empty={t("settings.network.fetch_allow_hosts_empty")}
+                      />
+                      {indexerHosts.length > 0 && (
+                        <p className="text-muted-foreground text-xs">
+                          {t("settings.network.fetch_allow_hosts_indexers", { hosts: indexerHosts.join(", ") })}
+                        </p>
+                      )}
+                    </div>
+                  </Field>
                 </SettingsPanel>
               </Section>
             )}
