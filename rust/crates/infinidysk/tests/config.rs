@@ -1058,3 +1058,65 @@ fn the_unread_cleanup_key_must_differ_from_the_sab_key() {
     s.sab.unread_api_key = Secret::default();
     assert!(s.validate().is_ok(), "both unset is the default");
 }
+
+#[test]
+fn the_nzb_fetch_allowlist_takes_manual_entries_and_enabled_indexer_hosts() {
+    use infinidysk_indexer::models::ConnectionDetails;
+
+    let indexer = |name: &str, url: &str, enabled: bool| ConnectionDetails {
+        name: name.into(),
+        url: url.into(),
+        enabled,
+        ..ConnectionDetails::default()
+    };
+
+    let mut s = Settings::default();
+    assert!(
+        s.effective_fetch_allow_hosts().is_empty(),
+        "off means the list stays empty"
+    );
+    s.indexers.indexers = vec![
+        indexer("a", "https://Indexer.One:9696/1/api", true),
+        indexer("b", "http://indexer.two", true),
+        // A disabled indexer contributes nothing: disabling it drops its host at once.
+        indexer("c", "https://disabled.example", false),
+    ];
+    s.network.fetch_allow_hosts = vec!["manual.example".into(), "INDEXER.one".into()];
+    assert_eq!(
+        s.effective_fetch_allow_hosts(),
+        ["indexer.one", "indexer.two", "manual.example"],
+        "indexer hosts come first, everything lowercased and deduped"
+    );
+
+    // A disabled indexer takes its host with it, unless a manual entry names it.
+    s.indexers.indexers[0].enabled = false;
+    assert_eq!(
+        s.effective_fetch_allow_hosts(),
+        ["indexer.two", "manual.example", "indexer.one"],
+        "only the manual entry keeps indexer.one"
+    );
+    s.network.fetch_allow_hosts.clear();
+    assert_eq!(s.effective_fetch_allow_hosts(), ["indexer.two"]);
+
+    // Manual entries are saved as the bare host: a pasted URL or host:port loses the rest.
+    let mut saved = Settings::default();
+    saved.network.fetch_allow_hosts = vec![
+        " https://Manual.Example:9696/api ".into(),
+        "list.example".into(),
+        " [::1] ".into(),
+        "   ".into(),
+    ];
+    assert!(saved.validate().is_ok());
+    assert_eq!(
+        saved.network.fetch_allow_hosts,
+        ["manual.example", "list.example", "::1"]
+    );
+    saved.network.fetch_allow_hosts.push("not a host".into());
+    assert!(matches!(
+        saved.validate(),
+        Err(Error::Invalid {
+            path: "network.fetch_allow_hosts",
+            ..
+        })
+    ));
+}

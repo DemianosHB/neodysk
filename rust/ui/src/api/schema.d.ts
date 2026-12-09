@@ -3978,12 +3978,27 @@ export interface components {
              */
             download_limit_mb_per_s: number | null;
             /**
+             * @description Bare host names the fetch allowlist accepts, such as `indexer.example.com`; a
+             *     pasted URL is reduced to its host. Hosts of enabled indexers are added on top and
+             *     are not stored here.
+             * @default []
+             */
+            fetch_allow_hosts: string[];
+            /**
              * @description Server-side NZB fetches (`addurl`, queue-from-URL) refuse loopback, private and
              *     other non-public addresses unless this is on — the opt-in for indexer proxies on
              *     the LAN. Link-local and cloud-metadata addresses are always refused.
              * @default false
              */
             fetch_allow_private: boolean;
+            /**
+             * @description Server-side NZB fetches (`addurl`, queue-from-URL) only go to hosts on the fetch
+             *     allowlist while this is on: the manual `fetch_allow_hosts` entries plus the hosts
+             *     of every enabled indexer. Off by default, so a submitted address reaches any host
+             *     the address rules allow.
+             * @default false
+             */
+            fetch_allowlist_enabled: boolean;
             /**
              * Format: int32
              * @description Cap on the total provider connections across all providers together; `None`
@@ -5775,7 +5790,9 @@ export interface components {
             /**
              * @default {
              *       "download_limit_mb_per_s": null,
+             *       "fetch_allow_hosts": [],
              *       "fetch_allow_private": false,
+             *       "fetch_allowlist_enabled": false,
              *       "max_connections": null,
              *       "public_url": "",
              *       "trusted_proxies": [

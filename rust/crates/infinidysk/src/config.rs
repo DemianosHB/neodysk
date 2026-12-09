@@ -58,6 +58,31 @@ fn invalid(path: &'static str, message: String) -> Error {
     Error::Invalid { path, message }
 }
 
+/// The lowercased bare host `entry` names, without scheme, port, path or IPv6 brackets:
+/// a saved allowlist matches hosts, so a pasted `https://host:9696/x` keeps only `host`.
+/// `None` when `entry` names no host.
+fn bare_host(entry: &str) -> Option<String> {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return None;
+    }
+    if let Ok(ip) = entry.parse::<std::net::IpAddr>() {
+        return Some(ip.to_string());
+    }
+    let candidate = if entry.contains("://") {
+        entry.to_owned()
+    } else {
+        format!("http://{entry}")
+    };
+    let url = reqwest::Url::parse(&candidate).ok()?;
+    let host = url.host_str()?;
+    Some(
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase(),
+    )
+}
+
 const CHECK_PERCENT: RangeInclusive<u8> = 5..=100;
 const QUEUE_CONCURRENCY: RangeInclusive<u8> = 1..=10;
 const NZB_RETENTION_DAYS: RangeInclusive<u32> = 0..=3650;
@@ -793,6 +818,15 @@ pub struct Network {
     /// other non-public addresses unless this is on — the opt-in for indexer proxies on
     /// the LAN. Link-local and cloud-metadata addresses are always refused.
     pub fetch_allow_private: bool,
+    /// Server-side NZB fetches (`addurl`, queue-from-URL) only go to hosts on the fetch
+    /// allowlist while this is on: the manual `fetch_allow_hosts` entries plus the hosts
+    /// of every enabled indexer. Off by default, so a submitted address reaches any host
+    /// the address rules allow.
+    pub fetch_allowlist_enabled: bool,
+    /// Bare host names the fetch allowlist accepts, such as `indexer.example.com`; a
+    /// pasted URL is reduced to its host. Hosts of enabled indexers are added on top and
+    /// are not stored here.
+    pub fetch_allow_hosts: Vec<String>,
 }
 
 impl Default for Network {
@@ -814,6 +848,8 @@ impl Default for Network {
             download_limit_mb_per_s: None,
             max_connections: None,
             fetch_allow_private: false,
+            fetch_allowlist_enabled: false,
+            fetch_allow_hosts: Vec::new(),
         }
     }
 }
@@ -1642,6 +1678,27 @@ pub enum ArrProfile {
 }
 
 impl Settings {
+    /// The hosts an NZB fetch may use while `network.fetch_allowlist_enabled` is on: the
+    /// manual `network.fetch_allow_hosts` entries plus the host of every enabled indexer,
+    /// lowercased and deduped. Indexer hosts are computed live, so disabling an indexer
+    /// takes its host off the allowlist at once.
+    #[must_use]
+    pub fn effective_fetch_allow_hosts(&self) -> Vec<String> {
+        let mut hosts: Vec<String> = Vec::new();
+        let entries = self
+            .indexers
+            .enabled_hosts()
+            .into_iter()
+            .chain(self.network.fetch_allow_hosts.iter().cloned());
+        for host in entries {
+            let host = host.to_ascii_lowercase();
+            if !host.is_empty() && !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        hosts
+    }
+
     /// A copy safe to return from the API or log: every non-empty secret is [`MASK`].
     #[must_use]
     pub fn masked(&self) -> Self {
@@ -2055,6 +2112,18 @@ impl Settings {
                 ));
             }
             *proxy = proxy.trim().to_owned();
+        }
+        self.network
+            .fetch_allow_hosts
+            .retain(|h| !h.trim().is_empty());
+        for host in &mut self.network.fetch_allow_hosts {
+            let typed = host.trim();
+            *host = bare_host(typed).ok_or_else(|| {
+                invalid(
+                    "network.fetch_allow_hosts",
+                    format!("Fetch allowlist entry {typed:?} is not a host name"),
+                )
+            })?;
         }
         let url = self.network.public_url.trim().trim_end_matches('/');
         let host = url

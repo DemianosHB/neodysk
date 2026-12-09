@@ -491,17 +491,12 @@ async fn add_url(state: &Sab, ctx: &Ctx, p: &Params, unread_client: bool) -> Res
     let (policy, indexers) = {
         let store = state.config.read().await;
         let settings = store.settings();
-        let out = (
-            Policy {
-                allow_private: settings.network.fetch_allow_private,
-            },
-            settings.indexers.clone(),
-        );
+        let out = (Policy::from_settings(settings), settings.indexers.clone());
         drop(store);
         out
     };
     let given = given.map(nzb_file_name).transpose().map_err(bad)?;
-    let fetched = state.fetcher.fetch(url, policy).await;
+    let fetched = state.fetcher.fetch(url, &policy).await;
     // An explicit `nzbname` wins; then the first name the response suggests that is
     // valid. An invalid suggestion is skipped, never an error. Otherwise the job is
     // named by time.
