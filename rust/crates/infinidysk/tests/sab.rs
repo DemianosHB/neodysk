@@ -84,6 +84,22 @@ async fn setup_with(extra_env: &[(&str, &str)]) -> (Router, Db) {
 }
 
 #[tokio::test]
+async fn the_sabnzbd_url_base_answers_like_the_root() {
+    let (app, _db) = setup().await;
+    let root = send(&app, get("mode=version")).await;
+    let based = Request::get("/sabnzbd/api?mode=version&output=json")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, based).await, root);
+    let req = Request::post("/sabnzbd/api?mode=queue&apikey=key")
+        .body(Body::empty())
+        .unwrap();
+    let (code, body) = send(&app, req).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(body["queue"].is_object());
+}
+
+#[tokio::test]
 async fn add_list_report_storage_and_delete() {
     let (app, db) = setup().await;
 
