@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
-use infinidysk_core::crypt::{BLOCK, Cipher};
+use infinidysk_core::crypt::{BLOCK, Chains};
 use infinidysk_core::trace::Trace;
 use infinidysk_core::wait::Watch;
 use infinidysk_core::{BlobId, Codec, FileMeta, Par2Proof, Segments, repair::Omitted};
@@ -133,25 +133,10 @@ impl Reader {
                 match &file.crypt {
                     None => Self::Parts(parts),
                     Some(crypt) => {
-                        let chain = Chain {
-                            at: 0,
-                            start: 0,
-                            skip: 0,
-                            size: crypt.size,
-                            iv: crypt.iv,
-                            cipher: 0,
-                        };
                         // An empty file has no chain; its reads end at once.
-                        let chains = if crypt.size == 0 {
-                            Vec::new()
-                        } else {
-                            vec![chain]
-                        };
-                        Self::Crypt(Box::new(CryptReader::new(
-                            parts,
-                            vec![Cipher::new(&crypt.key)],
-                            chains,
-                        )?))
+                        let chains = Chains::single(crypt, parts.len)
+                            .map_err(|e| Error::Corrupt(e.reason()))?;
+                        Self::Crypt(Box::new(CryptReader::new(parts, chains)))
                     }
                 }
             }
@@ -184,36 +169,9 @@ impl Reader {
                     source,
                 )?;
                 let parts = parts.over(reader(segments, omitted)?);
-                let (mut keys, mut ciphers) = (Vec::new(), Vec::new());
-                let (mut chains, mut at, mut start) = (Vec::new(), 0u64, 0u64);
-                for slice in &file.slices {
-                    let cipher = if let Some(i) = keys.iter().position(|k| *k == &slice.crypt.key) {
-                        i
-                    } else {
-                        keys.push(&slice.crypt.key);
-                        ciphers.push(Cipher::new(&slice.crypt.key));
-                        ciphers.len() - 1
-                    };
-                    let skip = u64::from(slice.skip);
-                    if skip >= BLOCK as u64 || slice.crypt.size <= skip {
-                        return Err(Error::Corrupt("slice holds no plaintext"));
-                    }
-                    let posted = slice.posted();
-                    if posted < slice.crypt.size.next_multiple_of(BLOCK as u64) {
-                        return Err(Error::Corrupt("ciphertext is shorter than the file"));
-                    }
-                    chains.push(Chain {
-                        at,
-                        start,
-                        skip,
-                        size: slice.crypt.size,
-                        iv: slice.crypt.iv,
-                        cipher,
-                    });
-                    at += posted;
-                    start += slice.size();
-                }
-                Self::Crypt(Box::new(CryptReader::new(parts, ciphers, chains)?))
+                let chains =
+                    Chains::from_slices(&file.slices).map_err(|e| Error::Corrupt(e.reason()))?;
+                Self::Crypt(Box::new(CryptReader::new(parts, chains)))
             }
         })
     }
@@ -654,31 +612,13 @@ impl AsyncSeek for PartsReader {
     }
 }
 
-/// One CBC chain of a [`CryptReader`]: plaintext `skip..size` of the chain is file
-/// bytes `start..`, and its ciphertext starts at block 0 of the chain.
-#[derive(Clone, Copy, Debug)]
-struct Chain {
-    /// Offset of the chain's first ciphertext block in the [`PartsReader`].
-    at: u64,
-    /// File offset of the chain's first plaintext byte after `skip`.
-    start: u64,
-    /// Plaintext bytes before the file's in the chain's first block.
-    skip: u64,
-    /// Plaintext bytes in the chain, `skip` included.
-    size: u64,
-    iv: [u8; BLOCK],
-    /// Index into [`CryptReader::ciphers`].
-    cipher: usize,
-}
-
 /// AES-CBC plaintext over a [`PartsReader`] of ciphertext, in one or more chains laid end
 /// to end. A seek costs one extra block: the ciphertext block before the target is its
 /// IV. All chains share the one segment reader, so read-ahead runs across them.
 pub struct CryptReader {
     inner: PartsReader,
-    ciphers: Vec<Cipher>,
-    /// In file order, starting at file offset 0, each holding plaintext.
-    chains: Vec<Chain>,
+    /// The chains the postings hold and the ciphers they name.
+    chains: Chains,
     /// Plaintext length; the ciphertext pads each chain to whole blocks.
     size: u64,
     pos: u64,
@@ -702,29 +642,11 @@ impl CryptReader {
     /// Reads further than the caller asks so small reads still decrypt in batches.
     const MIN_READ: usize = 64 * 1024;
 
-    fn new(inner: PartsReader, ciphers: Vec<Cipher>, chains: Vec<Chain>) -> Result<Self, Error> {
-        let mut size = 0u64;
-        for chain in &chains {
-            let cipher_end = chain
-                .size
-                .checked_next_multiple_of(BLOCK as u64)
-                .and_then(|end| chain.at.checked_add(end));
-            if chain.start != size || chain.skip >= chain.size || chain.cipher >= ciphers.len() {
-                return Err(Error::Corrupt("an encrypted chain holds no plaintext"));
-            }
-            if cipher_end.is_none_or(|end| end > inner.len) {
-                return Err(Error::Corrupt("ciphertext is shorter than the file"));
-            }
-            size = chain
-                .start
-                .checked_add(chain.size - chain.skip)
-                .ok_or(Error::Corrupt("file size overflows"))?;
-        }
-        Ok(Self {
+    fn new(inner: PartsReader, chains: Chains) -> Self {
+        Self {
+            size: chains.size,
             inner,
-            ciphers,
             chains,
-            size,
             pos: 0,
             plain: Vec::new(),
             plain_at: 0,
@@ -734,19 +656,19 @@ impl CryptReader {
             seed: false,
             iv: [0; BLOCK],
             pending: Vec::new(),
-        })
+        }
     }
 
     /// The chain holding file offset `pos`, which must be below `size`.
     fn chain_of(&self, pos: u64) -> usize {
-        self.chains.partition_point(|c| c.start <= pos) - 1
+        self.chains.chain_of(pos)
     }
 
     fn set_end(&mut self, end: u64) {
         let end = end.min(self.size);
         let inner_end = match end.checked_sub(1) {
             Some(last) => {
-                let c = self.chains[self.chain_of(last)];
+                let c = self.chains.chains[self.chain_of(last)];
                 c.at + (last - c.start + c.skip + 1).next_multiple_of(BLOCK as u64)
             }
             None => 0,
@@ -761,7 +683,7 @@ impl CryptReader {
                 return Poll::Ready(Ok(()));
             }
             let index = self.chain_of(self.pos);
-            let chain = self.chains[index];
+            let chain = self.chains.chains[index];
             // The chain offset of `pos`.
             let at = self.pos - chain.start + chain.skip;
             if self.plain_chain == index
@@ -838,7 +760,7 @@ impl CryptReader {
                 self.plain.clear();
                 self.plain.extend_from_slice(&self.pending[..whole]);
                 self.pending.drain(..whole);
-                self.ciphers[chain.cipher].decrypt(&mut self.iv, &mut self.plain);
+                self.chains.ciphers[chain.cipher].decrypt(&mut self.iv, &mut self.plain);
                 self.plain_at = at;
                 self.plain_chain = index;
                 at += whole as u64;
@@ -1432,6 +1354,7 @@ mod tests {
     use std::process::Command;
     use std::time::Duration;
 
+    use infinidysk_core::crypt::Cipher;
     use infinidysk_core::trace::{Event, Step};
     use infinidysk_core::{ByteRange, FilePart, MultipartFile, NzbFile, Segment as MetaSegment};
     use infinidysk_nntp::{Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
