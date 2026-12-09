@@ -11,6 +11,7 @@
 **Using neodysk**
 - [Connect Arr apps](Connect‐Arr‐Apps)
 - [Stremio addons](Stremio‐Addons)
+- [Search and profiles](Search-and-Profiles)
 - [Everyday usage](Everyday-Usage)
 - [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)
 - [Configuration](Configuration)
@@ -38,6 +39,7 @@
 
 **Developers**
 - [Development](Development)
+- [API reference](API-Reference)
 - [Contributing](Contributing)
 
 ---

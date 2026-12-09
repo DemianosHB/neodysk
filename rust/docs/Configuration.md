@@ -45,6 +45,15 @@ An optional process-wide **SOCKS5 outbound proxy** covers NNTP, indexer HTTP **a
 
 Use `socks5h://` for remote DNS resolution at the proxy. Local/private destinations follow the built-in bypass rules unless you add more.
 
+## rclone mount integration
+
+If an external **rclone** mount serves the WebDAV root, neodysk can tell rclone's RC server to forget cached directory listings (`vfs/forget`) whenever they change, so new and removed entries show up before rclone's own cache time expires. Best effort: rclone's cache time stays the fallback. Configure via `rclone_rc.*` (applies after a restart; env: `INFINIDYSK__RCLONE_RC__…`):
+
+- `rclone_rc.enabled` (default off)
+- `rclone_rc.url` — the RC server's base URL; `https://`, or `http://` on loopback, without credentials
+- `rclone_rc.fs` — the mounted VFS as rclone names it (e.g. `library:`); empty when it serves one
+- `rclone_rc.user` / `rclone_rc.password` — RC authentication
+
 ## NZB fetch allowlist
 
 Two more settings narrow where the server itself may fetch NZBs from: `mode=addurl` on the SAB API, queue-from-URL and the NZB preview by URL.

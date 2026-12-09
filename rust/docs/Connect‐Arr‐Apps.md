@@ -16,6 +16,10 @@ In each Arr, add a **SABnzbd** download client (Settings → Download Clients �
 
 There is **no path field**: neodysk tells the Arr where each completed download is — as a symlink in the mount, or as a STRM file in the STRM folder, depending on the import mode. The Arr must see that folder: use the same path as inside neodysk, or add a Remote Path Mapping in the Arr.
 
+### STRM mode specifics
+
+When the import mode is STRM (Emby, Jellyfin, Kodi), the STRM files are written to the **STRM directory** (`imports.strm_dir`, default `/data/completed-downloads`) — an absolute path the Arr must be able to read. STRM files contain playback URLs, so STRM mode also needs the **public URL** (`network.public_url`, Settings → System → Network): it is the address media servers play those URLs from, and the settings page warns while it is empty. Handoff file permissions are `0666`/`0777` (the upstream regression is fixed here; optional `imports.handoff_permissions`). Optional: analyze each STRM import with ffprobe (`imports.strm_probe`, Settings → Automation → Library → STRM) so the Explorer and a Kodi `.nfo` carry duration and codecs right away ([Features](Features)).
+
 Set the Arr's **root folder** to a normal folder, e.g. `/data/media/tv` — never a folder inside the neodysk mount.
 
 ## 2. Add the Arr in neodysk

@@ -122,7 +122,10 @@ The [GitHub wiki](https://github.com/DemianosHB/neodysk/wiki) holds the user and
 | [Quick start](https://github.com/DemianosHB/neodysk/wiki/Quick-Start) | Docker install, first run, providers, Arr apps |
 | [Connect Arr apps](https://github.com/DemianosHB/neodysk/wiki/Connect%E2%80%90Arr%E2%80%90Apps) | Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks |
 | [Stremio addons](https://github.com/DemianosHB/neodysk/wiki/Stremio%E2%80%90Addons) | Nuvio, Streamio, AiOstreams via the search-profile addon manifest |
+| [Search and profiles](https://github.com/DemianosHB/neodysk/wiki/Search-and-Profiles) | Indexers, search profiles and manual search |
 | [Everyday usage](https://github.com/DemianosHB/neodysk/wiki/Everyday-Usage) | Watching, requesting, searching, library health |
+| [Watchtower, Warden and Preflight](https://github.com/DemianosHB/neodysk/wiki/Watchtower-Warden-and-Preflight) | Automatic grabs, the dead-release list and background verification |
+| [Direct play and failover](https://github.com/DemianosHB/neodysk/wiki/Direct-play-and-failover) | How a play click streams, stall failover, healed geometry |
 | [Configuration](https://github.com/DemianosHB/neodysk/wiki/Configuration) | Config directory, env vars, providers, proxy, experiments |
 | [Accounts and access](https://github.com/DemianosHB/neodysk/wiki/Accounts-and-Access) | Users, roles, API keys, read-only WebDAV credential |
 | [Remote access](https://github.com/DemianosHB/neodysk/wiki/Remote-Access) | VPN and HTTPS reverse proxy for safe access from anywhere |
@@ -139,6 +142,7 @@ The [GitHub wiki](https://github.com/DemianosHB/neodysk/wiki) holds the user and
 | [Porting status](https://github.com/DemianosHB/neodysk/wiki/Porting-Status) | v1 → Rust port status per feature |
 | [Performance](https://github.com/DemianosHB/neodysk/wiki/performance) | Measured performance vs the 1.x (C#) baselines, refreshed per release |
 | [Development](https://github.com/DemianosHB/neodysk/wiki/Development) | Local setup, build, tests, UI development |
+| [API reference](https://github.com/DemianosHB/neodysk/wiki/API-Reference) | The HTTP surfaces and their routes |
 | [Contributing](https://github.com/DemianosHB/neodysk/wiki/Contributing) | PR rules — every PR checks README + wiki |
 | [Upgrade from 1.x](https://github.com/DemianosHB/neodysk/wiki/Upgrade-from-1x) | Migration and the one-time importer |
 | [Security and responsible use](https://github.com/DemianosHB/neodysk/wiki/Security-and-Responsible-Use) | Legal notes and operational security |

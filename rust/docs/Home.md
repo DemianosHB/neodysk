@@ -26,6 +26,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 **Using neodysk**
 - [Connect Arr apps](Connect‐Arr‐Apps) — Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks
 - [Stremio addons](Stremio‐Addons) — Nuvio, Streamio, AiOstreams via the search-profile addon manifest
+- [Search and profiles](Search-and-Profiles) — indexers, search profiles and manual search
 - [Everyday usage](Everyday-Usage) — watching, requesting, searching, library health
 - [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight) — automatic grabs, the dead-release list and background verification
 - [Configuration](Configuration) — config directory, environment variables, proxy, experiments
@@ -53,6 +54,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 
 **Developers**
 - [Development](Development) — local setup, build, test, UI development
+- [API reference](API-Reference) — the HTTP surfaces and their routes
 - [Contributing](Contributing) — PR rules (including the wiki/README documentation rule)
 
 ## Links

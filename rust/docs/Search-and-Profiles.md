@@ -1,0 +1,27 @@
+# Search and profiles
+
+How the fork's search works: **indexers** find releases, **search profiles** decide what is good, and everything else — the Search page, the Stremio addon, the Newznab adapter, Watchtower — resolves through a profile.
+
+## Indexers
+
+An indexer is a search engine for Usenet (Newznab protocol). Manage them under **Settings → Extras → Indexers**: each entry has a name, a URL and an API key. The `skipTlsVerification` flag exists for self-signed indexers on a trusted LAN and is a documented accepted risk (see [Security and responsible use](Security-and-Responsible-Use)).
+
+**Prowlarr** can manage them for you: under **Settings → Extras → Prowlarr**, neodysk pulls indexers and profiles from a Prowlarr instance (`/api/prowlarr-sync`, also triggered from the UI). The hosts of every enabled indexer are always allowed for NZB fetches (see [Configuration](Configuration) → NZB fetch allowlist).
+
+## Search profiles
+
+A **search profile** is your rule set for search: which indexers to ask, what quality and languages to prefer, and what to exclude. Manage profiles under **Settings → Extras → Profiles**. Each profile has:
+
+- a **name** and an automatically generated **token** — the token is the secret in the addon and adapter URLs, so keep it private ([Accounts and access](Accounts-and-Access))
+- the **indexers** to search (leave all unchecked to use every enabled indexer)
+- **quality sort** and **preferred audio languages**
+- **exclude patterns** and **strict matching**
+- **query fallbacks** and **external-ID resolvers** — content ids with the prefixes `tt` (IMDb), `tmdb`, `tvdb`, `kitsu`, `mal` and `anilist` resolve to a searchable title
+- **hit limits and rate limits** per indexer
+- **adapters**: `enabledAdapters` empty/null enables both the Stremio `addon` and the `newznab` adapter; restrict to one with `["addon"]` or `["newznab"]`
+
+The same profile serves the **Search page**, the **Stremio addon** ([Stremio addons](Stremio‐Addons)), the **Newznab adapter** for Prowlarr, and **Watchtower** ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
+
+## Searching without an Arr app
+
+Open the **Search** page, pick a profile, search a title and send a result to the queue — it imports into the library like an Arr download would ([Everyday usage](Everyday-Usage)). This needs at least one indexer ([Prerequisites](Prerequisites)).
