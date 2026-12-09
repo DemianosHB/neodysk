@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -112,12 +112,12 @@ pub enum Step {
         provider: u16,
         outcome: Outcome,
         bytes: u32,
-        /// Of the time since [`Receiving`](Self::Receiving), spent decoding.
-        decode_ns: u32,
+        /// Of the time since [`Receiving`](Self::Receiving), spent decoding, in ns.
+        decode_ns: u64,
         /// The whole wait since [`Receiving`](Self::Receiving): the body's delivery and
-        /// decode. With `bytes` it is the body's own throughput, so a stall can tell a
-        /// slow article from a provider's bandwidth split over parallel bodies.
-        transfer_ns: u32,
+        /// decode, in ns. With `bytes` it is the body's own throughput, so a stall can
+        /// tell a slow article from a provider's bandwidth split over parallel bodies.
+        transfer_ns: u64,
     },
 }
 
@@ -400,8 +400,13 @@ impl Trace {
 /// `at` in ns since the Unix epoch; `0` before it.
 #[must_use]
 pub fn unix_ns(at: SystemTime) -> u64 {
-    at.duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+    at.duration_since(UNIX_EPOCH).map_or(0, duration_ns)
+}
+
+/// `d` in whole ns, saturated to [`u64::MAX`] (about 584 years).
+#[must_use]
+pub fn duration_ns(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// A playback segment fetch's size, trace and live wait, passed down to the provider client.
@@ -513,8 +518,7 @@ impl Causes {
             let ns = record.at_ns.saturating_sub(since);
             let cause = match (cause, step) {
                 (Cause::Transfer(_), Step::Done { decode_ns, .. }) => {
-                    let ppm = (u64::from(decode_ns) * 1_000_000 / ns.max(1)).min(1_000_000);
-                    Cause::Transfer(u32::try_from(ppm).unwrap_or(1_000_000))
+                    Cause::Transfer(decode_share_ppm(decode_ns, ns))
                 }
                 (cause, _) => cause,
             };
@@ -700,6 +704,12 @@ impl Requests {
     }
 }
 
+/// Decode's share of a transfer wait that took `ns`, in parts per million.
+fn decode_share_ppm(decode_ns: u64, ns: u64) -> u32 {
+    let ppm = (u128::from(decode_ns) * 1_000_000 / u128::from(ns.max(1))).min(1_000_000);
+    u32::try_from(ppm).unwrap_or(1_000_000)
+}
+
 /// The wait that starts with `step`.
 const fn waiting_after(step: Step) -> Cause {
     match step {
@@ -864,12 +874,13 @@ impl Summary {
                             bytes, transfer_ns, ..
                         } => {
                             transferring = transferring.saturating_sub(1);
-                            if bytes > 0 && transfer_ns > 0 {
+                            // A saturated transfer is no measurement: it would drag the
+                            // derived MB/s down without saying anything about the body.
+                            if bytes > 0 && transfer_ns > 0 && transfer_ns != u64::MAX {
                                 summary.bodies += 1;
                                 summary.body_bytes =
                                     summary.body_bytes.saturating_add(u64::from(bytes));
-                                summary.body_ns =
-                                    summary.body_ns.saturating_add(u64::from(transfer_ns));
+                                summary.body_ns = summary.body_ns.saturating_add(transfer_ns);
                             }
                         }
                         _ => {}
@@ -901,9 +912,8 @@ impl Summary {
                         }
                         // The transfer wait it ends learns its decode share.
                         if let Some((since, cause @ Cause::Transfer(_))) = timeline.last_mut() {
-                            let total = record.at_ns.saturating_sub(*since).max(1);
-                            let ppm = (u64::from(decode_ns) * 1_000_000 / total).min(1_000_000);
-                            *cause = Cause::Transfer(u32::try_from(ppm).unwrap_or(1_000_000));
+                            let total = record.at_ns.saturating_sub(*since);
+                            *cause = Cause::Transfer(decode_share_ppm(decode_ns, total));
                         }
                     }
                     timeline.push((record.at_ns, waiting_after(step)));
@@ -1146,6 +1156,92 @@ mod tests {
         assert_eq!((summary.bodies, summary.body_ns), (0, 0));
         assert!(summary.body_mb_per_s().is_none());
         assert!(Summary::of(&[], 0).body_mb_per_s().is_none());
+    }
+
+    #[test]
+    fn a_transfer_past_four_seconds_is_measured_not_clamped() {
+        // A body of 3.584 MB that took 11.6 s: past the old u32 ceiling (4.295 s), so it
+        // must neither clamp to a constant nor drop out of the throughput.
+        let long = Duration::from_millis(11_600);
+        let records = [
+            at(0, step(0, Step::Receiving { provider: 0 })),
+            at(
+                duration_ns(long),
+                step(
+                    0,
+                    Step::Done {
+                        provider: 0,
+                        outcome: Outcome::Retrieved,
+                        bytes: 3_584_000,
+                        decode_ns: duration_ns(Duration::from_millis(13)),
+                        transfer_ns: duration_ns(long),
+                    },
+                ),
+            ),
+        ];
+        let summary = Summary::of(&records, 0);
+        assert_eq!(summary.body_ns, 11_600_000_000);
+        assert!(summary.body_ns > u64::from(u32::MAX));
+        let mb_per_s = summary.body_mb_per_s().unwrap();
+        assert!((mb_per_s - 0.308_965).abs() < 1e-6, "{mb_per_s}");
+    }
+
+    #[test]
+    fn a_saturated_transfer_measures_no_throughput() {
+        let records = [
+            at(0, step(0, Step::Receiving { provider: 0 })),
+            at(
+                10,
+                step(
+                    0,
+                    Step::Done {
+                        provider: 0,
+                        outcome: Outcome::Retrieved,
+                        bytes: 100,
+                        decode_ns: 5,
+                        transfer_ns: u64::MAX,
+                    },
+                ),
+            ),
+        ];
+        let summary = Summary::of(&records, 0);
+        assert_eq!(
+            (summary.bodies, summary.body_bytes, summary.body_ns),
+            (0, 0, 0)
+        );
+        assert!(summary.body_mb_per_s().is_none());
+    }
+
+    #[test]
+    fn a_saturated_decode_counts_as_all_of_the_transfer() {
+        let records = [
+            at(0, step(0, Step::Receiving { provider: 0 })),
+            at(
+                1_000,
+                step(
+                    0,
+                    Step::Done {
+                        provider: 0,
+                        outcome: Outcome::Retrieved,
+                        bytes: 100,
+                        decode_ns: u64::MAX,
+                        transfer_ns: 1_000,
+                    },
+                ),
+            ),
+        ];
+        let mut causes = Causes::default();
+        causes.add_waits(&records);
+        assert_eq!((causes.decode, causes.transfer), (1_000, 0));
+    }
+
+    #[test]
+    fn a_duration_past_the_old_u32_ceiling_keeps_its_nanoseconds() {
+        assert_eq!(duration_ns(Duration::ZERO), 0);
+        let past_u32 = Duration::from_nanos(u64::from(u32::MAX) + 1);
+        assert_eq!(duration_ns(past_u32), u64::from(u32::MAX) + 1);
+        assert_eq!(duration_ns(Duration::from_secs(11)), 11_000_000_000);
+        assert_eq!(duration_ns(Duration::MAX), u64::MAX);
     }
 
     #[test]
