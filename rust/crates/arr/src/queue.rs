@@ -108,6 +108,22 @@ const REPLACE: &[(&str, &str)] = &[
     ),
 ];
 
+/// Import messages that prove the Arr will never import the download by itself, each with
+/// the reason a removal logs. The release is usually fine: an Arr that cannot match a
+/// download on its own refuses to guess, and one that cannot reach the path imports
+/// nothing whatever the release is. Removing these must therefore never blocklist them —
+/// that would throw a sound release away (`infinidysk/infinidysk#2067`).
+const UNIMPORTABLE: &[(&str, &str)] = &[
+    (
+        "automatic import is not possible",
+        "the Arr cannot match the download to an item on its own",
+    ),
+    (
+        "path does not exist or is not accessible",
+        "the Arr cannot reach the download path",
+    ),
+];
+
 /// The action every message agrees on, or `None` when any message has no rule (or there
 /// are none), which leaves the entry to the user.
 #[must_use]
@@ -130,6 +146,25 @@ pub fn action(messages: &[String]) -> Option<Action> {
         .collect::<Option<Vec<_>>>()?
         .into_iter()
         .max()
+}
+
+/// Why the Arr will never import these messages' download by itself, or `None` when any
+/// message has no such rule (or there are none): one message that names another reason
+/// still leaves the entry to the user. Every message of a release carries the same
+/// verdict, so the last rule that matched names it.
+#[must_use]
+pub fn unimportable(messages: &[String]) -> Option<&'static str> {
+    let mut reason = None;
+    for message in messages {
+        let lower = message.to_lowercase();
+        reason = Some(
+            UNIMPORTABLE
+                .iter()
+                .find(|(pattern, _)| lower.contains(pattern))?
+                .1,
+        );
+    }
+    reason
 }
 
 /// The entries in the queue, unknown media included, up to the request budget.
@@ -346,6 +381,40 @@ mod tests {
             cut(Api::Classic, Profile::Sonarr, Completeness::Complete),
             None
         );
+    }
+
+    #[test]
+    fn names_what_the_arr_never_imports() {
+        let judge = |messages: &[&str]| {
+            unimportable(&messages.iter().map(|&m| m.to_owned()).collect::<Vec<_>>())
+        };
+        let matched = Some("the Arr cannot match the download to an item on its own");
+        assert_eq!(
+            judge(&[
+                "Found matching series via grab history, but release was matched to series by ID. \
+                 Automatic import is not possible."
+            ]),
+            matched
+        );
+        assert_eq!(
+            judge(&["Unknown Movie. Automatic import is not possible"]),
+            matched
+        );
+        assert_eq!(
+            judge(&["Unable to Import Automatically. Automatic import is not possible"]),
+            matched
+        );
+        assert_eq!(
+            judge(&[
+                "Import failed, path does not exist or is not accessible by Sonarr: \
+                 /downloads/incomplete/x"
+            ]),
+            Some("the Arr cannot reach the download path")
+        );
+        // A release the Arr already has says nothing about the next one, so the user decides.
+        assert_eq!(judge(&["Sample"]), None);
+        assert_eq!(judge(&["Automatic import is not possible", "Sample"]), None);
+        assert_eq!(judge(&[]), None);
     }
 
     #[test]

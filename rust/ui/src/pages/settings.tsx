@@ -1221,6 +1221,17 @@ export function Settings() {
                     checked={draft.arr.queue_management}
                     onChange={(queue_management) => patch("arr", { queue_management })}
                   />
+                  <Toggle
+                    id="remove-unimportable"
+                    label={label(t("settings.imports.remove_unimportable"), "arr.remove_unimportable", {
+                      about: t("settings.imports.remove_unimportable_about"),
+                      text: t("settings.imports.remove_unimportable_tip"),
+                    })}
+                    hint={t("settings.imports.remove_unimportable_hint")}
+                    disabled={locked("arr.remove_unimportable")}
+                    checked={draft.arr.remove_unimportable}
+                    onChange={(remove_unimportable) => patch("arr", { remove_unimportable })}
+                  />
                 </SettingsPanel>
               </Section>
             )}

@@ -167,6 +167,7 @@ pub struct Admin {
         get_arr_status,
         post_arr_discover,
         post_arr_test,
+        post_remove_unimportable,
         get_reconcile,
         post_reconcile_confirm,
         delete_reconcile,
@@ -386,6 +387,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/arr/status", get(get_arr_status))
         .route("/api/v1/arr/discover", post(post_arr_discover))
         .route("/api/v1/arr/test", post(post_arr_test))
+        .route(
+            "/api/v1/arr/queue/remove-unimportable",
+            post(post_remove_unimportable),
+        )
         .route("/api/v1/arr/reconcile", get(get_reconcile))
         .route(
             "/api/v1/arr/reconcile/{instance}/{at}",
@@ -1965,6 +1970,42 @@ async fn post_arr_test(
             }
         },
     ))
+}
+
+#[derive(Deserialize, ToSchema)]
+struct ArrQueueRequest {
+    /// The Arr instance to clear, as `GET /api/v1/arr/status` lists it.
+    instance: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+struct ArrQueueRemoved {
+    /// Downloads removed from that Arr's queue.
+    removed: usize,
+}
+
+/// Removes one Arr's queue entries that it will never import by itself, such as a release
+/// it cannot match to a series or a download path it cannot reach. Works whatever
+/// `arr.remove_unimportable` says, and removes only: nothing is blocklisted and no search
+/// is started.
+#[utoipa::path(post, path = "/api/v1/arr/queue/remove-unimportable", tag = "arr",
+    request_body = ArrQueueRequest,
+    responses((status = 200, body = ArrQueueRemoved), (status = 404, body = ApiError),
+        (status = 503, body = ApiError)))]
+async fn post_remove_unimportable(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<ArrQueueRequest>,
+) -> Result<Json<ArrQueueRemoved>, Fail> {
+    match admin.arr.remove_unimportable(body.instance).await {
+        Ok(Some(removed)) => Ok(Json(ArrQueueRemoved { removed })),
+        Ok(None) => Err(Fail::NotFound),
+        Err(error) => {
+            tracing::warn!(reason = %error, "reading an Arr queue failed");
+            Err(Fail::Unavailable(format!(
+                "could not read the Arr queue: {error}"
+            )))
+        }
+    }
 }
 
 /// Daily reconciliations held for deleting more than 5 % of an Arr's items.

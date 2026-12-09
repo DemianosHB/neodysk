@@ -21,6 +21,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/arr/queue/remove-unimportable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Removes one Arr's queue entries that it will never import by itself, such as a release
+         *     it cannot match to a series or a download path it cannot reach. Works whatever
+         *     `arr.remove_unimportable` says, and removes only: nothing is blocklisted and no search
+         *     is started.
+         */
+        post: operations["post_remove_unimportable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/arr/reconcile": {
         parameters: {
             query?: never;
@@ -2133,6 +2155,12 @@ export interface components {
              * @default true
              */
             queue_management: boolean;
+            /**
+             * @description Also clear downloads of an Arr queue the Arr will never import by itself, such as a
+             *     release it cannot match to an item; these are removed without a blocklist.
+             * @default false
+             */
+            remove_unimportable: boolean;
         };
         /**
          * @description Arr-specific behavior hangs off this, so new Arr types are additive.
@@ -2150,6 +2178,17 @@ export interface components {
             kind: "partial_queue";
             read: number;
             total?: number | null;
+        };
+        ArrQueueRemoved: {
+            /** @description Downloads removed from that Arr's queue. */
+            removed: number;
+        };
+        ArrQueueRequest: {
+            /**
+             * Format: uuid
+             * @description The Arr instance to clear, as `GET /api/v1/arr/status` lists it.
+             */
+            instance: string;
         };
         /** @description What discovery last found; secret-free. */
         ArrStatus: {
@@ -5673,7 +5712,8 @@ export interface components {
             archives: components["schemas"]["Archives"];
             /**
              * @default {
-             *       "queue_management": true
+             *       "queue_management": true,
+             *       "remove_unimportable": false
              *     }
              */
             arr: components["schemas"]["ArrOptions"];
@@ -6623,6 +6663,45 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    post_remove_unimportable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArrQueueRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArrQueueRemoved"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

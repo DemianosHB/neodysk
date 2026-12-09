@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageHeader, Pager, Panel, ReleaseName, RowActions, Status } from "../ui";
+import { ConfirmDialog, Empty, Failure, IconButton, InfoTip, Loading, PAGE, PageHeader, Pager, Panel, ReleaseName, RowActions, Status } from "../ui";
 import { NzbPreviewDialog } from "../nzb-preview";
 
 const RING = 2 * Math.PI * 6;
@@ -357,6 +357,8 @@ function AddNzbs() {
 /** Finished downloads an Arr will not import for a reason only the user can settle, counted per Arr, and Arr queues too long to read in full. */
 function ArrIssues() {
   const { t } = useTranslation();
+  const client = useQueryClient();
+  const [removing, setRemoving] = useState<{ id: string; name: string; count: number } | null>(null);
   const status = useQuery({
     queryKey: ["arr-status"],
     queryFn: () => body(api.GET("/api/v1/arr/status")),
@@ -364,9 +366,20 @@ function ArrIssues() {
   });
   const all = status.data?.instances ?? [];
   const instances = all
-    .map((i) => ({ name: i.name, downloads: i.queue_issues.flatMap((issue) => (issue.kind === "download" ? [issue] : [])) }))
+    .map((i) => ({
+      id: i.id,
+      name: i.name,
+      downloads: i.queue_issues.flatMap((issue) => (issue.kind === "download" ? [issue] : [])),
+    }))
     .filter((i) => i.downloads.length > 0);
   const issues = instances.flatMap((i) => i.downloads.map((issue) => ({ arr: i.name, ...issue })));
+  const remove = useMutation({
+    mutationFn: (target: { id: string; name: string }) =>
+      body(api.POST("/api/v1/arr/queue/remove-unimportable", { body: { instance: target.id } })),
+    onSuccess: (result, target) =>
+      toast.success(t("queue.issues.removed", { count: result.removed, arr: target.name })),
+    onSettled: () => client.invalidateQueries({ queryKey: ["arr-status"] }),
+  });
   const partial = all.flatMap((i) => i.queue_issues.flatMap((issue) => (issue.kind === "partial_queue" ? [{ arr: i.name, ...issue }] : [])));
   return (
     <>
@@ -401,7 +414,20 @@ function ArrIssues() {
             {t("queue.issues.title", { count: issues.length })}
           </AlertTitle>
           <AlertDescription>
-            <div>{instances.map((i) => t("queue.issues.in_arr", { count: i.downloads.length, arr: i.name })).join(" · ")}</div>
+            {instances.map((i) => (
+              <div key={i.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>{t("queue.issues.in_arr", { count: i.downloads.length, arr: i.name })}</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={remove.isPending}
+                  onClick={() => setRemoving({ id: i.id, name: i.name, count: i.downloads.length })}
+                >
+                  <Trash2 />
+                  {t("queue.issues.remove_unimportable")}
+                </Button>
+              </div>
+            ))}
             <Collapsible className="group/issues w-full">
               <CollapsibleTrigger className="text-muted-foreground hover:text-foreground relative mt-2 flex items-center gap-1 rounded-sm text-xs font-medium tracking-wide uppercase outline-none after:absolute after:-inset-x-2 after:-inset-y-3 focus-visible:ring-3 focus-visible:ring-ring/50">
                 <ChevronRight className="size-3.5 transition-transform group-data-[state=open]/issues:rotate-90" />
@@ -428,6 +454,22 @@ function ArrIssues() {
           </AlertDescription>
         </Alert>
       )}
+      {remove.error && <Failure error={remove.error} className="mb-6" />}
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoving(null);
+        }}
+        title={t("queue.issues.remove_title", { arr: removing?.name })}
+        message={
+          removing ? t("queue.issues.remove_message", { count: removing.count }) : null
+        }
+        confirm={t("queue.issues.remove_confirm")}
+        onConfirm={() => {
+          if (removing) remove.mutate({ id: removing.id, name: removing.name });
+          setRemoving(null);
+        }}
+      />
     </>
   );
 }
