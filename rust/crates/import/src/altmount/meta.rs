@@ -248,7 +248,7 @@ impl Flat {
 
 /// The last store read: the `.meta` files of one release sit together.
 // ponytail: one entry. A walk that interleaves releases rereads stores; keep a small LRU
-// if a survey of a large library shows it. (#501)
+// if a survey of a large library shows it. (#353)
 #[derive(Default)]
 pub struct Stores {
     last: Option<(PathBuf, Arc<Flat>)>,

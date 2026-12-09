@@ -83,11 +83,14 @@ The maintainer's Rust rules are in the private [`hoivikaj/rust-skills`](https://
 - Edition 2024, toolchain pinned in `rust-toolchain.toml`.
 - Product version lives in `version.txt` (owned by release-please); crate versions stay `0.0.0`.
 - Mark deliberate corner-cutting with a `ponytail:` comment naming the ceiling and the upgrade path.
-  Every marker also has to be listed in the collection issue
-  [#353](https://github.com/DemianosHB/neodysk/issues/353), which carries the index of all
-  markers with their tracking issue and state. Adding, removing or re-linking a marker means
-  updating #353 **in the same PR**; write the marker as `ponytail: …` with `(#NNN)` on its own
-  line or the next one, so the `ponytail` CI job sees the link.
+  Ponytails are maintained in the collection issue
+  [#353](https://github.com/DemianosHB/neodysk/issues/353) and nowhere else: it is the index
+  **and** the tracker, carrying each marker's file, ceiling, upgrade path and state. Adding,
+  removing, re-linking or resolving a marker updates #353 **in the same PR**. A marker never gets
+  a tracking issue of its own — a new marker is recorded in #353, and an issue that only tracks
+  one is transferred into #353 and closed. Write the marker as `ponytail: …` with `(#353)` on its
+  own line or the next one, so the `ponytail` CI job sees the link; a broader issue that owns the
+  work (#93, #108, an upstream one) may stand there instead.
 - `unsafe` only in crates that need it for FFI or SIMD intrinsics (allocator, for glibc `malloc_trim`), which opt in with `#![allow(unsafe_code)]`; every block needs a `// SAFETY:` comment (enforced by clippy).
 - No `unwrap` / `expect` outside tests and provably infallible cases (state the proof in the `expect` message).
 - `thiserror` in library crates, `anyhow` only at the binary edge.
