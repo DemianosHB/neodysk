@@ -49,6 +49,7 @@ use crate::metrics::{self, Metrics, unix_ms};
 use crate::provider_status;
 use crate::provider_test;
 use crate::quota;
+use crate::recommendations;
 use crate::release_notes;
 use crate::sab;
 use crate::upgrade;
@@ -104,6 +105,7 @@ pub struct Admin {
         get_settings,
         put_settings,
         patch_settings,
+        get_recommendations,
         get_key,
         get_catalog,
         provider_status::post_provider_check,
@@ -263,6 +265,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             "/api/v1/settings",
             get(get_settings).put(put_settings).patch(patch_settings),
         )
+        .route("/api/v1/settings/recommendations", get(get_recommendations))
         .route("/api/v1/settings/keys/{name}", get(get_key))
         .route("/api/v1/catalog", get(get_catalog))
         .route(
@@ -739,6 +742,19 @@ async fn patch_settings(
     let view = save_settings(&admin, &mut store, merged, probed).await?;
     drop(store);
     Ok(Json(view))
+}
+
+/// Best-practice recommendations computed read-only from the current settings; applying
+/// one is a deliberate `PATCH /api/v1/settings` with its `changes`, never automatic.
+#[utoipa::path(get, path = "/api/v1/settings/recommendations", tag = "settings",
+    responses((status = 200, body = Vec<recommendations::Recommendation>)))]
+async fn get_recommendations(
+    State(admin): State<Arc<Admin>>,
+) -> Json<Vec<recommendations::Recommendation>> {
+    let store = admin.config.read().await;
+    // Masked settings, so a recommendation's `changes` never carry secrets; a `PATCH`
+    // sent back with the mask keeps them.
+    Json(recommendations::analyze(&store.settings().masked()))
 }
 
 #[derive(Serialize, ToSchema)]

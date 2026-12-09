@@ -1754,6 +1754,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/recommendations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Best-practice recommendations computed read-only from the current settings; applying
+         *     one is a deliberate `PATCH /api/v1/settings` with its `changes`, never automatic.
+         */
+        get: operations["get_recommendations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/status": {
         parameters: {
             query?: never;
@@ -4160,7 +4180,8 @@ export interface components {
             availability: components["schemas"]["PreviewAvailability"] | null;
             /**
              * Format: int64
-             * @description Bytes the NZB declares for the files it lists.
+             * @description Bytes the NZB declares for the reported files; one whose size no source states
+             *     does not count.
              */
             declared_bytes: number;
             diagnostics: components["schemas"]["InspectDiagnostics"];
@@ -4888,7 +4909,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a25a08-bef0-72bd-88ff-a0724c1c1910
+             * @default 01a25b7b-3513-7427-995c-ab72b491fead
              */
             id: string;
             /**
@@ -5315,6 +5336,20 @@ export interface components {
             stall_ms: number;
             /** Format: int64 */
             stalls: number;
+        };
+        /**
+         * @description One recommendation: a stable rule `id` the UI maps to translated text, the `params`
+         *     that text interpolates, and the exact `changes` a `PATCH /api/v1/settings` applies.
+         */
+        Recommendation: {
+            changes: {
+                [key: string]: unknown;
+            };
+            id: string;
+            params: {
+                [key: string]: unknown;
+            };
+            severity: components["schemas"]["Severity"];
         };
         /** @description The winning port/security/connections combo of a tune run. */
         Recommended: {
@@ -6124,6 +6159,11 @@ export interface components {
             /** @description Secrets are masked; send the mask back to keep them. */
             settings: components["schemas"]["Settings"];
         };
+        /**
+         * @description How strongly a recommendation asks for attention.
+         * @enum {string}
+         */
+        Severity: "info" | "warning";
         /**
          * @description Why a file was left alone.
          * @enum {string}
@@ -10098,6 +10138,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_recommendations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Recommendation"][];
                 };
             };
         };

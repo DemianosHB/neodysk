@@ -20,7 +20,18 @@ import { api, body, HttpError, type Schemas } from "../api/client";
 import { useAuth } from "../auth";
 import { num, pct } from "../format";
 import type { MessageKey } from "../i18n";
-import { copyPending, copyText, MASK, notAPassword, type Settings as Doc, useRestart, useSaveSettings, useSettings } from "../settings";
+import {
+  copyPending,
+  copyText,
+  MASK,
+  notAPassword,
+  type Settings as Doc,
+  usePatchSettings,
+  useRecommendations,
+  useRestart,
+  useSaveSettings,
+  useSettings,
+} from "../settings";
 import { LibraryPanel, PreviewDialog, type PreviewKind, previewKind, type PreviewRequest } from "../library";
 import { BackupsPanel } from "../backups";
 import { MaintenancePanel } from "../maintenance";
@@ -650,6 +661,70 @@ function RestartBanner({ required }: { required: boolean }) {
   );
 }
 
+/** Rule id → message: the server-sent ids stay data, the shown text stays translated. */
+const recommendationRules: Record<string, MessageKey> = {
+  "arr.remove_unimportable.off": "settings.recommendations.rules.arr.remove_unimportable.off",
+  "imports.strm_probe.off": "settings.recommendations.rules.imports.strm_probe.off",
+  "network.max_connections.high": "settings.recommendations.rules.network.max_connections.high",
+  "network.max_connections.unset": "settings.recommendations.rules.network.max_connections.unset",
+  "numeric.value_below_default": "settings.recommendations.rules.numeric.value_below_default",
+  "numeric.value_too_high": "settings.recommendations.rules.numeric.value_too_high",
+  "provider.max_connections.high": "settings.recommendations.rules.provider.max_connections.high",
+};
+
+/**
+ * The server-computed best-practice recommendations, at the top of the settings page.
+ * Enabling one is a deliberate, revision-checked `PATCH`; a stale revision reloads.
+ */
+function RecommendationsPanel() {
+  const { t } = useTranslation();
+  const client = useQueryClient();
+  const recs = useRecommendations();
+  const settings = useSettings();
+  const patch = usePatchSettings();
+  if (!recs.data || recs.data.length === 0) return null;
+  const apply = (rec: Schemas["Recommendation"]) => {
+    if (!settings.data) return;
+    patch.mutate(
+      { revision: settings.data.revision, changes: rec.changes },
+      {
+        onSuccess: () => {
+          toast.success(t("settings.recommendations.applied"));
+          void client.invalidateQueries({ queryKey: ["settings", "recommendations"] });
+        },
+        onError: (error) => {
+          if (error instanceof HttpError && error.status === 409) {
+            toast.error(t("settings.recommendations.stale"));
+            void client.invalidateQueries({ queryKey: ["settings", "recommendations"] });
+          } else {
+            toast.error(t("settings.recommendations.failed"));
+          }
+        },
+      },
+    );
+  };
+  return (
+    <SettingsPanel title={t("settings.recommendations.title")}>
+      <ul className="list-none space-y-4">
+        {recs.data.map((rec, i) => (
+          <li key={`${rec.id}-${i}`} className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+            <div className="min-w-0 space-y-1">
+              <Status compact tone={rec.severity === "warning" ? "warning" : "primary"}>
+                {t(rec.severity === "warning" ? "settings.recommendations.severity.warning" : "settings.recommendations.severity.info")}
+              </Status>
+              <p className="text-sm">{t(recommendationRules[rec.id] ?? "settings.recommendations.rules.unknown", rec.params)}</p>
+            </div>
+            <Button type="button" variant="outline" size="sm" disabled={patch.isPending} onClick={() => apply(rec)}>
+              {patch.isPending && <Loader2 className="animate-spin" />}
+              {t("settings.recommendations.enable")}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </SettingsPanel>
+  );
+}
+
 const API_DOCS = "https://www.infinidysk.com/v2/reference/api/";
 
 /**
@@ -832,6 +907,9 @@ export function Settings() {
     <>
       <PageHeader title={t("settings.title")} description={t("settings.description")} tab={[t(categoryTitles[category.slug]), t("settings.title")]} />
       <RestartBanner required={view.restart_required} />
+      <div className="mb-6">
+        <RecommendationsPanel />
+      </div>
       <div className="grid gap-6 md:grid-cols-[12rem_1fr] md:gap-10">
         <CategoryNav current={category} />
         <div className="min-w-0">

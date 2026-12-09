@@ -2724,6 +2724,45 @@
         "synced": "Synced: +{{added}} ~{{updated}} −{{removed}}"
       }
     },
+    "recommendations": {
+      "applied": "Recommendation applied",
+      "enable": "Enable",
+      "failed": "The recommendation could not be applied",
+      "rules": {
+        "arr": {
+          "remove_unimportable": {
+            "off": "Clear downloads from Arr queues that can never be imported, such as releases an Arr cannot match to an item."
+          }
+        },
+        "imports": {
+          "strm_probe": {
+            "off": "Analyze each STRM import with ffprobe once it completes and write the media server's .nfo beside it."
+          }
+        },
+        "network": {
+          "max_connections": {
+            "high": "The total connection cap ({{cap, number}}) is above what your providers open together ({{total, number}}); lower it to {{total, number}}.",
+            "unset": "No total connection cap is set while your providers open {{total, number}} connections together; cap them at {{total, number}}."
+          }
+        },
+        "numeric": {
+          "value_below_default": "{{path}} is {{value, number}}, below the default of {{default, number}}.",
+          "value_too_high": "{{path}} is {{value, number}}, far above the default of {{default, number}}."
+        },
+        "provider": {
+          "max_connections": {
+            "high": "{{name}} opens {{connections, number}} connections with {{depth, number}} articles in flight each, so many articles sit in memory at once; {{recommended, number}} connections are the default."
+          }
+        },
+        "unknown": "The server reported a recommendation this UI does not know yet."
+      },
+      "severity": {
+        "info": "Tip",
+        "warning": "Warning"
+      },
+      "stale": "The settings changed meanwhile; they were reloaded",
+      "title": "Recommendations"
+    },
     "repair": {
       "intro": "PAR2 repair itself is an experiment (Settings → Experiments) and has no other settings. These options control the fork's read-ahead repair: while a stream is active, its prefetch window widens so missing or corrupt articles are found and repaired before playback reaches them. The player never waits for a repair.",
       "readahead": {
