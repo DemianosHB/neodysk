@@ -12,6 +12,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
+use infinidysk_core::redact;
 use infinidysk_forkapi::NzbFetchRequest;
 use infinidysk_indexer::http;
 use infinidysk_profiles::resolvers::ResolverConfig;
@@ -147,7 +148,7 @@ pub(crate) async fn fetch_nzb(
                     Err(infinidysk_indexer::Error::TooLarge { max_bytes, .. }) => {
                         if warn_oversized {
                             warn!(
-                                url = %url,
+                                url = %redact::credentials(&url),
                                 limit = max_bytes,
                                 "NZB proxy rejected oversized response"
                             );
