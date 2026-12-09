@@ -3191,3 +3191,27 @@ async fn rechecks_a_bulk_selection_a_batch_at_a_time() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// The health summary answers the file counts per state and, separately, the direct-play
+/// reads that no state count can cover (#519).
+#[tokio::test]
+async fn the_health_summary_separates_library_counts_from_direct_play_reads() {
+    let (addr, cancel, server, _) = start().await;
+    let (code, body) = send(addr, &admin_request("GET", "/api/v1/health/summary", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let summary: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        summary["states"],
+        json!([]),
+        "an empty library counts nothing"
+    );
+    assert_eq!(
+        summary["adhoc"],
+        json!({
+            "open": 0, "recent": 0, "served_bytes": 0, "stalled": 0, "stall_ms": 0,
+            "reads": [],
+        })
+    );
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}

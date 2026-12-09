@@ -20,3 +20,19 @@ Direct-play responses carry `ETag` (content hash of the streamed segments), `Las
 ## Metrics
 
 `infinidysk_play_direct_total{outcome}` and `infinidysk_geometry_cache_total{result}` in `/metrics` measure how often a play body was served and how often a play started from a healed geometry ([Metrics and dashboards](Metrics-and-Dashboards)).
+
+## Health and visibility
+
+A direct-play stream is not a library file. It is opened as an **adhoc** read: a file that
+exists only for this one stream, keyed by the segments it reads, and never imported. So:
+
+- `GET /api/v1/files`, the queue, the history and the `WebDAV` tree list imported content only.
+  Nothing from direct play appears there, and no Arr or file-manager client sees it.
+- Health checks cover the library, so an adhoc stream has no health state and no repair. It is
+  read once, straight from your providers.
+- What the stream did is visible instead in `GET /api/v1/health/summary`, in its `adhoc`
+  section: how many direct-play reads are open and how many recently ended, the bytes they
+  served, their stall count and stall time, and the newest reads themselves (the same fields
+  `GET /api/v1/sessions` shows, including the trace summary when tracing is on).
+- The Health page in the UI shows that section above the health history, with the same counts.
+  Rows appear only while there is a direct-play read to report.

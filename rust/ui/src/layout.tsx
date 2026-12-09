@@ -320,7 +320,7 @@ function useNavCounts(): Record<string, NavCount[]> {
     refetchInterval: 30_000,
   }).data;
   const recommendations = useRecommendations().data ?? [];
-  const actionNeeded = summary?.find((s) => s.state === "action_needed")?.files ?? 0;
+  const actionNeeded = summary?.states.find((s) => s.state === "action_needed")?.files ?? 0;
   const arrIssues = arr?.instances.reduce((n, i) => n + i.queue_issues.filter((issue) => issue.kind === "download").length, 0) ?? 0;
   const queueCounts: NavCount[] = [];
   if (queue?.length) queueCounts.push({ count: queue.length, label: t("layout.count.in_queue", { count: queue.length }) });

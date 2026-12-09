@@ -580,6 +580,17 @@
       "suspect": "About suspect",
       "unchecked": "About unchecked"
     },
+    "adhoc": {
+      "description": "Streamed straight from Usenet and never imported, so no health state counts them and no library listing shows them.",
+      "open_one": "{{count, number}} playing now",
+      "open_other": "{{count, number}} playing now",
+      "recent_one": "{{count, number}} finished",
+      "recent_other": "{{count, number}} finished",
+      "served": "{{size}} served",
+      "stalled_one": "{{count, number}} stalled for {{seconds}} s",
+      "stalled_other": "{{count, number}} stalled for {{seconds}} s",
+      "title": "Direct play"
+    },
     "attention": {
       "count_one": "{{count, number}} file",
       "count_other": "{{count, number}} files",

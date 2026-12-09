@@ -1507,7 +1507,7 @@ impl Vfs {
         };
         let session =
             self.sessions
-                .start(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
+                .start_adhoc(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
         // A fresh fence version keeps the reader a `LiveReader` so a mid-stream release
         // failover (#61) can swap it; nothing ever publishes on an adhoc item's fence.
         let item_id = item.id;

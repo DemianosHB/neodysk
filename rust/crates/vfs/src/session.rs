@@ -95,6 +95,9 @@ pub struct Session {
     pub opened_at: SystemTime,
     pub size: u64,
     pub trace: Option<Arc<Trace>>,
+    /// Opened by [`Vfs::open_adhoc`](crate::Vfs::open_adhoc): a file streamed straight
+    /// from its NZB, never imported, so no listing and no health check covers it (#519).
+    adhoc: bool,
     served: AtomicU64,
     pos: AtomicU64,
     /// Nanoseconds the first read that returned bytes waited in the stream: from its
@@ -141,6 +144,11 @@ pub struct PendingRead {
 }
 
 impl Session {
+    /// Whether this read streams a file that is not in the tree (#519).
+    pub fn is_adhoc(&self) -> bool {
+        self.adhoc
+    }
+
     /// Bytes returned to the reader.
     pub fn served(&self) -> u64 {
         self.served.load(Ordering::Relaxed)
@@ -649,10 +657,21 @@ impl Sessions {
     /// finished list the way [`take_ended`](Self::take_ended) does.
     pub fn list(&self) -> Vec<Arc<Session>> {
         let inner = self.lock();
-        let mut all: Vec<_> = inner.open.iter().chain(&inner.ended).cloned().collect();
-        drop(inner);
-        all.sort_by_key(|s| std::cmp::Reverse(s.id));
-        all
+        newest(inner.open.iter().chain(&inner.ended))
+    }
+
+    /// Direct-play reads — open ones and recently finished ones, newest first. They
+    /// stream files that were never imported, so this is the only place they are listed
+    /// besides [`list`](Self::list) (#519).
+    pub fn adhoc(&self) -> Vec<Arc<Session>> {
+        let inner = self.lock();
+        newest(
+            inner
+                .open
+                .iter()
+                .chain(&inner.ended)
+                .filter(|s| s.is_adhoc()),
+        )
     }
 
     /// Finds a read by id among open, traced-finished and recently finished reads.
@@ -674,6 +693,29 @@ impl Sessions {
         size: u64,
         origin: Origin,
     ) -> Guard {
+        self.start_inner(item, path, size, origin, false)
+    }
+
+    /// Like [`start`](Self::start), for a file that is not in the tree: its read is marked
+    /// [`adhoc`](Session::is_adhoc) so the health summary can report it (#519).
+    pub(crate) fn start_adhoc(
+        self: &Arc<Self>,
+        item: ItemId,
+        path: String,
+        size: u64,
+        origin: Origin,
+    ) -> Guard {
+        self.start_inner(item, path, size, origin, true)
+    }
+
+    fn start_inner(
+        self: &Arc<Self>,
+        item: ItemId,
+        path: String,
+        size: u64,
+        origin: Origin,
+        adhoc: bool,
+    ) -> Guard {
         let trace = self.tracing().map(|t| Arc::new(Trace::new(t.capacity)));
         if let Some(trace) = &trace {
             trace.record(Event::Open { size });
@@ -688,6 +730,7 @@ impl Sessions {
             opened_at: SystemTime::now(),
             size,
             trace,
+            adhoc,
             served: AtomicU64::new(0),
             pos: AtomicU64::new(0),
             first_byte_ns: AtomicU64::new(u64::MAX),
@@ -712,6 +755,13 @@ impl Sessions {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// `reads` newest first.
+fn newest<'a>(reads: impl Iterator<Item = &'a Arc<Session>>) -> Vec<Arc<Session>> {
+    let mut all: Vec<_> = reads.cloned().collect();
+    all.sort_by_key(|s| std::cmp::Reverse(s.id));
+    all
 }
 
 /// Keeps a session listed as open until dropped.
@@ -1088,5 +1138,34 @@ mod tests {
         drop(fresh);
         drop(stuck);
         assert!(sessions.pending_ops().is_empty());
+    }
+
+    #[test]
+    fn direct_play_reads_are_adhoc_and_library_reads_are_not() {
+        let sessions = Arc::new(Sessions::default());
+        let origin = Origin {
+            delivery: Delivery::Play,
+            client: "player".into(),
+            player: None,
+        };
+        let library = sessions.start(
+            ItemId::new(),
+            "/content/movies/a/a.mkv".into(),
+            8,
+            origin.clone(),
+        );
+        let open = sessions.start_adhoc(ItemId::new(), "/adhoc/a.mkv".into(), 8, origin.clone());
+        let open_id = open.session.id;
+        let finished = sessions.start_adhoc(ItemId::new(), "/adhoc/b.mkv".into(), 8, origin);
+        let finished_id = finished.session.id;
+        drop(finished);
+
+        // Adhoc reads come newest first, finished ones included; the library read stays out.
+        let adhoc = sessions.adhoc();
+        let ids: Vec<u64> = adhoc.iter().map(|s| s.id).collect();
+        assert_eq!(ids, [finished_id, open_id]);
+        assert!(adhoc.iter().all(|s| s.is_adhoc()));
+        assert_eq!(sessions.list().len(), 3, "the library read is still a read");
+        drop(library);
     }
 }

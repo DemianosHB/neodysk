@@ -1422,22 +1422,71 @@ pub struct StateCount {
     files: u64,
 }
 
-/// Files per health state; states without files are left out.
+/// What the library-wide health view covers: files per health state, and the direct-play
+/// reads, which are streamed and never imported, so no health check reaches them (#519).
+#[derive(Serialize, ToSchema)]
+pub struct HealthSummary {
+    /// Files per health state; states without files are left out.
+    states: Vec<StateCount>,
+    adhoc: AdhocSummary,
+}
+
+/// Direct-play reads and what they did. They have no health check, so their stream is all
+/// the summary can report: how much they served, and whether they stalled (#519).
+#[derive(Serialize, ToSchema)]
+pub struct AdhocSummary {
+    /// Reads open now.
+    open: u64,
+    /// Reads that ended and are still kept for inspection.
+    recent: u64,
+    /// Bytes these reads served to players.
+    served_bytes: u64,
+    /// Reads that stalled at least once: a wait for data of a second or more.
+    stalled: u64,
+    /// Stall time of those reads, summed.
+    stall_ms: u64,
+    /// The newest reads, newest first; the counts above cover every kept read.
+    reads: Vec<SessionView>,
+}
+
+/// Direct-play reads listed in the health summary.
+const MAX_ADHOC_READS: usize = 20;
+
+/// Files per health state, plus the direct-play reads the state counts cannot see.
 #[utoipa::path(get, path = "/api/v1/health/summary", tag = "health",
-    responses((status = 200, body = [StateCount])))]
-async fn get_health_summary(
-    State(admin): State<Arc<Admin>>,
-) -> Result<Json<Vec<StateCount>>, Fail> {
+    responses((status = 200, body = HealthSummary)))]
+async fn get_health_summary(State(admin): State<Arc<Admin>>) -> Result<Json<HealthSummary>, Fail> {
     let summary = admin.queue.db().health_summary().await?;
-    Ok(Json(
-        summary
+    Ok(Json(HealthSummary {
+        states: summary
             .into_iter()
             .map(|(state, files)| StateCount {
                 state: state.into(),
                 files,
             })
             .collect(),
-    ))
+        adhoc: adhoc_summary(&admin.vfs.sessions().adhoc()),
+    }))
+}
+
+fn adhoc_summary(reads: &[Arc<Session>]) -> AdhocSummary {
+    let now = Instant::now();
+    let n = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+    let open = reads.iter().filter(|s| s.closed_at().is_none()).count();
+    let stalled = reads.iter().filter(|s| s.stalls().0 > 0).count();
+    let stall: Duration = reads.iter().map(|s| s.stalls().1).sum();
+    AdhocSummary {
+        open: n(open),
+        recent: n(reads.len() - open),
+        served_bytes: reads.iter().map(|s| s.served()).sum(),
+        stalled: n(stalled),
+        stall_ms: u64::try_from(stall.as_millis()).unwrap_or(u64::MAX),
+        reads: reads
+            .iter()
+            .take(MAX_ADHOC_READS)
+            .map(|s| session_view(s, now))
+            .collect(),
+    }
 }
 
 #[derive(Serialize, ToSchema)]
@@ -2408,6 +2457,13 @@ struct SessionsQuery {
     player: Option<String>,
 }
 
+fn session_view(session: &Session, now: Instant) -> SessionView {
+    SessionView {
+        read: read_view(session, now),
+        summary: session.trace.as_ref().map(|t| t.summary()),
+    }
+}
+
 /// At most this many sessions are listed.
 const MAX_SESSIONS: usize = 500;
 
@@ -2427,10 +2483,7 @@ async fn get_sessions(
             .iter()
             .filter(|s| query.player.is_none() || s.player == query.player)
             .take(MAX_SESSIONS)
-            .map(|s| SessionView {
-                read: read_view(s, now),
-                summary: s.trace.as_ref().map(|t| t.summary()),
-            })
+            .map(|s| session_view(s, now))
             .collect(),
     )
 }
@@ -2681,4 +2734,100 @@ fn trace_coverage(session: &Session, dropped: u64) -> Vec<&'static str> {
         notes.push("The read is still open: totals run to the export, not to the end.");
     }
     notes
+}
+
+#[cfg(test)]
+mod tests {
+    use infinidysk_core::{FileMeta, ItemId, NzbFile, Segment, Segments};
+    use infinidysk_db::Db;
+    use infinidysk_nntp::Client;
+    use infinidysk_stream::Budget;
+    use infinidysk_vfs::Origin;
+
+    use super::*;
+
+    /// A vfs over a fresh database and no provider: the opens below list their reads but
+    /// never ask a provider for a byte.
+    async fn vfs() -> Vfs {
+        let path = std::env::temp_dir().join(format!("infinidysk-admin-{}.sqlite", ItemId::new()));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .expect("database");
+        Vfs::new(
+            db,
+            Arc::new(Client::new([])),
+            Budget::new(1 << 20),
+            1 << 20,
+            "/mnt/dysk/",
+        )
+    }
+
+    /// One streamable file: an 8-byte video in a single article.
+    fn meta() -> FileMeta {
+        FileMeta::Nzb(NzbFile {
+            segments: Segments {
+                items: vec![Segment {
+                    id: "adhoc@loopback".to_owned(),
+                    size: 8,
+                    fallbacks: Vec::new(),
+                }],
+                sizes_trusted: true,
+                ..Segments::default()
+            },
+            proof: None,
+        })
+    }
+
+    fn play_origin() -> Origin {
+        Origin {
+            delivery: Delivery::Play,
+            client: "player".into(),
+            player: None,
+        }
+    }
+
+    /// The health summary reports direct-play reads, which no state count can see, and
+    /// keeps counting a read after it ends (#519).
+    #[tokio::test]
+    async fn the_adhoc_section_reports_open_and_finished_direct_play_reads() {
+        let vfs = vfs().await;
+        let running = vfs
+            .open_adhoc(&meta(), "running.mkv", play_origin(), None)
+            .expect("open");
+        let ended = vfs
+            .open_adhoc(&meta(), "ended.mkv", play_origin(), None)
+            .expect("open");
+        drop(ended);
+
+        let summary = adhoc_summary(&vfs.sessions().adhoc());
+        assert_eq!((summary.open, summary.recent), (1, 1));
+        assert_eq!(summary.served_bytes, 0);
+        assert_eq!(summary.stalled, 0);
+        let paths: Vec<&str> = summary.reads.iter().map(|r| r.read.path.as_str()).collect();
+        assert_eq!(paths, ["/adhoc/ended.mkv", "/adhoc/running.mkv"]);
+        drop(running);
+    }
+
+    /// The counts cover every kept read; the list is capped, newest first.
+    #[tokio::test]
+    async fn the_adhoc_section_lists_the_newest_reads_only() {
+        let vfs = vfs().await;
+        let mut handles = Vec::new();
+        for i in 0..MAX_ADHOC_READS + 3 {
+            let name = format!("{i}.mkv");
+            handles.push(
+                vfs.open_adhoc(&meta(), &name, play_origin(), None)
+                    .expect("open"),
+            );
+        }
+
+        let summary = adhoc_summary(&vfs.sessions().adhoc());
+        assert_eq!(summary.open, u64::try_from(MAX_ADHOC_READS + 3).unwrap());
+        assert_eq!(summary.reads.len(), MAX_ADHOC_READS);
+        assert_eq!(
+            summary.reads[0].read.path,
+            format!("/adhoc/{}.mkv", MAX_ADHOC_READS + 2)
+        );
+        drop(handles);
+    }
 }

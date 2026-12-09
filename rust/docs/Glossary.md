@@ -19,7 +19,7 @@ Plain-language definitions of the terms used across this wiki and the neodysk UI
 | **PAR2** | Repair data posted alongside a release. neodysk can use it to fix damaged segments while streaming or via health checks. |
 | **Preflight** | A fork feature that verifies search candidates in the background by probing sample articles, so dead releases are skipped before playback. |
 | **yEnc** | The encoding used for most Usenet articles; neodysk decodes it on the fly. |
-| **Health check** | A periodic verification that a library file's articles are still available and intact; broken files get repaired or replaced. |
+| **Health check** | A periodic verification that a library file's articles are still available and intact; broken files get repaired or replaced. It covers library files only: a direct-play stream is never imported, so the Health page reports its reads separately ([Direct play and failover](Direct-play-and-failover) → Health and visibility). |
 | **Watchtower** | The fork's automatic grabber: a wanted list of movies and series, fed by list sources, that searches, verifies and grabs the best release for each item. |
 | **Watchdog** | The log of every play attempt and its outcome (Watchdog page); the server-side counterpart of a player's diagnostics. |
 | **Warden** | The fork's dead-release list: releases known to be incomplete are hidden from search results. Can be shared from remote sources. |

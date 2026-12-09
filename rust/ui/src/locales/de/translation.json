@@ -604,6 +604,17 @@
       "suspect": "Info zu „Verdächtig“",
       "unchecked": "Info zu „Ungeprüft“"
     },
+    "adhoc": {
+      "description": "Direkt aus Usenet gestreamt und nie importiert, deshalb zählt kein Integritätsstatus sie und keine Bibliotheksliste zeigt sie.",
+      "open_one": "{{count, number}} läuft gerade",
+      "open_other": "{{count, number}} laufen gerade",
+      "recent_one": "{{count, number}} beendet",
+      "recent_other": "{{count, number}} beendet",
+      "served": "{{size}} ausgeliefert",
+      "stalled_one": "{{count, number}} mit {{seconds}} s Wartezeit",
+      "stalled_other": "{{count, number}} mit {{seconds}} s Wartezeit",
+      "title": "Direktwiedergabe"
+    },
     "attention": {
       "count_one": "{{count, number}} Datei",
       "count_other": "{{count, number}} Dateien",

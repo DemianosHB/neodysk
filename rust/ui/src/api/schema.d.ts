@@ -874,7 +874,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Files per health state; states without files are left out. */
+        /** Files per health state, plus the direct-play reads the state counts cannot see. */
         get: operations["get_health_summary"];
         put?: never;
         post?: never;
@@ -2095,6 +2095,39 @@ export interface components {
             /** @description Files not attempted because a write failed; send them again to retry. */
             unfinished: string[];
         };
+        /**
+         * @description Direct-play reads and what they did. They have no health check, so their stream is all
+         *     the summary can report: how much they served, and whether they stalled (#519).
+         */
+        AdhocSummary: {
+            /**
+             * Format: int64
+             * @description Reads open now.
+             */
+            open: number;
+            /** @description The newest reads, newest first; the counts above cover every kept read. */
+            reads: components["schemas"]["SessionView"][];
+            /**
+             * Format: int64
+             * @description Reads that ended and are still kept for inspection.
+             */
+            recent: number;
+            /**
+             * Format: int64
+             * @description Bytes these reads served to players.
+             */
+            served_bytes: number;
+            /**
+             * Format: int64
+             * @description Stall time of those reads, summed.
+             */
+            stall_ms: number;
+            /**
+             * Format: int64
+             * @description Reads that stalled at least once: a wait for data of a second or more.
+             */
+            stalled: number;
+        };
         /** @enum {string} */
         AnalysisOutcome: "discovered" | "no_streams" | "unsupported" | "inconclusive";
         /** @description Every API error body. */
@@ -2978,6 +3011,15 @@ export interface components {
         HealthHistoryEntry: components["schemas"]["HealthCheckView"] & {
             /** @description The checked file is still in the library. */
             in_library: boolean;
+        };
+        /**
+         * @description What the library-wide health view covers: files per health state, and the direct-play
+         *     reads, which are streamed and never imported, so no health check reaches them (#519).
+         */
+        HealthSummary: {
+            adhoc: components["schemas"]["AdhocSummary"];
+            /** @description Files per health state; states without files are left out. */
+            states: components["schemas"]["StateCount"][];
         };
         HeldFile: {
             /** Format: int64 */
@@ -8614,7 +8656,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["StateCount"][];
+                    "application/json": components["schemas"]["HealthSummary"];
                 };
             };
         };
