@@ -3139,7 +3139,10 @@ async fn an_inspection_says_what_a_password_opened() {
     assert_eq!(member(&right), data_bin);
 
     // Without a password the headers still list the member.
-    for (password, message) in [(None, "has no password"), (Some("nope"), "wrong archive")] {
+    for (password, message) in [
+        (None, "no password could be resolved"),
+        (Some("nope"), "wrong archive"),
+    ] {
         let locked = inspect_fixtures(&volumes, password).await;
         let set = &locked.archives[0];
         assert_eq!(
