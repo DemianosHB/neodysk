@@ -1026,6 +1026,125 @@ async fn patch_settings_applies_changes_and_refuses_a_stale_revision() {
     server.await.unwrap().unwrap();
 }
 
+/// The recommendations endpoint reports the seeded config, and applying one is a
+/// deliberate revision-checked `PATCH`; a stale revision is refused and nothing flips
+/// by itself.
+#[tokio::test]
+async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_patch() {
+    let (addr, cancel, server, _) = start().await;
+
+    let get_view = async || {
+        let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let get_recs = async || {
+        let (code, body) = send(
+            addr,
+            &admin_request("GET", "/api/v1/settings/recommendations", ""),
+        )
+        .await;
+        assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let rule_ids = |recs: &Value| -> Vec<String> {
+        recs.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // A fresh install flags only the recommended-but-off toggle; nothing auto-flips.
+    let recs = get_recs().await;
+    assert_eq!(rule_ids(&recs), ["arr.remove_unimportable.off"]);
+
+    // Seed a provider far above the default connection count.
+    let mut view = get_view().await;
+    let mut settings = view["settings"].take();
+    settings["providers"] = json!([{
+        "id": ItemId::new().to_string(),
+        "name": "fast",
+        "hostname": "news.example.com",
+        "port": 563,
+        "tls": true,
+        "username": "u",
+        "password": "p",
+        "max_connections": 100,
+        "pipeline_depth": 4,
+        "priority": 0,
+        "enabled": true,
+    }]);
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+
+    // The analyzer now reports the provider and the missing global cap, with the exact
+    // changes to apply; secrets stay masked inside them.
+    let recs = get_recs().await;
+    let ids = rule_ids(&recs);
+    assert!(
+        ids.contains(&"provider.max_connections.high".to_owned()),
+        "{ids:?}"
+    );
+    assert!(
+        ids.contains(&"network.max_connections.unset".to_owned()),
+        "{ids:?}"
+    );
+    let rec = recs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "provider.max_connections.high")
+        .unwrap()
+        .clone();
+    assert_eq!(rec["severity"], "warning");
+    assert_eq!(rec["params"]["connections"], json!(100));
+    assert_eq!(rec["changes"]["providers"][0]["max_connections"], json!(10));
+    assert_eq!(
+        rec["changes"]["providers"][0]["password"],
+        json!("********")
+    );
+
+    // Applying is a deliberate PATCH at the current revision.
+    view = get_view().await;
+    let revision = view["revision"].as_str().unwrap().to_owned();
+    let patch = admin_request(
+        "PATCH",
+        "/api/v1/settings",
+        &json!({ "revision": revision, "changes": rec["changes"] }).to_string(),
+    );
+    let (code, body) = send(addr, &patch).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let patched: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        patched["settings"]["providers"][0]["max_connections"],
+        json!(10)
+    );
+    assert_ne!(patched["revision"].as_str().unwrap(), revision);
+
+    // The applied rule is gone from the report.
+    let recs = get_recs().await;
+    assert!(!rule_ids(&recs).contains(&"provider.max_connections.high".to_owned()));
+
+    // A stale revision is refused with 409 and changes nothing.
+    let stale = admin_request(
+        "PATCH",
+        "/api/v1/settings",
+        &json!({ "revision": revision, "changes": rec["changes"] }).to_string(),
+    );
+    let (code, _) = send(addr, &stale).await;
+    assert_eq!(code, "HTTP/1.1 409 Conflict");
+    assert_eq!(get_view().await["revision"], patched["revision"]);
+
+    // The spec lists the endpoint.
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/openapi.json", "")).await;
+    let spec: Value = serde_json::from_str(&body).unwrap();
+    assert!(spec["paths"]["/api/v1/settings/recommendations"]["get"].is_object());
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn support_pack_holds_diagnostics_without_secrets() {
     use std::io::Read as _;
