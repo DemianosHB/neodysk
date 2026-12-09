@@ -55,6 +55,7 @@ use crate::upgrade;
 
 mod docs;
 mod inspect;
+mod preview;
 mod support;
 
 const DEFAULT_PAGE: usize = 500;
@@ -124,6 +125,7 @@ pub struct Admin {
         delete_queue_job,
         get_queue_nzb,
         inspect::post_nzb_inspect,
+        preview::post_nzb_preview,
         get_history,
         delete_history_job,
         get_history_nzb,
@@ -311,6 +313,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/nzb/inspect",
             post(inspect::post_nzb_inspect).layer(DefaultBodyLimit::max(sab::MAX_NZB)),
+        )
+        .route(
+            "/api/v1/nzb/preview",
+            post(preview::post_nzb_preview).layer(DefaultBodyLimit::max(sab::MAX_NZB)),
         )
         .route("/api/v1/history", get(get_history))
         .route("/api/v1/history/{id}", delete(delete_history_job))
