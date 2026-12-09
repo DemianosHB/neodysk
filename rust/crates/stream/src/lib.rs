@@ -1792,8 +1792,8 @@ fn segment_id(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
 }
 
-/// A failure another request may not repeat: a dropped or stalled connection, or no
-/// provider free in time.
+/// A failure another request may not repeat: a dropped or stalled connection, no
+/// provider free in time, or every provider over its download quota.
 fn is_transient(error: &io::Error) -> bool {
     error
         .get_ref()
@@ -1801,7 +1801,11 @@ fn is_transient(error: &io::Error) -> bool {
         .is_some_and(|error| {
             matches!(
                 **error,
-                Error::Closed | Error::Io(_) | Error::Timeout | Error::Unavailable
+                Error::Closed
+                    | Error::Io(_)
+                    | Error::Timeout
+                    | Error::Unavailable
+                    | Error::QuotaExhausted
             )
         })
 }
@@ -2211,6 +2215,14 @@ fn resized(data: &[u8], size: usize) -> Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spent_quota_is_transient_but_a_missing_article_is_not() {
+        let wrap = |error: Error| io::Error::other(Arc::new(error));
+        assert!(is_transient(&wrap(Error::QuotaExhausted)));
+        assert!(is_transient(&wrap(Error::Unavailable)));
+        assert!(!is_transient(&wrap(Error::NotFound)));
+    }
 
     #[test]
     fn read_ahead_repair_widens_window_by_measured_rate_capped_by_budget() {

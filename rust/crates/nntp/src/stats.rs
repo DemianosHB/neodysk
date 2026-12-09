@@ -292,6 +292,7 @@ pub(crate) const fn outcome(error: &Error) -> Outcome {
         Error::Yenc(_) | Error::CrcMismatch { .. } | Error::TooLarge => Reason::Corrupt,
         Error::Placement(_) => Reason::Placement,
         Error::Unavailable
+        | Error::QuotaExhausted
         | Error::InvalidArgument(_)
         | Error::Repair(_)
         | Error::DamagedRepair(_) => Reason::Other,
