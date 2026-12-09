@@ -1873,6 +1873,79 @@ async fn play_streams_an_encrypted_header_archive_unlocked_by_nzb_metadata() {
     );
 }
 
+/// A packed release whose NZB also lists the sample the packer left outside the archive:
+/// the sample is the only video-named file, but it is a small part of the release next to
+/// the volumes, so direct play inspects the archive and streams the member (#526).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_streams_the_packed_member_and_not_the_sample_beside_it() {
+    const ARTICLE: usize = 700;
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(44, 4, ARTICLE).data);
+    let vols = rar5_set("release-name.mkv", &data, 2);
+    let sample_data = vec![9u8; 300];
+    let sample = post("sample", "sample.mkv", &sample_data, ARTICLE);
+    let mut articles = sample.clone();
+    let mut files: Vec<(String, Vec<Article>, usize)> = vec![(
+        "release-name-sample.mkv yEnc".to_owned(),
+        sample,
+        sample_data.len(),
+    )];
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("vol{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt558",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        r.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &data.len().to_string(),
+        "the release member was streamed, not the sample beside it"
+    );
+    assert_eq!(r.body, data, "streamed member bytes differ");
+}
+
 /// A repeat click on an archive release whose inspection found nothing streamable skips
 /// the re-inspection: the first click's verdict is negative-cached under the candidate's
 /// NZB URL, so the second click inspects nothing and falls straight back to the queue
