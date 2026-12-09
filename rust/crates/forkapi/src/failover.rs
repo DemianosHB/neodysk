@@ -22,7 +22,6 @@ use infinidysk_core::ItemId;
 use infinidysk_db::watchdog::WatchdogOutcome;
 use infinidysk_db::{Db, now_ms, repair::Owner};
 use infinidysk_vfs::{Sessions, Vfs};
-use tokio_util::sync::CancellationToken;
 
 use crate::play::{self, Play};
 
@@ -173,25 +172,26 @@ impl Failover {
     /// longer than `window`, stall the release the stream currently serves
     /// (`grab.stall-failover-*`). Watched per session, not per item id, so a mid-stream
     /// swap re-arms the watch on the swapped-to release and a second stall fails over
-    /// again (#382). The watch ends when `budget_ct` cancels or the session closes, even
-    /// when the idle reaper is off (#305, #383).
+    /// again (#382). The watch ends with the session, which is the response body's
+    /// lifetime: a stream that plays for an hour is watched for an hour (#526).
+    ///
+    /// It used to end with the play budget token too, to keep a session nobody reads from
+    /// leaking a task (#305, #383). That bound is `play.total_budget_seconds`, 30 s by
+    /// default, so it disarmed the watch for all but the first half minute of playback.
+    /// A body nobody polls is the idle guard's job (`webdav.idle_timeout_seconds`, which
+    /// logs when it fires); with reaping off, the open session is the leak, and this loop
+    /// costs one atomic read per poll.
     pub fn watch_session(
         self: &Arc<Self>,
         sessions: Arc<Sessions>,
         session_id: u64,
         stream: ItemId,
         window: Duration,
-        budget_ct: CancellationToken,
     ) -> tokio::task::JoinHandle<()> {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             loop {
-                tokio::select! {
-                    // The watch must not outlive the play budget, even when the idle
-                    // reaper is off and the session stays open.
-                    () = budget_ct.cancelled() => return,
-                    () = tokio::time::sleep(POLL_INTERVAL) => {}
-                }
+                tokio::time::sleep(POLL_INTERVAL).await;
                 let Some(session) = sessions.open().into_iter().find(|s| s.id == session_id) else {
                     return;
                 };
