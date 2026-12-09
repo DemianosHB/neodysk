@@ -1530,10 +1530,141 @@ fn rar5_set(name: &str, data: &[u8], vols: usize) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// One RAR5 volume whose headers are AES-256 encrypted with `password`: the archive
+/// encryption header stays plaintext, every header after it is CBC-encrypted behind its
+/// own IV, and the stored member data stays plaintext. The layout mirrors `rar5_volume`.
+fn rar5_encrypted_volume(number: u32, last: bool, chunks: &[RarChunk], password: &str) -> Vec<u8> {
+    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
+    use infinidysk_archive::crypt::{Kdf, Key};
+
+    const SALT: [u8; 16] = [0x5a; 16];
+    const LG2: u8 = 4;
+
+    fn block(fields: &[u8]) -> Vec<u8> {
+        let mut header = Vec::new();
+        vint(u64::try_from(fields.len()).unwrap(), &mut header);
+        header.extend_from_slice(fields);
+        let mut out = simd_yenc::crc32(0, &header).to_le_bytes().to_vec();
+        out.extend(header);
+        out
+    }
+    let Key::Aes256(key) = Kdf::Rar5 {
+        salt: SALT,
+        lg2: LG2,
+        check: None,
+    }
+    .derive(password)
+    .unwrap()
+    .key
+    else {
+        panic!("RAR5 header keys are AES-256")
+    };
+    let cipher = aes::Aes256::new(&Array(key));
+    let seal = |plain: &[u8], iv: [u8; 16]| {
+        let mut buf = plain.to_vec();
+        buf.resize(plain.len().next_multiple_of(16), 0);
+        let mut prev = iv;
+        for chunk in buf.chunks_mut(16) {
+            for (x, p) in chunk.iter_mut().zip(prev) {
+                *x ^= p;
+            }
+            let b: &mut Array<u8, aes::cipher::consts::U16> = chunk.try_into().unwrap();
+            cipher.encrypt_block(b);
+            prev.copy_from_slice(chunk);
+        }
+        let mut out = iv.to_vec();
+        out.extend(buf);
+        out
+    };
+
+    let mut out = b"Rar!\x1a\x07\x01\x00".to_vec();
+    let mut encryption = Vec::new();
+    vint(4, &mut encryption);
+    vint(0, &mut encryption);
+    vint(0, &mut encryption);
+    vint(0, &mut encryption);
+    encryption.push(LG2);
+    encryption.extend_from_slice(&SALT);
+    out.extend(block(&encryption));
+
+    let mut main = Vec::new();
+    vint(1, &mut main);
+    vint(0, &mut main);
+    if number == 0 {
+        vint(0x1, &mut main);
+    } else {
+        vint(0x3, &mut main);
+        vint(u64::from(number), &mut main);
+    }
+    let mut parts: Vec<(Vec<u8>, Option<&[u8]>)> = vec![(block(&main), None)];
+    for c in chunks {
+        let mut f = Vec::new();
+        vint(2, &mut f);
+        vint(
+            0x2 | u64::from(c.split_before) << 3 | u64::from(c.split_after) << 4,
+            &mut f,
+        );
+        vint(u64::try_from(c.data.len()).unwrap(), &mut f);
+        vint(0, &mut f);
+        vint(c.total, &mut f);
+        for _ in 0..3 {
+            vint(0, &mut f);
+        }
+        vint(u64::try_from(c.name.len()).unwrap(), &mut f);
+        f.extend_from_slice(c.name.as_bytes());
+        parts.push((block(&f), Some(c.data)));
+    }
+    let mut end = Vec::new();
+    vint(5, &mut end);
+    vint(0, &mut end);
+    vint(u64::from(!last), &mut end);
+    parts.push((block(&end), None));
+
+    for (i, (plain, data)) in parts.iter().enumerate() {
+        let mut iv = [0x40u8; 16];
+        iv[0] += u8::try_from(i).unwrap();
+        out.extend(seal(plain, iv));
+        if let Some(data) = data {
+            out.extend_from_slice(data);
+        }
+    }
+    out
+}
+
+/// `name` split evenly over `vols` RAR5 volumes with encrypted headers.
+fn rar5_encrypted_set(name: &str, data: &[u8], vols: usize, password: &str) -> Vec<Vec<u8>> {
+    let parts: Vec<&[u8]> = data.chunks(data.len().div_ceil(vols)).collect();
+    let n = parts.len();
+    (0..n)
+        .map(|i| {
+            let chunk = RarChunk {
+                name,
+                total: u64::try_from(data.len()).unwrap(),
+                data: parts[i],
+                split_before: i > 0,
+                split_after: i + 1 < n,
+            };
+            rar5_encrypted_volume(u32::try_from(i).unwrap(), i + 1 == n, &[chunk], password)
+        })
+        .collect()
+}
+
 /// One NZB `<file>` per `(subject, articles, article size, file length)`.
 fn nzb_xml_multi(files: &[(&str, &[Article], usize, usize)]) -> String {
+    nzb_xml_multi_meta(files, &[])
+}
+
+/// As [`nzb_xml_multi`], with the `(type, value)` pairs as `<head><meta>` entries.
+fn nzb_xml_multi_meta(files: &[(&str, &[Article], usize, usize)], meta: &[(&str, &str)]) -> String {
     use std::fmt::Write as _;
     let mut xml = String::from("<?xml version=\"1.0\"?>\n<nzb>\n");
+    if !meta.is_empty() {
+        xml.push_str("<head>\n");
+        for (kind, value) in meta {
+            writeln!(xml, "<meta type=\"{kind}\">{value}</meta>").unwrap();
+        }
+        xml.push_str("</head>\n");
+    }
     for &(subject, articles, article_size, len) in files {
         write!(
             xml,
@@ -1624,6 +1755,117 @@ async fn play_streams_stored_rar_member_on_demand() {
         &data.len().to_string()
     );
     assert_eq!(r.body, data, "streamed member bytes differ");
+}
+
+/// Direct play opens an encrypted-header archive the same way the queue's import path
+/// does: the password may come from the NZB's own `<head><meta type="password">`, not
+/// only from the `{{password}}` convention in the candidate's NZB file name (#517).
+/// Without any password the headers stay encrypted, no member is visible, and the click
+/// still falls back to the queue path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_streams_an_encrypted_header_archive_unlocked_by_nzb_metadata() {
+    const ARTICLE: usize = 700;
+    const PASSWORD: &str = "s3cret";
+    // EBML magic so the import's readiness check accepts the member as a matroska file.
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(46, 4, ARTICLE).data);
+    let vols = rar5_encrypted_set("release-name.mkv", &data, 2, PASSWORD);
+    let mut articles = Vec::new();
+    let mut posted_files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("enc{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        posted_files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let files: Vec<_> = posted_files
+        .iter()
+        .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+        .collect();
+    let server = LoopbackServer::start(articles).await.unwrap();
+    // Two NZBs for the same posted volumes: one carries the password in its metadata, the
+    // other carries none anywhere.
+    let unlocked = nzb_xml_multi_meta(&files, &[("password", PASSWORD)]);
+    let (unlocked_addr, _t) = http_server(200, Box::leak(unlocked.into_boxed_str())).await;
+    let locked = nzb_xml_multi(&files);
+    let (locked_addr, _t) = http_server(200, Box::leak(locked.into_boxed_str())).await;
+    let (app, play, _db, _cache, _negative) = build_app_with_preflight(
+        &format!("http://{unlocked_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "3"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let size = i64::try_from(data.len()).unwrap();
+    let unlocked_tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{unlocked_addr}/rel.nzb"),
+            size,
+        )],
+        "movie",
+        "tok",
+        "tt561",
+        Timestamp::now(),
+    );
+    let locked_tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{locked_addr}/rel.nzb"),
+            size,
+        )],
+        "movie",
+        "tok",
+        "tt562",
+        Timestamp::now(),
+    );
+
+    // The metadata password opens the headers, so the member is visible and streams.
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", unlocked_tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        r.headers.get(header::CONTENT_TYPE).unwrap(),
+        "video/x-matroska"
+    );
+    assert_eq!(
+        r.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &data.len().to_string()
+    );
+    assert_eq!(r.body, data, "streamed member bytes differ");
+
+    // No password anywhere leaves the headers encrypted: the inspection sees no video
+    // member, falls back to the queue path, and the click streams nothing.
+    let inspected = server.body_commands();
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", locked_tokens[0]),
+        &[],
+    )
+    .await;
+    assert_ne!(r.code, StatusCode::FOUND, "must not redirect to /view");
+    assert!(r.body.is_empty(), "{}", r.text());
+    assert!(
+        server.body_commands() > inspected,
+        "the archive was inspected without a password"
+    );
 }
 
 /// A repeat click on an archive release whose inspection found nothing streamable skips

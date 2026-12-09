@@ -58,7 +58,9 @@ zip.workspace = true
 infinidysk-mount.workspace = true
 
 [dev-dependencies]
+aes.workspace = true
 bzip2.workspace = true
+infinidysk-archive.workspace = true
 infinidysk-par2.workspace = true
 infinidysk-profiles.workspace = true
 simd-yenc.workspace = true

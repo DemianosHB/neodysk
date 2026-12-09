@@ -26,6 +26,8 @@ The container needs `/dev/fuse`, `SYS_ADMIN`, `apparmor:unconfined`, and `/mnt` 
 
 These only apply to **encrypted** members, members that are compressed or encrypted on top of an encrypted archive member, and unsupported archive types (solid/LZMA1 7z folders, split ZIPs). Stored, deflate (ZIP), LZMA2 (7z) and packed RAR4/RAR5 members all stream on demand (`archives.stream_compressed`, default on), and so does a stored archive that sits inside an encrypted archive member.
 
+A password-protected release opens when the NZB name carries the `{{password}}` or the NZB itself carries a `<meta type="password">`; direct play and the queue import read both, the name first. With neither, direct play falls back to the queue path and the import fails with "no password could be resolved" — that is the release's missing password, not a defect.
+
 ### Playback stalls
 
 Check the Traces page for where the read stalled, the provider priority levels, and the read-ahead/PAR2 experiment settings. Two numbers there separate a slow article from a provider splitting its bandwidth: **Body throughput** is each article's own speed (bytes over the time from the reply to the last byte, however many seconds that took), **Bodies at once** is the most articles one provider delivered at the same time. A low body throughput with a single body at once is a slow provider or article; a moderate one with several bodies at once means the connections shared one provider's bandwidth. Health checks and PAR2 repair fix damaged files over time; **Repair via Arr** comes before PAR2.
