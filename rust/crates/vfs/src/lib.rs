@@ -3,13 +3,15 @@
 //! - `/content/<category>/<job>/…`: imported files.
 //! - `/.ids/a/b/c/d/e/<id>`: every file by id, sharded by the id's first five hex digits.
 //! - `/completed-symlinks/<category>/<job>/…`: completed downloads, each file a link to
-//!   its `/.ids` path under the mount directory.
+//!   its `/.ids` path under the mount directory; a season pack's episodes also show under
+//!   `<series>/Season NN` with their `SxxExx` names (`imports.season_pack_split`).
 //! - `/nzbs/<category>/<file>`: queued NZBs.
 //! - `/README`.
 
 mod fence;
 mod hide;
 mod live;
+mod pack;
 pub mod rar;
 mod reader;
 mod scope;
@@ -137,6 +139,19 @@ pub enum Node {
         item: Item,
         target: String,
     },
+    /// A folder the season-pack split makes under `/completed-symlinks/<category>/<job>`;
+    /// `dirs` is its path below the job folder, e.g. `["Show", "Season 01"]`.
+    PackDir {
+        job: Item,
+        dirs: Vec<String>,
+    },
+    /// A file of a season pack's split under `/completed-symlinks`, named by its episode
+    /// tag and pointing at `target`.
+    PackLink {
+        item: Item,
+        target: String,
+        name: String,
+    },
     /// A virtual subtitle file next to its video: `Movie.de.srt` for one embedded track
     /// of `parent`, extracted lazily at read time (#192).
     Subtitle(SubtitleFile),
@@ -186,6 +201,8 @@ impl Node {
             Self::Item(item) | Self::Links(Some(item)) | Self::Link { item, .. } => {
                 item.name.clone()
             }
+            Self::PackDir { dirs, .. } => dirs.last().cloned().unwrap_or_default(),
+            Self::PackLink { name, .. } => name.clone(),
             Self::Shard(prefix) if prefix.is_empty() => ".ids".to_owned(),
             Self::Shard(prefix) => prefix[prefix.len() - 1..].to_owned(),
             Self::IdFile(item) => item.id.to_string(),
@@ -202,10 +219,13 @@ impl Node {
             Self::Item(item) | Self::Links(Some(item)) if item.kind == ItemKind::Directory => {
                 Kind::Dir
             }
-            Self::Root | Self::Shard(_) | Self::Nzbs | Self::NzbCategory(_) | Self::Links(_) => {
-                Kind::Dir
-            }
-            Self::Link { .. } => Kind::Symlink,
+            Self::Root
+            | Self::Shard(_)
+            | Self::Nzbs
+            | Self::NzbCategory(_)
+            | Self::Links(_)
+            | Self::PackDir { .. } => Kind::Dir,
+            Self::Link { .. } | Self::PackLink { .. } => Kind::Symlink,
             Self::Readme | Self::Item(_) | Self::IdFile(_) | Self::Nzb(_) | Self::Subtitle(_) => {
                 Kind::File
             }
@@ -225,7 +245,7 @@ impl Node {
             Self::Readme => Some(README.len() as u64),
             Self::Item(item) | Self::IdFile(item) => Some(item.size.unwrap_or(0)),
             Self::Nzb(entry) => Some(entry.nzb_size),
-            Self::Link { target, .. } => Some(target.len() as u64),
+            Self::Link { target, .. } | Self::PackLink { target, .. } => Some(target.len() as u64),
             Self::Subtitle(sub) => sub.size,
             _ => Some(0),
         }
@@ -237,7 +257,9 @@ impl Node {
             Self::Item(item)
             | Self::IdFile(item)
             | Self::Links(Some(item))
-            | Self::Link { item, .. } => item.created_at,
+            | Self::Link { item, .. }
+            | Self::PackDir { job: item, .. }
+            | Self::PackLink { item, .. } => item.created_at,
             Self::Nzb(entry) => entry.created_at,
             Self::Subtitle(sub) => sub.parent.created_at,
             _ => 0,
@@ -287,6 +309,9 @@ pub struct Vfs {
     gap_tolerance: AtomicBool,
     /// Whether embedded subtitle tracks are exposed as virtual sibling files (`library.subtitles`).
     subtitles: AtomicBool,
+    /// Whether a season pack's files also show as `<series>/Season NN/<series> SxxEyy` under
+    /// `/completed-symlinks` (`imports.season_pack_split`).
+    season_pack_split: AtomicBool,
     /// Extracted subtitle tracks, shared by every reader and persisted when configured
     /// (#473).
     subs_cache: Arc<subs::Subtitles>,
@@ -404,6 +429,7 @@ impl Vfs {
             read_ahead_hedges: AtomicU32::new(infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES),
             gap_tolerance: AtomicBool::new(true),
             subtitles: AtomicBool::new(true),
+            season_pack_split: AtomicBool::new(true),
             subs_cache: subs::Subtitles::disabled(),
             gaps: Arc::default(),
             geometry: Arc::new(GeometryCache::new(DEFAULT_GEOMETRY_TTL)),
@@ -639,6 +665,78 @@ impl Vfs {
     /// Whether virtual subtitle files are served now.
     pub fn subtitles_enabled(&self) -> bool {
         self.subtitles.load(Ordering::Relaxed)
+    }
+
+    /// Whether a season pack's files also show under `<series>/Season NN`.
+    pub fn set_season_pack_split(&self, on: bool) {
+        self.season_pack_split.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the season pack split is served now (`imports.season_pack_split`).
+    pub fn season_pack_split(&self) -> bool {
+        self.season_pack_split.load(Ordering::Relaxed)
+    }
+
+    /// The split of the download `dir` is or sits below, with the job folder it belongs to,
+    /// when the setting is on and a file of it carries an episode tag.
+    async fn split(&self, dir: &Item, now: Instant) -> Result<Option<(Item, pack::Split)>, Error> {
+        if !self.season_pack_split() {
+            return Ok(None);
+        }
+        let job = self.job_of(dir).await?;
+        if self.deleted.hides(&job.path, now) {
+            return Ok(None);
+        }
+        let split = pack::Split::of(&self.db, &job, |item| !self.deleted.hides(&item.path, now));
+        Ok(split.await?.map(|split| (job, split)))
+    }
+
+    /// The download folder `dir` is or sits below.
+    async fn job_of(&self, dir: &Item) -> Result<Item, Error> {
+        let parts: Vec<&str> = dir.path.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.len() <= 3 {
+            return Ok(dir.clone());
+        }
+        let path: String = parts[..3].iter().fold(String::new(), |mut path, part| {
+            path.push('/');
+            path.push_str(part);
+            path
+        });
+        Ok(self
+            .db
+            .item_by_path(&path)
+            .await?
+            .filter(visible)
+            .unwrap_or_else(|| dir.clone()))
+    }
+
+    /// Where `item` shows under `/completed-symlinks`, with the season pack split applied:
+    /// the mount path an app reads it at.
+    pub async fn link_path(&self, item: &Item) -> Result<String, Error> {
+        let below: Vec<&str> = item
+            .path
+            .strip_prefix("/content/")
+            .unwrap_or(&item.path)
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        let derived = if self.season_pack_split() && below.len() > 2 {
+            let job = self.job_of(item).await?;
+            pack::Split::of(&self.db, &job, |_| true)
+                .await?
+                .as_ref()
+                .and_then(|split| split.placement_of(item.id))
+                .map(|placement| (placement.dirs.clone(), pack::shown(placement, &item.name)))
+        } else {
+            None
+        };
+        Ok(match derived {
+            Some(([series, season], name)) if below.len() > 1 => format!(
+                "{}/completed-symlinks/{}/{}/{series}/{season}/{name}",
+                self.mount_dir, below[0], below[1]
+            ),
+            _ => format!("{}/completed-symlinks/{}", self.mount_dir, below.join("/")),
+        })
     }
 
     /// The cache of posted geometry provider quorums measured, keyed by file content hash.
@@ -908,7 +1006,7 @@ impl Vfs {
             .await?
             .filter(visible)
         else {
-            return Ok(None);
+            return self.lookup_split(rest, now).await;
         };
         let job = match rest.len() {
             1 => None,
@@ -931,11 +1029,56 @@ impl Vfs {
         })
     }
 
+    /// The node a season pack's split shows at `rest`, when it makes one there.
+    async fn lookup_split(&self, rest: &[&str], now: Instant) -> Result<Option<Node>, Error> {
+        if !self.season_pack_split() || !(3..=5).contains(&rest.len()) {
+            return Ok(None);
+        }
+        let Some(job) = self
+            .db
+            .item_by_path(&content_path(&rest[..2]))
+            .await?
+            .filter(visible)
+        else {
+            return Ok(None);
+        };
+        if job.kind != ItemKind::Directory || !self.db.is_completed_dir(job.id).await? {
+            return Ok(None);
+        }
+        let Some((_, split)) = self.split(&job, now).await? else {
+            return Ok(None);
+        };
+        let Some((name, parent)) = rest.split_last() else {
+            return Ok(None);
+        };
+        let parent: Vec<String> = parent[2..].iter().map(|part| (*part).to_owned()).collect();
+        let Some(shown) = split
+            .children(&parent)
+            .into_iter()
+            .find(|child| child.name() == *name)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(match shown {
+            pack::Child::Dir(found) => Node::PackDir {
+                dirs: [parent, vec![found]].concat(),
+                job,
+            },
+            pack::Child::File(file) => Node::PackLink {
+                item: file.item.clone(),
+                target: self.id_link(file.item.id),
+                name: file.name(),
+            },
+        }))
+    }
+
     /// Accepts an app deleting a download's links or folders under
     /// `/completed-symlinks/<category>/` after it imported them: hides `node` until the
     /// download's history row goes. `false` for anything else, which stays read-only.
     pub async fn delete_link(&self, node: &Node) -> bool {
-        let (Node::Links(Some(item)) | Node::Link { item, .. }) = node else {
+        let (Node::Links(Some(item)) | Node::Link { item, .. } | Node::PackLink { item, .. }) =
+            node
+        else {
             return false;
         };
         if item.parent == Some(ItemId::CONTENT) {
@@ -1054,14 +1197,60 @@ impl Vfs {
             }
             Node::Links(Some(dir)) => {
                 let now = Instant::now();
+                let split = self.split(dir, now).await?;
                 let mut out = Vec::new();
-                for i in self.db.children(dir.id).await? {
-                    if visible(&i) && !self.deleted.hides(&i.path, now) {
-                        out.push(match i.kind {
-                            ItemKind::Directory => Node::Links(Some(i)),
-                            _ => self.link(i),
+                if let Some((job, split)) = &split {
+                    let below = below(&job.path, &dir.path);
+                    for child in split.children(&below) {
+                        out.push(match child {
+                            pack::Child::Dir(name) => Node::PackDir {
+                                job: job.clone(),
+                                dirs: [below.clone(), vec![name]].concat(),
+                            },
+                            pack::Child::File(file) => Node::PackLink {
+                                item: file.item.clone(),
+                                target: self.id_link(file.item.id),
+                                name: file.name(),
+                            },
                         });
                     }
+                }
+                for i in self.db.children(dir.id).await? {
+                    if !visible(&i) || self.deleted.hides(&i.path, now) {
+                        continue;
+                    }
+                    if let Some((job, split)) = &split {
+                        let mut path = below(&job.path, &dir.path);
+                        path.push(i.name.clone());
+                        if !split.keeps(&path) {
+                            continue;
+                        }
+                    }
+                    out.push(match i.kind {
+                        ItemKind::Directory => Node::Links(Some(i)),
+                        _ => self.link(i),
+                    });
+                }
+                out
+            }
+            Node::PackDir { job, dirs } => {
+                let now = Instant::now();
+                let Some((_, split)) = self.split(job, now).await? else {
+                    return Ok(Vec::new());
+                };
+                let mut out = Vec::new();
+                for child in split.children(dirs) {
+                    out.push(match child {
+                        pack::Child::Dir(name) => Node::PackDir {
+                            job: job.clone(),
+                            dirs: [dirs.clone(), vec![name]].concat(),
+                        },
+                        pack::Child::File(file) => Node::PackLink {
+                            item: file.item.clone(),
+                            target: self.id_link(file.item.id),
+                            name: file.name(),
+                        },
+                    });
                 }
                 out
             }
@@ -1076,7 +1265,9 @@ impl Vfs {
             |bytes: Vec<u8>| Ok(Some(Handle::new(Reader::Memory(Cursor::new(bytes)), None)));
         match node {
             Node::Readme => memory(README.as_bytes().to_vec()),
-            Node::Link { target, .. } => memory(target.clone().into_bytes()),
+            Node::Link { target, .. } | Node::PackLink { target, .. } => {
+                memory(target.clone().into_bytes())
+            }
             Node::Nzb(entry) => {
                 let raw = self
                     .db
@@ -1472,6 +1663,16 @@ pub(crate) async fn meta_of(
             .ok_or(Error::Corrupt("metadata blob is missing"))?;
         Ok((generation, Arc::new(blob::decode_meta(&raw)?)))
     }
+}
+
+/// The path components of `item` below the folder `parent`.
+fn below(parent: &str, item: &str) -> Vec<String> {
+    item.strip_prefix(parent)
+        .unwrap_or(item)
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `/content/<rest…>` for path components `rest`.

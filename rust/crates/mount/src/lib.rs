@@ -1320,7 +1320,9 @@ impl Fs {
         }
         let (kind, perm, nlink) = match node.kind() {
             // Owner- and group-writable so the kernel lets apps delete links in it.
-            Kind::Dir if matches!(node, Node::Links(Some(_))) => (FileType::Directory, 0o775, 2),
+            Kind::Dir if matches!(node, Node::Links(Some(_)) | Node::PackDir { .. }) => {
+                (FileType::Directory, 0o775, 2)
+            }
             // With `client-delete` on, categories and download folders under `/content` are
             // writable so the kernel forwards `unlink` and `rmdir`; `/content` stays `0o555`
             // so categories cannot be removed.
@@ -1460,7 +1462,7 @@ impl Filesystem for Fs {
             .begin_op("readlink", req.unique, inode, started);
         let result = guarded("readlink", async {
             match self.node(&self.path(inode)?).await? {
-                Node::Link { target, .. } => Ok(ReplyData {
+                Node::Link { target, .. } | Node::PackLink { target, .. } => Ok(ReplyData {
                     data: target.into(),
                 }),
                 _ => Err(libc::EINVAL.into()),

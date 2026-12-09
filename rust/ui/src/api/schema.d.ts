@@ -3024,6 +3024,12 @@ export interface components {
              * @default []
              */
             library_dirs: components["schemas"]["LibraryDir"][];
+            /**
+             * @description Name each file of a season pack after its `SxxExx` tag, in Sonarr's
+             *     `<series>/Season NN` folders (`imports.season_pack_split`).
+             * @default true
+             */
+            season_pack_split: boolean;
             /** @default symlinks */
             strategy: components["schemas"]["ImportStrategy"];
             /**
@@ -5810,6 +5816,7 @@ export interface components {
              * @default {
              *       "handoff_permissions": null,
              *       "library_dirs": [],
+             *       "season_pack_split": true,
              *       "strategy": "symlinks",
              *       "strm_dir": "/data/completed-downloads",
              *       "strm_key": "",

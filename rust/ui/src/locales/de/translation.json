@@ -2551,6 +2551,13 @@
         "tip": "Ein Wechsel wandelt die Symlinks und STRM-Dateien darin um; außerhalb dieser Ordner wird nichts angefasst."
       },
       "no_strm_arrs": "Lidarr und Chaptarr können keine STRM-Dateien importieren. Ihre Downloads kommen deshalb weiter als Symlinks an, die den Mount brauchen.",
+      "season_packs": {
+        "panel": "Staffelpakete",
+        "split": "Ein Eintrag pro Folge",
+        "split_about": "Über Staffelpakete",
+        "split_hint": "Benennt jede Datei eines Staffelpakets als <code>Show S01E02</code> und legt sie in <code>Show/Season 01</code> ab, wo Sonarr sie erwartet (imports.season_pack_split).",
+        "split_tip": "Ein Staffelpaket bleibt als Release zusammen, jede Folge bekommt aber zusätzlich ihren eigenen Namen und ihren Staffelordner, damit Sonarr jede Folge importiert. Releases mit einer Folge werden unverändert übergeben."
+      },
       "strategy": {
         "current": "Aktuell",
         "label": "Importmethode",

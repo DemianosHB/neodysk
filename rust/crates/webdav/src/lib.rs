@@ -617,19 +617,20 @@ async fn resolve(vfs: &Vfs, path: &str) -> Result<Option<Node>, infinidysk_vfs::
     let path = normalize(path);
     if path.starts_with(LINKS)
         && let Some(stripped) = path.strip_suffix(LINK_SUFFIX)
-        && let Some(node @ Node::Link { .. }) = vfs.lookup(stripped).await?
+        && let Some(node @ (Node::Link { .. } | Node::PackLink { .. })) =
+            vfs.lookup(stripped).await?
     {
         return Ok(Some(node));
     }
     Ok(vfs
         .lookup(&path)
         .await?
-        .filter(|n| !matches!(n, Node::Link { .. })))
+        .filter(|n| !matches!(n, Node::Link { .. } | Node::PackLink { .. })))
 }
 
 fn display_name(node: &Node) -> String {
     match node {
-        Node::Link { .. } => format!("{}{LINK_SUFFIX}", node.name()),
+        Node::Link { .. } | Node::PackLink { .. } => format!("{}{LINK_SUFFIX}", node.name()),
         _ => node.name(),
     }
 }
