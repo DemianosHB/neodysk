@@ -16,6 +16,26 @@ Behavior that stays identical across the move: the SABnzbd API (`/api?mode=…`)
 3. On first start the importer runs once and reports what it migrated; check the System page / logs.
 4. Verify providers, Arr connections and the library mount, then remove the old container.
 
+## Coming from altmount
+
+A stopped altmount install can be surveyed before anything is migrated: point
+`import-report` at altmount's config folder as mounted here and it prints what an import
+would carry over, without changing anything in that folder or in your install.
+
+```sh
+infinidysk import-report --from altmount /path/to/altmount/config [--seen-as /config]
+```
+
+`--seen-as` is the path altmount itself mounted its config at (default `/config`), because
+altmount stores its library paths by that name. The report counts the files and bytes that
+would carry over, the segments whose size has to be read from the article headers first, the
+files that used altmount's local PAR2 patches, ids carried over from nzbdav and any duplicate
+id, top-level folders that collide with neodysk's root folders, and the queue, history and
+health rows found in the stopped database. Categories altmount could stream but cannot be
+migrated as they are — rclone crypt, AES-encrypted or nested archive members, header
+encryption, multi-clip disc images and recorded holes — are listed with their reason instead
+of being guessed at. This phase only reports; the migration itself follows later.
+
 ## After the move
 
 - Images are different: 1.x used `ghcr.io/demianoshb/neodysk`, 2.x uses `ghcr.io/demianoshb/neodysk-rust`.
