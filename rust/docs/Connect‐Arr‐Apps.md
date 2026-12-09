@@ -1,6 +1,6 @@
 # Connect Arr apps (Sonarr, Radarr & Co.)
 
-neodysk speaks the SABnzbd API on port `3000` (`/api?mode=…`), so every Arr app adds it as a plain **SABnzbd download client** — no plugin needed. Supported Arrs: Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr. Readarr is no longer supported.
+neodysk speaks the SABnzbd API on port `3000` (`/api?mode=…`, and `/sabnzbd/api?mode=…` under SABnzbd's default URL base), so every Arr app adds it as a plain **SABnzbd download client** — no plugin needed. Supported Arrs: Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr. Readarr is no longer supported.
 
 ## 1. Add neodysk as a download client in the Arr
 
@@ -10,6 +10,7 @@ In each Arr, add a **SABnzbd** download client (Settings → Download Clients �
 |---|---|
 | Host | The neodysk host, e.g. the container name `neodysk` |
 | Port | `3000` |
+| URL Base | Empty, or `/sabnzbd` — leave whatever the Arr defaults to; both paths answer the same API |
 | API key | The API key shown in neodysk under **Settings → Automation → Download client → Connection → API key** |
 | Category | One of the categories under **Settings → Automation → Download client → Categories** in neodysk, e.g. `tv` or `movies` |
 

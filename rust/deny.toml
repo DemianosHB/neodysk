@@ -9,6 +9,9 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+# cargo-deny 0.22 defaults this to `workspace`, which hides unmaintained notices for
+# transitive crates such as chrono, so the waiver below would never be needed.
+unmaintained = "all"
 ignore = [
     # rsa, through openidconnect: the Marvin timing attack needs private-key operations.
     # We only verify ID-token signatures with the provider's public keys. openidconnect 4.1 requires rsa 0.9; the fix is in 0.10.
