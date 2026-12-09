@@ -121,6 +121,11 @@ Local checks verify the change. PR CI verifies the workspace.
 - Leave workspace-wide Clippy, the full test suite, dependency checks, and production builds to PR CI. Run a broader check locally only when the maintainer asks, when diagnosing a specific failure, or when CI does not cover the behavior you need to verify. PR CI runs the full suite via `cargo nextest run --workspace --locked` and publishes an `llvm-cov` lcov coverage artifact (see the `coverage` job in `.github/workflows/rust-ci.yml`); locally, plain `cargo test` remains the tool.
 - In the PR test plan, distinguish checks passed locally from checks left to CI. Do not report pending checks as passed.
 
+### Tests and coverage
+
+- Coverage never regresses: a PR must not lower the line coverage of any file it touches, and new code ships with tests in the same PR. The per-file backfill targets for the current low-coverage backlog live in [#200](https://github.com/DemianosHB/neodysk/issues/200), not here.
+- Every PR that adds or changes tests states the before/after line coverage of the touched files in the PR description. Run `cargo llvm-cov` locally when available; otherwise take the numbers from the `rust-coverage-lcov` artifact of the PR's CI run.
+
 ### Fuzzing
 
 The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, indexer XML, yEnc, archive headers) have cargo-fuzz targets in `fuzz/`, a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
