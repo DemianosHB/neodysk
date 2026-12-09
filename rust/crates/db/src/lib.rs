@@ -1400,6 +1400,33 @@ const SUBTREE_BLOBS: &str = "WITH RECURSIVE sub (id) AS ( \
         UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
     SELECT meta_blob, nzb_blob FROM items WHERE id IN (SELECT id FROM sub)";
 
+/// Locks item `$1` and its subtree (PostgreSQL). A child insert's foreign-key check
+/// share-locks its parent row, so this holds new files and owners out. Rows lock in id
+/// order, so two overlapping deletes cannot deadlock on each other.
+const LOCK_SUBTREE: &str = "WITH RECURSIVE sub (id) AS ( \
+        SELECT id FROM items WHERE id = $1 \
+        UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
+    SELECT id FROM items WHERE id IN (SELECT id FROM sub) ORDER BY id FOR UPDATE";
+
+/// What [`Db::delete_unowned_exact`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnownedDelete {
+    Removed,
+    /// An Arr owns the item or something below it; nothing went.
+    Owned,
+    NotFound,
+}
+
+impl UnownedDelete {
+    const fn from_owned(owned: Option<i32>) -> Self {
+        match owned {
+            None => Self::NotFound,
+            Some(0) => Self::Removed,
+            Some(_) => Self::Owned,
+        }
+    }
+}
+
 /// `(parent, nzb)` of folder `$1` when nothing but `$2` is left in it.
 const EMPTY_DIR: &str = "SELECT parent_id, nzb_blob FROM items d WHERE id = $1 AND kind = 1 \
     AND NOT EXISTS (SELECT 1 FROM items c WHERE c.parent_id = d.id AND c.id <> $2)";
@@ -1579,20 +1606,27 @@ pub(crate) use release_nzb;
 
 /// Deletes item `$id` (a `Uuid`), its subtree, the job folders this leaves empty, and the
 /// blobs nothing references anymore, in `$tx`. Evaluates to how many of `$id` and the
-/// folders above it went.
+/// folders above it went. With `climb = false`, folders above `$id` stay, even empty.
 macro_rules! delete_subtree {
-    ($db:expr, $tx:ident, $id:expr) => {{
+    ($db:expr, $tx:ident, $id:expr) => {
+        delete_subtree!($db, $tx, $id, climb = true)
+    };
+    ($db:expr, $tx:ident, $id:expr, climb = $climb:expr) => {{
         let id: Uuid = $id;
+        let climb: bool = $climb;
         let refs: Vec<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(SUBTREE_BLOBS)
             .bind(id)
             .fetch_all(&mut *$tx)
             .await?;
-        let mut parent: Option<Uuid> =
+        let mut parent: Option<Uuid> = if climb {
             sqlx::query_scalar("SELECT parent_id FROM items WHERE id = $1")
                 .bind(id)
                 .fetch_optional(&mut *$tx)
                 .await?
-                .flatten();
+                .flatten()
+        } else {
+            None
+        };
         let mut removed = sqlx::query("DELETE FROM items WHERE id = $1")
             .bind(id)
             .execute(&mut *$tx)
@@ -3238,10 +3272,6 @@ impl Db {
         // folder in the subtree holds new files out; SQLite has one writer. READ COMMITTED
         // lets the count below see files committed while the lock waited.
         const ISOLATION: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
-        const LOCK: &str = "WITH RECURSIVE sub (id) AS ( \
-                SELECT id FROM items WHERE id = $1 \
-                UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
-            SELECT id FROM items WHERE id IN (SELECT id FROM sub) FOR UPDATE";
         const COUNT: &str = "WITH RECURSIVE sub (id) AS ( \
                 SELECT id FROM items WHERE id = $1 \
                 UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
@@ -3252,7 +3282,7 @@ impl Db {
             let mut tx = pool.begin_with(self.begin_write()).await?;
             if postgres {
                 sqlx::query(ISOLATION).execute(&mut *tx).await?;
-                sqlx::query(LOCK).bind(id.0).execute(&mut *tx).await?;
+                sqlx::query(LOCK_SUBTREE).bind(id.0).execute(&mut *tx).await?;
             }
             let held: i64 = sqlx::query_scalar(COUNT)
                 .bind(id.0)
@@ -3273,44 +3303,86 @@ impl Db {
         Ok(deleted)
     }
 
-    /// Deletes `id` like [`Db::delete_item`] if it exists and no Arr owns it, checked in the
-    /// same transaction. Returns whether it went.
+    /// Deletes `id` like [`Db::delete_item`] if it exists and no Arr owns it or anything
+    /// below it, checked in the same transaction. Returns whether it went.
     pub async fn delete_unowned(&self, id: ItemId) -> Result<bool, Error> {
-        // An owner insert's foreign-key check share-locks the item row; SQLite has one writer.
+        Ok(self.unowned_delete(id, true, None).await? == UnownedDelete::Removed)
+    }
+
+    /// Deletes `id` and its subtree like [`Db::delete_unowned`], but never the folders
+    /// above it, even when it leaves them empty: a client deleting a folder file by file
+    /// still finds the folder for its last call. When `forget_history` is set, removes that
+    /// history row in the same transaction so the folder and its history go together.
+    pub async fn delete_unowned_exact(
+        &self,
+        id: ItemId,
+        forget_history: Option<JobId>,
+    ) -> Result<UnownedDelete, Error> {
+        self.unowned_delete(id, false, forget_history).await
+    }
+
+    async fn unowned_delete(
+        &self,
+        id: ItemId,
+        climb: bool,
+        forget_history: Option<JobId>,
+    ) -> Result<UnownedDelete, Error> {
+        // SQLite has one writer; on PostgreSQL the subtree lock holds owner inserts out.
         // READ COMMITTED lets the check below see an owner committed while the lock waited.
         const ISOLATION: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
-        const LOCK: &str = "SELECT 1 FROM items WHERE id = $1 FOR UPDATE";
-        const UNOWNED: &str = "SELECT 1 FROM items WHERE id = $1 \
-                               AND NOT EXISTS (SELECT 1 FROM arr_owners WHERE item_id = $1)";
+        // `1` when an Arr owns `$1` or anything below it, `0` when none does; no row when
+        // `$1` does not exist.
+        const OWNED: &str = "WITH RECURSIVE sub (id) AS ( \
+                SELECT id FROM items WHERE id = $1 \
+                UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM arr_owners o JOIN sub ON o.item_id = sub.id) \
+                THEN 1 ELSE 0 END FROM items WHERE id = $1";
         let postgres = matches!(self.pool, Pool::Postgres(_));
-        let deleted = on!(self, pool => {
-            let unowned: Option<i32> = sqlx::query_scalar(UNOWNED)
+        let (outcome, forgot_history) = on!(self, pool => {
+            let owned: Option<i32> = sqlx::query_scalar(OWNED)
                 .bind(id.0)
                 .fetch_optional(pool)
                 .await?;
-            if unowned.is_none() {
-                return Ok(false);
+            if owned != Some(0) {
+                return Ok(UnownedDelete::from_owned(owned));
             }
             let mut tx = pool.begin_with(self.begin_write()).await?;
             if postgres {
                 sqlx::query(ISOLATION).execute(&mut *tx).await?;
-                sqlx::query(LOCK).bind(id.0).execute(&mut *tx).await?;
+                sqlx::query(LOCK_SUBTREE).bind(id.0).execute(&mut *tx).await?;
             }
-            let unowned: Option<i32> = sqlx::query_scalar(UNOWNED)
+            let owned: Option<i32> = sqlx::query_scalar(OWNED)
                 .bind(id.0)
                 .fetch_optional(&mut *tx)
                 .await?;
-            if unowned.is_some() {
-                delete_subtree!(self, tx, id.0);
+            let mut forgot_history = false;
+            if owned == Some(0) {
+                delete_subtree!(self, tx, id.0, climb = climb);
+                if let Some(job) = forget_history {
+                    let blob: Option<Option<Uuid>> =
+                        sqlx::query_scalar("DELETE FROM history WHERE id = $1 RETURNING nzb_blob")
+                            .bind(job.0)
+                            .fetch_optional(&mut *tx)
+                            .await?;
+                    if let Some(blob) = blob {
+                        forgot_history = true;
+                        if let Some(blob) = blob {
+                            release_nzb!(self, tx, blob);
+                        }
+                    }
+                }
                 tx.commit().await?;
             }
-            unowned.is_some()
+            (UnownedDelete::from_owned(owned), forgot_history)
         });
-        if deleted {
+        if outcome == UnownedDelete::Removed {
             self.listing_changed(|| ListingChange::Tree);
+            if forgot_history {
+                self.listing_changed(|| ListingChange::Completed);
+            }
             self.notify(Change::History);
         }
-        Ok(deleted)
+        Ok(outcome)
     }
 
     /// Deletes the history row of job `job` together with its download directory `dir` and

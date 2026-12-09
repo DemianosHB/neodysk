@@ -202,7 +202,7 @@ const categoryDescriptions: Record<Slug, MessageKey> = {
   database: "settings.category.database.description",
   backups: "settings.category.backups.description",
   maintenance: "settings.category.maintenance.description",
-  experiments: "settings.category.experiments.description",
+  experiments: "settings.category.experiments.overview",
 };
 
 /** The discard dialog of each category, one whole message each, because a category name is not inserted into a sentence. */
@@ -1337,7 +1337,7 @@ export function Settings() {
               <Section category={category}>
                 <Alert>
                   <TriangleAlert className="text-warning-text" />
-                  <AlertDescription>{t("settings.experiments.warning")}</AlertDescription>
+                  <AlertDescription>{t("settings.experiments.unfinished_warning")}</AlertDescription>
                 </Alert>
                 <SettingsPanel>
                   {view.experiments.map((e) => {

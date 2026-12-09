@@ -2250,8 +2250,8 @@
         "title": "Download-Client"
       },
       "experiments": {
-        "description": "Unfertige Streaming-Änderungen, die du einschalten kannst, während sie gemessen werden",
         "discard": "Deine ungespeicherten Änderungen unter Experimente gehen verloren.",
+        "overview": "Unfertige Änderungen, die du einschalten kannst, während sie gemessen werden",
         "title": "Experimente"
       },
       "grab": {
@@ -2366,7 +2366,7 @@
     "description": "Gespeicherte Änderungen gelten sofort, sofern nicht anders angegeben",
     "every_segment": "Jedes Segment",
     "experiments": {
-      "warning": "Ein Experiment kann die Wiedergabe langsamer wie auch schneller machen. Jedes gilt nach einem Neustart; schalte es wieder aus, wenn etwas schlechter wird."
+      "unfinished_warning": "Experimente sind unfertig. Jedes gilt nach einem Neustart; schalte es wieder aus, wenn etwas schlechter wird."
     },
     "grab": {
       "ceiling": {
