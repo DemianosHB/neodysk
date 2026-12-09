@@ -11,7 +11,10 @@
 **Using neodysk**
 - [Connect Arr apps](Connect‐Arr‐Apps)
 - [Stremio addons](Stremio‐Addons)
+- [Search and profiles](Search-and-Profiles)
 - [Everyday usage](Everyday-Usage)
+- [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)
+- [Direct play and failover](Direct-play-and-failover)
 - [Configuration](Configuration)
 - [Accounts and access](Accounts-and-Access)
 - [Remote access](Remote-Access)
@@ -22,6 +25,7 @@
 
 **Help**
 - [FAQ](FAQ)
+- [Glossary](Glossary)
 - [Troubleshooting](Troubleshooting)
 - [Support](Support)
 - [What's new](Whats-New)
@@ -36,6 +40,7 @@
 
 **Developers**
 - [Development](Development)
+- [API reference](API-Reference)
 - [Contributing](Contributing)
 
 ---

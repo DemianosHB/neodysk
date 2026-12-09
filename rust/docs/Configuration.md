@@ -40,10 +40,19 @@ treats as a temporary outage and retries later instead of filling a gap with zer
 
 An optional process-wide **SOCKS5 outbound proxy** covers NNTP, indexer HTTP **and NZB fetches** (`mode=addurl` from the SAB API and add-by-URL), with a bypass list:
 
-- UI: **Settings → Network** (`proxy.socks5`, `proxy.socks5_bypass`)
+- UI: **Settings → System → Network** (`proxy.socks5`, `proxy.socks5_bypass`)
 - env: `INFINIDYSK__PROXY__SOCKS5` / `INFINIDYSK__PROXY__SOCKS5_BYPASS`
 
 Use `socks5h://` for remote DNS resolution at the proxy. Local/private destinations follow the built-in bypass rules unless you add more.
+
+## rclone mount integration
+
+If an external **rclone** mount serves the WebDAV root, neodysk can tell rclone's RC server to forget cached directory listings (`vfs/forget`) whenever they change, so new and removed entries show up before rclone's own cache time expires. Best effort: rclone's cache time stays the fallback. Configure via `rclone_rc.*` (applies after a restart; env: `INFINIDYSK__RCLONE_RC__…`):
+
+- `rclone_rc.enabled` (default off)
+- `rclone_rc.url` — the RC server's base URL; `https://`, or `http://` on loopback, without credentials
+- `rclone_rc.fs` — the mounted VFS as rclone names it (e.g. `library:`); empty when it serves one
+- `rclone_rc.user` / `rclone_rc.password` — RC authentication
 
 ## NZB fetch allowlist
 
@@ -58,7 +67,7 @@ The allowlist only narrows the address rules from [Security and responsible use]
 
 ## Network limits
 
-Two global caps sit on top of the per-provider limits, in **Settings → Performance**:
+Two global caps sit on top of the per-provider limits, in **Settings → Platform → Performance**:
 
 - **Download speed limit** (`network.download_limit_mb_per_s`, in MB/s decimal): caps the combined download speed from all providers together, shared by the FUSE mount and WebDAV. While the limit is active, prefetch and background work (imports, health checks, repair) are throttled before active playback reads. Serving files to players is not limited. env: `INFINIDYSK__NETWORK__DOWNLOAD_LIMIT_MB_PER_S`
 - **Total provider connections** (`network.max_connections`): caps the connections to all Usenet providers together; each provider's own connection limit still applies on top, and playback keeps a slot ahead of background work. env: `INFINIDYSK__NETWORK__MAX_CONNECTIONS`
@@ -75,29 +84,29 @@ The analyzer only reports; it never changes config by itself. **Enable** on a re
 
 ## Notifications
 
-Outbound notifications for health, repair, watchtower and import events are configured in **Settings → Notifications** as a list of webhooks (`notifications.webhooks[]`). Each webhook has a name, URL, format, enable toggle, subscribed events (empty = all) and an optional secret.
+Outbound notifications for health, repair, watchtower and import events are configured in **Settings → Extras → Notifications** as a list of webhooks (`notifications.webhooks[]`). Each webhook has a name, URL, format, enable toggle, subscribed events (empty = all) and an optional secret.
 
 - **Formats**: `generic` (JSON `{event, title, message, timestamp, item?}`), `gotify` (`{title, message, priority}`), `ntfy` (plain text with `Title`)
 - **Events**: `health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `provider.unreachable`, `takedown`, `write.rejected`
 - **Secret**: signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for ntfy sent as `Authorization: Bearer`. Never included in payloads or logs; payloads carry job/file ids only.
-- **Delivery**: best-effort, 3 attempts with backoff, never blocks playback or repair; the last attempt per webhook is shown in the UI with a test button. Webhook URLs follow the same SSRF rules as NZB fetches: link-local/cloud-metadata always refused, private/loopback only with `network.fetch_allow_private` (**Settings → Network**). The NZB-fetch allowlist does not apply to webhook hosts.
+- **Delivery**: best-effort, 3 attempts with backoff, never blocks playback or repair; the last attempt per webhook is shown in the UI with a test button. Webhook URLs follow the same SSRF rules as NZB fetches: link-local/cloud-metadata always refused, private/loopback only with `network.fetch_allow_private` (**Settings → System → Network**). The NZB-fetch allowlist does not apply to webhook hosts.
 - env: `INFINIDYSK__NOTIFICATIONS__WEBHOOKS` (whole list as JSON), e.g. `INFINIDYSK__NOTIFICATIONS__WEBHOOKS=[{"id":"...","url":"https://...","format":"gotify","enabled":true,"events":[],"secret":""}]`
 
 ## Access, accounts and WebDAV
 
-Accounts have **roles** (Settings → Access): `admin` (full access, the default for existing accounts after upgrading) and **read-only** (200 on read routes, 403 on mutating routes and on `/api/v1/settings/keys/`). Deleting an account or changing its password ends its sessions fail-closed. The admin API key and the local-network sign-in bypass stay admin-only; SAB API auth is unchanged. SSO role mapping: `auth.oidc.role_claim` + `auth.oidc.admin_role` map a claim (string or list) to a role, failing closed to read-only when no mapping matches.
+Accounts have **roles** (Settings → System → Access): `admin` (full access, the default for existing accounts after upgrading) and **read-only** (200 on read routes, 403 on mutating routes and on `/api/v1/settings/keys/`). Deleting an account or changing its password ends its sessions fail-closed. The admin API key and the local-network sign-in bypass stay admin-only; SAB API auth is unchanged. SSO role mapping: `auth.oidc.role_claim` + `auth.oidc.admin_role` map a claim (string or list) to a role, failing closed to read-only when no mapping matches.
 
-Media servers can use a dedicated **read-only WebDAV credential** (Settings → WebDAV): `webdav.read_only_user` / `webdav.read_only_password` (empty user = off). It may browse and stream but gets 403 on `PUT`/`DELETE`/`MKCOL`, with a body that says the share is read-only; every refused write also logs one warning and fires a `write.rejected` notification, at most once per path and client in 10 minutes. env: `INFINIDYSK__WEBDAV__READ_ONLY_USER` / `INFINIDYSK__WEBDAV__READ_ONLY_PASSWORD`.
+Media servers can use a dedicated **read-only WebDAV credential** (Settings → Platform → WebDAV): `webdav.read_only_user` / `webdav.read_only_password` (empty user = off). It may browse and stream but gets 403 on `PUT`/`DELETE`/`MKCOL`, with a body that says the share is read-only; every refused write also logs one warning and fires a `write.rejected` notification, at most once per path and client in 10 minutes. env: `INFINIDYSK__WEBDAV__READ_ONLY_USER` / `INFINIDYSK__WEBDAV__READ_ONLY_PASSWORD`.
 
 On the mount, embedded subtitle tracks of MKV/WebM videos are exposed as virtual sibling files next to the video (`Movie.de.srt`, `Movie.en.forced.srt`), and sidecar sub files are served as the separate files they are — so Plex/Jellyfin/Infuse find subtitles during a library scan without downloading the video. Disable with `library.subtitles` (default on, env `INFINIDYSK__LIBRARY__SUBTITLES`). An extracted track is stored under `performance.disk_cache_dir`/`subtitles` (about 100 KB per track, oldest dropped beyond 512 MB), so the first read of a track may answer `503` with `Retry-After` after 5 s while the rest of the video is demuxed in the background and every later read is instant, with a length, `Range` and `HEAD` support.
 
 ## Indexers
 
-Indexers (Newznab, or Prowlarr via pull-sync) are managed in **Settings → Indexers**. Each entry has a name, URL and API key; the settings document (`/api/v1/settings`) additionally carries `indexers.indexers[].skipTlsVerification` (off by default). That flag disables TLS certificate validation for the indexer — a documented [accepted risk](https://github.com/DemianosHB/neodysk/blob/rust/SECURITY.md#accepted-risks) meant only for self-signed indexers on a trusted LAN. When an indexer with an API key has the flag on, the settings page shows a warning and every request to that indexer logs a warning.
+Indexers (Newznab, or Prowlarr via pull-sync) are managed in **Settings → Extras → Indexers**. Each entry has a name, URL and API key; the settings document (`/api/v1/settings`) additionally carries `indexers.indexers[].skipTlsVerification` (off by default). That flag disables TLS certificate validation for the indexer — a documented [accepted risk](https://github.com/DemianosHB/neodysk/blob/rust/SECURITY.md#accepted-risks) meant only for self-signed indexers on a trusted LAN. When an indexer with an API key has the flag on, the settings page shows a warning and every request to that indexer logs a warning.
 
 ## Experiments
 
-Experimental features are toggled in **Settings → Experiments** and usually need a restart. Currently: **PAR2 repair** (repair-first with provider failover second; see the upstream 2.x docs for the health/PAR2 behavior and [Features](Features) for the fork's read-ahead variant). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB.
+Experimental features are toggled in **Settings → System → Experiments** and usually need a restart. Currently: **PAR2 repair** (repair-first with provider failover second; see the upstream 2.x docs for the health/PAR2 behavior and [Features](Features) for the fork's read-ahead variant). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB.
 
 **Delete downloads from file managers** (`client-delete`, off by default, applies after a restart) lets a client delete a finished download under `/content/<category>/<job>` or a file in it, over WebDAV and on the `mount.fuse` mount, for example from Windows Explorer or the macOS Finder. The tree is read-only otherwise. With the experiment on:
 

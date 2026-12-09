@@ -16,6 +16,12 @@ With STRM files, Jellyfin and Emby show duration, codecs and audio languages onl
 **What does it cost?**
 neodysk itself is free (MIT). You pay for your own Usenet provider account (required); indexers are often free. See [Prerequisites](Prerequisites).
 
+**Why do environment variables, the mount and the metrics say "infinidysk"?**
+neodysk builds on the upstream infinidysk 2.x codebase, and the fork keeps its identifiers — the `INFINIDYSK__…` environment prefix, the `/mnt/infinidysk` mount and the `infinidysk_` metric prefix — so upstream documentation and tooling keep working. The product, the image and this repository are neodysk.
+
+**Which languages does the web UI speak?**
+English and German. The UI follows your browser's language and has a language picker; the choice is stored per browser.
+
 **Can several people use it at once?**
 Yes — create one account per person and give each the right role ([Accounts and access](Accounts-and-Access)). Multiple streams can play simultaneously, limited by your bandwidth and provider connections.
 

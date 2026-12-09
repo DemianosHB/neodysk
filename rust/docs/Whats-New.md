@@ -16,7 +16,7 @@ Every release on the [`rust` branch](https://github.com/DemianosHB/neodysk/tree/
 ## Versioning in short
 
 - Stable releases are tagged `v2.x.y` and published as image tag `latest`.
-- Pre-releases are `v2.x.y-beta.N` (image tags `v2-beta.NN`-style) and are marked as pre-release on GitHub.
+- Pre-releases are `v2.x.y-beta.N` and are marked as pre-release on GitHub.
 - `rust-dev` is a development build from the `rust` branch — not for daily use.
 
 Details: [Updates and backups](Updates-and-Backups) → Choosing a version, and [Fork vs upstream](Fork-vs-Upstream) → Images and tags.

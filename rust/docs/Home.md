@@ -26,16 +26,21 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 **Using neodysk**
 - [Connect Arr apps](Connect‐Arr‐Apps) — Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks
 - [Stremio addons](Stremio‐Addons) — Nuvio, Streamio, AiOstreams via the search-profile addon manifest
+- [Search and profiles](Search-and-Profiles) — indexers, search profiles and manual search
 - [Everyday usage](Everyday-Usage) — watching, requesting, searching, library health
+- [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight) — automatic grabs, the dead-release list and background verification
+- [Direct play and failover](Direct-play-and-failover) — how a play click streams a release, and what happens when it stalls
 - [Configuration](Configuration) — config directory, environment variables, proxy, experiments
 - [Accounts and access](Accounts-and-Access) — users, roles, API keys, read-only WebDAV credential
 - [Remote access](Remote-Access) — VPN and HTTPS reverse proxy for safe access from anywhere
 - [Notifications](Notifications) — Gotify, ntfy and webhook alerts for health/repair/grab events
 - [Updates and backups](Updates-and-Backups) — upgrading safely, backups, restore
 - [Features](Features) — what the fork adds on top of upstream 2.x
+- [Metrics and dashboards](Metrics-and-Dashboards) — Prometheus metrics, Grafana queries and alert rules
 
 **Help**
 - [FAQ](FAQ) — frequently asked questions
+- [Glossary](Glossary) — plain-language definitions of the terms used in this wiki
 - [Troubleshooting](Troubleshooting) — how to report problems, support packs, read traces
 - [Support](Support) — where to get help and what to include in a report
 - [What's new](Whats-New) — release highlights and versioning
@@ -50,6 +55,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 
 **Developers**
 - [Development](Development) — local setup, build, test, UI development
+- [API reference](API-Reference) — the HTTP surfaces and their routes
 - [Contributing](Contributing) — PR rules (including the wiki/README documentation rule)
 
 ## Links

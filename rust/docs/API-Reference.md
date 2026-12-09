@@ -1,0 +1,71 @@
+# API reference
+
+neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The machine-readable schema of the JSON API lives at `GET /api/v1/openapi.json` — this page is the overview; treat the schema as the source of truth for parameters.
+
+## Authentication
+
+- **UI session** — what the web UI uses (login, `Secure` cookies).
+- **Admin API key** — `Authorization: Bearer <key>` or `X-Api-Key`; shown under Settings → Automation. Full access; treat it like a password.
+- **SABnzbd API key** — what Arr apps use; also accepted as `?apikey=` or `X-Api-Key` on the adapter routes.
+- **Profile tokens** — the secret inside the addon and adapter URLs (`/adapters/…`). Treat them like passwords ([Accounts and access](Accounts-and-Access)).
+
+## Download client (SABnzbd-compatible)
+
+| Route | Purpose |
+|---|---|
+| `/api?mode=…` | The SABnzbd API the Arrs talk to (queue, history, addurl/addfile, categories) |
+| `/sabnzbd/api?mode=…` | The same API under SABnzbd's default URL base |
+
+See [Connect Arr apps](Connect‐Arr‐Apps).
+
+## Admin JSON API (`/api/v1/…`)
+
+| Group | Routes |
+|---|---|
+| Status & system | `/status`, `/overview`, `/restart`, `/support-pack`, `/release-notes`, `/openapi.json`, `/events`, `/live`, `/catalog` |
+| Auth & users | `/auth`, `/auth/login`, `/auth/logout`, `/auth/password`, `/auth/setup`, `/auth/users`, `/auth/users/{username}` |
+| Settings | `/settings` (GET/PATCH), `/settings/recommendations`, `/settings/keys/{name}` |
+| Files & pinning | `/files`, `/files/{id}`, `/files/{id}/pin` (POST/DELETE), `/files/{id}/analyze`, `/files/{id}/check`, `/files/{id}/verify`, `/files/{id}/repair`, `/files/{id}/par2`, `/files/{id}/removal`, `/files/{id}/reads`, `/files/{id}/nzb` |
+| Queue & history | `/queue`, `/queue/{id}`, `/queue/from-url`, `/queue/paused`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |
+| Health | `/health`, `/health/summary`, `/health/action-needed`, `/health/action-needed/ids`, `/health/rejected`, `/health/par2`, `/health/par2-jobs/{id}`, `/health/schedule`, `/health/scan` (GET/POST/DELETE) |
+| Library & links | `/library`, `/library/preview`, `/library/check`, `/library/confirm`, `/library/cancel`, `/library/keys/revoke`, `/library/legacy/stop`, `/links` |
+| Arr | `/arr/status`, `/arr/test`, `/arr/discover`, `/arr/reconcile`, `/arr/reconcile/{instance}/{at}`, `/arr/reconcile/{instance}/{at}/confirm`, `/arr/queue/remove-unimportable` |
+| Providers | `/providers/status`, `/providers/check`, `/providers/{id}/speed-test`, `/providers/{id}/tune-connections`, `/providers/{id}/retry`, `/providers/{id}/usage/reset`, `/providers/tune-pipeline`, `/provider-tests`, `/provider-usage` |
+| Backups & database | `/backups`, `/backups/{name}`, `/backups/{name}/file`, `/backups/{name}/restore`, `/backups/{name}/verify`, `/backups/upload`, `/backups/undo`, `/backups/last-restore`, `/backups/legacy`, `/database`, `/database/check`, `/database/cutover`, `/database/migration` |
+| Maintenance | `/maintenance`, `/maintenance/{job}/run`, `/maintenance/cancel`, `/maintenance/{job}/report`, `/maintenance/{job}/report/confirm`, `/maintenance/{job}/report/search` |
+| Notifications | `/notifications`, `/notifications/test` |
+| Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |
+| NZB tools | `/nzb/preview`, `/nzb/inspect` |
+| Upgrade (1.x import) | `/upgrade/status`, `/upgrade/report`, `/upgrade/report/seen`, `/upgrade/retry`, `/upgrade/leftovers`, `/upgrade/leftovers/scan`, `/upgrade/leftovers/dismiss` |
+
+(All prefixed with `/api/v1`.)
+
+## Fork routes (API-key gated)
+
+| Route | Purpose |
+|---|---|
+| `/api/search-indexers` | Search the configured indexers |
+| `/api/search/{token}/lookup`, `/api/search/{token}/nzb/{file}`, `/api/search/{token}/play/{file}` | Profile-token search, NZB and play routes |
+| `/api/get-watchtower`, `/api/watchtower-mutate`, `/api/watchtower-discover-catalogs` | Watchtower list and sources ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)) |
+| `/api/get-warden`, `/api/warden-import`, `/api/warden-export`, `/api/warden-sources`, `/api/warden-source-add`, `/api/warden-source-remove`, `/api/warden-source-update`, `/api/warden-sources-import`, `/api/warden-sources-export` | Warden dead-release list and sources |
+| `/api/get-watchdog-entries`, `/api/clear-watchdog-entries` | Watchdog play log |
+| `/api/prowlarr-sync` | Pull indexers and profiles from Prowlarr |
+
+## Adapter routes (profile token)
+
+| Route | Purpose |
+|---|---|
+| `/adapters/addon/{token}/manifest.json` | Stremio addon manifest |
+| `/adapters/addon/{token}/stream/{type}/{id}.json` | Stream list |
+| `/adapters/addon/{token}/catalog/{type}/{file}` | Searchable catalog |
+| `/adapters/addon/{token}/subtitles/{type}/{id}.json` | Subtitle list |
+| `/adapters/addon/{token}/play/{file}` | Direct play stream |
+| `/adapters/addon/{token}/configure`, `/configure/profiles`, `/configure/selection` | Configure page (pick a profile while installing) |
+| `/adapters/addon/{token}/failover_order` | The failover order of the installation |
+| `/adapters/newznab/{token}/api` | Newznab adapter for Prowlarr |
+
+See [Stremio addons](Stremio‐Addons) for the behavior behind them.
+
+## Metrics
+
+`GET /metrics` — Prometheus text format, off by default (`metrics.prometheus`), admin API key as bearer token. See [Metrics and dashboards](Metrics-and-Dashboards).

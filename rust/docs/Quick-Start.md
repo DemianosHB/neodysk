@@ -30,7 +30,7 @@ services:
       - apparmor:unconfined
 ```
 
-Available tags: `latest` (last published `v2*` tag), `v2-beta.NN` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64.
+Available tags: `latest` (the newest stable `v2.x.y` release), `v2.x.y` (pin a specific version), `v2.x.y-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64.
 
 ### What each part of the file above does
 
