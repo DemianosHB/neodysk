@@ -4,7 +4,7 @@ Get a message on your phone when something happens in neodysk — a damaged file
 
 ## Set up
 
-1. Open **Settings → Notifications** in the neodysk UI.
+1. Open **Settings → Extras → Notifications** in the neodysk UI.
 2. Add a webhook: give it a name and paste the URL of your service.
 3. Pick a **format** matching your service and choose which **events** to subscribe to (leave events empty for all).
 4. Press **Test** to send a trial message, then save.
@@ -34,6 +34,6 @@ unaffected. See [Troubleshooting](Troubleshooting) if you expected a write to wo
 
 - Optionally set a **secret** per webhook: generic payloads are then signed (`X-Signature: sha256=HMAC(secret, body)`), ntfy receives `Authorization: Bearer <secret>`. The secret is never included in payloads or logs.
 - Delivery is best-effort (3 attempts with backoff) and never blocks playback or repair. The last delivery per webhook is shown in the UI.
-- Webhook URLs follow the same SSRF protection as NZB fetches: link-local/cloud-metadata targets are always refused; private/loopback targets need `network.fetch_allow_private` (Settings → Network); the NZB-fetch allowlist does not apply to webhook hosts.
+- Webhook URLs follow the same SSRF protection as NZB fetches: link-local/cloud-metadata targets are always refused; private/loopback targets need `network.fetch_allow_private` (Settings → System → Network); the NZB-fetch allowlist does not apply to webhook hosts.
 
 See [Configuration](Configuration) → Notifications for the environment-variable form (`INFINIDYSK__NOTIFICATIONS__WEBHOOKS`).

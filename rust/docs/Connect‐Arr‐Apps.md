@@ -41,7 +41,7 @@ The Queue page lists these downloads like any other entry that needs you, with a
 
 ### Behind a reverse proxy
 
-If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Settings → Network / public address), so webhooks and play URLs are built with the address the Arrs can reach.
+If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Settings → System → Network / public address), so webhooks and play URLs are built with the address the Arrs can reach.
 
 ## Special cases
 

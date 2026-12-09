@@ -15,7 +15,7 @@ Put neodysk behind a reverse proxy that provides HTTPS (Caddy, Nginx Proxy Manag
 
 1. Keep neodysk's port **unpublished** publicly — the proxy reaches it on the local network/container network.
 2. Configure the proxy to forward `https://neodysk.yourdomain.example` → `http://<neodysk-host>:3000`, with a valid certificate (Let's Encrypt).
-3. In neodysk, set the **public URL** (Settings → Network) to the HTTPS address, so webhooks and play URLs use the address your Arr apps and players can actually reach (see [Connect Arr apps](Connect‐Arr‐Apps) → Behind a reverse proxy).
+3. In neodysk, set the **public URL** (Settings → System → Network) to the HTTPS address, so webhooks and play URLs use the address your Arr apps and players can actually reach (see [Connect Arr apps](Connect‐Arr‐Apps) → Behind a reverse proxy).
 
 Logins set `Secure` cookies, so HTTPS is required for login to work reliably behind a proxy.
 

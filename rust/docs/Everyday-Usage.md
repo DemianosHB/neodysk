@@ -22,7 +22,7 @@ If you connected a Stremio addon (Nuvio, Streamio, AiOstreams), search inside th
 
 Streaming keeps only a small, size- and age-limited disk cache. To keep one file permanently — a favorite, a kids' series, a release whose articles disappear fast — open the **Explorer**, select the file and choose **Pin to disk**. A background prefetch downloads the whole file into the disk cache through the normal streaming pipeline, and eviction then skips it: playback serves it from disk, and it survives restarts. Pinned rows show a pin icon in the Explorer, and the System page's disk cache card shows how much is pinned. **Unpin from disk** in the file's details makes its segments evictable again.
 
-Pinning needs the disk cache enabled (Settings → Performance → "Disk cache"). Pinned files share the cache's size limit unless you set a separate **Pinned files limit** there (`performance.pin_cache_gb`, default 0 = no separate limit, env `INFINIDYSK__PERFORMANCE__PIN_CACHE_GB`). A pin is refused with a clear message when that budget would be exceeded or when it would leave less than 1 GB free on the cache volume.
+Pinning needs the disk cache enabled (Settings → Platform → Performance → "Disk cache"). Pinned files share the cache's size limit unless you set a separate **Pinned files limit** there (`performance.pin_cache_gb`, default 0 = no separate limit, env `INFINIDYSK__PERFORMANCE__PIN_CACHE_GB`). A pin is refused with a clear message when that budget would be exceeded or when it would leave less than 1 GB free on the cache volume.
 
 ## Keep an eye on the library
 

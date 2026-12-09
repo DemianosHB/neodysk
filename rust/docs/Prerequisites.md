@@ -20,8 +20,8 @@ neodysk streams from **your own** Usenet accounts; it does not include any conte
 
 Only needed for the built-in **search** and **Stremio addons**:
 
-- A **Newznab indexer** account with an API key, entered under Settings → Indexers, or
-- **Prowlarr**, which neodysk can pull indexers and profiles from automatically (Settings → Prowlarr).
+- A **Newznab indexer** account with an API key, entered under Settings → Extras → Indexers, or
+- **Prowlarr**, which neodysk can pull indexers and profiles from automatically (Settings → Extras → Prowlarr).
 
 Many indexers are free; some are paid or invite-only.
 

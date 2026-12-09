@@ -8,7 +8,7 @@ Plain-language definitions of the terms used across this wiki and the neodysk UI
 | **Provider** | A company that gives you access to Usenet (host + login). neodysk streams from your provider accounts. You can configure several; they are tried in priority order. |
 | **Backbone** | The upstream Usenet network a provider resells. Providers on the same backbone share content, so neodysk treats them as one group. |
 | **NZB** | A small text file that acts like a table of contents for a Usenet post: it lists which articles make up the release. |
-| **Indexer** | A search engine for Usenet (Newznab protocol) that tells you which NZB matches a movie/series. neodysk can search them (Settings → Indexers) and sync them from Prowlarr. |
+| **Indexer** | A search engine for Usenet (Newznab protocol) that tells you which NZB matches a movie/series. neodysk can search them (Settings → Extras → Indexers) and sync them from Prowlarr. |
 | **Prowlarr** | An app that manages indexers and syncs them into other apps — including neodysk. |
 | **Arr apps** | Sonarr (series), Radarr (movies), Lidarr (music), and similar. They find releases and hand the NZB to a download client — here, neodysk. |
 | **SABnzbd API** | The interface download clients use. neodysk speaks it, so every Arr app can use neodysk as a plain "SABnzbd" download client — no plugin needed. |

@@ -4,7 +4,7 @@ How to manage who can use neodysk — for families, shared servers or stricter s
 
 ## Accounts and roles
 
-Every person gets their own account under **Settings → Access**:
+Every person gets their own account under **Settings → System → Access**:
 
 - **admin** — full access, including settings. The first account you create is admin; existing accounts become admins when upgrading.
 - **read-only** — can browse and stream, but gets "forbidden" on anything that changes data (and on API-key management).
@@ -18,7 +18,7 @@ Deleting an account or changing its password immediately ends all of its session
 
 ## Read-only WebDAV credential for your media server
 
-If your media server should only read (recommended), create a dedicated credential under **Settings → WebDAV** (`webdav.read_only_user` / `webdav.read_only_password`). It can browse and stream but cannot upload, create folders or delete. Point Plex/Jellyfin/Emby's WebDAV mount at `http://<host>:3000` with these credentials.
+If your media server should only read (recommended), create a dedicated credential under **Settings → Platform → WebDAV** (`webdav.read_only_user` / `webdav.read_only_password`). It can browse and stream but cannot upload, create folders or delete. Point Plex/Jellyfin/Emby's WebDAV mount at `http://<host>:3000` with these credentials.
 
 ## Single sign-on (optional)
 
