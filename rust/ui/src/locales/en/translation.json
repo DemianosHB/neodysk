@@ -1737,6 +1737,66 @@
     "unsupported_format": "The browser cannot play this format ({{message}}).",
     "yes": "yes"
   },
+  "preview": {
+    "access": {
+      "password_required": "Password required",
+      "password_validated": "Password confirmed",
+      "plain": "Open",
+      "unknown": "Unknown",
+      "unsupported": "Cannot be streamed"
+    },
+    "action": "Preview",
+    "archives": {
+      "access": "Access",
+      "encryption": "Encryption",
+      "none": "No archive: the NZB lists the files directly",
+      "streamable": "Streamable",
+      "title": "Archives",
+      "type": "Type"
+    },
+    "availability": {
+      "articles_one": "{{count, number}} article checked",
+      "articles_other": "{{count, number}} articles checked",
+      "complete": "Every sampled article is available",
+      "hint": "Asks your providers whether a sample of the articles still exists. It costs provider requests and time.",
+      "missing": "Missing on every provider: {{files}}",
+      "probe": "Check availability",
+      "title": "Availability",
+      "truncated": "The sample stopped before it read every file",
+      "unanswered": "No provider answered for: {{files}}"
+    },
+    "declared_bytes": "Declared size",
+    "description": "What an import would publish. Nothing is queued or stored.",
+    "encryption": {
+      "data": "File data only",
+      "headers": "Headers too",
+      "none": "Not encrypted",
+      "unknown": "Unknown"
+    },
+    "failure": "An import would stop: {{message}}",
+    "file": {
+      "count_one": "{{count, number}} file",
+      "count_other": "{{count, number}} files",
+      "name": "File",
+      "size": "Size"
+    },
+    "files": "Files",
+    "incomplete": "The file list is incomplete",
+    "loading": "Reading the NZB…",
+    "missing_first_segments": "First article missing on every provider: {{files}}",
+    "name": "Release name",
+    "title": "Preview NZB",
+    "value": {
+      "no": "No",
+      "unknown": "Unknown",
+      "yes": "Yes"
+    },
+    "warnings": {
+      "limit_exceeded": "A limit cut the report short",
+      "nested_archive_opaque": "An archive inside an archive stayed a file",
+      "password_not_validated": "The password was not confirmed"
+    }
+  },
   "providers": {
     "add": "Add provider",
     "auto_tune": "Auto-tune pipeline",

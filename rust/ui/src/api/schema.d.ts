@@ -1250,6 +1250,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/nzb/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reports what an import of an NZB would publish, without queueing or publishing it.
+         * @description Takes the uploaded NZB or fetches it from `url`, then reads first articles, the PAR2 index
+         *     and archive headers through the providers, as `POST /api/v1/nzb/inspect` does, so it shows
+         *     in provider statistics. It does not check that every article exists. Nothing is stored,
+         *     queued or published, and one preview or inspection runs at a time. With `?probe=1` it
+         *     additionally samples article availability: up to three articles of each of at most 100
+         *     files, 300 articles in total, at most 30 seconds.
+         */
+        post: operations["post_nzb_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/overview": {
         parameters: {
             query?: never;
@@ -4024,6 +4049,26 @@ export interface components {
              */
             manifest_complete: boolean;
         };
+        /**
+         * @description What an import of the NZB would publish, without queueing or publishing it. Unlike an
+         *     inspection it names the release and carries the sampled availability, and it follows no
+         *     NZB file inside the download.
+         */
+        NzbPreview: {
+            archives: components["schemas"]["InspectedArchive"][];
+            availability: components["schemas"]["PreviewAvailability"] | null;
+            /**
+             * Format: int64
+             * @description Bytes the NZB declares for the files it lists.
+             */
+            declared_bytes: number;
+            diagnostics: components["schemas"]["InspectDiagnostics"];
+            files: components["schemas"]["InspectedFile"][];
+            /** @description Whether the inner file list is complete, as `POST /api/v1/nzb/inspect` reports it. */
+            manifest_complete: boolean;
+            /** @description The release name an import would give this NZB. */
+            name: string;
+        };
         /** @description SSO through one OIDC provider; on while `issuer` is set. */
         Oidc: {
             /**
@@ -4528,6 +4573,28 @@ export interface components {
             strm_dir_rewrite: number;
             warnings: string[];
         };
+        /**
+         * @description A bounded STAT sample over the configured providers. It downloads no article and says
+         *     nothing about the articles it did not sample.
+         */
+        PreviewAvailability: {
+            /**
+             * Format: int64
+             * @description Articles whose existence was asked of the providers.
+             */
+            articles: number;
+            /** @description Files whose every sampled article answered. */
+            complete_files: number;
+            /**
+             * @description Files with at least one sampled article that every provider reported missing, by the
+             *     name the NZB posts.
+             */
+            missing_files: string[];
+            /** @description The sample stopped before it read every file: a limit or the time budget ended it. */
+            truncated: boolean;
+            /** @description Files whose sample no provider answered, so the sample says nothing about them. */
+            unanswered_files: string[];
+        };
         /** @description A change to preview: what is not given stays as saved. */
         PreviewRequest: {
             /** @default null */
@@ -4544,6 +4611,30 @@ export interface components {
         };
         /** @enum {string} */
         PreviewState: "none" | "running" | "ready";
+        /** @description One NZB to preview: an uploaded file, or a URL to fetch it from. */
+        PreviewUpload: {
+            /**
+             * @description The NZB file name an import would get, such as `Release{{password}}.nzb`: the
+             *     release name and a password come from it. The uploaded file's name when absent.
+             */
+            name?: string | null;
+            /**
+             * Format: binary
+             * @description Plain, gzip or bzip2, with the size limit of a queue upload. One of `nzb` and `url`
+             *     is required.
+             */
+            nzb?: string | null;
+            /**
+             * @description Archive password for the files this NZB posts. It wins over one in `name` and over
+             *     the NZB's own.
+             */
+            password?: string | null;
+            /**
+             * @description An http(s) URL to fetch the NZB from, as `addurl` would, with the same size and
+             *     address rules. One of `nzb` and `url` is required.
+             */
+            url?: string | null;
+        };
         Problem: {
             path: string;
             reason: string;
@@ -4696,7 +4787,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a255f6-aeae-76dd-a987-3c3f91d91187
+             * @default 01a25a08-bef0-72bd-88ff-a0724c1c1910
              */
             id: string;
             /**
@@ -8995,6 +9086,53 @@ export interface operations {
                 };
             };
             /** @description An inspection is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_nzb_preview: {
+        parameters: {
+            query?: {
+                /**
+                 * @description `1` samples article availability over the configured providers. Off by default: a
+                 *     sample costs provider requests and time.
+                 */
+                probe?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["PreviewUpload"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NzbPreview"];
+                };
+            };
+            /** @description No NZB or URL, an NZB that does not parse, or a URL that could not be fetched */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A preview or inspection is already running */
             409: {
                 headers: {
                     [name: string]: unknown;

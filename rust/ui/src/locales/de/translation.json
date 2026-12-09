@@ -1790,6 +1790,66 @@
     "unsupported_format": "Der Browser kann dieses Format nicht abspielen ({{message}}).",
     "yes": "ja"
   },
+  "preview": {
+    "access": {
+      "password_required": "Passwort nötig",
+      "password_validated": "Passwort bestätigt",
+      "plain": "Offen",
+      "unknown": "Unbekannt",
+      "unsupported": "Nicht streambar"
+    },
+    "action": "Vorschau",
+    "archives": {
+      "access": "Zugriff",
+      "encryption": "Verschlüsselung",
+      "none": "Kein Archiv: die NZB nennt die Dateien direkt",
+      "streamable": "Streambar",
+      "title": "Archive",
+      "type": "Typ"
+    },
+    "availability": {
+      "articles_one": "{{count, number}} Artikel geprüft",
+      "articles_other": "{{count, number}} Artikel geprüft",
+      "complete": "Alle geprüften Artikel sind verfügbar",
+      "hint": "Fragt deine Provider, ob eine Stichprobe der Artikel noch existiert. Das kostet Provider-Anfragen und Zeit.",
+      "missing": "Bei allen Providern fehlend: {{files}}",
+      "probe": "Verfügbarkeit prüfen",
+      "title": "Verfügbarkeit",
+      "truncated": "Die Stichprobe endete vor allen Dateien",
+      "unanswered": "Keine Antwort für: {{files}}"
+    },
+    "declared_bytes": "Angegebene Größe",
+    "description": "Was ein Import veröffentlichen würde. Nichts wird eingereiht oder gespeichert.",
+    "encryption": {
+      "data": "Nur Dateidaten",
+      "headers": "Auch Header",
+      "none": "Nicht verschlüsselt",
+      "unknown": "Unbekannt"
+    },
+    "failure": "Ein Import würde abbrechen: {{message}}",
+    "file": {
+      "count_one": "{{count, number}} Datei",
+      "count_other": "{{count, number}} Dateien",
+      "name": "Datei",
+      "size": "Größe"
+    },
+    "files": "Dateien",
+    "incomplete": "Die Dateiliste ist unvollständig",
+    "loading": "NZB wird gelesen…",
+    "missing_first_segments": "Erster Artikel bei allen Providern fehlend: {{files}}",
+    "name": "Release-Name",
+    "title": "NZB-Vorschau",
+    "value": {
+      "no": "Nein",
+      "unknown": "Unbekannt",
+      "yes": "Ja"
+    },
+    "warnings": {
+      "limit_exceeded": "Ein Limit hat den Bericht gekürzt",
+      "nested_archive_opaque": "Ein Archiv im Archiv blieb eine Datei",
+      "password_not_validated": "Das Passwort wurde nicht bestätigt"
+    }
+  },
   "providers": {
     "add": "Anbieter hinzufügen",
     "auto_tune": "Pipeline automatisch abstimmen",

@@ -1,10 +1,11 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Download, Search as SearchIcon } from "lucide-react";
+import { Download, Eye, Search as SearchIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { enqueueFromUrl, searchIndexers, type SearchResult } from "../api/fork";
+import { NzbPreviewDialog } from "../nzb-preview";
 import { bytes, date, millis } from "../format";
 import { Empty, Failure, Loading, Panel, PageHeader } from "../ui";
 import { Badge } from "@/components/ui/badge";
@@ -16,6 +17,7 @@ export function Search() {
   const [sp, setSp] = useSearchParams();
   const q = sp.get("q")?.trim() ?? "";
   const [input, setInput] = useState(q);
+  const [previewed, setPreviewed] = useState<SearchResult | null>(null);
 
   const query = useQuery({
     queryKey: ["search-indexers", q],
@@ -97,6 +99,14 @@ export function Search() {
                       size="sm"
                       variant="outline"
                       className="shrink-0"
+                      onClick={() => setPreviewed(r)}
+                    >
+                      <Eye /> {t("preview.action")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="shrink-0"
                       disabled={queue.isPending}
                       onClick={() => queue.mutate(r)}
                     >
@@ -109,6 +119,10 @@ export function Search() {
           )}
         </>
       )}
+      <NzbPreviewDialog
+        source={previewed && { url: previewed.nzbUrl, name: previewed.title }}
+        onClose={() => setPreviewed(null)}
+      />
     </div>
   );
 }
