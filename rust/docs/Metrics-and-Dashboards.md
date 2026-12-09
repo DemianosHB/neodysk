@@ -1,6 +1,6 @@
 # Metrics and dashboards
 
-infinidysk 2.x can expose [Prometheus](https://prometheus.io/) metrics at `GET /metrics` on
+neodysk can expose [Prometheus](https://prometheus.io/) metrics at `GET /metrics` on
 the same port as the UI and the admin API. The endpoint is **off by default**; turn it on
 with `metrics.prometheus` (env `INFINIDYSK__METRICS__PROMETHEUS=true`). Scrapers
 authenticate with the admin API key as a bearer token:
@@ -23,12 +23,12 @@ playback path.
 scrape_configs:
   - job_name: infinidysk
     metrics_path: /metrics
-    scheme: http            # or https, matching your infinidysk URL
+    scheme: http            # or https, matching your neodysk URL
     authorization:
       type: Bearer
       credentials: <admin api key>
     static_configs:
-      - targets: ["infinidysk.local:9090"]
+      - targets: ["neodysk.local:3000"]
 ```
 
 Keep the API key out of the file where possible: reference it with an environment

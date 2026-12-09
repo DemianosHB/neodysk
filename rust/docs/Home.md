@@ -33,9 +33,11 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Notifications](Notifications) — Gotify, ntfy and webhook alerts for health/repair/grab events
 - [Updates and backups](Updates-and-Backups) — upgrading safely, backups, restore
 - [Features](Features) — what the fork adds on top of upstream 2.x
+- [Metrics and dashboards](Metrics-and-Dashboards) — Prometheus metrics, Grafana queries and alert rules
 
 **Help**
 - [FAQ](FAQ) — frequently asked questions
+- [Glossary](Glossary) — plain-language definitions of the terms used in this wiki
 - [Troubleshooting](Troubleshooting) — how to report problems, support packs, read traces
 - [Support](Support) — where to get help and what to include in a report
 - [What's new](Whats-New) — release highlights and versioning

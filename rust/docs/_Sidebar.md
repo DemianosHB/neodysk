@@ -22,6 +22,7 @@
 
 **Help**
 - [FAQ](FAQ)
+- [Glossary](Glossary)
 - [Troubleshooting](Troubleshooting)
 - [Support](Support)
 - [What's new](Whats-New)
