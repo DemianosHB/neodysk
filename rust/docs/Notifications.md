@@ -25,6 +25,6 @@ Get a message on your phone when something happens in neodysk — a damaged file
 
 - Optionally set a **secret** per webhook: generic payloads are then signed (`X-Signature: sha256=HMAC(secret, body)`), ntfy receives `Authorization: Bearer <secret>`. The secret is never included in payloads or logs.
 - Delivery is best-effort (3 attempts with backoff) and never blocks playback or repair. The last delivery per webhook is shown in the UI.
-- Webhook URLs follow the same SSRF protection as NZB fetches: link-local/cloud-metadata targets are always refused; private/loopback targets need `network.fetch_allow_private` (Settings → Network).
+- Webhook URLs follow the same SSRF protection as NZB fetches: link-local/cloud-metadata targets are always refused; private/loopback targets need `network.fetch_allow_private` (Settings → Network); the NZB-fetch allowlist does not apply to webhook hosts.
 
 See [Configuration](Configuration) → Notifications for the environment-variable form (`INFINIDYSK__NOTIFICATIONS__WEBHOOKS`).
