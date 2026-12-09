@@ -132,15 +132,50 @@ impl Entry {
     }
 }
 
+/// Why providers were left out of the walk. A transient skip outranks a spent quota,
+/// because only the transient one leaves a miss or a corrupt copy inconclusive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Skipped {
+    #[default]
+    Nothing,
+    /// Only quotas were spent: the user's limit, not a fault, so it never earns a forced
+    /// pass and never makes another provider's answer inconclusive.
+    Quota,
+    /// A provider was skipped for a transient reason: an open circuit, a paused login, a
+    /// proxy fault or no download slot.
+    Transient,
+}
+
+impl Skipped {
+    /// Whether a provider was skipped for a transient reason.
+    const fn transient(self) -> bool {
+        matches!(self, Self::Transient)
+    }
+}
+
 /// The walk's boolean state.
 #[derive(Default)]
 struct Flags {
     /// Some attempt ended in a provider failure rather than an answer.
     failed: bool,
-    /// A provider was skipped: open circuit, used-up quota, or no download slot.
-    skipped: bool,
+    /// Providers were left out of the walk, and why.
+    skip: Skipped,
     /// A provider answered that it lacks the article, or it was remembered so.
     saw_miss: bool,
+}
+
+impl Flags {
+    /// Records a transient skip, which outranks a spent quota.
+    fn skip_transient(&mut self) {
+        self.skip = Skipped::Transient;
+    }
+
+    /// Records a spent quota, which a recorded transient skip outranks.
+    fn skip_quota(&mut self) {
+        if matches!(self.skip, Skipped::Nothing) {
+            self.skip = Skipped::Quota;
+        }
+    }
 }
 
 /// One request's walk over the providers, shared by the sequential attempts and the
@@ -180,6 +215,8 @@ enum Probed {
     KnownMissing,
     /// No breaker admission or no download slot in time; nothing recorded.
     Skipped,
+    /// The provider's quota ran out before the probe reached it; nothing recorded.
+    Quota,
 }
 
 /// One fetch's reply as the walk reads it.
@@ -642,11 +679,13 @@ impl Client {
     /// Fetches and decodes one body (message-id without angle brackets); `probe` traces
     /// each provider attempt.
     ///
-    /// [`Error::NotFound`] only when every provider (or a backbone sibling) answered
-    /// that it lacks the article, or the id is empty (an article the NZB never listed);
-    /// otherwise the last provider error, or [`Error::Unavailable`] when open circuits
-    /// were skipped. A final corrupt copy becomes [`Error::Unavailable`] when another
-    /// provider was skipped or failed.
+    /// [`Error::NotFound`] only when every eligible provider (or a backbone sibling)
+    /// answered that it lacks the article, or the id is empty (an article the NZB never
+    /// listed); otherwise the last provider error, [`Error::Unavailable`] when a provider
+    /// was skipped for a transient reason (open circuit, paused login, proxy fault or
+    /// slot timeout), or [`Error::QuotaExhausted`] when every provider that could still
+    /// have the article has used up its download quota. A final corrupt copy becomes
+    /// [`Error::Unavailable`] when another provider was transiently skipped or failed.
     pub async fn body(
         &self,
         message_id: &str,
@@ -1004,10 +1043,13 @@ impl Client {
                             if candidate_at.contains(&(next + at)) {
                                 continue;
                             }
-                            if entry.provider.pool.exhausted()
-                                || (entry.breaker.is_open() && !force && !entry.breaker.probe_due())
+                            if entry.provider.pool.exhausted() {
+                                walk.flags.skip_quota();
+                            } else if entry.breaker.is_open()
+                                && !force
+                                && !entry.breaker.probe_due()
                             {
-                                walk.flags.skipped = true;
+                                walk.flags.skip_transient();
                             }
                         }
                         let candidates: Vec<&Entry> =
@@ -1030,10 +1072,10 @@ impl Client {
                     }
                 }
             }
-            if walk.attempted || !walk.flags.skipped || force || placement_quorum(&walk) {
+            if walk.attempted || !walk.flags.skip.transient() || force || placement_quorum(&walk) {
                 break;
             }
-            walk.flags.skipped = false;
+            walk.flags.skip = Skipped::Nothing;
         }
         // A misplaced copy outranks another provider's corrupt one: it is the evidence
         // that the layout and the provider disagree.
@@ -1055,9 +1097,9 @@ impl Client {
                 stats.failed(workload);
                 error
             }
-            // A skipped or failed provider may hold an intact copy.
+            // A transiently skipped or failed provider may hold an intact copy.
             Some((error, stats))
-                if error.is_bad_copy() && (walk.flags.skipped || walk.flags.failed) =>
+                if error.is_bad_copy() && (walk.flags.skip.transient() || walk.flags.failed) =>
             {
                 stats.failed(workload);
                 Error::Unavailable
@@ -1066,10 +1108,17 @@ impl Client {
                 stats.failed(workload);
                 error
             }
-            None if walk.flags.skipped => {
+            None if walk.flags.skip.transient() => {
                 // No provider was reached; no provider's own counters can hold this.
                 self.skipped[workload as usize].fetch_add(1, Ordering::Relaxed);
                 Error::Unavailable
+            }
+            // Every provider that could still have the article is over its quota and no
+            // remembered miss settles the id: the user's limit, not a missing article.
+            None if walk.flags.skip == Skipped::Quota && walk.first_miss.is_none() => {
+                // No provider was reached here either, so it shares the counter.
+                self.skipped[workload as usize].fetch_add(1, Ordering::Relaxed);
+                Error::QuotaExhausted
             }
             None => Error::NotFound,
         })
@@ -1108,11 +1157,6 @@ impl Client {
             return None;
         }
         let group = backbone.unwrap_or(&entry.provider.key);
-        // Never forced: a used-up quota is the user's limit, not a fault.
-        if entry.provider.pool.exhausted() {
-            walk.flags.skipped = true;
-            return None;
-        }
         if self.missing.contains(group, message_id) {
             walk.missed.extend(backbone);
             walk.first_miss
@@ -1120,8 +1164,14 @@ impl Client {
             walk.flags.saw_miss = true;
             return None;
         }
+        // Never forced: a used-up quota is the user's limit, not a fault, so skipping it
+        // does not keep a miss or a corrupt copy inconclusive.
+        if entry.provider.pool.exhausted() {
+            walk.flags.skip_quota();
+            return None;
+        }
         let Some(attempt) = entry.breaker.attempt(force) else {
-            walk.flags.skipped = true;
+            walk.flags.skip_transient();
             return None;
         };
         walk.attempted = true;
@@ -1161,7 +1211,13 @@ impl Client {
             result,
             Err(Failure::Request(Error::Unavailable) | Failure::Paused(_))
         ) {
-            walk.flags.skipped = true;
+            walk.flags.skip_transient();
+            return Walked::Next;
+        }
+        // The quota ran out while the request waited for a permit: nothing reached the
+        // provider, and the user's limit says nothing about the article.
+        if matches!(result, Err(Failure::Request(Error::QuotaExhausted))) {
+            walk.flags.skip_quota();
             return Walked::Next;
         }
         if let Err(Failure::Request(
@@ -1297,6 +1353,9 @@ impl Client {
         ) {
             return Probed::Skipped;
         }
+        if matches!(result, Err(Failure::Request(Error::QuotaExhausted))) {
+            return Probed::Quota;
+        }
         match classify(result) {
             Classified::Answered(_) => {
                 // A clean answer proves liveness, but no body was delivered.
@@ -1334,7 +1393,8 @@ impl Client {
                     walk.attempted = true;
                     have.push(entry);
                 }
-                Probed::Skipped => walk.flags.skipped = true,
+                Probed::Skipped => walk.flags.skip = Skipped::Transient,
+                Probed::Quota => walk.flags.skip = Skipped::Quota,
                 Probed::KnownMissing => {
                     walk.missed.extend(entry.provider.backbone.as_deref());
                     walk.first_miss
@@ -1917,12 +1977,164 @@ mod tests {
         let result = client
             .body(&corpus.articles[0].message_id, Workload::Stream, None)
             .await;
-        assert!(matches!(result, Err(Error::Unavailable)));
+        assert!(matches!(result, Err(Error::QuotaExhausted)), "{result:?}");
         assert_eq!(
             server.body_commands(),
             0,
             "the used-up quota was never forced"
         );
         assert_eq!(client.skipped_requests(), [1, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_provider_with_an_open_circuit_still_answers_unavailable() {
+        let corpus = Corpus::generate(1025, 1, 1024);
+        let id = &corpus.articles[0].message_id;
+
+        let mut corrupt = corpus.articles[0].clone();
+        let at = corrupt
+            .wire
+            .windows(7)
+            .position(|w| w == b"pcrc32=")
+            .unwrap()
+            + 7;
+        corrupt.wire[at] = if corrupt.wire[at] == b'0' { b'1' } else { b'0' };
+
+        let full = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let empty = LoopbackServer::start([]).await.unwrap();
+        let bad = LoopbackServer::start([corrupt]).await.unwrap();
+        let tripped = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+
+        let downloads = Downloads::new(8);
+        let usage = Arc::new(Usage::default());
+        usage.set_cap(Some(1));
+        usage.set_used(1);
+
+        let exhausted = || {
+            let endpoint = Endpoint::new(
+                "127.0.0.1",
+                full.addr().port(),
+                TlsMode::Plain,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap()
+            .with_usage(Arc::clone(&usage));
+            let config = PoolConfig {
+                max_connections: 2,
+                pipeline_depth: 1,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            };
+            Provider {
+                pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+                key: "quota".into(),
+                name: "quota".into(),
+                priority: 0,
+                backbone: None,
+            }
+        };
+
+        // Exhausted + healthy 430 + open circuit -> Unavailable (not NotFound).
+        let client = Client::new([
+            exhausted(),
+            provider(&empty, &downloads),
+            provider(&tripped, &downloads),
+        ]);
+        let snap = client.snapshot();
+        assert!(
+            snap[2]
+                .breaker
+                .attempt(true)
+                .unwrap()
+                .finish(Outcome::Fatal)
+        );
+        let result = client.body(id, Workload::Stream, None).await;
+        assert!(matches!(result, Err(Error::Unavailable)), "{result:?}");
+        assert_eq!(full.body_commands(), 0);
+        assert_eq!(empty.body_commands(), 1);
+        assert_eq!(tripped.body_commands(), 0);
+
+        // Exhausted + corrupt copy + open circuit -> Unavailable (not CrcMismatch).
+        let client = Client::new([
+            exhausted(),
+            provider(&bad, &downloads),
+            provider(&tripped, &downloads),
+        ]);
+        let snap = client.snapshot();
+        assert!(
+            snap[2]
+                .breaker
+                .attempt(true)
+                .unwrap()
+                .finish(Outcome::Fatal)
+        );
+        let result = client.body(id, Workload::Stream, None).await;
+        assert!(matches!(result, Err(Error::Unavailable)), "{result:?}");
+        assert_eq!(bad.body_commands(), 1);
+        assert_eq!(tripped.body_commands(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_quota_that_runs_out_during_the_permit_wait_still_lets_the_fallback_answer() {
+        let corpus = Corpus::generate(1025, 1, 1024);
+        let id = &corpus.articles[0].message_id;
+        let primary = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let empty = LoopbackServer::start([]).await.unwrap();
+        let downloads = Downloads::new(1);
+
+        let usage = Arc::new(Usage::default());
+        usage.set_cap(Some(100));
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            primary.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .with_usage(Arc::clone(&usage));
+        let config = PoolConfig {
+            max_connections: 1,
+            pipeline_depth: 1,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        };
+        let metered = Provider {
+            pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+            key: "metered".into(),
+            name: "metered".into(),
+            priority: 0,
+            backbone: None,
+        };
+        let mut fallback = provider(&empty, &downloads);
+        fallback.key = "fallback".into();
+        fallback.priority = 1;
+        let client = Arc::new(Client::new([metered, fallback]));
+
+        let held = downloads.acquire(false, 1, None).await.unwrap();
+        let fetch = tokio::spawn({
+            let client = Arc::clone(&client);
+            let id = id.clone();
+            async move { client.body(&id, Workload::Stream, None).await }
+        });
+        // Let the request park on the permit before the quota runs out.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        usage.set_used(100);
+        drop(held);
+
+        let result = tokio::time::timeout(Duration::from_secs(2), fetch)
+            .await
+            .expect("fetch finished")
+            .unwrap();
+        assert!(matches!(result, Err(Error::NotFound)), "{result:?}");
+        assert_eq!(primary.body_commands(), 0);
+        assert_eq!(empty.body_commands(), 1);
     }
 }

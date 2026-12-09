@@ -917,6 +917,11 @@ impl Pool {
                 None => acquire.await,
             }
             .ok_or(Failure::Request(Error::Closed))?;
+            // The quota may have run out while this request waited for a permit: the body
+            // says nothing about the article, only that the user's limit is spent.
+            if self.exhausted() {
+                return Err(Failure::Request(Error::QuotaExhausted));
+            }
             if let Some(watch) = progress.and_then(|progress| progress.watch.as_ref()) {
                 watch.wait_permit(admitted.elapsed());
             }

@@ -30,6 +30,12 @@ Each provider has:
 - an optional **download speed limit**
 - optional **per-provider quotas** (hit limits per fixed UTC hour or rolling 24 h)
 
+A provider whose quota is used up is skipped, not blamed: missing articles are still
+looked for on the other providers, and a provider that answers "not found" or serves a
+corrupt copy is believed. Only when every provider that could still have an article is
+over its quota does a fetch report that the download quota is spent, which playback
+treats as a temporary outage and retries later instead of filling a gap with zeros.
+
 ## Network / proxy
 
 An optional process-wide **SOCKS5 outbound proxy** covers NNTP, indexer HTTP **and NZB fetches** (`mode=addurl` from the SAB API and add-by-URL), with a bypass list:
