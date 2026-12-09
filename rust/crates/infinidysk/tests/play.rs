@@ -1407,11 +1407,11 @@ async fn play_direct_stream_is_reaped_after_the_idle_timeout() {
     assert!(cut, "the response was cut short");
 }
 
-/// A HEAD on the direct play URL serves headers only. The adhoc session it opened must be
-/// closed with the response, not left to the idle reaper — with reaping disabled
-/// (`webdav.idle_timeout_seconds = 0`) it would never end (#383).
+/// A HEAD on the direct play URL answers the metadata from the NZB alone: it opens no read,
+/// starts no stall watch and asks no provider for a segment (#526). With reaping disabled
+/// (`webdav.idle_timeout_seconds = 0`) a session left open would never end (#383).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn play_head_request_leaves_no_open_session_behind() {
+async fn play_head_request_answers_without_opening_the_release() {
     const ARTICLE: usize = 700;
     let corpus = Corpus::generate(48, 4, ARTICLE);
     let data = corpus.data.clone();
@@ -1455,14 +1455,32 @@ async fn play_head_request_leaves_no_open_session_behind() {
     );
     assert!(r.body.is_empty(), "a HEAD response has no body");
     assert!(
-        play.vfs.sessions().open().is_empty(),
-        "a HEAD response must not leave the adhoc session open"
+        play.vfs.sessions().list().is_empty(),
+        "a HEAD probe must not open (and close) a read for the probe: {:?}",
+        play.vfs.sessions().list().len()
     );
-    // The read it opened is still listed as a direct-play read, and still counted once it
-    // ended, so the health summary can report it (#519).
+    assert_eq!(
+        server.body_commands(),
+        0,
+        "a HEAD probe reads no segment from a provider"
+    );
+    // A real play still lands in the direct-play reads the health summary reports (#519);
+    // the probe above must not, because it never opened one.
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body, data, "streamed bytes differ");
     let adhoc = play.vfs.sessions().adhoc();
-    assert_eq!(adhoc.len(), 1, "the direct-play read is listed");
-    assert!(adhoc[0].closed_at().is_some(), "and shown as finished");
+    assert_eq!(adhoc.len(), 1, "the streamed read is listed");
+    assert!(
+        adhoc[0].closed_at().is_some(),
+        "and shown as finished once it ends"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

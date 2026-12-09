@@ -2822,6 +2822,68 @@ async fn stream_direct(
         );
         return None;
     }
+    let mut out = HeaderMap::new();
+    out.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(infinidysk_webdav::content_type(&name)),
+    );
+    out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    // A player that reconnects or resumes validates the entity it saw before. The
+    // validator is the content hash of the segments the stream reads, the same key the
+    // geometry cache uses, so a player may keep it across seeks and reconnects while a
+    // failover swap onto another release changes it with the bytes (#387).
+    let etag = geometry_key
+        .as_deref()
+        .and_then(|key| HeaderValue::try_from(format!("\"{key}\"")).ok());
+    if let Some(etag) = &etag {
+        out.insert(header::ETAG, etag.clone());
+    }
+    // The release's own date is the closest thing to a representation date it has; a
+    // release without one gets no `Last-Modified` rather than an invented one.
+    let modified = pv
+        .candidate
+        .usenet_date
+        .or(pv.candidate.posted)
+        .and_then(|at| HeaderValue::try_from(search::rfc1123(at)).ok());
+    if let Some(modified) = &modified {
+        out.insert(header::LAST_MODIFIED, modified.clone());
+    }
+    if let Ok(disposition) = HeaderValue::try_from(content_disposition(&pv.candidate.title, &name))
+    {
+        out.insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    // A validator that no longer matches means the client asked for a resume of bytes
+    // this response does not continue: the Range is ignored and the whole file served
+    // (RFC 9110 §13.1.5) instead of handing it a slice of another entity.
+    let requested = if if_range_holds(req.headers, etag.as_ref(), modified.as_ref()) {
+        infinidysk_webdav::range(req.headers, size)
+    } else {
+        Ok(None)
+    };
+    let (status, start, end) = match requested {
+        Ok(None) => (StatusCode::OK, 0, size),
+        Ok(Some((start, end))) => {
+            if let Ok(value) = HeaderValue::try_from(format!("bytes {start}-{}/{size}", end - 1)) {
+                out.insert(header::CONTENT_RANGE, value);
+            }
+            (StatusCode::PARTIAL_CONTENT, start, end)
+        }
+        Err(()) => {
+            if let Ok(value) = HeaderValue::try_from(format!("bytes */{size}")) {
+                out.insert(header::CONTENT_RANGE, value);
+            }
+            state.counters.record(PlayOutcome::RangeUnsatisfiable);
+            return Some((StatusCode::RANGE_NOT_SATISFIABLE, out).into_response());
+        }
+    };
+    let remaining = end - start;
+    out.insert(header::CONTENT_LENGTH, HeaderValue::from(remaining));
+    // A probe asks for the entity's metadata, not its bytes: answering here leaves no
+    // session row and no stall watch behind, and needs neither the open nor a body (#526).
+    if req.head {
+        state.counters.record(PlayOutcome::Head);
+        return Some((status, out).into_response());
+    }
     let client = req
         .headers
         .get(header::USER_AGENT)
@@ -2899,68 +2961,6 @@ async fn stream_direct(
         }
     };
 
-    let mut out = HeaderMap::new();
-    out.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(infinidysk_webdav::content_type(&name)),
-    );
-    out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    // A player that reconnects or resumes validates the entity it saw before. The
-    // validator is the content hash of the segments the stream reads, the same key the
-    // geometry cache uses, so a player may keep it across seeks and reconnects while a
-    // failover swap onto another release changes it with the bytes (#387).
-    let etag = geometry_key
-        .as_deref()
-        .and_then(|key| HeaderValue::try_from(format!("\"{key}\"")).ok());
-    if let Some(etag) = &etag {
-        out.insert(header::ETAG, etag.clone());
-    }
-    // The release's own date is the closest thing to a representation date it has; a
-    // release without one gets no `Last-Modified` rather than an invented one.
-    let modified = pv
-        .candidate
-        .usenet_date
-        .or(pv.candidate.posted)
-        .and_then(|at| HeaderValue::try_from(search::rfc1123(at)).ok());
-    if let Some(modified) = &modified {
-        out.insert(header::LAST_MODIFIED, modified.clone());
-    }
-    if let Ok(disposition) = HeaderValue::try_from(content_disposition(&pv.candidate.title, &name))
-    {
-        out.insert(header::CONTENT_DISPOSITION, disposition);
-    }
-    // A validator that no longer matches means the client asked for a resume of bytes
-    // this response does not continue: the Range is ignored and the whole file served
-    // (RFC 9110 §13.1.5) instead of handing it a slice of another entity.
-    let requested = if if_range_holds(req.headers, etag.as_ref(), modified.as_ref()) {
-        infinidysk_webdav::range(req.headers, size)
-    } else {
-        Ok(None)
-    };
-    let (status, start, end) = match requested {
-        Ok(None) => (StatusCode::OK, 0, size),
-        Ok(Some((start, end))) => {
-            if let Ok(value) = HeaderValue::try_from(format!("bytes {start}-{}/{size}", end - 1)) {
-                out.insert(header::CONTENT_RANGE, value);
-            }
-            (StatusCode::PARTIAL_CONTENT, start, end)
-        }
-        Err(()) => {
-            if let Ok(value) = HeaderValue::try_from(format!("bytes */{size}")) {
-                out.insert(header::CONTENT_RANGE, value);
-            }
-            state.counters.record(PlayOutcome::RangeUnsatisfiable);
-            close_session(&session);
-            return Some((StatusCode::RANGE_NOT_SATISFIABLE, out).into_response());
-        }
-    };
-    let remaining = end - start;
-    out.insert(header::CONTENT_LENGTH, HeaderValue::from(remaining));
-    if req.head {
-        state.counters.record(PlayOutcome::Head);
-        close_session(&session);
-        return Some((status, out).into_response());
-    }
     handle.set_end(end);
     if start > 0 && handle.seek(SeekFrom::Start(start)).await.is_err() {
         close_session(&session);
