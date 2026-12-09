@@ -1257,7 +1257,8 @@
       "provider_unreachable": "Provider unreachable",
       "takedown": "Takedown detected",
       "watchtower_found": "Watchtower found a release",
-      "watchtower_grab_failed": "Watchtower grab failed"
+      "watchtower_grab_failed": "Watchtower grab failed",
+      "write_rejected": "Write rejected (read-only)"
     },
     "failed": "failed",
     "field": {
@@ -1272,7 +1273,7 @@
       "gotify_hint": "The message URL of a Gotify server, including its app token",
       "ntfy_hint": "The topic URL of an ntfy server; the secret becomes an access token"
     },
-    "intro": "Webhooks are notified about health, repair, watchtower and import events. Delivery is best-effort and never blocks imports or playback. URLs pointing at local or private addresses need <setting>Network → Fetch NZBs from local addresses</setting> first; link-local and cloud-metadata addresses are always refused.",
+    "intro": "Webhooks are notified about health, repair, watchtower, import events and writes refused on the read-only share. Delivery is best-effort and never blocks imports or playback. URLs pointing at local or private addresses need <setting>Network → Fetch NZBs from local addresses</setting> first; link-local and cloud-metadata addresses are always refused.",
     "never_sent": "never sent",
     "placeholder": {
       "name": "Gotify on the NAS",

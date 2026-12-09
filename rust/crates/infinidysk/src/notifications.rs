@@ -8,8 +8,9 @@
 //! keeps the last attempt per webhook in the database for the UI. Payloads carry ids
 //! (`item`), never secrets.
 
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -34,6 +35,11 @@ const BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bus capacity; emitters never wait on it.
 const BUS: usize = 256;
+/// How long one (surface, path, client) stays quiet after its first `write.rejected`
+/// event, so a media server that keeps writing cannot spam the webhooks.
+const REJECTION_WINDOW: Duration = Duration::from_mins(10);
+/// Distinct rejection keys remembered before the expired ones are dropped.
+const REJECTION_KEYS: usize = 1024;
 
 /// What happened. Serialized as the dotted name webhooks are subscribed to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -56,10 +62,12 @@ pub enum EventKind {
     ProviderUnreachable,
     #[serde(rename = "takedown")]
     Takedown,
+    #[serde(rename = "write.rejected")]
+    WriteRejected,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -69,6 +77,7 @@ impl EventKind {
         Self::QueueImportFailed,
         Self::ProviderUnreachable,
         Self::Takedown,
+        Self::WriteRejected,
     ];
 
     #[must_use]
@@ -83,6 +92,7 @@ impl EventKind {
             Self::QueueImportFailed => "queue.import.failed",
             Self::ProviderUnreachable => "provider.unreachable",
             Self::Takedown => "takedown",
+            Self::WriteRejected => "write.rejected",
         }
     }
 
@@ -99,6 +109,7 @@ impl EventKind {
             Self::QueueImportFailed => "Import failed",
             Self::ProviderUnreachable => "Provider unreachable",
             Self::Takedown => "Takedown detected",
+            Self::WriteRejected => "Write rejected (read-only)",
         }
     }
 }
@@ -136,6 +147,31 @@ pub struct Notifier {
     relaxed: Client,
     config: Arc<RwLock<ConfigStore>>,
     db: Db,
+    /// Which refused writes already had their event.
+    rejected: Throttle,
+}
+
+/// Remembers when each (surface, path, client) last fired a `write.rejected` event.
+#[derive(Default)]
+struct Throttle {
+    seen: Mutex<HashMap<String, Instant>>,
+}
+
+impl Throttle {
+    /// Whether `key` may fire at `now`; records the moment when it may.
+    fn due(&self, key: &str, now: Instant) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(last) = seen.get(key)
+            && now.saturating_duration_since(*last) < REJECTION_WINDOW
+        {
+            return false;
+        }
+        if seen.len() >= REJECTION_KEYS {
+            seen.retain(|_, last| now.saturating_duration_since(*last) < REJECTION_WINDOW);
+        }
+        seen.insert(key.to_owned(), now);
+        true
+    }
 }
 
 fn now_ms() -> i64 {
@@ -154,6 +190,7 @@ impl Notifier {
             })?,
             config,
             db,
+            rejected: Throttle::default(),
         })
     }
 
@@ -172,6 +209,27 @@ impl Notifier {
             timestamp_ms: now_ms(),
             item,
         });
+    }
+
+    /// Publishes a write the read-only surface refused, at most once per (surface,
+    /// path, client) in [`REJECTION_WINDOW`]; the surface logs every attempt itself.
+    pub fn reject_write(&self, surface: &str, path: &str, client: &str) {
+        if !self
+            .rejected
+            .due(&format!("{surface}|{path}|{client}"), Instant::now())
+        {
+            return;
+        }
+        let who = if client.is_empty() {
+            String::new()
+        } else {
+            format!(" (client: {client})")
+        };
+        self.emit(
+            EventKind::WriteRejected,
+            format!("A write to {path} was refused: the {surface} is read-only{who}."),
+            None,
+        );
     }
 
     /// Receives events and delivers them until `cancel` ends the process.
@@ -521,6 +579,60 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&EventKind::Par2RepairSucceeded).expect("serializes"),
             "\"par2.repair.succeeded\""
+        );
+        assert_eq!(EventKind::WriteRejected.as_str(), "write.rejected");
+        assert_eq!(
+            EventKind::WriteRejected.title(),
+            "Write rejected (read-only)"
+        );
+    }
+
+    #[test]
+    fn one_refused_write_fires_one_event_per_window() {
+        let throttle = Throttle::default();
+        let start = Instant::now();
+        assert!(throttle.due("webdav|/content/a.mkv|plex", start));
+        assert!(
+            !throttle.due("webdav|/content/a.mkv|plex", start + Duration::from_secs(1)),
+            "a repeat inside the window stays quiet"
+        );
+        assert!(
+            throttle.due(
+                "webdav|/content/a.mkv|plex",
+                start + REJECTION_WINDOW + Duration::from_secs(1)
+            ),
+            "the window opens again afterwards"
+        );
+        assert!(throttle.due("webdav|/content/b.mkv|plex", start));
+        assert!(throttle.due("webdav|/content/a.mkv|jellyfin", start));
+        assert!(throttle.due("fuse|/content/a.mkv|plex", start));
+    }
+
+    #[test]
+    fn the_throttle_drops_expired_keys_instead_of_growing() {
+        let throttle = Throttle::default();
+        let start = Instant::now();
+        for key in 0..REJECTION_KEYS {
+            assert!(throttle.due(&format!("webdav|/content/{key}|plex"), start));
+        }
+        assert_eq!(
+            throttle
+                .seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len(),
+            REJECTION_KEYS
+        );
+        let later = start + REJECTION_WINDOW + Duration::from_secs(1);
+        assert!(throttle.due("webdav|/content/0|plex", later));
+        assert_eq!(
+            throttle
+                .seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len(),
+            1,
+            "the expired keys are gone"
         );
     }
 }

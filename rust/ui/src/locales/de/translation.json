@@ -1286,7 +1286,8 @@
       "provider_unreachable": "Anbieter nicht erreichbar",
       "takedown": "Takedown erkannt",
       "watchtower_found": "Watchtower hat ein Release gefunden",
-      "watchtower_grab_failed": "Watchtower konnte kein Release holen"
+      "watchtower_grab_failed": "Watchtower konnte kein Release holen",
+      "write_rejected": "Schreiben abgelehnt (schreibgeschützt)"
     },
     "failed": "fehlgeschlagen",
     "field": {
@@ -1301,7 +1302,7 @@
       "gotify_hint": "Die Nachrichten-URL eines Gotify-Servers, einschließlich seines App-Tokens",
       "ntfy_hint": "Die Topic-URL eines ntfy-Servers; das Geheimnis wird zum Zugriffstoken"
     },
-    "intro": "Webhooks werden über Ereignisse aus Integritätsprüfung, Reparatur, Watchtower und Import benachrichtigt. Die Zustellung erfolgt nach bestem Bemühen und blockiert nie Importe oder Wiedergabe. URLs auf lokale oder private Adressen brauchen zuerst <setting>Netzwerk → NZBs von lokalen Adressen holen</setting>; Link-Local- und Cloud-Metadata-Adressen werden immer abgelehnt.",
+    "intro": "Webhooks werden über Ereignisse aus Integritätsprüfung, Reparatur, Watchtower und Import sowie über abgelehnte Schreibversuche auf der schreibgeschützten Freigabe benachrichtigt. Die Zustellung erfolgt nach bestem Bemühen und blockiert nie Importe oder Wiedergabe. URLs auf lokale oder private Adressen brauchen zuerst <setting>Netzwerk → NZBs von lokalen Adressen holen</setting>; Link-Local- und Cloud-Metadata-Adressen werden immer abgelehnt.",
     "never_sent": "nie gesendet",
     "placeholder": {
       "name": "Gotify auf dem NAS",

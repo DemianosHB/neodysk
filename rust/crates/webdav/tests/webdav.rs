@@ -22,7 +22,9 @@ use infinidysk_testkit::{
     LoopbackServer, SAMPLE_SRT, post, sample_media_info, sample_mkv, sample_mkv_padded,
 };
 use infinidysk_vfs::{Delivery, Node, Origin, Removal, Vfs};
-use infinidysk_webdav::{Access, Auth, SUBTITLE_GRACE_SECS, WebDav, router, sign_view, strm_key};
+use infinidysk_webdav::{
+    Access, Auth, SUBTITLE_GRACE_SECS, WebDav, WriteRejected, router, sign_view, strm_key,
+};
 use sha2::{Digest as _, Sha256};
 use tower::ServiceExt;
 use tracing::Level;
@@ -172,6 +174,7 @@ async fn setup_published(
     let dav = Arc::new(WebDav {
         vfs: Arc::clone(&vfs),
         queue: Arc::new(Queue::new(db, client)),
+        events: RwLock::new(None),
         idle_timeout_secs: AtomicU64::new(0),
         subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
         access: RwLock::new(Access {
@@ -800,9 +803,19 @@ async fn read_only_credential_reads_but_never_mutates() {
     let data: Vec<u8> = (0..ARTICLE)
         .map(|i| u8::try_from(i % 251).unwrap())
         .collect();
-    let (_server, app, _file, _counters, _vfs, _dav) = setup(&data).await;
+    let (_server, app, _file, _counters, _vfs, dav) = setup(&data).await;
+    let reported = Arc::new(Mutex::new(Vec::new()));
+    dav.set_events(Arc::new({
+        let reported = Arc::clone(&reported);
+        move |event: WriteRejected| {
+            reported.lock().unwrap().push((event.path, event.client));
+        }
+    }));
     // base64 of reader:read, the read-only credential from the test setup.
-    let reader = [("authorization", "Basic cmVhZGVyOnJlYWQ=")];
+    let reader = [
+        ("authorization", "Basic cmVhZGVyOnJlYWQ="),
+        ("user-agent", "PlexMediaServer/1.40"),
+    ];
     let admin = [("authorization", BASIC)];
 
     // Read methods work with the read-only credential.
@@ -820,16 +833,34 @@ async fn read_only_credential_reads_but_never_mutates() {
     let r = send(&app, "GET", "/content", &reader, Vec::new()).await;
     assert_ne!(r.status(), StatusCode::UNAUTHORIZED);
 
-    // Mutating methods are refused for it, allowed for the admin credential.
+    // Mutating methods are refused for it, allowed for the admin credential, and each
+    // refusal says why and is reported once per attempt (the receiver throttles).
     let nzb: Vec<u8> = br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><file poster="p" name="x.nzb" subject="s"><groups><group>g</group></groups><segments><segment bytes="1" number="1">a@b</segment></segments></file></nzb>"#.to_vec();
-    for (method, uri) in [
+    let attempts = [
         ("PUT", "/nzbs/movies/x.nzb"),
         ("DELETE", "/nzbs/movies/x.nzb"),
         ("MKCOL", "/content/new"),
-    ] {
+        ("PROPPATCH", "/content"),
+        ("PUT", "/nzbs/movies/x.nzb"),
+    ];
+    for (method, uri) in attempts {
         let r = send(&app, method, uri, &reader, nzb.clone()).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+        let text = String::from_utf8(body(r).await).expect("text body");
+        assert!(text.contains("read-only"), "{method} {uri}: {text}");
     }
+    assert_eq!(
+        *reported.lock().unwrap(),
+        [
+            ("/nzbs/movies/x.nzb", "PlexMediaServer/1.40"),
+            ("/nzbs/movies/x.nzb", "PlexMediaServer/1.40"),
+            ("/content/new", "PlexMediaServer/1.40"),
+            ("/content", "PlexMediaServer/1.40"),
+            ("/nzbs/movies/x.nzb", "PlexMediaServer/1.40"),
+        ]
+        .map(|(path, client)| (path.to_owned(), client.to_owned())),
+        "every refused write names its path and client"
+    );
     let r = send(&app, "PUT", "/nzbs/movies/x.nzb", &admin, nzb.clone()).await;
     assert_ne!(
         r.status(),

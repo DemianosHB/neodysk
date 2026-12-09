@@ -19,7 +19,16 @@ Get a message on your phone when something happens in neodysk — a damaged file
 
 ## Events you can subscribe to
 
-`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `provider.unreachable`, `takedown`
+`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `provider.unreachable`, `takedown`, `write.rejected`
+
+## Writes that were refused
+
+The mount and WebDAV are read-only: an app that writes there (a media server saving an NFO or a
+sidecar subtitle, a file manager copying into the mount) is refused. `write.rejected` reports those
+refusals with the path and the client, and names the surface that refused (`WebDAV share` or `FUSE
+mount`). Every attempt is logged as one warning; the event fires at most once per surface, path and
+client in 10 minutes, so a misconfigured app cannot flood your phone. Reads and playback are
+unaffected. See [Troubleshooting](Troubleshooting) if you expected a write to work.
 
 ## Security notes
 

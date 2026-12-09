@@ -311,3 +311,125 @@ async fn emit_dispatches_only_to_subscribed_webhooks() {
             .is_none()
     );
 }
+
+/// Accepts requests until `expect` bodies arrived or `deadline` passed, collecting
+/// every body it got.
+async fn collector(
+    expect: usize,
+    deadline: Duration,
+) -> (u16, tokio::task::JoinHandle<Vec<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener");
+    let port = listener.local_addr().expect("local addr").port();
+    let handle = tokio::spawn(async move {
+        let until = tokio::time::Instant::now() + deadline;
+        let mut bodies = Vec::new();
+        while bodies.len() < expect {
+            let Ok(Ok((mut socket, _))) = tokio::time::timeout_at(until, listener.accept()).await
+            else {
+                break;
+            };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while socket.read_exact(&mut byte).await.is_ok() {
+                head.push(byte[0]);
+                if head.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let length = head
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            socket.read_exact(&mut body).await.expect("read body");
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await;
+            bodies.push(body);
+        }
+        bodies
+    });
+    (port, handle)
+}
+
+/// Refused writes reach a webhook once per surface, path and client inside the
+/// window, so a media server that keeps writing cannot spam the receiver; a different
+/// surface or path is its own event.
+#[tokio::test]
+async fn a_refused_write_is_reported_once_per_path_and_client() {
+    // Expects a fourth body it must never get: the window silences the repeat.
+    let (port, collected) = collector(4, Duration::from_secs(2)).await;
+    let notifier = notifier(vec![webhook(
+        "hook",
+        port,
+        WebhookFormat::Generic,
+        None,
+        &[EventKind::WriteRejected],
+    )])
+    .await;
+    let cancel = CancellationToken::new();
+    let task = {
+        let notifier = Arc::clone(&notifier);
+        let cancel = cancel.clone();
+        tokio::spawn(async move { notifier.run(cancel).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let path = "/content/tv/my job/a.mkv";
+    notifier.reject_write("WebDAV share", path, "PlexMediaServer/1.40");
+    notifier.reject_write("WebDAV share", path, "PlexMediaServer/1.40");
+    notifier.reject_write("FUSE mount", path, "PlexMediaServer/1.40");
+    notifier.reject_write(
+        "WebDAV share",
+        "/content/tv/my job/b.mkv",
+        "PlexMediaServer/1.40",
+    );
+
+    let bodies = collected.await.expect("collector");
+    cancel.cancel();
+    task.abort();
+    assert_eq!(bodies.len(), 3, "one event per surface and path");
+    let payloads: Vec<serde_json::Value> = bodies
+        .iter()
+        .map(|body| serde_json::from_slice(body).expect("json payload"))
+        .collect();
+    for payload in &payloads {
+        assert_eq!(payload["event"], "write.rejected");
+        assert_eq!(payload["title"], "Write rejected (read-only)");
+        assert!(
+            payload.get("item").is_none(),
+            "a refused write names no database item"
+        );
+    }
+    assert!(
+        payloads[0]["message"]
+            .as_str()
+            .expect("message")
+            .contains("the WebDAV share is read-only (client: PlexMediaServer/1.40)"),
+        "{:?}",
+        payloads[0]["message"]
+    );
+    assert!(
+        payloads[1]["message"]
+            .as_str()
+            .expect("message")
+            .contains("the FUSE mount is read-only"),
+        "{:?}",
+        payloads[1]["message"]
+    );
+    assert!(
+        payloads[2]["message"]
+            .as_str()
+            .expect("message")
+            .contains("/content/tv/my job/b.mkv"),
+        "{:?}",
+        payloads[2]["message"]
+    );
+}

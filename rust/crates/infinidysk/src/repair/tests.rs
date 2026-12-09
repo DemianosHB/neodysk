@@ -1784,6 +1784,7 @@ async fn check_delivery(omitted: bool) {
             f.db.clone(),
             Arc::clone(&client),
         )),
+        events: std::sync::RwLock::new(None),
         idle_timeout_secs: std::sync::atomic::AtomicU64::new(0),
         subtitle_grace_secs: std::sync::atomic::AtomicU64::new(0),
         access: std::sync::RwLock::new(Access {

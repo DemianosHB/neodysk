@@ -227,6 +227,7 @@ impl Fixture {
             vfs: Arc::clone(&vfs),
             queue: Arc::clone(&queue),
             access: std::sync::RwLock::new(crate::app::access(&settings)),
+            events: std::sync::RwLock::new(None),
             idle_timeout_secs: std::sync::atomic::AtomicU64::new(0),
             subtitle_grace_secs: std::sync::atomic::AtomicU64::new(0),
         });

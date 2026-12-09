@@ -10,7 +10,8 @@ export type NotificationEventKind =
   | "watchtower.grab.failed"
   | "queue.import.failed"
   | "provider.unreachable"
-  | "takedown";
+  | "takedown"
+  | "write.rejected";
 
 export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "health.failed",
@@ -22,6 +23,7 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "queue.import.failed",
   "provider.unreachable",
   "takedown",
+  "write.rejected",
 ];
 
 export type WebhookFormat = "generic" | "gotify" | "ntfy";

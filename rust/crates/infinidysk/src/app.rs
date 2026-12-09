@@ -631,6 +631,7 @@ pub async fn serve(
             legacy_strm,
             ..access(&settings)
         }),
+        events: std::sync::RwLock::new(None),
         idle_timeout_secs: AtomicU64::new(u64::from(settings.webdav.idle_timeout_seconds)),
         subtitle_grace_secs: AtomicU64::new(infinidysk_webdav::SUBTITLE_GRACE_SECS),
     });
@@ -686,6 +687,12 @@ pub async fn serve(
                     Some(item.to_string()),
                 ),
             }
+        })
+    });
+    dav.set_events({
+        let notifier = Arc::clone(&notifier);
+        Arc::new(move |event: infinidysk_webdav::WriteRejected| {
+            notifier.reject_write("WebDAV share", &event.path, &event.client);
         })
     });
     let auth = Arc::new(
@@ -890,6 +897,12 @@ pub async fn serve(
                 max_readahead: fuse_max_readahead_kb * 1000,
                 max_background: fuse_max_background,
                 epoch_times: settings.mount.epoch_times,
+                events: Some({
+                    let notifier = Arc::clone(&notifier);
+                    Arc::new(move |event: infinidysk_mount::WriteRejected| {
+                        notifier.reject_write("FUSE mount", &event.path, &event.caller);
+                    })
+                }),
             },
             mount_tx,
             cancel.clone(),
