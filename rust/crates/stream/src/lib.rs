@@ -19,7 +19,7 @@ use bytes::Bytes;
 use infinidysk_core::repair::Omitted;
 use infinidysk_core::trace::{Event, Probe, Step, Trace};
 use infinidysk_core::wait::{Stage, Wait, Watch};
-use infinidysk_nntp::{Client, Error, Expect, Placement, Progress, RepairKey, Workload};
+use infinidysk_nntp::{Client, Demand, Error, Expect, Placement, Progress, RepairKey, Workload};
 use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -362,8 +362,9 @@ struct Fetch {
     partial: Option<Partial>,
     /// Its lease's [`Lease::urgent`], until fired.
     urgent: Option<Arc<Notify>>,
-    /// Its request's gating flag, set into it in `poll_head` once the reader blocks here.
-    gating: Option<Arc<AtomicBool>>,
+    /// Its request's demand, promoted in `poll_head` once the reader blocks here, so the
+    /// fetch is served in the blocking lane (#386, #487).
+    demand: Arc<Demand>,
     /// What it waits on, for pre-response hedging and the reader's [`Watch`].
     wait: Option<Arc<Wait>>,
     /// Duplicate request racing this fetch while it stalls;
@@ -1043,7 +1044,7 @@ impl SegmentReader {
                     waited: false,
                     partial: None,
                     urgent: None,
-                    gating: None,
+                    demand: Demand::read_ahead(),
                     wait: None,
                     hedge: None,
                     hedged: false,
@@ -1052,9 +1053,15 @@ impl SegmentReader {
                 continue;
             }
             let urgent = self.budget.as_ref().map(|_| Arc::new(Notify::new()));
-            // Set once the reader blocks on this fetch, in poll_head: its download
-            // permit then outranks the read-ahead bulk of parallel connections (#386).
-            let gating = Arc::new(AtomicBool::new(false));
+            // The segment the reader is at, or seeks to, is blocking from the start: a seek
+            // and a new stream do not queue behind another stream's read-ahead (#487). The
+            // rest of the window is read-ahead and is promoted in poll_head once the reader
+            // reaches it (#386). A bulk read never claims the player's lane (#473).
+            let demand = if self.bulk || index != self.head {
+                Demand::read_ahead()
+            } else {
+                Demand::blocking()
+            };
             let healed_size = self.seg_size(index);
             let lease = self
                 .budget
@@ -1086,7 +1093,7 @@ impl SegmentReader {
                 let progress = Progress {
                     tx,
                     wanted: Arc::clone(&wanted),
-                    gating: Arc::clone(&gating),
+                    demand: Arc::clone(&demand),
                     watch: self.watch.clone(),
                 };
                 let partial = Partial {
@@ -1138,7 +1145,7 @@ impl SegmentReader {
                 waited: false,
                 partial,
                 urgent,
-                gating: Some(gating),
+                demand,
                 wait,
                 hedge: None,
                 hedged: false,
@@ -1289,6 +1296,18 @@ impl SegmentReader {
         });
         self.client.note_hedge(false);
         let probe = self.probe(index, None, true);
+        // The hedge races the fetch the reader is already waiting on, so it queues in the
+        // same lane: a blocked read's hedge is blocking too (#487).
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let progress = Progress {
+            tx,
+            wanted: Arc::new(AtomicBool::new(false)),
+            demand: self
+                .pending
+                .get(position)
+                .map_or_else(Demand::read_ahead, |fetch| Arc::clone(&fetch.demand)),
+            watch: None,
+        };
         let hedge = tokio::spawn(async move {
             let source = Source::Hedge(cache.as_ref());
             fetch(
@@ -1296,7 +1315,7 @@ impl SegmentReader {
                 source,
                 &layout.segments[index],
                 Some(&probe),
-                None,
+                Some(progress),
                 &hole,
                 false,
             )
@@ -1353,7 +1372,7 @@ impl SegmentReader {
             tx,
             wanted: Arc::clone(&wanted),
             // The reader is blocked on this refetch from the start (#386).
-            gating: Arc::new(AtomicBool::new(true)),
+            demand: Demand::blocking(),
             watch: self.watch.clone(),
         };
         let task = tokio::spawn(async move {
@@ -1399,7 +1418,7 @@ impl SegmentReader {
                 stopped: false,
             }),
             urgent: None,
-            gating: None,
+            demand: Demand::blocking(),
             wait,
             hedge: None,
             hedged: false,
@@ -1422,10 +1441,8 @@ impl SegmentReader {
             }
             // The reader is blocked on this fetch: its download permit outranks the
             // read-ahead bulk of parallel connections, so the first byte answers first
-            // (#386).
-            if let Some(gating) = head.gating.take() {
-                gating.store(true, Ordering::Release);
-            }
+            // (#386). A fetch another stream joined promotes that stream's fetch too (#487).
+            head.demand.block();
         }
         let first = !head.waited;
         if first && let Some(watch) = &self.watch {

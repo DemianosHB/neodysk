@@ -27,7 +27,7 @@ pub use bandwidth::Bandwidth;
 pub use client::{BodySink, Client, Lease, Provider, RepairKey, RepairLookup};
 pub use connection::{Connection, ConnectionStats, Endpoint, Phase, Progress, Timing, TlsMode};
 pub use connections::Connections;
-pub use downloads::Downloads;
+pub use downloads::{Demand, Downloads, Lane};
 pub use pool::{Pool, PoolConfig};
 pub use stats::{
     LATENCY_BUCKETS, PauseKind, Paused, ProviderStats, Rescue, Workload, WorkloadStats,

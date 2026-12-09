@@ -360,10 +360,10 @@ pub struct Progress {
     /// Set by the reader once it may read this body before the whole article is in.
     /// Never cleared.
     pub wanted: Arc<AtomicBool>,
-    /// Set by the reader once it is blocked on this fetch: its download permit is then
-    /// served before every read-ahead waiter, so the first byte of a read never queues
-    /// behind the bulk of parallel ones (#386). Never cleared.
-    pub gating: Arc<AtomicBool>,
+    /// Promoted by the reader once it is blocked on this fetch: its download permit is then
+    /// served in the blocking lane, before every read-ahead waiter, so the first byte of a
+    /// read never queues behind the bulk of parallel ones (#386, #487). Never demoted.
+    pub demand: Arc<crate::Demand>,
     /// The read's watch, to accumulate the fetch's download-permit wait into the read's
     /// metrics (#386).
     pub watch: Option<Arc<infinidysk_core::wait::Watch>>,

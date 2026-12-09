@@ -8,14 +8,14 @@ use std::convert::Infallible;
 use std::hash::RandomState;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::future::{BoxFuture, FutureExt, Shared, WeakShared};
 use infinidysk_core::trace::{Event, Probe, Step, Tier};
 use infinidysk_core::wait::Wait;
-use infinidysk_nntp::{Body, Client, Error, Expect, Progress, Workload};
+use infinidysk_nntp::{Body, Client, Demand, Error, Expect, Progress, Workload};
 use quick_cache::sync::DefaultLifecycle;
 use quick_cache::{OptionsBuilder, Weighter};
 use tokio::sync::Notify;
@@ -186,13 +186,14 @@ fn inflight_shard(key: &str) -> usize {
     usize::try_from(hasher.finish() & mask).unwrap_or(0)
 }
 
-/// A flight's generation, future, leader wait, starting workload and the expectation
-/// it fetches with. The future is weak, so a fetch every reader abandoned is dropped
-/// (and its request cancelled).
+/// A flight's generation, future, leader wait, the leader's demand, starting workload and
+/// the expectation it fetches with. The future and the demand are weak, so a fetch every
+/// reader abandoned is dropped (and its request cancelled).
 type WeakFlight = (
     u64,
     WeakShared<BoxFuture<'static, Landed>>,
     Option<Arc<Wait>>,
+    Option<Weak<Demand>>,
     Workload,
     Option<Expect>,
 );
@@ -626,13 +627,19 @@ impl Cache {
         let mut flights = self.inflight[inflight_shard(message_id)]
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some((generation, flight, leader, theirs)) = flights
+        if let Some((generation, flight, leader, demand, theirs)) = flights
             .get(message_id)
-            .filter(|(_, _, _, started, _)| {
+            .filter(|(_, _, _, _, started, _)| {
                 workload != Workload::Stream || *started == Workload::Stream
             })
-            .and_then(|(generation, weak, leader, _, theirs)| {
-                Some((*generation, weak.upgrade()?, leader.clone(), *theirs))
+            .and_then(|(generation, weak, leader, demand, _, theirs)| {
+                Some((
+                    *generation,
+                    weak.upgrade()?,
+                    leader.clone(),
+                    demand.clone(),
+                    *theirs,
+                ))
             })
         {
             drop(flights);
@@ -642,6 +649,13 @@ impl Cache {
                     wait.follow(leader);
                 }
             }
+            // A reader that joins another reader's fetch blocks on that fetch's permit, so
+            // its demand promotes the leader too (#487).
+            if let (Some(progress), Some(leader)) =
+                (&progress, demand.and_then(|demand| demand.upgrade()))
+            {
+                progress.demand.follow(&leader);
+            }
             return (flight, Some(Joined { expect: theirs }));
         }
         let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -649,6 +663,9 @@ impl Cache {
         if let Some(wait) = &leader {
             wait.lead(generation);
         }
+        let demand = progress
+            .as_ref()
+            .map(|progress| Arc::downgrade(&progress.demand));
         let landing = Landing {
             cache: Arc::downgrade(self),
             key: message_id.into(),
@@ -690,7 +707,7 @@ impl Cache {
         if let Some(weak) = flight.downgrade() {
             flights.insert(
                 message_id.into(),
-                (generation, weak, leader, workload, expect),
+                (generation, weak, leader, demand, workload, expect),
             );
         }
         drop(flights);
@@ -721,7 +738,7 @@ impl Drop for Landing {
             .unwrap_or_else(PoisonError::into_inner);
         if flights
             .get(&self.key)
-            .is_some_and(|(generation, _, _, _, _)| *generation == self.generation)
+            .is_some_and(|(generation, ..)| *generation == self.generation)
         {
             flights.remove(&self.key);
         }
@@ -752,6 +769,51 @@ mod tests {
                 announced: data.len() as u64,
             },
         }
+    }
+
+    /// A reader that joins another reader's fetch blocks on that fetch's permit, so its
+    /// demand promotes the leader's: the joined request is then served in the blocking
+    /// lane (#487).
+    #[test]
+    fn a_joining_reader_promotes_the_fetch_it_joined() {
+        let progress = |demand: Arc<Demand>| {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            Progress {
+                tx,
+                wanted: Arc::new(AtomicBool::new(false)),
+                demand,
+                watch: None,
+            }
+        };
+        let client = Arc::new(Client::new([]));
+        let cache = Arc::new(Cache::new(true, 1 << 20));
+        let leader = Demand::read_ahead();
+        let (flight, joined) = cache.flight(
+            &client,
+            "joined@test",
+            Workload::Stream,
+            None,
+            None,
+            Some(progress(Arc::clone(&leader))),
+        );
+        assert!(joined.is_none(), "the first reader starts the fetch");
+        let joiner = Demand::read_ahead();
+        let (follower, joined) = cache.flight(
+            &client,
+            "joined@test",
+            Workload::Stream,
+            None,
+            None,
+            Some(progress(Arc::clone(&joiner))),
+        );
+        assert!(joined.is_some(), "the second reader joins it");
+        assert!(!leader.is_blocking(), "read-ahead nobody waits on");
+        joiner.block();
+        assert!(
+            leader.is_blocking(),
+            "the joiner's blocked read promotes the leader's fetch"
+        );
+        drop((flight, follower));
     }
 
     #[test]

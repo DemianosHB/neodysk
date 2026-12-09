@@ -14,7 +14,7 @@ use crate::breaker::{Attempt, Outcome as BreakerOutcome};
 use crate::client::BodySink;
 use crate::connection::{ConnectionStats, Link, Phase, Timing, validate_message_id};
 use crate::connections::{ConnectionSlot, Connections};
-use crate::downloads::{Downloads, Permit};
+use crate::downloads::{Downloads, Lane, Permit};
 use crate::stats::{PauseKind, Paused, Stats, Workload, outcome};
 use crate::{Connection, Endpoint, Error, Progress, Usage};
 
@@ -795,7 +795,11 @@ impl Pool {
     /// Whether a playback hedge of `size` bytes would get a permit and an idle or new
     /// connection right now. A snapshot, not a reservation.
     pub(crate) fn can_hedge(&self, size: u32) -> bool {
-        if !self.downloads.can_acquire(true, self.weight(Some(size))) {
+        // A hedge serves a reader already blocked on the fetch it races.
+        if !self
+            .downloads
+            .can_acquire(Lane::Blocking, self.weight(Some(size)), None)
+        {
             return false;
         }
         let state = self.lock();
@@ -896,19 +900,27 @@ impl Pool {
         let (mut failed, mut unanswered) = (0, 0);
         let provider = tag.provider;
         let stream = tag.workload == Workload::Stream;
+        // Playback read-ahead queues behind every blocked read; other work queues behind
+        // playback (#487). The demand promotes a read-ahead fetch in place once its reader
+        // reaches it.
+        let lane = if stream {
+            Lane::Readahead
+        } else {
+            Lane::Background
+        };
         // Shared by retries; only admission waits spend it, not transfers.
         let mut budget = self.stream_wait;
         loop {
             let admitted = tokio::time::Instant::now();
             let deadline = stream.then(|| admitted + budget);
             // A fetch whose reader is blocked on it outranks read-ahead bulk in the
-            // permit queue (#386); its wait lands on the read's metrics.
+            // permit queue (#386), and a fetch that joined another reader's promotes that
+            // one (#487); the wait lands on the read's metrics.
             let progress = tag.progress.as_ref();
-            let gating = progress.map(|progress| Arc::clone(&progress.gating));
             let acquire = self.downloads.acquire(
-                stream,
+                lane,
                 self.weight(tag.probe.as_ref().map(|probe| probe.size)),
-                gating,
+                progress.map(|progress| &progress.demand),
             );
             let download = match deadline {
                 Some(deadline) => tokio::time::timeout_at(deadline, acquire)
