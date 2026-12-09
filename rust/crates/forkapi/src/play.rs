@@ -688,12 +688,15 @@ fn create_streams(
         &subtitle_languages,
     );
     let native_label = play.emit_nzb_url.then(|| native_description(&description));
+    let container = nzb_details
+        .as_ref()
+        .map_or("mkv", |d| container_extension(&d.file_name));
     let mut items = vec![StreamItem {
         name: format!("[NZB] {indexer}"),
         title: description.clone(),
         description,
         url: Some(format!(
-            "{base}/adapters/addon/{token}/play/{play_token}.mkv"
+            "{base}/adapters/addon/{token}/play/{play_token}.{container}"
         )),
         nzb_url: None,
         file_idx,
@@ -916,16 +919,26 @@ async fn play(
     response
 }
 
-/// What a play URL names: the release's video (`{token}.mkv`) or one of its sidecar subtitle
-/// files (`{token}/{name}`), so a streamed release's subtitles need no route of their own
-/// (#526).
+/// What a play URL names: the release's video (`{token}.{container}`) or one of its sidecar
+/// subtitle files (`{token}/{name}`), so a streamed release's subtitles need no route of
+/// their own (#526).
 pub fn play_file_parts(file: &str) -> Option<(&str, Option<&str>)> {
-    if let Some((token, name)) = file.split_once('/') {
-        let serve =
-            !token.is_empty() && infinidysk_core::subs::is_subtitle(name) && !name.contains('/');
-        return serve.then_some((token, Some(name)));
+    if !file.contains('/') && infinidysk_core::media::is_video(file) {
+        return file.rsplit_once('.').map(|(token, _)| (token, None));
     }
-    file.strip_suffix(".mkv").map(|token| (token, None))
+    let (token, name) = file.split_once('/')?;
+    let serve =
+        !token.is_empty() && !name.contains('/') && infinidysk_core::subs::is_subtitle(name);
+    serve.then_some((token, Some(name)))
+}
+
+/// The container the play URL ends in when the NZB names its own video file, `.mkv`
+/// otherwise: a client that sniffs by extension then picks the demuxer it needs (#526).
+fn container_extension(file_name: &str) -> &str {
+    match file_name.rsplit_once('.') {
+        Some((_, ext)) if infinidysk_core::media::is_video(file_name) => ext,
+        _ => "mkv",
+    }
 }
 
 /// The largest sidecar subtitle served whole; a bigger "subtitle" is not one.
@@ -4111,6 +4124,16 @@ mod tests {
             "inline; filename=\"Re_cke _x_.mp4\"; \
              filename*=UTF-8''Re%C3%BCcke%20_x_.mp4"
         );
+    }
+
+    #[test]
+    fn play_urls_name_the_release_s_own_container() {
+        assert_eq!(container_extension("Release.2026.1080p.mkv"), "mkv");
+        assert_eq!(container_extension("Release.2026.1080p.MP4"), "MP4");
+        assert_eq!(container_extension("Release.2026.ts"), "ts");
+        // No video extension to name: the URL keeps the container it always had.
+        assert_eq!(container_extension("release.rar"), "mkv");
+        assert_eq!(container_extension("release"), "mkv");
     }
 
     #[test]

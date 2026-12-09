@@ -2780,11 +2780,69 @@ async fn subtitles_route_serves_a_streamed_release_s_sidecar() {
     assert_eq!(r.code, StatusCode::NOT_FOUND);
 }
 
+/// The play URL ends in the release's own container instead of always `.mkv`, so a player
+/// that sniffs by extension picks the right demuxer (#526).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_url_names_the_release_s_mp4_container() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(73, 4, ARTICLE);
+    let articles = post("m73", "release-name.mp4", &corpus.data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, _play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    // The candidate's NZB is already verified, so the listing reads its file name from the
+    // cache and the click needs no indexer fetch.
+    let xml = nzb_xml(
+        "release-name.mp4 yEnc",
+        &articles,
+        ARTICLE,
+        corpus.data.len(),
+    );
+    cache.set_verified(
+        "http://nzb.example/dune.nzb",
+        Some(xml.into_bytes()),
+        infinidysk::preflight::Verdict::Available,
+        None,
+        Duration::from_secs(300),
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[("host", "play.internal:30132")],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let url = r.json()["streams"][0]["url"].as_str().unwrap().to_owned();
+    assert!(
+        url.to_ascii_lowercase().ends_with(".mp4"),
+        "the play URL names the release's container: {url}"
+    );
+
+    let path = url
+        .strip_prefix("http://play.internal:30132")
+        .unwrap()
+        .to_owned();
+    let r = send(&app, "GET", &path, &[]).await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.headers.get(header::CONTENT_TYPE).unwrap(), "video/mp4");
+    assert_eq!(r.body, corpus.data, "streamed bytes differ");
+}
+
 /// A play URL names the video or one of the release's sidecar files, and nothing else.
 #[test]
 fn play_file_names_the_video_or_a_sidecar() {
     use infinidysk_forkapi::play::play_file_parts;
     assert_eq!(play_file_parts("abc123.mkv"), Some(("abc123", None)));
+    assert_eq!(play_file_parts("abc123.mp4"), Some(("abc123", None)));
+    assert_eq!(play_file_parts("abc123.M2TS"), Some(("abc123", None)));
     assert_eq!(
         play_file_parts("abc123/episode.en.srt"),
         Some(("abc123", Some("episode.en.srt")))
@@ -2796,6 +2854,7 @@ fn play_file_names_the_video_or_a_sidecar() {
     assert_eq!(play_file_parts("abc123/episode.mkv"), None);
     assert_eq!(play_file_parts("abc123/"), None);
     assert_eq!(play_file_parts("abc123"), None);
+    assert_eq!(play_file_parts("abc123/def.mp4"), None);
 }
 
 /// A release re-imported under another name still resolves: the click matches the
