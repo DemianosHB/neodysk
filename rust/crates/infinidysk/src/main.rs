@@ -85,7 +85,9 @@ async fn main() -> anyhow::Result<()> {
         // Logs only to stderr while waiting: the persisted logs belong to the owner.
         let _stderr = tracing_subscriber::registry()
             .with(logs::filter(std::env::var("RUST_LOG").ok().as_deref()))
-            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+            .with(
+                tracing_subscriber::fmt::layer().with_writer(logs::Redacting::new(std::io::stderr)),
+            )
             .set_default();
         own_config_folder(&app::home(setting.as_deref())).await?
     };
@@ -97,7 +99,7 @@ async fn main() -> anyhow::Result<()> {
     let filter = logs::filter(std::env::var("RUST_LOG").ok().as_deref());
     tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer())
+        .with(tracing_subscriber::fmt::layer().with_writer(logs::Redacting::new(std::io::stdout)))
         .with(capture)
         .init();
     tracing::info!(dir = %boot.home.display(), "using the config folder");

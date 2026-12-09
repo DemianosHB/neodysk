@@ -1,5 +1,6 @@
 //! Recent log events kept in memory for the UI, and in rotated files so they survive
-//! restarts.
+//! restarts. Credential values are redacted on the way in, whether the event goes to the
+//! UI, to a file or to the process log output.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::{Debug, Write as _};
@@ -10,12 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use infinidysk_core::redact;
 use serde::{Deserialize, Serialize};
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id};
-use tracing::{Event, Subscriber};
+use tracing::{Event, Metadata, Subscriber};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Layer;
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 use utoipa::ToSchema;
@@ -353,8 +356,8 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
                 tracing::Level::TRACE => Level::Trace,
             },
             target: meta.target().to_owned(),
-            message: fields.message,
-            fields: fields.rest,
+            message: redact::credentials(&fields.message).into_owned(),
+            fields: redact::credentials(&fields.rest).into_owned(),
             task,
             run: Some(*RUN),
         };
@@ -366,6 +369,63 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Capture {
                 .append(&entry);
         }
         LOGS.lock().push(entry);
+    }
+}
+
+/// Wraps a [`MakeWriter`] so the events the process prints carry the redaction the kept
+/// events get: a container's log driver keeps that output, so it is no safer than a file.
+pub struct Redacting<W>(W);
+
+impl<W> Redacting<W> {
+    pub const fn new(inner: W) -> Self {
+        Self(inner)
+    }
+}
+
+impl<'a, W: MakeWriter<'a>> MakeWriter<'a> for Redacting<W> {
+    type Writer = Redacted<W::Writer>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        Redacted {
+            inner: self.0.make_writer(),
+            text: String::new(),
+        }
+    }
+
+    fn make_writer_for(&'a self, meta: &Metadata<'_>) -> Self::Writer {
+        Redacted {
+            inner: self.0.make_writer_for(meta),
+            text: String::new(),
+        }
+    }
+}
+
+/// One event held until the writer is flushed, so a credential split across two writes is
+/// still seen whole.
+pub struct Redacted<W: io::Write> {
+    inner: W,
+    text: String,
+}
+
+impl<W: io::Write> io::Write for Redacted<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.text.push_str(&String::from_utf8_lossy(buf));
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if !self.text.is_empty() {
+            self.inner
+                .write_all(redact::credentials(&self.text).as_bytes())?;
+            self.text.clear();
+        }
+        self.inner.flush()
+    }
+}
+
+impl<W: io::Write> Drop for Redacted<W> {
+    fn drop(&mut self) {
+        let _ = self.flush();
     }
 }
 
@@ -423,6 +483,82 @@ mod tests {
             .find(|e| e.message == "capture test")
             .expect("the event was just logged");
         assert_eq!(entry.fields, "path=/a b count=3");
+    }
+
+    /// An Arr download URL logged raw still reaches the UI and the log file without its
+    /// `apikey` (#515).
+    #[test]
+    fn captures_redact_credentials_in_fields_and_messages() {
+        let subscriber = tracing_subscriber::registry().with(Capture::MEMORY);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(
+                url = "http://host:9696/1/download?apikey=9f2c4e5b7a1d3c8e0f6b2a4d7c9e1f3a&file=a.mkv",
+                "capture credential test"
+            );
+            tracing::warn!("capture credential test fetch of http://u:pw@host/x.nzb failed");
+        });
+        let entries: Vec<_> = LOGS
+            .snapshot(Level::Warn, None)
+            .into_iter()
+            .filter(|e| e.message.contains("capture credential test"))
+            .collect();
+        assert_eq!(
+            entries[0].fields,
+            "url=http://host:9696/1/download?apikey=[REDACTED]&file=a.mkv"
+        );
+        assert_eq!(
+            entries[1].message,
+            "capture credential test fetch of http://[REDACTED]@host/x.nzb failed"
+        );
+    }
+
+    /// A writer collecting what the process prints, shared so the test can read it back.
+    #[derive(Clone, Default)]
+    struct Printed(std::sync::Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Printed {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The event the process prints is the one a container's log driver keeps, so it gets
+    /// the same redaction as the kept events (#515).
+    #[test]
+    fn printed_events_are_redacted() {
+        let printed = Printed::default();
+        let writer = printed.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(Redacting::new(move || writer.clone())),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(
+                url = "http://host:9696/1/download?apikey=9f2c4e5b7a1d3c8e0f6b2a4d7c9e1f3a",
+                "printed credential test"
+            );
+        });
+        let output = String::from_utf8(
+            printed
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("the printed event is UTF-8");
+        assert!(
+            output.contains("http://host:9696/1/download?apikey=[REDACTED]"),
+            "{output}"
+        );
+        assert!(!output.contains("9f2c4e5b7a1d3c8e"), "{output}");
     }
 
     #[test]

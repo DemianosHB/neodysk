@@ -9,6 +9,7 @@ pub mod matroska;
 pub mod media;
 mod meta;
 pub mod name;
+pub mod redact;
 pub mod repair;
 pub mod subs;
 pub mod trace;

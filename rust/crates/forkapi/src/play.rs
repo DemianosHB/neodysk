@@ -37,7 +37,9 @@
 //! path, which `queue` mode always uses. Fallback reasons are logged at `debug` level
 //! under the `infinidysk::play` target, except an archive inspection that times out or
 //! fails, which logs at `info` with the cap, the remaining play budget and the declared
-//! NZB size. The inspection cap is `play.archive-inspect-timeout-seconds` plus
+//! NZB size. The candidate URL in those lines carries its credential query values
+//! redacted (`apikey` included), so a Sonarr download URL stays readable without leaking
+//! the key (#515). The inspection cap is `play.archive-inspect-timeout-seconds` plus
 //! `play.archive-inspect-timeout-seconds-per-gb` per declared GB, and never outlives the
 //! play request's total budget. Direct streams keep the queue path's failure
 //! handling: a 503 head marks the candidate failed and the batch tries the next one, a
@@ -63,7 +65,7 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
-use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments};
+use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments, redact};
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
 use infinidysk_db::{Db, HealthState, Item, JobStatus};
 use infinidysk_nntp::Workload;
@@ -1383,7 +1385,7 @@ async fn leader_body(
             // An unservable head is not a stream: fall through to the queue commit, as the
             // batch path does, instead of handing a hard 503 to the player.
             debug!(
-                url = %primary.nzb_url,
+                url = %redact::credentials(&primary.nzb_url),
                 "play direct stream: head read failed (503); falling back to the queue path"
             );
         }
@@ -1895,7 +1897,7 @@ async fn run_batch(
                     }
                     Some(_) => {
                         debug!(
-                            url = %best.candidate.nzb_url,
+                            url = %redact::credentials(&best.candidate.nzb_url),
                             "play direct stream: head read failed (503); marking candidate failed"
                         );
                         (None, CommitReason::QueueFailed, None)
@@ -2455,7 +2457,7 @@ async fn commit(
                         state.touch(id);
                     }
                     Err(e) => {
-                        debug!(url = %c.nzb_url, error = %e, "play enqueue failed");
+                        debug!(url = %redact::credentials(&c.nzb_url), error = %e, "play enqueue failed");
                         return (None, CommitReason::EnqueueFailed, None);
                     }
                 }
@@ -2482,7 +2484,7 @@ async fn commit(
         if let Ok(Some(h)) = state.db.history_entry(nzo).await {
             state.untouch(&nzo);
             if h.status != JobStatus::Completed {
-                debug!(url = %c.nzb_url, fail = ?h.fail_message, "play candidate failed in queue");
+                debug!(url = %redact::credentials(&c.nzb_url), fail = ?h.fail_message, "play candidate failed in queue");
                 return (None, CommitReason::QueueFailed, newly);
             }
             return match build_redirect_for_history(state, nzo, Some(entry), settings, prefix).await
@@ -2549,7 +2551,7 @@ async fn stream_direct(
 ) -> Option<Response> {
     let Some(bytes) = pv.nzb_bytes.as_deref() else {
         debug!(
-            url = %pv.candidate.nzb_url,
+            url = %redact::credentials(&pv.candidate.nzb_url),
             "play direct stream: no NZB bytes; falling back to queue path"
         );
         return None;
@@ -2558,7 +2560,7 @@ async fn stream_direct(
         Ok(xml) => xml,
         Err(e) => {
             debug!(
-                url = %pv.candidate.nzb_url,
+                url = %redact::credentials(&pv.candidate.nzb_url),
                 error = %e,
                 "play direct stream: NZB decompress failed; falling back to queue path"
             );
@@ -2569,7 +2571,7 @@ async fn stream_direct(
         Ok(doc) => doc,
         Err(e) => {
             debug!(
-                url = %pv.candidate.nzb_url,
+                url = %redact::credentials(&pv.candidate.nzb_url),
                 error = %e,
                 "play direct stream: NZB parse failed; falling back to queue path"
             );
@@ -2590,7 +2592,7 @@ async fn stream_direct(
     let size = meta.size();
     if size == 0 {
         debug!(
-            url = %pv.candidate.nzb_url,
+            url = %redact::credentials(&pv.candidate.nzb_url),
             name = %name,
             "play direct stream: streamable file has size 0; falling back to queue path"
         );
@@ -2614,7 +2616,7 @@ async fn stream_direct(
         Ok(handle) => handle,
         Err(e) => {
             debug!(
-                url = %pv.candidate.nzb_url,
+                url = %redact::credentials(&pv.candidate.nzb_url),
                 name = %name,
                 error = %e,
                 "play direct stream: open_adhoc failed; falling back to queue path"
@@ -2854,7 +2856,7 @@ async fn pick_stream_meta(
     if let Some(file) = pick_stream_file(doc) {
         let name = file.name().to_owned();
         debug!(
-            url = %pv.candidate.nzb_url,
+            url = %redact::credentials(&pv.candidate.nzb_url),
             file = %name,
             bytes = file.bytes(),
             "play direct stream: streaming plain video file from NZB"
@@ -2872,7 +2874,7 @@ async fn pick_stream_meta(
         .preflight_is_uninspectable(&pv.candidate.nzb_url, neg_ttl)
     {
         debug!(
-            url = %pv.candidate.nzb_url,
+            url = %redact::credentials(&pv.candidate.nzb_url),
             ttl_s = neg_ttl.as_secs(),
             "play direct stream: archive inspection failed recently; skipping re-inspection, falling back to queue path"
         );
@@ -2903,7 +2905,7 @@ async fn pick_stream_meta(
     let inspected = tokio::select! {
         () = total_ct.cancelled() => {
             info!(
-                url = %pv.candidate.nzb_url,
+                url = %redact::credentials(&pv.candidate.nzb_url),
                 timeout_s = cap.as_secs(),
                 remaining_budget_s = remaining_budget().as_secs(),
                 declared_bytes,
@@ -2925,7 +2927,7 @@ async fn pick_stream_meta(
         )) => match res {
             Err(_) => {
                 info!(
-                    url = %pv.candidate.nzb_url,
+                    url = %redact::credentials(&pv.candidate.nzb_url),
                     timeout_s = cap.as_secs(),
                     remaining_budget_s = remaining_budget().as_secs(),
                     declared_bytes,
@@ -2936,7 +2938,7 @@ async fn pick_stream_meta(
             }
             Ok(Err(e)) => {
                 info!(
-                    url = %pv.candidate.nzb_url,
+                    url = %redact::credentials(&pv.candidate.nzb_url),
                     error = %e,
                     timeout_s = cap.as_secs(),
                     remaining_budget_s = remaining_budget().as_secs(),
@@ -2954,7 +2956,7 @@ async fn pick_stream_meta(
         // The NZB holds another NZB, not a release; the queue path follows it.
         qimport::Imported::Nzb(_) => {
             debug!(
-                url = %pv.candidate.nzb_url,
+                url = %redact::credentials(&pv.candidate.nzb_url),
                 "play direct stream: NZB holds another NZB; falling back to queue path"
             );
             state
@@ -2969,7 +2971,7 @@ async fn pick_stream_meta(
         .max_by_key(|o| o.meta.size())
     else {
         debug!(
-            url = %pv.candidate.nzb_url,
+            url = %redact::credentials(&pv.candidate.nzb_url),
             outputs = %outputs.len(),
             "play direct stream: no video member after archive inspection; falling back to queue path"
         );
@@ -2980,13 +2982,13 @@ async fn pick_stream_meta(
     };
     let Some(name) = best.path.last().cloned() else {
         debug!(
-            url = %pv.candidate.nzb_url,
+            url = %redact::credentials(&pv.candidate.nzb_url),
             "play direct stream: video member has no name; falling back to queue path"
         );
         return None;
     };
     debug!(
-        url = %pv.candidate.nzb_url,
+        url = %redact::credentials(&pv.candidate.nzb_url),
         member = %name,
         bytes = best.meta.size(),
         "play direct stream: streaming stored video member of inspected archive"

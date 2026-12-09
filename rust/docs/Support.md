@@ -23,6 +23,8 @@
 
 > [!CAUTION]
 > **Never post provider passwords, API keys, cookies, tokens or signed URLs** — not in issues, logs, screenshots or support packs. Redact them first. Release names are not needed either; describe the file generically (e.g. "stored RAR5 episode").
+>
+> Log events come with credential values already replaced by `[REDACTED]` — a URL query parameter such as `apikey`, `token` or `key`, a URL login and a `Basic`/`Bearer` value — in the log view, in the log files, in the container output and in a support pack. The rest of the line stays: hosts, paths, settings and release names, so read a log once before you attach it.
 
 ## Other resources
 

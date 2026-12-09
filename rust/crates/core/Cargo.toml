@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 aes.workspace = true
 postcard.workspace = true
+regex.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

@@ -13,6 +13,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
+use infinidysk_core::redact;
 use infinidysk_nntp::{Client, Error as NntpError, Expect, Workload};
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::hits::HitType;
@@ -874,7 +875,7 @@ impl Orchestrator {
                     match infinidysk_indexer::http::read_bounded(resp, MAX_RESPONSE_BYTES).await {
                         Ok(bytes) => Ok(Some(bytes)),
                         Err(infinidysk_indexer::Error::TooLarge { max_bytes, .. }) => {
-                            warn!(url = %url, limit = max_bytes, "preflight rejected oversized NZB response");
+                            warn!(url = %redact::credentials(&url), limit = max_bytes, "preflight rejected oversized NZB response");
                             Ok(None)
                         }
                         Err(infinidysk_indexer::Error::Cancelled) => Err(FetchError::Cancelled),
@@ -887,7 +888,7 @@ impl Orchestrator {
             Ok(Some(bytes)) => Some(bytes),
             Ok(None) | Err(FetchError::Cancelled) => None,
             Err(FetchError::Failed) => {
-                debug!(url = %c.nzb_url, "preflight NZB fetch failed");
+                debug!(url = %redact::credentials(&c.nzb_url), "preflight NZB fetch failed");
                 None
             }
         }

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
+use infinidysk_core::redact;
 use infinidysk_db::Db;
 use infinidysk_db::warden::{
     LOCAL_SOURCE_ID, RemoteEntrySpec, TRUST_CORROBORATE, TRUST_FULL, WardenEntry, WardenSource,
@@ -231,7 +232,12 @@ impl Warden {
                         .await;
                 }
                 Err(e) => {
-                    debug!(reason = %e, source = %s.id, url = %url, "warden bundle fetch failed");
+                    debug!(
+                        reason = %e,
+                        source = %s.id,
+                        url = %redact::credentials(&url),
+                        "warden bundle fetch failed"
+                    );
                     let _ = self
                         .db
                         .warden_source_status(&s.id, &format!("error: {e}"), None, now)
