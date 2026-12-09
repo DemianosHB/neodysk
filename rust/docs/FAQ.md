@@ -11,6 +11,8 @@ No. They are the convenient way to request content automatically ([Connect Arr a
 **Which media servers work?**
 Plex, Jellyfin, Emby, Kodi and anything else that can read a FUSE mount or WebDAV share. Plex and apps on the mount host use symlinks; Emby/Jellyfin/Kodi typically use STRM files.
 
+With STRM files, Jellyfin and Emby show duration, codecs and audio languages only after the first playback: they probe a `.strm` when a session starts and not during a library scan. **Analyze each STRM import** (`imports.strm_probe`, off by default) runs ffprobe on every import instead, so neodysk's Explorer shows those details immediately and Kodi reads them from the `.nfo` file written beside each STRM ([Features](Features)).
+
 **What does it cost?**
 neodysk itself is free (MIT). You pay for your own Usenet provider account (required); indexers are often free. See [Prerequisites](Prerequisites).
 

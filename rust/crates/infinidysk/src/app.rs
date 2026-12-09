@@ -492,6 +492,7 @@ pub async fn serve(
         &settings,
     ));
     queue.set_handoff(Arc::clone(&handoff) as _);
+    queue.set_strm_probe(strm_probe(&settings));
     let analyzes = crate::probe::available(&boot.ffprobe).await;
     queue.set_verifier(Arc::new(FirstCheck {
         settings: health_rx.clone(),
@@ -531,6 +532,20 @@ pub async fn serve(
             boot.ffprobe.clone(),
             move || importing() || streaming(),
         ));
+        health = health.with_sidecar(Arc::new({
+            let handoff = Arc::clone(&handoff);
+            let db = db.clone();
+            move |item, info| {
+                let (handoff, db) = (Arc::clone(&handoff), db.clone());
+                Box::pin(async move {
+                    // A version this build does not read writes no sidecar.
+                    let Some(info) = crate::probe::MediaInfo::parse(&info) else {
+                        return;
+                    };
+                    handoff.write_info(&db, &item, &info).await;
+                })
+            }
+        }));
     }
     if infinidysk_core::experiment("par2-repair") {
         health = health.with_par2();
@@ -1160,6 +1175,11 @@ pub(crate) fn to_arr(a: &config::ArrInstance) -> Arr {
     }
 }
 
+/// Whether imports analyze their STRM files: the setting applies to STRM mode only.
+fn strm_probe(s: &Settings) -> bool {
+    s.imports.strategy == config::ImportStrategy::Strm && s.imports.strm_probe
+}
+
 fn health_settings(h: &config::Health) -> HealthSettings {
     HealthSettings {
         enabled: h.enabled,
@@ -1298,6 +1318,7 @@ impl Live {
             .set_nzb_retention_days(settings.queue.nzb_retention_days);
         self.cleanup.notify_one();
         set_rules(&self.dav.queue, settings);
+        self.dav.queue.set_strm_probe(strm_probe(settings));
         self.handoff.configure(settings);
         add_categories(&self.dav.queue, settings).await;
         let tuning = effective_tuning(&settings.performance, &self.default_cache_dir);

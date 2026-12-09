@@ -1135,6 +1135,95 @@ impl HandoffWriter for Handoffs {
     fn discard(&self, _: &Written) {}
 }
 
+/// Hands every job off as STRMs below `/strm`, taken as free.
+struct Strms;
+
+impl HandoffWriter for Strms {
+    fn taken<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
+
+    fn write<'a>(
+        &'a self,
+        job: HandoffJob<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Written, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let storage = format!("/strm/{}/{}", job.category, job.folder);
+            let files = job
+                .files
+                .iter()
+                .map(|f| Handoff {
+                    path: format!("{storage}/{}.strm", f.path.join("/")),
+                    item: f.item,
+                    job: Some(job.job),
+                    size: None,
+                })
+                .collect();
+            Ok(Written {
+                storage,
+                files,
+                ..Written::default()
+            })
+        })
+    }
+
+    fn discard(&self, _: &Written) {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_wanted_strm_handoff_asks_for_a_media_analysis() {
+    let c = post("c", "First.mkv", &mkv(4000, 1), 1000);
+    let d = post("d", "Second.mkv", &mkv(4000, 2), 1000);
+    let (_server, queue) = setup([c.clone(), d.clone()].concat()).await;
+    let db = queue.db().clone();
+    queue.set_handoff(Arc::new(Strms));
+
+    // Off by default: an import asks for no analysis.
+    let first = run(&queue, &db, &nzb(&[("First.mkv", &c, 4000, 1000)])).await;
+    assert_eq!(
+        first.status,
+        JobStatus::Completed,
+        "{:?}",
+        first.fail_message
+    );
+    let item = db
+        .item_by_path("/content/tv/job/First.mkv")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        db.media_probe(item.id).await.unwrap().requested_at,
+        None,
+        "no analysis without the setting"
+    );
+
+    queue.set_strm_probe(true);
+    let second = run(&queue, &db, &nzb(&[("Second.mkv", &d, 4000, 1000)])).await;
+    assert_eq!(
+        second.status,
+        JobStatus::Completed,
+        "{:?}",
+        second.fail_message
+    );
+    let item = db
+        .item_by_path("/content/tv/job (2)/Second.mkv")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        db.media_probe(item.id)
+            .await
+            .unwrap()
+            .requested_at
+            .is_some(),
+        "the STRM handoff is analyzed"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_completes_only_once_handed_off() {
     let c = post("c", "Clip.mkv", &mkv(4000, 1), 1000);

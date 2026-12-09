@@ -888,6 +888,22 @@ fn read_ahead_repair_settings_have_v1_defaults_and_range() {
 }
 
 #[test]
+fn strm_probe_is_off_by_default_and_follows_the_strm_strategy() {
+    let mut settings = Settings::default();
+    assert!(
+        !settings.imports.strm_probe,
+        "existing installs keep their imports unanalyzed"
+    );
+    assert!(settings.validate().is_ok());
+
+    // STRM mode needs a playback address; the analysis setting adds no rule of its own.
+    settings.imports.strategy = infinidysk::config::ImportStrategy::Strm;
+    settings.network.public_url = "https://media.example".into();
+    settings.imports.strm_probe = true;
+    assert!(settings.validate().is_ok(), "{:?}", settings.validate());
+}
+
+#[test]
 fn webdav_idle_timeout_has_v1_default_and_range() {
     // v1: usenet.streaming-write-timeout-seconds (default 60, range 0..=600, 0 disables).
     let mut settings = Settings::default();

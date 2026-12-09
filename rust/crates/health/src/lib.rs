@@ -141,7 +141,7 @@ type Gate = Box<dyn Fn() -> bool + Send + Sync>;
 type Writing = Option<OwnedRwLockReadGuard<()>>;
 
 /// What one media analysis of a file found.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Analysis {
     /// Metadata JSON, carrying its own schema version.
     Discovered(String),
@@ -157,6 +157,10 @@ pub enum Analysis {
 /// Analyzes one file's media (§5.7).
 pub type Analyzer = Arc<dyn Fn(Item) -> BoxFuture<'static, Analysis> + Send + Sync>;
 
+/// Writes the media server's sidecar for a file the analysis found streams in, from the
+/// stored metadata JSON.
+pub type Sidecar = Arc<dyn Fn(Item, String) -> BoxFuture<'static, ()> + Send + Sync>;
+
 pub struct Health {
     db: Db,
     client: Arc<Client>,
@@ -166,6 +170,7 @@ pub struct Health {
     streaming: Arc<dyn Fn() -> bool + Send + Sync>,
     in_use: Box<dyn Fn(ItemId) -> bool + Send + Sync>,
     analyzer: Option<Analyzer>,
+    sidecar: Option<Sidecar>,
     /// Outbound event callback (user notifications); `None` sends nothing.
     events: Mutex<Option<EventHook>>,
     http: reqwest::Client,
@@ -234,6 +239,7 @@ impl Health {
             streaming: Arc::new(|| false),
             in_use: Box::new(|_| false),
             analyzer: None,
+            sidecar: None,
             events: Mutex::new(None),
             http,
             arr_wait: ARR_WAIT,
@@ -296,6 +302,14 @@ impl Health {
     #[must_use]
     pub fn with_analyzer(mut self, analyzer: Analyzer) -> Self {
         self.analyzer = Some(analyzer);
+        self
+    }
+
+    /// Writes `sidecar` beside each analyzed file's handoff once its analysis found
+    /// streams; without one, nothing is written outside the tree.
+    #[must_use]
+    pub fn with_sidecar(mut self, sidecar: Sidecar) -> Self {
+        self.sidecar = Some(sidecar);
         self
     }
 
@@ -429,8 +443,16 @@ impl Health {
             && !(self.streaming)()
             && let Some((item, requested)) = self.db.next_media_probe().await?
         {
-            self.analyze(analyzer, item, requested, &mut writing)
+            let found = self
+                .analyze(analyzer, item, requested, &mut writing)
                 .await?;
+            if let Some((item, info)) = found {
+                // The sidecar lands beside the STRM, not inside the write permit.
+                writing.take();
+                if let Some(sidecar) = &self.sidecar {
+                    sidecar(item, info).await;
+                }
+            }
             return Ok(true);
         }
         let settings = *self.settings.borrow();
@@ -566,18 +588,20 @@ impl Health {
         Ok(accepted)
     }
 
+    /// Analyzes one file and stores what it found; a discovered analysis comes back with
+    /// its metadata for the sidecar.
     async fn analyze(
         &self,
         analyzer: &Analyzer,
         item: Item,
         requested: i64,
         writing: &mut Writing,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<(Item, String)>, Error> {
         let (id, path) = (item.id, item.path.clone());
-        let (outcome, reason, info) = match self.released(writing, analyzer(item)).await {
+        let (outcome, reason, info) = match self.released(writing, analyzer(item.clone())).await {
             Analysis::Preempted => {
                 tracing::debug!(path = %path, "media analysis yielded to foreground work");
-                return Ok(());
+                return Ok(None);
             }
             Analysis::Discovered(info) => (ProbeOutcome::Discovered, None, Some(info)),
             Analysis::NoStreams => (
@@ -597,7 +621,10 @@ impl Health {
             reason: reason.as_deref(),
             info: info.as_deref(),
         };
-        Ok(self.db.finish_media_probe(id, requested, &attempt).await?)
+        self.db.finish_media_probe(id, requested, &attempt).await?;
+        Ok(info
+            .filter(|_| outcome == ProbeOutcome::Discovered)
+            .map(|info| (item, info)))
     }
 
     /// Records segments playback found `missing` or `corrupt` (flat indices across parts)

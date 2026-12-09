@@ -158,6 +158,8 @@ pub struct Queue {
     verifier: OnceLock<Arc<dyn Verifier>>,
     /// Outbound event callback (user notifications); set once, before [`Queue::run`].
     events: OnceLock<Arc<dyn Fn(QueueEvent) + Send + Sync>>,
+    /// Ask for a media analysis of every file the STRM handoff wrote (`imports.strm_probe`).
+    strm_probe: AtomicBool,
     par2: AtomicBool,
     /// An inspection is running; one at a time.
     inspecting: AtomicBool,
@@ -337,6 +339,7 @@ impl Queue {
             handoff: OnceLock::new(),
             verifier: OnceLock::new(),
             events: OnceLock::new(),
+            strm_probe: AtomicBool::new(false),
             par2: AtomicBool::new(false),
             inspecting: AtomicBool::new(false),
             benchmark: OnceLock::new(),
@@ -377,6 +380,13 @@ impl Queue {
     /// `verifier`. Set once, before [`Queue::run`].
     pub fn set_verifier(&self, verifier: Arc<dyn Verifier>) {
         let _ = self.verifier.set(verifier);
+    }
+
+    /// Asks for a media analysis of each file an import's STRM handoff wrote, so the
+    /// explorer and the `.nfo` beside the STRM carry duration and codecs before an Arr
+    /// scans the folder. The caller passes `imports.strm_probe` for the STRM strategy.
+    pub fn set_strm_probe(&self, on: bool) {
+        self.strm_probe.store(on, Ordering::Relaxed);
     }
 
     /// Calls `on_event` for queue occurrences (e.g. import failures) that outbound
@@ -958,10 +968,41 @@ impl Queue {
             self.count(BYTES, history.total_bytes);
             self.count(IMPORT_MS, elapsed_ms(started));
             self.history_bumped();
+            self.request_strm_probes(&items, written.as_ref()).await;
         } else {
             tracing::warn!(job = %job.id, reason = "removed from the queue while importing", "import result discarded");
         }
         Ok(())
+    }
+
+    /// Asks for a media analysis of every file the handoff wrote as a STRM, when
+    /// `imports.strm_probe` is on; a copied subtitle is no such file. A failure here never
+    /// fails the import, which is stored already.
+    async fn request_strm_probes(&self, items: &[Item], written: Option<&Written>) {
+        if !self.strm_probe.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(written) = written else {
+            return;
+        };
+        // A STRM is written without a size; a copied subtitle carries one.
+        let strm: HashSet<ItemId> = written
+            .files
+            .iter()
+            .filter(|f| f.size.is_none())
+            .map(|f| f.item)
+            .collect();
+        let now = now_ms();
+        for item in items
+            .iter()
+            .filter(|i| strm.contains(&i.id) && media::is_analyzable(&i.name))
+        {
+            // `false` means the item is gone; the stored import needs no analysis then.
+            if let Err(error) = self.db.request_media_probe(item.id, now).await {
+                tracing::warn!(item = %item.id, reason = %error, "could not ask for a media analysis");
+                return;
+            }
+        }
     }
 
     /// Ends with [`Outcome::Removed`] as soon as `removed` is cancelled while importing.

@@ -2391,7 +2391,11 @@
         "key_tip": "A new key rewrites every STRM file; the previous key keeps playing until nothing used it for 7 days.",
         "new_key": "New key",
         "no_address": "Set a Public URL first; STRM files cannot be written without it.",
-        "panel": "STRM"
+        "panel": "STRM",
+        "probe": "Analyze each STRM import",
+        "probe_about": "About analyzing STRM imports",
+        "probe_hint": "Writes a Kodi <code>.nfo</code> file beside each STRM with its duration, codecs and languages, and shows the same details in the Explorer. Kodi reads it at scan time; Jellyfin and Emby probe the STRM themselves when it is first played.",
+        "probe_tip": "Runs once per import, only while nothing is streaming or importing. Needs the ffprobe the Docker image ships."
       }
     },
     "mount": {

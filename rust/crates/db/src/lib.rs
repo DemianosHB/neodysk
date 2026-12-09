@@ -2325,6 +2325,31 @@ impl Db {
         Ok(())
     }
 
+    /// The handoff files recorded for `item`, in path order.
+    pub async fn handoffs_of_item(&self, item: ItemId) -> Result<Vec<Handoff>, Error> {
+        let rows: Vec<HandoffRow> = on!(self, pool => sqlx::query_as(
+            "SELECT path, item_id, job_id, size FROM handoff_files WHERE item_id = $1 \
+             ORDER BY path",
+        )
+        .bind(item.0)
+        .fetch_all(pool)
+        .await?);
+        Ok(rows.into_iter().map(Handoff::from).collect())
+    }
+
+    /// Records files we rewrote in place; a path already recorded takes the new size, so
+    /// [`Db::stale_handoffs`] keeps recognizing it.
+    pub async fn record_handoffs_rewritten(&self, files: &[Handoff]) -> Result<(), Error> {
+        on!(self, pool => {
+            let mut tx = pool.begin().await?;
+            for f in files {
+                insert_handoff!(tx, f, "DO UPDATE SET size = excluded.size");
+            }
+            tx.commit().await?;
+        });
+        Ok(())
+    }
+
     /// Queues the job with its NZB blob. A stored blob with the job's `nzb_blob` id is
     /// reused (and kept from expiring), so pass an existing id only for identical content.
     pub async fn enqueue(&self, job: &QueueEntry, nzb: &[u8]) -> Result<(), Error> {

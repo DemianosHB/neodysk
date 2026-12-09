@@ -2505,7 +2505,11 @@
         "key_tip": "Ein neuer Schlüssel schreibt jede STRM-Datei neu; der vorherige funktioniert weiter, bis ihn 7 Tage lang nichts mehr benutzt hat.",
         "new_key": "Neuer Schlüssel",
         "no_address": "Lege zuerst eine öffentliche URL fest; ohne sie können keine STRM-Dateien geschrieben werden.",
-        "panel": "STRM"
+        "panel": "STRM",
+        "probe": "Jeden STRM-Import analysieren",
+        "probe_about": "Info zur Analyse von STRM-Importen",
+        "probe_hint": "Schreibt neben jede STRM-Datei ein Kodi-<code>.nfo</code> mit Dauer, Codecs und Sprachen und zeigt dieselben Angaben im Explorer. Kodi liest es beim Scan; Jellyfin und Emby proben die STRM-Datei selbst beim ersten Abspielen.",
+        "probe_tip": "Läuft einmal pro Import, nur während nichts streamt oder importiert. Braucht das ffprobe aus dem Docker-Image."
       }
     },
     "mount": {

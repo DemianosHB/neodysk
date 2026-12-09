@@ -1049,6 +1049,22 @@ export function Settings() {
                         onChange={(e) => patch("imports", { strm_dir: e.target.value })}
                       />
                     </Field>
+                    <Toggle
+                      id="strm-probe"
+                      label={label(t("settings.library.strm.probe"), "imports.strm_probe", {
+                        about: t("settings.library.strm.probe_about"),
+                        text: t("settings.library.strm.probe_tip"),
+                      })}
+                      hint={
+                        <Trans
+                          i18nKey="settings.library.strm.probe_hint"
+                          components={{ code: <code className="font-mono" /> }}
+                        />
+                      }
+                      disabled={locked("imports.strm_probe")}
+                      checked={draft.imports.strm_probe}
+                      onChange={(strm_probe) => patch("imports", { strm_probe })}
+                    />
                     <Field
                       label={t("settings.library.strm.address")}
                       hint={
