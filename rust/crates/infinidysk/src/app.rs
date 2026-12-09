@@ -569,6 +569,9 @@ pub async fn serve(
         .await
         .context("loading read recording")?;
     let fuse = fuse_enabled(settings.mount.fuse);
+    // Read before `tuning` moves into the store below; the mount spawns after it.
+    let (fuse_max_readahead_kb, fuse_max_background) =
+        (tuning.fuse_max_readahead_kb, tuning.fuse_max_background);
     // Just before the first delivery path that serves reads: FUSE here, else `WebDAV`
     // below. A start that stops earlier read nothing, so its recording marker must not
     // cost the next start its floor.
@@ -587,24 +590,6 @@ pub async fn serve(
     drop(mount_tx);
     #[cfg(target_os = "linux")]
     let invalidator = Arc::new(infinidysk_mount::Invalidator::default());
-    #[cfg(target_os = "linux")]
-    let mount = fuse.then(|| {
-        tokio::spawn(infinidysk_mount::run(
-            Arc::clone(&vfs),
-            Arc::clone(&invalidator),
-            infinidysk_mount::Config {
-                mount_dir: settings.mount.dir.clone().into(),
-                uid: boot.uid,
-                gid: boot.gid,
-                max_read: 1 << 20,
-                max_readahead: tuning.fuse_max_readahead_kb * 1000,
-                max_background: tuning.fuse_max_background,
-                epoch_times: settings.mount.epoch_times,
-            },
-            mount_tx,
-            cancel.clone(),
-        ))
-    });
     let maintenance_live = Arc::new(crate::maintenance::Tracker::default());
     let healthcheck = Arc::new(crate::healthcheck::Healthcheck::new(
         db.clone(),
@@ -890,6 +875,26 @@ pub async fn serve(
             discovery: Arc::clone(&discovery),
         }));
     }
+    // Spawned after the remover is installed, so the first FUSE lookup and delete see the
+    // `client-delete` experiment (writable folder modes included).
+    #[cfg(target_os = "linux")]
+    let mount = fuse.then(|| {
+        tokio::spawn(infinidysk_mount::run(
+            Arc::clone(&vfs),
+            Arc::clone(&invalidator),
+            infinidysk_mount::Config {
+                mount_dir: settings.mount.dir.clone().into(),
+                uid: boot.uid,
+                gid: boot.gid,
+                max_read: 1 << 20,
+                max_readahead: fuse_max_readahead_kb * 1000,
+                max_background: fuse_max_background,
+                epoch_times: settings.mount.epoch_times,
+            },
+            mount_tx,
+            cancel.clone(),
+        ))
+    });
     let cleanup_task = tokio::spawn(crate::cleanup::run(
         db.clone(),
         Arc::clone(&live.cleanup),
