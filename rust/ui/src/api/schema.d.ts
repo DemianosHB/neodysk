@@ -1174,6 +1174,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/maintenance/{job}/report/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Has the Arrs that list a reported dead link search its media again and keeps the link,
+         *     so nothing on disk changes. The entry leaves the report, so a later confirm cannot
+         *     remove a link that is on its way back.
+         */
+        post: operations["post_search"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/maintenance/{job}/run": {
         parameters: {
             query?: never;
@@ -2600,6 +2621,26 @@ export interface components {
             sqlite_path?: string | null;
             /** @description `user@host:port/database` of the PostgreSQL database in use or being copied to. */
             target?: string | null;
+        };
+        DeadLinkSearch: {
+            /** @description The Arrs asked to search the media again, by name. */
+            arrs: string[];
+            /** @description Why nothing was searched, when nothing was; absent when every Arr was asked. */
+            reason?: string | null;
+        };
+        DeadLinkSearchRequest: {
+            /**
+             * Format: int64
+             * @description The report's `at_ms`.
+             */
+            at_ms: number;
+            /**
+             * Format: uuid
+             * @description The missing item the link names.
+             */
+            item: string;
+            /** @description The link or STRM file, as the report lists it. */
+            path: string;
         };
         DefectView: {
             /**
@@ -8968,6 +9009,57 @@ export interface operations {
                 };
             };
             /** @description a job is running or the report changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_search: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job: components["schemas"]["MaintenanceJob"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeadLinkSearchRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeadLinkSearch"];
+                };
+            };
+            /** @description no Arr lists this link */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description the report changed or the link is gone */
             409: {
                 headers: {
                     [name: string]: unknown;

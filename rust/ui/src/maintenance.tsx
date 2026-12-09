@@ -1,9 +1,10 @@
 import { Fragment, type ReactNode, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, CircleAlert, Loader2, ScrollText, TriangleAlert } from "lucide-react";
+import { ArrowRight, CircleAlert, Loader2, ScrollText, Search, TriangleAlert } from "lucide-react";
 import type { TFunction } from "i18next";
 import { Trans, useTranslation } from "react-i18next";
 import { Link } from "react-router";
+import { toast } from "sonner";
 import { api, body, type Schemas } from "./api/client";
 import { ago, bytes, duration, num, pct, seconds, stamp, wallClock } from "./format";
 import type { MessageKey } from "./i18n";
@@ -23,6 +24,7 @@ import {
   PAGE,
   Pager,
   Panel,
+  RowActions,
   Status,
   TextConfirmDialog,
   TextList,
@@ -725,10 +727,23 @@ function ReportDialog({ job, busy, unsaved, onClose }: { job: Job; busy: boolean
     mutationFn: () => body(api.DELETE("/api/v1/maintenance/{job}/report", { params: { path: { job } } })),
     onSuccess: () => done(),
   });
+  const search = useMutation({
+    mutationFn: (link: Schemas["DeadLinkSearchRequest"]) =>
+      body(api.POST("/api/v1/maintenance/{job}/report/search", { params: { path: { job } }, body: link })),
+    onSuccess: (asked) => {
+      if (asked.arrs.length) toast.success(t("maintenance.report.search_again_started", { arrs: asked.arrs.join(", ") }));
+      // The server names why an Arr was not asked, in English like every Arr message.
+      if (asked.reason) toast.warning(<span lang="en">{asked.reason}</span>);
+      void client.invalidateQueries({ queryKey: ["maintenance"] });
+    },
+    onError: (error) => toast.error(error.message),
+  });
   const p = page.data;
   const r = p?.report;
   const links = job === "remove-dead-links";
   const unlinked = job === "remove-unlinked";
+  /** A listed link an Arr owns: searching again can re-grab it without removing it. */
+  const searchable = links && !!p?.files.some((f) => !f.removed && f.arrs.length > 0);
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -776,6 +791,19 @@ function ReportDialog({ job, busy, unsaved, onClose }: { job: Job; busy: boolean
                         {bytes(f.size_bytes)}
                       </span>
                     )}
+                    {links && !f.removed && f.arrs.length > 0 && (
+                      <RowActions
+                        name={f.path}
+                        actions={[
+                          {
+                            label: t("maintenance.report.search_again"),
+                            icon: <Search />,
+                            disabled: search.isPending,
+                            onSelect: () => search.mutate({ at_ms: r.at_ms, item: f.id, path: f.path }),
+                          },
+                        ]}
+                      />
+                    )}
                   </li>
                 ))}
               </ul>
@@ -790,6 +818,7 @@ function ReportDialog({ job, busy, unsaved, onClose }: { job: Job; busy: boolean
             {unlinked && reviewable(r) && (
               <p className="text-muted-foreground text-xs">{reviewNote(t, r)}</p>
             )}
+            {searchable && <p className="text-muted-foreground text-xs">{t("maintenance.report.search_again_note")}</p>}
             {job === "remove-unread-downloads" && reviewable(r) && (
               <p className="text-muted-foreground text-xs">{t("maintenance.report.unread_confirm_note")}</p>
             )}
