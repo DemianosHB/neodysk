@@ -939,6 +939,91 @@ async fn play_streams_on_demand_by_default() {
     assert_eq!(r.body, data[10..20].to_vec());
 }
 
+/// A candidate whose lead article is gone at every provider must not open: the bytes a
+/// player reads from offset 0 are filler, not the release's container header, and it
+/// decodes a broken file. Such a head counts as unservable, so the batch moves on to the
+/// next verified candidate instead of streaming zeros (#526, finding 5).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_candidate_whose_lead_article_is_gone_yields_to_the_next_one() {
+    const ARTICLE: usize = 700;
+    let broken = Corpus::generate(61, 4, ARTICLE);
+    let broken_articles = post("broken", "broken.mkv", &broken.data, ARTICLE);
+    let good = Corpus::generate(62, 4, ARTICLE);
+    let good_articles = post("good", "good.mkv", &good.data, ARTICLE);
+    // The provider misses the broken release's lead article; the second release is intact.
+    let server = LoopbackServer::start(
+        broken_articles
+            .iter()
+            .skip(1)
+            .cloned()
+            .chain(good_articles.iter().cloned()),
+    )
+    .await
+    .unwrap();
+    let broken_xml = nzb_xml(
+        "broken.mkv yEnc",
+        &broken_articles,
+        ARTICLE,
+        broken.data.len(),
+    );
+    let good_xml = nzb_xml("good.mkv yEnc", &good_articles, ARTICLE, good.data.len());
+    let (nzb_addr, _t) = http_server(200, "no indexer hit needed").await;
+    let (app, play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let broken_url = format!("http://{nzb_addr}/broken.nzb");
+    let good_url = format!("http://{nzb_addr}/good.nzb");
+    // Both candidates pass pre-verify from the cache, so no indexer or provider work is
+    // spent deciding which one to stream; the direct read of the first one decides.
+    for (url, xml) in [(&broken_url, &broken_xml), (&good_url, &good_xml)] {
+        cache.set_verified(
+            url,
+            Some(xml.clone().into_bytes()),
+            infinidysk::preflight::Verdict::Available,
+            None,
+            Duration::from_secs(300),
+        );
+    }
+    // Without the damage budget a filled segment is not checked against the media caps,
+    // so the read hands out the filler of a missing article instead of failing it.
+    play.vfs.set_gap_tolerance(false);
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate(
+                "<broken-release>",
+                &broken_url,
+                i64::try_from(broken.data.len()).unwrap(),
+            ),
+            candidate(
+                "<good-release>",
+                &good_url,
+                i64::try_from(good.data.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt562",
+        Timestamp::now(),
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        r.body, good.data,
+        "the intact release streams instead of the filler head"
+    );
+}
+
 /// An adhoc direct-play open whose file has a cached quorum-measured geometry starts
 /// pre-healed: every segment is expected where it is posted, so each is fetched once
 /// (#358, #360). Without the cache entry the wrong claimed size pays the placement walk.
@@ -992,7 +1077,7 @@ async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
     // guess, no quorum forms on one provider, and the segment is fetched again.
     let mut plain = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), None)
+        .open_adhoc(&meta, "release-name.mkv", origin(), None, None)
         .unwrap();
     let mut buf = Vec::new();
     plain.read_to_end(&mut buf).await.unwrap();
@@ -1014,7 +1099,7 @@ async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
     );
     let mut healed = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key))
+        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key), None)
         .unwrap();
     let mut buf = Vec::new();
     healed.read_to_end(&mut buf).await.unwrap();
@@ -1101,7 +1186,7 @@ async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
     // guess, no quorum forms on one provider, and the segment is fetched again.
     let mut plain = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), None)
+        .open_adhoc(&meta, "release-name.mkv", origin(), None, None)
         .unwrap();
     let mut buf = Vec::new();
     plain.read_to_end(&mut buf).await.unwrap();
@@ -1126,7 +1211,7 @@ async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
     );
     let mut healed = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key))
+        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key), None)
         .unwrap();
     let mut buf = Vec::new();
     healed.read_to_end(&mut buf).await.unwrap();

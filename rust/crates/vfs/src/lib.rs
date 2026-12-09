@@ -30,7 +30,7 @@ use std::time::Instant;
 use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob};
 use infinidysk_db::{Db, HealthState, Item, QueueEntry, now_ms};
 use infinidysk_nntp::Client;
-use infinidysk_stream::{Budget, Cache, Fault, Gaps, GeometryCache};
+use infinidysk_stream::{Budget, Cache, Fault, Gaps, GeometryCache, Report};
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
@@ -1310,6 +1310,7 @@ impl Vfs {
                     fences: self.fences.clone(),
                     failover: Some(self.failover_inbox(item.id)),
                     bulk: false,
+                    observer: None,
                 }
                 .reader(&meta, source, version)?;
                 Ok(Some(Handle::new(reader, Some(session))))
@@ -1401,6 +1402,7 @@ impl Vfs {
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(failover_id)),
             bulk: true,
+            observer: None,
         }
         .reader(&meta, source, version)?;
         let reader = Reader::Subtitles(Box::new(reader::SubtitlesReader::new(reader, sub.ordinal)));
@@ -1434,6 +1436,7 @@ impl Vfs {
             fences: self.fences.clone(),
             failover: None,
             bulk: false,
+            observer: None,
         }
         .reader(&meta, source, version)?;
         if let Reader::Live(live) = &mut reader {
@@ -1483,6 +1486,7 @@ impl Vfs {
         name: &str,
         origin: Origin,
         geometry_key: Option<&str>,
+        observer: Option<Report>,
     ) -> Result<Handle, Error> {
         let kind = match meta {
             FileMeta::Nzb(_) => ItemKind::NzbFile,
@@ -1535,6 +1539,7 @@ impl Vfs {
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(item_id)),
             bulk: false,
+            observer,
         }
         .reader(&Arc::new(meta.clone()), None, Some(version))?;
         Ok(Handle::new(reader, Some(session)))
