@@ -74,11 +74,23 @@ pub struct LoopbackServer {
 /// Per message-id: BODY replies still to stall, for how long, and how many were.
 type Stalls = Arc<Mutex<HashMap<String, (usize, Duration, usize)>>>;
 
+/// Where a held BODY reply stops until it is released.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HoldAt {
+    /// Before the status line.
+    Reply,
+    /// After every data line, before the `=yend` trailer.
+    Trailer,
+    /// After half the body; the release closes the connection.
+    Midway,
+    /// After the status line, before any of the body; the release closes the connection.
+    Status,
+}
+
 struct HeldBody {
     arrived: oneshot::Sender<()>,
     release: oneshot::Receiver<()>,
-    /// Hold only the `=yend` trailer, after every data line is sent.
-    trailer: bool,
+    at: HoldAt,
 }
 
 type Holds = Arc<Mutex<HashMap<String, HeldBody>>>;
@@ -343,20 +355,33 @@ impl LoopbackServer {
 
     /// Holds the next BODY reply until released; returns its arrival and release signals.
     pub fn hold_article(&self, message_id: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        self.hold(message_id, false)
+        self.hold(message_id, HoldAt::Reply)
     }
 
     /// Sends every data line of the next BODY reply, then holds its `=yend` trailer
     /// until released; returns the signals as [`hold_article`](Self::hold_article) does.
     pub fn hold_trailer(&self, message_id: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
-        self.hold(message_id, true)
+        self.hold(message_id, HoldAt::Trailer)
     }
 
-    fn hold(
+    /// Sends the status line and half the body of the next BODY reply, then holds it.
+    /// The release closes the connection mid-body, like a provider dropping it; the
+    /// article's next BODY is answered whole. Returns the signals as
+    /// [`hold_article`](Self::hold_article) does.
+    pub fn drop_midway(&self, message_id: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.hold(message_id, HoldAt::Midway)
+    }
+
+    /// Sends the status line of the next BODY reply and nothing of its body, then holds
+    /// it. The release closes the connection, as [`drop_midway`](Self::drop_midway)'s does.
+    pub fn drop_after_status(
         &self,
         message_id: &str,
-        trailer: bool,
     ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        self.hold(message_id, HoldAt::Status)
+    }
+
+    fn hold(&self, message_id: &str, at: HoldAt) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (arrived, arrival) = oneshot::channel();
         let (release, released) = oneshot::channel();
         self.acceptor
@@ -368,7 +393,7 @@ impl LoopbackServer {
                 HeldBody {
                     arrived,
                     release: released,
-                    trailer,
+                    at,
                 },
             );
         (arrival, release)
@@ -512,8 +537,8 @@ async fn serve<S: AsyncRead + AsyncWrite>(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .remove(id);
-                let (hold, trailer_hold) = match hold {
-                    Some(hold) if hold.trailer => (None, Some(hold)),
+                let (hold, body_hold) = match hold {
+                    Some(hold) if hold.at != HoldAt::Reply => (None, Some(hold)),
                     hold => (hold, None),
                 };
                 if let Some(hold) = hold {
@@ -546,17 +571,21 @@ async fn serve<S: AsyncRead + AsyncWrite>(
                         delay(duration).await;
                         wire = tail;
                     }
-                    if let Some(hold) = trailer_hold {
-                        let at = wire
-                            .windows(5)
-                            .rposition(|w| w == b"=yend")
-                            .unwrap_or(wire.len());
-                        let (data, trailer) = wire.split_at(at);
-                        write.write_all(data).await?;
+                    if let Some(hold) = body_hold {
+                        let at = match hold.at {
+                            HoldAt::Trailer => wire
+                                .windows(5)
+                                .rposition(|w| w == b"=yend")
+                                .unwrap_or(wire.len()),
+                            HoldAt::Midway => wire.len() / 2,
+                            // The status line is already out; nothing of the body is.
+                            HoldAt::Status | HoldAt::Reply => 0,
+                        };
+                        write.write_all(&wire[..at]).await?;
                         write.flush().await?;
                         let _ = hold.arrived.send(());
                         let _ = hold.release.await;
-                        wire = trailer;
+                        wire = &wire[at..];
                     }
                     match impairment.bandwidth {
                         None => write.write_all(wire).await?,

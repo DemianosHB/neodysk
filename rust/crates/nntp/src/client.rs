@@ -109,7 +109,7 @@ struct Known {
 
 struct Entry {
     provider: Provider,
-    breaker: Breaker,
+    breaker: Arc<Breaker>,
     id: u16,
     stats: Arc<Stats>,
 }
@@ -285,7 +285,7 @@ impl Client {
                         stats: Arc::clone(&known[index].stats),
                         id: u16::try_from(index).unwrap_or(u16::MAX),
                         provider,
-                        breaker: Breaker::new(),
+                        breaker: Arc::new(Breaker::new()),
                     }
                 })
                 .collect::<Arc<[Entry]>>()
@@ -968,7 +968,7 @@ impl Client {
                             .await;
                         for (entry, attempt, result) in replies {
                             if let Walked::Answered(body) = self
-                                .fold_attempt(entry, message_id, &base, &mut walk, attempt, result)
+                                .fold_attempt(entry, message_id, &base, &mut walk, &attempt, result)
                             {
                                 return Ok(body);
                             }
@@ -1089,7 +1089,7 @@ impl Client {
             return Walked::Next;
         };
         let result = Self::run_attempt(entry, command, message_id, &tag).await;
-        self.fold_attempt(entry, message_id, base, walk, attempt, result)
+        self.fold_attempt(entry, message_id, base, walk, &attempt, result)
     }
 
     /// Eligibility and breaker admission for one attempt; folds skips and remembered
@@ -1102,7 +1102,7 @@ impl Client {
         base: &Tag,
         force: bool,
         walk: &mut Walk<'a>,
-    ) -> Option<(Attempt<'a>, Tag)> {
+    ) -> Option<(Attempt, Tag)> {
         let backbone = entry.provider.backbone.as_deref();
         if backbone.is_some_and(|b| walk.missed.contains(&b)) {
             return None;
@@ -1128,6 +1128,7 @@ impl Client {
         let tag = Tag {
             provider: entry.id,
             stats: Some(Arc::clone(&entry.stats)),
+            attempt: Some(attempt.clone()),
             sink: Some(Arc::clone(&self.sink)),
             ..base.clone()
         };
@@ -1151,7 +1152,7 @@ impl Client {
         message_id: &Arc<str>,
         base: &Tag,
         walk: &mut Walk<'a>,
-        attempt: Attempt<'a>,
+        attempt: &Attempt,
         result: Result<Option<Body>, Failure>,
     ) -> Walked {
         // No slot in time, a failed proxy or a provider whose new connects wait says
@@ -1280,6 +1281,7 @@ impl Client {
         let tag = Tag {
             provider: entry.id,
             stats: Some(Arc::clone(&entry.stats)),
+            attempt: Some(attempt.clone()),
             ..base.clone()
         };
         let result = entry
@@ -1423,6 +1425,48 @@ mod tests {
         provider.pool = Pool::new(endpoint, config, Arc::clone(downloads)).unwrap();
         provider.priority = priority;
         provider
+    }
+
+    #[tokio::test]
+    async fn abandoned_silent_mid_body_probe_restarts_breaker_cooldown() {
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let id = corpus.articles[0].message_id.clone();
+        let (arrived, _release) = server.drop_midway(&id);
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let providers = client.snapshot();
+        let breaker = Arc::clone(&providers[0].breaker);
+        assert!(breaker.attempt(true).unwrap().finish(Outcome::Fatal));
+        breaker.lapse();
+        assert!(breaker.probe_due());
+
+        let probe = tokio::spawn({
+            let (client, id) = (Arc::clone(&client), id.clone());
+            async move { client.body(&id, Workload::Stream, None).await }
+        });
+        arrived.await.unwrap();
+        probe.abort();
+        // While the abandoned probe drains, it still owns the probe slot.
+        assert!(!breaker.probe_due());
+
+        let started = Instant::now();
+        while client.stats()[0].busy != 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "probe drain did not finish in time"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(breaker.is_open());
+        assert!(!breaker.probe_due());
+        assert!(
+            breaker.open_for().unwrap() > Duration::from_secs(60),
+            "abandoned mid-body probe timeout must restart and double cooldown: {:?}",
+            breaker.open_for()
+        );
     }
 
     #[tokio::test]
