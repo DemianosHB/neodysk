@@ -28,6 +28,9 @@ type Summary = {
   failed: number;
   hedges: number;
   hedges_won: number;
+  // Absent in traces from servers that did not record the race's end or its time.
+  hedges_lost?: number;
+  hedge_ns?: number;
   queued_behind: number;
   // Absent in traces from servers that did not measure per-body throughput.
   bodies?: number;
@@ -76,7 +79,9 @@ type SegmentStep =
 type TraceEvent = { at_ns: number } & (
   | { type: "open"; size: number }
   | { type: "seek"; from: number; to: number }
-  | { type: "window" | "hedge" | "hedge_won" | "served"; segment: number }
+  | { type: "window" | "hedge" | "served"; segment: number }
+  | { type: "hedge_won"; segment: number; ns: number }
+  | { type: "hedge_lost"; segment: number }
   | { type: "cached"; segment: number; tier: "memory" | "disk" | "shared" }
   | ({ type: "segment"; segment: number; hedge?: boolean } & SegmentStep)
   | { type: "stall"; segment: number; ns: number }
@@ -493,7 +498,14 @@ export function TraceBody({ header, events }: { header: Header; events: TraceEve
     {
       id: "hedges",
       label: t("traces.stat.hedges"),
-      value: `${t("traces.stat.hedges_won", { won: s.hedges_won, hedges: s.hedges })} · ${num(s.seeks)}`,
+      value: [
+        t("traces.stat.hedges_won", { won: s.hedges_won, hedges: s.hedges }),
+        s.hedges_lost ? t("traces.stat.hedges_lost", { count: s.hedges_lost }) : null,
+        s.hedge_ns && s.hedges_won > 0 ? t("traces.stat.hedge_time", { took: nanos(s.hedge_ns / s.hedges_won) }) : null,
+        num(s.seeks),
+      ]
+        .filter((part) => part != null)
+        .join(" · "),
     },
     { id: "drained", label: t("traces.stat.drained"), value: s.drained_bytes > 0 ? `${bytes(s.drained_bytes)} · ${nanos(s.drained_ns)}` : "–" },
     {
