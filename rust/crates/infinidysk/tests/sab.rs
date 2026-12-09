@@ -476,6 +476,82 @@ async fn addurl_refuses_local_addresses_until_opted_in() {
 }
 
 #[tokio::test]
+async fn addurl_goes_only_to_allowlisted_hosts_while_the_allowlist_is_on() {
+    use axum::routing::get as route;
+
+    const ALLOWLIST_REFUSED: &str = "The host is not on the NZB-fetch allowlist.";
+    let indexer = Router::new().route("/job.nzb", route(|| async { NZB }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, indexer).await });
+    let url = format!("http://{addr}/job.nzb");
+
+    // On with an empty list: nothing is fetched, not even the opted-in local address.
+    let (app, db) = setup_with(&[
+        ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+        ("INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED", "true"),
+    ])
+    .await;
+    assert_eq!(addurl_failure(&app, &db, &url).await, ALLOWLIST_REFUSED);
+
+    // A manual entry admits the host.
+    let (app, db) = setup_with(&[
+        ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+        ("INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED", "true"),
+        ("INFINIDYSK__NETWORK__FETCH_ALLOW_HOSTS", r#"["127.0.0.1"]"#),
+    ])
+    .await;
+    let (code, body) = send(&app, get(&format!("mode=addurl&name={url}&apikey=key"))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(db.queue().await.unwrap().len(), 1);
+
+    // An enabled indexer's host needs no manual entry.
+    let indexers =
+        format!(r#"[{{"name":"local","url":"http://{addr}/","apiKey":"k","enabled":true}}]"#);
+    let (app, db) = setup_with(&[
+        ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+        ("INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED", "true"),
+        ("INFINIDYSK__INDEXERS__INDEXERS", &indexers),
+    ])
+    .await;
+    let (code, body) = send(&app, get(&format!("mode=addurl&name={url}&apikey=key"))).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(db.queue().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_allowlisted_fetch_refuses_a_redirect_to_a_host_off_the_list() {
+    use axum::response::Redirect;
+    use axum::routing::get as route;
+
+    const ALLOWLIST_REFUSED: &str = "The host is not on the NZB-fetch allowlist.";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let indexer = Router::new()
+        .route(
+            "/r",
+            route(move || {
+                let to = format!("http://127.0.0.1:{port}/job.nzb");
+                async move { Redirect::to(&to) }
+            }),
+        )
+        .route("/job.nzb", route(|| async { NZB }));
+    tokio::spawn(async move { axum::serve(listener, indexer).await });
+
+    // Every hop is checked: `localhost` is on the list, the address it redirects to is not.
+    let (app, db) = setup_with(&[
+        ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+        ("INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED", "true"),
+        ("INFINIDYSK__NETWORK__FETCH_ALLOW_HOSTS", r#"["localhost"]"#),
+    ])
+    .await;
+    assert_eq!(
+        addurl_failure(&app, &db, &format!("http://localhost:{port}/r")).await,
+        ALLOWLIST_REFUSED
+    );
+}
+
+#[tokio::test]
 async fn a_bzip2_upload_is_queued_and_stored_like_a_plain_one() {
     use std::io::Write as _;
 

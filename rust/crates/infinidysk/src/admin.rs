@@ -988,9 +988,7 @@ async fn post_queue_from_url(
         let settings = store.settings();
         let out = (
             settings.sab.clone(),
-            crate::fetch::Policy {
-                allow_private: settings.network.fetch_allow_private,
-            },
+            crate::fetch::Policy::from_settings(settings),
             settings.indexers.clone(),
         );
         drop(store);
@@ -1002,7 +1000,7 @@ async fn post_queue_from_url(
         Some(c) => return Err(Fail::Bad(format!("unknown category {c:?}"))),
     };
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
-    let fetched = fetcher.fetch(url, fetch_policy).await;
+    let fetched = fetcher.fetch(url, &fetch_policy).await;
     let fallback = format!(
         "Unnamed NZB {}",
         SystemTime::now()

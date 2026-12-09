@@ -147,11 +147,10 @@ impl Notifier {
         let (tx, _) = broadcast::channel(BUS);
         Ok(Self {
             tx,
-            strict: fetch::webhook_client(Policy {
-                allow_private: false,
-            })?,
-            relaxed: fetch::webhook_client(Policy {
+            strict: fetch::webhook_client(&Policy::default())?,
+            relaxed: fetch::webhook_client(&Policy {
                 allow_private: true,
+                ..Policy::default()
             })?,
             config,
             db,
@@ -239,8 +238,11 @@ impl Notifier {
             .settings()
             .network
             .fetch_allow_private;
-        let policy = Policy { allow_private };
-        fetch::allowed(&url, policy)?;
+        let policy = Policy {
+            allow_private,
+            ..Policy::default()
+        };
+        fetch::allowed(&url, &policy)?;
         let client = if allow_private {
             &self.relaxed
         } else {

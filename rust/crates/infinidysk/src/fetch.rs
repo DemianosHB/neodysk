@@ -1,11 +1,12 @@
 //! Fetches NZBs for `mode=addurl`: http(s) only, bounded in time, redirects and size.
 //! Link-local and cloud-metadata addresses are never fetched from; loopback, private and
 //! other non-public addresses only when the operator opted in (`network.fetch_allow_private`),
-//! since indexer proxies may live on the LAN. Names are resolved through [`Guard`], which
-//! checks every answer before the connection uses it, so a rebinding answer cannot slip
-//! past the check. When the process-wide SOCKS5 proxy (`proxy.socks5`) claims the
-//! destination host, the fetch tunnels through it as `socks5h://` (remote DNS) instead;
-//! bypassed and local hosts stay strict direct.
+//! since indexer proxies may live on the LAN. With `network.fetch_allowlist_enabled` on,
+//! only hosts on the effective allowlist are fetched at all. Names are resolved through
+//! [`Guard`], which checks every answer before the connection uses it, so a rebinding
+//! answer cannot slip past the check. When the process-wide SOCKS5 proxy (`proxy.socks5`)
+//! claims the destination host, the fetch tunnels through it as `socks5h://` (remote DNS)
+//! instead; bypassed and local hosts stay strict direct.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -14,6 +15,9 @@ use infinidysk_queue::nzb::MAX_NZB;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{CONTENT_DISPOSITION, HeaderMap, HeaderValue, LOCATION};
 use reqwest::{Client, Url, redirect};
+use tracing::{info, warn};
+
+use crate::config::Settings;
 
 /// Covers DNS, every redirect and the whole body.
 const TOTAL: Duration = Duration::from_mins(1);
@@ -25,11 +29,30 @@ pub(crate) const USER_AGENT: &str = "SABnzbd/5.1.3";
 /// The job name newznab indexers send.
 const DNZB_NAME: &str = "x-dnzb-name";
 
-/// How far a fetch may reach. Maps to `network.fetch_allow_private`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How far a fetch may reach. Maps to `network.fetch_allow_private`,
+/// `network.fetch_allowlist_enabled` and the effective fetch allowlist; both settings only
+/// narrow what the address rules already allow.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
     /// Opt-in for loopback, private and other non-public addresses.
     pub allow_private: bool,
+    /// When on, only hosts on the allowlist are fetched.
+    pub allowlist_enabled: bool,
+    /// The effective allowlist, lowercased bare hosts: the manual
+    /// `network.fetch_allow_hosts` entries plus the hosts of enabled indexers.
+    pub allow_hosts: Vec<String>,
+}
+
+impl Policy {
+    /// The policy `settings` describe for NZB fetches. Webhooks keep their own policy: the
+    /// NZB allowlist never restricts them.
+    pub(crate) fn from_settings(settings: &Settings) -> Self {
+        Self {
+            allow_private: settings.network.fetch_allow_private,
+            allowlist_enabled: settings.network.fetch_allowlist_enabled,
+            allow_hosts: settings.effective_fetch_allow_hosts(),
+        }
+    }
 }
 
 pub struct Fetched {
@@ -63,7 +86,7 @@ impl Fetcher {
 
     /// Downloads `url`. The error is a reason fit for history: it never contains the URL,
     /// which may carry an indexer API key.
-    pub async fn fetch(&self, url: &str, policy: Policy) -> Result<Fetched, String> {
+    pub async fn fetch(&self, url: &str, policy: &Policy) -> Result<Fetched, String> {
         let url = Url::parse(url).map_err(|_| "The URL is not valid.".to_owned())?;
         tokio::time::timeout(TOTAL, self.follow(policy, url))
             .await
@@ -72,7 +95,7 @@ impl Fetcher {
 
     /// The client for one hop: through the process-wide SOCKS5 proxy when it claims the
     /// host, otherwise strict direct under the policy.
-    fn client_for(&self, url: &Url, policy: Policy) -> &Client {
+    fn client_for(&self, url: &Url, policy: &Policy) -> &Client {
         let host = url.host_str().unwrap_or_default();
         if infinidysk_proxy::global().proxy_for(host).is_some() {
             &self.proxied
@@ -83,9 +106,13 @@ impl Fetcher {
         }
     }
 
-    async fn follow(&self, policy: Policy, mut url: Url) -> Result<Fetched, String> {
+    async fn follow(&self, policy: &Policy, mut url: Url) -> Result<Fetched, String> {
         for _ in 0..=MAX_REDIRECTS {
-            allowed(&url, policy)?;
+            if let Err(reason) = allowed(&url, policy) {
+                audit(&url, false, &reason);
+                return Err(reason);
+            }
+            audit(&url, true, "allowed");
             let http = self.client_for(&url, policy);
             let mut response = http
                 .get(url.clone())
@@ -123,33 +150,62 @@ impl Fetcher {
     }
 }
 
-/// Refuses other schemes and literal addresses the policy refuses; names are checked
-/// when they resolve.
-pub(crate) fn allowed(url: &Url, policy: Policy) -> Result<(), String> {
+/// Refuses other schemes, hosts the policy does not allow and literal addresses it
+/// refuses; names are checked when they resolve.
+pub(crate) fn allowed(url: &Url, policy: &Policy) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Only http and https URLs can be fetched.".to_owned());
     }
     let Some(host) = url.host_str() else {
         return Err("The URL has no host.".to_owned());
     };
-    let literal = host.trim_start_matches('[').trim_end_matches(']').parse();
-    if let Ok(ip) = literal
-        && let Some(msg) = refusal(ip, policy)
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if policy.allowlist_enabled
+        && !policy
+            .allow_hosts
+            .iter()
+            .any(|entry| same_host(entry, bare))
+    {
+        return Err(ALLOWLIST_REFUSED.to_owned());
+    }
+    if let Ok(ip) = bare.parse()
+        && let Some(msg) = refusal(ip, policy.allow_private)
     {
         return Err(msg.to_owned());
     }
     Ok(())
 }
 
+/// Whether `entry` and the bracketless `host` name the same host, ignoring case and IPv6
+/// brackets: the allowlist matches hosts, not spellings.
+fn same_host(entry: &str, host: &str) -> bool {
+    entry
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .eq_ignore_ascii_case(host)
+}
+
+/// One audit line per fetch decision: the host and why, never the URL, whose query string
+/// may carry the indexer API key.
+fn audit(url: &Url, allowed: bool, reason: &str) {
+    let host = url.host_str().unwrap_or_default();
+    if allowed {
+        info!(host, allowed, reason, "nzb fetch");
+    } else {
+        warn!(host, allowed, reason, "nzb fetch");
+    }
+}
+
 const REFUSED: &str = "The URL points to a link-local or cloud-metadata address.";
 const PRIVATE_REFUSED: &str =
     "The URL points to a local or private address; network.fetch_allow_private is off.";
+const ALLOWLIST_REFUSED: &str = "The host is not on the NZB-fetch allowlist.";
 
 /// The refusal for `ip` under `policy`, if any.
-fn refusal(ip: IpAddr, policy: Policy) -> Option<&'static str> {
+fn refusal(ip: IpAddr, allow_private: bool) -> Option<&'static str> {
     if denied(ip) {
         Some(REFUSED)
-    } else if !policy.allow_private && private(ip) {
+    } else if !allow_private && private(ip) {
         Some(PRIVATE_REFUSED)
     } else {
         None
@@ -221,16 +277,14 @@ pub(crate) struct Guard {
 impl Resolve for Guard {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_owned();
-        let policy = Policy {
-            allow_private: self.allow_private,
-        };
+        let allow_private = self.allow_private;
         Box::pin(async move {
             let addrs: Vec<SocketAddr> =
                 tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
             if let Some(msg) = addrs
                 .iter()
                 .map(SocketAddr::ip)
-                .find_map(|ip| refusal(ip, policy))
+                .find_map(|ip| refusal(ip, allow_private))
             {
                 return Err(msg.into());
             }
@@ -248,9 +302,10 @@ fn client(guard: Guard) -> Result<Client, reqwest::Error> {
         .build()
 }
 
-/// A POST client for outbound webhooks under the same SSRF policy as NZB fetches:
-/// no redirects, no proxy environment, and every resolved address passes [`Guard`].
-pub(crate) fn webhook_client(policy: Policy) -> Result<Client, reqwest::Error> {
+/// A POST client for outbound webhooks under the same address rules as NZB fetches:
+/// no redirects, no proxy environment, and every resolved address passes [`Guard`]. The
+/// NZB-fetch allowlist does not apply: webhook hosts are separate destinations.
+pub(crate) fn webhook_client(policy: &Policy) -> Result<Client, reqwest::Error> {
     Client::builder()
         .user_agent(concat!("neodysk/", env!("CARGO_PKG_VERSION")))
         .redirect(redirect::Policy::none())
@@ -422,6 +477,7 @@ mod tests {
         let strict = Policy::default();
         let relaxed = Policy {
             allow_private: true,
+            ..Policy::default()
         };
         for s in [
             "127.0.0.1",
@@ -441,7 +497,11 @@ mod tests {
             "::ffff:127.0.0.1",
         ] {
             assert!(private(ip(s)), "{s}");
-            assert_eq!(refusal(ip(s), strict), Some(PRIVATE_REFUSED), "{s}");
+            assert_eq!(
+                refusal(ip(s), strict.allow_private),
+                Some(PRIVATE_REFUSED),
+                "{s}"
+            );
         }
         // Link-local and metadata stay refused even with the opt-in.
         for s in [
@@ -451,33 +511,34 @@ mod tests {
             "::ffff:169.254.169.254",
         ] {
             assert!(denied(ip(s)), "{s}");
-            assert_eq!(refusal(ip(s), strict), Some(REFUSED), "{s}");
-            assert_eq!(refusal(ip(s), relaxed), Some(REFUSED), "{s}");
+            assert_eq!(refusal(ip(s), strict.allow_private), Some(REFUSED), "{s}");
+            assert_eq!(refusal(ip(s), relaxed.allow_private), Some(REFUSED), "{s}");
         }
         // The opt-in releases the non-public set, not link-local or metadata.
-        assert_eq!(refusal(ip("192.168.1.10"), relaxed), None);
-        assert_eq!(refusal(ip("127.0.0.1"), relaxed), None);
+        assert_eq!(refusal(ip("192.168.1.10"), relaxed.allow_private), None);
+        assert_eq!(refusal(ip("127.0.0.1"), relaxed.allow_private), None);
         // Public addresses pass under both policies.
         for s in ["8.8.8.8", "1.1.1.1", "2001:4860::8888"] {
-            assert_eq!(refusal(ip(s), strict), None, "{s}");
-            assert_eq!(refusal(ip(s), relaxed), None, "{s}");
+            assert_eq!(refusal(ip(s), strict.allow_private), None, "{s}");
+            assert_eq!(refusal(ip(s), relaxed.allow_private), None, "{s}");
         }
     }
 
     #[test]
     fn allowed_checks_scheme_and_literal_hosts_under_the_policy() {
         let url = |s: &str| Url::parse(s).expect("valid url literal");
-        assert!(allowed(&url("ftp://h/x.nzb"), Policy::default()).is_err());
-        assert!(allowed(&url("http://h/x.nzb"), Policy::default()).is_ok());
+        assert!(allowed(&url("ftp://h/x.nzb"), &Policy::default()).is_err());
+        assert!(allowed(&url("http://h/x.nzb"), &Policy::default()).is_ok());
         assert_eq!(
-            allowed(&url("http://127.0.0.1/x.nzb"), Policy::default()).unwrap_err(),
+            allowed(&url("http://127.0.0.1/x.nzb"), &Policy::default()).unwrap_err(),
             PRIVATE_REFUSED
         );
         assert!(
             allowed(
                 &url("http://127.0.0.1/x.nzb"),
-                Policy {
-                    allow_private: true
+                &Policy {
+                    allow_private: true,
+                    ..Policy::default()
                 }
             )
             .is_ok()
@@ -485,14 +546,90 @@ mod tests {
         assert_eq!(
             allowed(
                 &url("http://169.254.169.254/x.nzb"),
-                Policy {
-                    allow_private: true
+                &Policy {
+                    allow_private: true,
+                    ..Policy::default()
                 }
             )
             .unwrap_err(),
             REFUSED
         );
-        assert!(allowed(&url("http://[::1]/x.nzb"), Policy::default()).is_err());
+        assert!(allowed(&url("http://[::1]/x.nzb"), &Policy::default()).is_err());
+    }
+
+    #[test]
+    fn the_allowlist_admits_only_listed_hosts_when_on() {
+        let url = |s: &str| Url::parse(s).expect("valid url literal");
+        let on = |hosts: &[&str]| Policy {
+            allowlist_enabled: true,
+            allow_hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
+            ..Policy::default()
+        };
+        // Match ignores case on both sides.
+        assert!(
+            allowed(
+                &url("http://indexer.example/x.nzb"),
+                &on(&["indexer.example"])
+            )
+            .is_ok()
+        );
+        assert!(
+            allowed(
+                &url("http://Indexer.Example/x.nzb?apikey=k"),
+                &on(&["indexer.example"])
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            allowed(
+                &url("http://other.example/x.nzb"),
+                &on(&["indexer.example"])
+            )
+            .unwrap_err(),
+            ALLOWLIST_REFUSED
+        );
+        // On with an empty list allows nothing.
+        assert_eq!(
+            allowed(&url("http://indexer.example/x.nzb"), &on(&[])).unwrap_err(),
+            ALLOWLIST_REFUSED
+        );
+        // Off leaves the address rules alone.
+        assert!(
+            allowed(
+                &url("http://indexer.example/x.nzb"),
+                &Policy {
+                    allow_hosts: Vec::new(),
+                    ..Policy::default()
+                }
+            )
+            .is_ok()
+        );
+        // An allowlist narrows: link-local and metadata stay refused even when listed,
+        // and a private host still needs the private opt-in.
+        let on_address = on(&["169.254.169.254", "127.0.0.1", "[::1]"]);
+        assert_eq!(
+            allowed(&url("http://169.254.169.254/latest"), &on_address).unwrap_err(),
+            REFUSED
+        );
+        assert_eq!(
+            allowed(&url("http://127.0.0.1/x.nzb"), &on_address).unwrap_err(),
+            PRIVATE_REFUSED
+        );
+        assert_eq!(
+            allowed(&url("http://[::1]/x.nzb"), &on_address).unwrap_err(),
+            PRIVATE_REFUSED
+        );
+        // A bare IPv6 host in the URL matches a bracketless entry.
+        assert!(
+            allowed(
+                &url("http://[::1]/x.nzb"),
+                &Policy {
+                    allow_private: true,
+                    ..on(&["::1"])
+                }
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -697,7 +834,7 @@ mod tests {
         let fetcher = Fetcher::new().expect("fetcher");
         let url = format!("http://nzb.example:{}/release.nzb", http_addr.port());
         let fetched = fetcher
-            .fetch(&url, Policy::default())
+            .fetch(&url, &Policy::default())
             .await
             .expect("fetch ok");
         assert_eq!(fetched.body, BODY);
@@ -728,8 +865,9 @@ mod tests {
         let fetched = fetcher
             .fetch(
                 &url,
-                Policy {
+                &Policy {
                     allow_private: true,
+                    ..Policy::default()
                 },
             )
             .await

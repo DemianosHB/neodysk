@@ -121,17 +121,11 @@ async fn fetched(admin: &Admin, url: &str) -> Result<crate::fetch::Fetched, Fail
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(Fail::Bad("A http(s) NZB URL is required".to_owned()));
     }
-    let policy = crate::fetch::Policy {
-        allow_private: admin
-            .config
-            .read()
-            .await
-            .settings()
-            .network
-            .fetch_allow_private,
-    };
+    let store = admin.config.read().await;
+    let policy = crate::fetch::Policy::from_settings(store.settings());
+    drop(store);
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
-    fetcher.fetch(url, policy).await.map_err(Fail::Bad)
+    fetcher.fetch(url, &policy).await.map_err(Fail::Bad)
 }
 
 /// Samples article availability: the first, middle and last article of each of at most

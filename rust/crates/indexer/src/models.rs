@@ -88,6 +88,18 @@ impl IndexerConfig {
         )
     }
 
+    /// The lowercased hosts of every enabled indexer, for the NZB-fetch allowlist: an
+    /// enabled indexer's host is allowed without a manual entry. Computed on the fly, so
+    /// disabling an indexer drops its host again.
+    pub fn enabled_hosts(&self) -> Vec<String> {
+        self.indexers
+            .iter()
+            .filter(|x| x.enabled)
+            .filter_map(|x| reqwest::Url::parse(&x.url).ok())
+            .filter_map(|url| url.host_str().map(str::to_lowercase))
+            .collect()
+    }
+
     /// v1 `AddUrlRequest.MatchIndexerByHost`: the enabled indexer whose URL shares the
     /// host of `nzb_url`, if any — attributes an `addurl` grab to its indexer.
     pub fn match_enabled_by_host(&self, nzb_url: &str) -> Option<&ConnectionDetails> {

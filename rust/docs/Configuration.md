@@ -45,6 +45,17 @@ An optional process-wide **SOCKS5 outbound proxy** covers NNTP, indexer HTTP **a
 
 Use `socks5h://` for remote DNS resolution at the proxy. Local/private destinations follow the built-in bypass rules unless you add more.
 
+## NZB fetch allowlist
+
+Two more settings narrow where the server itself may fetch NZBs from: `mode=addurl` on the SAB API, queue-from-URL and the NZB preview by URL.
+
+- **Only fetch NZBs from allowed hosts** (`network.fetch_allowlist_enabled`, off by default): while on, a fetch whose host is not on the allowlist is refused, and the job lands in history as failed with that reason.
+- **Allowed NZB hosts** (`network.fetch_allow_hosts`): one bare host name per entry, such as `indexer.example.com`. A pasted `https://host:9696/api` is saved as `host`, because only the host counts — scheme, port and path do not matter.
+
+The hosts of every **enabled** indexer are always on the allowlist. They are computed live and shown read-only in the panel, so disabling or deleting an indexer takes its host off at once; nothing indexer-derived is stored. Redirects are checked on every hop, so a listed host cannot bounce a fetch to an unlisted one.
+
+The allowlist only narrows the address rules from [Security and responsible use](Security-and-Responsible-Use): link-local and cloud-metadata addresses stay blocked, and loopback/private hosts still need **Fetch NZBs from local addresses** (`network.fetch_allow_private`). Webhook URLs are not affected. env: `INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED` / `INFINIDYSK__NETWORK__FETCH_ALLOW_HOSTS`.
+
 ## Network limits
 
 Two global caps sit on top of the per-provider limits, in **Settings → Performance**:
@@ -59,7 +70,7 @@ Outbound notifications for health, repair, watchtower and import events are conf
 - **Formats**: `generic` (JSON `{event, title, message, timestamp, item?}`), `gotify` (`{title, message, priority}`), `ntfy` (plain text with `Title`)
 - **Events**: `health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `provider.unreachable`, `takedown`
 - **Secret**: signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for ntfy sent as `Authorization: Bearer`. Never included in payloads or logs; payloads carry job/file ids only.
-- **Delivery**: best-effort, 3 attempts with backoff, never blocks playback or repair; the last attempt per webhook is shown in the UI with a test button. Webhook URLs follow the same SSRF rules as NZB fetches: link-local/cloud-metadata always refused, private/loopback only with `network.fetch_allow_private` (**Settings → Network**).
+- **Delivery**: best-effort, 3 attempts with backoff, never blocks playback or repair; the last attempt per webhook is shown in the UI with a test button. Webhook URLs follow the same SSRF rules as NZB fetches: link-local/cloud-metadata always refused, private/loopback only with `network.fetch_allow_private` (**Settings → Network**). The NZB-fetch allowlist does not apply to webhook hosts.
 - env: `INFINIDYSK__NOTIFICATIONS__WEBHOOKS` (whole list as JSON), e.g. `INFINIDYSK__NOTIFICATIONS__WEBHOOKS=[{"id":"...","url":"https://...","format":"gotify","enabled":true,"events":[],"secret":""}]`
 
 ## Access, accounts and WebDAV
