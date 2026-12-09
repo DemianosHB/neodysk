@@ -1788,8 +1788,8 @@ fn streamable(name: &str, kind: &str, stored: bool, encrypted: bool) -> Result<(
 async fn key(job: &Job, name: &str, kdf: &Kdf) -> Result<Derived, Error> {
     let Some(password) = &job.password else {
         return Err(Error::Password(format!(
-            "{name}: the archive is encrypted and the NZB has no password. \
-             Add it to the NZB name as {{{{password}}}}."
+            "{name}: the archive is encrypted and no password could be resolved. \
+             Add it to the NZB name as {{{{password}}}} or to the NZB's password metadata."
         )));
     };
     let cell = Arc::clone(

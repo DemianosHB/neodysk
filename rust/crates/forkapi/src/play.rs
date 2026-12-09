@@ -2532,9 +2532,10 @@ const GB: u64 = 1_000_000_000;
 
 /// Fork `play.stream-mode = direct`: serve the winning candidate's video straight from
 /// Usenet over the play URL, without queueing a download first. Returns `None` when
-/// nothing in the NZB is streamable (e.g. a compressed or encrypted archive), so the
-/// caller falls back to the queue path. `click_id` is the click this stream belongs to, so
-/// a mid-stream failover swap is recorded against it (#388).
+/// nothing in the NZB is streamable (a compressed archive, or an encrypted one whose
+/// password neither the NZB name nor its metadata carries), so the caller falls back to
+/// the queue path. `click_id` is the click this stream belongs to, so a mid-stream
+/// failover swap is recorded against it (#388).
 #[expect(
     clippy::too_many_arguments,
     reason = "the play route's context: state, candidate, request, entry, settings, budget, token, click"
@@ -2840,6 +2841,14 @@ fn archive_inspect_cap(settings: &PlayView, declared_bytes: u64) -> Duration {
     Duration::from_secs(base.saturating_add(per_gb.saturating_mul(declared_bytes / GB)))
 }
 
+/// The archive password direct play opens encrypted headers and members with: the
+/// `{{password}}` convention in the candidate's NZB file name wins, else the NZB's own
+/// `<head><meta type="password">`. The same precedence the queue's import and inspection
+/// paths use, so direct play opens what the queue path would import (#517).
+fn archive_password<'a>(nzb_file_name: &'a str, doc: &'a nzb::Nzb) -> Option<&'a str> {
+    infinidysk_queue::names::password(nzb_file_name).or_else(|| doc.meta("password").next())
+}
+
 /// What to stream for a candidate: a plain video file from the NZB, else the largest
 /// video member of an archive set whose headers are inspected on the fly. Only stored
 /// (uncompressed) archive members are streamable; compressed or encrypted ones make this
@@ -2893,10 +2902,8 @@ async fn pick_stream_meta(
         workload: Workload::Stream,
         ..Default::default()
     };
-    // The `{{password}}` convention from the candidate's NZB file name unlocks encrypted
-    // stored members; without a password they keep falling back to the queue path.
     let nzb_file_name = search::to_nzb_file_name(&pv.candidate.title);
-    let password = infinidysk_queue::names::password(&nzb_file_name);
+    let password = archive_password(&nzb_file_name, doc);
     let declared_bytes = nzb_declared_bytes(doc);
     let remaining_budget = || deadline.saturating_duration_since(Instant::now());
     // Also bounded by the remaining play budget, so the queue fallback still fits after
@@ -3670,6 +3677,33 @@ mod tests {
     use super::*;
     use infinidysk_core::{ByteRange, FilePart, ItemId, MultipartFile};
     use infinidysk_profiles::cache::Candidate;
+
+    #[test]
+    fn direct_play_resolves_the_archive_password_like_the_import_path() {
+        let doc = |meta: &[(&str, &str)]| nzb::Nzb {
+            meta: meta
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            files: Vec::new(),
+        };
+        let with_meta = doc(&[("password", "meta")]);
+        assert_eq!(
+            archive_password("release.nzb", &with_meta),
+            Some("meta"),
+            "the NZB's own password metadata opens the archive (#517)"
+        );
+        assert_eq!(
+            archive_password("release{{named}}.nzb", &with_meta),
+            Some("named"),
+            "the file name convention keeps precedence, as in the import path"
+        );
+        assert_eq!(
+            archive_password("release.nzb", &doc(&[])),
+            None,
+            "no password anywhere stays no password"
+        );
+    }
 
     #[test]
     fn content_disposition_names_the_release_with_the_member_extension() {

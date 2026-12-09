@@ -1555,6 +1555,7 @@ dependencies = [
 name = "infinidysk"
 version = "0.0.0"
 dependencies = [
+ "aes",
  "anyhow",
  "argon2",
  "axum",
@@ -1565,6 +1566,7 @@ dependencies = [
  "http-body-util",
  "httpdate",
  "infinidysk-allocator",
+ "infinidysk-archive",
  "infinidysk-arr",
  "infinidysk-core",
  "infinidysk-db",
