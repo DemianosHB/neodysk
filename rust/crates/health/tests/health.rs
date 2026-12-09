@@ -14,7 +14,7 @@ use axum::Json;
 use axum::extract::{Request, State};
 use infinidysk_core::{ItemId, JobId};
 use infinidysk_db::{Db, Defect, HealthResult, HealthState, Item, JobStatus, Recheck, Repair};
-use infinidysk_health::{Arr, Health, Profile, Settings, Unverified};
+use infinidysk_health::{Analysis, Arr, Health, Profile, Settings, Unverified};
 use infinidysk_nntp::{Articles, Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_queue::import::{self, Output, Verifier};
 use infinidysk_queue::{Queue, Submission};
@@ -2510,9 +2510,63 @@ fn broken_mp4(name: &str) -> (Vec<Article>, usize) {
     )
 }
 
+/// What an analysis of a video finds, as `probe::MediaInfo` stores it.
+const INFO: &str = concat!(
+    r#"{"v":1,"container":"matroska,webm","duration_ms":5700000,"bps":4000000,"streams":["#,
+    r#"{"kind":"video","codec":"h264","profile":null,"width":1920,"height":1080,"#,
+    r#""frame_rate":null,"hdr":null,"channels":null,"channel_layout":null,"sample_rate":null,"#,
+    r#""bps":null,"language":null,"title":null,"default":true,"forced":false}]}"#
+);
+
 /// A file that needs action keeps its state and cadence when its broken container is
 /// confirmed, and the confirmed damage is kept as its first conclusive result, so a file
 /// it replaced hears of the damage and not of a later passing check.
+/// A discovered analysis is stored and handed to the sidecar writer; a preempted one
+/// writes nothing and stays pending.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_discovered_analysis_reaches_the_sidecar_writer() {
+    let (articles, len) = mkv("sidecar");
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (db, item, _) = import_at(&server, &articles, len, "a.mkv", 5).await;
+    let seen: Arc<Mutex<Vec<(ItemId, String)>>> = Arc::default();
+    let health = |analysis: Analysis| {
+        let (_tx, arr) = watch::channel(Vec::new());
+        let (_settings_tx, settings) = watch::channel(Settings::default());
+        let seen = Arc::clone(&seen);
+        Health::new(db.clone(), client(&server), arr, settings)
+            .unwrap()
+            .with_analyzer(Arc::new(move |_| {
+                let analysis = analysis.clone();
+                Box::pin(async move { analysis })
+            }))
+            .with_sidecar(Arc::new(move |item, info| {
+                let seen = Arc::clone(&seen);
+                Box::pin(async move { seen.lock().unwrap().push((item.id, info)) })
+            }))
+    };
+
+    let preempted = health(Analysis::Preempted);
+    assert!(preempted.request_analysis(item.id).await.unwrap());
+    assert!(preempted.step().await.unwrap());
+    assert_eq!(*seen.lock().unwrap(), []);
+    let probe = db.media_probe(item.id).await.unwrap();
+    assert!(
+        probe.requested_at.is_some(),
+        "a preempted analysis stays due"
+    );
+    assert_eq!(probe.attempted_at, None);
+
+    let found = health(Analysis::Discovered(INFO.to_owned()));
+    assert!(found.step().await.unwrap());
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(item.id, INFO.to_owned())],
+        "the sidecar gets the item and its metadata"
+    );
+    let probe = db.media_probe(item.id).await.unwrap();
+    assert_eq!(probe.info.as_deref(), Some(INFO));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_container_defect_confirmed_on_a_file_that_needs_action_is_kept() {
     let (articles, len) = broken_mp4("e");

@@ -2931,6 +2931,12 @@ export interface components {
              * @default
              */
             strm_key: components["schemas"]["Secret"];
+            /**
+             * @description Analyze each STRM import with ffprobe once it completes, and write the media
+             *     server's `.nfo` beside the STRM (`imports.strm_probe`).
+             * @default false
+             */
+            strm_probe: boolean;
         };
         /** @description One indexer's hit counts in the current reset window (v1 `IndexerApiUsageRow`). */
         IndexerApiUsageRow: {
@@ -5619,7 +5625,8 @@ export interface components {
              *       "library_dirs": [],
              *       "strategy": "symlinks",
              *       "strm_dir": "/data/completed-downloads",
-             *       "strm_key": ""
+             *       "strm_key": "",
+             *       "strm_probe": false
              *     }
              */
             imports: components["schemas"]["Imports"];

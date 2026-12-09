@@ -14,7 +14,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use infinidysk_core::{FileMeta, ItemId, media};
-use infinidysk_db::{Db, Handoff};
+use infinidysk_db::{Db, Handoff, Item};
 use infinidysk_queue::{HandoffJob, HandoffWriter, Written};
 use infinidysk_vfs::Vfs;
 use tokio::io::AsyncReadExt as _;
@@ -23,6 +23,7 @@ use tracing::{info, warn};
 
 use crate::config::{ImportStrategy, Settings};
 use crate::confined::{Entry, Root};
+use crate::probe::MediaInfo;
 use nix::sys::stat::{Mode, fchmod};
 
 /// Release subtitles written beside the STRMs; Arrs import them with the video.
@@ -39,6 +40,8 @@ struct Config {
     strm_dir: String,
     public_url: String,
     strm_key: String,
+    /// Write the media server's `.nfo` beside each STRM once an analysis found its streams.
+    strm_probe: bool,
     mount_dir: String,
     handoff_perms: Option<Mode>,
 }
@@ -50,6 +53,7 @@ impl Config {
             strm_dir: s.imports.strm_dir.trim_end_matches('/').to_owned(),
             public_url: s.network.public_url.clone(),
             strm_key: s.imports.strm_key.0.clone(),
+            strm_probe: s.imports.strm_probe,
             mount_dir: s.mount.dir.trim_end_matches('/').to_owned(),
             handoff_perms: s.imports.handoff_mode(),
         }
@@ -219,6 +223,67 @@ impl Writer {
 
     pub const fn owner(&self) -> (u32, u32) {
         self.owner
+    }
+
+    /// Writes the media server's `.nfo` beside each STRM of `item` once an analysis found
+    /// what it plays, and records it so [`Self::sweep`] removes it with the STRM.
+    pub async fn write_info(&self, db: &Db, item: &Item, info: &MediaInfo) {
+        let c = self.config();
+        if c.strategy != ImportStrategy::Strm || !c.strm_probe || !media::is_video(&item.name) {
+            return;
+        }
+        let bytes = crate::nfo::document(&item.name, info).into_bytes();
+        let handoffs = match db.handoffs_of_item(item.id).await {
+            Ok(handoffs) => handoffs,
+            Err(error) => {
+                warn!(item = %item.id, reason = %error, "could not read the handed-off files");
+                return;
+            }
+        };
+        let size = bytes.len() as u64;
+        let targets: Vec<Handoff> = handoffs
+            .iter()
+            .filter(|h| h.size.is_none())
+            .filter_map(|h| {
+                Some(Handoff {
+                    path: format!("{}.nfo", h.path.strip_suffix(".strm")?),
+                    item: item.id,
+                    job: h.job,
+                    size: Some(size),
+                })
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let (owner, root) = (self.owner, strm_root(&c));
+        let paths: Vec<String> = targets.iter().map(|t| t.path.clone()).collect();
+        let written = bounded(
+            &self.busy,
+            FS_TIMEOUT,
+            move |_| {
+                let perms = c.handoff_perms;
+                let root = Root::open(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+                for path in &paths {
+                    let path = Path::new(path);
+                    root.write(path, &bytes, owner, perms)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                }
+                Ok(())
+            },
+            |()| {},
+        )
+        .await;
+        match written {
+            Ok(()) => {
+                if let Err(error) = db.record_handoffs_rewritten(&targets).await {
+                    warn!(item = %item.id, reason = %error, "could not record the media info sidecar");
+                }
+            }
+            Err(reason) => {
+                warn!(item = %item.id, %reason, "could not write the media info sidecar");
+            }
+        }
     }
 
     /// A subtitle's bytes, up to [`MAX_SUBTITLE_BYTES`].
@@ -506,7 +571,8 @@ async fn bounded<T: Send + 'static>(
 mod tests {
     use std::time::Duration;
 
-    use infinidysk_core::{JobId, NzbFile, Segment, Segments};
+    use infinidysk_core::{ItemKind, JobId, NzbFile, Segment, Segments};
+    use infinidysk_db::HealthState;
     use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
     use infinidysk_queue::HandoffFile;
     use infinidysk_stream::Budget;
@@ -632,6 +698,144 @@ mod tests {
         let written = writer.hand_off(audio).await.unwrap();
         assert_eq!(written.storage, "/mnt/completed-symlinks/tv/job");
         assert!(written.files.is_empty(), "audio Arrs need the mount");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file item, as an import would have stored it.
+    fn item(id: ItemId, name: &str) -> Item {
+        Item {
+            id,
+            parent: None,
+            name: name.to_owned(),
+            path: format!("/content/tv/job/{name}"),
+            kind: ItemKind::NzbFile,
+            size: Some(4000),
+            meta_blob: None,
+            nzb_blob: None,
+            created_at: 0,
+            release_date: None,
+            health_state: HealthState::Unchecked,
+            encrypted: false,
+            pinned: false,
+        }
+    }
+
+    /// What ffprobe reports for a video with one audio track.
+    fn analyzed() -> MediaInfo {
+        MediaInfo::parse(
+            r#"{"v":1,"container":"matroska,webm","duration_ms":5700000,"bps":4000000,
+                "streams":[
+                  {"kind":"video","codec":"h264","profile":"High","width":1920,"height":1080,
+                   "frame_rate":23.976,"hdr":null,"channels":null,"channel_layout":null,
+                   "sample_rate":null,"bps":null,"language":null,"title":null,
+                   "default":true,"forced":false},
+                  {"kind":"audio","codec":"aac","profile":null,"width":null,"height":null,
+                   "frame_rate":null,"hdr":null,"channels":2,"channel_layout":"stereo",
+                   "sample_rate":48000,"bps":null,"language":"eng","title":null,
+                   "default":true,"forced":false}]}"#,
+        )
+        .unwrap()
+    }
+
+    /// A handoff writer over a fresh database in `dir`, as `settings` set it up.
+    async fn handoff_writer(
+        dir: &std::path::Path,
+        probe: bool,
+        strategy: ImportStrategy,
+    ) -> (Writer, Db) {
+        let db = Db::connect(&format!("sqlite:{}", dir.join("db.sqlite").display()))
+            .await
+            .unwrap();
+        let vfs = Arc::new(Vfs::new(
+            db.clone(),
+            Arc::new(Client::new([])),
+            Budget::new(1 << 20),
+            0,
+            "/mnt",
+        ));
+        let mut settings = Settings::default();
+        settings.mount.dir = "/mnt".into();
+        settings.imports.strategy = strategy;
+        settings.imports.strm_dir = dir.display().to_string();
+        settings.imports.strm_key.0 = "key".into();
+        settings.network.public_url = "https://media.example".into();
+        settings.imports.strm_probe = probe;
+        (Writer::new(vfs, (1000, 1000), &settings), db)
+    }
+
+    /// Hands one video off and records what that wrote, as a finished import does.
+    async fn handed_off(writer: &Writer, db: &Db) -> (ItemId, JobId) {
+        let video = FileMeta::Nzb(NzbFile {
+            segments: Segments::default(),
+            proof: None,
+        });
+        let id = ItemId::new();
+        let job = JobId::new();
+        let written = writer
+            .hand_off(HandoffJob {
+                job,
+                category: "tv",
+                folder: "job",
+                kinds: &[media::Kind::Video],
+                files: vec![HandoffFile {
+                    item: id,
+                    path: &["Clip.mkv".to_owned()],
+                    meta: &video,
+                }],
+            })
+            .await
+            .unwrap();
+        db.record_handoffs(&written.files).await.unwrap();
+        (id, job)
+    }
+
+    #[tokio::test]
+    async fn an_analyzed_strm_gets_its_media_info_beside_it() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-handoff-{}", ItemId::new()));
+        fs::create_dir_all(&dir).unwrap();
+        let (writer, db) = handoff_writer(&dir, true, ImportStrategy::Strm).await;
+        let (id, _) = handed_off(&writer, &db).await;
+        let strm = dir.join("tv/job/Clip.strm");
+        assert!(strm.exists());
+
+        writer
+            .write_info(&db, &item(id, "Clip.mkv"), &analyzed())
+            .await;
+        let nfo = fs::read_to_string(dir.join("tv/job/Clip.nfo")).unwrap();
+        assert!(nfo.contains("<codec>h264</codec>"), "{nfo}");
+        assert!(nfo.contains("<language>eng</language>"), "{nfo}");
+        assert!(nfo.contains("<runtime>95</runtime>"), "{nfo}");
+        let recorded = db.handoffs_of_item(id).await.unwrap();
+        let sidecar = recorded
+            .iter()
+            .find(|h| h.path.ends_with("Clip.nfo"))
+            .expect("the sidecar is recorded");
+        assert_eq!(sidecar.size, Some(nfo.len() as u64));
+        assert!(sidecar.job.is_some(), "it goes with the job");
+
+        // The item is gone, so the daily sweep takes the STRM and its sidecar.
+        writer.sweep(&db).await;
+        assert!(!strm.exists());
+        assert!(!dir.join("tv/job/Clip.nfo").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn nothing_is_written_beside_a_strm_without_the_setting_or_the_strategy() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-handoff-{}", ItemId::new()));
+        fs::create_dir_all(&dir).unwrap();
+        let (off, db) = handoff_writer(&dir, false, ImportStrategy::Strm).await;
+        let (id, _) = handed_off(&off, &db).await;
+        off.write_info(&db, &item(id, "Clip.mkv"), &analyzed())
+            .await;
+        assert!(!dir.join("tv/job/Clip.nfo").exists());
+
+        let (symlinks, db) = handoff_writer(&dir, true, ImportStrategy::Symlinks).await;
+        let (id, _) = handed_off(&symlinks, &db).await;
+        symlinks
+            .write_info(&db, &item(id, "Clip.mkv"), &analyzed())
+            .await;
+        assert!(!dir.join("tv/job/Clip.nfo").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -896,6 +1100,7 @@ mod tests {
             strm_dir: String::new(),
             public_url: "https://media.example/dysk".to_owned(),
             strm_key: "k".to_owned(),
+            strm_probe: false,
             mount_dir: String::new(),
             handoff_perms: None,
         };

@@ -641,6 +641,9 @@ pub struct Imports {
     pub strm_dir: String,
     /// Signs STRM playback URLs, one key per item.
     pub strm_key: Secret,
+    /// Analyze each STRM import with ffprobe once it completes, and write the media
+    /// server's `.nfo` beside the STRM (`imports.strm_probe`).
+    pub strm_probe: bool,
     /// Folders holding the Arrs' libraries, walked when pointers change form.
     pub library_dirs: Vec<LibraryDir>,
     /// Exact chmod for handoff files and the folders made for them, as 3-4 octal digits
@@ -727,6 +730,7 @@ impl Default for Imports {
             strategy: ImportStrategy::default(),
             strm_dir: "/data/completed-downloads".to_owned(),
             strm_key: Secret::default(),
+            strm_probe: false,
             library_dirs: Vec::new(),
             handoff_permissions: None,
         }

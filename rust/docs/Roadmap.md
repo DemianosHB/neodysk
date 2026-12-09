@@ -19,7 +19,7 @@ Community feature research (December 2026): we analyzed the fork and upstream is
 |---|---|---|---|---|
 | 1 | Health page: bulk actions, remove action, paging beyond 50 entries | [neodysk#323](https://github.com/DemianosHB/neodysk/issues/323) | 4 | 2 — quick win |
 | 2 | NZB-fetch allowlist manageable in the UI + auto-allow configured indexer hosts | [neodysk#322](https://github.com/DemianosHB/neodysk/issues/322) | 4 | 2 — quick win |
-| 3 | STRM media-info prefetch (ffprobe) on import — Jellyfin/Emby show real duration/codecs | [neodysk#321](https://github.com/DemianosHB/neodysk/issues/321) | 5 | 3 |
+| 3 | STRM media-info prefetch (ffprobe) on import — Jellyfin/Emby show real duration/codecs | [neodysk#321](https://github.com/DemianosHB/neodysk/issues/321) | 5 | 3 — done: `imports.strm_probe` analyzes each STRM import and writes a Kodi `.nfo` beside it; Jellyfin/Emby probe a `.strm` themselves on first playback and take nothing from that file |
 | 4 | NZB inspect/preview (files, sizes, archives, availability) without importing | [neodysk#320](https://github.com/DemianosHB/neodysk/issues/320) | 4 | 3 |
 | 5 | Reference integrity: detect and safely repair stale symlink/STRM targets | [neodysk#324](https://github.com/DemianosHB/neodysk/issues/324) | 4 | 3 |
 | 6 | Option to remove Arr queue entries that cannot be imported automatically | [neodysk#325](https://github.com/DemianosHB/neodysk/issues/325) | 3 | 2 |
