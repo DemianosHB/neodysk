@@ -78,13 +78,14 @@ Indexers (Newznab, or Prowlarr via pull-sync) are managed in **Settings → Inde
 
 Experimental features are toggled in **Settings → Experiments** and usually need a restart. Currently: **PAR2 repair** (repair-first with provider failover second; see the upstream 2.x docs for the health/PAR2 behavior and [Features](Features) for the fork's read-ahead variant). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB.
 
-**Delete downloads from file managers** (`client-delete`, off by default, applies after a restart) lets a WebDAV client delete a finished download under `/content/<category>/<job>` or a file in it, for example from Windows Explorer or the macOS Finder. The tree is read-only otherwise. With the experiment on:
+**Delete downloads from file managers** (`client-delete`, off by default, applies after a restart) lets a client delete a finished download under `/content/<category>/<job>` or a file in it, over WebDAV and on the `mount.fuse` mount, for example from Windows Explorer or the macOS Finder. The tree is read-only otherwise. With the experiment on:
 
-- `/content` itself and the category folders stay read-only, and so does everything outside `/content`.
+- `/content` itself and the category folders stay read-only, and so does everything outside `/content`. On the FUSE mount this shows as `0o555` for `/content` and `0o775` for the categories and download folders below it, owned by `PUID`/`PGID`, so the kernel forwards `unlink` and `rmdir` only there.
+- A FUSE `rmdir` is never recursive: it answers `ENOTEMPTY` while the folder still holds entries, so `rm -r` unlinks the files one by one and removes the empty folder last. A `rmdir` of a file answers `ENOTDIR`, an `unlink` of a folder `EISDIR`, and a refused delete `EACCES`.
 - Categories an Arr downloads into are refused with `403`, including the category a download's history row names, so a renamed category cannot be used as a loophole. While an Arr has not answered its download-client check yet, a delete answers `503` with `Retry-After: 60` instead of guessing.
 - A download an Arr imported is refused with `403`, and so is a file that is being streamed right now (`423 Locked`) until the reader lets go.
 - Deletes are permanent. Deleting a job folder also removes its history entry; deleting its files one by one keeps the folder and the history entry until the folder itself goes.
-- WebDAV must have a login (`webdav.password`): without one anyone who reaches the port could delete, so deletes are refused.
+- WebDAV must have a login (`webdav.password`): without one anyone who reaches the port could delete, so deletes are refused there. The FUSE mount is protected by the mount's own permissions (`PUID`/`PGID`).
 
 ## Database
 
