@@ -327,6 +327,9 @@ pub struct LiveReader {
     size: u64,
     positioned: bool,
     end: Option<u64>,
+    /// A failover swapped in a release of another length: this response cannot keep its
+    /// announced length, so every read now fails (#526).
+    swapped_length: bool,
     // Only for readers that hold no lease, so waiting cannot hold up a writer.
     settle: bool,
     settling: Option<Changed>,
@@ -346,6 +349,7 @@ impl LiveReader {
             size,
             positioned: true,
             end: None,
+            swapped_length: false,
             settle: false,
             settling: None,
         }
@@ -402,6 +406,11 @@ impl LiveReader {
     }
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.swapped_length {
+            return Poll::Ready(Err(io::Error::other(
+                "the failover release has another length, so this read ends",
+            )));
+        }
         // A later publication can arm the item as the awaited one ends; wait for it too.
         while self.settle && self.version.blocked() {
             if self.settling.is_none() {
@@ -423,7 +432,7 @@ impl LiveReader {
             )));
         }
         // A mid-stream release failover (#61) swaps the whole source at the current
-        // cursor; the player keeps a continuous file.
+        // cursor, as long as the new release has the same length.
         if let Some(inbox) = &mut self.failover {
             loop {
                 if !inbox.rx.has_changed().unwrap_or(false) {
@@ -439,6 +448,20 @@ impl LiveReader {
             match swapping.as_mut().poll(cx) {
                 Poll::Ready(Ok(swap)) => {
                     self.swapping = None;
+                    // The response announced a length and an ETag for the release it
+                    // opened. A release of another length cannot be served under that
+                    // claim: the body would end short or run past it, so the read ends
+                    // and the client's next request gets a coherent entity with the new
+                    // ETag (#526). A release of the same length keeps the stream going
+                    // from the cursor (#61).
+                    if swap.size != self.size {
+                        self.swapped_length = true;
+                        self.inner = None;
+                        self.loading = None;
+                        return Poll::Ready(Err(io::Error::other(
+                            "the failover release has another length, so this read ends",
+                        )));
+                    }
                     self.inner = Some(swap.reader);
                     self.version = swap.version;
                     self.changed = Box::pin(self.version.clone().changed());
