@@ -36,6 +36,7 @@ Relevant routes behind it:
 | `GET /adapters/addon/<token>/stream/{type}/{id}.json` | Stream list for a movie/series id |
 | `GET /adapters/addon/<token>/subtitles/{type}/{id}.json` | Subtitle list for a movie/series id ([subtitle selection](#subtitle-selection-subtitles-resource)) |
 | `GET /adapters/addon/<token>/play/<nzbToken>.mkv` | Plays the chosen release as an on-demand stream |
+| `GET /adapters/addon/<token>/play/<nzbToken>/<name>.srt` | One sidecar subtitle of that release ([subtitle selection](#subtitle-selection-subtitles-resource)) |
 | `GET /adapters/addon/<token>/configure` | The configure page Stremio opens while installing ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
 | `GET /adapters/addon/<token>/configure/profiles` | The profiles the page offers, and the current pick ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
 | `PUT /adapters/addon/<token>/configure/selection` | Stores the pick ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
@@ -102,7 +103,11 @@ Play and stream URLs are built from `network.public_url` when set; when it is em
 
 ## Subtitle selection (`subtitles` resource)
 
-The manifest also advertises the Stremio `subtitles` resource: `GET /adapters/addon/{token}/subtitles/{type}/{id}.json` lists the subtitle languages of every library release the content id resolves to — embedded text tracks of its MKV/WebM videos (found by the media analysis) plus sidecar `.srt`/`.ass`/`.ssa`/`.vtt` files in the release. Each entry carries `id`, `lang`, a `label` when the track has a title, and a `url` that streams the subtitle in its original format (`/view/content/…/<stem>.<lang>.srt`, signed with the WebDAV download key) — no video download needed. Like the stream resource, the route 404s for unknown tokens or when the `addon` adapter is disabled, and the installation stays a **custom addon**: the manifest URL is unchanged, it just offers one more resource. Serving can be switched off with `library.subtitles` (default on).
+The manifest also advertises the Stremio `subtitles` resource: `GET /adapters/addon/{token}/subtitles/{type}/{id}.json` lists the subtitle languages of every library release the content id resolves to — embedded text tracks of its MKV/WebM videos (found by the media analysis) plus sidecar `.srt`/`.ass`/`.ssa`/`.vtt` files in the release. Each entry carries `id`, `lang`, a `label` when the track has a title, and a `url` that streams the subtitle in its original format (`/view/content/…/<stem>.<lang>.srt`, signed with the WebDAV download key) — no video download needed. Like the stream resource, the route 404s for unknown tokens or when the `addon` adapter is disabled, and the installation stays a **custom addon**: the manifest URL is unchanged, it just offers one more resource. A release that is only streamed never reaches the library, so it contributes its sidecar files to the
+same list: they are read from the NZB the click already verified (no indexer traffic of its own) and
+served by the play route of that release, `/adapters/addon/{token}/play/{nzbToken}/<name>.srt`, through
+the same on-demand read as the video. Filler from unanswered articles is refused rather than served, and
+a file the release does not carry is a `404`. Serving can be switched off with `library.subtitles` (default on).
 
 ## Searchable catalog (search from inside the player)
 
