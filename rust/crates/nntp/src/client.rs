@@ -559,10 +559,13 @@ impl Client {
 
     /// Whether the provider a request would try first has room for a [`hedge`](Self::hedge)
     /// of `size` bytes right now: a permit and an idle or new connection. A snapshot, not
-    /// a reservation, and no promise that the provider has the article.
+    /// a reservation, and no promise that the provider has the article. With `avoid`, the
+    /// provider that stalls the fetch being duplicated is left out of the first choice,
+    /// as [`provider_hedge`](Self::provider_hedge) leaves it out of the walk.
     #[must_use]
-    pub fn can_hedge(&self, size: u32) -> bool {
+    pub fn can_hedge(&self, size: u32, avoid: Option<u16>) -> bool {
         let providers = self.snapshot();
+        let avoided = avoid.and_then(|id| providers.iter().find(|e| e.id == id));
         providers
             .iter()
             .filter(|entry| {
@@ -570,7 +573,13 @@ impl Client {
                     && !entry.provider.pool.blocked()
                     && (!entry.breaker.is_open() || entry.breaker.probe_due())
             })
-            .min_by_key(|entry| entry.preference(Workload::Stream))
+            .min_by_key(|entry| {
+                (
+                    entry.provider.priority,
+                    diversion(entry, avoided),
+                    entry.preference(Workload::Stream),
+                )
+            })
             .is_some_and(|entry| entry.provider.pool.can_hedge(size))
     }
 
@@ -785,12 +794,15 @@ impl Client {
     }
 
     /// A playback body racing a slow fetch of the same article: waits for an idle
-    /// connection rather than pipeline behind another request.
+    /// connection rather than pipeline behind another request. `avoid` is the provider
+    /// that fetch is on, asked last so the race is a second source and not a second
+    /// request to the same one.
     pub async fn hedge(
         &self,
         message_id: &str,
         probe: Option<&Probe>,
         expect: Option<Expect>,
+        avoid: Option<u16>,
     ) -> Result<Body, Error> {
         let local = match self.repaired(message_id, expect).await {
             Ok(Some(body)) => {
@@ -801,22 +813,25 @@ impl Client {
             Err(error) => Some(error),
         };
         // A damaged local repair must not hide a provider's copy; report it if none has one.
-        self.provider_hedge(message_id, probe, expect)
+        self.provider_hedge(message_id, probe, expect, avoid)
             .await
             .map_err(|error| local.unwrap_or(error))
     }
 
-    /// Race a provider read after the caller has checked and validated repairs.
+    /// Race a provider read after the caller has checked and validated repairs. `avoid`
+    /// is asked last, so the duplicate starts on another provider or backbone.
     pub async fn provider_hedge(
         &self,
         message_id: &str,
         probe: Option<&Probe>,
         expect: Option<Expect>,
+        avoid: Option<u16>,
     ) -> Result<Body, Error> {
         let tag = Tag {
             probe: probe.cloned(),
             expect,
             fresh: true,
+            avoid,
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);
@@ -956,8 +971,17 @@ impl Client {
         if providers.is_empty() {
             return Err(Error::Unavailable);
         }
+        let avoided = base
+            .avoid
+            .and_then(|id| providers.iter().find(|e| e.id == id));
         let mut order: Vec<_> = providers.iter().collect();
-        order.sort_by_cached_key(|entry| entry.preference(workload));
+        order.sort_by_cached_key(|entry| {
+            (
+                entry.provider.priority,
+                diversion(entry, avoided),
+                entry.preference(workload),
+            )
+        });
 
         let mut walk = Walk {
             missed: Vec::new(),
@@ -1409,6 +1433,22 @@ impl Client {
         }
         have
     }
+}
+
+/// How far down the walk `entry` belongs among the providers of its own priority level
+/// when the request names a provider to avoid: `0` for another article source, `1` for
+/// another provider on the same backbone, and `2` for the provider itself. A backbone
+/// stores the same articles, so a duplicate on it repeats the answer it races quicker
+/// than one on a different backbone. The level stays ahead of this rank: a hedge never
+/// reaches into a fallback level that the user put behind the first one.
+fn diversion(entry: &Entry, avoided: Option<&Entry>) -> u8 {
+    let Some(avoided) = avoided else { return 0 };
+    if entry.id == avoided.id {
+        return 2;
+    }
+    u8::from(
+        entry.provider.backbone.is_some() && entry.provider.backbone == avoided.provider.backbone,
+    )
 }
 
 /// The walk holds a quorum of providers agreeing where the copy is posted: the posted
