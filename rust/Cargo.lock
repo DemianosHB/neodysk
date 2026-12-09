@@ -1674,6 +1674,7 @@ version = "0.0.0"
 dependencies = [
  "aes",
  "postcard",
+ "regex",
  "serde",
  "thiserror 2.0.21",
  "uuid",

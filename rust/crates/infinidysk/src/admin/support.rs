@@ -11,6 +11,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use infinidysk_core::redact::{CREDENTIALS, REDACTED};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,7 +30,6 @@ const PACK_VERSION: u32 = 2;
 const MAX_NOTE_CHARS: usize = 10_000;
 const HISTORY: usize = 50;
 const WARNINGS: usize = 1000;
-const REDACTED: &str = "[REDACTED]";
 /// A section that takes longer is left out, so one hung part cannot hold up the pack.
 const SECTION_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -629,30 +629,6 @@ static JSON_API_KEY: LazyLock<[(Regex, &str); 1]> = LazyLock::new(|| {
 /// `false`, `null` and punctuation, so nothing there needs redacting.
 static JSON_STRING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*""#).expect("the pattern is a valid literal"));
-
-/// URL query values, URL logins and `Authorization` values.
-///
-/// Query names match with or without `-` or `_` between their words (`apikey`, `api_key`,
-/// `api-key`), since indexers and proxies spell them every way.
-static CREDENTIALS: LazyLock<[(Regex, &str); 3]> = LazyLock::new(|| {
-    let re = |p| Regex::new(p).expect("the pattern is a valid literal");
-    [
-        (
-            re(
-                r#"(?i)([?&](?:api[-_]?key|access[-_]?token|refresh[-_]?token|client[-_]?secret|secret|token|pass|password|passwd|auth|download[-_]?key|key|sig|signature)=)[^&\s"'#\[]+"#,
-            ),
-            "${1}[REDACTED]",
-        ),
-        (
-            re(r#"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s"'@\[]+@"#),
-            "${1}[REDACTED]@",
-        ),
-        (
-            re(r"(?i)\b(basic|bearer)\s+[A-Za-z0-9._~+/=-]{8,}"),
-            "$1 [REDACTED]",
-        ),
-    ]
-});
 
 /// A dotted quad, with the `Product/` before it when it is a user-agent version.
 static IPV4: LazyLock<Regex> = LazyLock::new(|| {
