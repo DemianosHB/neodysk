@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { api, body, HttpError, type Schemas } from "../api/client";
 import { ago, bytes, num, stamp } from "../format";
 import type { MessageKey } from "../i18n";
+import { actOn, type Action, type ActionResult, errorText } from "../lib/action-batch";
 import { useSettings } from "../settings";
 import { Par2Jobs } from "../par2";
 import { cn } from "@/lib/utils";
@@ -200,12 +201,15 @@ function Reconcile() {
   );
 }
 
-type Action = Schemas["ActionNeededAction"];
-/** What a run did. `unknown`: a request got no answer, so the server may have handled some of the unfinished ids. */
-type ActionResult = Schemas["ActionNeededResult"] & { unknown?: boolean };
+/** One request of a bulk run: the batch it carries, acted on in one go. */
+const postBatch = (action: Action, ids: string[]) =>
+  body(api.POST("/api/v1/health/action-needed", { body: { action, ids } }));
 
-/** The most ids one request may carry; a larger selection is sent in batches, in order. */
-const BATCH = 1000;
+/**
+ * A failure the server answered before touching a file: a 4xx answer. Every other failure may have followed some
+ * writes, so a run that ends on it comes back `unknown`.
+ */
+const rejected = (error: unknown) => error instanceof HttpError && error.status >= 400 && error.status < 500;
 
 /** The line under the list after a run that finished: "Removed 3 files." */
 const doneLine: Record<Action, MessageKey> = {
@@ -272,34 +276,6 @@ const skipped: Record<Schemas["SkipReason"], MessageKey> = {
   left_state: "health.outcome.skipped.left_state",
   not_found: "health.outcome.skipped.not_found",
 };
-
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-/**
- * Sends `ids` a batch at a time. A failed batch stops the run; its ids and every later id come back unfinished. A 4xx
- * answer means the server rejected the batch before touching a file. Any other failure, such as a lost answer or a
- * gateway error, may have followed some writes, so its run comes back `unknown`.
- */
-async function actOn(action: Action, ids: string[]): Promise<ActionResult> {
-  const all: ActionResult = { applied: 0, skipped: [], unfinished: [], error: null };
-  for (let at = 0; at < ids.length; at += BATCH) {
-    let result: ActionResult;
-    try {
-      result = await body(api.POST("/api/v1/health/action-needed", { body: { action, ids: ids.slice(at, at + BATCH) } }));
-    } catch (error) {
-      const rejected = error instanceof HttpError && error.status >= 400 && error.status < 500;
-      return { ...all, unfinished: ids.slice(at), error: errorText(error), unknown: !rejected };
-    }
-    all.applied += result.applied;
-    for (const skip of result.skipped) {
-      const same = all.skipped.find((s) => s.reason === skip.reason);
-      if (same) same.files += skip.files;
-      else all.skipped.push({ ...skip });
-    }
-    if (result.error) return { ...all, unfinished: [...result.unfinished, ...ids.slice(at + BATCH)], error: result.error };
-  }
-  return all;
-}
 
 /** Every id in the list, for "Select all". One answer: reading pages would miss a file when another leaves between them. */
 const allIds = async () => (await body(api.GET("/api/v1/health/action-needed/ids"))).ids;
@@ -462,7 +438,7 @@ function Attention() {
     if (data && settled) setOffset((current) => pageWithin(current, data.total));
   }, [data, settled]);
   const act = useMutation({
-    mutationFn: ({ action, ids }: { action: Action; ids: string[] }) => actOn(action, ids),
+    mutationFn: ({ action, ids }: { action: Action; ids: string[] }) => actOn(action, ids, postBatch, rejected),
     onMutate: () => {
       // The action owns the selection now; a Select all still reading ids would bring handled files back.
       selection.current += 1;

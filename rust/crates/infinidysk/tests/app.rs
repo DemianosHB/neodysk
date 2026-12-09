@@ -2734,6 +2734,64 @@ async fn lists_the_files_that_need_action_a_page_at_a_time() {
     server.await.unwrap().unwrap();
 }
 
+/// A list longer than one page: the default page size, Previous and Next over all of it, Select all
+/// agreeing with what the pages walked, and a page past the end still answering.
+#[tokio::test]
+async fn pages_through_a_list_longer_than_one_page() {
+    let (addr, cancel, server, database_url) = start().await;
+    // Answering means the server finished its migrations.
+    let all = admin_request("GET", "/api/v1/health/action-needed", "");
+    assert_eq!(status(addr, &all).await, "HTTP/1.1 200 OK");
+    let db = infinidysk_db::Db::connect(&database_url).await.unwrap();
+    let ids = files_that_need_action(&db, 120).await;
+    let newest_first: Vec<String> = ids.iter().rev().map(ToString::to_string).collect();
+
+    // Without a limit the first page is the default 50, newest first.
+    let (_, body) = send(addr, &all).await;
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(page["total"], 120);
+    assert_eq!(listed(&page), newest_first[..50].to_vec());
+
+    // Every page the pager asks for: no gap, no repeat, and a short last one.
+    let mut walked: Vec<String> = Vec::new();
+    for offset in (0..120).step_by(50) {
+        let request = admin_request(
+            "GET",
+            &format!("/api/v1/health/action-needed?offset={offset}"),
+            "",
+        );
+        let (code, body) = send(addr, &request).await;
+        assert_eq!(code, "HTTP/1.1 200 OK");
+        let page: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(page["total"], 120);
+        let rows = listed(&page);
+        assert_eq!(rows.len(), 50.min(120 - offset), "page at offset {offset}");
+        walked.extend(rows);
+    }
+    assert_eq!(walked, newest_first);
+
+    // Select all answers with every id the pages walked, in the same order.
+    let request = admin_request("GET", "/api/v1/health/action-needed/ids", "");
+    let (code, body) = send(addr, &request).await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let selected: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(selected["ids"], json!(newest_first));
+
+    // A page past the end is empty instead of an error: files leave while the pager sits there.
+    let request = admin_request("GET", "/api/v1/health/action-needed?offset=200", "");
+    let (code, body) = send(addr, &request).await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (page["total"].as_u64(), listed(&page).len()),
+        (Some(120), 0)
+    );
+
+    db.close().await;
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
 async fn set_state(db: &infinidysk_db::Db, id: ItemId, state: infinidysk_db::HealthState) {
     use infinidysk_db::{HealthStatus, Recheck};
     // Built on the file's status, so its `repair_request` guard matches.
@@ -2834,6 +2892,63 @@ async fn acts_only_on_confirmed_files_that_still_need_action() {
     let many = vec![later; 1001];
     let (code, _) = act(addr, "check", &many).await;
     assert_eq!(code, "HTTP/1.1 400 Bad Request");
+
+    db.close().await;
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+/// A selection larger than one page is sent a batch at a time, as the Health page does: every file
+/// leaves the list once, and a batch sent twice acts on nothing the second time.
+#[tokio::test]
+async fn rechecks_a_bulk_selection_a_batch_at_a_time() {
+    let (addr, cancel, server, database_url) = start().await;
+    let all = admin_request("GET", "/api/v1/health/action-needed", "");
+    assert_eq!(status(addr, &all).await, "HTTP/1.1 200 OK");
+    let db = infinidysk_db::Db::connect(&database_url).await.unwrap();
+    let ids = files_that_need_action(&db, 120).await;
+    let (first, second) = ids.split_at(60);
+
+    let (code, result) = act(addr, "check", first).await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    assert_eq!(
+        result,
+        json!({ "applied": 60, "skipped": [], "unfinished": [], "error": null })
+    );
+    // The first batch is being re-checked; the second is still waiting, one page of it shown.
+    let (_, body) = send(addr, &all).await;
+    let page: Value = serde_json::from_str(&body).unwrap();
+    let waiting: Vec<String> = second.iter().rev().map(ToString::to_string).collect();
+    assert_eq!(
+        (
+            page["total"].as_u64(),
+            page["in_progress"].as_u64(),
+            listed(&page),
+        ),
+        (Some(60), Some(60), waiting[..50].to_vec())
+    );
+
+    // The second batch takes the rest, so the list is empty and both batches are in progress.
+    let (_, result) = act(addr, "check", second).await;
+    assert_eq!(result["applied"], 60);
+    let (_, body) = send(addr, &all).await;
+    let page: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (
+            page["total"].as_u64(),
+            page["in_progress"].as_u64(),
+            listed(&page).len(),
+        ),
+        (Some(0), Some(120), 0)
+    );
+
+    // Sent again, the first batch touches nothing: every one of its files already left the state.
+    let (_, result) = act(addr, "check", first).await;
+    assert_eq!(result["applied"], 0);
+    assert_eq!(
+        result["skipped"],
+        json!([{ "reason": "left_state", "files": 60 }])
+    );
 
     db.close().await;
     cancel.cancel();
