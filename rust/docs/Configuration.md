@@ -78,6 +78,14 @@ Indexers (Newznab, or Prowlarr via pull-sync) are managed in **Settings → Inde
 
 Experimental features are toggled in **Settings → Experiments** and usually need a restart. Currently: **PAR2 repair** (repair-first with provider failover second; see the upstream 2.x docs for the health/PAR2 behavior and [Features](Features) for the fork's read-ahead variant). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB.
 
+**Delete downloads from file managers** (`client-delete`, off by default, applies after a restart) lets a WebDAV client delete a finished download under `/content/<category>/<job>` or a file in it, for example from Windows Explorer or the macOS Finder. The tree is read-only otherwise. With the experiment on:
+
+- `/content` itself and the category folders stay read-only, and so does everything outside `/content`.
+- Categories an Arr downloads into are refused with `403`, including the category a download's history row names, so a renamed category cannot be used as a loophole. While an Arr has not answered its download-client check yet, a delete answers `503` with `Retry-After: 60` instead of guessing.
+- A download an Arr imported is refused with `403`, and so is a file that is being streamed right now (`423 Locked`) until the reader lets go.
+- Deletes are permanent. Deleting a job folder also removes its history entry; deleting its files one by one keeps the folder and the history entry until the folder itself goes.
+- WebDAV must have a login (`webdav.password`): without one anyone who reaches the port could delete, so deletes are refused.
+
 ## Database
 
 SQLite by default, PostgreSQL supported; the UI can move an existing SQLite install to PostgreSQL.
