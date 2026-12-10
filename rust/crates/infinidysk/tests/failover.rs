@@ -640,6 +640,114 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
     let _ = file_b;
 }
 
+/// A swap to a release of another length ends the read. The response announced a
+/// `Content-Length` and an `ETag` for the release it opened, so serving bytes of another
+/// length under that claim would truncate the body or run past it. The read fails instead,
+/// and the client's next request gets the new entity with the new `ETag` (#526).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_swap_to_a_release_of_another_length_ends_the_read() {
+    let mut data_a: Vec<u8> = (0..5 * ARTICLE)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let mut data_b: Vec<u8> = (0..6 * ARTICLE)
+        .map(|i| u8::try_from(i % 249 + 1).unwrap())
+        .collect();
+    data_a[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+    data_b[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+    let arts_a = post("a", "rel-a", &data_a, ARTICLE);
+    let arts_b = post("b", "rel-b", &data_b, ARTICLE);
+    let server = LoopbackServer::start([arts_a[0].clone()].into_iter().chain(arts_b.clone()))
+        .await
+        .unwrap();
+    let nzb_a = nzb_xml(&arts_a, data_a.len(), "a.mkv");
+    let nzb_b = nzb_xml(&arts_b, data_b.len(), "b.mkv");
+    let indexer = nzb_server(&[("/a.nzb", nzb_a), ("/b.nzb", nzb_b)]).await;
+
+    let path = std::env::temp_dir().join(format!(
+        "infinidysk-failover-length-{}.sqlite",
+        ItemId::new()
+    ));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let (play, vfs, failover, _queue, _preflight) =
+        build(db.clone(), client(&server), format!("http://{indexer}")).await;
+    let file_a = infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p");
+    play.search.service.cache().add_group(
+        vec![
+            candidate(
+                "Release A 2026 1080p",
+                &format!("http://{indexer}/a.nzb"),
+                i64::try_from(data_a.len()).unwrap(),
+            ),
+            candidate(
+                "Release B 2026 1080p",
+                &format!("http://{indexer}/b.nzb"),
+                i64::try_from(data_b.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt0000003",
+        Timestamp::now(),
+    );
+
+    let meta_a = FileMeta::Nzb(NzbFile {
+        segments: segments(&arts_a, data_a.len()),
+        proof: None,
+    });
+    let mut handle = vfs
+        .open_adhoc(
+            &meta_a,
+            "a.mkv",
+            Origin {
+                delivery: Delivery::Play,
+                client: "test".into(),
+                player: None,
+            },
+            None,
+        )
+        .unwrap();
+    let item = handle.session().unwrap().item;
+    failover.track(
+        item,
+        failover::DirectLink {
+            content_group_key: "movie:tt0000003".to_owned(),
+            file_name: file_a,
+            nzb_url: format!("http://{indexer}/a.nzb"),
+            click_id: "click".to_owned(),
+            content_type: "movie".to_owned(),
+            requested_title: "<release-name>".to_owned(),
+        },
+    );
+
+    let mut head = vec![0; ARTICLE];
+    handle.read_exact(&mut head).await.unwrap();
+    assert_eq!(head, data_a[..ARTICLE]);
+
+    failover.observe(item, &[1, 2, 3, 4], &[]);
+
+    let swapped = vfs.failover_inbox(item);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if swapped.has_changed().unwrap_or(false) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the fallback release was not committed in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut rest = Vec::new();
+    let read = handle.read_to_end(&mut rest).await;
+    assert!(
+        read.is_err(),
+        "a release of another length must not continue this response ({} bytes read)",
+        rest.len()
+    );
+}
+
 /// A second stall fails over again: after a mid-stream swap to the second candidate, the
 /// next stall on the same stream swaps to the third candidate, and a further stall finds
 /// the `tried` chain exhausted (#382).
