@@ -2,7 +2,7 @@
 
 The 2.x base is vendored from upstream `main` at `89db517` (originally with the `rapidyenc` submodule content inlined; yEnc moved to the external `simd-yenc` crate with the port of upstream #1976, so the tree builds standalone without CMake). On top, this fork ports the features upstream 2.x explicitly does not plan (see upstream's [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison)); the C# code archived on tag [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) is the specification for them.
 
-New feat/fix commits on upstream main are scanned automatically by the Rust upstream check workflow ([.github/workflows/rust-upstream-check.yml](https://github.com/DemianosHB/neodysk/blob/rust/.github/workflows/rust-upstream-check.yml), daily): commits that affect files under rust/ and are not ported yet are filed as issues with the upstream label.
+New feat/fix/perf commits and dependency bumps (chore(deps), build(deps)) on upstream main are scanned automatically by the Rust upstream check workflow ([.github/workflows/rust-upstream-check.yml](https://github.com/DemianosHB/neodysk/blob/rust/.github/workflows/rust-upstream-check.yml), daily): commits that affect files under rust/ and are not ported yet are filed as issues with the upstream label. The scan re-checks the last 14 days below its watermark, so a commit skipped earlier is filed on a later run instead of being lost.
 
 | Area | Upstream infinidysk 2.x | This fork (`rust` branch) |
 |---|---|---|

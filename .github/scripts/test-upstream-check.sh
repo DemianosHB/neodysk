@@ -19,6 +19,8 @@ C_PORTED="7777777766666666555555554444444433333333"
 C_FIX="1111111122222222333333334444444455555555"
 C_TRACKED="9999999988888888777777776666666655555555"
 C_CHORE="abcdefabcdefabcdefabcdefabcdefabcdefabcd"
+# Older than the re-check window of every run below: must never be filed.
+C_OLD="dddddddd00000000111111112222222233333333"
 
 assert_eq() { # <expected> <actual> <what>
   if [[ "$1" != "$2" ]]; then
@@ -48,6 +50,20 @@ assert_eq "fix" "$(type_of 'fix(deps): Bump qs (#1999)')" "type_of fix(scope)"
 assert_eq "chore" "$(type_of 'chore(ci): tweak the pipeline')" "type_of chore"
 assert_eq "" "$(type_of 'Merge pull request #5 from someone/branch')" "type_of merge"
 assert_eq "" "$(type_of 'no conventional prefix here')" "type_of plain"
+
+assert_eq "deps" "$(scope_of 'chore(deps): bump simd-yenc to 0.2.0 (#2148)')" "scope_of deps"
+assert_eq "ui" "$(scope_of 'fix(ui)!: rewrite the queue table (#2044)')" "scope_of breaking"
+assert_eq "" "$(scope_of 'fix: no scope here (#2000)')" "scope_of none"
+assert_eq "" "$(scope_of 'no conventional prefix here')" "scope_of plain"
+
+if ! is_dep_bump chore deps; then echo "FAIL: chore(deps) is not a dep bump" >&2; exit 1; fi
+if ! is_dep_bump build deps-dev; then echo "FAIL: build(deps-dev) is not a dep bump" >&2; exit 1; fi
+if is_dep_bump chore ci; then echo "FAIL: chore(ci) counted as a dep bump" >&2; exit 1; fi
+if is_dep_bump feat deps; then echo "FAIL: feat(deps) counted as a dep bump" >&2; exit 1; fi
+if is_dep_bump fix deps; then echo "FAIL: fix(deps) must not be needed, fix is already an allowed type" >&2; exit 1; fi
+
+if ! type_allowed perf; then echo "FAIL: perf is not an allowed type" >&2; exit 1; fi
+if type_allowed chore; then echo "FAIL: plain chore counted as an allowed type" >&2; exit 1; fi
 
 assert_eq "1974" "$(pr_number_of 'fix(mount): waits for old container (#1974)')" "pr_number_of"
 assert_eq "" "$(pr_number_of 'feat(queue): brand new thing')" "pr_number_of none"
@@ -131,6 +147,7 @@ commit_json() { # <sha> <date> <message>
   commit_json "$C_FIX" "2026-11-30T20:00:00Z" "fix(stream): broken stream (#2000)"
   commit_json "$C_TRACKED" "2026-11-30T07:00:00Z" "fix(deps): Bump qs from 6.16.0 to 6.17.1 (#1999)"
   commit_json "$C_CHORE" "2026-11-29T07:00:00Z" "chore(ci): tweak the pipeline"
+  commit_json "$C_OLD" "2026-11-10T10:00:00Z" "feat(queue): ancient candidate outside the re-check window (#1900)"
 } | jq -s '.' > "$FIX/commits-p1.json"
 echo '[]' > "$FIX/commits-p2.json"
 
@@ -138,6 +155,7 @@ printf '{"files": [{"filename": "crates/stream/src/new.rs"}, {"filename": "docs/
 printf '{"files": [{"filename": "crates/queue/src/import.rs"}, {"filename": "ui/package.json"}]}' > "$FIX/files-$C_FEAT.json"
 printf '{"files": [{"filename": "crates/nntp/src/client.rs"}]}' > "$FIX/files-$C_PORTED.json"
 printf '{"files": [{"filename": ".github/workflows/helm.yml"}, {"filename": "deploy/helm/values.yaml"}]}' > "$FIX/files-$C_NA.json"
+printf '{"files": [{"filename": "crates/queue/src/import.rs"}]}' > "$FIX/files-$C_OLD.json"
 
 # Stubbed gh: serves the fixtures above, records issue create/comment calls.
 cat > "$FIX/bin/gh" <<'STUB'
@@ -273,6 +291,98 @@ rm -f "$FIX/created.txt" "$FIX/comments.txt" "$FIX/counter"
 run_check "$TMP/again.log" "$TMP/summary-again.md" --dry-run
 assert_grep "base: already tracked upstream commit $C_NA (2026-12-02T10:00:00Z)" "$TMP/again.log" "dedupe base"
 assert_grep "- issues filed: 0 (DRY-RUN, nothing created)" "$TMP/summary-again.md" "dedupe count"
-assert_no_grep "would create issue" "$TMP/again.log" "dedupe no new issues"
+# A commit older than the base minus --lookback-days is never re-offered.
+assert_no_grep "#1900" "$TMP/dry.log" "candidate outside the re-check window (dry)"
+assert_no_grep "#1900" "$TMP/real.log" "candidate outside the re-check window (real)"
+
+# ------------------------------------------- re-check below the base, wider types
+# Regression fixtures for upstream #2148 (chore(deps), lost to the type filter) and
+# for the five feat/fix commits the base skipped when issue #132 was edited and
+# moved the watermark past them: a commit below the base but inside the re-check
+# window has to be filed, and perf/dependency bumps have to pass the type filter.
+FIX2="$TMP/fixtures2"
+mkdir -p "$FIX2"
+cp "$FIX/labels.json" "$FIX2/labels.json"
+echo '[]' > "$FIX2/commits-p2.json"
+cat > "$FIX2/issues-open.json" <<'EOF'
+[
+  {"number": 108, "title": "[rust] upstream(main): cherry-pick candidates since 7e5e713c (2.x split)"}
+]
+EOF
+
+C_JUMP="aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"
+C_CI="bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"
+C_CIDEPS="eeee5555eeee5555eeee5555eeee5555eeee5555"
+C_DEPSDEV="ffff6666ffff6666ffff6666ffff6666ffff6666"
+C_DEPS="dddd7777dddd7777dddd7777dddd7777dddd7777"
+C_LOST="cccc8888cccc8888cccc8888cccc8888cccc8888"
+
+cat > "$FIX2/issues-tracked.json" <<EOF
+[
+  {
+    "number": 500,
+    "title": "[rust] upstream: fix(api): a tracked fix above everything else (#2200)",
+    "body": "- Upstream commit: \`$C_JUMP\` (\`${C_JUMP:0:8}\`, 2026-12-02)"
+  }
+]
+EOF
+
+{
+  commit_json "$C_JUMP" "2026-12-02T10:00:00Z" "fix(api): a tracked fix above everything else (#2200)"
+  commit_json "$C_CI" "2026-12-01T13:00:00Z" "chore(ci): stabilize caches (#2150)"
+  commit_json "$C_CIDEPS" "2026-12-01T12:00:00Z" "chore(deps): Bump actions/setup-node (#2112)"
+  commit_json "$C_DEPSDEV" "2026-12-01T11:00:00Z" "chore(deps-dev): Bump prettier (#2118)"
+  commit_json "$C_DEPS" "2026-12-01T10:00:00Z" "chore(deps): bump simd-yenc to 0.2.0 (#2148)"
+  commit_json "$C_LOST" "2026-11-28T10:00:00Z" "perf(stream): read a loading segment with less CPU (#2043)"
+  commit_json "$C_OLD" "2026-11-10T10:00:00Z" "feat(queue): ancient candidate outside the re-check window (#1900)"
+} | jq -s '.' > "$FIX2/commits-p1.json"
+
+printf '{"files": [{"filename": "ui/package.json"}]}' > "$FIX2/files-$C_DEPS.json"
+printf '{"files": [{"filename": "ui/package.json"}]}' > "$FIX2/files-$C_DEPSDEV.json"
+printf '{"files": [{"filename": ".github/workflows/ci.yml"}]}' > "$FIX2/files-$C_CIDEPS.json"
+printf '{"files": [{"filename": "crates/nntp/src/client.rs"}]}' > "$FIX2/files-$C_CI.json"
+printf '{"files": [{"filename": "crates/stream/src/lib.rs"}]}' > "$FIX2/files-$C_LOST.json"
+printf '{"files": [{"filename": "crates/queue/src/import.rs"}]}' > "$FIX2/files-$C_OLD.json"
+
+run_check2() { # <logfile> <summary-file>
+  local logf="$1" sumf="$2"
+  env PATH="$FIX/bin:$PATH" GH_TOKEN=dummy GH_FIXTURES="$FIX2" \
+    UPSTREAM_CHECK_ROOT="$fork" GITHUB_STEP_SUMMARY="$sumf" \
+    bash "$SCRIPT" --repo test/fork --upstream test/up \
+    >"$logf" 2>&1
+}
+
+run_check2 "$TMP/recheck.log" "$TMP/summary-recheck.md"
+assert_grep "base: already tracked upstream commit $C_JUMP (2026-12-02T10:00:00Z)" "$TMP/recheck.log" "recheck base"
+assert_grep "window: commits since 2026-11-18T10:00:00Z" "$TMP/recheck.log" "recheck window"
+assert_grep "created issue #900: [rust] upstream: perf(stream): read a loading segment with less CPU (#2043)" "$TMP/recheck.log" "recheck filed below the base"
+assert_grep "created issue #900: [rust] upstream: chore(deps): bump simd-yenc to 0.2.0 (#2148)" "$TMP/recheck.log" "recheck filed chore(deps)"
+assert_grep "created issue #900: [rust] upstream: chore(deps-dev): Bump prettier (#2118)" "$TMP/recheck.log" "recheck filed chore(deps-dev)"
+assert_no_grep "#2150" "$TMP/recheck.log" "recheck ignored chore(ci)"
+assert_no_grep "#1900" "$TMP/recheck.log" "recheck skipped below the window"
+assert_grep "- re-checked below the base (--lookback-days 14): 4" "$TMP/summary-recheck.md" "recheck summary count"
+assert_grep "- issues filed: 3" "$TMP/summary-recheck.md" "recheck filed count"
+assert_eq "3" "$(wc -l < "$FIX2/created.txt")" "recheck created issue count"
+# Oldest first: the commit lost below the base leads, the dependency bumps follow.
+assert_eq "[rust] upstream: perf(stream): read a loading segment with less CPU (#2043)" \
+  "$(sed -n '1p' "$FIX2/created.txt" | sed 's/.*--title //; s/ --body-file.*//')" "recheck filing order"
+
+# The same run again, with the three new SHAs tracked: nothing is filed twice.
+cat > "$FIX2/issues-tracked.json" <<EOF
+[
+  {"number": 500, "title": "[rust] upstream: fix(api): a tracked fix above everything else (#2200)",
+   "body": "- Upstream commit: \`$C_JUMP\` (\`${C_JUMP:0:8}\`, 2026-12-02)"},
+  {"number": 501, "title": "[rust] upstream: perf(stream): read a loading segment with less CPU (#2043)",
+   "body": "- Upstream commit: \`$C_LOST\` (\`${C_LOST:0:8}\`, 2026-11-28)"},
+  {"number": 502, "title": "[rust] upstream: chore(deps): bump simd-yenc to 0.2.0 (#2148)",
+   "body": "- Upstream commit: \`$C_DEPS\` (\`${C_DEPS:0:8}\`, 2026-12-01)"},
+  {"number": 503, "title": "[rust] upstream: chore(deps-dev): Bump prettier (#2118)",
+   "body": "- Upstream commit: \`$C_DEPSDEV\` (\`${C_DEPSDEV:0:8}\`, 2026-12-01)"}
+]
+EOF
+rm -f "$FIX2/created.txt" "$FIX2/comments.txt" "$FIX2/counter"
+run_check2 "$TMP/recheck-again.log" "$TMP/summary-recheck-again.md"
+assert_grep "- issues filed: 0" "$TMP/summary-recheck-again.md" "recheck dedupe count"
+if [[ -e "$FIX2/created.txt" ]]; then echo "FAIL: the re-check filed duplicates" >&2; exit 1; fi
 
 echo "upstream-check.sh: all fixtures passed"
