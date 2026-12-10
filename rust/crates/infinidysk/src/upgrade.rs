@@ -1826,11 +1826,9 @@ async fn import_altmount_with_progress(
     crate::config::publish_proxy(&checked);
 
     let providers_overridden = crate::config::overrides_path(&overrides, &["providers"]);
-    let effective_providers = if providers_overridden {
-        &supplied.providers
-    } else {
-        &upgrade.settings.providers
-    };
+    // The probes use the providers of the checked settings: a catalog profile turns into
+    // its hostname only there, and a variable-only list keeps an empty one before that.
+    let effective_providers = &checked.providers;
     let quotas = Quotas::load(db.clone()).await?;
     // A resumed import stored these counters with the earlier attempts' probe usage on top
     // of the source balance; seed only the counters no attempt stored yet.
