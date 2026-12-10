@@ -1532,7 +1532,7 @@ export interface paths {
         /** Jobs in import order; importing ones first. */
         get: operations["get_queue"];
         put?: never;
-        /** Queues an uploaded NZB, like a download client's `addfile`. */
+        /** Queues an uploaded NZB, like a download client's `addfile`; an archive holding NZBs queues one job per NZB. */
         post: operations["post_queue"];
         delete?: never;
         options?: never;
@@ -4951,7 +4951,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a25b7b-3513-7427-995c-ab72b491fead
+             * @default 01a260c1-0fdf-71da-83b0-28926fe831fc
              */
             id: string;
             /**
@@ -5257,8 +5257,8 @@ export interface components {
         /** @enum {string} */
         QueueStatus: "importing" | "queued" | "paused" | "waiting";
         Queued: {
-            /** Format: uuid */
-            id: string;
+            /** @description The jobs the upload queued: one per NZB it carried, so an archive holding several queues several. */
+            ids: string[];
         };
         Quota: {
             /**
@@ -6473,7 +6473,7 @@ export interface components {
             progress?: components["schemas"]["UpgradeProgress"] | null;
             state: components["schemas"]["UpgradeState"];
         };
-        /** @description One NZB to queue. */
+        /** @description One NZB to queue, or an archive holding several. */
         Upload: {
             /** @description One of the configured categories; the manual category when absent. */
             category?: string | null;

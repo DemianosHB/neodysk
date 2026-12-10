@@ -280,8 +280,8 @@ function AddNzbs() {
         if (chosen) form.append("category", chosen);
         form.append("nzb", file);
         try {
-          await body(api.POST("/api/v1/queue", { body: {} as Schemas["Upload"], bodySerializer: () => form }));
-          queued += 1;
+          const { ids } = await body(api.POST("/api/v1/queue", { body: {} as Schemas["Upload"], bodySerializer: () => form }));
+          queued += ids.length;
         } catch (error) {
           toast.error(`${file.name}: ${(error as Error).message}`);
         }
@@ -329,7 +329,7 @@ function AddNzbs() {
       <input
         ref={input}
         type="file"
-        accept=".nzb,.gz,.bz2,application/x-nzb,application/gzip,application/x-bzip2,application/octet-stream"
+        accept=".nzb,.gz,.bz2,.zip,.rar,.7z,application/x-nzb,application/gzip,application/x-bzip2,application/zip,application/x-rar-compressed,application/x-7z-compressed,application/octet-stream"
         multiple
         hidden
         onChange={(e) => {

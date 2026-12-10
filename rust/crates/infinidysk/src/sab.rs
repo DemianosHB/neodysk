@@ -477,8 +477,12 @@ async fn add_file(state: &Sab, ctx: &Ctx, mut p: Params) -> Result<Value, Fail> 
         indexer_name: None,
     };
     let _writing = state.queue.db().write_permit().await;
-    match state.queue.enqueue_owned(&job, raw).await {
-        Ok(id) => Ok(json!({ "status": true, "error": null, "nzo_ids": [id.to_string()] })),
+    match state.queue.enqueue_all(&job, raw).await {
+        Ok(ids) => Ok(json!({
+            "status": true,
+            "error": null,
+            "nzo_ids": ids.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        })),
         Err(error) => Err(queue_failed(error)),
     }
 }

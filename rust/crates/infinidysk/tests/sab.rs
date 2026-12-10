@@ -551,6 +551,98 @@ async fn an_allowlisted_fetch_refuses_a_redirect_to_a_host_off_the_list() {
     );
 }
 
+/// An upload that carries `body` as `filename`, as a download client posts it.
+fn upload(filename: &str, body: &[u8]) -> Request<Body> {
+    let multipart = [
+        format!(
+            "--b\r\nContent-Disposition: form-data; name=\"nzbfile\"; filename=\"{filename}\"\r\n\r\n"
+        )
+        .as_bytes(),
+        body,
+        b"\r\n--b--\r\n",
+    ]
+    .concat();
+    Request::post("/api?mode=addfile&cat=tv&apikey=key")
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+        .body(Body::from(multipart))
+        .unwrap()
+}
+
+/// Two NZBs that differ, so both queue rather than one answering as a duplicate.
+fn two_nzbs() -> [String; 2] {
+    [
+        NZB.replace("a.mkv", "one.mkv").replace("a@b", "one@b"),
+        NZB.replace("a.mkv", "two.mkv").replace("a@b", "two@b"),
+    ]
+}
+
+fn zip_of(members: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut writer = zip::ZipWriter::new(&mut out);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, body) in members {
+        writer.start_file(*name, options).unwrap();
+        std::io::Write::write_all(&mut writer, body.as_bytes()).unwrap();
+    }
+    writer.finish().unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn an_uploaded_zip_queues_one_job_per_nzb_it_holds() {
+    let (app, db) = setup().await;
+    let [one, two] = two_nzbs();
+    let archive = zip_of(&[("one.nzb", &one), ("sub/two.nzb", &two)]);
+    let (code, body) = send(&app, upload("nzbs.zip", &archive)).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let ids: Vec<&str> = body["nzo_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2, "{body}");
+
+    let mut jobs = db.queue().await.unwrap();
+    jobs.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+    let [first, second] = &jobs[..] else {
+        panic!(
+            "{:?}",
+            jobs.iter().map(|j| &j.file_name).collect::<Vec<_>>()
+        )
+    };
+    assert_eq!(
+        (first.file_name.as_str(), first.job_name.as_str()),
+        ("one.nzb", "one")
+    );
+    // A member inside a folder is named by its own file name.
+    assert_eq!(
+        (second.file_name.as_str(), second.job_name.as_str()),
+        ("two.nzb", "two")
+    );
+    let queued: Vec<String> = ids.into_iter().map(str::to_owned).collect();
+    assert_eq!(queued, [first.id.to_string(), second.id.to_string()]);
+}
+
+#[tokio::test]
+async fn a_broken_container_is_refused_and_lands_in_history_as_failed() {
+    let (app, db) = setup().await;
+    let (code, body) = send(&app, upload("nzbs.zip", b"PK\x03\x04 not really a zip")).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["status"], false);
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("archive")),
+        "{body}"
+    );
+    assert_eq!(db.queue().await.unwrap(), []);
+    let history = db.history().await.unwrap();
+    assert_eq!(history.len(), 1, "{:?}", history.len());
+    assert_eq!(history[0].0.status, JobStatus::Failed);
+}
+
 #[tokio::test]
 async fn a_bzip2_upload_is_queued_and_stored_like_a_plain_one() {
     use std::io::Write as _;

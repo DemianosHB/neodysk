@@ -868,6 +868,19 @@ async fn serves_every_api_on_one_port_and_applies_settings_live() {
         );
         assert_eq!(status(addr, &upload).await, expected, "{category}");
     }
+    // The upload answers with the jobs it queued: one NZB queues one.
+    let form = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"category\"\r\n\r\ntv\r\n\
+         --b\r\nContent-Disposition: form-data; name=\"nzb\"; filename=\"up.nzb\"\r\n\r\n{NZB}\r\n--b--\r\n"
+    );
+    let upload = format!(
+        "POST /api/v1/queue HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Api-Key: adminkey\r\n\
+         Content-Type: multipart/form-data; boundary=b\r\nContent-Length: {}\r\n\r\n{form}",
+        form.len()
+    );
+    let (_, body) = send(addr, &upload).await;
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["ids"].as_array().map(Vec::len), Some(1), "{body}");
 
     // The explorer lists the whole tree and keeps /content itself.
     let (code, body) = send(addr, &admin_request("GET", "/api/v1/files?path=/", "")).await;
