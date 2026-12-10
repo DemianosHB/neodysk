@@ -120,7 +120,7 @@ Known failures (provider errors, missing articles, timeouts, auth failures, miss
 
 Local checks verify the change. PR CI verifies the workspace.
 
-- For Rust changes, run `cargo fmt --all --check` and the smallest test that exercises the changed behavior. For docs-only changes, skip builds and tests.
+- For Rust changes, run `cargo fmt --all --check` and the smallest test that exercises the changed behavior. For UI changes, run `npm run lint` in `rust/ui` as well. For docs-only changes, skip builds and tests.
 - Reuse a passing local result while its inputs are unchanged. Committing, pushing, opening a PR, or editing its description is not a reason to rerun a check.
 - Leave workspace-wide Clippy, the full test suite, dependency checks, and production builds to PR CI. Run a broader check locally only when the maintainer asks, when diagnosing a specific failure, or when CI does not cover the behavior you need to verify. PR CI runs the full suite via `cargo nextest run --workspace --locked` and publishes an `llvm-cov` lcov coverage artifact (see the `coverage` job in `.github/workflows/rust-ci.yml`); locally, plain `cargo test` remains the tool.
 - In the PR test plan, distinguish checks passed locally from checks left to CI. Do not report pending checks as passed.

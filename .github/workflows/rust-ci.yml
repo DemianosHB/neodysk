@@ -290,9 +290,21 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: rust/ui/package-lock.json
+      # Only production dependencies reach the bundle, so dev-only advisories
+      # cannot fail a Rust PR. Blocks on high/critical advisories that have a fix.
+      - name: Install the UI dependencies and audit them
+        working-directory: rust/ui
+        run: npm ci && npm audit --omit=dev --audit-level=high
+      # oxlint, not ESLint + typescript-eslint: typescript-eslint needs the JS
+      # compiler API (createSourceFile & co.), and typescript@7 ships only a
+      # launcher for the native binary. The rules below are the security-relevant
+      # subset; everything else reports as a warning so the job stays green.
+      - name: Lint the UI
+        working-directory: rust/ui
+        run: npm run lint
       - name: Build the UI
         working-directory: rust/ui
-        run: npm ci && npm run build && npm test
+        run: npm run build && npm test
       # The English catalog matches the keys the UI uses, and converted files hold no text outside it.
       - name: Check the English i18n catalog
         working-directory: rust/ui

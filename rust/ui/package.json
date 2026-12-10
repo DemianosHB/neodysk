@@ -6,6 +6,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "i18n": "i18next-cli extract --ci --dry-run && i18next-cli lint",
+    "lint": "oxlint src tests",
     "test": "node --test tests/format.test.ts tests/delivery.test.ts tests/action-batch.test.ts",
     "api": "cargo run -q -p infinidysk -- openapi > openapi.json && npx -y -p typescript@5.9.3 -p openapi-typescript@7.13.0 openapi-typescript openapi.json -o src/api/schema.d.ts && rm openapi.json"
   },
@@ -35,6 +36,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "i18next-cli": "^1.97.0",
+    "oxlint": "^1.97.0",
     "shadcn": "^4.24.1",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
