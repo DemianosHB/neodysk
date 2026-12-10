@@ -1,8 +1,9 @@
 name: Rust upstream check
 
-# Daily scan of upstream infinidysk/infinidysk `main` for new feat/fix/perf commits and
-# dependency bumps (`chore(deps)`, `build(deps)`) that this fork's `rust` branch does
-# not track yet. For every applicable commit, .github/scripts/upstream-check.sh files
+# Daily scan of upstream infinidysk/infinidysk `main` for new feat/fix/perf commits,
+# dependency bumps (`chore(deps)`, `build(deps)`) and chores that net at least 500 code
+# lines (real behaviour behind a chore type) that this fork's `rust` branch does not
+# track yet. For every applicable commit, .github/scripts/upstream-check.sh files
 # one issue labeled `upstream` in the same format as the manually filed candidates
 # (#109-#135) and comments on the open bulk "cherry-pick candidates" tracking issue.
 # The scan state lives in those issues (their bodies carry the upstream SHAs), so

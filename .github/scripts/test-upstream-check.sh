@@ -156,6 +156,8 @@ printf '{"files": [{"filename": "crates/queue/src/import.rs"}, {"filename": "ui/
 printf '{"files": [{"filename": "crates/nntp/src/client.rs"}]}' > "$FIX/files-$C_PORTED.json"
 printf '{"files": [{"filename": ".github/workflows/helm.yml"}, {"filename": "deploy/helm/values.yaml"}]}' > "$FIX/files-$C_NA.json"
 printf '{"files": [{"filename": "crates/queue/src/import.rs"}]}' > "$FIX/files-$C_OLD.json"
+# An ignored type with a tiny diff stays ignored.
+printf '{"files": [{"filename": "crates/nntp/src/client.rs", "additions": 5, "deletions": 3}]}' > "$FIX/files-$C_CHORE.json"
 
 # Stubbed gh: serves the fixtures above, records issue create/comment calls.
 cat > "$FIX/bin/gh" <<'STUB'
@@ -239,6 +241,8 @@ assert_grep "DRY-RUN: would create issue: [rust] upstream: feat(queue): brand ne
 assert_grep "skip (already ported): 7777777766 fix(nntp): already ported here (#1998)" "$TMP/dry.log" "dry ported skip"
 assert_grep "skip (no fork counterpart: .github/workflows/helm.yml, deploy/helm/values.yaml): 2222222211 feat(ci): helm chart only (#2002)" "$TMP/dry.log" "dry na skip"
 assert_grep "- issues filed: 2 (DRY-RUN, nothing created)" "$TMP/summary-dry.md" "dry summary count"
+assert_grep "- substantive commits behind an ignored type (>= 500 net code lines): 0" "$TMP/summary-dry.md" "dry substantive count"
+assert_no_grep "tweak the pipeline" "$TMP/dry.log" "dry ignored chore(ci)"
 if [[ -e "$FIX/created.txt" ]]; then echo "FAIL: dry run created issues" >&2; exit 1; fi
 
 # Real run: two issues are created (oldest candidate first), one bulk comment.
@@ -316,6 +320,9 @@ C_CIDEPS="eeee5555eeee5555eeee5555eeee5555eeee5555"
 C_DEPSDEV="ffff6666ffff6666ffff6666ffff6666ffff6666"
 C_DEPS="dddd7777dddd7777dddd7777dddd7777dddd7777"
 C_LOST="cccc8888cccc8888cccc8888cccc8888cccc8888"
+C_FEATCHORE="aaaa9999aaaa9999aaaa9999aaaa9999aaaa9999"
+C_SPLIT="bbbb0000bbbb0000bbbb0000bbbb0000bbbb0000"
+C_RELEASE="cccc1111cccc1111cccc1111cccc1111cccc1111"
 
 cat > "$FIX2/issues-tracked.json" <<EOF
 [
@@ -329,6 +336,9 @@ EOF
 
 {
   commit_json "$C_JUMP" "2026-12-02T10:00:00Z" "fix(api): a tracked fix above everything else (#2200)"
+  commit_json "$C_SPLIT" "2026-12-01T16:00:00Z" "chore(db): split lib.rs into one module per domain (#2060)"
+  commit_json "$C_RELEASE" "2026-12-01T15:00:00Z" "chore(main): release 2.1.0 (#2044)"
+  commit_json "$C_FEATCHORE" "2026-12-01T14:00:00Z" "chore(stream): read files made of several encrypted archive pieces (#2068)"
   commit_json "$C_CI" "2026-12-01T13:00:00Z" "chore(ci): stabilize caches (#2150)"
   commit_json "$C_CIDEPS" "2026-12-01T12:00:00Z" "chore(deps): Bump actions/setup-node (#2112)"
   commit_json "$C_DEPSDEV" "2026-12-01T11:00:00Z" "chore(deps-dev): Bump prettier (#2118)"
@@ -343,6 +353,13 @@ printf '{"files": [{"filename": ".github/workflows/ci.yml"}]}' > "$FIX2/files-$C
 printf '{"files": [{"filename": "crates/nntp/src/client.rs"}]}' > "$FIX2/files-$C_CI.json"
 printf '{"files": [{"filename": "crates/stream/src/lib.rs"}]}' > "$FIX2/files-$C_LOST.json"
 printf '{"files": [{"filename": "crates/queue/src/import.rs"}]}' > "$FIX2/files-$C_OLD.json"
+# A real feature behind a chore type: nets 1146 code lines, so it is a candidate.
+printf '{"files": [{"filename": "crates/stream/src/lib.rs", "additions": 1371, "deletions": 225}]}' > "$FIX2/files-$C_FEATCHORE.json"
+# A module split moves lines around: nets 175, so it stays ignored.
+printf '{"files": [{"filename": "crates/stream/src/lib.rs", "additions": 3757, "deletions": 3582}]}' > "$FIX2/files-$C_SPLIT.json"
+# A release chore only churns lockfiles and a version line: nets 0 once the lockfile
+# is excluded, so it stays ignored.
+printf '{"files": [{"filename": "Cargo.lock", "additions": 4000, "deletions": 3000}, {"filename": "Cargo.toml", "additions": 5, "deletions": 5}]}' > "$FIX2/files-$C_RELEASE.json"
 
 run_check2() { # <logfile> <summary-file>
   local logf="$1" sumf="$2"
@@ -360,9 +377,16 @@ assert_grep "created issue #900: [rust] upstream: chore(deps): bump simd-yenc to
 assert_grep "created issue #900: [rust] upstream: chore(deps-dev): Bump prettier (#2118)" "$TMP/recheck.log" "recheck filed chore(deps-dev)"
 assert_no_grep "#2150" "$TMP/recheck.log" "recheck ignored chore(ci)"
 assert_no_grep "#1900" "$TMP/recheck.log" "recheck skipped below the window"
-assert_grep "- re-checked below the base (--lookback-days 14): 4" "$TMP/summary-recheck.md" "recheck summary count"
-assert_grep "- issues filed: 3" "$TMP/summary-recheck.md" "recheck filed count"
-assert_eq "3" "$(wc -l < "$FIX2/created.txt")" "recheck created issue count"
+# Real behaviour behind a chore type is a candidate; a module split and a release
+# chore are not, because they only move lines around.
+assert_grep "substantive (ignored type chore, 1146 net code lines): ${C_FEATCHORE:0:10}" "$TMP/recheck.log" "recheck substantive chore"
+assert_grep "created issue #900: [rust] upstream: chore(stream): read files made of several encrypted archive pieces (#2068)" "$TMP/recheck.log" "recheck filed substantive chore"
+assert_no_grep "#2060" "$TMP/recheck.log" "recheck ignored module split"
+assert_no_grep "#2044" "$TMP/recheck.log" "recheck ignored release chore"
+assert_grep "- re-checked below the base (--lookback-days 14): 5" "$TMP/summary-recheck.md" "recheck summary count"
+assert_grep "- substantive commits behind an ignored type (>= 500 net code lines): 1" "$TMP/summary-recheck.md" "recheck substantive count"
+assert_grep "- issues filed: 4" "$TMP/summary-recheck.md" "recheck filed count"
+assert_eq "4" "$(wc -l < "$FIX2/created.txt")" "recheck created issue count"
 # Oldest first: the commit lost below the base leads, the dependency bumps follow.
 assert_eq "[rust] upstream: perf(stream): read a loading segment with less CPU (#2043)" \
   "$(sed -n '1p' "$FIX2/created.txt" | sed 's/.*--title //; s/ --body-file.*//')" "recheck filing order"
@@ -377,7 +401,9 @@ cat > "$FIX2/issues-tracked.json" <<EOF
   {"number": 502, "title": "[rust] upstream: chore(deps): bump simd-yenc to 0.2.0 (#2148)",
    "body": "- Upstream commit: \`$C_DEPS\` (\`${C_DEPS:0:8}\`, 2026-12-01)"},
   {"number": 503, "title": "[rust] upstream: chore(deps-dev): Bump prettier (#2118)",
-   "body": "- Upstream commit: \`$C_DEPSDEV\` (\`${C_DEPSDEV:0:8}\`, 2026-12-01)"}
+   "body": "- Upstream commit: \`$C_DEPSDEV\` (\`${C_DEPSDEV:0:8}\`, 2026-12-01)"},
+  {"number": 504, "title": "[rust] upstream: chore(stream): read files made of several encrypted archive pieces (#2068)",
+   "body": "- Upstream commit: \`$C_FEATCHORE\` (\`${C_FEATCHORE:0:8}\`, 2026-12-01)"}
 ]
 EOF
 rm -f "$FIX2/created.txt" "$FIX2/comments.txt" "$FIX2/counter"
