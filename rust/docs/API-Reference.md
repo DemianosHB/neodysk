@@ -63,7 +63,7 @@ their own ([Direct play and failover](Direct-play-and-failover) → Health and v
 | `/adapters/addon/{token}/stream/{type}/{id}.json` | Stream list |
 | `/adapters/addon/{token}/catalog/{type}/{file}` | Searchable catalog |
 | `/adapters/addon/{token}/subtitles/{type}/{id}.json` | Subtitle list |
-| `/adapters/addon/{token}/play/{file}` | Direct play stream |
+| `/adapters/addon/{token}/play/{file}` | Direct play stream (`{nzbToken}.mkv`, or `{nzbToken}/<name>` for a sidecar subtitle of the same release) |
 | `/adapters/addon/{token}/configure`, `/configure/profiles`, `/configure/selection` | Configure page (pick a profile while installing) |
 | `/adapters/addon/{token}/failover_order` | The failover order of the installation |
 | `/adapters/newznab/{token}/api` | Newznab adapter for Prowlarr |

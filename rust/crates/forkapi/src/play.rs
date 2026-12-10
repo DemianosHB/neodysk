@@ -521,11 +521,85 @@ async fn subtitles(
             }
         }
     }
+    // A release that is only streamed never reaches the history above, so its sidecar
+    // subtitles were invisible to a player (#526).
+    subs.extend(cached_sidecar_subtitles(
+        &state,
+        &result.candidates,
+        &result.play_tokens,
+        &result.profile_token,
+        base,
+    ));
     search::cors_headers(Json(SubtitlesResponse { subtitles: subs }).into_response())
+}
+
+/// The sidecar subtitles of the candidates whose NZB the click already verified: listed from
+/// the cached NZB bytes, so a subtitle resource never spends indexer traffic of its own.
+fn cached_sidecar_subtitles(
+    state: &Play,
+    candidates: &[Candidate],
+    play_tokens: &[String],
+    profile: &str,
+    base: &str,
+) -> Vec<SubtitleItem> {
+    let mut subs = Vec::new();
+    for (i, candidate) in candidates.iter().enumerate() {
+        let Some(play_token) = play_tokens.get(i) else {
+            continue;
+        };
+        let Some(bytes) = state
+            .ctx
+            .preflight_cache_get(&candidate.nzb_url)
+            .and_then(|hit| hit.nzb_bytes)
+        else {
+            continue;
+        };
+        let Ok(xml) = nzb::decompress(&bytes) else {
+            continue;
+        };
+        let Ok(doc) = nzb::parse(&xml) else {
+            continue;
+        };
+        for file in &doc.files {
+            let name = file.name();
+            let multiplexed = name.contains('/') || file.bytes() > SIDECAR_LIMIT;
+            if multiplexed || !infinidysk_core::subs::is_subtitle(name) {
+                continue;
+            }
+            let Some((lang, _)) = infinidysk_core::subs::parse_sidecar(name) else {
+                continue;
+            };
+            subs.push(SubtitleItem {
+                id: format!("play:{play_token}:{name}"),
+                label: Some(lang.clone()),
+                lang,
+                url: play_sidecar_url(base, profile, play_token, name),
+            });
+        }
+    }
+    subs
 }
 
 /// A `/view` URL that serves `path` (a `/content/…` path, real or virtual) to a player.
 fn view_url(base: &str, path: &str, settings: &PlayView) -> String {
+    format!(
+        "{base}/view{}?downloadKey={}",
+        encode_path(path),
+        settings.download_key
+    )
+}
+
+/// A player-facing URL for one sidecar subtitle of a streamed release: the play route of the
+/// token that release was published under, plus the file inside its NZB (#526).
+fn play_sidecar_url(base: &str, profile: &str, play_token: &str, name: &str) -> String {
+    format!(
+        "{base}/adapters/addon/{profile}/play/{play_token}/{}",
+        encode_path(name)
+    )
+}
+
+/// Percent-encodes everything a URL path must not carry, keeping the separators.
+fn encode_path(path: &str) -> String {
     use std::fmt::Write as _;
     let mut encoded = String::with_capacity(path.len());
     for &b in path.as_bytes() {
@@ -535,7 +609,7 @@ fn view_url(base: &str, path: &str, settings: &PlayView) -> String {
             let _ = write!(encoded, "%{b:02X}");
         }
     }
-    format!("{base}/view{encoded}?downloadKey={}", settings.download_key)
+    encoded
 }
 
 /// v1 `ProfileAddonFactory.CreateStream`, plus the fork's `nzbUrl` variant (#315).
@@ -819,7 +893,7 @@ async fn play(
     uri: Uri,
     method: Method,
 ) -> Response {
-    let Some(nzb_token) = file.strip_suffix(".mkv") else {
+    let Some((nzb_token, sidecar)) = play_file_parts(&file) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let prefix = {
@@ -830,12 +904,133 @@ async fn play(
         headers: &headers,
         head: method == Method::HEAD,
     };
-    let mut response = handle(&state, &token, nzb_token, &prefix, &req).await;
+    let nzb_token = nzb_token.to_owned();
+    let mut response = match sidecar {
+        Some(name) => play_sidecar(&state, &token, &nzb_token, name, &req).await,
+        None => handle(&state, &token, &nzb_token, &prefix, &req).await,
+    };
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-store, no-cache, must-revalidate"),
     );
     response
+}
+
+/// What a play URL names: the release's video (`{token}.mkv`) or one of its sidecar subtitle
+/// files (`{token}/{name}`), so a streamed release's subtitles need no route of their own
+/// (#526).
+pub fn play_file_parts(file: &str) -> Option<(&str, Option<&str>)> {
+    if let Some((token, name)) = file.split_once('/') {
+        let serve =
+            !token.is_empty() && infinidysk_core::subs::is_subtitle(name) && !name.contains('/');
+        return serve.then_some((token, Some(name)));
+    }
+    file.strip_suffix(".mkv").map(|token| (token, None))
+}
+
+/// The largest sidecar subtitle served whole; a bigger "subtitle" is not one.
+const SIDECAR_LIMIT: u64 = 16_000_000;
+
+/// Serves one sidecar subtitle file of the release a play token points at, read through the
+/// same adhoc open the stream uses: a release that is only streamed never reaches the
+/// library, so its `.srt` had no URL to list (#526).
+async fn play_sidecar(
+    state: &Arc<Play>,
+    token: &str,
+    nzb_token: &str,
+    name: &str,
+    req: &DirectReq<'_>,
+) -> Response {
+    state.search.sync_settings().await;
+    if state.search.service.get_profile(token).await.is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(entry) = state.search.service.cache().get(nzb_token) else {
+        return (
+            StatusCode::NOT_FOUND,
+            "Link expired. Re-search in your client.",
+        )
+            .into_response();
+    };
+    if entry.profile_token != token {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    // The click that published this play token left its NZB in the preflight cache, so the
+    // sidecar is listed and served without any indexer traffic.
+    let Some(bytes) = entry
+        .candidates
+        .iter()
+        .filter_map(|c| state.ctx.preflight_cache_get(&c.nzb_url))
+        .find_map(|hit| hit.nzb_bytes)
+    else {
+        debug!(
+            url = %redact::credentials(&entry.primary().nzb_url),
+            name = %name,
+            "play sidecar: the release's NZB is not cached; nothing to serve"
+        );
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(file) = nzb::decompress(&bytes)
+        .ok()
+        .and_then(|xml| nzb::parse(&xml).ok())
+        .and_then(|doc| doc.files.into_iter().find(|f| f.name() == name))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if file.bytes() > SIDECAR_LIMIT {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let client = req
+        .headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("play")
+        .to_owned();
+    let origin = Origin {
+        delivery: Delivery::Play,
+        client,
+        player: None,
+    };
+    // No geometry key and no fill observer: a zero-filled subtitle fails the NUL check below.
+    let Ok(mut handle) = state
+        .vfs
+        .open_adhoc(&nzb_file_meta(&file), name, origin, None, None)
+    else {
+        return unservable();
+    };
+    let session = handle.session().cloned();
+    let mut body = Vec::new();
+    let read = (&mut handle)
+        .take(SIDECAR_LIMIT)
+        .read_to_end(&mut body)
+        .await;
+    if let Some(session) = &session {
+        state.vfs.sessions().close(session);
+    }
+    // A subtitle is text: filler from unanswered articles shows up as a NUL byte, and that
+    // is not a subtitle the player can use.
+    if read.is_err() || body.is_empty() || body.contains(&0) {
+        return unservable();
+    }
+    let mut out = HeaderMap::new();
+    out.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(infinidysk_webdav::content_type(name)),
+    );
+    out.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+    if req.head {
+        return (StatusCode::OK, out).into_response();
+    }
+    (StatusCode::OK, out, body).into_response()
+}
+
+/// A retryable `503`, the shape both the head gate and an unreadable sidecar answer with.
+fn unservable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, HeaderValue::from_static("5"))],
+    )
+        .into_response()
 }
 
 /// What the on-demand stream path needs from the request: the Range header and HEAD flag.
@@ -2778,13 +2973,7 @@ async fn stream_direct(
         Ok(0) | Err(_) => {
             state.counters.record(PlayOutcome::Unservable);
             close_session(&session);
-            return Some(
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    [(header::RETRY_AFTER, HeaderValue::from_static("5"))],
-                )
-                    .into_response(),
-            );
+            return Some(unservable());
         }
         Ok(n) => first.truncate(n),
     }

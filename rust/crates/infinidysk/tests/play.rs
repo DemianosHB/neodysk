@@ -2677,6 +2677,109 @@ async fn subtitles_route_lists_embedded_and_sidecar_subs_of_ready_releases() {
     assert_eq!(r.code, StatusCode::NOT_FOUND);
 }
 
+/// A release that is only streamed is not in the library, so its sidecar subtitles used to
+/// be invisible: the subtitles resource now lists the ones inside the release's verified
+/// NZB, and the play route serves them through the same adhoc read (#526).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subtitles_route_serves_a_streamed_release_s_sidecar() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(71, 4, ARTICLE);
+    let mkv_articles = post("s71", "episode.mkv", &corpus.data, ARTICLE);
+    let srt: &[u8] = b"1\n00:00:01,000 --> 00:00:02,000\nStreamed\n";
+    let srt_articles = post("s72", "episode.en.srt", srt, ARTICLE);
+    let server = LoopbackServer::start(mkv_articles.iter().chain(&srt_articles).cloned())
+        .await
+        .unwrap();
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, _play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    // The NZB of the release a click verified: the video plus the subtitle beside it.
+    let xml = nzb_xml_multi(&[
+        (
+            "episode.mkv yEnc",
+            &mkv_articles,
+            ARTICLE,
+            corpus.data.len(),
+        ),
+        ("episode.en.srt yEnc", &srt_articles, ARTICLE, srt.len()),
+    ]);
+    cache.set_verified(
+        "http://nzb.example/dune.nzb",
+        Some(xml.into_bytes()),
+        infinidysk::preflight::Verdict::Available,
+        None,
+        Duration::from_secs(300),
+    );
+
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/subtitles/movie/tt123.json",
+        &[("host", "play.internal:30132")],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let subs = r.json()["subtitles"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let sidecar = subs
+        .iter()
+        .find(|s| {
+            s["url"]
+                .as_str()
+                .is_some_and(|u| u.contains("episode.en.srt"))
+        })
+        .unwrap_or_else(|| panic!("no sidecar listed: {subs:?}"));
+    assert_eq!(sidecar["lang"], "en");
+    let url = sidecar["url"].as_str().unwrap();
+    assert!(
+        url.starts_with("http://play.internal:30132/adapters/addon/tok/play/"),
+        "{url}"
+    );
+
+    // The listed URL serves the file itself, read from the release's own articles.
+    let path = url
+        .strip_prefix("http://play.internal:30132")
+        .unwrap()
+        .to_owned();
+    let r = send(&app, "GET", &path, &[]).await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        r.headers.get(header::CONTENT_TYPE).unwrap(),
+        "application/x-subrip"
+    );
+    assert_eq!(r.body, srt, "the served subtitle bytes differ");
+
+    // A file the release does not carry is not served through its play token.
+    let missing = format!("{path}x");
+    let r = send(&app, "GET", &missing, &[]).await;
+    assert_eq!(r.code, StatusCode::NOT_FOUND);
+}
+
+/// A play URL names the video or one of the release's sidecar files, and nothing else.
+#[test]
+fn play_file_names_the_video_or_a_sidecar() {
+    use infinidysk_forkapi::play::play_file_parts;
+    assert_eq!(play_file_parts("abc123.mkv"), Some(("abc123", None)));
+    assert_eq!(
+        play_file_parts("abc123/episode.en.srt"),
+        Some(("abc123", Some("episode.en.srt")))
+    );
+    assert_eq!(
+        play_file_parts("abc123/episode.en.vtt").map(|p| p.1),
+        Some(Some("episode.en.vtt"))
+    );
+    assert_eq!(play_file_parts("abc123/episode.mkv"), None);
+    assert_eq!(play_file_parts("abc123/"), None);
+    assert_eq!(play_file_parts("abc123"), None);
+}
+
 /// A release re-imported under another name still resolves: the click matches the
 /// completed history row through its play content group, not its file name (#388).
 #[tokio::test]
