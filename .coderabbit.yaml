@@ -9,6 +9,8 @@ reviews:
       - "^rust$"
   path_filters:
     - "rust/crates/**"
+    - "rust/fuzz/**"
+    - "rust/providers/**"
     - "rust/ui/src/**"
     - ".github/**"
     - "!rust/vendor/**"
