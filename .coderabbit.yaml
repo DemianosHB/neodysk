@@ -1,0 +1,37 @@
+language: de-DE
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - rust
+  path_filters:
+    - "rust/crates/**"
+    - "rust/ui/src/**"
+    - ".github/**"
+    - "!rust/vendor/**"
+    - "!rust/Cargo.lock"
+    - "!rust/docs/**"
+    - "!rust/licenses/**"
+    - "!**/*.d.ts"
+  path_instructions:
+    - path: "rust/crates/**"
+      instructions: >-
+        No unwrap/expect outside tests and provably infallible cases; the proof
+        goes in the expect message. No panics on the streaming path: playback
+        invariants are encoded as types and Drop guards, not conventions. Place
+        every ponytail marker with its (#353) link. A new migration takes the
+        fork's next free number. Known failures log one human-friendly warning
+        with a reason field, never a backtrace.
+    - path: "rust/ui/src/**"
+      instructions: >-
+        No user-visible string may be written in a component: every string is a
+        message ID in ui/src/locales/en/translation.json, added in the same PR.
+        The UI follows rust/DESIGN.md, and every page stays usable on mobile.
+    - path: "rust/**"
+      instructions: >-
+        Follow rust/AGENTS.md. Types and scopes are Conventional Commits, and
+        non-behaviour work is chore(<scope>). Never introduce media or release
+        titles anywhere, and never add secrets.
