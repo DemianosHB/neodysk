@@ -40,6 +40,22 @@ cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
 
 Targets: `nzb_parse`, `nzb_bz2`, `indexer_xml`, `yenc_decode`, `archive_sniff`. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (the `fuzz-build` job in `.github/workflows/rust-ci.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer as an artifact.
 
+## Security scanning
+
+Besides the compile and test checks, these run on their own workflows, so a scan never lands on the PR path where it would only add wall-clock:
+
+| What | Where | On a finding |
+| --- | --- | --- |
+| CodeQL over `rust/` | `rust-codeql.yml`, weekly | reports to the Security tab |
+| gitleaks over the full history | `secret-scan.yml`, PR and weekly | fails the run |
+| `cargo audit` and `cargo deny` | `rust-deps-audit.yml` (dependencies only) and `rust-ci.yml` | fails the run |
+| `npm audit --omit=dev` and oxlint over `rust/ui` | `rust-ci.yml`, `build` job | fails the run |
+| Trivy over the published image | `rust-docker-build-push.yml` (reports only) and `rust-image-scan.yml` (weekly) | reports to the Security tab; only the weekly rescan fails |
+| zizmor over `.github/workflows` | `rust-actions-audit.yml`, PR and weekly | reports to the Security tab |
+| cargo-fuzz targets | `rust-fuzz.yml`, nightly | fails the run, keeps the reproducer |
+
+`cargo audit` covers the crates. Trivy covers what the image adds on top — the `ubuntu:26.04` base, `ffmpeg`, `fuse3` and `postgresql-client` — which no cargo check can see. The scan after a release reports only, because a newly published advisory must not block a release that is already promoted; the weekly rescan of the newest `v2*` image is where a finding turns the run red. Both use `--ignore-unfixed`, so only advisories that have a fix are reported.
+
 ## UI development
 
 Run the backend and the Vite dev server side by side. Vite proxies API calls to `http://127.0.0.1:3000`; set `BACKEND_URL` to point it elsewhere.
@@ -48,6 +64,17 @@ Run the backend and the Vite dev server side by side. Vite proxies API calls to 
 INFINIDYSK_CONFIG_DIR="$PWD/scrap/config" cargo run -p infinidysk
 cd ui && npm ci && npm run dev
 ```
+
+The UI has its own checks, and PR CI runs them in the `build` job:
+
+```sh
+cd rust/ui
+npm ci
+npm run lint
+npm run build && npm test
+```
+
+The linter is [oxlint](https://oxc.rs/docs/guide/usage/linter) rather than ESLint: `typescript-eslint` needs the JavaScript compiler API (`createSourceFile` and friends), and `typescript@7` ships only a launcher for the native binary. The rules that fail the run are the security-relevant ones — `no-eval`, `no-new-func`, `no-script-url`, `react/no-danger`, `react/no-danger-with-children`, `react/rules-of-hooks`, `unicorn/no-document-cookie`. Everything else the linter knows about reports as a warning, so pre-existing findings do not block a PR. `npm audit --omit=dev --audit-level=high` runs in the same job and fails on a high or critical advisory in a production dependency, because only those reach the bundle.
 
 UI changes follow [`rust/DESIGN.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/DESIGN.md) (amend it in the same commit when the design changes) and every page must stay usable on mobile.
 

@@ -175,6 +175,8 @@ Open an issue on [github.com/DemianosHB/neodysk/issues](https://github.com/Demia
 
 Report vulnerabilities privately — see [SECURITY.md](../SECURITY.md). The accepted risks (known, deliberate trade-offs, all off by default) are documented there as well. Currently the only one is the per-indexer `skip_tls_verification` flag (`indexers.indexers[].skipTlsVerification`), which disables TLS certificate validation for one indexer's traffic and so exposes its API key to a network man-in-the-middle; keep it off for any indexer reachable over an untrusted network. The settings page shows a warning when an indexer with an API key has the flag on.
 
+The published image is rescanned weekly for HIGH and CRITICAL fixes in its base image and packages (Trivy), and the Rust crates against the RustSec advisory database (`cargo audit`); findings land in this repository's Security tab.
+
 ## Development
 
 The 1.x line is archived on the [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) tag and no longer receives fixes; all work targets `rust`. Read [AGENTS.md](AGENTS.md) for the project rules and [DESIGN.md](DESIGN.md) before changing the UI.
