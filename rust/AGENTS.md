@@ -122,13 +122,13 @@ Local checks verify the change. PR CI verifies the workspace.
 
 - For Rust changes, run `cargo fmt --all --check` and the smallest test that exercises the changed behavior. For UI changes, run `npm run lint` in `rust/ui` as well. For docs-only changes, skip builds and tests.
 - Reuse a passing local result while its inputs are unchanged. Committing, pushing, opening a PR, or editing its description is not a reason to rerun a check.
-- Leave workspace-wide Clippy, the full test suite, dependency checks, and production builds to PR CI. Run a broader check locally only when the maintainer asks, when diagnosing a specific failure, or when CI does not cover the behavior you need to verify. PR CI runs the full suite via `cargo nextest run --workspace --locked` and publishes an `llvm-cov` lcov coverage artifact (see the `coverage` job in `.github/workflows/rust-ci.yml`); locally, plain `cargo test` remains the tool.
+- Leave workspace-wide Clippy, the full test suite, dependency checks, and production builds to PR CI. Run a broader check locally only when the maintainer asks, when diagnosing a specific failure, or when CI does not cover the behavior you need to verify. PR CI runs the full suite via `cargo nextest run --workspace --locked`; locally, plain `cargo test` remains the tool. Coverage is its own weekly workflow (`.github/workflows/rust-coverage.yml`), not part of PR CI: instrumenting the suite doubled the per-PR test time.
 - In the PR test plan, distinguish checks passed locally from checks left to CI. Do not report pending checks as passed.
 
 ### Tests and coverage
 
 - Coverage never regresses: a PR must not lower the line coverage of any file it touches, and new code ships with tests in the same PR. The per-file backfill targets for the current low-coverage backlog live in [#200](https://github.com/DemianosHB/neodysk/issues/200), not here.
-- Every PR that adds or changes tests states the before/after line coverage of the touched files in the PR description. Run `cargo llvm-cov` locally when available; otherwise take the numbers from the `rust-coverage-lcov` artifact of the PR's CI run.
+- Every PR that adds or changes tests states the before/after line coverage of the touched files in the PR description. Run `cargo llvm-cov` locally. No PR run produces coverage numbers: the `rust-coverage-lcov` artifact comes from the weekly run of `.github/workflows/rust-coverage.yml`, and a manual dispatch of that workflow measures whichever branch it runs on.
 
 ### Fuzzing
 
