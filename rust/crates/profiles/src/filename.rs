@@ -115,7 +115,7 @@ pub struct EpisodeTag {
     pub episode_end: Option<i32>,
 }
 
-fn group_i32(c: &fancy_regex::Captures, i: usize) -> Option<i32> {
+fn group_i32(c: &fancy_regex::Captures<'_, str>, i: usize) -> Option<i32> {
     c.get(i).and_then(|m| m.as_str().parse::<i32>().ok())
 }
 
