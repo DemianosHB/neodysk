@@ -1723,15 +1723,15 @@
       },
       "Server": {
         "type": "object",
-        "description": "One configured provider, as SABnzbd's status lists its servers.",
+        "description": "One configured provider, enabled or not, as SABnzbd's status lists its servers.",
         "properties": {
           "servername": {
             "type": "string",
             "description": "The provider's name from Settings › Providers."
           },
           "serveractive": {
-            "const": true,
-            "description": "Every configured provider is enabled."
+            "type": "boolean",
+            "description": "Whether the provider is enabled in Settings › Providers. A disabled provider is still listed, with no connections."
           },
           "serveractiveconn": {
             "type": "integer",
@@ -1849,7 +1849,7 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ServerStats"
             },
-            "description": "One entry per configured provider, keyed by its name."
+            "description": "One entry per configured provider, keyed by its name. Two providers may share a name; the second and later entries carry the provider's id, as in `news.example (5678ef90)`."
           }
         }
       },

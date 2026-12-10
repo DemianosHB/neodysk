@@ -8,7 +8,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use infinidysk::config::ConfigStore;
+use infinidysk::config::{ConfigStore, Provider as ConfigProvider};
 use infinidysk::notifications::{EventKind, Notifier};
 use infinidysk::sab::{Sab, router};
 use infinidysk_core::{ItemId, ItemKind, JobId};
@@ -18,6 +18,7 @@ use infinidysk_queue::Queue;
 use serde_json::Value;
 use tokio::sync::RwLock;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 const NZB: &str = r#"<?xml version="1.0"?><nzb><file poster="p" date="0" subject="a.mkv"><groups><group>a.b</group></groups><segments><segment bytes="100" number="1">a@b</segment></segments></file></nzb>"#;
 
@@ -64,7 +65,30 @@ async fn setup_and_notifier(extra_env: &[(&str, &str)]) -> (Router, Db, Arc<Noti
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
     );
-    let config = ConfigStore::load(db.clone(), env).await.unwrap();
+    let mut config = ConfigStore::load(db.clone(), env).await.unwrap();
+    // A provider the client runs, and one configured but disabled.
+    let running = Uuid::new_v4();
+    let disabled = Uuid::new_v4();
+    let mut settings = config.settings().clone();
+    settings.providers = vec![
+        ConfigProvider {
+            id: running,
+            name: "news.example".to_owned(),
+            hostname: "127.0.0.1".to_owned(),
+            max_connections: 1,
+            enabled: true,
+            ..ConfigProvider::default()
+        },
+        ConfigProvider {
+            id: disabled,
+            name: "old.example".to_owned(),
+            hostname: "127.0.0.1".to_owned(),
+            max_connections: 3,
+            enabled: false,
+            ..ConfigProvider::default()
+        },
+    ];
+    config.save(settings).await.unwrap();
     // Never contacted: the queue worker is not running.
     let endpoint =
         Endpoint::new("127.0.0.1", 9, TlsMode::Plain, None, Duration::from_secs(1)).unwrap();
@@ -77,7 +101,7 @@ async fn setup_and_notifier(extra_env: &[(&str, &str)]) -> (Router, Db, Arc<Noti
     let pool = Pool::new(endpoint, config_pool, Downloads::new(1)).unwrap();
     let client = Arc::new(Client::new([Provider {
         pool,
-        key: "provider-1".to_owned(),
+        key: running.to_string(),
         name: "news.example".to_owned(),
         priority: 0,
         backbone: None,
@@ -740,37 +764,46 @@ async fn server_stats_and_status_report_every_configured_provider() {
     let (app, _db) = setup().await;
     let (code, body) = send(&app, get("mode=server_stats&apikey=key")).await;
     assert_eq!(code, StatusCode::OK, "{body}");
-    assert_eq!(body["servers"].as_object().unwrap().len(), 1, "{body}");
+    // The disabled provider is configured too, so it keeps its entry.
+    assert_eq!(body["servers"].as_object().unwrap().len(), 2, "{body}");
     for field in ["day", "week", "month", "total"] {
         assert!(body[field].is_u64(), "{field}: {body}");
     }
-    let server = &body["servers"]["news.example"];
-    for field in [
-        "day",
-        "week",
-        "month",
-        "total",
-        "daily",
-        "articles_tried",
-        "articles_success",
-        "articles_failed",
-    ] {
-        assert!(!server[field].is_null(), "{field} missing from {body}");
+    for name in ["news.example", "old.example"] {
+        let server = &body["servers"][name];
+        for field in [
+            "day",
+            "week",
+            "month",
+            "total",
+            "daily",
+            "articles_tried",
+            "articles_success",
+            "articles_failed",
+        ] {
+            assert!(!server[field].is_null(), "{field} missing from {body}");
+        }
+        // No metrics history in this app, so no window traffic is reported rather than
+        // zeroes standing in for a store that never ran.
+        assert!(server["daily"].as_object().unwrap().is_empty(), "{body}");
+        assert_eq!(server["total"], 0);
     }
-    // No metrics history in this app, so no window traffic is reported rather than zeroes
-    // standing in for a store that never ran.
-    assert!(server["daily"].as_object().unwrap().is_empty(), "{body}");
-    assert_eq!(server["total"], 0);
 
     let (code, body) = send(&app, get("mode=status&apikey=key")).await;
     assert_eq!(code, StatusCode::OK, "{body}");
     let servers = body["status"]["servers"].as_array().unwrap();
-    assert_eq!(servers.len(), 1, "{body}");
+    assert_eq!(servers.len(), 2, "{body}");
     assert_eq!(servers[0]["servername"], "news.example");
+    assert_eq!(servers[0]["serveractive"], true);
     assert_eq!(servers[0]["servertotalconn"], 1);
     assert_eq!(servers[0]["serveractiveconn"], 0);
     assert_eq!(servers[0]["serverbps"], "0");
     assert_eq!(servers[0]["serveroptional"], 0);
+    // A configured but disabled provider keeps its settings and runs no connections.
+    assert_eq!(servers[1]["servername"], "old.example");
+    assert_eq!(servers[1]["serveractive"], false);
+    assert_eq!(servers[1]["servertotalconn"], 3);
+    assert_eq!(servers[1]["serveractiveconn"], 0);
 }
 
 #[tokio::test]

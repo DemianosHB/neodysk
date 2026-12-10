@@ -508,9 +508,11 @@ struct ServerStats {
 }
 
 impl ServerStats {
-    fn of(provider: &ProviderStats, days: &BTreeMap<i64, u64>, today: i64) -> Self {
+    /// `live` is the provider's counters, none for a provider no pool runs for.
+    fn of(live: Option<&ProviderStats>, days: &BTreeMap<i64, u64>, today: i64) -> Self {
         let since = |first: i64| days.range(first..).map(|(_, bytes)| *bytes).sum();
-        let summed = |field: fn(&WorkloadStats) -> u64| provider.workloads.iter().map(field).sum();
+        let workloads: &[WorkloadStats] = live.map_or(&[], |provider| &provider.workloads);
+        let summed = |field: fn(&WorkloadStats) -> u64| workloads.iter().map(field).sum();
         Self {
             day: days.get(&today).copied().unwrap_or(0),
             week: since(today - 6 * DAY_MS),
@@ -558,6 +560,72 @@ fn days_by_provider(
     days
 }
 
+/// One entry of `Settings.providers` with whatever the running pools know about it.
+struct Configured {
+    /// The settings id, as a string; the key the client and the history use.
+    key: String,
+    /// The display name, or the hostname when none is set.
+    name: String,
+    enabled: bool,
+    priority: u32,
+    tls: bool,
+    max_connections: usize,
+    /// The provider's live counters; none while it is disabled.
+    live: Option<ProviderStats>,
+}
+
+/// Every configured provider, enabled or not: SABnzbd lists disabled servers too, with
+/// `serveractive` false, and the history still knows their past traffic.
+async fn configured(state: &Sab) -> Vec<Configured> {
+    let mut live: HashMap<String, ProviderStats> = state
+        .client
+        .stats()
+        .into_iter()
+        .map(|provider| (provider.key.clone(), provider))
+        .collect();
+    state
+        .config
+        .read()
+        .await
+        .settings()
+        .providers
+        .iter()
+        .map(|provider| {
+            let key = provider.id.to_string();
+            Configured {
+                name: if provider.name.is_empty() {
+                    provider.hostname.clone()
+                } else {
+                    provider.name.clone()
+                },
+                enabled: provider.enabled,
+                priority: provider.priority,
+                tls: provider.tls,
+                max_connections: usize::from(provider.max_connections),
+                live: live.remove(&key),
+                key,
+            }
+        })
+        .collect()
+}
+
+/// A key for the `servers` maps. SABnzbd keys a server by its name, but two providers may
+/// share one, so a repeated name carries the provider's id to keep both entries.
+fn unique_name(taken: &mut HashSet<String>, name: &str, key: &str) -> String {
+    if taken.insert(name.to_owned()) {
+        return name.to_owned();
+    }
+    let mut candidate = format!("{name} ({})", key.get(..8).unwrap_or(key));
+    let mut count = 2;
+    loop {
+        if taken.insert(candidate.clone()) {
+            return candidate;
+        }
+        candidate = format!("{name} ({count})");
+        count += 1;
+    }
+}
+
 /// SABnzbd's `server_stats`: per provider the bytes downloaded today, this week, in the
 /// last 30 days and since start, the days behind those windows, and the article counts.
 async fn server_stats(state: &Sab) -> Result<Value, Fail> {
@@ -569,15 +637,21 @@ async fn server_stats(state: &Sab) -> Result<Value, Fail> {
         None => HashMap::new(),
     };
     let none = BTreeMap::new();
+    let mut taken = HashSet::new();
     let mut servers = Map::new();
     let (mut day, mut week, mut month, mut total) = (0_u64, 0_u64, 0_u64, 0_u64);
-    for provider in state.client.stats() {
-        let stats = ServerStats::of(&provider, days.get(&provider.key).unwrap_or(&none), today);
+    for provider in configured(state).await {
+        let stats = ServerStats::of(
+            provider.live.as_ref(),
+            days.get(&provider.key).unwrap_or(&none),
+            today,
+        );
         day += stats.day;
         week += stats.week;
         month += stats.month;
         total += stats.total;
-        servers.insert(provider.name, stats.json());
+        let name = unique_name(&mut taken, &provider.name, &provider.key);
+        servers.insert(name, stats.json());
     }
     Ok(json!({
         "day": day,
@@ -591,36 +665,29 @@ async fn server_stats(state: &Sab) -> Result<Value, Fail> {
 /// The `servers` array of SABnzbd's `status`: every configured provider with its
 /// connections, its current rate and why it last failed.
 async fn servers(state: &Sab) -> Vec<Value> {
-    let tls: HashMap<String, bool> = state
-        .config
-        .read()
-        .await
-        .settings()
-        .providers
-        .iter()
-        .map(|provider| (provider.id.to_string(), provider.tls))
-        .collect();
     let rates = state
         .metrics
         .as_ref()
         .map_or_else(HashMap::new, |metrics| metrics.provider_rates());
-    state
-        .client
-        .stats()
+    configured(state)
+        .await
         .into_iter()
         .map(|provider| {
+            let live = provider.live.as_ref();
             json!({
                 "servername": provider.name,
-                "serveractive": true,
-                "serveractiveconn": provider.active,
-                "servertotalconn": provider.max_connections,
+                "serveractive": provider.enabled,
+                "serveractiveconn": live.map_or(0, |provider| provider.active),
+                "servertotalconn": live.map_or(provider.max_connections, |provider| provider.max_connections),
                 "serverconnections": [],
-                "serverssl": tls.get(&provider.key).copied().unwrap_or(false),
+                "serverssl": provider.tls,
                 "serversslinfo": null,
                 "serveripaddress": null,
                 "servercanonname": null,
-                "serverwarning": provider.paused.as_ref().map(|paused| paused.reason.to_string()),
-                "servererror": provider.connect_error.as_deref().unwrap_or_default(),
+                "serverwarning": live.and_then(|provider| provider.paused.as_ref())
+                    .map(|paused| paused.reason.to_string()),
+                "servererror": live.and_then(|provider| provider.connect_error.as_deref())
+                    .unwrap_or_default(),
                 "serverpriority": provider.priority,
                 "serveroptional": 0,
                 "serverbps": sab_units(rates.get(&provider.key).copied().unwrap_or(0)),
@@ -1322,7 +1389,8 @@ mod tests {
             today - (STATS_DAYS - 1) * DAY_MS,
             today,
         );
-        let stats = ServerStats::of(&provider("p1", 5_000, 90, 10), &days["p1"], today);
+        let live = provider("p1", 5_000, 90, 10);
+        let stats = ServerStats::of(Some(&live), &days["p1"], today);
         assert_eq!(
             (stats.day, stats.week, stats.month, stats.total),
             (250, 350, 750, 5_000)
@@ -1343,7 +1411,11 @@ mod tests {
     #[test]
     fn server_stats_without_history_reports_no_window_traffic() {
         let today = 20_000 * DAY_MS;
-        let stats = ServerStats::of(&provider("p1", 700, 7, 0), &BTreeMap::new(), today);
+        let live = provider("p1", 700, 7, 0);
+        let stats = ServerStats::of(Some(&live), &BTreeMap::new(), today);
+        // A disabled provider runs no pool: the history still counts, nothing else does.
+        let off = ServerStats::of(None, &BTreeMap::new(), today);
+        assert_eq!((off.total, off.articles_tried), (0, 0));
         assert_eq!(
             (stats.day, stats.week, stats.month, stats.total),
             (0, 0, 0, 700)
@@ -1351,6 +1423,28 @@ mod tests {
         let body = stats.json();
         assert!(body["daily"].as_object().unwrap().is_empty());
         assert_eq!(body["articles_failed"], 0);
+    }
+
+    #[test]
+    fn a_repeated_provider_name_keeps_both_entries() {
+        let mut taken = HashSet::new();
+        assert_eq!(
+            unique_name(&mut taken, "news.example", "1234abcd-1"),
+            "news.example"
+        );
+        assert_eq!(
+            unique_name(&mut taken, "news.example", "5678ef90-2"),
+            "news.example (5678ef90)"
+        );
+        assert_eq!(
+            unique_name(&mut taken, "other.example", "0"),
+            "other.example"
+        );
+        // A repeated id falls back to a counter, so a third entry never collides.
+        assert_eq!(
+            unique_name(&mut taken, "news.example", "5678ef90-2"),
+            "news.example (2)"
+        );
     }
 
     #[test]

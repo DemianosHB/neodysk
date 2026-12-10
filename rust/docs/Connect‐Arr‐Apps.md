@@ -72,7 +72,9 @@ without:
 - `mode=warnings` — the newest health, repair, import and provider events, newest first. The list
   is empty when nothing happened, and `mode=warnings&name=clear` empties it.
 - `mode=status` lists every provider as SABnzbd's `servers` array does, with its open connections,
-  its connections setting and its current rate.
+  its connections setting and its current rate. A provider you disabled is listed too, with
+  `serveractive` false, and two providers that share a name keep separate entries (the second one
+  carries its id).
 
 The same API key as the Arrs use is required. See [API reference](API-Reference) for the routes and
 [Notifications](Notifications) for which events feed the warning list.
