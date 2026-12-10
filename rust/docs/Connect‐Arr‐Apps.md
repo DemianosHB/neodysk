@@ -59,3 +59,20 @@ If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Se
 To remove unread downloads that a streaming client adds to a category an Arr also uses, set an **Unread cleanup key** under **Settings → Automation → Download client** (or `INFINIDYSK__SAB__UNREAD_API_KEY`). It must differ from the API key. Enter it as the streaming client's SAB API key and keep the Arrs on the regular key. The unread cleanup key can add URLs and read the queue and history, nothing else.
 
 Enable **Remove unread downloads** and choose the retention window and category folders. Consent applies to new downloads added with the unread cleanup key. A regular submission of the same queued NZB keeps that job protected in a shared category. Library pointers, Arr ownership, recent reads and active playback still protect the download.
+
+## Other SABnzbd clients (mobile apps)
+
+SABnzbd clients that are not Arrs work too, including mobile apps such as Sable. Besides the queue
+and history they probe, the API answers the provider and warning calls those apps refuse to start
+without:
+
+- `mode=server_stats` — bytes per provider for today, the last 7 and the last 30 UTC days from the
+  metrics history, plus the articles each provider was asked for. Without that history the
+  windows are `0`; nothing is invented. `total` and the article counts run since neodysk started.
+- `mode=warnings` — the newest health, repair, import and provider events, newest first. The list
+  is empty when nothing happened, and `mode=warnings&name=clear` empties it.
+- `mode=status` lists every provider as SABnzbd's `servers` array does, with its open connections,
+  its connections setting and its current rate.
+
+The same API key as the Arrs use is required. See [API reference](API-Reference) for the routes and
+[Notifications](Notifications) for which events feed the warning list.

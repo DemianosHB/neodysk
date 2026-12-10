@@ -213,7 +213,7 @@ impl Fixture {
         let queue = Arc::new(Queue::new(db.clone(), Arc::clone(&client)));
         let vfs = Arc::new(Vfs::new(
             db.clone(),
-            client,
+            Arc::clone(&client),
             Budget::new(1 << 20),
             1 << 20,
             &mount_dir,
@@ -232,7 +232,17 @@ impl Fixture {
             subtitle_grace_secs: std::sync::atomic::AtomicU64::new(0),
         });
         let search = Arc::new(crate::search::service_from_settings(&settings));
-        let sab = Sab::new(Arc::clone(&queue), Arc::clone(&config), search).unwrap();
+        let sab = Sab::new(crate::sab::Parts {
+            queue: Arc::clone(&queue),
+            config: Arc::clone(&config),
+            search,
+            client,
+            metrics: None,
+            warnings: Arc::new(
+                crate::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap(),
+            ),
+        })
+        .unwrap();
         let discovery =
             Arc::new(Discovery::new(Arc::clone(&config), Arc::clone(&sab.probes), queue).unwrap());
         let mut library = Library::load(Parts {

@@ -713,11 +713,14 @@ pub async fn serve(
         hits,
         groups, selections, "hydrated persisted search state after start"
     );
-    let sab = Sab::new(
-        Arc::clone(&queue),
-        Arc::clone(&config),
-        Arc::clone(&search_service),
-    )
+    let sab = Sab::new(crate::sab::Parts {
+        queue: Arc::clone(&queue),
+        config: Arc::clone(&config),
+        search: Arc::clone(&search_service),
+        client: Arc::clone(&client),
+        metrics: Some(Arc::clone(&metrics)),
+        warnings: Arc::clone(&notifier),
+    })
     .context("building the NZB fetcher")?;
     // Fork-API seam: one context backs the forkapi services (warden, watchdog, prowlarr sync).
     let fork_ctx_impl = Arc::new(crate::forkctx::AppForkContext::new(

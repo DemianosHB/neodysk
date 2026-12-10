@@ -9,6 +9,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use infinidysk::config::ConfigStore;
+use infinidysk::notifications::{EventKind, Notifier};
 use infinidysk::sab::{Sab, router};
 use infinidysk_core::{ItemId, ItemKind, JobId};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus};
@@ -40,6 +41,12 @@ async fn setup() -> (Router, Db) {
 
 /// [`setup`] with extra `INFINIDYSK__…` environment overrides.
 async fn setup_with(extra_env: &[(&str, &str)]) -> (Router, Db) {
+    let (app, db, _) = setup_and_notifier(extra_env).await;
+    (app, db)
+}
+
+/// [`setup_with`], also handing back the notifier the SAB API reads warnings from.
+async fn setup_and_notifier(extra_env: &[(&str, &str)]) -> (Router, Db, Arc<Notifier>) {
     let path = std::env::temp_dir().join(format!("infinidysk-sab-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -68,19 +75,29 @@ async fn setup_with(extra_env: &[(&str, &str)]) -> (Router, Db) {
         min_connections: 0,
     };
     let pool = Pool::new(endpoint, config_pool, Downloads::new(1)).unwrap();
-    let client = Client::new([Provider {
+    let client = Arc::new(Client::new([Provider {
         pool,
-        key: String::new(),
-        name: String::new(),
+        key: "provider-1".to_owned(),
+        name: "news.example".to_owned(),
         priority: 0,
         backbone: None,
-    }]);
-    let queue = Arc::new(Queue::new(db.clone(), Arc::new(client)));
+    }]));
+    let queue = Arc::new(Queue::new(db.clone(), Arc::clone(&client)));
     let search = Arc::new(infinidysk::search::service_from_settings(
         &config.settings().clone(),
     ));
-    let sab = Sab::new(queue, Arc::new(RwLock::new(config)), search).unwrap();
-    (router(Arc::new(sab)), db)
+    let config = Arc::new(RwLock::new(config));
+    let notifier = Arc::new(Notifier::new(Arc::clone(&config), db.clone()).unwrap());
+    let sab = Sab::new(infinidysk::sab::Parts {
+        queue,
+        config,
+        search,
+        client,
+        metrics: None,
+        warnings: Arc::clone(&notifier),
+    })
+    .unwrap();
+    (router(Arc::new(sab)), db, notifier)
 }
 
 #[tokio::test]
@@ -716,4 +733,78 @@ async fn legacy_external_nzo_id_works_for_queue_and_history_lookup_and_responses
     .await;
     assert_eq!(body["status"], true, "{body}");
     assert_eq!(db.history().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn server_stats_and_status_report_every_configured_provider() {
+    let (app, _db) = setup().await;
+    let (code, body) = send(&app, get("mode=server_stats&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["servers"].as_object().unwrap().len(), 1, "{body}");
+    for field in ["day", "week", "month", "total"] {
+        assert!(body[field].is_u64(), "{field}: {body}");
+    }
+    let server = &body["servers"]["news.example"];
+    for field in [
+        "day",
+        "week",
+        "month",
+        "total",
+        "daily",
+        "articles_tried",
+        "articles_success",
+        "articles_failed",
+    ] {
+        assert!(!server[field].is_null(), "{field} missing from {body}");
+    }
+    // No metrics history in this app, so no window traffic is reported rather than zeroes
+    // standing in for a store that never ran.
+    assert!(server["daily"].as_object().unwrap().is_empty(), "{body}");
+    assert_eq!(server["total"], 0);
+
+    let (code, body) = send(&app, get("mode=status&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let servers = body["status"]["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 1, "{body}");
+    assert_eq!(servers[0]["servername"], "news.example");
+    assert_eq!(servers[0]["servertotalconn"], 1);
+    assert_eq!(servers[0]["serveractiveconn"], 0);
+    assert_eq!(servers[0]["serverbps"], "0");
+    assert_eq!(servers[0]["serveroptional"], 0);
+}
+
+#[tokio::test]
+async fn warnings_report_the_newest_events_first_and_clear() {
+    let (app, _db, notifier) = setup_and_notifier(&[]).await;
+    let (code, body) = send(&app, get("mode=warnings&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(body["warnings"].as_array().unwrap().is_empty(), "{body}");
+
+    notifier.emit(
+        EventKind::HealthFailed,
+        "Health check failed: the article is gone",
+        Some("file".to_owned()),
+    );
+    notifier.emit(
+        EventKind::HealthRepaired,
+        "A broken file was replaced.",
+        None,
+    );
+    let (_, body) = send(&app, get("mode=warnings&apikey=key")).await;
+    let warnings = body["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{body}");
+    assert_eq!(warnings[0]["text"], "A broken file was replaced.");
+    assert_eq!(warnings[0]["type"], "WARNING");
+    assert_eq!(
+        warnings[1]["text"],
+        "Health check failed: the article is gone"
+    );
+    assert_eq!(warnings[1]["type"], "ERROR");
+    assert!(warnings[0]["time"].as_i64().unwrap() > 0, "{body}");
+
+    let (code, body) = send(&app, get("mode=warnings&name=clear&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(body["warnings"].as_array().unwrap().is_empty(), "{body}");
+    let (_, body) = send(&app, get("mode=warnings&apikey=key")).await;
+    assert!(body["warnings"].as_array().unwrap().is_empty(), "{body}");
 }

@@ -3,7 +3,7 @@
   "info": {
     "title": "SABnzbd API",
     "version": "4.5.1",
-    "description": "The SABnzbd-compatible API at `/api` that Sonarr, Radarr and the other Arrs call. It also answers at `/sabnzbd/api`, the path under SABnzbd's default URL base, so an Arr's URL base can be empty or `/sabnzbd`. infinidysk answers the modes listed here; any other `mode` gets `400 Invalid mode`.\n\n- Every mode needs the SABnzbd API key from Settings › Download client, as `apikey` or in an `X-Api-Key` header, except `version`.\n- The optional unread cleanup key from the same page works for `addurl` and for `queue` and `history` listings only. Downloads it adds may be removed by the Remove unread downloads job, even in categories an Arr uses. It must differ from the API key.\n- Parameters come from the query string, then a form body; every mode also accepts `POST`. Names match without regard to case, and empty values count as absent.\n- Every answer is JSON, whatever `output` asks for.\n- Fields keep the meaning and units SABnzbd gives them, so `mb` is in MiB.\n\nFor scripts, the admin API's queue and history calls are easier to use than this one."
+    "description": "The SABnzbd-compatible API at `/api` that Sonarr, Radarr and the other Arrs call. It also answers at `/sabnzbd/api`, the path under SABnzbd's default URL base, so an Arr's URL base can be empty or `/sabnzbd`. infinidysk answers the modes listed here; any other `mode` gets `400 Invalid mode`.\n\n- Every mode needs the SABnzbd API key from Settings › Download client, as `apikey` or in an `X-Api-Key` header, except `version`.\n- The optional unread cleanup key from the same page works for `addurl` and for `queue` and `history` listings only. Downloads it adds may be removed by the Remove unread downloads job, even in categories an Arr uses. It must differ from the API key.\n- Parameters come from the query string, then a form body; every mode also accepts `POST`. Names match without regard to case, and empty values count as absent.\n- Every answer is JSON, whatever `output` asks for.\n- Fields keep the meaning and units SABnzbd gives them, so `mb` is in MiB.\n\nFor scripts, the admin API's queue and history calls are easier to use than this one.\n- `server_stats` takes its day, week, month and `daily` traffic from the metrics history and reports `0` for them while that history is off, never numbers it made up. Its `total` and article counts run since infinidysk started."
   },
   "tags": [
     {
@@ -21,6 +21,10 @@
     {
       "name": "History",
       "description": "Finished jobs"
+    },
+    {
+      "name": "Warnings",
+      "description": "Health, repair, import and provider events"
     }
   ],
   "security": [
@@ -1141,6 +1145,144 @@
           }
         }
       }
+    },
+    "/api?mode=server_stats": {
+      "get": {
+        "operationId": "server_stats",
+        "tags": [
+          "Information"
+        ],
+        "summary": "Bytes and articles per provider",
+        "description": "SABnzbd's download statistics. One entry per configured provider, keyed by its name. `day` is since UTC midnight, `week` the last 7 UTC days, `month` the last 30, and `daily` the days behind those windows. `total` and the article counts run since infinidysk started.",
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "server_stats"
+              ],
+              "default": "server_stats"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerStatsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Bad"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api?mode=warnings": {
+      "get": {
+        "operationId": "warnings",
+        "tags": [
+          "Warnings"
+        ],
+        "summary": "Recent health, repair and import events, newest first",
+        "description": "SABnzbd's active warnings, filled from the events the notification webhooks also receive. The list is empty when nothing went wrong.",
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "warnings"
+              ],
+              "default": "warnings"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WarningsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Bad"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api?mode=warnings&name=clear": {
+      "get": {
+        "operationId": "warnings_clear",
+        "tags": [
+          "Warnings"
+        ],
+        "summary": "Forget the warnings reported so far",
+        "description": "Answers the list, which is empty right after clearing. New events still arrive.",
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "warnings"
+              ],
+              "default": "warnings"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "clear"
+              ],
+              "default": "clear"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WarningsAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Bad"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1304,6 +1446,13 @@
               },
               "speedlimit_abs": {
                 "const": "0"
+              },
+              "servers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Server"
+                },
+                "description": "Every configured provider, with its connections and current rate."
               }
             }
           }
@@ -1567,6 +1716,166 @@
               "noofslots": {
                 "type": "integer",
                 "description": "Jobs that match, before `start` and `pageSize`."
+              }
+            }
+          }
+        }
+      },
+      "Server": {
+        "type": "object",
+        "description": "One configured provider, as SABnzbd's status lists its servers.",
+        "properties": {
+          "servername": {
+            "type": "string",
+            "description": "The provider's name from Settings › Providers."
+          },
+          "serveractive": {
+            "const": true,
+            "description": "Every configured provider is enabled."
+          },
+          "serveractiveconn": {
+            "type": "integer",
+            "description": "Connections with a request on them."
+          },
+          "servertotalconn": {
+            "type": "integer",
+            "description": "The provider's connections setting."
+          },
+          "serverconnections": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Always empty: the article on each connection is not part of this API."
+          },
+          "serverssl": {
+            "type": "boolean",
+            "description": "Whether the provider is reached over TLS."
+          },
+          "serversslinfo": {
+            "type": "null"
+          },
+          "serveripaddress": {
+            "type": "null"
+          },
+          "servercanonname": {
+            "type": "null"
+          },
+          "serverwarning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why new connections wait, while they do."
+          },
+          "servererror": {
+            "type": "string",
+            "description": "The last connect error, empty when there was none."
+          },
+          "serverpriority": {
+            "type": "integer"
+          },
+          "serveroptional": {
+            "const": 0
+          },
+          "serverbps": {
+            "type": "string",
+            "description": "The current rate in SABnzbd's notation, from the last metrics sample; `0` while the history is off."
+          }
+        }
+      },
+      "ServerStats": {
+        "type": "object",
+        "description": "One provider's download statistics.",
+        "properties": {
+          "day": {
+            "type": "integer",
+            "description": "Bytes since UTC midnight."
+          },
+          "week": {
+            "type": "integer",
+            "description": "Bytes in the last 7 UTC days."
+          },
+          "month": {
+            "type": "integer",
+            "description": "Bytes in the last 30 UTC days."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Bytes since infinidysk started."
+          },
+          "daily": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Bytes per UTC day (`YYYY-MM-DD`), the last 30 days."
+          },
+          "articles_tried": {
+            "type": "integer",
+            "description": "Articles requested since start."
+          },
+          "articles_success": {
+            "type": "integer",
+            "description": "Articles the provider delivered."
+          },
+          "articles_failed": {
+            "type": "integer",
+            "description": "The rest. SABnzbd 4 answers this where its reference lists `articles_success`, so both are sent."
+          }
+        }
+      },
+      "ServerStatsAnswer": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "integer",
+            "description": "Bytes since UTC midnight, over every provider."
+          },
+          "week": {
+            "type": "integer",
+            "description": "Bytes in the last 7 UTC days."
+          },
+          "month": {
+            "type": "integer",
+            "description": "Bytes in the last 30 UTC days."
+          },
+          "total": {
+            "type": "integer",
+            "description": "Bytes since infinidysk started."
+          },
+          "servers": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ServerStats"
+            },
+            "description": "One entry per configured provider, keyed by its name."
+          }
+        }
+      },
+      "WarningsAnswer": {
+        "type": "object",
+        "properties": {
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "description": "What happened."
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "WARNING",
+                    "ERROR"
+                  ]
+                },
+                "time": {
+                  "type": "integer",
+                  "description": "Unix seconds."
+                }
               }
             }
           }
