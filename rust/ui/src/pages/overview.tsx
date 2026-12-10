@@ -1,12 +1,12 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, Copy, Info, Star, X } from "lucide-react";
 import type { TFunction } from "i18next";
-import { type PointerEvent, type ReactNode, memo, useLayoutEffect, useRef, useState } from "react";
+import { type PointerEvent, type ReactNode, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
-import { ago, bucketTime, bytes, clock, duration, fixed, millis, num, pct, rate, seconds, share, stamp } from "../format";
+import { ago, bucketTime, bytes, clock, duration, fixed, longDuration, millis, num, pct, rate, seconds, share, stamp, utcHour } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
 import { copyText } from "../settings";
@@ -232,6 +232,7 @@ export function Overview() {
             <Windowed history={history.data} span={span} />
           )}
         </section>
+        {history.data && <IndexerStats overview={history.data} />}
         {history.data && <Reads reads={history.data.reads} />}
       </div>
     </>
@@ -918,6 +919,178 @@ export function Spark({ values, color, max, bars, className = "h-7 w-28" }: { va
       )}
     </svg>
   );
+}
+
+/** v1-fork indexer statistics: downloads per indexer over the last 30 days and hit usage in the reset window. */
+function IndexerStats({ overview: h }: { overview: History }) {
+  const { t } = useTranslation();
+  const scores = h.indexers;
+  const usage = h.indexer_api_usage;
+  if (scores.length === 0 && usage.length === 0) return null;
+  return (
+    <section aria-labelledby="indexers" className="space-y-6">
+      <h2 id="indexers" className="font-medium">
+        {t("overview.indexers.title")}
+      </h2>
+      {scores.length > 0 && <IndexerScoreboard rows={scores} />}
+      {usage.length > 0 && <IndexerApiUsage rows={usage} />}
+    </section>
+  );
+}
+
+/** Completed vs failed downloads per indexer, last 30 days (v1 indexer scoreboard). */
+function IndexerScoreboard({ rows }: { rows: Schemas["IndexerRow"][] }) {
+  const { t } = useTranslation();
+  const failed = rows.reduce((n, r) => n + r.failed, 0);
+  return (
+    <Card
+      sub
+      title={t("overview.indexers.scoreboard.title")}
+      description={t("overview.indexers.scoreboard.description")}
+      action={
+        <Link
+          to="/settings/indexers"
+          className={cn("text-xs underline underline-offset-2", failed > 0 ? "text-warning-text" : "text-muted-foreground")}
+        >
+          {failed > 0 ? t("overview.indexers.scoreboard.failed", { count: failed }) : t("overview.indexers.scoreboard.settings")}
+        </Link>
+      }
+    >
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t("overview.indexers.column.indexer")}</TableHead>
+            <TableHead className="text-right">{t("overview.indexers.column.completed")}</TableHead>
+            <TableHead className="text-right">{t("overview.indexers.column.failed")}</TableHead>
+            <TableHead className="hidden text-right sm:table-cell">{t("overview.indexers.column.success")}</TableHead>
+            <TableHead className="hidden text-right md:table-cell">{t("overview.indexers.column.bytes")}</TableHead>
+            <TableHead className="hidden text-right md:table-cell">{t("overview.indexers.column.avg_time")}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.name}>
+              <TableCell className="w-full max-w-0 font-medium">
+                <div className="truncate" title={r.name}>
+                  {r.name}
+                </div>
+              </TableCell>
+              <TableCell className="text-right tabular-nums">{num(r.completed)}</TableCell>
+              <TableCell className={cn("text-right tabular-nums", r.failed > 0 && "text-destructive")}>{num(r.failed)}</TableCell>
+              <TableCell className="hidden text-right tabular-nums sm:table-cell">{share(r.completed, r.completed + r.failed)}</TableCell>
+              <TableCell className="hidden text-right tabular-nums md:table-cell">{bytes(r.bytes_completed, true)}</TableCell>
+              <TableCell className="text-muted-foreground hidden text-right tabular-nums md:table-cell">{duration(r.avg_seconds)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Card>
+  );
+}
+
+/** Hits in the current reset window per indexer (v1 "Indexer API usage"). */
+function IndexerApiUsage({ rows }: { rows: Schemas["IndexerApiUsageRow"][] }) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <Card sub title={t("overview.indexers.usage.title")} description={t("overview.indexers.usage.description")}>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t("overview.indexers.column.indexer")}</TableHead>
+            <TableHead className="min-w-44">{t("overview.indexers.usage.column.api_hits")}</TableHead>
+            <TableHead className="min-w-44">{t("overview.indexers.usage.column.downloads")}</TableHead>
+            <TableHead className="hidden text-right sm:table-cell">{t("overview.indexers.usage.column.next_reset")}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.name}>
+              <TableCell className="w-full max-w-0 font-medium">
+                <div className="truncate" title={r.name}>
+                  {r.name}
+                </div>
+              </TableCell>
+              <TableCell className="min-w-0">
+                <UsageBar
+                  name={r.name}
+                  used={r.api_hits}
+                  limit={r.api_hit_limit}
+                  limited="overview.indexers.usage.bar.api_hits_limited"
+                  unlimited="overview.indexers.usage.bar.api_hits_unlimited"
+                />
+              </TableCell>
+              <TableCell className="min-w-0">
+                <UsageBar
+                  name={r.name}
+                  used={r.download_hits}
+                  limit={r.download_hit_limit}
+                  limited="overview.indexers.usage.bar.downloads_limited"
+                  unlimited="overview.indexers.usage.bar.downloads_unlimited"
+                />
+              </TableCell>
+              <TableCell className="text-muted-foreground hidden text-right font-mono text-xs whitespace-nowrap tabular-nums sm:table-cell">
+                {resetText(t, r.reset_at_ms, r.reset_hour_utc, now)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Card>
+  );
+}
+
+/** One indexer's hits against its limit; `limited` and `unlimited` name the bar for a screen reader. */
+// The callers pass the two names as props, which the key check cannot follow:
+// t("overview.indexers.usage.bar.api_hits_limited") t("overview.indexers.usage.bar.api_hits_unlimited")
+// t("overview.indexers.usage.bar.downloads_limited") t("overview.indexers.usage.bar.downloads_unlimited")
+function UsageBar({
+  name,
+  used,
+  limit,
+  limited,
+  unlimited,
+}: {
+  name: string;
+  used: number;
+  limit?: number | null;
+  limited: MessageKey;
+  unlimited: MessageKey;
+}) {
+  const { t } = useTranslation();
+  const capped = limit != null && limit > 0;
+  const aria = capped ? t(limited, { name, used, limit }) : t(unlimited, { name, used });
+  const filled = capped ? Math.min(100, (used / limit) * 100) : 0;
+  const tone = filled >= 100 ? "bg-destructive" : filled >= 80 ? "bg-warning" : "bg-primary";
+  return (
+    <div className="flex min-w-0 items-center gap-2.5">
+      <div className="bg-muted h-2 min-w-0 flex-1 overflow-hidden rounded-full" role="img" aria-label={aria}>
+        <div className={cn("h-full", tone)} style={{ width: `${filled}%` }} />
+      </div>
+      <span className="shrink-0 text-xs whitespace-nowrap tabular-nums">
+        {num(used)}
+        {capped ? (
+          <span className="text-muted-foreground"> / {num(limit)}</span>
+        ) : (
+          <span className="text-muted-foreground"> · {t("overview.indexers.usage.unlimited")}</span>
+        )}
+      </span>
+    </div>
+  );
+}
+
+/** "in 3.4 h (06:00 UTC)", or "in 25 min" for the rolling 24 h window. */
+function resetText(t: TFunction, resetAtMs: number, resetHourUtc: number | null | undefined, nowMs: number): string {
+  const remaining = resetAtMs - nowMs;
+  if (remaining <= 0) return t("overview.indexers.usage.reset_now");
+  const when = longDuration(remaining);
+  return resetHourUtc == null
+    ? t("overview.indexers.usage.reset_in", { when })
+    : t("overview.indexers.usage.reset_in_at", { when, hour: utcHour(resetHourUtc) });
 }
 
 type Read = Schemas["RecentRead"];

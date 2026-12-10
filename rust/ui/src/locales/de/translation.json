@@ -1408,6 +1408,43 @@
       "description": "Was beim Upgrade von C# übernommen wurde und was zurückgeblieben ist.",
       "title": "Importbericht"
     },
+    "indexers": {
+      "column": {
+        "avg_time": "Ø Dauer",
+        "bytes": "Bytes",
+        "completed": "Abgeschlossen",
+        "failed": "Fehlgeschlagen",
+        "indexer": "Indexer",
+        "success": "Erfolg"
+      },
+      "scoreboard": {
+        "description": "Abgeschlossene und fehlgeschlagene Downloads, letzte 30 Tage",
+        "failed_one": "{{count, number}} fehlgeschlagener Download — Indexer-Einstellungen prüfen",
+        "failed_other": "{{count, number}} fehlgeschlagene Downloads — Indexer-Einstellungen prüfen",
+        "settings": "Indexer-Einstellungen",
+        "title": "Downloads nach Indexer"
+      },
+      "title": "Indexer",
+      "usage": {
+        "bar": {
+          "api_hits_limited": "{{name}} API-Abfragen: {{used, number}} von {{limit, number}}",
+          "api_hits_unlimited": "{{name}} API-Abfragen: {{used, number}}, unbegrenzt",
+          "downloads_limited": "{{name}} Downloads: {{used, number}} von {{limit, number}}",
+          "downloads_unlimited": "{{name}} Downloads: {{used, number}}, unbegrenzt"
+        },
+        "column": {
+          "api_hits": "API-Abfragen",
+          "downloads": "Downloads",
+          "next_reset": "Nächste Zurücksetzung"
+        },
+        "description": "Abfragen pro Indexer seit der letzten Zurücksetzung",
+        "reset_in": "in {{when}}",
+        "reset_in_at": "in {{when}} ({{hour}} UTC)",
+        "reset_now": "jetzt",
+        "title": "Indexer-API-Nutzung",
+        "unlimited": "unbegrenzt"
+      }
+    },
     "now": {
       "active_reads": "Aktive Lesevorgänge",
       "article_cap": "von max. {{size}}",

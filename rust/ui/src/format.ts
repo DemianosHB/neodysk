@@ -202,6 +202,11 @@ export function wallClock(local: string, weekday = false): string {
   return when(Date.parse(`${local}Z`), { weekday: weekday ? "short" : undefined, hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
 }
 
+/** A UTC hour of day ("06:00"), for a time of day the server schedules by hour. */
+export function utcHour(hour: number): string {
+  return when(Date.UTC(2000, 0, 1, hour), { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
+}
+
 /** The start of a chart bucket of `bucketMs`: "Oct 23, 03:00 PM", the date for a day, "Week of …" for longer. */
 export function bucketTime(ts: number, bucketMs: number): string {
   const start = bucketMs >= 86_400_000 ? date(ts) : when(ts, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });

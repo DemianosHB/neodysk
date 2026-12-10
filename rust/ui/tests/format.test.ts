@@ -121,6 +121,15 @@ test("English: dates and times", () => {
   assert.equal(f.ago(Date.now() - 2 * DAY), "2 days ago");
 });
 
+test("a UTC hour of day keeps the 24-hour clock", () => {
+  f.setLocale("en-US", "en");
+  assert.equal(f.utcHour(0), "00:00");
+  assert.equal(f.utcHour(6), "06:00");
+  assert.equal(f.utcHour(23), "23:00");
+  f.setLocale("de-DE", "de-DE");
+  assert.equal(f.utcHour(6), "06:00");
+});
+
 test("typed numbers accept what the page shows", () => {
   f.setLocale("en-US", "en");
   assert.equal(f.typedNumber("1.5"), 1.5);

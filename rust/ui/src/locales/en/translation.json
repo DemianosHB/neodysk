@@ -1384,6 +1384,43 @@
       "description": "What the upgrade from C# carried over and what it left behind.",
       "title": "Import report"
     },
+    "indexers": {
+      "column": {
+        "avg_time": "Avg time",
+        "bytes": "Bytes",
+        "completed": "Completed",
+        "failed": "Failed",
+        "indexer": "Indexer",
+        "success": "Success"
+      },
+      "scoreboard": {
+        "description": "Completed vs failed downloads, last 30 days",
+        "failed_one": "{{count, number}} failed download — review indexer settings",
+        "failed_other": "{{count, number}} failed downloads — review indexer settings",
+        "settings": "Indexer settings",
+        "title": "Downloads by indexer"
+      },
+      "title": "Indexers",
+      "usage": {
+        "bar": {
+          "api_hits_limited": "{{name}} API hits: {{used, number}} of {{limit, number}}",
+          "api_hits_unlimited": "{{name}} API hits: {{used, number}}, unlimited",
+          "downloads_limited": "{{name}} downloads: {{used, number}} of {{limit, number}}",
+          "downloads_unlimited": "{{name}} downloads: {{used, number}}, unlimited"
+        },
+        "column": {
+          "api_hits": "API hits",
+          "downloads": "Downloads",
+          "next_reset": "Next reset"
+        },
+        "description": "Hits in the current reset window per indexer",
+        "reset_in": "in {{when}}",
+        "reset_in_at": "in {{when}} ({{hour}} UTC)",
+        "reset_now": "now",
+        "title": "Indexer API usage",
+        "unlimited": "unlimited"
+      }
+    },
     "now": {
       "active_reads": "Active reads",
       "article_cap": "of {{size}} cap",

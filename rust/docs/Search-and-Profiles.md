@@ -8,6 +8,8 @@ An indexer is a search engine for Usenet (Newznab protocol). Manage them under *
 
 **Prowlarr** can manage them for you: under **Settings → Extras → Prowlarr**, neodysk pulls indexers and profiles from a Prowlarr instance (`/api/prowlarr-sync`, also triggered from the UI). The hosts of every enabled indexer are always allowed for NZB fetches (see [Configuration](Configuration) → NZB fetch allowlist).
 
+How the indexers are doing shows on the **Overview**: *Downloads by indexer* lists completed and failed downloads with the success rate, bytes and average time of the last 30 days, and *Indexer API usage* counts searches and downloads against each indexer's limits and names the next reset.
+
 ## Search profiles
 
 A **search profile** is your rule set for search: which indexers to ask, what quality and languages to prefer, and what to exclude. Manage profiles under **Settings → Extras → Profiles**. Each profile has:
