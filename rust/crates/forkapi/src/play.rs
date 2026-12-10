@@ -2856,7 +2856,13 @@ async fn pick_stream_meta(
     deadline: Instant,
     total_ct: &CancellationToken,
 ) -> Option<(FileMeta, String)> {
-    if let Some(file) = pick_stream_file(doc) {
+    let plain = pick_stream_file(doc);
+    // A small video next to an archive is the packed release's sample, not the release:
+    // inspect the archive and let the bigger of the two play.
+    let packed_sample = plain.is_some_and(|file| {
+        packed_release(doc) && small_part_of(file.bytes(), nzb_declared_bytes(doc))
+    });
+    if let Some(file) = plain.filter(|_| !packed_sample) {
         let name = file.name().to_owned();
         debug!(
             url = %redact::credentials(&pv.candidate.nzb_url),
@@ -2988,6 +2994,18 @@ async fn pick_stream_meta(
         );
         return None;
     };
+    // The plain file that made this inspection worth running still wins when it is the
+    // bigger one: the archive held extras, not the release.
+    if let Some(file) = plain.filter(|file| file.bytes() >= best.meta.size()) {
+        let name = file.name().to_owned();
+        debug!(
+            url = %redact::credentials(&pv.candidate.nzb_url),
+            file = %name,
+            bytes = file.bytes(),
+            "play direct stream: the plain video is the release; streaming it instead of the archive member"
+        );
+        return Some((nzb_file_meta(file), name));
+    }
     debug!(
         url = %redact::credentials(&pv.candidate.nzb_url),
         member = %name,
@@ -3029,13 +3047,45 @@ fn nzb_file_meta(file: &nzb::File) -> FileMeta {
     })
 }
 
-/// The file to stream from an NZB: the largest video-named file, skipping PAR2 sets.
-/// `None` when there is none, so archive-packed releases go to archive inspection.
+/// The file to stream from an NZB: the largest video-named file, skipping PAR2 sets and a
+/// sample of a bigger video in the same NZB. `None` when there is none, so archive-packed
+/// releases go to archive inspection.
+///
+/// The library selection has these filters already ([`is_probably_decoy`],
+/// [`is_sample_file`], [`select_best_video`]); direct play picked by size alone, so a
+/// sample next to the episode could win. A release that holds nothing but a sample still
+/// plays it: the queue path would deliver the same file.
 pub fn pick_stream_file(doc: &nzb::Nzb) -> Option<&nzb::File> {
-    doc.files
+    let videos: Vec<&nzb::File> = doc
+        .files
         .iter()
         .filter(|f| !f.segments.is_empty() && !is_par2_file(f) && is_video_file(f.name()))
+        .collect();
+    let largest = videos.iter().map(|f| f.bytes()).max()?;
+    videos
+        .iter()
+        .copied()
+        .filter(|f| !is_probably_decoy(f.name()) && !is_sample_file(f.name(), f.bytes(), largest))
         .max_by_key(|f| f.bytes())
+        .or_else(|| videos.iter().copied().max_by_key(|f| f.bytes()))
+}
+
+/// Whether an NZB carries an archive set (RAR, 7z, zip or a raw split), so the release's
+/// video may be packed rather than posted as a file of its own.
+fn packed_release(doc: &nzb::Nzb) -> bool {
+    doc.files.iter().any(|f| {
+        !matches!(
+            infinidysk_queue::names::classify(f.name()),
+            infinidysk_queue::names::Kind::Plain | infinidysk_queue::names::Kind::Par2
+        )
+    })
+}
+
+/// Whether `size` is at most a fifth of `declared`: the ratio the library treats as a
+/// sample next to the release (`is_sample_file`), here for a packed release whose only
+/// video file is the sample the packer left outside the archive.
+fn small_part_of(size: u64, declared: u64) -> bool {
+    size > 0 && declared > 0 && size.saturating_mul(5) < declared
 }
 
 /// The streamed video file of a cached NZB: where it sits, what it is called, and whether
@@ -3671,6 +3721,78 @@ mod tests {
     use super::*;
     use infinidysk_core::{ByteRange, FilePart, ItemId, MultipartFile};
     use infinidysk_profiles::cache::Candidate;
+
+    /// An NZB of `(name, bytes)` files, in articles of at most 700 kB.
+    fn nzb_of(files: &[(&str, u64)]) -> nzb::Nzb {
+        use std::fmt::Write as _;
+        const ARTICLE: u64 = 700_000;
+        let mut body = String::new();
+        for (name, bytes) in files {
+            let count = bytes.div_ceil(ARTICLE);
+            write!(
+                body,
+                r#"<file subject="{name} yEnc (1/{count})"><groups><group>alt.binaries.test</group></groups><segments>"#
+            )
+            .unwrap();
+            for number in 1..=count {
+                let size = ARTICLE.min(bytes.saturating_sub((number - 1) * ARTICLE));
+                write!(
+                    body,
+                    r#"<segment bytes="{size}" number="{number}">{name}.{number}@test</segment>"#
+                )
+                .unwrap();
+            }
+            body.push_str("</segments></file>");
+        }
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"><head><meta type="title">release</meta></head>{body}</nzb>"#
+        );
+        nzb::parse(xml.as_bytes()).expect("the test NZB parses")
+    }
+
+    #[test]
+    fn a_sample_next_to_the_episode_is_not_streamed() {
+        let doc = nzb_of(&[
+            ("a.episode.1080p.mkv", 7_000_000),
+            ("a.episode.1080p-sample.mkv", 400_000),
+            ("a.episode.1080p.nfo", 2_000),
+            ("a.episode.1080p.vol00+01.par2", 900_000),
+        ]);
+        assert_eq!(
+            pick_stream_file(&doc).map(nzb::File::name),
+            Some("a.episode.1080p.mkv")
+        );
+    }
+
+    #[test]
+    fn a_release_that_is_only_a_sample_still_plays() {
+        let doc = nzb_of(&[
+            ("a.episode-sample.mkv", 400_000),
+            ("a.episode-sample.nfo", 2_000),
+            ("a.episode-sample.par2", 100_000),
+        ]);
+        assert_eq!(
+            pick_stream_file(&doc).map(nzb::File::name),
+            Some("a.episode-sample.mkv")
+        );
+    }
+
+    #[test]
+    fn a_small_video_next_to_an_archive_counts_as_that_release_s_sample() {
+        let packed = nzb_of(&[
+            ("a.episode-sample.mkv", 400_000),
+            ("a.episode.part01.rar", 9_000_000),
+        ]);
+        assert!(packed_release(&packed));
+        assert!(small_part_of(400_000, nzb_declared_bytes(&packed)));
+
+        let plainly = nzb_of(&[
+            ("a.episode.mkv", 7_000_000),
+            ("a.episode.vol00+01.par2", 900_000),
+        ]);
+        assert!(!packed_release(&plainly));
+        assert!(!small_part_of(7_000_000, nzb_declared_bytes(&plainly)));
+    }
 
     #[test]
     fn direct_play_resolves_the_archive_password_like_the_import_path() {

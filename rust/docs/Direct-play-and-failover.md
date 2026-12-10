@@ -6,6 +6,9 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 
 - The play route serves the verified winning candidate directly from your providers, with `Range` support (`206` with an exact `Content-Range`, and `416` past the end).
 - **Stall failover:** a stalled read swaps the running stream to the next candidate of the content group mid-stream; a swapped-to release that stalls too fails over again — one hop per stall, for as long as the stream runs. `play.total_budget_seconds` (default 30) bounds the click's resolution work, not the watch: a stream that plays for an hour is watched for an hour.
+- The video inside a release is chosen the way the library chooses it: a sample next to the
+  episode does not become the stream, and when an NZB holds both a small video and the packed
+  release, the archive's member plays when it is the bigger one.
 - Archive-packed releases get their RAR/7z headers inspected on the fly. The inspection cap is `play.archive_inspect_timeout_seconds` (default 20, clamp 5–600) plus `play.archive_inspect_timeout_seconds_per_gb` (default 2, clamp 0–60) per declared GB, never outliving `play.total_budget_seconds`.
 - An encrypted archive is opened with the same password resolution the queue import uses: the `{{password}}` in the candidate's NZB file name wins, then the NZB's own `<meta type="password">`. A password the inspection validates means the stream starts instead of falling back; with no password anywhere the members stay hidden and the click falls back.
 - An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate-negative-cache-ttl-minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
