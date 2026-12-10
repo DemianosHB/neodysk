@@ -166,9 +166,11 @@ async fn a_wanted_item_round_trips_by_key_and_the_key_is_unique() {
         Some(vec![1, 2, 3])
     );
     assert_eq!(db.wanted_by_key("missing").await.unwrap(), None);
+    let mut duplicate = row.clone();
+    duplicate.id = Uuid::new_v4();
     assert!(
-        db.insert_wanted(&row).await.is_err(),
-        "the unique key index refuses a second row"
+        db.insert_wanted(&duplicate).await.is_err(),
+        "the unique key index refuses a second row with a fresh id"
     );
 }
 
@@ -181,6 +183,9 @@ async fn batch_lookups_and_deletes_chunk_at_four_hundred_rows() {
     for row in &rows {
         db.insert_wanted(row).await.unwrap();
     }
+
+    let survivor = wanted("survivor", STATE_READY, 999);
+    db.insert_wanted(&survivor).await.unwrap();
 
     let keys: Vec<String> = rows.iter().map(|r| r.key.clone()).collect();
     assert_eq!(db.wanted_by_keys(&keys).await.unwrap().len(), 401);
@@ -200,6 +205,11 @@ async fn batch_lookups_and_deletes_chunk_at_four_hundred_rows() {
     let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     assert_eq!(db.delete_wanted_by_ids(&ids).await.unwrap(), 401);
     assert_eq!(db.wanted_by_key("k0").await.unwrap(), None);
+    assert_eq!(
+        db.wanted_by_key("survivor").await.unwrap(),
+        Some(survivor),
+        "only the requested ids go, in both chunks"
+    );
 }
 
 #[tokio::test]
