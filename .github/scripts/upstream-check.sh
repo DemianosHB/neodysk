@@ -5,18 +5,35 @@
 # What it does, per run:
 #   1. Reads every issue carrying the `upstream` label and collects the upstream
 #      commit SHAs they reference (full and short form). The newest of those SHAs
-#      on upstream `main` is the base: everything newer on `main` is a candidate.
-#      If no issue exists yet, the base falls back to the upstream SHA vendored
-#      into this fork (rust/PORTING.md), then to a lookback window.
-#   2. Lists upstream `main` commits and keeps the ones newer than the base whose
-#      conventional-commit type is in --types (default: feat and fix).
-#   3. For each candidate it fetches the touched files and maps them onto this
+#      on upstream `main` is the base. If no issue exists yet, the base falls back
+#      to the upstream SHA vendored into this fork (rust/PORTING.md), then to now.
+#   2. Lists upstream `main` commits and keeps the ones inside the re-check window:
+#      everything since the base minus --lookback-days (default 14). The window
+#      reaches back below the base on purpose. The base only advances through
+#      *filed* issues, so a commit that was skipped (ignored commit type, or the
+#      --max-issues cap, or an issue edit that moved the base past it) would
+#      otherwise never be looked at again -- upstream #2148 was lost that way.
+#      Re-checking below the base is idempotent: filed commits are tracked by
+#      their issue and skipped, so widening the window only picks up what was lost.
+#   3. Keeps candidates whose conventional-commit type is in --types (default:
+#      feat, fix, perf) or that are a dependency bump (`chore(deps)`, `build(deps)`,
+#      `chore(deps-dev)`, ...): upstream files those as `fix(deps)` and
+#      `chore(deps)` alike, so both have to reach an issue. `chore(ci)`, release
+#      chores, docs and test-only commits stay ignored.
+#      The type is not the whole story: upstream also ships real behaviour behind
+#      `chore` (`chore(stream): read files made of several encrypted archive
+#      pieces` #2068, `chore(api): download, check and unpack a signed release`
+#      #2086). A commit of an ignored type whose diff *nets* --substantive-net
+#      code lines (default 500) is therefore treated as a candidate too. Net, not
+#      churn, is the discriminator: a module split or a translation extraction
+#      moves lines around and nets ~0, a behavioural change nets a lot of new code.
+#   4. For each candidate it fetches the touched files and maps them onto this
 #      fork: `rust/<path>` when the file exists here, else the existing fork area
 #      (`rust/<dir>`) for new upstream files. Commits touching no fork file and no
 #      fork area (upstream-only CI/helm/docs-only changes) are not applicable and
 #      get no issue. Commits whose PR/SHA already appears in this fork's git
 #      history were ported already and get no issue either.
-#   4. Every remaining candidate becomes one issue labeled `upstream`, titled
+#   5. Every remaining candidate becomes one issue labeled `upstream`, titled
 #      `[rust] upstream: <subject>`, in the same format as the manually filed
 #      candidates (#109-#135): PR link, commit SHA, subject, affected fork files,
 #      the bulk tracking issue, the `git apply` path-rewrite recipe and a
@@ -27,8 +44,8 @@
 # re-run never duplicates: the base is derived from them again.
 #
 # Usage: upstream-check.sh [--repo owner/repo] [--upstream owner/repo] [--branch main]
-#          [--label upstream] [--types "feat fix"] [--max-issues 10] [--lookback-days 14]
-#          [--dry-run]
+#          [--label upstream] [--types "feat fix perf"] [--dep-scopes "deps"]
+#          [--substantive-net 500] [--max-issues 10] [--lookback-days 14] [--dry-run]
 # Environment: GH_TOKEN (required, used by gh), DRY_RUN=true (same as --dry-run),
 #          GITHUB_REPOSITORY (default fork repo), GITHUB_STEP_SUMMARY (run summary),
 #          UPSTREAM_CHECK_ROOT (defaults to the repo root of this script; tests
@@ -42,7 +59,15 @@ repo="${GITHUB_REPOSITORY:-DemianosHB/neodysk}"
 upstream="infinidysk/infinidysk"
 branch="main"
 label="upstream"
-types="feat fix"
+types="feat fix perf"
+# Scopes that mark a `chore`/`build` commit as a dependency bump worth an issue.
+dep_scopes="deps"
+# Net added code lines that make a commit of an otherwise ignored type substantive.
+substantive_net=500
+# Extensions counted as code, and generated files that must not count (a lockfile
+# bump would otherwise look like a feature).
+code_extensions=".rs .ts .tsx .js .jsx .sql .py .cs .toml .sh"
+generated_suffixes="Cargo.lock package-lock.json pnpm-lock.yaml yarn.lock .snap"
 max_issues=10
 lookback_days=14
 max_list="${UPSTREAM_CHECK_MAX_LIST:-500}"
@@ -53,6 +78,14 @@ type_of() {
   local subject="$1" re='^([a-z]+)(\([^)]*\))?(!)?:'
   if [[ "$subject" =~ $re ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
+  fi
+}
+
+# Conventional-commit scope of a subject line, or empty when it has none.
+scope_of() {
+  local subject="$1" re='^[a-z]+([!]?)\(([^)]*)\)'
+  if [[ "$subject" =~ $re ]]; then
+    printf '%s' "${BASH_REMATCH[2]}"
   fi
 }
 
@@ -126,13 +159,16 @@ porting_base() {
 
 # True (0) when this fork's git history already references the upstream PR or SHA
 # (port commits cite "upstream #1234" or the upstream SHA in their message).
+# `--max-count=1` instead of `| head -n 1`: under `pipefail` the SIGPIPE that head
+# causes turns a *matching* git log into a failed pipeline, so a ported commit
+# looked unported and was filed again.
 already_ported() {
   local sha="$1" pr="$2" short
   short="${sha:0:10}"
   if [[ -n "$pr" ]]; then
-    git log --format='%s' -i --grep="#$pr" --grep="$short" 2>/dev/null | head -n 1 | grep -q . && return 0
+    git log --format='%s' --max-count=1 -i --grep="#$pr" --grep="$short" 2>/dev/null | grep -q . && return 0
   else
-    git log --format='%s' --grep="$short" 2>/dev/null | head -n 1 | grep -q . && return 0
+    git log --format='%s' --max-count=1 --grep="$short" 2>/dev/null | grep -q . && return 0
   fi
   return 1
 }
@@ -189,6 +225,72 @@ type_allowed() {
   return 1
 }
 
+# True (0) when a commit of an otherwise ignored type is a dependency bump: a
+# `chore`/`build` commit whose scope is one of --dep-scopes or a variant of it
+# (`deps`, `deps-dev`, ...). Upstream files dependency bumps as `fix(deps)` and
+# `chore(deps)` alike, so the type filter alone loses half of them.
+is_dep_bump() {
+  local t="$1" scope="$2" allowed
+  [[ "$t" == "chore" || "$t" == "build" ]] || return 1
+  for allowed in $dep_scopes; do
+    if [[ "$scope" == "$allowed" || "$scope" == "$allowed-"* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Per-file additions/deletions of one upstream commit, cached in $tmp as
+# filename<TAB>additions<TAB>deletions. Returns non-zero when the API call fails.
+commit_files() {
+  local sha="$1" cache="$tmp/files-$1.tsv"
+  if [[ ! -s "$cache" ]]; then
+    if ! gh api "repos/$upstream/commits/$sha" \
+      --jq '.files[] | [.filename, (.additions // 0), (.deletions // 0)] | @tsv' > "$cache"; then
+      rm -f "$cache"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+# Net added code lines of a commit: additions minus deletions over code files,
+# ignoring lockfiles and generated files. A module split or a translation
+# extraction only moves lines around and nets ~0; real behaviour nets real code.
+net_code_lines() {
+  local sha="$1" cache="$tmp/files-$1.tsv" name add del ext suffix skip code=0
+  [[ -s "$cache" ]] || return 1
+  while IFS=$'\t' read -r name add del; do
+    [[ -n "$name" ]] || continue
+    skip="false"
+    for suffix in $generated_suffixes; do
+      if [[ "$name" == *"$suffix" ]]; then
+        skip="true"
+        break
+      fi
+    done
+    if [[ "$skip" == "true" ]]; then continue; fi
+    for ext in $code_extensions; do
+      if [[ "$name" == *"$ext" ]]; then
+        code=$((code + add - del))
+        break
+      fi
+    done
+  done < "$cache"
+  printf '%s' "$code"
+}
+
+# True (0) when a commit of an otherwise ignored type is substantive: it nets at
+# least --substantive-net code lines, so it changes behaviour instead of moving
+# code around (see the "chore" cases in the header comment).
+is_substantive() {
+  local sha="$1" net
+  commit_files "$sha" || return 1
+  net="$(net_code_lines "$sha")" || return 1
+  [[ -n "$net" ]] || return 1
+  (( net >= substantive_net ))
+}
+
 summary() {
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"
@@ -222,8 +324,9 @@ issue_body() {
 }
 
 main() {
-  local base="" base_date="" since="" t sha date subject pr short type
+  local base="" base_date="" window_start="" sha date subject pr short type scope
   local candidates=0 created=0 skipped_ported=0 skipped_na=0 skipped_ignored=0 overflow=0
+  local rechecked=0 substantial=0
   local created_refs=""
 
   ensure_label
@@ -240,9 +343,15 @@ main() {
       base_date="$(grep -F "$base" "$tmp/commits.tsv" | head -n 1 | cut -f2)"
       log "base: vendored upstream SHA $base ($base_date) from rust/PORTING.md"
     else
-      since="$(jq -rn --argjson d "$lookback_days" '(now - $d * 86400) | todate')"
-      log "base: no tracked or vendored SHA found, using lookback since $since"
+      log "base: no tracked or vendored SHA found"
     fi
+    if [[ -n "$base_date" ]]; then
+      window_start="$(jq -rn --arg d "$base_date" --argjson n "$lookback_days" \
+        '($d | fromdateiso8601) - ($n * 86400) | todate')"
+    else
+      window_start="$(jq -rn --argjson n "$lookback_days" '(now - $n * 86400) | todate')"
+    fi
+    log "window: commits since $window_start (base minus --lookback-days $lookback_days)"
   else
     log "no upstream commits visible on $upstream@$branch; nothing to do"
     summary "upstream-check: no upstream commits visible on $upstream@$branch"
@@ -251,19 +360,34 @@ main() {
 
   bulk="$(find_bulk_issue || true)"
 
-  # Candidates: newer than the base (or inside the lookback window), allowed type,
-  # not a merge commit, not already referenced by a tracked issue. Oldest first.
+  # Candidates: inside the re-check window, allowed type (or a dependency bump, or
+  # substantive despite an ignored type), not a merge commit, not already ported and
+  # not referenced by a tracked issue. Oldest first. The window reaches back below
+  # the base on purpose -- a commit that was skipped for its type, or that a run
+  # dropped past --max-issues, is re-offered here instead of being lost the moment a
+  # newer commit moves the base past it.
   : > "$tmp/candidates.tsv"
   while IFS=$'\t' read -r sha date subject; do
-    if [[ -n "$base_date" && "$date" < "$base_date" ]]; then continue; fi
-    if [[ -z "$base_date" && -n "$since" && "$date" < "$since" ]]; then continue; fi
-    type="$(type_of "$subject")"
-    if [[ -z "$type" ]] || ! type_allowed "$type"; then
-      skipped_ignored=$((skipped_ignored + 1))
-      continue
-    fi
+    if [[ -n "$window_start" && "$date" < "$window_start" ]]; then continue; fi
     if grep -qF "$sha" "$tmp/tracked-full.txt" || grep -qE "^${sha:0:8}$" "$tmp/tracked-short.txt"; then
       continue
+    fi
+    pr="$(pr_number_of "$subject")"
+    short="${sha:0:10}"
+    if already_ported "$sha" "$pr"; then
+      skipped_ported=$((skipped_ported + 1))
+      log "skip (already ported): $short $subject"
+      continue
+    fi
+    type="$(type_of "$subject")"
+    scope="$(scope_of "$subject")"
+    if [[ -z "$type" ]] || { ! type_allowed "$type" && ! is_dep_bump "$type" "$scope"; }; then
+      if [[ -z "$type" ]] || ! is_substantive "$sha"; then
+        skipped_ignored=$((skipped_ignored + 1))
+        continue
+      fi
+      substantial=$((substantial + 1))
+      log "substantive (ignored type $type, $(net_code_lines "$sha") net code lines): $short $subject"
     fi
     printf '%s\t%s\t%s\n' "$sha" "$date" "$subject" >> "$tmp/candidates.tsv"
   done < "$tmp/commits.tsv"
@@ -271,6 +395,9 @@ main() {
 
   while IFS=$'\t' read -r sha date subject; do
     candidates=$((candidates + 1))
+    if [[ -n "$base_date" && "$date" < "$base_date" ]]; then
+      rechecked=$((rechecked + 1))
+    fi
     if (( candidates > max_issues )); then
       overflow=$((overflow + 1))
       continue
@@ -282,17 +409,12 @@ main() {
     else
       pr_link="none (pushed directly to $branch)"
     fi
-    if already_ported "$sha" "$pr"; then
-      skipped_ported=$((skipped_ported + 1))
-      log "skip (already ported): $short $subject"
-      continue
-    fi
 
-    if ! gh api "repos/$upstream/commits/$sha" --jq '.files[].filename' > "$tmp/files.txt"; then
+    if ! commit_files "$sha"; then
       log "warning: fetching files of $short failed; leaving it for the next run"
       continue
     fi
-    map_files < "$tmp/files.txt" > "$tmp/mapped.tsv"
+    cut -f1 "$tmp/files-$sha.tsv" | map_files > "$tmp/mapped.tsv"
 
     local counterparts areas misses files_line note day
     counterparts="$(awk -F'\t' '$1 == "counterpart" { printf "`%s`, ", $2 }' "$tmp/mapped.tsv" | sed 's/, $//')"
@@ -339,17 +461,24 @@ main() {
     log "commented on bulk tracking issue #$bulk"
   fi
 
+  local dry_note=""
+  if [[ "$dry_run" == "true" ]]; then
+    dry_note=" (DRY-RUN, nothing created)"
+  fi
+
   summary "## Upstream check ($upstream@$branch)" \
-    "- candidates (feat/fix newer than base): $candidates" \
-    "- issues filed: $created${dry_run:+ (DRY-RUN, nothing created)}" \
+    "- candidates (allowed type, inside the re-check window): $candidates" \
+    "- re-checked below the base (--lookback-days $lookback_days): $rechecked" \
+    "- issues filed: $created$dry_note" \
     "- skipped, already ported in this fork: $skipped_ported" \
     "- skipped, no fork counterpart: $skipped_na" \
+    "- substantive commits behind an ignored type (>= $substantive_net net code lines): $substantial" \
     "- ignored (other commit types): $skipped_ignored" \
     "- beyond --max-issues $max_issues: $overflow"
   if [[ -n "$created_refs" ]]; then
     summary "### Filed" "$created_refs"
   fi
-  log "done: $candidates candidate(s), $created issue(s)${dry_run:+ (DRY-RUN)}, $skipped_ported already ported, $skipped_na not applicable, $overflow beyond cap"
+  log "done: $candidates candidate(s), $created issue(s)$dry_note, $rechecked re-checked below base, $substantial substantive, $skipped_ported already ported, $skipped_na not applicable, $overflow beyond cap"
 }
 
 # The entry point runs only when the script is executed directly; sourcing it
@@ -362,6 +491,8 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
       --branch) branch="${2:?--branch needs a value}"; shift 2 ;;
       --label) label="${2:?--label needs a value}"; shift 2 ;;
       --types) types="${2:?--types needs a value}"; shift 2 ;;
+      --dep-scopes) dep_scopes="${2:?--dep-scopes needs a value}"; shift 2 ;;
+      --substantive-net) substantive_net="${2:?--substantive-net needs a value}"; shift 2 ;;
       --max-issues) max_issues="${2:?--max-issues needs a value}"; shift 2 ;;
       --lookback-days) lookback_days="${2:?--lookback-days needs a value}"; shift 2 ;;
       --dry-run) dry_run="true"; shift ;;
