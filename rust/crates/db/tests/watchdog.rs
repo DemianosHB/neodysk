@@ -90,7 +90,22 @@ async fn entries_are_listed_latest_first_and_the_limit_is_clamped() {
     assert!(!all[0].is_winner);
 
     assert_eq!(db.watchdog_list(0).await.unwrap().len(), 1);
-    assert_eq!(db.watchdog_list(10_000).await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn the_listing_stops_at_five_thousand_entries() {
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    for at in 1..=5_001 {
+        db.watchdog_record(&entry(at)).await.unwrap();
+    }
+
+    let listed = db.watchdog_list(10_000).await.unwrap();
+    assert_eq!(listed.len(), 5_000, "the upper clamp holds above 5000 rows");
+    assert_eq!(listed[0].attempted_at, 5_001, "newest first");
+    assert_eq!(
+        listed[4_999].attempted_at, 2,
+        "the two oldest rows fall away"
+    );
 }
 
 #[tokio::test]
@@ -108,13 +123,35 @@ async fn clearing_removes_every_entry_and_reports_how_many() {
 async fn purging_drops_the_aged_entries_then_caps_what_is_left() {
     let db = Db::connect("sqlite::memory:").await.unwrap();
     let now = now_ms();
-    db.watchdog_record(&entry(now - 600_000)).await.unwrap();
-    db.watchdog_record(&entry(now)).await.unwrap();
-    db.watchdog_record(&entry(now)).await.unwrap();
+    let aged = db.watchdog_record(&entry(now - 600_000)).await.unwrap();
+    let older = db.watchdog_record(&entry(now)).await.unwrap();
+    let newest = db.watchdog_record(&entry(now)).await.unwrap();
+    assert!(aged < older && older < newest);
 
     assert_eq!(db.watchdog_purge(300_000, 100).await.unwrap(), 1);
-    assert_eq!(db.watchdog_list(10).await.unwrap().len(), 2);
+    let left: Vec<i64> = db
+        .watchdog_list(10)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(
+        left,
+        [newest, older],
+        "the aged row went and both current rows stayed, newest id first"
+    );
+    assert!(!left.contains(&aged), "the aged row is the one that went");
 
     assert_eq!(db.watchdog_purge(3_600_000, 1).await.unwrap(), 1);
-    assert_eq!(db.watchdog_list(10).await.unwrap().len(), 1);
+    assert_eq!(
+        db.watchdog_list(10)
+            .await
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        [newest],
+        "the cap keeps the newest row, tie-broken by id"
+    );
 }
