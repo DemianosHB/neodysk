@@ -18,9 +18,13 @@ Behavior that stays identical across the move: the SABnzbd API (`/api?mode=…`)
 
 ## Coming from altmount
 
-A stopped altmount install can be surveyed before anything is migrated: point
-`import-report` at altmount's config folder as mounted here and it prints what an import
-would carry over, without changing anything in that folder or in your install.
+Two steps: look first, then import. Both read the stopped altmount install and never write to
+it.
+
+### 1. Look
+
+`import-report` prints what an import would carry over, without changing anything in the
+altmount folder or in your install.
 
 ```sh
 infinidysk import-report --from altmount /path/to/altmount/config [--seen-as /config]
@@ -34,7 +38,44 @@ id, top-level folders that collide with neodysk's root folders, and the queue, h
 health rows found in the stopped database. Categories altmount could stream but cannot be
 migrated as they are — rclone crypt, AES-encrypted or nested archive members, header
 encryption, multi-clip disc images and recorded holes — are listed with their reason instead
-of being guessed at. This phase only reports; the migration itself follows later.
+of being guessed at.
+
+### 2. Import
+
+The import runs once at startup and needs a **fresh** `/config`: stop altmount, keep its folder
+mounted read-only, and start neodysk with
+
+```sh
+INFINIDYSK_IMPORT_FROM=altmount:/path/to/altmount/config
+# optional, when altmount saw its config folder at another path than /config:
+INFINIDYSK_IMPORT_SEEN_AS=/altmount-config
+# optional, when altmount's staged queue folder is mounted somewhere here:
+INFINIDYSK_IMPORT_QUEUE_DIR=/path/to/.altmount-queue
+```
+
+What carries over: the metadata tree as real files with altmount's ids, NZBs regenerated from
+the `.nzbz` stores, history and its download folders, pending queue jobs, providers with their
+monthly quotas and used bytes, the Arr instances (Readarr is dropped: use Chaptarr), SAB
+categories, WebDAV credentials, the mount path, the library folder and the health settings.
+Files altmount never recorded decoded sizes for need article headers to learn them: one head
+article per segment run, plus a trailing article per run when the metadata came from a
+pre-store altmount (up to five fetches per run). Everything else imports without contacting a
+provider. Notes for what could not be carried over land on the System page with the import
+report.
+
+The import also records what a later rewrite needs: `legacy_paths` maps each altmount path to
+the imported file, and `upgrade.altmount_paths` / `upgrade.altmount_strm` hold altmount's mount
+path, STRM origin and the hashes of its admin API keys. **Nothing serves altmount's old paths
+or its `/api/files/stream` endpoint yet**, so symlinks and STRM files left over from altmount do
+not resolve until that rewrite lands; re-create those links from the imported files in the
+meantime. Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover variable is
+only logged.
+
+An interrupted import resumes: start again with the same variable and the same altmount folder
+(moved or remounted is fine; another installation is refused). Files already written are
+skipped. A provider or folder that is unreachable pauses the import and names what to fix
+instead of marking it done. altmount on PostgreSQL is not supported yet, and neither is
+altmount's `NONE` import strategy.
 
 ## After the move
 

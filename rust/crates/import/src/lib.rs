@@ -6,9 +6,11 @@ mod apply;
 mod csharp;
 pub mod legacy_repairs;
 mod memorypack;
+pub mod model;
 mod password;
 pub mod postgres;
 mod settings;
+pub mod writer;
 
 use std::fmt;
 use std::fs::File;
@@ -25,10 +27,19 @@ use sqlx::SqliteConnection;
 use sqlx::sqlite::SqliteConnectOptions;
 use uuid::Uuid;
 
-pub use crate::apply::{Imported, Progress, Stage, apply, apply_with_progress, fill_handoff_jobs};
+pub use crate::apply::{apply, apply_with_progress, fill_handoff_jobs};
 use crate::csharp::{LongRange, decode};
+pub use crate::model::{ArrInstance, ArrKind, Provider, ProviderKind};
 pub use crate::password::{is_legacy, legacy_hash, verify_legacy};
-pub use crate::settings::{ArrInstance, ArrKind, Config, Provider, ProviderKind};
+pub use crate::settings::Config;
+pub use crate::writer::{Imported, Progress, Stage};
+
+/// Which external app an import reads from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    CSharp,
+    Altmount,
+}
 
 /// The oldest C# schema imported (v1.3.0): the import reads every `DavItems` column up
 /// to `HealthRepairPending`.

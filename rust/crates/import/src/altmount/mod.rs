@@ -4,17 +4,27 @@
 //! altmount's config and metadata are the ones altmount saw, usually inside its
 //! container; [`Paths`] maps them into the folder as it is mounted here.
 
+mod apply;
 mod config;
 mod meta;
 mod proto;
 mod survey;
 
-use std::fs::File as FsFile;
+use std::fs::{DirBuilder, File as FsFile};
 use std::io::Read as _;
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Component, Path, PathBuf};
 
+use sqlx::ConnectOptions as _;
+use sqlx::SqliteConnection;
+use sqlx::sqlite::SqliteConnectOptions;
 use uuid::Uuid;
 
+pub use self::apply::{
+    InstallSettings, apply, apply_with_progress, apply_with_queue_dir, read_settings, source_id,
+};
+pub use self::config::Config;
 use self::meta::Stores;
 pub use self::meta::{Format, Outcome, Skip};
 pub use self::survey::{OLDEST_MIGRATION, Survey, survey};
@@ -39,6 +49,16 @@ pub(super) fn read_limited(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> 
     }
     Ok(bytes)
 }
+
+/// A listing or metadata I/O error that may clear is retryable; a missing entry and
+/// oversized or malformed bytes are not.
+fn retry(err: &std::io::Error) -> Retry {
+    match err.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData => Retry::Permanent,
+        _ => Retry::Temporary,
+    }
+}
+
 /// What altmount calls its config folder in its Docker image.
 pub const DEFAULT_SEEN_AS: &str = "/config";
 /// Folders in the metadata root that hold no virtual files.
@@ -68,8 +88,96 @@ pub enum Error {
     NoDatabase(PathBuf),
     #[error("reading the altmount database: {0}")]
     Db(#[from] sqlx::Error),
+    #[error("writing the import: {0}")]
+    Write(#[from] infinidysk_db::Error),
+    #[error("encoding an NZB or metadata blob: {0}")]
+    Blob(#[from] infinidysk_core::blob::Error),
     #[error("reading altmount metadata: {0}")]
     Task(#[from] tokio::task::JoinError),
+    #[error("PostgreSQL altmount installs are not supported yet")]
+    PostgresNotSupported,
+    #[error(
+        "altmount database migration {0} is too old; upgrade altmount to migration {OLDEST_MIGRATION} or later first"
+    )]
+    TooOld(i64),
+    #[error("import strategy NONE is not supported; switch altmount to SYMLINK or STRM first")]
+    UnsupportedStrategy,
+}
+
+/// Removes a temporary directory on drop, even if an async task is cancelled.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Read-only connection to a stopped altmount SQLite database without mutating the source
+/// folder. Uses `immutable=true` when no `-wal` sidecar exists, and a drop-cleaned temp
+/// snapshot when `-wal` is present so committed WAL rows are preserved.
+pub(super) struct SourceDb {
+    pub(super) conn: SqliteConnection,
+    _snapshot: Option<TempDir>,
+}
+
+impl SourceDb {
+    pub(super) async fn open(path: &Path) -> Result<Self, Error> {
+        if !path.is_file() {
+            return Err(Error::NoDatabase(path.to_owned()));
+        }
+        let wal_path = {
+            let mut os = path.as_os_str().to_owned();
+            os.push("-wal");
+            PathBuf::from(os)
+        };
+        let snapshot = if wal_path.is_file() {
+            let dir =
+                std::env::temp_dir().join(format!("infinidysk-altmount-db-{}", Uuid::new_v4()));
+            let mut builder = DirBuilder::new();
+            #[cfg(unix)]
+            builder.mode(0o700);
+            builder
+                .create(&dir)
+                .map_err(|_| Error::NoDatabase(path.to_owned()))?;
+            let guard = TempDir(dir);
+            let name = path
+                .file_name()
+                .ok_or_else(|| Error::NoDatabase(path.to_owned()))?;
+            let copy_if_present = |suffix: &str| -> std::io::Result<()> {
+                let mut src = path.as_os_str().to_owned();
+                src.push(suffix);
+                let src = PathBuf::from(src);
+                if src.is_file() {
+                    let mut dst = name.to_owned();
+                    dst.push(suffix);
+                    std::fs::copy(&src, guard.0.join(dst))?;
+                }
+                Ok(())
+            };
+            std::fs::copy(path, guard.0.join(name))
+                .map_err(|_| Error::NoDatabase(path.to_owned()))?;
+            copy_if_present("-wal").map_err(|_| Error::NoDatabase(path.to_owned()))?;
+            copy_if_present("-shm").map_err(|_| Error::NoDatabase(path.to_owned()))?;
+            Some((guard, name.to_owned()))
+        } else {
+            None
+        };
+        let options = match &snapshot {
+            Some((guard, name)) => SqliteConnectOptions::new()
+                .filename(guard.0.join(name))
+                .read_only(true),
+            None => SqliteConnectOptions::new()
+                .filename(path)
+                .read_only(true)
+                .immutable(true),
+        };
+        let conn = options.connect().await?;
+        Ok(Self {
+            conn,
+            _snapshot: snapshot.map(|(guard, _)| guard),
+        })
+    }
 }
 
 /// Maps altmount's paths into its folder as mounted here.
@@ -86,36 +194,87 @@ impl Paths {
     /// A relative path is relative to the folder, where altmount's `config.yaml` is.
     #[must_use]
     pub fn local(&self, path: &str) -> Option<PathBuf> {
+        self.resolve_local(path).ok().flatten()
+    }
+
+    /// Like [`Self::local`], keeping I/O errors (such as `PermissionDenied`) distinct from
+    /// paths genuinely outside the folder so callers can retry temporary access errors.
+    pub(super) fn resolve_local(&self, path: &str) -> std::io::Result<Option<PathBuf>> {
         let path = Path::new(path);
         let rest = if path.is_absolute() {
-            path.strip_prefix(&self.seen_as).ok()?
+            let Ok(rest) = path.strip_prefix(&self.seen_as) else {
+                return Ok(None);
+            };
+            rest
         } else {
             path
         };
         if !rest.components().all(|c| matches!(c, Component::Normal(_))) {
-            return None;
+            return Ok(None);
         }
-        let root = std::fs::canonicalize(&self.dir).ok()?;
+        let root = std::fs::canonicalize(&self.dir)?;
         let candidate = self.dir.join(rest);
         match std::fs::canonicalize(&candidate) {
-            Ok(resolved) => resolved.starts_with(&root).then_some(resolved),
+            Ok(resolved) => Ok(resolved.starts_with(&root).then_some(resolved)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink()) {
-                    return None;
+                match std::fs::symlink_metadata(&candidate) {
+                    Ok(meta) if meta.file_type().is_symlink() => return Ok(None),
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
                 }
-                let mut ancestor = candidate.parent()?;
+                let Some(mut ancestor) = candidate.parent() else {
+                    return Ok(None);
+                };
                 loop {
                     match std::fs::canonicalize(ancestor) {
-                        Ok(resolved) => return resolved.starts_with(&root).then_some(candidate),
-                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                            ancestor = ancestor.parent()?;
+                        Ok(resolved) => {
+                            return Ok(resolved.starts_with(&root).then_some(candidate));
                         }
-                        Err(_) => return None,
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                            let Some(parent) = ancestor.parent() else {
+                                return Ok(None);
+                            };
+                            ancestor = parent;
+                        }
+                        Err(err) => return Err(err),
                     }
                 }
             }
-            Err(_) => None,
+            Err(err) => Err(err),
         }
+    }
+
+    /// Resolves a queued NZB path against the config folder first, then (for altmount's
+    /// default temp queue folder `<tmp>/.altmount-queue/<file>`) against an explicitly
+    /// mounted read-only `queue_dir`. A file that exists in the config folder wins; when
+    /// it is missing there, the `queue_dir` copy is used.
+    pub(super) fn resolve_queue_nzb(
+        &self,
+        queue_dir: Option<&Path>,
+        path: &str,
+    ) -> std::io::Result<Option<PathBuf>> {
+        let local = self.resolve_local(path)?;
+        if let Some(found) = &local
+            && found.try_exists()?
+        {
+            return Ok(local);
+        }
+        let Some(qdir) = queue_dir else {
+            return Ok(local);
+        };
+        let normalized = path.replace('\\', "/");
+        let Some((_, rest)) = normalized.rsplit_once("/.altmount-queue/") else {
+            return Ok(local);
+        };
+        if rest.is_empty() {
+            return Ok(local);
+        }
+        let qpaths = Self {
+            dir: qdir.to_owned(),
+            seen_as: PathBuf::from("/.altmount-queue"),
+        };
+        Ok(qpaths.resolve_local(rest)?.or(local))
     }
 }
 
@@ -132,6 +291,25 @@ pub struct File {
     /// An id was recorded that is no UUID.
     pub bad_id: bool,
     pub outcome: Outcome,
+    /// Unix seconds from `.meta`, or `0` when absent.
+    pub(super) created_at: i64,
+    pub(super) release_date: i64,
+    /// v3 shared `.nzbz` store path (as altmount saw it).
+    pub(super) store_ref: String,
+    /// Original `.nzb` path recorded in `.meta` (as altmount saw it).
+    pub(super) source_nzb_path: String,
+    /// Kept only when `outcome` is [`Outcome::Probe`] so `apply` does not reread the file.
+    pub(super) probe_meta: Option<proto::FileMetadata>,
+}
+
+/// Whether a metadata error may clear on a later try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Retry {
+    /// An I/O error such as `PermissionDenied`: fixing it and restarting carries the file
+    /// or folder over.
+    Temporary,
+    /// Broken metadata or a name the importer cannot spell: another try reads the same.
+    Permanent,
 }
 
 /// Every virtual file under altmount's metadata root, in path order. Symlinks and
@@ -143,8 +321,8 @@ pub struct Walk {
     folders: Vec<(PathBuf, String)>,
     /// `.meta` files of the folder read last, last first.
     files: Vec<(PathBuf, String)>,
-    /// Folders that could not be read, last first.
-    unreadable: Vec<String>,
+    /// Entries that could not be listed, as `(virtual path, retry)`, last first.
+    unreadable: Vec<(String, Retry)>,
 }
 
 impl Walk {
@@ -164,27 +342,33 @@ impl Walk {
         let Some((dir, prefix)) = self.folders.pop() else {
             return false;
         };
-        let Ok(dir_entries) = std::fs::read_dir(&dir) else {
-            self.unreadable.push(prefix);
-            return true;
+        let dir_entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                self.unreadable.push((prefix, retry(&err)));
+                return true;
+            }
         };
         let mut entries = Vec::new();
         for entry in dir_entries {
             match entry {
                 Ok(entry) => entries.push(entry),
-                Err(_) => self.unreadable.push(prefix.clone()),
+                Err(err) => self.unreadable.push((prefix.clone(), retry(&err))),
             }
         }
         entries.sort_by_key(std::fs::DirEntry::file_name);
         let (mut folders, mut files) = (Vec::new(), Vec::new());
         for entry in entries {
-            let Ok(kind) = entry.file_type() else {
-                self.unreadable.push(prefix.clone());
-                continue;
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(err) => {
+                    self.unreadable.push((prefix.clone(), retry(&err)));
+                    continue;
+                }
             };
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
-                self.unreadable.push(prefix.clone());
+                self.unreadable.push((prefix.clone(), Retry::Permanent));
                 continue;
             };
             let path = if prefix.is_empty() {
@@ -211,13 +395,22 @@ impl Walk {
     fn file(&mut self, meta_path: &Path, path: String) -> File {
         let (format, meta) = match meta::read(meta_path) {
             Ok(read) => read,
-            Err(reason) => {
+            Err(err) => {
+                let outcome = match err.retry() {
+                    Retry::Temporary => Outcome::Unavailable(err.reason()),
+                    Retry::Permanent => Outcome::Failed(err.reason()),
+                };
                 return File {
                     path,
                     format: None,
                     id: None,
                     bad_id: false,
-                    outcome: Outcome::Failed(reason),
+                    outcome,
+                    created_at: 0,
+                    release_date: 0,
+                    store_ref: String::new(),
+                    source_nzb_path: String::new(),
+                    probe_meta: None,
                 };
             }
         };
@@ -237,12 +430,23 @@ impl Walk {
         let id = recorded
             .as_deref()
             .and_then(|s| Uuid::parse_str(s.trim()).ok());
+        let outcome = meta::convert(format, &meta, &mut self.stores, &self.paths);
+        let created_at = meta.created_at;
+        let release_date = meta.release_date;
+        let store_ref = meta.store_ref.clone();
+        let source_nzb_path = meta.source_nzb_path.clone();
+        let probe_meta = matches!(outcome, Outcome::Probe).then_some(meta);
         File {
             path,
             format: Some(format),
             id,
             bad_id: recorded.is_some() && id.is_none(),
-            outcome: meta::convert(format, &meta, &mut self.stores, &self.paths),
+            outcome,
+            created_at,
+            release_date,
+            store_ref,
+            source_nzb_path,
+            probe_meta,
         }
     }
 }
@@ -252,13 +456,23 @@ impl Iterator for Walk {
 
     fn next(&mut self) -> Option<File> {
         loop {
-            if let Some(path) = self.unreadable.pop() {
+            if let Some((path, retry)) = self.unreadable.pop() {
+                let reason = "a folder or file name could not be read";
+                let outcome = match retry {
+                    Retry::Temporary => Outcome::Unavailable(reason),
+                    Retry::Permanent => Outcome::Failed(reason),
+                };
                 return Some(File {
                     path,
                     format: None,
                     id: None,
                     bad_id: false,
-                    outcome: Outcome::Failed("a folder or file name could not be read"),
+                    outcome,
+                    created_at: 0,
+                    release_date: 0,
+                    store_ref: String::new(),
+                    source_nzb_path: String::new(),
+                    probe_meta: None,
                 });
             }
             if let Some((meta_path, path)) = self.files.pop() {
@@ -285,5 +499,28 @@ mod tests {
         let err = read_limited(&path, 15).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_queued_nzb_missing_from_the_config_copy_comes_from_the_queue_mount() {
+        let root = std::env::temp_dir().join(format!("infinidysk-altmount-q-{}", Uuid::new_v4()));
+        let config = root.join("config");
+        let queue = root.join("queue");
+        std::fs::create_dir_all(config.join(".altmount-queue")).unwrap();
+        std::fs::create_dir_all(&queue).unwrap();
+        std::fs::write(queue.join("3.nzb"), b"q").unwrap();
+        let paths = Paths {
+            dir: config.clone(),
+            seen_as: PathBuf::from("/tmp"),
+        };
+        let nzb = "/tmp/.altmount-queue/3.nzb";
+        let resolved = paths.resolve_queue_nzb(Some(&queue), nzb).unwrap().unwrap();
+        assert_eq!(std::fs::read(resolved).unwrap(), b"q");
+
+        // A copy in the config folder wins over the queue mount.
+        std::fs::write(config.join(".altmount-queue/3.nzb"), b"c").unwrap();
+        let resolved = paths.resolve_queue_nzb(Some(&queue), nzb).unwrap().unwrap();
+        assert_eq!(std::fs::read(resolved).unwrap(), b"c");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

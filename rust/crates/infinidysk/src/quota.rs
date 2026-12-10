@@ -143,6 +143,11 @@ impl Quotas {
         )
     }
 
+    /// Whether a counter for provider `id` was stored or configured.
+    pub fn tracks(&self, id: Uuid) -> bool {
+        self.lock().contains_key(&id)
+    }
+
     /// Applies caps and reset days from the settings; forgets removed providers.
     pub fn configure(&self, providers: &[config::Provider]) {
         let mut tracked = self.lock();
@@ -168,7 +173,7 @@ impl Quotas {
                 t.since = now;
             }
         }
-        self.flush().await;
+        self.flush_logged().await;
     }
 
     /// Starts a new period for providers whose reset passed, and logs newly used-up ones.
@@ -211,37 +216,43 @@ impl Quotas {
             .collect()
     }
 
+    /// Stores the current usage when it changed since the last store. An importer checks
+    /// the result, because a failed store loses the usage its probes downloaded.
     #[allow(clippy::significant_drop_tightening)] // Held across the write so stores land in order.
-    async fn flush(&self) {
-        let json = {
-            let stored: HashMap<Uuid, Stored> = self
-                .lock()
-                .iter()
-                .map(|(&id, t)| {
-                    let stored = Stored {
-                        used: t.usage.used(),
-                        since: t.since,
-                    };
-                    (id, stored)
-                })
-                .collect();
-            serde_json::to_string(&stored)
-        };
-        let json = match json {
+    pub(crate) async fn flush(&self) -> Result<(), infinidysk_db::Error> {
+        let stored: HashMap<Uuid, Stored> = self
+            .lock()
+            .iter()
+            .map(|(&id, t)| {
+                let stored = Stored {
+                    used: t.usage.used(),
+                    since: t.since,
+                };
+                (id, stored)
+            })
+            .collect();
+        let json = match serde_json::to_string(&stored) {
             Ok(json) => json,
+            // Usage that cannot be serialized cannot be stored either; no caller can act.
             Err(error) => {
                 tracing::warn!(reason = %error, "could not store provider usage");
-                return;
+                return Ok(());
             }
         };
         let mut last = self.stored.lock().await;
         if *last == json {
-            return;
+            return Ok(());
         }
         let _writing = self.db.write_permit().await;
-        match self.db.write_config(&[(KEY, &json)], &[]).await {
-            Ok(()) => *last = json,
-            Err(error) => tracing::warn!(reason = %error, "could not store provider usage"),
+        self.db.write_config(&[(KEY, &json)], &[]).await?;
+        *last = json;
+        Ok(())
+    }
+
+    /// [`Self::flush`] for callers with nowhere to report a failure.
+    async fn flush_logged(&self) {
+        if let Err(error) = self.flush().await {
+            tracing::warn!(reason = %error, "could not store provider usage");
         }
     }
 
@@ -254,9 +265,9 @@ impl Quotas {
                 _ = tick.tick() => {}
             }
             self.roll(now());
-            self.flush().await;
+            self.flush_logged().await;
         }
-        self.flush().await;
+        self.flush_logged().await;
     }
 }
 
@@ -317,7 +328,7 @@ pub async fn post_reset_usage(
         t.since = now;
         t.warned = false;
     }
-    quotas.flush().await;
+    quotas.flush_logged().await;
     quotas.view().remove(&id).map(Json).ok_or(Fail::NotFound)
 }
 
