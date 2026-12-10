@@ -205,6 +205,7 @@ mod tests {
                     dir: dir.clone(),
                     max_bytes: 1 << 30,
                     max_age: Duration::from_secs(3600),
+                    file_mode: None,
                 }),
             })
             .await;

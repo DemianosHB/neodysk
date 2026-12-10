@@ -12,6 +12,7 @@ use infinidysk_indexer::models::IndexerConfig;
 use infinidysk_nntp::catalog;
 use infinidysk_search::profile::ProfileConfig;
 
+use crate::confined::Modes;
 pub use infinidysk_settings::{Play, Preflight, Watchtower};
 use nix::sys::stat::Mode;
 use serde::{Deserialize, Serialize};
@@ -118,6 +119,31 @@ fn check<T: PartialOrd + fmt::Display + Copy>(
         Err(invalid(
             path,
             format!("{what} must be {}-{}", range.start(), range.end()),
+        ))
+    }
+}
+
+/// `value` trimmed and checked as 3-4 octal digits no wider than `07777`; unset stays
+/// unset, which keeps the process umask's behavior.
+fn octal_mode(
+    path: &'static str,
+    what: &str,
+    example: &str,
+    value: Option<String>,
+) -> Result<Option<String>, Error> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    let valid = (3..=4).contains(&trimmed.len())
+        && trimmed.bytes().all(|b| b.is_ascii_digit() && b <= b'7')
+        && u32::from_str_radix(trimmed, 8).is_ok_and(|m| m <= 0o7777);
+    if valid {
+        Ok(Some(trimmed.to_owned()))
+    } else {
+        Err(invalid(
+            path,
+            format!("{what} {value:?} must be 3-4 octal digits (e.g. {example:?})"),
         ))
     }
 }
@@ -683,6 +709,10 @@ pub struct Imports {
     /// (e.g. `"664"`, `"2775"`). Unset: the process umask decides, as 1.x did. Reported
     /// to SAB clients as `misc.permissions`.
     pub handoff_permissions: Option<String>,
+    /// Permission bits neodysk's own writes leave out, as 3-4 octal digits (e.g. `"022"`),
+    /// applied to handoff files, the folders made for them and cached segments. Unset: the
+    /// process umask decides alone, as 1.x did.
+    pub umask: Option<String>,
 }
 
 /// Library view options (`library.*`).
@@ -708,6 +738,47 @@ impl Imports {
         nix::libc::mode_t::from_str_radix(self.handoff_permissions.as_deref()?.trim(), 8)
             .ok()
             .map(Mode::from_bits_truncate)
+    }
+
+    /// [`Self::umask`] parsed as an octal mask, `None` when unset or invalid.
+    #[must_use]
+    pub fn umask_mode(&self) -> Option<Mode> {
+        nix::libc::mode_t::from_str_radix(self.umask.as_deref()?.trim(), 8)
+            .ok()
+            .map(Mode::from_bits_truncate)
+    }
+
+    /// How a handoff write chmods what it creates: [`Self::handoff_permissions`] exactly
+    /// when set, else the fixed `0666` file and `0777` folder modes less [`Self::umask`],
+    /// else nothing, so the process umask decides alone.
+    #[must_use]
+    pub fn write_modes(&self) -> Modes {
+        match (self.handoff_mode(), self.umask_mode()) {
+            (Some(exact), _) => Modes::exact(exact),
+            (None, Some(mask)) => Modes::masked_by(mask),
+            (None, None) => Modes::default(),
+        }
+    }
+
+    /// The mode a cached segment gets: the fixed `0666` less [`Self::umask`], `None` when
+    /// unset, so the process umask decides alone. Read in `u32`, which is what the disk
+    /// tier's own mode type takes on every platform.
+    #[must_use]
+    pub fn cache_mode(&self) -> Option<u32> {
+        let mask = u32::from_str_radix(self.umask.as_deref()?.trim(), 8).ok()?;
+        Some(0o666 & !mask)
+    }
+
+    /// What SAB clients read as `misc.permissions`: the exact handoff chmod, else what
+    /// [`Self::umask`] leaves of a file, else empty, the process umask deciding.
+    #[must_use]
+    pub fn reported_permissions(&self) -> String {
+        if let Some(exact) = &self.handoff_permissions {
+            return exact.clone();
+        }
+        self.write_modes()
+            .file()
+            .map_or_else(String::new, |mode| format!("{:03o}", mode.bits() & 0o777))
     }
 }
 
@@ -767,6 +838,7 @@ impl Default for Imports {
             season_pack_split: true,
             library_dirs: Vec::new(),
             handoff_permissions: None,
+            umask: None,
         }
     }
 }
@@ -2045,21 +2117,14 @@ impl Settings {
             ));
         }
         self.imports.strm_dir = strm_dir.to_owned();
-        if let Some(perms) = self.imports.handoff_permissions.take() {
-            let trimmed = perms.trim();
-            let valid = (3..=4).contains(&trimmed.len())
-                && trimmed.bytes().all(|b| b.is_ascii_digit() && b <= b'7')
-                && u32::from_str_radix(trimmed, 8).is_ok_and(|m| m <= 0o7777);
-            if !valid {
-                return Err(invalid(
-                    "imports.handoff_permissions",
-                    format!(
-                        "Handoff permissions {perms:?} must be 3-4 octal digits (e.g. \"664\")"
-                    ),
-                ));
-            }
-            self.imports.handoff_permissions = Some(trimmed.to_owned());
-        }
+        self.imports.handoff_permissions = octal_mode(
+            "imports.handoff_permissions",
+            "Handoff permissions",
+            "664",
+            self.imports.handoff_permissions.take(),
+        )?;
+        self.imports.umask =
+            octal_mode("imports.umask", "Umask", "022", self.imports.umask.take())?;
         self.imports
             .library_dirs
             .retain(|d| !d.path.trim().is_empty());

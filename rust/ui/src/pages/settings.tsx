@@ -1103,6 +1103,26 @@ export function Settings() {
                     onChange={(season_pack_split) => patch("imports", { season_pack_split })}
                   />
                 </SettingsPanel>
+                <SettingsPanel title={t("settings.library.permissions.panel")}>
+                  <Field
+                    id="imports-umask"
+                    label={label(t("settings.library.permissions.umask"), "imports.umask", {
+                      about: t("settings.library.permissions.umask_about"),
+                      text: t("settings.library.permissions.umask_tip"),
+                    })}
+                    hint={t("settings.library.permissions.umask_hint")}
+                    error={fieldError("imports.umask")}
+                  >
+                    <Input
+                      id="imports-umask"
+                      className="font-mono"
+                      placeholder="022"
+                      disabled={locked("imports.umask")}
+                      value={draft.imports.umask ?? ""}
+                      onChange={(e) => patch("imports", { umask: e.target.value.trim() || null })}
+                    />
+                  </Field>
+                </SettingsPanel>
                 {saved.imports.strategy === "strm" && (
                   <SettingsPanel title={t("settings.library.strm.panel")}>
                     <Field

@@ -2647,6 +2647,13 @@
         "tip": "Beim Umstellen werden die Symlinks und STRM-Dateien darin umgewandelt; außerhalb dieser Ordner wird nichts angefasst."
       },
       "no_strm_arrs": "Lidarr und Chaptarr können keine STRM-Dateien importieren. Ihre Downloads kommen deshalb weiter als Symlinks an, die den Mount brauchen.",
+      "permissions": {
+        "panel": "Dateirechte",
+        "umask": "Rechtemaske (umask)",
+        "umask_about": "Info zur Rechtemaske",
+        "umask_hint": "Drei oder vier Oktalziffern: 002 lässt die Gruppe schreiben, 022 lässt nur den Eigentümer schreiben.",
+        "umask_tip": "Wird allem abgezogen, was neodysk schreibt: übergebene STRM-Dateien und Untertitel mit ihren Ordnern sowie angeheftete Cache-Dateien. Leer lassen, dann entscheidet wie bisher die umask des Prozesses."
+      },
       "season_packs": {
         "panel": "Staffelpakete",
         "split": "Ein Eintrag pro Folge",

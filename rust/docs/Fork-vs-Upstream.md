@@ -12,7 +12,7 @@ New feat/fix/perf commits, dependency bumps (chore(deps), build(deps)) and chore
 | Web UI pages for all of the above | — | **Ported** — `rust/ui/src/pages/` |
 | SOCKS5 outbound proxy with bypass list, for NNTP and indexer HTTP | — | **Ported** — `crates/proxy`, `proxy.socks5` / `proxy.socks5_bypass` |
 | Read-ahead PAR2 repair (repair first, failover second) | PAR2 repair experiment only | **Ported** — `crates/stream/src/readahead.rs` |
-| STRM handoff file permissions | `0644`/`0755` regression ([infinidysk#1969](https://github.com/infinidysk/infinidysk/issues/1969)) | Fixed: `0666`/`0777`, optional `imports.handoff_permissions` |
+| STRM handoff file permissions | `0644`/`0755` regression ([infinidysk#1969](https://github.com/infinidysk/infinidysk/issues/1969)), no way to give a media group write access | Fixed: `0666`/`0777` with `imports.umask` for the group bits and optional `imports.handoff_permissions` for one exact mode |
 | Smaller v1 parity items | — | WebDAV idle timeout on streamed reads, play URLs built from the request host, unread-download tracking |
 | Manual library-wide availability scan from the Health page | Not planned | **Added** — `crates/health/src/scan.rs`, `GET/POST/DELETE /api/v1/health/scan`, UI `health.tsx` |
 

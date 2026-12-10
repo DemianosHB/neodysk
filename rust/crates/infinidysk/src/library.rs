@@ -32,7 +32,7 @@ use uuid::Uuid;
 use crate::admin::{Admin, ApiError, Fail};
 use crate::arr::Discovery;
 use crate::config::{self, ConfigStore, ImportStrategy, Settings};
-use crate::confined::{Entry, Root};
+use crate::confined::{Entry, Modes, Root};
 use crate::handoff::{self, MAX_STRM_BYTES, MAX_SUBTITLE_BYTES};
 use crate::upgrade::{LEGACY_STRM_KEY, LegacyStrm};
 use gate::{Gated, Gates, folder_of};
@@ -1538,7 +1538,7 @@ impl Library {
                 if holds(&root, &path, &from)? != Some(true) {
                     return Ok(false);
                 }
-                root.write(&path, &bytes, owner, None)?;
+                root.write(&path, &bytes, owner, Modes::default())?;
                 Ok(true)
             })
             .await?;
@@ -2983,7 +2983,7 @@ pub(crate) fn unlink(f: &Found, folders: &[PathBuf]) -> io::Result<bool> {
 fn put(root: &Root, path: &Path, pointer: &Pointer, owner: (u32, u32)) -> io::Result<()> {
     match pointer {
         Pointer::Link(text) => root.link(path, text, owner),
-        Pointer::Strm(text) => root.write(path, text.as_bytes(), owner, None),
+        Pointer::Strm(text) => root.write(path, text.as_bytes(), owner, Modes::default()),
     }
 }
 

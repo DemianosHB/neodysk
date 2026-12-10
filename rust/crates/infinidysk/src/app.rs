@@ -399,7 +399,9 @@ pub async fn serve(
         tuning.memory_cache_enabled,
         u64::from(tuning.memory_cache_mb) * MB,
     ));
-    cache.configure(&cache_config(&tuning)).await;
+    cache
+        .configure(&cache_config(&tuning, &settings.imports))
+        .await;
     // Re-apply the pinned files' articles to the disk tier the cache just opened.
     crate::pin::apply_pinned(&db, &cache).await;
     cache.set_bandwidth_limit(download_limit(&settings));
@@ -1369,7 +1371,9 @@ impl Live {
         self.dav.vfs.set_geometry_ttl(Duration::from_secs(u64::from(
             settings.play.geometry_cache_ttl_seconds(),
         )));
-        self.cache.configure(&cache_config(&tuning)).await;
+        self.cache
+            .configure(&cache_config(&tuning, &settings.imports))
+            .await;
         // A new cache directory starts without the pinned set; re-apply it from the db.
         crate::pin::apply_pinned(self.dav.vfs.db(), &self.cache).await;
         Ok(())
@@ -1446,7 +1450,7 @@ pub(crate) fn effective_tuning(
     tuning
 }
 
-fn cache_config(tuning: &Tuning) -> CacheConfig {
+fn cache_config(tuning: &Tuning, imports: &config::Imports) -> CacheConfig {
     CacheConfig {
         memory_enabled: tuning.memory_cache_enabled,
         memory_bytes: u64::from(tuning.memory_cache_mb) * MB,
@@ -1454,6 +1458,7 @@ fn cache_config(tuning: &Tuning) -> CacheConfig {
             dir: tuning.disk_cache_dir.clone().into(),
             max_bytes: u64::from(tuning.disk_cache_gb) * 1000 * MB,
             max_age: Duration::from_secs(u64::from(tuning.disk_cache_max_age_hours) * 3600),
+            file_mode: imports.cache_mode(),
         }),
     }
 }
