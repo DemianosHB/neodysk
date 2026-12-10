@@ -1427,10 +1427,14 @@
       "title": "Indexer",
       "usage": {
         "bar": {
-          "api_hits_limited": "{{name}} API-Abfragen: {{used, number}} von {{limit, number}}",
-          "api_hits_unlimited": "{{name}} API-Abfragen: {{used, number}}, unbegrenzt",
-          "downloads_limited": "{{name}} Downloads: {{used, number}} von {{limit, number}}",
-          "downloads_unlimited": "{{name}} Downloads: {{used, number}}, unbegrenzt"
+          "api_hits_limited_one": "{{name}} API-Abfragen: {{count, number}} von {{limit, number}}",
+          "api_hits_limited_other": "{{name}} API-Abfragen: {{count, number}} von {{limit, number}}",
+          "api_hits_unlimited_one": "{{name}} API-Abfragen: {{count, number}}, unbegrenzt",
+          "api_hits_unlimited_other": "{{name}} API-Abfragen: {{count, number}}, unbegrenzt",
+          "downloads_limited_one": "{{name}} Downloads: {{count, number}} von {{limit, number}}",
+          "downloads_limited_other": "{{name}} Downloads: {{count, number}} von {{limit, number}}",
+          "downloads_unlimited_one": "{{name}} Downloads: {{count, number}}, unbegrenzt",
+          "downloads_unlimited_other": "{{name}} Downloads: {{count, number}}, unbegrenzt"
         },
         "column": {
           "api_hits": "API-Abfragen",
@@ -1438,9 +1442,9 @@
           "next_reset": "Nächste Zurücksetzung"
         },
         "description": "Abfragen pro Indexer seit der letzten Zurücksetzung",
-        "reset_in": "in {{when}}",
         "reset_in_at": "in {{when}} ({{hour}} UTC)",
         "reset_now": "jetzt",
+        "rolling_window": "gleitende 24 h",
         "title": "Indexer-API-Nutzung",
         "unlimited": "unbegrenzt"
       }

@@ -1403,10 +1403,14 @@
       "title": "Indexers",
       "usage": {
         "bar": {
-          "api_hits_limited": "{{name}} API hits: {{used, number}} of {{limit, number}}",
-          "api_hits_unlimited": "{{name}} API hits: {{used, number}}, unlimited",
-          "downloads_limited": "{{name}} downloads: {{used, number}} of {{limit, number}}",
-          "downloads_unlimited": "{{name}} downloads: {{used, number}}, unlimited"
+          "api_hits_limited_one": "{{name}} API hits: {{count, number}} of {{limit, number}}",
+          "api_hits_limited_other": "{{name}} API hits: {{count, number}} of {{limit, number}}",
+          "api_hits_unlimited_one": "{{name}} API hits: {{count, number}}, unlimited",
+          "api_hits_unlimited_other": "{{name}} API hits: {{count, number}}, unlimited",
+          "downloads_limited_one": "{{name}} downloads: {{count, number}} of {{limit, number}}",
+          "downloads_limited_other": "{{name}} downloads: {{count, number}} of {{limit, number}}",
+          "downloads_unlimited_one": "{{name}} downloads: {{count, number}}, unlimited",
+          "downloads_unlimited_other": "{{name}} downloads: {{count, number}}, unlimited"
         },
         "column": {
           "api_hits": "API hits",
@@ -1414,9 +1418,9 @@
           "next_reset": "Next reset"
         },
         "description": "Hits in the current reset window per indexer",
-        "reset_in": "in {{when}}",
         "reset_in_at": "in {{when}} ({{hour}} UTC)",
         "reset_now": "now",
+        "rolling_window": "rolling 24 h",
         "title": "Indexer API usage",
         "unlimited": "unlimited"
       }

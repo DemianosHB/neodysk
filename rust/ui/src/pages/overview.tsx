@@ -1017,20 +1017,28 @@ function IndexerApiUsage({ rows }: { rows: Schemas["IndexerApiUsageRow"][] }) {
               </TableCell>
               <TableCell className="min-w-0">
                 <UsageBar
-                  name={r.name}
                   used={r.api_hits}
                   limit={r.api_hit_limit}
-                  limited="overview.indexers.usage.bar.api_hits_limited"
-                  unlimited="overview.indexers.usage.bar.api_hits_unlimited"
+                  aria={
+                    r.api_hit_limit != null && r.api_hit_limit > 0
+                      ? t("overview.indexers.usage.bar.api_hits_limited", { name: r.name, count: r.api_hits, limit: r.api_hit_limit })
+                      : t("overview.indexers.usage.bar.api_hits_unlimited", { name: r.name, count: r.api_hits })
+                  }
                 />
               </TableCell>
               <TableCell className="min-w-0">
                 <UsageBar
-                  name={r.name}
                   used={r.download_hits}
                   limit={r.download_hit_limit}
-                  limited="overview.indexers.usage.bar.downloads_limited"
-                  unlimited="overview.indexers.usage.bar.downloads_unlimited"
+                  aria={
+                    r.download_hit_limit != null && r.download_hit_limit > 0
+                      ? t("overview.indexers.usage.bar.downloads_limited", {
+                          name: r.name,
+                          count: r.download_hits,
+                          limit: r.download_hit_limit,
+                        })
+                      : t("overview.indexers.usage.bar.downloads_unlimited", { name: r.name, count: r.download_hits })
+                  }
                 />
               </TableCell>
               <TableCell className="text-muted-foreground hidden text-right font-mono text-xs whitespace-nowrap tabular-nums sm:table-cell">
@@ -1044,26 +1052,10 @@ function IndexerApiUsage({ rows }: { rows: Schemas["IndexerApiUsageRow"][] }) {
   );
 }
 
-/** One indexer's hits against its limit; `limited` and `unlimited` name the bar for a screen reader. */
-// The callers pass the two names as props, which the key check cannot follow:
-// t("overview.indexers.usage.bar.api_hits_limited") t("overview.indexers.usage.bar.api_hits_unlimited")
-// t("overview.indexers.usage.bar.downloads_limited") t("overview.indexers.usage.bar.downloads_unlimited")
-function UsageBar({
-  name,
-  used,
-  limit,
-  limited,
-  unlimited,
-}: {
-  name: string;
-  used: number;
-  limit?: number | null;
-  limited: MessageKey;
-  unlimited: MessageKey;
-}) {
+/** One indexer's hits against its limit; `aria` reads the bar out. */
+function UsageBar({ used, limit, aria }: { used: number; limit?: number | null; aria: string }) {
   const { t } = useTranslation();
   const capped = limit != null && limit > 0;
-  const aria = capped ? t(limited, { name, used, limit }) : t(unlimited, { name, used });
   const filled = capped ? Math.min(100, (used / limit) * 100) : 0;
   const tone = filled >= 100 ? "bg-destructive" : filled >= 80 ? "bg-warning" : "bg-primary";
   return (
@@ -1083,14 +1075,14 @@ function UsageBar({
   );
 }
 
-/** "in 3.4 h (06:00 UTC)", or "in 25 min" for the rolling 24 h window. */
+/** "in 3.4 h (06:00 UTC)" for a fixed daily reset, else the rolling window the tracker counts in. */
 function resetText(t: TFunction, resetAtMs: number, resetHourUtc: number | null | undefined, nowMs: number): string {
+  // Only 0 to 23 is a fixed daily hour; anything else is the rolling window (`HitTracker::compute_window`),
+  // whose next reset is always "now + 24 h" and says nothing about when a hit frees up.
+  if (resetHourUtc == null || resetHourUtc < 0 || resetHourUtc > 23) return t("overview.indexers.usage.rolling_window");
   const remaining = resetAtMs - nowMs;
   if (remaining <= 0) return t("overview.indexers.usage.reset_now");
-  const when = longDuration(remaining);
-  return resetHourUtc == null
-    ? t("overview.indexers.usage.reset_in", { when })
-    : t("overview.indexers.usage.reset_in_at", { when, hour: utcHour(resetHourUtc) });
+  return t("overview.indexers.usage.reset_in_at", { when: longDuration(remaining), hour: utcHour(resetHourUtc) });
 }
 
 type Read = Schemas["RecentRead"];
