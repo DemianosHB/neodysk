@@ -526,11 +526,9 @@ pub struct Library {
     wake: Notify,
     /// Every filesystem call goes through these.
     gates: Gates,
-    /// Targets this process wrote for a conversion whose journal row is still open. Only
-    /// these are taken back: a target that was already there, or one an earlier process
-    /// may have written, could be the only pointer left.
-    // ponytail: kept in memory, so after a restart no target is taken back and a stray
-    // pointer can stay beside a replaced source; a journal column would carry it across. (#337)
+    /// Targets a conversion run wrote for a journal row that is still open, carried in
+    /// the row's `wrote_target` so a restart takes them back too. Only these are taken
+    /// back: a target that was already there could be the only pointer left.
     wrote: Arc<Mutex<HashSet<PathBuf>>>,
     /// Held while the saved run is written. `start` and `cancel` save under it and then
     /// cancel the pass in flight, so a finishing pass that finds its pass not cancelled
@@ -587,6 +585,16 @@ impl Library {
             } else {
                 ConversionState::Running
             };
+        }
+        // Targets a conversion run wrote whose journal row is still open, so a restart
+        // takes them back like this process would.
+        if let Ok(rows) = library.parts.db.conversions().await {
+            let wrote: HashSet<PathBuf> = rows
+                .into_iter()
+                .filter(|c| c.wrote_target)
+                .map(|c| PathBuf::from(c.target))
+                .collect();
+            *library.wrote.lock().unwrap_or_else(PoisonError::into_inner) = wrote;
         }
         library
     }
@@ -1611,6 +1619,7 @@ impl Library {
             written: to.text().to_owned(),
             owners: serde_json::to_string(&owned).unwrap_or_default(),
             reason: None,
+            wrote_target: false,
         };
         self.writing(db.put_conversion(&c))
             .await
@@ -1776,6 +1785,7 @@ impl Library {
                     return Err(error);
                 }
             }
+            c.wrote_target = self.wrote().contains(&target);
             c.state = WRITTEN;
             self.writing(db.put_conversion(&c))
                 .await
@@ -1816,6 +1826,8 @@ impl Library {
                 Err(error) => return Err(error),
             }
             if owned.iter().any(|o| o.media.is_some()) {
+                // The row stays for the remap, but it is done with the target.
+                c.wrote_target = false;
                 c.state = CONVERTED;
                 self.writing(db.put_conversion(&c))
                     .await

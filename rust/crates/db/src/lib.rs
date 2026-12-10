@@ -1065,6 +1065,9 @@ pub struct Conversion {
     /// The converter's JSON.
     pub owners: String,
     pub reason: Option<String>,
+    /// The target was put in place by a conversion run, so its row may take it back even
+    /// after a restart. Cleared when the row is done with the target.
+    pub wrote_target: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1079,6 +1082,7 @@ struct ConversionRow {
     written: String,
     owners: String,
     reason: Option<String>,
+    wrote_target: bool,
 }
 
 impl From<ConversionRow> for Conversion {
@@ -1094,6 +1098,7 @@ impl From<ConversionRow> for Conversion {
             written: r.written,
             owners: r.owners,
             reason: r.reason,
+            wrote_target: r.wrote_target,
         }
     }
 }
@@ -4849,13 +4854,14 @@ impl Db {
     /// Records or updates a library conversion journal row.
     pub async fn put_conversion(&self, c: &Conversion) -> Result<(), Error> {
         let sql = "INSERT INTO library_files (source, target, item_id, state, from_link, \
-                   to_link, original, written, owners, reason, updated_at) \
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+                   to_link, original, written, owners, reason, wrote_target, updated_at) \
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
                    ON CONFLICT (source) DO UPDATE SET target = excluded.target, \
                    item_id = excluded.item_id, state = excluded.state, \
                    from_link = excluded.from_link, to_link = excluded.to_link, \
                    original = excluded.original, written = excluded.written, \
                    owners = excluded.owners, reason = excluded.reason, \
+                   wrote_target = excluded.wrote_target, \
                    updated_at = excluded.updated_at";
         on!(self, pool => {
             sqlx::query(sql)
@@ -4869,6 +4875,7 @@ impl Db {
                 .bind(&c.written)
                 .bind(&c.owners)
                 .bind(&c.reason)
+                .bind(c.wrote_target)
                 .bind(now_ms())
                 .execute(pool)
                 .await?;
@@ -4879,7 +4886,8 @@ impl Db {
     /// Every library conversion journal row, oldest change first.
     pub async fn conversions(&self) -> Result<Vec<Conversion>, Error> {
         let sql = "SELECT source, target, item_id, state, from_link, to_link, original, \
-                   written, owners, reason FROM library_files ORDER BY updated_at, source";
+                   written, owners, reason, wrote_target FROM library_files \
+                   ORDER BY updated_at, source";
         let rows: Vec<ConversionRow> =
             on!(self, pool => sqlx::query_as(sql).fetch_all(pool).await?);
         Ok(rows.into_iter().map(Conversion::from).collect())

@@ -161,6 +161,14 @@ async fn serves_the_api_browser_only_when_switched_on() {
             assert!(head.contains("content-encoding: gzip"), "{head}");
             assert!(head.contains("cache-control: private,"), "{head}");
             assert_eq!(script[..2], [0x1f, 0x8b]);
+            // A client that names codings without gzip gets the bundle inflated.
+            let no_gzip = format!(
+                "GET /api/v1/docs/scalar.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAccept-Encoding: identity\r\n{admin}\r\n"
+            );
+            let (head, script) = exchange(addr, &no_gzip).await;
+            assert!(head.starts_with("http/1.1 200 ok"), "{head}");
+            assert!(!head.contains("content-encoding: gzip"), "{head}");
+            assert_ne!(script[..2], [0x1f, 0x8b]);
             let (head, _) = exchange(addr, &get("/api/v1/docs/boot.js", admin)).await;
             assert!(head.starts_with("http/1.1 200 ok"), "{head}");
             let (_, sab) = send(addr, &get("/api/v1/docs/sab.json", admin)).await;

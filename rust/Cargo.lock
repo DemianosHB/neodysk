@@ -1561,6 +1561,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "bzip2",
+ "flate2",
  "futures-util",
  "hmac 0.13.0",
  "http-body-util",

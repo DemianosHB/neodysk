@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # check-ponytails.sh -- enforce the ponytail convention (rust/AGENTS.md): every
-# `ponytail:` marker in the tree must link the issue that tracks its removal, and a
-# pull request must not add a marker without such a link.
+# `ponytail:` marker in the tree (`*.rs` and `Cargo.toml`) must link the issue that
+# tracks its removal, and a pull request must not add a marker without such a link.
 #
 # Usage: check-ponytails.sh [root]   (root defaults to the repository root; the test
 # passes a fixture tree)
@@ -19,14 +19,14 @@ while IFS=: read -r file line text; do
     echo "FAIL: $file:$line: ponytail: marker without an issue link: $text" >&2
     fail=1
   fi
-done < <(grep -rn "ponytail:" "$ROOT/rust" --include="*.rs" 2>/dev/null || true)
+done < <(grep -rn "ponytail:" "$ROOT/rust" --include="*.rs" --include="Cargo.toml" 2>/dev/null || true)
 
 # On a pull request, no added line introduces an unlinked marker; the link may sit on
 # the next added line. HEAD is the merge commit: the head branch itself is not checked
 # out on the runner.
 base=${GITHUB_BASE_REF:-}
 if [[ -n "$base" && -n "${GITHUB_HEAD_REF:-}" ]]; then
-  git -C "$ROOT" diff --unified=1 "origin/$base...HEAD" -- 'rust/*.rs' 2>/dev/null \
+  git -C "$ROOT" diff --unified=1 "origin/$base...HEAD" -- 'rust/*.rs' 'rust/Cargo.toml' 'rust/fuzz/Cargo.toml' 2>/dev/null \
     | awk '
       /^\+.*ponytail:/ {
         line = $0

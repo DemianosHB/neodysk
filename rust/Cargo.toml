@@ -151,7 +151,7 @@ opt-level = 3
 opt-level = 3
 
 # ponytail: a patched sqlx-sqlite lets Db::close wait for every SQLite handle. Upgrading
-# sqlx means reapplying the patch; drop it when upstream can wait for its handles.
+# sqlx means reapplying the patch; drop it when upstream can wait for its handles. (#353)
 # See vendor/README.md.
 [patch.crates-io]
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }

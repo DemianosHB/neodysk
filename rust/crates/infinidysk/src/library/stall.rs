@@ -498,6 +498,7 @@ async fn a_write_that_lands_late_is_finished_from_the_journal() {
         written: "http://x/view/a.mkv?downloadKey=k".to_owned(),
         owners: "[]".to_owned(),
         reason: None,
+        wrote_target: false,
     };
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
@@ -696,6 +697,7 @@ async fn a_late_write_for_a_changed_source_is_taken_back() {
         written: "http://x/view/a.mkv?downloadKey=k".to_owned(),
         owners: "[]".to_owned(),
         reason: None,
+        wrote_target: false,
     };
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
@@ -762,6 +764,7 @@ async fn a_resumed_row_keeps_a_target_it_did_not_write_beside_a_replaced_source(
         written: written.to_owned(),
         owners: "[]".to_owned(),
         reason: None,
+        wrote_target: false,
     };
     f.db.put_conversion(&c).await.unwrap();
     // An Arr replaces the source while we are down.
@@ -818,6 +821,7 @@ async fn a_write_that_fails_before_it_landed_does_not_own_the_target() {
         written: written.to_owned(),
         owners: "[]".to_owned(),
         reason: None,
+        wrote_target: false,
     };
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
@@ -881,6 +885,7 @@ async fn a_write_that_fails_after_it_landed_keeps_its_intent() {
         written: "http://x/view/a.mkv?downloadKey=k".to_owned(),
         owners: "[]".to_owned(),
         reason: None,
+        wrote_target: false,
     };
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
@@ -935,6 +940,7 @@ async fn a_landed_target_whose_folder_cannot_be_synced_keeps_its_source() {
         written: "http://x/view/a.mkv?downloadKey=k".to_owned(),
         owners: "[]".to_owned(),
         reason: None,
+        wrote_target: false,
     };
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
@@ -1003,6 +1009,7 @@ async fn a_resumed_row_keeps_a_target_whose_source_is_gone() {
         written: written.to_owned(),
         owners: "[]".to_owned(),
         reason: None,
+        wrote_target: false,
     };
     f.db.put_conversion(&c).await.unwrap();
     std::fs::remove_file(&source).unwrap();
@@ -1394,6 +1401,7 @@ async fn a_resumed_row_with_an_unreadable_source_stays() {
         written: "/mnt/.ids/x".to_owned(),
         owners: "[]".to_owned(),
         reason: None,
+        wrote_target: false,
     };
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;

@@ -398,6 +398,7 @@ async fn converts_a_library_both_ways_and_rewrites_on_key_rotation() {
         written: "written before the crash".to_owned(),
         owners: "[]".to_owned(),
         reason: None,
+        wrote_target: false,
     })
     .await
     .unwrap();
@@ -424,6 +425,7 @@ async fn converts_a_library_both_ways_and_rewrites_on_key_rotation() {
         written: "written before the crash".to_owned(),
         owners: owned.to_string(),
         reason: None,
+        wrote_target: false,
     })
     .await
     .unwrap();
