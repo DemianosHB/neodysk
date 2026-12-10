@@ -58,7 +58,7 @@ A second pass over the upstream infinidysk and nzbdav trackers, the AIOStreams e
 | 11 | Stream nested archives (RAR within RAR) | [neodysk#574](https://github.com/DemianosHB/neodysk/issues/574) | 3 | 3 | [nzbdav#132](https://github.com/nzbdav-dev/nzbdav/issues/132) |
 | 12 | SAB `server_stats`/`warnings` endpoints for mobile apps | [neodysk#575](https://github.com/DemianosHB/neodysk/issues/575) | 2 | 1 | [nzbdav#144](https://github.com/nzbdav-dev/nzbdav/issues/144) |
 | 13 | Emit symlinks and STRM files at the same time | [neodysk#576](https://github.com/DemianosHB/neodysk/issues/576) | 2 | 2 | [nzbdav#445](https://github.com/nzbdav-dev/nzbdav/issues/445) |
-| 14 | Automatic stream-once keep-forever persistence per category | [neodysk#578](https://github.com/DemianosHB/neodysk/issues/578) | 3 | 5 | [infinidysk#978](https://github.com/infinidysk/infinidysk/issues/978) |
+| 14 | Manual pin ergonomics: per-item pin buttons and bulk category pinning (no automatic pinning) | [neodysk#578](https://github.com/DemianosHB/neodysk/issues/578) | 3 | 3 | [infinidysk#978](https://github.com/infinidysk/infinidysk/issues/978) |
 | 15 | URL base path for reverse-proxy subfolder setups | [neodysk#577](https://github.com/DemianosHB/neodysk/issues/577) | 2 | 3 | [nzbdav#116](https://github.com/nzbdav-dev/nzbdav/issues/116) |
 | 16 | Stable status endpoint for Home Assistant and monitoring clients | [neodysk#579](https://github.com/DemianosHB/neodysk/issues/579) | 2 | 2 | [infinidysk#1418](https://github.com/infinidysk/infinidysk/issues/1418) |
 | 17 | RSS feed watcher for indexers | [neodysk#580](https://github.com/DemianosHB/neodysk/issues/580) | 3 | 5 | [nzbdav#230](https://github.com/nzbdav-dev/nzbdav/issues/230) |
