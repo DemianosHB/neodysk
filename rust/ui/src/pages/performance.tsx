@@ -138,7 +138,7 @@ export function PerformanceSettings({
           label={t("performance.read_ahead.label")}
           value={get("read_ahead_mb")}
           min={1}
-          max={1250}
+          max={16000}
           unit="MB"
           disabled={off("read_ahead_mb")}
           hint={`About ${fixed(seconds(get("read_ahead_mb")))} s of 4K video.`}

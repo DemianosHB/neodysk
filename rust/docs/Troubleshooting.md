@@ -32,6 +32,8 @@ A password-protected release opens when the NZB name carries the `{{password}}` 
 
 Check the Traces page for where the read stalled, the provider priority levels, and the read-ahead/PAR2 experiment settings. Two numbers there separate a slow article from a provider splitting its bandwidth: **Body throughput** is each article's own speed (bytes over the time from the reply to the last byte, however many seconds that took), **Bodies at once** is the most articles one provider delivered at the same time. A low body throughput with a single body at once is a slow provider or article; a moderate one with several bodies at once means the connections shared one provider's bandwidth. Health checks and PAR2 repair fix damaged files over time; **Repair via Arr** comes before PAR2.
 
+A very high bitrate file, such as a 4K remux, can outrun the read-ahead window. **Read-ahead** (**Settings → Platform → Performance**) accepts 1–16000 MB — enough for a 16 GB window — and defaults to the selected preset's value (60 MB on Balanced, 150 MB on Max playback). A wider window asks the providers for more of the file ahead of the player, and how much of it may be held decoded is capped separately by **Read-ahead memory, all files** (`performance.read_ahead_memory_mb`), so raising the window alone does not raise memory use.
+
 ### How the stream engine avoids stalls (internals)
 
 The rest of this section is what the engine does on its own; read it to interpret traces, not to configure anything.

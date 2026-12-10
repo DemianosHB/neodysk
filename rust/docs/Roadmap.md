@@ -46,7 +46,7 @@ A second pass over the upstream infinidysk and nzbdav trackers, the AIOStreams e
 | # | Feature | Issue | Impact (1-5) | Effort (1-5) | Source |
 |---|---|---|---|---|---|
 | 1 | Verify and fix memory retention after playback (upstream bug in the same 2.x base) | [neodysk#567](https://github.com/DemianosHB/neodysk/issues/567) | 4 | 3, analysis first | [infinidysk#2162](https://github.com/infinidysk/infinidysk/issues/2162) |
-| 2 | Raise the 1.25 GB read-ahead cap for high-bitrate content | [neodysk#565](https://github.com/DemianosHB/neodysk/issues/565) | 3 | 1 | [infinidysk#2134](https://github.com/infinidysk/infinidysk/issues/2134) |
+| 2 | Raise the 1.25 GB read-ahead cap for high-bitrate content | [neodysk#565](https://github.com/DemianosHB/neodysk/issues/565) | 3 | 1 — done: `performance.read_ahead_mb` takes 1–16000 MB (up to a 16 GB window) while the default stays at the preset's value; `performance.read_ahead_memory_mb` still caps the decoded bytes all open files hold, so the wider window is not a memory budget | [infinidysk#2134](https://github.com/infinidysk/infinidysk/issues/2134) |
 | 3 | Configurable download history retention | [neodysk#566](https://github.com/DemianosHB/neodysk/issues/566) | 3 | 1 | [infinidysk#2123](https://github.com/infinidysk/infinidysk/issues/2123) |
 | 4 | Plex/Jellyfin/Emby library scan trigger after import | [neodysk#568](https://github.com/DemianosHB/neodysk/issues/568) | 4 | 2 | [nzbdav#239](https://github.com/nzbdav-dev/nzbdav/issues/239) |
 | 5 | First-run setup wizard (provider, indexer, profile, addon URL) | [neodysk#582](https://github.com/DemianosHB/neodysk/issues/582) | 4 | 3 | recurring setup-complexity painpoint across help threads |
