@@ -108,7 +108,7 @@ Indexers (Newznab, or Prowlarr via pull-sync) are managed in **Settings → Extr
 
 ## Experiments
 
-Experimental features are toggled in **Settings → System → Experiments** and usually need a restart. Currently: **PAR2 repair** (repair-first with provider failover second; see the upstream 2.x docs for the health/PAR2 behavior and [Features](Features) for the fork's read-ahead variant). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB.
+Experimental features are toggled in **Settings → System → Experiments** and usually need a restart. Currently: **PAR2 repair** (repair-first with provider failover second; see the upstream 2.x docs for the health/PAR2 behavior and [Features](Features) for the fork's read-ahead variant). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB. Limits are fixed: one repair runs at a time, with 256 MB working memory, 100 GB decoded source reads and one hour per attempt, and release sets up to 16 GB. A failed attempt retries after six hours, up to three attempts. A file found damaged beyond repair is not retried, and unsupported compression and missing passwords fail directly. Every reconstructed source passes full checksum verification before neodysk publishes it, and all sets of one job publish together.
 
 **Delete downloads from file managers** (`client-delete`, off by default, applies after a restart) lets a client delete a finished download under `/content/<category>/<job>` or a file in it, over WebDAV and on the `mount.fuse` mount, for example from Windows Explorer or the macOS Finder. The tree is read-only otherwise. With the experiment on:
 

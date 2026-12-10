@@ -53,3 +53,9 @@ If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Se
 - **Chaptarr** has two category fields (audiobooks and ebooks). Give each its own category (e.g. `audiobooks` and `books`) and add both under Download client → Categories first, so neodysk knows which kind of book each download holds.
 - **Season packs**: a release holding several episodes is handed off episode by episode, as `<series>/Season NN/<series> SxxEyy` in the STRM folder or in the `/completed-symlinks` mirror, so Sonarr imports every episode even when the release's own file names would not parse. The release tree under `/content` stays one download; **Settings → Library → Season packs** turns the naming off (`imports.season_pack_split`, default on), and a release of one episode is handed off exactly as before either way.
 - **Very long Arr queues**: queue clearing reads the first 10,000 entries of each Arr's queue. When a queue is longer, the Queue page shows a notice and stuck entries past the limit are not cleared until the backlog is shorter.
+
+## Unread downloads in shared SAB categories
+
+To remove unread downloads that a streaming client adds to a category an Arr also uses, set an **Unread cleanup key** under **Settings → Automation → Download client** (or `INFINIDYSK__SAB__UNREAD_API_KEY`). It must differ from the API key. Enter it as the streaming client's SAB API key and keep the Arrs on the regular key. The unread cleanup key can add URLs and read the queue and history, nothing else.
+
+Enable **Remove unread downloads** and choose the retention window and category folders. Consent applies to new downloads added with the unread cleanup key. A regular submission of the same queued NZB keeps that job protected in a shared category. Library pointers, Arr ownership, recent reads and active playback still protect the download.

@@ -132,7 +132,9 @@ The [GitHub wiki](https://github.com/DemianosHB/neodysk/wiki) holds the user and
 | [Notifications](https://github.com/DemianosHB/neodysk/wiki/Notifications) | Gotify, ntfy and webhook alerts |
 | [Updates and backups](https://github.com/DemianosHB/neodysk/wiki/Updates-and-Backups) | Upgrading safely, backups, restore |
 | [Features](https://github.com/DemianosHB/neodysk/wiki/Features) | What the fork adds on top of upstream 2.x |
+| [Metrics and dashboards](https://github.com/DemianosHB/neodysk/wiki/Metrics-and-Dashboards) | Prometheus metrics, Grafana queries and alert rules |
 | [FAQ](https://github.com/DemianosHB/neodysk/wiki/FAQ) | Frequently asked questions |
+| [Glossary](https://github.com/DemianosHB/neodysk/wiki/Glossary) | Plain-language definitions of the terms used in the wiki |
 | [Troubleshooting](https://github.com/DemianosHB/neodysk/wiki/Troubleshooting) | Reporting problems, support packs, read traces |
 | [Support](https://github.com/DemianosHB/neodysk/wiki/Support) | Where to get help and what to include in a report |
 | [What's new](https://github.com/DemianosHB/neodysk/wiki/Whats-New) | Release highlights and versioning |
