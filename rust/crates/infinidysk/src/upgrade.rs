@@ -1827,12 +1827,13 @@ async fn import_altmount_with_progress(
 
     // The probes use the providers of the checked settings: a catalog profile turns into its
     // hostname only there, and a variable-only list keeps an empty one before that. A
-    // provider a `providers` override hides stays tracked, so the balance it carries over
-    // is seeded before the probes rather than replaced by them afterwards.
-    let mut probe_providers = checked.providers.clone();
+    // provider a `providers` override hides is still tracked, so the balance it carries over
+    // is seeded before the probes rather than replaced by them afterwards — but it is not
+    // probed with, because the override excluded it on purpose.
+    let mut tracked_providers = checked.providers.clone();
     for saved in &upgrade.settings.providers {
-        if !probe_providers.iter().any(|p| p.id == saved.id) {
-            probe_providers.push(saved.clone());
+        if !tracked_providers.iter().any(|p| p.id == saved.id) {
+            tracked_providers.push(saved.clone());
         }
     }
     let quotas = Quotas::load(db.clone()).await?;
@@ -1844,12 +1845,12 @@ async fn import_altmount_with_progress(
         .filter(|(id, _)| !quotas.tracks(*id))
         .copied()
         .collect();
-    quotas.configure(&probe_providers);
+    quotas.configure(&tracked_providers);
     quotas.seed(&unseeded).await;
     // The probes follow the effective settings, so a speed limit or connection cap the
     // operator set by variable holds here too; only the source-derived settings are saved.
     let client = Client::new(crate::app::providers(
-        &probe_providers,
+        &checked.providers,
         &quotas,
         &Arc::new(Bandwidth::new(crate::app::download_limit(&checked))),
         &Connections::new(checked.network.max_connections.map(usize::from)),
