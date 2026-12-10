@@ -535,9 +535,9 @@ dependencies = [
 
 [[package]]
 name = "fancy-regex"
-version = "0.16.2"
+version = "0.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f"
+checksum = "0a2e16b9a584b602f1e0e5e22c30ca0906786088c27500653e432d086def8b53"
 dependencies = [
  "bit-set",
  "regex-automata",
@@ -1017,7 +1017,7 @@ dependencies = [
  "lzma-rs",
  "sha1",
  "sha2",
- "simd-yenc",
+ "simd-yenc 0.2.0",
  "thiserror",
 ]
 
@@ -1027,6 +1027,7 @@ version = "0.0.0"
 dependencies = [
  "aes",
  "postcard",
+ "regex",
  "serde",
  "thiserror",
  "uuid",
@@ -1057,7 +1058,7 @@ dependencies = [
  "infinidysk-indexer",
  "infinidysk-queue",
  "libfuzzer-sys",
- "simd-yenc",
+ "simd-yenc 0.1.0",
 ]
 
 [[package]]
@@ -1089,7 +1090,7 @@ dependencies = [
  "nix",
  "rustls",
  "sha2",
- "simd-yenc",
+ "simd-yenc 0.2.0",
  "socket2",
  "thiserror",
  "tokio",
@@ -1105,7 +1106,7 @@ name = "infinidysk-par2"
 version = "0.0.0"
 dependencies = [
  "md-5",
- "simd-yenc",
+ "simd-yenc 0.2.0",
  "thiserror",
 ]
 
@@ -1142,6 +1143,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "unrar-rs",
 ]
 
 [[package]]
@@ -2139,6 +2141,15 @@ name = "simd-yenc"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d461847cadb6dbe0d83bbe4b7ef5fb1c1c0eceeeb13672db0137ce230e7724c5"
+dependencies = [
+ "crc32fast",
+]
+
+[[package]]
+name = "simd-yenc"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cec86c14a464354155b59db723e7edfb28bc50a97ab4e79d97a5f6b7158de5b0"
 dependencies = [
  "crc32fast",
 ]

@@ -16,6 +16,8 @@ neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The 
 | `/api?mode=…` | The SABnzbd API the Arrs talk to (queue, history, addurl/addfile, categories) |
 | `/sabnzbd/api?mode=…` | The same API under SABnzbd's default URL base |
 
+`mode=addfile` and `POST /api/v1/queue` take one NZB, a gzip or bzip2 one, or a ZIP, RAR or 7z archive holding NZBs: every `.nzb` member becomes its own job, named after the member, and the answer carries one entry per job (`nzo_ids` for the SAB route, `ids` for the admin route).
+
 See [Connect Arr apps](Connect‐Arr‐Apps).
 
 ## Admin JSON API (`/api/v1/…`)
