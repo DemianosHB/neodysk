@@ -2,7 +2,9 @@
 
 use std::io::Write;
 
-use infinidysk_queue::nzb::{Error, MAX_NZB, Segment, decompress, parse};
+use infinidysk_queue::nzb::{
+    Error, MAX_NZB, Part, Segment, decompress, decompress_within, expand, parse,
+};
 
 const NZB: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
@@ -139,6 +141,93 @@ fn sample_nzbs_parse() {
             Err(e) => println!("#{i}: {e}"),
         }
     }
+}
+
+/// `nzbs.zip`, `nzbs.7z`, `nzbs-stored.7z` and `nzbs.rar` each hold the same two NZBs,
+/// `one.nzb` and `two.nzb`: the ZIP was written by Python's `zipfile` (one stored member in
+/// a folder, one deflated), the 7z archives by `py7zr` (LZMA2, and copy-coded members in
+/// the stored one), and the RAR4 by writing its headers the way unrar-rs's own tests build
+/// them.
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("fixture exists")
+}
+
+fn names(parts: &[Part]) -> Vec<&str> {
+    parts.iter().filter_map(|p| p.name.as_deref()).collect()
+}
+
+#[test]
+fn an_upload_that_is_one_nzb_carries_its_own_bytes() {
+    let nzb = b"<nzb><file subject=\"a.mkv\"><segments>\
+        <segment bytes=\"1\" number=\"1\">a@x</segment></segments></file></nzb>";
+    assert_eq!(
+        expand(nzb).unwrap(),
+        [Part {
+            name: None,
+            data: nzb.to_vec()
+        }]
+    );
+    assert_eq!(names(&expand(&bzip2(nzb)).unwrap()), Vec::<&str>::new());
+}
+
+#[test]
+fn a_zip_holding_two_nzbs_yields_both_in_the_order_it_lists_them() {
+    let parts = expand(&fixture("nzbs.zip")).unwrap();
+    assert_eq!(names(&parts), ["one.nzb", "sub/two.nzb"]);
+    for part in &parts {
+        assert_eq!(parse(&part.data).unwrap().files.len(), 1, "{:?}", part.name);
+    }
+    assert_ne!(parts[0].data, parts[1].data);
+}
+
+#[test]
+fn rar_and_7z_archives_yield_the_same_two_nzbs() {
+    let zip = expand(&fixture("nzbs.zip")).unwrap();
+    for name in ["nzbs.rar", "nzbs.7z", "nzbs-stored.7z"] {
+        let parts = expand(&fixture(name)).unwrap();
+        assert_eq!(names(&parts), ["one.nzb", "two.nzb"], "{name}");
+        assert_eq!(parts[0].data, zip[0].data, "{name}");
+        assert_eq!(parts[1].data, zip[1].data, "{name}");
+    }
+}
+
+#[test]
+fn a_member_behind_a_coder_chain_is_refused_with_its_reason() {
+    assert!(matches!(
+        expand(&fixture("nzbs-bcj.7z")),
+        Err(Error::Container(reason)) if reason.contains("coder this build does not decode")
+    ));
+}
+
+#[test]
+fn an_archive_holding_no_nzb_is_refused() {
+    assert!(matches!(expand(&fixture("no-nzbs.zip")), Err(Error::NoNzb)));
+}
+
+#[test]
+fn a_broken_archive_is_refused() {
+    assert!(matches!(
+        expand(b"PK\x03\x04 not really a zip"),
+        Err(Error::Archive(_))
+    ));
+    assert!(expand(&fixture("nzbs.7z")[..8]).is_err());
+    assert!(expand(b"Rar!\x1a\x07\x01\x00junk").is_err());
+}
+
+#[test]
+fn a_decompression_limit_below_the_output_is_refused() {
+    assert!(matches!(
+        decompress_within(&bzip2(NZB.as_bytes()), 10),
+        Err(Error::TooLarge)
+    ));
+    assert!(matches!(
+        decompress_within(NZB.as_bytes(), 10),
+        Err(Error::TooLarge)
+    ));
 }
 
 fn bzip2(data: &[u8]) -> Vec<u8> {

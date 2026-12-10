@@ -1,5 +1,9 @@
 //! NZB parsing that accepts whatever SABnzbd accepts.
 
+pub mod container;
+
+pub use container::{Part, expand};
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -27,6 +31,14 @@ pub enum Error {
     TooLarge,
     #[error("NZB could not be decompressed: {0}")]
     Decompress(#[from] std::io::Error),
+    #[error("the archive holding the NZBs could not be read: {0}")]
+    Archive(#[from] infinidysk_archive::Error),
+    #[error("the archive holding the NZBs could not be unpacked: {0}")]
+    Container(String),
+    #[error("the archive holds no NZB file")]
+    NoNzb,
+    #[error("a password-protected NZB archive cannot be unpacked")]
+    Encrypted,
 }
 
 #[derive(Debug, Default)]
@@ -118,18 +130,28 @@ impl File {
 /// Undoes gzip or bzip2 compression (detected by magic, like SABnzbd), capped at
 /// [`MAX_NZB`].
 pub fn decompress(raw: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
+    decompress_within(raw, MAX_NZB)
+}
+
+/// [`decompress`] capped at `limit` bytes instead of [`MAX_NZB`]: the room the NZBs of one
+/// upload have left together.
+pub fn decompress_within(raw: &[u8], limit: u64) -> Result<Cow<'_, [u8]>, Error> {
     match raw {
-        [0x1f, 0x8b, ..] => inflate(flate2::read::MultiGzDecoder::new(raw)),
-        [b'B', b'Z', b'h', b'1'..=b'9', ..] => inflate(bzip2::read::MultiBzDecoder::new(raw)),
-        _ if raw.len() as u64 > MAX_NZB => Err(Error::TooLarge),
+        [0x1f, 0x8b, ..] => inflate(flate2::read::MultiGzDecoder::new(raw), limit),
+        [b'B', b'Z', b'h', b'1'..=b'9', ..] => {
+            inflate(bzip2::read::MultiBzDecoder::new(raw), limit)
+        }
+        _ if raw.len() as u64 > limit => Err(Error::TooLarge),
         _ => Ok(Cow::Borrowed(raw)),
     }
 }
 
-fn inflate(decoder: impl Read) -> Result<Cow<'static, [u8]>, Error> {
+fn inflate(decoder: impl Read, limit: u64) -> Result<Cow<'static, [u8]>, Error> {
     let mut out = Vec::new();
-    decoder.take(MAX_NZB + 1).read_to_end(&mut out)?;
-    if out.len() as u64 > MAX_NZB {
+    decoder
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut out)?;
+    if out.len() as u64 > limit {
         return Err(Error::TooLarge);
     }
     Ok(Cow::Owned(out))

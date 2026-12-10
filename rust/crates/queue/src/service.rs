@@ -630,6 +630,43 @@ impl Queue {
         Ok(entry.id)
     }
 
+    /// Validates and stores every NZB `raw` carries and queues each one: one job when the
+    /// upload is one NZB (plain, gzip or bzip2), and one job per `.nzb` member when it is a
+    /// ZIP, RAR or 7z archive holding them, as SABnzbd adds them, each named after its
+    /// member. An upload that holds no NZB at all is refused as one invalid NZB is; a member
+    /// that does not parse is recorded as a failed job whose id is returned with the others.
+    pub async fn enqueue_all(
+        &self,
+        job: &Submission<'_>,
+        raw: Vec<u8>,
+    ) -> Result<Vec<JobId>, Error> {
+        let parts = match blocking(move || nzb::expand(&raw)).await {
+            Ok(parts) => parts,
+            Err(error) => {
+                let failed = self.refuse(job, 0, error.to_string()).await?;
+                return Err(Error::Invalid { job: failed, error });
+            }
+        };
+        let mut ids = Vec::with_capacity(parts.len());
+        for part in parts {
+            let Some(name) = part.name else {
+                ids.push(self.enqueue_owned(job, part.data).await?);
+                continue;
+            };
+            let file_name = member_name(&name, job.file_name);
+            let submission = Submission {
+                file_name: &file_name,
+                ..job.clone()
+            };
+            match self.enqueue_owned(&submission, part.data).await {
+                Ok(id) => ids.push(id),
+                Err(Error::Invalid { job, .. }) => ids.push(job),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(ids)
+    }
+
     /// Records a submission that never queues as a failed job, without its NZB.
     pub async fn refuse(
         &self,
@@ -1404,6 +1441,16 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
                 .unwrap_or_else(|e| Box::new(e.to_string())),
         ),
     }
+}
+
+/// The job name an archive member gives: its last path segment, as far as that is a usable
+/// name, else the one the submission carried.
+fn member_name(member: &str, fallback: &str) -> String {
+    member
+        .rsplit(['/', '\\'])
+        .next()
+        .and_then(names::sanitize)
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 /// When a job with `attempts` earlier failed attempts may run again after failing once more.
