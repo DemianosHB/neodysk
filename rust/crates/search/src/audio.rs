@@ -154,12 +154,12 @@ pub fn parse_title_languages(title: Option<&str>) -> HashSet<String> {
     }
     let normalized = WEB_DL_SOURCE_TAG.replace_all(title, "web");
     for (canonical, regex) in TITLE_TOKEN_PATTERNS.iter() {
-        if regex.is_match(&normalized).expect("valid regex") {
+        if regex.is_match(normalized.as_ref()).expect("valid regex") {
             result.insert((*canonical).to_owned());
         }
     }
     if DUAL_LANGUAGE_TOKEN
-        .is_match(&normalized)
+        .is_match(normalized.as_ref())
         .expect("valid regex")
     {
         result.insert("de".to_owned());
