@@ -40,6 +40,10 @@ See [Connect Arr apps](Connect‐Arr‐Apps).
 
 (All prefixed with `/api/v1`.)
 
+`GET /health/summary` answers `{ "states": [...], "adhoc": {...} }`: library files per health
+state, plus the direct-play reads, which are not library files and so have no health state of
+their own ([Direct play and failover](Direct-play-and-failover) → Health and visibility).
+
 ## Fork routes (API-key gated)
 
 | Route | Purpose |

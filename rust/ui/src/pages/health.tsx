@@ -6,7 +6,7 @@ import { Link } from "react-router";
 import { CircleAlert, Loader2, ScanSearch, Search, Square, Stethoscope, Trash2, TriangleAlert, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { api, body, HttpError, type Schemas } from "../api/client";
-import { ago, bytes, num, stamp } from "../format";
+import { ago, bytes, fixed, num, stamp } from "../format";
 import type { MessageKey } from "../i18n";
 import { actOn, type Action, type ActionResult, errorText } from "../lib/action-batch";
 import { useSettings } from "../settings";
@@ -110,16 +110,43 @@ function Summary() {
     queryKey: ["health", "summary"],
     queryFn: () => body(api.GET("/api/v1/health/summary")),
   });
-  if (!summary.data?.length) return null;
+  if (!summary.data?.states.length) return null;
   return (
     <div className="mb-6 flex flex-wrap gap-x-6 gap-y-2">
-      {summary.data.map(({ state, files }) => (
+      {summary.data.states.map(({ state, files }) => (
         <Status key={state} tone={healthTones[state]}>
           {t(healthStates[state])} <span className="text-muted-foreground tabular-nums">{num(files)}</span>
           <InfoTip label={t(stateAbout[state])}>{t(stateHints[state])}</InfoTip>
         </Status>
       ))}
     </div>
+  );
+}
+
+/**
+ * Direct-play reads: streamed straight from Usenet and never imported, so no health state
+ * counts them and no library listing can show them (#519).
+ */
+function DirectPlay() {
+  const { t } = useTranslation();
+  const adhoc = useQuery({
+    queryKey: ["health", "summary"],
+    queryFn: () => body(api.GET("/api/v1/health/summary")),
+  }).data?.adhoc;
+  if (!adhoc || (adhoc.open === 0 && adhoc.recent === 0)) return null;
+  return (
+    <section className="mb-6">
+      <h2 className="mb-1 font-medium">{t("health.adhoc.title")}</h2>
+      <p className="text-muted-foreground mb-3">{t("health.adhoc.description")}</p>
+      <div className="flex flex-wrap gap-x-6 gap-y-2">
+        {adhoc.open > 0 && <Status tone="primary">{t("health.adhoc.open", { count: adhoc.open })}</Status>}
+        {adhoc.recent > 0 && <Status tone="muted">{t("health.adhoc.recent", { count: adhoc.recent })}</Status>}
+        <Status tone="muted">{t("health.adhoc.served", { size: bytes(adhoc.served_bytes) })}</Status>
+        {adhoc.stalled > 0 && (
+          <Status tone="warning">{t("health.adhoc.stalled", { count: adhoc.stalled, seconds: fixed(adhoc.stall_ms / 1000, 1) })}</Status>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -967,6 +994,7 @@ export function Health() {
       <PageHeader title={t("health.title")} description={t("health.description")} />
       <Disabled />
       <Summary />
+      <DirectPlay />
       <Reconcile />
       <Attention />
       <ScanLibrary />

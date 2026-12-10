@@ -1373,6 +1373,11 @@ async fn play_head_request_leaves_no_open_session_behind() {
         play.vfs.sessions().open().is_empty(),
         "a HEAD response must not leave the adhoc session open"
     );
+    // The read it opened is still listed as a direct-play read, and still counted once it
+    // ended, so the health summary can report it (#519).
+    let adhoc = play.vfs.sessions().adhoc();
+    assert_eq!(adhoc.len(), 1, "the direct-play read is listed");
+    assert!(adhoc[0].closed_at().is_some(), "and shown as finished");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
