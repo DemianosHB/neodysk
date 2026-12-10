@@ -49,6 +49,16 @@ pub(super) fn read_limited(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> 
     }
     Ok(bytes)
 }
+
+/// A listing or metadata I/O error that may clear is retryable; a missing entry and
+/// oversized or malformed bytes are not.
+fn retry(err: &std::io::Error) -> Retry {
+    match err.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData => Retry::Permanent,
+        _ => Retry::Temporary,
+    }
+}
+
 /// What altmount calls its config folder in its Docker image.
 pub const DEFAULT_SEEN_AS: &str = "/config";
 /// Folders in the metadata root that hold no virtual files.
@@ -292,6 +302,16 @@ pub struct File {
     pub(super) probe_meta: Option<proto::FileMetadata>,
 }
 
+/// Whether a metadata error may clear on a later try.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Retry {
+    /// An I/O error such as `PermissionDenied`: fixing it and restarting carries the file
+    /// or folder over.
+    Temporary,
+    /// Broken metadata or a name the importer cannot spell: another try reads the same.
+    Permanent,
+}
+
 /// Every virtual file under altmount's metadata root, in path order. Symlinks and
 /// files that are not `.meta` are passed over.
 pub struct Walk {
@@ -301,8 +321,8 @@ pub struct Walk {
     folders: Vec<(PathBuf, String)>,
     /// `.meta` files of the folder read last, last first.
     files: Vec<(PathBuf, String)>,
-    /// Folders that could not be read, last first.
-    unreadable: Vec<String>,
+    /// Entries that could not be listed, as `(virtual path, retry)`, last first.
+    unreadable: Vec<(String, Retry)>,
 }
 
 impl Walk {
@@ -322,27 +342,33 @@ impl Walk {
         let Some((dir, prefix)) = self.folders.pop() else {
             return false;
         };
-        let Ok(dir_entries) = std::fs::read_dir(&dir) else {
-            self.unreadable.push(prefix);
-            return true;
+        let dir_entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) => {
+                self.unreadable.push((prefix, retry(&err)));
+                return true;
+            }
         };
         let mut entries = Vec::new();
         for entry in dir_entries {
             match entry {
                 Ok(entry) => entries.push(entry),
-                Err(_) => self.unreadable.push(prefix.clone()),
+                Err(err) => self.unreadable.push((prefix.clone(), retry(&err))),
             }
         }
         entries.sort_by_key(std::fs::DirEntry::file_name);
         let (mut folders, mut files) = (Vec::new(), Vec::new());
         for entry in entries {
-            let Ok(kind) = entry.file_type() else {
-                self.unreadable.push(prefix.clone());
-                continue;
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(err) => {
+                    self.unreadable.push((prefix.clone(), retry(&err)));
+                    continue;
+                }
             };
             let name = entry.file_name();
             let Some(name) = name.to_str() else {
-                self.unreadable.push(prefix.clone());
+                self.unreadable.push((prefix.clone(), Retry::Permanent));
                 continue;
             };
             let path = if prefix.is_empty() {
@@ -369,13 +395,17 @@ impl Walk {
     fn file(&mut self, meta_path: &Path, path: String) -> File {
         let (format, meta) = match meta::read(meta_path) {
             Ok(read) => read,
-            Err(reason) => {
+            Err(err) => {
+                let outcome = match err.retry() {
+                    Retry::Temporary => Outcome::Unavailable(err.reason()),
+                    Retry::Permanent => Outcome::Failed(err.reason()),
+                };
                 return File {
                     path,
                     format: None,
                     id: None,
                     bad_id: false,
-                    outcome: Outcome::Failed(reason),
+                    outcome,
                     created_at: 0,
                     release_date: 0,
                     store_ref: String::new(),
@@ -426,13 +456,18 @@ impl Iterator for Walk {
 
     fn next(&mut self) -> Option<File> {
         loop {
-            if let Some(path) = self.unreadable.pop() {
+            if let Some((path, retry)) = self.unreadable.pop() {
+                let reason = "a folder or file name could not be read";
+                let outcome = match retry {
+                    Retry::Temporary => Outcome::Unavailable(reason),
+                    Retry::Permanent => Outcome::Failed(reason),
+                };
                 return Some(File {
                     path,
                     format: None,
                     id: None,
                     bad_id: false,
-                    outcome: Outcome::Failed("a folder or file name could not be read"),
+                    outcome,
                     created_at: 0,
                     release_date: 0,
                     store_ref: String::new(),

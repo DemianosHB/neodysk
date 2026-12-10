@@ -314,16 +314,51 @@ fn decompress(compressed: &[u8], limit: usize) -> Option<Vec<u8>> {
     (raw.len() <= limit).then_some(raw)
 }
 
+/// Why a `.meta` file could not be read.
+#[derive(Clone, Copy, Debug)]
+pub struct Unreadable {
+    reason: &'static str,
+    temporary: bool,
+}
+
+impl Unreadable {
+    const fn permanent(reason: &'static str) -> Self {
+        Self {
+            reason,
+            temporary: false,
+        }
+    }
+
+    /// What the report names for this file.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        self.reason
+    }
+
+    /// Whether fixing the cause and restarting may carry the file over.
+    #[must_use]
+    pub const fn retry(self) -> super::Retry {
+        if self.temporary {
+            super::Retry::Temporary
+        } else {
+            super::Retry::Permanent
+        }
+    }
+}
+
 /// Reads a `.meta` file.
-pub fn read(path: &Path) -> Result<(Format, FileMetadata), &'static str> {
+pub fn read(path: &Path) -> Result<(Format, FileMetadata), Unreadable> {
     const BAD: &str = "unreadable metadata";
-    let bytes = read_limited(path, MAX_FILE).map_err(|_| BAD)?;
+    let bytes = read_limited(path, MAX_FILE).map_err(|err| Unreadable {
+        reason: BAD,
+        temporary: matches!(super::retry(&err), super::Retry::Temporary),
+    })?;
     let (format, body) = match bytes.strip_prefix(&MAGIC_V3) {
         Some(body) => (Format::V3, body),
         None => (Format::V1, bytes.as_slice()),
     };
-    check_proto_budget(body, None)?;
-    let meta = FileMetadata::decode(body).map_err(|_| BAD)?;
+    check_proto_budget(body, None).map_err(Unreadable::permanent)?;
+    let meta = FileMetadata::decode(body).map_err(|_| Unreadable::permanent(BAD))?;
     Ok((format, meta))
 }
 
@@ -1239,8 +1274,19 @@ mod tests {
             ("b.meta", b"\0AM3\x01\xff\xff".as_slice()),
         ] {
             std::fs::write(dir.join(name), bytes).unwrap();
-            assert_eq!(read(&dir.join(name)).unwrap_err(), "unreadable metadata");
+            let err = read(&dir.join(name)).unwrap_err();
+            assert_eq!(err.reason(), "unreadable metadata");
+            assert!(matches!(err.retry(), crate::altmount::Retry::Permanent));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_meta_that_cannot_be_read_now_stays_retryable() {
+        let dir = dir();
+        // Reading a directory fails with an I/O error that may clear, not with bad bytes.
+        let err = read(&dir).unwrap_err();
+        assert!(matches!(err.retry(), crate::altmount::Retry::Temporary));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
