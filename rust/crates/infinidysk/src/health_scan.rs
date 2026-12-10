@@ -318,9 +318,21 @@ mod tests {
         let scanner = scanner(&db, &server);
 
         assert!(scanner.status().is_none(), "no scan has run yet");
+        let (arrived, release) = server.hold_article(&articles[0].message_id);
         scanner.start().expect("starts");
+        tokio::time::timeout(Duration::from_secs(5), arrived)
+            .await
+            .expect("the scan reached the provider")
+            .expect("held");
+
         let running = scanner.status().expect("running");
         assert_eq!(running.state, ScanState::Running);
+        assert_eq!(
+            running.items_total, 1,
+            "live progress: the total comes from the library count"
+        );
+        assert_eq!(running.items_done, 0, "the held article is not done yet");
+        release.send(()).expect("released");
 
         let done = finished(&scanner).await;
         assert_eq!(done.state, ScanState::Done);

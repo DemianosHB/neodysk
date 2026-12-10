@@ -178,6 +178,27 @@ async fn ready(addr: SocketAddr, server: &mut Server) {
     }
 }
 
+/// Sizes of the article payloads the disk tier holds, one file per stored segment.
+fn stored_articles(dir: &Path) -> Vec<u64> {
+    let mut sizes = Vec::new();
+    let Ok(shards) = fs::read_dir(dir) else {
+        return sizes;
+    };
+    for shard in shards.flatten().filter(|e| e.path().is_dir()) {
+        let Ok(entries) = fs::read_dir(shard.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if let Ok(metadata) = entry.metadata()
+                && metadata.is_file()
+            {
+                sizes.push(metadata.len());
+            }
+        }
+    }
+    sizes
+}
+
 async fn until(what: &str, mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !check() {
@@ -246,6 +267,17 @@ async fn a_pinned_file_is_prefetched_into_the_disk_cache_and_released_on_unpin()
         fs::read_to_string(cache.join("pinned.idx")).is_ok_and(|text| text.lines().count() == 3)
     })
     .await;
+
+    until("the prefetched articles on disk", || {
+        stored_articles(&cache).len() == 3
+    })
+    .await;
+    for size in stored_articles(&cache) {
+        assert!(
+            size >= u64::from(ARTICLE),
+            "a stored article holds its payload, not just an index entry: {size} bytes"
+        );
+    }
 
     let (code, _) = admin(addr, "DELETE", &format!("/api/v1/files/{id}/pin"), "").await;
     assert_eq!(code, "HTTP/1.1 204 No Content");
