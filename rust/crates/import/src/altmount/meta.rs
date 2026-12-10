@@ -179,6 +179,12 @@ impl Seg {
         self.start == 0 && self.end + 1 == u64::from(self.size)
     }
 
+    /// Whether `size` is known rather than guessed: altmount recorded it, or the article
+    /// stands in for one the NZB never listed.
+    fn size_known(&self) -> bool {
+        self.decoded || self.id.starts_with(PLACEHOLDER)
+    }
+
     fn len(&self) -> u64 {
         self.end + 1 - self.start
     }
@@ -776,7 +782,16 @@ pub(super) async fn probe_convert(
         None => true,
     };
     if whole_entry && segs.iter().all(Seg::whole) {
-        return probe_plain(&segs, file_size, missing, client, fetched, provider_errors).await;
+        return probe_plain(
+            &segs,
+            flat.is_some(),
+            file_size,
+            missing,
+            client,
+            fetched,
+            provider_errors,
+        )
+        .await;
     }
     probe_multipart(
         &segs,
@@ -792,6 +807,7 @@ pub(super) async fn probe_convert(
 
 async fn probe_plain(
     segs: &[Seg],
+    has_store: bool,
     file_size: u64,
     missing: Vec<u32>,
     client: &Client,
@@ -856,33 +872,56 @@ async fn probe_plain(
         });
     }
     let part = len;
-    let expected_offset = (idx as u64)
-        .checked_mul(part)
-        .ok_or_else(|| ProbeError::permanent("segment offset overflow"))?;
-    if body.offset != expected_offset {
+    // A v3 store's recorded decoded size is what altmount wrote for that article, so it
+    // stays; only a size the store does not record takes the probed article's size.
+    let sizes: Vec<u64> = segs[..n - 1]
+        .iter()
+        .map(|s| {
+            if has_store && s.decoded {
+                u64::from(s.size)
+            } else {
+                part
+            }
+        })
+        .collect();
+    let before = |end: usize| {
+        sizes[..end]
+            .iter()
+            .try_fold(0u64, |sum, &size| sum.checked_add(size))
+            .ok_or_else(|| ProbeError::permanent("segment offset overflow"))
+    };
+    if body.offset != before(idx)? {
         return Err(ProbeError::permanent(
-            "probed article offset does not match uniform layout",
+            "probed article offset does not match the recorded segment layout",
         ));
     }
-    let body_bytes = ((n - 1) as u64)
-        .checked_mul(part)
-        .ok_or_else(|| ProbeError::permanent("file size overflow"))?;
+    if sizes[idx] != part {
+        return Err(ProbeError::permanent(
+            "probed article does not match its recorded decoded size",
+        ));
+    }
     let last = file_size
-        .checked_sub(body_bytes)
+        .checked_sub(before(sizes.len())?)
         .filter(|&l| l > 0 && l <= part)
         .ok_or_else(|| {
             ProbeError::permanent("probed segment sizes do not add up to the file size")
         })?;
-    let part_u32 = u32::try_from(part).map_err(|_| ProbeError::permanent("article too large"))?;
-    let last_u32 = u32::try_from(last).map_err(|_| ProbeError::permanent("article too large"))?;
-    let mut items: Vec<Segment> = segs.iter().map(segment).collect();
-    for (i, item) in items.iter_mut().enumerate() {
-        item.size = if i + 1 == n { last_u32 } else { part_u32 };
+    if has_store && segs[n - 1].decoded && u64::from(segs[n - 1].size) != last {
+        return Err(ProbeError::permanent(
+            "recorded segment sizes do not add up to the file size",
+        ));
     }
+    let mut items: Vec<Segment> = segs.iter().map(segment).collect();
+    for (item, size) in items.iter_mut().zip(sizes.iter().copied().chain([last])) {
+        item.size = u32::try_from(size).map_err(|_| ProbeError::permanent("article too large"))?;
+    }
+    // A size the store did not record was guessed from the one article the probe read, so
+    // a read probes for it instead of requiring the placement guessed here.
+    let inferred = has_store && segs.iter().any(|s| !s.size_known());
     Ok(FileMeta::Nzb(NzbFile {
         segments: Segments {
             items,
-            sizes_trusted: true,
+            sizes_trusted: !inferred,
             missing,
             corrupt: Vec::new(),
         },
@@ -1184,10 +1223,13 @@ async fn probe_multipart(
             }
             missing_cursor += 1;
         }
+        // A size the store did not record was guessed from the one article the probe read,
+        // so a run that had to guess is not trusted: a read probes for its placement.
+        let inferred = run.len() > 1 && has_store && run.iter().any(|(_, s)| !s.size_known());
         parts.push(FilePart {
             segments: Segments {
                 items,
-                sizes_trusted: true,
+                sizes_trusted: !inferred,
                 missing: run_missing,
                 corrupt: Vec::new(),
             },
@@ -1812,6 +1854,122 @@ mod tests {
         assert_eq!(mp.parts[0].data.end, 8192);
         assert_eq!(mp.parts[0].segments.items[0].size, 4096);
         assert_eq!((mp.parts[1].data.start, mp.parts[1].data.end), (0, 100));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The v3 `.meta` of one entry of `decoded.len()` whole articles, each recorded with its
+    /// own decoded size (`0` records none), claiming `size` bytes in total.
+    async fn v3_whole_articles(
+        name: &str,
+        decoded: &[i64],
+        size: i64,
+    ) -> (
+        std::path::PathBuf,
+        infinidysk_testkit::LoopbackServer,
+        FileMetadata,
+    ) {
+        use infinidysk_testkit::{Corpus, LoopbackServer, post};
+        const ART: usize = 4096;
+        let n = decoded.len();
+        let vol = Corpus::generate(19, n, ART).data;
+        let server = LoopbackServer::start(post(name, "a.mkv", &vol, ART))
+            .await
+            .unwrap();
+        let dir = dir();
+        let store = NzbStore {
+            files: vec![NzbFileEntry {
+                segments: (0..n)
+                    .map(|i| NzbSeg {
+                        id: format!("{name}-{i}@loopback"),
+                        number: i32::try_from(i).unwrap() + 1,
+                        bytes: 4096,
+                    })
+                    .collect(),
+                ..NzbFileEntry::default()
+            }],
+        };
+        let compressed = zstd::bulk::compress(&store.encode_to_vec(), 1).unwrap();
+        std::fs::write(dir.join(".nzbs/1.nzbz"), compressed).unwrap();
+        let refs = decoded
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| SegmentRef {
+                store_index: i64::try_from(i).unwrap(),
+                start_offset: 0,
+                end_offset: if d == 0 { 4095 } else { d - 1 },
+                decoded_bytes: d,
+            })
+            .collect();
+        (dir, server, v3(refs, Vec::new(), size))
+    }
+
+    #[tokio::test]
+    async fn probe_plain_keeps_the_recorded_size_the_probe_disagrees_with() {
+        // The record says the second article is 3072 bytes, so the uniform split the probe
+        // infers must not overwrite it; the layout stays untrusted because the last size
+        // is still a guess.
+        let (dir, server, meta_in) = v3_whole_articles("rp", &[4096, 3072, 0], 11264).await;
+        let client = loopback_client(&server);
+        let (mut fetched, mut pe) = (0, 0);
+        let meta = probe_convert(
+            Format::V3,
+            &meta_in,
+            &mut Stores::default(),
+            &paths(&dir),
+            &client,
+            &mut fetched,
+            &mut pe,
+        )
+        .await
+        .unwrap();
+        let FileMeta::Nzb(file) = meta else {
+            panic!("expected a plain file");
+        };
+        assert_eq!(
+            file.segments
+                .items
+                .iter()
+                .map(|s| s.size)
+                .collect::<Vec<_>>(),
+            [4096, 3072, 4096]
+        );
+        assert!(!file.segments.sizes_trusted, "the last size is a guess");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn probe_plain_does_not_trust_a_uniform_split_guessed_from_the_first_article() {
+        // The record keeps no size for the last two articles, so the split rests on the
+        // first article alone, which cannot confirm its own offset.
+        let (dir, server, meta_in) = v3_whole_articles("rg", &[4096, 0, 0], 12288).await;
+        let client = loopback_client(&server);
+        let (mut fetched, mut pe) = (0, 0);
+        let meta = probe_convert(
+            Format::V3,
+            &meta_in,
+            &mut Stores::default(),
+            &paths(&dir),
+            &client,
+            &mut fetched,
+            &mut pe,
+        )
+        .await
+        .unwrap();
+        let FileMeta::Nzb(file) = meta else {
+            panic!("expected a plain file");
+        };
+        assert_eq!(
+            file.segments
+                .items
+                .iter()
+                .map(|s| s.size)
+                .collect::<Vec<_>>(),
+            [4096, 4096, 4096]
+        );
+        assert!(
+            !file.segments.sizes_trusted,
+            "a guessed split is not trusted"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
