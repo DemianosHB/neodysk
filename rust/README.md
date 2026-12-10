@@ -20,9 +20,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/DemianosHB/neodysk/wiki">Wiki</a> ·
   <a href="https://www.infinidysk.com/">Docs (upstream)</a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="https://www.infinidysk.com/v2/upgrade/">Upgrade from 1.x</a> ·
+  <a href="https://github.com/DemianosHB/neodysk/wiki/Upgrade-from-1x">Upgrade from 1.x</a> ·
   <a href="https://github.com/DemianosHB/neodysk/issues">Issues</a>
 </p>
 
@@ -31,12 +32,7 @@ neodysk is a Usenet-backed virtual filesystem. Sonarr, Radarr and other Arr apps
 This is neodysk **2.0**, rewritten in Rust. On the C# 1.x line? See [Looking for 1.x?](#looking-for-1x)
 
 > [!WARNING]
-> **Moving from 1.x to 2.x is a breaking change.** Changing the image name alone is not an upgrade. Follow [Upgrade from 1.x](https://www.infinidysk.com/v2/upgrade/), and check [what is not in 2.x yet](https://www.infinidysk.com/v2/whats-new/#feature-comparison).
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/overview-dark.png" />
-  <img src=".github/assets/overview-light.png" alt="The neodysk Overview page: files being read right now, download activity for the last 24 hours, and summary tiles for reads, stalls, provider misses, imports, health checks and cache" />
-</picture>
+> **Moving from 1.x to 2.x is a breaking change.** Changing the image name alone is not an upgrade. Follow [Upgrade from 1.x](docs/Upgrade-from-1x.md), and check [what is not in 2.x yet](https://www.infinidysk.com/v2/whats-new/#feature-comparison).
 
 ## Why neodysk
 
@@ -49,12 +45,12 @@ This is neodysk **2.0**, rewritten in Rust. On the C# 1.x line? See [Looking for
 
 ## Quick start
 
-A new install. Coming from 1.x? Follow [Upgrade from 1.x](https://www.infinidysk.com/v2/upgrade/) instead, so your library and history carry over.
+A new install. Coming from 1.x? Follow [Upgrade from 1.x](docs/Upgrade-from-1x.md) instead, so your library and history carry over.
 
 ```yaml
 services:
   neodysk:
-    image: ghcr.io/demianoshb/neodysk-rust:rust-dev
+    image: ghcr.io/demianoshb/neodysk-rust:latest
     container_name: neodysk
     restart: unless-stopped
     environment:
@@ -84,14 +80,16 @@ Open `http://<host>:3000`, create the admin account, then add your providers. Do
 | **Image** | `ghcr.io/demianoshb/neodysk-rust`, for Linux x64 and arm64 |
 | **Tags** | Semver tags cut by release-please: stable `v2.0.2` and up, pre-releases `v2.0.2-beta.0`-style (see [Release versioning](#release-versioning)); each published tag also moves `latest`. A manual workflow run on the `rust` branch publishes `rust-dev`. Upstream keeps `ghcr.io/infinidysk/infinidysk-next`. |
 
-Next steps in the docs:
+Next steps in the wiki:
 
-1. [Run with Docker](https://www.infinidysk.com/v2/install/docker/)
-2. [Providers](https://www.infinidysk.com/v2/install/providers/)
-3. [Connect your Arr apps](https://www.infinidysk.com/v2/install/connect-arr/)
-4. [Settings](https://www.infinidysk.com/v2/reference/settings/)
+1. [Connect Arr apps](docs/Connect‐Arr‐Apps.md) — Sonarr, Radarr & Co. as a SABnzbd download client
+2. [Search and profiles](docs/Search-and-Profiles.md) — indexers, Prowlarr, search profiles
+3. [Stremio addons](docs/Stremio‐Addons.md) — Nuvio, Streamio, AiOStreams
+4. [Watchtower, Warden and Preflight](docs/Watchtower-Warden-and-Preflight.md) — automatic grabs, dead releases, verification
 
-The [admin API](https://www.infinidysk.com/v2/reference/api/) behind the UI is open to scripts with the admin API key; its OpenAPI spec is at `/api/v1/openapi.json`. Set `INFINIDYSK_API_DOCS=true` to add an API browser at `/api/v1/docs`.
+Upstream docs: [Run with Docker](https://www.infinidysk.com/v2/install/docker/) · [Providers](https://www.infinidysk.com/v2/install/providers/) · [Connect your Arr apps](https://www.infinidysk.com/v2/install/connect-arr/) · [Settings](https://www.infinidysk.com/v2/reference/settings/)
+
+The [admin API](https://www.infinidysk.com/v2/reference/api/) behind the UI is open to scripts with the admin API key; its OpenAPI spec is at `/api/v1/openapi.json`. Set `INFINIDYSK_API_DOCS=true` to add an API browser at `/api/v1/docs`. The fork's HTTP surfaces are overviewed in [API reference](docs/API-Reference.md).
 
 ## Release versioning
 
@@ -127,50 +125,51 @@ Tags drive the image builds (the Docker workflow triggers on the `v2*` glob):
 - Streaming over the built-in FUSE mount and WebDAV, with one memory and disk segment cache shared by both; individual files can be pinned to the disk cache ("keep on disk")
 - Subtitles without downloading the video: sidecar `.srt`/`.ass` files and embedded MKV/WebM subtitle tracks are served as separate files on the mount (`Movie.de.srt` next to `Movie.mkv`), a subtitle read streams its cues as they are demuxed instead of waiting for the first one, and the extracted track is cached so a repeat read has a length and instant bytes, and the Stremio addon offers a `subtitles` resource (`library.subtitles`, default on)
 - Search from inside the player: the Stremio addon advertises a `catalog` resource (`neodysk-<token>`, extras `search` and `skip`), so Stremio/Nuvio can search the profile's indexers and play the results through the same stream route
+- Indexer search and profiles: Newznab indexers — managed by hand or pulled from Prowlarr — searched through token-addressable profiles with quality/language sorting, exclude patterns and fallback queries ([Search and profiles](docs/Search-and-Profiles.md))
+- Stremio addon and direct play: every profile is exposed as a Stremio-compatible addon for Nuvio, Streamio and AiOStreams; a play click streams the verified release straight from Usenet, with stall failover ([Stremio addons](docs/Stremio‐Addons.md), [Direct play and failover](docs/Direct-play-and-failover.md))
+- Watchtower, Preflight and Warden: a wanted list with automatic grabs, background candidate verification and a shared dead-release list ([Watchtower, Warden and Preflight](docs/Watchtower-Warden-and-Preflight.md))
 - SABnzbd API for Sonarr, Radarr, Lidarr, Whisparr, Sportarr and Chaptarr
 - Symlink or STRM import: symlinks for Plex and other apps on the mount host, STRM files for Emby, Jellyfin and Kodi without the mount — a season pack arrives episode by episode as `<series>/Season NN/<series> SxxEyy`, the layout Sonarr expects (`imports.season_pack_split`, default on)
 - NZBs with plain files, multipart files and stored RAR4, RAR5 and 7z members, including encrypted members when the NZB name or metadata carries the password
 - NZB preview before importing: `POST /api/v1/nzb/preview` shows what an import would publish (planned file list with sizes, archive layout with encryption and stored/packed state, stream support) from an uploaded NZB or an indexer URL, asks the providers about a bounded sample of articles only when the request asks (`?probe=1`), and stores nothing; the queue's upload area and the search results open it as an overlay
 - Providers picked from a built-in catalog with backbones, priority levels, a download speed limit and per-provider quotas, plus per-provider speed tests and connection/pipeline auto-tune (port/security and connection sweep; unsupported ports are skipped) that pause queue, health and watchtower work while they run
-- Optional process-wide SOCKS5 outbound proxy for NNTP, indexer and NZB-fetch traffic, with a bypass list — **Settings → Network** (`proxy.socks5`, `proxy.socks5_bypass`), or via `INFINIDYSK__PROXY__SOCKS5` / `INFINIDYSK__PROXY__SOCKS5_BYPASS`
+- Optional process-wide SOCKS5 outbound proxy for NNTP, indexer and NZB-fetch traffic, with a bypass list — **Settings → System → Network** (`proxy.socks5`, `proxy.socks5_bypass`), or via `INFINIDYSK__PROXY__SOCKS5` / `INFINIDYSK__PROXY__SOCKS5_BYPASS`
 - Health checks with media analysis, replacement through the Arr, and PAR2 repair as an experiment. Automatic Arr replacements are capped at 3 per episode, movie, album or book per Arr in any 14 days — at the limit the file stays and moves to Needs action on the Health page (which shows the count, pages through the list and updates it live), and **Repair via Arr** allows one more attempt past it. When a replacement is imported, its first conclusive health check is reported in the replaced file's history
 - Arr queue management, webhooks and a daily library reconciliation
-- Outbound notifications to Gotify, ntfy or any webhook receiver for health, repair, watchtower, import and refused-write events — **Settings → Notifications** (`notifications.webhooks`), or via `INFINIDYSK__NOTIFICATIONS__*`
+- Outbound notifications to Gotify, ntfy or any webhook receiver for health, repair, watchtower, import and refused-write events — **Settings → Extras → Notifications** (`notifications.webhooks`), or via `INFINIDYSK__NOTIFICATIONS__*`
 - SQLite and PostgreSQL, with a move from SQLite to PostgreSQL in the UI
 - Accounts with roles (admin vs read-only), single sign-on (OIDC) with claim-based role mapping, an optional sign-in bypass for local networks, and a dedicated read-only WebDAV login for media servers
 - Backup and restore for SQLite, scheduled maintenance jobs and Prometheus metrics at `/metrics` (series reference and scrape config: [docs/Metrics-and-Dashboards.md](docs/Metrics-and-Dashboards.md))
 - Read traces and support packs for playback problems
 - A one-time import of your 1.x config, library and history
 
-**Not in 2.x yet**
+**Fork status**
 
-Addon routes are not in 2.x yet. Search, indexers, Prowlarr, Watchtower, Preflight and Warden are not planned. The [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison) has the full list.
+The v1-only features are ported in this fork: indexer search, Prowlarr sync, search profiles, the Stremio addon and Newznab adapter routes, on-demand play, Watchtower, Preflight, Warden, the SOCKS5 proxy and read-ahead PAR2 repair — see [Fork vs upstream](docs/Fork-vs-Upstream.md) and [Features](docs/Features.md). Readarr is no longer supported. Upstream's [feature comparison](https://www.infinidysk.com/v2/whats-new/#feature-comparison) lists what upstream 2.x itself does not plan.
 
 Stored (uncompressed) members of RAR, 7z and ZIP archives stream on demand, as do deflate-compressed ZIP members, LZMA2-compressed 7z members and packed RAR members (`archives.stream_compressed`, on by default). An archive that itself sits inside an encrypted archive member opens like any other: its stored members import as one file, joined from the encrypted pieces they are spread over. A member that is compressed or encrypted on top of its encrypted volume, and other compressed archives, cannot be streamed; neodysk detects them and fails the import with a clear reason.
 
 ### PAR2 repair
 
-PAR2 repair is an experiment: enable it in **Settings → Experiments**, then restart. It has no other settings. Replacement through the Arr comes first. PAR2 repair is the fallback when no replacement is found, and files that health checks find degraded are repaired before they fail. Health lists pending jobs and the latest 20 results; cancel pending jobs there. Explorer file details offer **Check availability** and **Repair with PAR2**, separately from **Repair via Arr**. The scheduled health checks cover the existing library over time; the Health page also has a manual **Scan library** action that runs one availability pass over every file, with progress and a stop button.
+PAR2 repair is an experiment: enable it in **Settings → System → Experiments**, then restart. It has no other settings. Replacement through the Arr comes first. PAR2 repair is the fallback when no replacement is found, and files that health checks find degraded are repaired before they fail. Health lists pending jobs and the latest 20 results; cancel pending jobs there. Explorer file details offer **Check availability** and **Repair with PAR2**, separately from **Repair via Arr**. The scheduled health checks cover the existing library over time; the Health page also has a manual **Scan library** action that runs one availability pass over every file, with progress and a stop button.
 
 Availability checks use small NNTP STAT requests plus first, middle and last article body spot checks. They need no PAR2 proof and do not download a whole file to hash it. An available result does not prove every byte is intact. Availability and repair have separate workers, so reconstruction does not block cheap checks. Availability leaves provider connections free and yields when playback starts, then resumes without consuming an attempt. Playback keeps priority over repair.
 
-Limits are fixed. One repair runs at a time, with 256 MB working memory, 100 GB decoded source reads and one hour per attempt, and release sets up to 16 GB. A failed attempt retries after six hours, up to three attempts. A file found damaged beyond repair is not retried. Unsupported compression and missing passwords fail directly. Every reconstructed source passes full checksum verification before neodysk publishes it, and all sets of one job publish together.
+Limits are fixed — one repair at a time with bounded memory, source reads and time, retries with backoff, and full checksum verification before anything is published — and are documented in [Configuration → Experiments](docs/Configuration.md#experiments).
 
-Saved repair articles live in `repairs/` inside your config folder (`/config/repairs` by default), up to 4 GB. When a new repair needs room, the least recently read repairs are removed and their files go back to health checks. Built-in backup and restore covers both databases. SQLite backups include verified repair bytes and pending C# repair candidates. On PostgreSQL, the backup job runs `pg_dump` (the image ships postgresql-client) and keeps each dump together with a copy of that repair directory as a matched pair; restore loads the dump and puts the matching repair directory back before restarting neodysk. A dump alone cannot recover the repair bytes; missing repairs trigger health rechecks. To back up by hand instead, set pg_dump backups off, stop neodysk, take a database dump with `pg_dump` and copy the repair directory as a matched pair, and restore both before restarting neodysk. To move an install, stop neodysk and copy the whole config directory, including `repairs/`. Back up config before upgrading.
+Saved repair articles live in `repairs/` inside your config folder (`/config/repairs` by default), up to 4 GB. When a new repair needs room, the least recently read repairs are removed and their files go back to health checks. Backups and restores cover the repair data together with the database — SQLite backups include verified repair bytes, and PostgreSQL dumps are kept as a matched pair with a copy of the repair directory — see [Configuration → Database](docs/Configuration.md#database) and [Updates and backups](docs/Updates-and-Backups.md).
 
-Repairs for articles omitted from an NZB require a saved PAR2 recovery-set identity and trusted byte ranges. Repair recovers missing proofs from the original NZB when possible. C# repair files are preserved as candidates and become normal saved repairs only after full PAR2 verification. The importer retires its old reader after a complete rewrite pass and seven days without use; original C# files are retained.
-
-When staging saved 1.x repair data, unusable candidates are reported and kept in the original directory. Valid candidates still migrate. Previously staged copies are checked and kept if their originals become unusable. Retries replace corrupt saved copies from usable originals. Saved bytes become repairs only after complete PAR2 verification.
+Repairs for articles omitted from an NZB require a saved PAR2 recovery-set identity and trusted byte ranges. Repair recovers missing proofs from the original NZB when possible. How saved 1.x repair data migrates — candidates verified before they become active repairs, and the old reader retiring after a rewrite pass — is described in [Upgrade from 1.x](docs/Upgrade-from-1x.md).
 
 ### Unread downloads in shared SAB categories
 
-To remove unread downloads that a streaming client adds to a category an Arr also uses, set an **Unread cleanup key** in **Settings → Download client** (or `INFINIDYSK__SAB__UNREAD_API_KEY`). It must differ from the API key. Enter it as the streaming client's SAB API key and keep the Arrs on the regular key. The unread cleanup key can add URLs and read the queue and history, nothing else.
+To remove unread downloads that a streaming client adds to a category an Arr also uses, set an **Unread cleanup key** in **Settings → Automation → Download client** (or `INFINIDYSK__SAB__UNREAD_API_KEY`). It must differ from the API key. Enter it as the streaming client's SAB API key and keep the Arrs on the regular key. The unread cleanup key can add URLs and read the queue and history, nothing else.
 
 Enable **Remove unread downloads** and choose the retention window and category folders. Consent applies to new downloads added with the unread cleanup key. A regular submission of the same queued NZB keeps that job protected in a shared category. Library pointers, Arr ownership, recent reads and active playback still protect the download.
 
 ## Reporting problems
 
-Open an issue on [github.com/DemianosHB/neodysk/issues](https://github.com/DemianosHB/neodysk/issues). See [Reporting a bug](https://www.infinidysk.com/v2/help/reporting/): the image tag, a support pack from the System page, and for playback problems a read trace. Never post provider passwords or API keys. Release names are not needed; describe the file instead (for example "stored RAR5 episode").
+Open an issue on [github.com/DemianosHB/neodysk/issues](https://github.com/DemianosHB/neodysk/issues). See [Troubleshooting](docs/Troubleshooting.md) and [Support](docs/Support.md), or upstream's [Reporting a bug](https://www.infinidysk.com/v2/help/reporting/): the image tag, a support pack from the System page, and for playback problems a read trace. Never post provider passwords or API keys. Release names are not needed; describe the file instead (for example "stored RAR5 episode").
 
 ## Security
 
@@ -178,7 +177,7 @@ Report vulnerabilities privately — see [SECURITY.md](../SECURITY.md). The acce
 
 ## Development
 
-1.x bug fixes go to the `v1` branch; everything else targets `rust`. Read [AGENTS.md](AGENTS.md) for the project rules and [DESIGN.md](DESIGN.md) before changing the UI.
+The 1.x line is archived on the [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) tag and no longer receives fixes; all work targets `rust`. Read [AGENTS.md](AGENTS.md) for the project rules and [DESIGN.md](DESIGN.md) before changing the UI.
 
 Requires [rustup](https://rustup.rs); the toolchain is pinned in `rust-toolchain.toml`.
 
