@@ -205,7 +205,9 @@ impl Config {
     /// Origin altmount wrote into `.strm` files (`http://<host>:<port>`).
     #[must_use]
     pub fn strm_origin(&self) -> String {
-        let host = non_empty(&self.webdav.host).unwrap_or("localhost");
+        let host = non_empty(&self.webdav.host)
+            .filter(|host| is_authority_host(host))
+            .unwrap_or("localhost");
         let port = if self.webdav.port == 0 {
             DEFAULT_WEBDAV_PORT
         } else {
@@ -218,7 +220,7 @@ impl Config {
     /// non-wildcard host was explicitly configured; `None` when unset or an unspecified bind.
     #[must_use]
     pub fn strm_public_url(&self) -> Option<String> {
-        let host = non_empty(&self.webdav.host)?;
+        let host = non_empty(&self.webdav.host).filter(|host| is_authority_host(host))?;
         let unbracketed = host
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
@@ -368,6 +370,25 @@ pub(super) fn non_empty(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
 
+/// Whether `host` is a bare hostname or IP address. altmount keeps host and port apart, so
+/// a host that already carries a port, a scheme or a path would make a broken origin.
+fn is_authority_host(host: &str) -> bool {
+    let unbracketed = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if unbracketed.is_empty()
+        || unbracketed.contains('/')
+        || unbracketed.contains(char::is_whitespace)
+    {
+        return false;
+    }
+    if unbracketed.contains(':') {
+        return unbracketed.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    true
+}
+
 fn format_http_origin(host: &str, port: u16) -> String {
     if !host.starts_with('[') && host.parse::<std::net::Ipv6Addr>().is_ok() {
         format!("http://[{host}]:{port}")
@@ -397,6 +418,12 @@ mod tests {
             parse("media.local").strm_public_url().as_deref(),
             Some("http://media.local:8080")
         );
+        assert_eq!(
+            parse("media.local:9000").strm_public_url(),
+            None,
+            "altmount keeps host and port apart"
+        );
+        assert_eq!(parse("http://media.local").strm_public_url(), None);
         assert_eq!(parse("0.0.0.0").strm_public_url(), None);
         assert_eq!(parse("::").strm_public_url(), None);
         assert_eq!(parse("[::]").strm_public_url(), None);
