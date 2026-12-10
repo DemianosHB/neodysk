@@ -66,4 +66,17 @@ A second pass over the upstream infinidysk and nzbdav trackers, the AIOStreams e
 
 Suggested order: quick wins first — [neodysk#565](https://github.com/DemianosHB/neodysk/issues/565), [neodysk#566](https://github.com/DemianosHB/neodysk/issues/566), [neodysk#572](https://github.com/DemianosHB/neodysk/issues/572), [neodysk#573](https://github.com/DemianosHB/neodysk/issues/573), [neodysk#575](https://github.com/DemianosHB/neodysk/issues/575) — then the memory analysis ([neodysk#567](https://github.com/DemianosHB/neodysk/issues/567)), the scan trigger ([neodysk#568](https://github.com/DemianosHB/neodysk/issues/568)) and the setup wizard ([neodysk#582](https://github.com/DemianosHB/neodysk/issues/582)), then the larger levers [neodysk#569](https://github.com/DemianosHB/neodysk/issues/569), [neodysk#571](https://github.com/DemianosHB/neodysk/issues/571) and [neodysk#570](https://github.com/DemianosHB/neodysk/issues/570). [neodysk#574](https://github.com/DemianosHB/neodysk/issues/574), [neodysk#576](https://github.com/DemianosHB/neodysk/issues/576), [neodysk#578](https://github.com/DemianosHB/neodysk/issues/578), [neodysk#577](https://github.com/DemianosHB/neodysk/issues/577), [neodysk#579](https://github.com/DemianosHB/neodysk/issues/579), [neodysk#580](https://github.com/DemianosHB/neodysk/issues/580) and the [neodysk#581](https://github.com/DemianosHB/neodysk/issues/581) design discussion as capacity allows.
 
+## Setup-complexity wave (December 2026)
+
+The most recurring community painpoint is first installation, not streaming quality. Four items address it directly; the wizard is also row 5 of the next-wave table above.
+
+| # | Feature | Issue | Impact (1-5) | Effort (1-5) | Source |
+|---|---|---|---|---|---|
+| 1 | First-run setup wizard (provider, indexer, profile, addon URL), skippable when a config file exists (restore/headless) | [neodysk#582](https://github.com/DemianosHB/neodysk/issues/582) | 4 | 3 | recurring painpoint across help threads |
+| 2 | Compose template with sensible defaults: one `docker compose up` to a working instance | [neodysk#583](https://github.com/DemianosHB/neodysk/issues/583) | 4 | 1 | help-thread volume across r/selfhosted and r/StremioAddons |
+| 3 | First-run checks on the recommendations page (analyzer rules for provider, indexer, cache, addon URL, profile) | [neodysk#584](https://github.com/DemianosHB/neodysk/issues/584) | 3 | 1 | extends the existing settings analyzer |
+| 4 | Streaming-only guide: click to playback without Arrs, including `play.stream-mode: direct` | [neodysk#585](https://github.com/DemianosHB/neodysk/issues/585) | 3 | 1 | [nzbdav discussion #390](https://github.com/nzbdav-dev/nzbdav/discussions/390) |
+
+Suggested order: [neodysk#583](https://github.com/DemianosHB/neodysk/issues/583) and [neodysk#584](https://github.com/DemianosHB/neodysk/issues/584) are quick wins next to the next-wave quick wins, then the wizard [neodysk#582](https://github.com/DemianosHB/neodysk/issues/582); the guide [neodysk#585](https://github.com/DemianosHB/neodysk/issues/585) ships with or right after the wizard so the wizard can link into it.
+
 Sources: fork + upstream issue trackers, Stremio addon protocol docs, AIOStreams/Nuvio/NuvioTVOS repos and docs, Reddit (r/selfhosted, r/StremioAddons, r/Nuvio), seedbox guides. Upstream vote counts are community signals, not commitments.
