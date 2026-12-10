@@ -1919,6 +1919,10 @@ async fn import_altmount_with_progress(
         (REPORT_KEY, serde_json::to_string(&text)?),
     ];
     let mount_dir = install.config.mount_dir().trim_end_matches('/').to_owned();
+    // Recorded for a rewrite that does not exist yet: nothing resolves an altmount path or
+    // its `/api/files/stream` endpoint, so a leftover symlink or STRM file keeps failing.
+    // ponytail: record-only, no VFS alias and no legacy route; a rewrite job that resolves
+    // `legacy_paths`, counts uses of the old form and then retires it replaces this. (#353)
     if !mount_dir.is_empty() || db.has_legacy_paths().await? {
         set.push((
             ALTMOUNT_PATHS_KEY,

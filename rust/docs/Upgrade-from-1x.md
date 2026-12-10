@@ -57,13 +57,19 @@ What carries over: the metadata tree as real files with altmount's ids, NZBs reg
 the `.nzbz` stores, history and its download folders, pending queue jobs, providers with their
 monthly quotas and used bytes, the Arr instances (Readarr is dropped: use Chaptarr), SAB
 categories, WebDAV credentials, the mount path, the library folder and the health settings.
-Files whose segment sizes altmount never recorded cost one article fetch each; everything else
-imports without contacting a provider. Notes for what could not be carried over land on the
-System page with the import report.
+Files altmount never recorded decoded sizes for need article headers to learn them: one head
+article per segment run, plus a trailing article per run when the metadata came from a
+pre-store altmount (up to five fetches per run). Everything else imports without contacting a
+provider. Notes for what could not be carried over land on the System page with the import
+report.
 
-`legacy_paths` keeps each file's altmount path, so existing symlinks and STRM files keep
-resolving while the library sweep rewrites them. Remove `INFINIDYSK_IMPORT_FROM` when the
-import reports `done`; a leftover variable is only logged.
+The import also records what a later rewrite needs: `legacy_paths` maps each altmount path to
+the imported file, and `upgrade.altmount_paths` / `upgrade.altmount_strm` hold altmount's mount
+path, STRM origin and the hashes of its admin API keys. **Nothing serves altmount's old paths
+or its `/api/files/stream` endpoint yet**, so symlinks and STRM files left over from altmount do
+not resolve until that rewrite lands; re-create those links from the imported files in the
+meantime. Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover variable is
+only logged.
 
 An interrupted import resumes: start again with the same variable and the same altmount folder
 (moved or remounted is fine; another installation is refused). Files already written are
