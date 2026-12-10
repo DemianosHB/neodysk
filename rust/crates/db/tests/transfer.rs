@@ -335,6 +335,7 @@ async fn seed(s: &Sqlite) -> Seeded {
         written: "w".into(),
         owners: "[]".into(),
         reason: None,
+        wrote_target: false,
     })
     .await
     .expect("conversion");

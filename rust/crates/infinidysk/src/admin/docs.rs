@@ -2,12 +2,13 @@
 //! `INFINIDYSK_API_DOCS=true`. The files live in `assets/api-docs`; its README says how to
 //! update Scalar.
 
-use std::sync::Arc;
+use std::io::Read;
+use std::sync::{Arc, OnceLock};
 
 use axum::Router;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::from_fn_with_state;
-use axum::response::{IntoResponse, Redirect};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 
 use crate::auth::{self, Auth};
@@ -92,27 +93,71 @@ async fn boot() -> impl IntoResponse {
 }
 
 /// The page asks for `scalar.js?v=<version>`, so a new version is a new URL. `private`
-/// because the file sits behind the sign-in: a shared cache must not hand it out.
-// ponytail: always gzipped, since every browser accepts gzip. Inflate with `flate2` when
-// `Accept-Encoding` lacks it, if a client without gzip ever matters. (#369)
-async fn scalar() -> impl IntoResponse {
-    (
-        [
-            (header::CONTENT_TYPE, JAVASCRIPT),
-            (header::CONTENT_ENCODING, "gzip"),
-            (
-                header::CACHE_CONTROL,
-                "private, max-age=31536000, immutable",
-            ),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        SCALAR,
-    )
+/// because the file sits behind the sign-in: a shared cache must not hand it out. The
+/// bundle goes out gzipped unless the client's `Accept-Encoding` names codings without
+/// gzip or `*`; without the header any coding is acceptable (RFC 9110).
+async fn scalar(headers: HeaderMap) -> Response {
+    let accepts_gzip = headers.get(header::ACCEPT_ENCODING).is_none_or(|value| {
+        value.to_str().is_ok_and(|accept| {
+            accept.split(',').any(|part| {
+                let coding = part.split(';').next().unwrap_or("").trim();
+                coding.eq_ignore_ascii_case("gzip") || coding == "*"
+            })
+        })
+    });
+    if accepts_gzip {
+        (
+            [
+                (header::CONTENT_TYPE, JAVASCRIPT),
+                (header::CONTENT_ENCODING, "gzip"),
+                (
+                    header::CACHE_CONTROL,
+                    "private, max-age=31536000, immutable",
+                ),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            SCALAR,
+        )
+            .into_response()
+    } else {
+        (
+            [
+                (header::CONTENT_TYPE, JAVASCRIPT),
+                (
+                    header::CACHE_CONTROL,
+                    "private, max-age=31536000, immutable",
+                ),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            inflated(),
+        )
+            .into_response()
+    }
+}
+
+/// The bundle inflated, for a client whose `Accept-Encoding` lacks gzip. The asset is a
+/// gzip of `scalar.js` (checked by `tests::the_bundle_inflates`), so decoding cannot fail.
+fn inflated() -> &'static [u8] {
+    static INFLATED: OnceLock<Vec<u8>> = OnceLock::new();
+    INFLATED.get_or_init(|| {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(SCALAR)
+            .read_to_end(&mut out)
+            .expect("the bundled scalar.js.gz inflates (tests::the_bundle_inflates)");
+        out
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    #[test]
+    fn the_bundle_inflates() {
+        let plain = super::inflated();
+        assert_ne!(&plain[..2], [0x1f, 0x8b]);
+        assert!(plain.len() > 2);
+    }
 
     #[test]
     fn the_sab_document_covers_every_mode() {

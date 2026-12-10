@@ -38,4 +38,22 @@ if ! bash "$SCRIPT" "$TMP"; then
   exit 1
 fi
 
+# A linked marker in a Cargo.toml passes.
+printf '# ponytail: ceiling here. (#74)\n[package]\nname = "x"\n' > "$TMP/rust/Cargo.toml"
+if ! bash "$SCRIPT" "$TMP"; then
+  echo "FAIL: linked Cargo.toml marker should pass" >&2
+  exit 1
+fi
+
+# An unlinked marker in a Cargo.toml fails.
+printf '# ponytail: ceiling here.\n[package]\nname = "x"\n' > "$TMP/rust/Cargo.toml"
+if bash "$SCRIPT" "$TMP" 2>"$TMP/err"; then
+  echo "FAIL: unlinked Cargo.toml marker should fail" >&2
+  exit 1
+fi
+grep -q "without an issue link" "$TMP/err" || {
+  echo "FAIL: error message missing" >&2
+  exit 1
+}
+
 echo "check-ponytails.sh fixtures pass"
