@@ -16,6 +16,9 @@ name: Rust Docker build and push
 # exist yet. The section is delimited by an `<!-- docker-image -->` marker and replaced
 # on re-runs, so notes written above the marker are preserved (ported from the v1-line
 # PR DemianosHB/neodysk#269).
+# A final scan job runs Trivy over each pushed manifest and publishes the report to the
+# Security tab, without --exit-code: a fresh advisory must not fail a release.
+# rust-image-scan.yml re-runs that scan weekly and is where a finding fails a run.
 # GITHUB_TOKEN with packages:write is enough for GHCR.
 
 on:
@@ -233,3 +236,73 @@ jobs:
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file /tmp/docker-section.md
           fi
+
+  scan:
+    # The crates are covered by cargo audit, but the image also carries the
+    # ubuntu:26.04 base, ffmpeg, fuse3 and postgresql-client: CVEs there are
+    # invisible to cargo. Reports only — a fresh advisory must never block a
+    # release, so the scan runs without --exit-code and publishes SARIF instead.
+    name: Scan ${{ matrix.platform }} for CVEs
+    needs: manifest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+          - platform: linux/arm64
+            arch: arm64
+    steps:
+      - name: Resolve image name and tag
+        id: vars
+        env:
+          INPUT_TAG: ${{ inputs.tag || github.ref_name }}
+          # Read through env, never interpolated into the script: zizmor flags
+          # ${{ inputs.tag }} inside run: as template injection.
+          RAW_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [ "$REF_TYPE" = "branch" ] && [ -z "$RAW_TAG" ]; then
+            tag="rust-dev"
+          else
+            tag="$INPUT_TAG"
+          fi
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-rust" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+          cache: true
+
+      - name: trivy image (fixed high/critical advisories only)
+        env:
+          IMAGE: ${{ steps.vars.outputs.image }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          trivy image \
+            --platform "${{ matrix.platform }}" \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --format sarif \
+            --output "trivy-${{ matrix.arch }}.sarif" \
+            "$IMAGE:$TAG"
+
+      - name: Upload the Trivy report
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-${{ matrix.arch }}.sarif
+          category: trivy-image-${{ matrix.arch }}
