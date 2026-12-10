@@ -2693,12 +2693,18 @@ async fn check_articles(
     percent: u8,
 ) -> Result<Vec<Output>, Error> {
     // Each distinct segment once; archive members can share a volume's segments.
+    let keys = outputs
+        .iter()
+        .map(|o| segment_keys(&o.meta, job.source))
+        .collect::<Result<Vec<_>, _>>()?;
+    // No capacity reservation: outputs can share a volume's segments, so the sum of
+    // lengths overcounts the distinct keys the containers actually hold.
     let mut ids = Vec::new();
     let mut index = HashMap::new();
-    let uses: Vec<Vec<usize>> = outputs
-        .iter()
-        .map(|o| {
-            let mut used: Vec<usize> = segment_keys(&o.meta, job.source)?
+    let uses: Vec<Vec<usize>> = keys
+        .into_iter()
+        .map(|keys| {
+            let mut used: Vec<usize> = keys
                 .into_iter()
                 .map(|id| {
                     *index.entry(id.clone()).or_insert_with(|| {
@@ -2708,15 +2714,21 @@ async fn check_articles(
                 })
                 .collect();
             used.dedup();
-            Ok::<_, Error>(used)
+            used
         })
-        .collect::<Result<_, _>>()?;
-    let fatal: HashSet<usize> = outputs
+        .collect();
+    drop(index);
+    // Indexed by key: a set of every media segment cost more than the STATs.
+    let mut fatal = vec![false; ids.len()];
+    for (_, used) in outputs
         .iter()
         .zip(&uses)
         .filter(|(o, _)| o.path.last().and_then(|n| media::kind(n)).is_some())
-        .flat_map(|(_, used)| used.iter().copied())
-        .collect();
+    {
+        for &k in used {
+            fatal[k] = true;
+        }
+    }
     let mut first = media::sample(ids.len(), percent);
     first.extend(ids.iter().enumerate().filter_map(|(i, key)| {
         (match key {
@@ -2730,7 +2742,7 @@ async fn check_articles(
     job.progress
         .plan(Step::Checking, first.len() + 2 * media_outputs(&outputs));
     let mut missed = stat_all(job, &ids, &first, &fatal).await?;
-    if !missed.is_empty() && missed.is_disjoint(&fatal) {
+    if !missed.is_empty() && !missed.iter().any(|&k| fatal[k]) {
         let probed: HashSet<usize> = first.into_iter().collect();
         let more: Vec<usize> = uses
             .iter()
@@ -2766,13 +2778,16 @@ async fn check_articles(
     }
 }
 
+/// A segment as the check names it, borrowed from the outputs: a release can list tens of
+/// thousands of segments, and owning each id cost more than the few STATs it samples.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Checked {
-    Named(String),
-    Omitted(Omitted),
+enum Checked<'a> {
+    Named(&'a str),
+    /// Boxed: omitted articles are rare, and a small key keeps the index small.
+    Omitted(Box<Omitted>),
 }
 
-fn segment_keys(meta: &FileMeta, source: Option<(BlobId, i64)>) -> Result<Vec<Checked>, Error> {
+fn segment_keys(meta: &FileMeta, source: Option<(BlobId, i64)>) -> Result<Vec<Checked<'_>>, Error> {
     let spans: Vec<_> = meta
         .runs()
         .into_iter()
@@ -2788,7 +2803,10 @@ fn segment_keys(meta: &FileMeta, source: Option<(BlobId, i64)>) -> Result<Vec<Ch
                             "invalid omitted article layout",
                         ))
                     })?;
-            keys.push(key.map_or_else(|| Checked::Named(segment.id.clone()), Checked::Omitted));
+            keys.push(key.map_or_else(
+                || Checked::Named(&segment.id),
+                |key| Checked::Omitted(Box::new(key)),
+            ));
             at = at
                 .checked_add(u64::from(segment.size))
                 .ok_or_else(|| failed("segment range overflow"))?;
@@ -2801,9 +2819,9 @@ fn segment_keys(meta: &FileMeta, source: Option<(BlobId, i64)>) -> Result<Vec<Ch
 /// first miss in `fatal`, which fails the import whatever the other probes find.
 async fn stat_all(
     job: &Arc<Job>,
-    ids: &[Checked],
+    ids: &[Checked<'_>],
     probes: &[usize],
-    fatal: &HashSet<usize>,
+    fatal: &[bool],
 ) -> Result<HashSet<usize>, Error> {
     // Owned indices: a closure over `&usize` makes the spawned import future fail `Send`.
     let mut pending = stream::iter(probes.iter().copied().enumerate().map(
@@ -2827,7 +2845,7 @@ async fn stat_all(
             Ok(true) => {}
             Ok(false) => {
                 missed.insert(index);
-                if fatal.contains(&index) {
+                if fatal[index] {
                     return Ok(missed);
                 }
             }

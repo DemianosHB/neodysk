@@ -819,6 +819,8 @@
   "layout": {
     "account": {
       "auth_off": "Authentication off",
+      "menu": "{{name}}, theme and language",
+      "menu_auth_off": "Authentication off, theme and language",
       "sign_out": "Sign out"
     },
     "count": {
@@ -830,7 +832,7 @@
       "in_queue_other": "{{count, number}} in queue"
     },
     "language": {
-      "browser": "Same as the browser",
+      "browser_shows": "Same as the browser ({{language}})",
       "label": "Language",
       "not_saved": "This browser did not save the language. Allow this site to store data, or free up browser storage, and try again."
     },
