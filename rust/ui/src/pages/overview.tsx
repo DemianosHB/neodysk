@@ -495,6 +495,8 @@ function Now({ live }: { live: Live }) {
   const busy = live.providers.reduce((n, p) => n + p.active, 0);
   // `live` and `active` are sampled separately and can briefly disagree.
   const warm = live.providers.reduce((n, p) => n + Math.max(0, p.live - p.active), 0);
+  const articleMemory = <span className={cn(nearCap && "text-warning-text")}>{bytes(live.article_bytes)}</span>;
+  const fetchErrors = <span className={cn(live.failures_minute > 0 && "text-destructive")}>{num(live.failures_minute)}</span>;
   return (
     <Card
       title={
@@ -524,12 +526,12 @@ function Now({ live }: { live: Live }) {
           [t("overview.now.throughput"), rate(live.read_bps), `${bytes(live.read_minute)} / min`],
           [
             t("overview.now.article_memory"),
-            <span className={cn(nearCap && "text-warning-text")}>{bytes(live.article_bytes)}</span>,
+            articleMemory,
             live.article_cap > 0 ? t("overview.now.article_cap", { size: bytes(live.article_cap) }) : undefined,
           ],
           [
             t("overview.now.fetch_errors"),
-            <span className={cn(live.failures_minute > 0 && "text-destructive")}>{num(live.failures_minute)}</span>,
+            fetchErrors,
             t("overview.now.fetch_errors_hint"),
           ],
         ]}
@@ -618,6 +620,13 @@ const Windowed = memo(function Windowed({ history: h, span }: { history: History
     <Spark values={values} color={color} {...opts} className="h-6 w-full" />
   );
   const ratio = (part: number, whole: number) => (whole > 0 ? part / whole : 0);
+  const stalledReads = <span className={cn(totals.stalls > 0 && "text-warning-text")}>{num(totals.stalls)}</span>;
+  const missesLabel = (
+    <span className="inline-flex items-center gap-1">
+      {t("overview.totals.misses")}
+      <InfoTip label={t("overview.totals.misses_about")}>{t("overview.totals.misses_tip")}</InfoTip>
+    </span>
+  );
   return (
     <>
       <Activity history={h} span={span} />
@@ -633,17 +642,14 @@ const Windowed = memo(function Windowed({ history: h, span }: { history: History
           ],
           [
             t("overview.reads.stalls"),
-            <span className={cn(totals.stalls > 0 && "text-warning-text")}>{num(totals.stalls)}</span>,
+            stalledReads,
             totals.read_ms > 0
               ? t("overview.totals.stall_time", { time: seconds(totals.stall_ms), share: share(totals.stall_ms, totals.read_ms) })
               : t("overview.totals.seeks", { count: totals.seeks }),
             trend(p.map((x) => x.stalls), "var(--color-warning)", { bars: true }),
           ],
           [
-            <span className="inline-flex items-center gap-1">
-              {t("overview.totals.misses")}
-              <InfoTip label={t("overview.totals.misses_about")}>{t("overview.totals.misses_tip")}</InfoTip>
-            </span>,
+            missesLabel,
             share(play?.missing ?? 0, play?.requests ?? 0),
             t("overview.totals.misses_hint", { missing: play?.missing ?? 0, count: play?.requests ?? 0 }),
           ],
