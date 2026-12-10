@@ -1825,10 +1825,16 @@ async fn import_altmount_with_progress(
     // a provider reachable only through SOCKS5 must import without a direct attempt.
     crate::config::publish_proxy(&checked);
 
-    let providers_overridden = crate::config::overrides_path(&overrides, &["providers"]);
-    // The probes use the providers of the checked settings: a catalog profile turns into
-    // its hostname only there, and a variable-only list keeps an empty one before that.
-    let effective_providers = &checked.providers;
+    // The probes use the providers of the checked settings: a catalog profile turns into its
+    // hostname only there, and a variable-only list keeps an empty one before that. A
+    // provider a `providers` override hides stays tracked, so the balance it carries over
+    // is seeded before the probes rather than replaced by them afterwards.
+    let mut probe_providers = checked.providers.clone();
+    for saved in &upgrade.settings.providers {
+        if !probe_providers.iter().any(|p| p.id == saved.id) {
+            probe_providers.push(saved.clone());
+        }
+    }
     let quotas = Quotas::load(db.clone()).await?;
     // A resumed import stored these counters with the earlier attempts' probe usage on top
     // of the source balance; seed only the counters no attempt stored yet.
@@ -1838,14 +1844,12 @@ async fn import_altmount_with_progress(
         .filter(|(id, _)| !quotas.tracks(*id))
         .copied()
         .collect();
-    quotas.configure(effective_providers);
-    if !providers_overridden {
-        quotas.seed(&unseeded).await;
-    }
+    quotas.configure(&probe_providers);
+    quotas.seed(&unseeded).await;
     // The probes follow the effective settings, so a speed limit or connection cap the
     // operator set by variable holds here too; only the source-derived settings are saved.
     let client = Client::new(crate::app::providers(
-        effective_providers,
+        &probe_providers,
         &quotas,
         &Arc::new(Bandwidth::new(crate::app::download_limit(&checked))),
         &Connections::new(checked.network.max_connections.map(usize::from)),
@@ -1890,16 +1894,6 @@ async fn import_altmount_with_progress(
              fix the configuration (for example, choose a config folder outside the mount path) \
              and restart to finish the import"
         );
-    }
-    if providers_overridden && !upgrade.quota_used.is_empty() {
-        quotas.configure(&upgrade.settings.providers);
-        quotas.seed(&upgrade.quota_used).await;
-        quotas.flush().await.map_err(|error| {
-            anyhow::anyhow!(
-                "the carried-over provider usage could not be stored ({error}); \
-                 fix the config folder and restart to resume"
-            )
-        })?;
     }
     store.generate_missing_secrets().await?;
 
