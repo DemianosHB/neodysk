@@ -1051,6 +1051,48 @@ async fn patch_settings_applies_changes_and_refuses_a_stale_revision() {
     server.await.unwrap().unwrap();
 }
 
+/// A mode the save cannot parse stops it before its probe, so the folder the probe makes
+/// keeps the mode that is actually saved instead of the default one.
+#[tokio::test]
+async fn a_refused_save_probes_nothing_and_the_corrected_one_makes_the_folder_its_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (addr, cancel, server, _) = start().await;
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let view: Value = serde_json::from_str(&body).unwrap();
+    let mut settings = view["settings"].clone();
+
+    let root = std::env::temp_dir().join(format!("infinidysk-app-modes-{}", ItemId::new()));
+    let strm = root.join("handoff");
+    settings["network"]["public_url"] = json!("http://localhost:8080");
+    settings["imports"]["strategy"] = json!("strm");
+    settings["imports"]["strm_dir"] = json!(strm.display().to_string());
+    settings["imports"]["umask"] = json!("abc");
+
+    // The unparsable umask fails the save before its probe makes the folder.
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request", "{body}");
+    assert!(body.contains("imports.umask"), "{body}");
+    assert!(!strm.exists(), "a refused save makes no folder");
+
+    // Corrected, the save probes a folder that does not exist yet and makes it with the
+    // modes the umask asks for.
+    settings["imports"]["umask"] = json!("002");
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let mode = std::fs::metadata(&strm).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(
+        mode, 0o775,
+        "the probe makes the folder with the saved mode"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
 /// The recommendations endpoint reports the seeded config, and applying one is a
 /// deliberate revision-checked `PATCH`; a stale revision is refused and nothing flips
 /// by itself.
