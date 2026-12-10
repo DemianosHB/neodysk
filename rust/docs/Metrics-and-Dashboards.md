@@ -52,7 +52,7 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 | Series | Type | Labels | Meaning |
 |---|---|---|---|
 | `infinidysk_segment_requests_total` | counter | `outcome` (`hit`, `miss`, `hedge`, `failover`, `repair`) | Segments by how they were served: cache hit, provider fetch (hedged ones included), hedge race started, failover that served (a won hedge or a later provider after a miss), local repair |
-| `infinidysk_hedge_failovers_total` | counter | `result` (`started`, `won`) | Hedge races started, and how many beat the original fetch. Races of the segment being read (no reply yet, or a body that went silent mid-article) and of stalled segments further ahead in the read-ahead window all count |
+| `infinidysk_hedge_failovers_total` | counter | `result` (`started`, `won`) | Hedge races started, and how many beat the original fetch. Races of the segment being read (no reply yet, or a body that went silent mid-article) and of stalled segments further ahead in the read-ahead window all count. A race asks a different provider of the same priority level than the one that stalled |
 | `infinidysk_cache_hits_total` | counter | `tier` (`memory`, `disk`, `shared`) | Segments served from a cache tier without a provider request of their own |
 | `infinidysk_cache_misses_total` | counter | — | Segments fetched from providers |
 | `infinidysk_cache_bytes_served_total` | counter | — | Bytes served from the cache |
@@ -144,6 +144,24 @@ Disk cache fill (only while the disk tier runs):
 infinidysk_disk_cache_bytes{state="used"}
 infinidysk_disk_cache_bytes{state="pinned"}   # kept on disk via "keep on disk"
 ```
+
+## Read sessions (System → Sessions)
+
+The sessions panel shows counters of one read, next to a details row per session. They
+come from the read's own trace, not from `/metrics`, and cover that one read only:
+
+| Counter | Meaning |
+|---|---|
+| Attempts | Provider requests the read made, one per attempt on one provider, failovers and races included. A segment served from a cache needs none |
+| Failed | Attempts that ended without the article. A cancelled attempt (the read moved on, or the race lost) is not a failure |
+| Hedge races | Duplicate requests started for a segment that stalled. `won` are the ones that arrived first, `lost` the ones that ended unused: the first request answered first, or the duplicate failed |
+| Won after | The average time a won race took, from its start to its bytes. A race that wins after seconds did not save the stall it was started for |
+
+A trace keeps the first half and the newest half of its events, 100,000 by default. In a
+busy session the middle drops out, and a note under the details row says so: `Attempts`,
+`Failed` and the race counters then cover the kept events only, so they stop growing while
+the read continues. A larger trace (`POST /api/v1/tracing`, 1,000 to 1,000,000 events per
+trace) records a long contested start whole; the trace has to run before the read opens.
 
 ## Notes
 

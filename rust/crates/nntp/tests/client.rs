@@ -121,7 +121,7 @@ async fn repaired_bodies_and_effective_stat_use_no_provider_or_download_permit()
     );
     assert_eq!(
         client
-            .hedge("repair@loopback", None, Some(Expect::at(100)))
+            .hedge("repair@loopback", None, Some(Expect::at(100)), None)
             .await
             .unwrap()
             .data
@@ -1266,7 +1266,7 @@ async fn a_hedge_waits_for_an_idle_connection_instead_of_pipelining() {
 
     let started = std::time::Instant::now();
     client
-        .hedge(&small.articles[0].message_id, None, None)
+        .hedge(&small.articles[0].message_id, None, None, None)
         .await
         .unwrap();
     assert!(
@@ -1277,6 +1277,112 @@ async fn a_hedge_waits_for_an_idle_connection_instead_of_pipelining() {
     while let Some(task) = busy.join_next().await {
         task.unwrap().unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_hedge_asks_another_provider_than_the_one_it_races() {
+    let corpus = Corpus::generate(1025, 2, ARTICLE_SIZE);
+    let first = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let second = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(8);
+    let client = Client::new([
+        provider(first.addr().port(), 0, None, &downloads),
+        provider(second.addr().port(), 0, None, &downloads),
+    ]);
+
+    // A provider's id is its place in the client, the stalled one here is the first.
+    client
+        .provider_hedge(&corpus.articles[0].message_id, None, None, Some(0))
+        .await
+        .unwrap();
+    assert_eq!(
+        (first.body_commands(), second.body_commands()),
+        (0, 1),
+        "the stalled provider is not asked again"
+    );
+
+    // Without the hint the race starts where the walk starts, as before.
+    client
+        .provider_hedge(&corpus.articles[1].message_id, None, None, None)
+        .await
+        .unwrap();
+    assert_eq!((first.body_commands(), second.body_commands()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_hedge_prefers_another_backbone_over_a_sibling_on_the_same_one() {
+    let corpus = Corpus::generate(1025, 2, ARTICLE_SIZE);
+    let first = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let sibling = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let other = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(8);
+    let client = Client::new([
+        provider(first.addr().port(), 0, Some("one"), &downloads),
+        provider(sibling.addr().port(), 0, Some("one"), &downloads),
+        provider(other.addr().port(), 0, Some("two"), &downloads),
+    ]);
+
+    client
+        .provider_hedge(&corpus.articles[0].message_id, None, None, Some(0))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            first.body_commands(),
+            sibling.body_commands(),
+            other.body_commands()
+        ),
+        (0, 0, 1),
+        "a backbone stores the same articles, so the race asks another one"
+    );
+}
+
+#[tokio::test]
+async fn a_hedge_does_not_reach_into_a_fallback_level() {
+    let corpus = Corpus::generate(1025, 2, ARTICLE_SIZE);
+    let first = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let fallback = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(8);
+    let port = first.addr().port();
+    // The first level's only connection is taken; the free provider is a fallback level.
+    let client = Arc::new(Client::new([
+        Provider {
+            pool: single_connection(port, 1, &downloads),
+            ..provider(port, 0, None, &downloads)
+        },
+        provider(fallback.addr().port(), 1, None, &downloads),
+    ]));
+    let id = corpus.articles[0].message_id.clone();
+    let (arrived, release) = first.hold_article(&id);
+    let fetch = tokio::spawn({
+        let (client, id) = (Arc::clone(&client), id.clone());
+        async move { body(&client, &id).await.map(drop) }
+    });
+    arrived.await.unwrap();
+    let size = u32::try_from(ARTICLE_SIZE).unwrap();
+
+    assert!(!client.can_hedge(size, None), "no room on the first level");
+    assert!(
+        !client.can_hedge(size, Some(0)),
+        "a race stays on its level: a fallback provider is asked only after a miss"
+    );
+    release.send(()).unwrap();
+    fetch.await.unwrap().unwrap();
+    assert_eq!(fallback.body_commands(), 0);
 }
 
 fn single_connection(port: u16, depth: usize, downloads: &Arc<Downloads>) -> Pool {

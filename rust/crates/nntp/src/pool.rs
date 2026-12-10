@@ -327,6 +327,10 @@ pub(crate) struct Tag {
     pub(crate) fresh: bool,
     /// A provider's miss is remembered, so later requests skip that provider.
     pub(crate) remember: bool,
+    /// The provider that stalled the fetch this request duplicates, asked last within its
+    /// priority level: a hedge repeats a provider's answer instead of racing it when it
+    /// lands on the same one.
+    pub(crate) avoid: Option<u16>,
 }
 
 impl Tag {
@@ -342,6 +346,7 @@ impl Tag {
         sink: None,
         fresh: false,
         remember: true,
+        avoid: None,
     };
 
     fn step(&self, step: Step) {

@@ -21,7 +21,7 @@ import { Fragment, useDeferredValue, useEffect, useState, type ReactNode } from 
 import { Trans, useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router";
 import { api, body, HttpError, type Schemas } from "../api/client";
-import { ago, bytes, date, fixed, num, stamp, time } from "../format";
+import { ago, bytes, date, fixed, nanos, num, stamp, time } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
 import { jobTitles } from "../maintenance";
@@ -703,6 +703,8 @@ type Summary = {
   failed: number;
   hedges: number;
   hedges_won: number;
+  hedges_lost: number;
+  hedge_ns: number;
   seeks: number;
 };
 
@@ -798,57 +800,73 @@ function Sessions() {
                         ) : detail.isError ? (
                           <Failure error={detail.error} />
                         ) : (
-                          <dl className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2 lg:grid-cols-3">
-                            <div className="flex justify-between gap-2">
-                              <dt className="text-muted-foreground">{t("system.sessions.position")}</dt>
-                              <dd className="tabular-nums">{bytes(detail.data.position)}</dd>
-                            </div>
-                            <div className="flex justify-between gap-2">
-                              <dt className="text-muted-foreground">{t("system.sessions.first_byte")}</dt>
-                              <dd className="tabular-nums">{detail.data.first_byte_ms == null ? "–" : `${num(detail.data.first_byte_ms)} ms`}</dd>
-                            </div>
-                            <div className="flex justify-between gap-2">
-                              <dt className="text-muted-foreground">{t("system.sessions.seeks")}</dt>
-                              <dd className="tabular-nums">{num(detail.data.seeks)}</dd>
-                            </div>
-                            <div className="flex justify-between gap-2">
-                              <dt className="text-muted-foreground">{t("system.sessions.stall_total")}</dt>
-                              <dd className="tabular-nums">{fixed(detail.data.stall_ms / 1000, 1)}s</dd>
-                            </div>
-                            <div className="flex justify-between gap-2">
-                              <dt className="text-muted-foreground">{t("system.sessions.player")}</dt>
-                              <dd className="truncate">{detail.data.player ?? "–"}</dd>
-                            </div>
-                            <div className="flex justify-between gap-2">
-                              <dt className="text-muted-foreground">{t("system.sessions.state")}</dt>
-                              <dd>{detail.data.closed_at == null ? t("system.sessions.open") : `${t("system.sessions.closed")} ${ago(detail.data.closed_at)}`}</dd>
-                            </div>
-                            {detail.data.summary && (
-                              <>
-                                <div className="flex justify-between gap-2">
-                                  <dt className="text-muted-foreground">{t("system.sessions.attempts")}</dt>
-                                  <dd className="tabular-nums">{num(detail.data.summary.attempts)}</dd>
-                                </div>
-                                <div className="flex justify-between gap-2">
-                                  <dt className="text-muted-foreground">{t("system.sessions.failed")}</dt>
-                                  <dd className="tabular-nums">{num(detail.data.summary.failed)}</dd>
-                                </div>
-                                <div className="flex justify-between gap-2">
-                                  <dt className="text-muted-foreground">{t("system.sessions.hedges")}</dt>
-                                  <dd className="tabular-nums">
-                                    {num(detail.data.summary.hedges)}
-                                    {detail.data.summary.hedges > 0 && ` (${num(detail.data.summary.hedges_won)} ${t("system.sessions.hedges_won")})`}
-                                  </dd>
-                                </div>
-                              </>
-                            )}
-                            {detail.data.pending.length > 0 && (
+                          <>
+                            <dl className="grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2 lg:grid-cols-3">
                               <div className="flex justify-between gap-2">
-                                <dt className="text-muted-foreground">{t("system.sessions.pending")}</dt>
-                                <dd className="tabular-nums">{num(detail.data.pending.length)}</dd>
+                                <dt className="text-muted-foreground">{t("system.sessions.position")}</dt>
+                                <dd className="tabular-nums">{bytes(detail.data.position)}</dd>
                               </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-muted-foreground">{t("system.sessions.first_byte")}</dt>
+                                <dd className="tabular-nums">{detail.data.first_byte_ms == null ? "–" : `${num(detail.data.first_byte_ms)} ms`}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-muted-foreground">{t("system.sessions.seeks")}</dt>
+                                <dd className="tabular-nums">{num(detail.data.seeks)}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-muted-foreground">{t("system.sessions.stall_total")}</dt>
+                                <dd className="tabular-nums">{fixed(detail.data.stall_ms / 1000, 1)}s</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-muted-foreground">{t("system.sessions.player")}</dt>
+                                <dd className="truncate">{detail.data.player ?? "–"}</dd>
+                              </div>
+                              <div className="flex justify-between gap-2">
+                                <dt className="text-muted-foreground">{t("system.sessions.state")}</dt>
+                                <dd>{detail.data.closed_at == null ? t("system.sessions.open") : `${t("system.sessions.closed")} ${ago(detail.data.closed_at)}`}</dd>
+                              </div>
+                              {detail.data.summary && (
+                                <>
+                                  <div className="flex justify-between gap-2">
+                                    <dt className="text-muted-foreground">{t("system.sessions.attempts")}</dt>
+                                    <dd className="tabular-nums">{num(detail.data.summary.attempts)}</dd>
+                                  </div>
+                                  <div className="flex justify-between gap-2">
+                                    <dt className="text-muted-foreground">{t("system.sessions.failed")}</dt>
+                                    <dd className="tabular-nums">{num(detail.data.summary.failed)}</dd>
+                                  </div>
+                                  <div className="flex justify-between gap-2">
+                                    <dt className="text-muted-foreground">{t("system.sessions.hedges")}</dt>
+                                    <dd className="tabular-nums">
+                                      {num(detail.data.summary.hedges)}
+                                      {detail.data.summary.hedges > 0 &&
+                                        ` (${num(detail.data.summary.hedges_won)} ${t("system.sessions.hedges_won")}, ${num(detail.data.summary.hedges_lost)} ${t("system.sessions.hedges_lost")})`}
+                                    </dd>
+                                  </div>
+                                  {detail.data.summary.hedges_won > 0 && detail.data.summary.hedge_ns > 0 && (
+                                    <div className="flex justify-between gap-2">
+                                      <dt className="text-muted-foreground">{t("system.sessions.hedge_time")}</dt>
+                                      <dd className="tabular-nums">
+                                        {nanos(detail.data.summary.hedge_ns / detail.data.summary.hedges_won)}
+                                      </dd>
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                              {detail.data.pending.length > 0 && (
+                                <div className="flex justify-between gap-2">
+                                  <dt className="text-muted-foreground">{t("system.sessions.pending")}</dt>
+                                  <dd className="tabular-nums">{num(detail.data.pending.length)}</dd>
+                                </div>
+                              )}
+                            </dl>
+                            {detail.data.dropped != null && detail.data.dropped > 0 && (
+                              <p className="text-warning-text mt-2 text-xs">
+                                {t("system.sessions.dropped", { count: detail.data.dropped })}
+                              </p>
                             )}
-                          </dl>
+                          </>
                         )}
                       </TableCell>
                     </TableRow>

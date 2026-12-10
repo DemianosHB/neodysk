@@ -563,17 +563,21 @@ impl Cache {
     }
 
     /// Races a slow fetch from providers outside any shared flight, keeping the result.
-    /// A playback hedge is active reading: it never waits on the global limit.
+    /// A playback hedge is active reading: it never waits on the global limit. `avoid` is
+    /// the provider the stalled fetch is on, asked last by the race.
     pub(crate) async fn hedge(
         &self,
         client: &Client,
         message_id: &str,
         expect: Option<Expect>,
         probe: Option<&Probe>,
+        avoid: Option<u16>,
     ) -> Served {
         let fetched = self
             .provided(message_id, Workload::Stream, expect, false, async {
-                client.provider_hedge(message_id, probe, expect).await
+                client
+                    .provider_hedge(message_id, probe, expect, avoid)
+                    .await
             })
             .await;
         fetched.map(|entry| entry.data)

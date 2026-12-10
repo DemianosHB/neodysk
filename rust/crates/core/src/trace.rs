@@ -207,8 +207,16 @@ pub enum Event {
     Hedge {
         segment: u32,
     },
-    /// The duplicate for `segment` arrived first.
+    /// The duplicate for `segment` arrived first, `ns` after it started. A hedge that wins
+    /// late did not save the stall it was started for.
     HedgeWon {
+        segment: u32,
+        ns: u64,
+    },
+    /// The duplicate for `segment` ended unused: the fetch it raced finished first, or the
+    /// duplicate failed. Together with [`HedgeWon`](Self::HedgeWon) it says whether a
+    /// hedge was answered at all, instead of leaving it to the next sample.
+    HedgeLost {
         segment: u32,
     },
     /// `segment` came from the segment cache or another reader's fetch, not a provider.
@@ -746,6 +754,11 @@ pub struct Summary {
     pub failed: u32,
     pub hedges: u32,
     pub hedges_won: u32,
+    /// Duplicates that ended without serving their segment.
+    pub hedges_lost: u32,
+    /// Time the won duplicates ran, summed: over [`hedges_won`](Self::hedges_won) it is
+    /// how long a race takes to win.
+    pub hedge_ns: u64,
     /// Attempts sent behind other requests on their connection.
     pub queued_behind: u32,
     /// Provider bodies with a measured transfer, and their bytes and transfer time
@@ -940,7 +953,11 @@ impl Summary {
                     idle_connections, ..
                 } => samples.push((record.at_ns, idle_connections > 0)),
                 Event::Hedge { .. } => summary.hedges += 1,
-                Event::HedgeWon { .. } => summary.hedges_won += 1,
+                Event::HedgeWon { ns, .. } => {
+                    summary.hedges_won += 1;
+                    summary.hedge_ns = summary.hedge_ns.saturating_add(ns);
+                }
+                Event::HedgeLost { .. } => summary.hedges_lost += 1,
                 Event::Cached { .. } => summary.cached += 1,
                 Event::Seek { .. } => summary.seeks += 1,
                 Event::Idle { ns } => summary.client_ns = summary.client_ns.saturating_add(ns),
@@ -1288,13 +1305,17 @@ mod tests {
             at(70, sample(0)),
             at(80, Event::Stall { segment: 1, ns: 25 }),
             at(100, Event::Stall { segment: 1, ns: 10 }),
-            at(110, Event::HedgeWon { segment: 1 }),
+            at(110, Event::HedgeWon { segment: 1, ns: 40 }),
+            at(120, Event::HedgeLost { segment: 2 }),
         ];
         let summary = Summary::of(&records, 0);
         assert_eq!(summary.queued_behind, 1);
         assert_eq!((summary.drained_bytes, summary.drained_ns), (100, 30));
         assert_eq!((summary.stall_ns, summary.stall_idle_ns), (35, 25));
-        assert_eq!(summary.hedges_won, 1);
+        assert_eq!(
+            (summary.hedges_won, summary.hedges_lost, summary.hedge_ns),
+            (1, 1, 40)
+        );
     }
 
     #[test]

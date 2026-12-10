@@ -10,6 +10,25 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 - An encrypted archive is opened with the same password resolution the queue import uses: the `{{password}}` in the candidate's NZB file name wins, then the NZB's own `<meta type="password">`. A password the inspection validates means the stream starts instead of falling back; with no password anywhere the members stay hidden and the click falls back.
 - An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate-negative-cache-ttl-minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
 
+## A stalled segment is raced, not repeated
+
+A provider that stops answering holds the read up even while other providers are idle, so
+the stream starts a duplicate request and takes whichever arrives first:
+
+- The segment the player waits on is raced once it has waited longer than the reader's
+  usual fetch time (at least half a second), or once its body has gone silent for a second.
+- The next segments in the read-ahead window are raced before the player reaches them,
+  so a stall costs a race the reader has already paid for, not a fresh wait.
+- **The duplicate never asks the provider that stalled.** It goes to another provider of
+the same priority level, preferring a different backbone. A fallback level is only asked
+after a miss, as in the cascade: a race must not spend a metered fallback on a hunch.
+
+**System → Sessions** shows how many races a read started, how many won, how many ended
+unused, and how long a won race took. A race that wins after seconds did not save the
+stall it was started for; a race that never wins means the article is missing on the other
+providers too, not that the provider was slow. The counters are explained in
+[Metrics and dashboards](Metrics-and-Dashboards) › Read sessions.
+
 ## Healed geometry
 
 Releases whose NZB segment sizes are wrong ("untrusted layout") are healed once per file: a provider quorum measures the posted geometry (parallel probe, no sequential provider sweep) and caches it per content hash — a plain video file by its own segment ids, a stored archive member by the ids covering its volumes, so members of the same volumes share the measurement (`play.geometry-cache-ttl-seconds`, default 3600, clamp 60–86400, env `INFINIDYSK__PLAY__GEOMETRY_CACHE_TTL_SECONDS`). Every later direct play of the same file starts with the first byte immediately; Watchtower pre-measures it in the background when it warms a verified release.

@@ -1401,7 +1401,8 @@ async fn durable_files_become_effective_only_after_commit_and_survive_restart() 
             .hedge(
                 "repair@loopback",
                 None,
-                Some(infinidysk_nntp::Expect::at(7000))
+                Some(infinidysk_nntp::Expect::at(7000)),
+                None
             )
             .await
             .unwrap()
@@ -2220,7 +2221,7 @@ async fn a_damaged_local_repair_falls_back_to_a_provider_copy() {
     );
     assert_eq!(
         client
-            .hedge("repair@loopback", None, None)
+            .hedge("repair@loopback", None, None, None)
             .await
             .unwrap()
             .data

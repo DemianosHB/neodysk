@@ -847,6 +847,75 @@ async fn a_stalled_segment_is_hedged_instead_of_blocking_the_reader() {
 }
 
 #[tokio::test]
+async fn a_hedge_asks_a_provider_other_than_the_stalled_one() {
+    const STALL: Duration = Duration::from_secs(10);
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    // The provider the walk asks first leaves the body unanswered.
+    let stalled = LoopbackServer::start_stalling(corpus.articles.clone(), 0, STALL)
+        .await
+        .unwrap();
+    let backup = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (_, layout) = setup(&corpus, &stalled);
+    // One priority level: the race stays on it and asks the other provider.
+    let config = PoolConfig {
+        max_connections: 4,
+        pipeline_depth: 4,
+        idle_timeout: Duration::from_secs(5),
+        min_connections: 0,
+    };
+    let downloads = Downloads::new(32);
+    let providers = [&stalled, &backup]
+        .into_iter()
+        .enumerate()
+        .map(|(index, server)| {
+            let endpoint = Endpoint::new(
+                "127.0.0.1",
+                server.addr().port(),
+                TlsMode::Plain,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            Provider {
+                pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+                key: format!("p{index}"),
+                name: String::new(),
+                priority: 0,
+                backbone: None,
+            }
+        });
+    let client = Arc::new(Client::new(providers));
+
+    let trace = Arc::new(Trace::new(10_000));
+    let mut reader = SegmentReader::new(client, layout, 2).with_trace(Arc::clone(&trace));
+    let mut all = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut all))
+        .await
+        .expect("the race ends the stall")
+        .unwrap();
+    assert_eq!(all, corpus.data);
+    assert_eq!(
+        stalled.body_commands(),
+        1,
+        "the stalled provider is not asked a second time"
+    );
+    assert_eq!(
+        backup.body_commands(),
+        1,
+        "another provider answers the race"
+    );
+    let summary = trace.summary();
+    assert_eq!(
+        (summary.hedges, summary.hedges_won, summary.hedges_lost),
+        (1, 1, 0),
+        "{summary:?}"
+    );
+    assert!(summary.hedge_ns > 0, "a won race reports how long it took");
+}
+
+#[tokio::test]
 async fn response_waits_use_spare_capacity_without_moving_the_stall() {
     const SIZE: usize = 1_000_000;
     const PREFETCH: usize = 8;
@@ -1132,7 +1201,7 @@ async fn raced(trace: &Trace, segment: u32, within: Duration) -> bool {
         let (records, _) = trace.records();
         if records
             .iter()
-            .any(|record| matches!(record.event, Event::HedgeWon { segment: at } if at == segment))
+            .any(|record| matches!(record.event, Event::HedgeWon { segment: at, ns } if at == segment && ns > 0))
         {
             return true;
         }

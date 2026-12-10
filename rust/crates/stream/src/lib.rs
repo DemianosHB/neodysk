@@ -373,6 +373,8 @@ struct Fetch {
     /// The fetch was already replaced by its hedge's bytes, so its own time is no fetch
     /// time to compare later fetches with.
     hedged: bool,
+    /// When its racing duplicate started, for how long a win took.
+    hedge_at: Option<Instant>,
 }
 
 struct Partial {
@@ -929,6 +931,7 @@ impl SegmentReader {
     fn cancel(&self, mut fetch: Fetch, index: usize) {
         if let Some(hedge) = fetch.hedge.take() {
             hedge.abort();
+            self.note_lost_hedge(index);
         }
         let size = usize::try_from(self.seg_size(index)).unwrap_or(usize::MAX);
         if fetch.partial.as_ref().is_none_or(|p| p.received() < size) {
@@ -1048,6 +1051,7 @@ impl SegmentReader {
                     wait: None,
                     hedge: None,
                     hedged: false,
+                    hedge_at: None,
                 });
                 self.next += 1;
                 continue;
@@ -1149,6 +1153,7 @@ impl SegmentReader {
                 wait,
                 hedge: None,
                 hedged: false,
+                hedge_at: None,
             });
             self.next += 1;
         }
@@ -1201,6 +1206,7 @@ impl SegmentReader {
             return;
         }
         let mut settled = Vec::new();
+        let mut lost = Vec::new();
         for position in self.race_positions() {
             let Some(fetch) = self.pending.get_mut(position) else {
                 continue;
@@ -1209,6 +1215,7 @@ impl SegmentReader {
             if fetch.task.is_finished() {
                 if let Some(hedge) = fetch.hedge.take() {
                     hedge.abort();
+                    lost.push(self.head + position);
                 }
                 continue;
             }
@@ -1228,11 +1235,16 @@ impl SegmentReader {
             match won {
                 Some((data, filled)) => self.serve_hedged(position, data, filled),
                 None => {
-                    if let Some(fetch) = self.pending.get_mut(position) {
-                        fetch.hedge = None;
+                    if let Some(fetch) = self.pending.get_mut(position)
+                        && fetch.hedge.take().is_some()
+                    {
+                        lost.push(self.head + position);
                     }
                 }
             }
+        }
+        for index in lost {
+            self.note_lost_hedge(index);
         }
         self.race_stalled();
     }
@@ -1255,8 +1267,9 @@ impl SegmentReader {
             if !self.pending.get(position).is_some_and(stalled) {
                 continue;
             }
-            let size = u32::try_from(self.seg_size(self.head + position)).unwrap_or(u32::MAX);
-            if !self.client.can_hedge(size) {
+            let index = self.head + position;
+            let size = u32::try_from(self.seg_size(index)).unwrap_or(u32::MAX);
+            if !self.client.can_hedge(size, self.stalled_provider(position)) {
                 continue;
             }
             self.spawn_hedge(position);
@@ -1271,19 +1284,45 @@ impl SegmentReader {
         let Some(fetch) = self.pending.get_mut(position) else {
             return;
         };
+        let took = fetch.hedge_at.take().map_or(0, elapsed_ns);
         fetch.hedge = None;
         fetch.hedged = true;
         fetch.task.abort();
         fetch.task = tokio::spawn(async move { Ok(((data, None, filled), Duration::ZERO)) });
         self.note(Event::HedgeWon {
             segment: segment_id(index),
+            ns: took,
         });
         self.client.note_hedge(true);
     }
 
-    /// Starts a duplicate request racing the fetch at `position` of the window.
+    /// Notes that the duplicate for segment `index` ended without serving it.
+    fn note_lost_hedge(&self, index: usize) {
+        self.note(Event::HedgeLost {
+            segment: segment_id(index),
+        });
+    }
+
+    /// The provider fetch `position` of the window waits on, when it got that far: the one
+    /// a hedge of it should not ask again.
+    fn stalled_provider(&self, position: usize) -> Option<u16> {
+        self.pending
+            .get(position)
+            .and_then(|fetch| fetch.wait.as_ref())
+            .and_then(|wait| wait.view().provider)
+    }
+
+    /// Starts a duplicate request racing the fetch at `position` of the window, asking a
+    /// provider other than the one that fetch stalled on.
     fn spawn_hedge(&mut self, position: usize) {
         let index = self.head + position;
+        // The provider the fetch is stuck on answers the same again: the race only helps
+        // when it asks another source.
+        let avoid = self.stalled_provider(position);
+        let demand = self
+            .pending
+            .get(position)
+            .map_or_else(Demand::read_ahead, |fetch| Arc::clone(&fetch.demand));
         let (client, layout, cache, hole) = (
             Arc::clone(&self.client),
             Arc::clone(&self.layout),
@@ -1302,14 +1341,14 @@ impl SegmentReader {
         let progress = Progress {
             tx,
             wanted: Arc::new(AtomicBool::new(false)),
-            demand: self
-                .pending
-                .get(position)
-                .map_or_else(Demand::read_ahead, |fetch| Arc::clone(&fetch.demand)),
+            demand,
             watch: None,
         };
         let hedge = tokio::spawn(async move {
-            let source = Source::Hedge(cache.as_ref());
+            let source = Source::Hedge {
+                cache: cache.as_ref(),
+                avoid,
+            };
             fetch(
                 &client,
                 source,
@@ -1322,7 +1361,10 @@ impl SegmentReader {
             .await
         });
         match self.pending.get_mut(position) {
-            Some(fetch) => fetch.hedge = Some(hedge),
+            Some(fetch) => {
+                fetch.hedge = Some(hedge);
+                fetch.hedge_at = Some(Instant::now());
+            }
             None => hedge.abort(),
         }
     }
@@ -1402,6 +1444,7 @@ impl SegmentReader {
             .pending
             .front_mut()
             .expect("called with the failed head fetch still queued");
+        let raced = head.hedge.is_some();
         if let Some(hedge) = head.hedge.take() {
             hedge.abort();
         }
@@ -1422,7 +1465,11 @@ impl SegmentReader {
             wait,
             hedge: None,
             hedged: false,
+            hedge_at: None,
         };
+        if raced {
+            self.note_lost_hedge(index);
+        }
     }
 
     /// The head segment, from its fetch or from a hedge that beat it.
@@ -1474,6 +1521,7 @@ impl SegmentReader {
             // Out of the head's way: its fetch already answered.
             if let Some(hedge) = head.hedge.take() {
                 hedge.abort();
+                self.note_lost_hedge(self.head);
             }
             let (fetched, took) = result.map_err(io::Error::other)??;
             self.clear_head();
@@ -1497,15 +1545,19 @@ impl SegmentReader {
                 Poll::Ready(Ok(Ok((data, filled)))) => return self.serve_hedged_head(data, filled),
                 // A failed hedge leaves the head fetch to finish on its own.
                 Poll::Ready(_) => {
-                    if let Some(head) = self.pending.front_mut() {
-                        head.hedge = None;
+                    if let Some(head) = self.pending.front_mut()
+                        && head.hedge.take().is_some()
+                    {
+                        self.note_lost_hedge(self.head);
                     }
                 }
                 Poll::Pending => racing = true,
             }
         }
         let size = u32::try_from(self.seg_size(self.head)).unwrap_or(u32::MAX);
-        let can_hedge = self.client.can_hedge(size);
+        let can_hedge = self
+            .client
+            .can_hedge(size, view.and_then(|view| view.provider));
         let hedge_delay = self.hedge_delay();
         let due = started + hedge_delay;
         // No reply yet, or a body that stopped arriving: either way the provider, not the
@@ -1559,8 +1611,10 @@ impl SegmentReader {
         self.diverged =
             diverged(head.partial.as_ref(), &(data.clone(), None, filled)).then_some(self.head);
         self.clear_head();
+        let took = head.hedge_at.take().map_or(0, elapsed_ns);
         self.note(Event::HedgeWon {
             segment: segment_id(self.head),
+            ns: took,
         });
         self.client.note_hedge(true);
         Poll::Ready(Ok((data, None, filled)))
@@ -1809,6 +1863,11 @@ fn segment_id(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
 }
 
+/// Time since `at`, in ns.
+fn elapsed_ns(at: Instant) -> u64 {
+    u64::try_from(at.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
 /// A failure another request may not repeat: a dropped or stalled connection, no
 /// provider free in time, or every provider over its download quota.
 fn is_transient(error: &io::Error) -> bool {
@@ -1834,7 +1893,11 @@ enum Source<'a> {
     /// Through the cache, joining a fetch already in flight.
     Shared(&'a Arc<Cache>),
     /// From providers even when a fetch is in flight, keeping the result when cached.
-    Hedge(Option<&'a Arc<Cache>>),
+    /// The provider that stalls the fetch being duplicated is asked last.
+    Hedge {
+        cache: Option<&'a Arc<Cache>>,
+        avoid: Option<u16>,
+    },
 }
 
 /// Where a segment sits, should it need filling.
@@ -1952,7 +2015,10 @@ async fn fetch(
     } else {
         Workload::Stream
     };
-    let cached = matches!(source, Source::Shared(_) | Source::Hedge(Some(_)));
+    let cached = matches!(
+        source,
+        Source::Shared(_) | Source::Hedge { cache: Some(_), .. }
+    );
     let body = if id.is_empty() {
         Err(Arc::new(Error::NotFound))
     } else {
@@ -2137,9 +2203,12 @@ async fn request(
                 .body(client, id, workload, expect, probe, progress)
                 .await
         }
-        Source::Hedge(Some(cache)) => cache.hedge(client, id, expect, probe).await,
-        Source::Hedge(None) => client
-            .provider_hedge(id, probe, expect)
+        Source::Hedge {
+            cache: Some(cache),
+            avoid,
+        } => cache.hedge(client, id, expect, probe, avoid).await,
+        Source::Hedge { cache: None, avoid } => client
+            .provider_hedge(id, probe, expect, avoid)
             .await
             .map(|body| body.data)
             .map_err(Arc::new),
