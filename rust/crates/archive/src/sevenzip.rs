@@ -38,6 +38,11 @@ pub struct Entry {
     /// Byte range and codec when the content is compressed with a single-coder,
     /// single-stream folder we can decode on the fly (LZMA/LZMA2); `None` otherwise.
     pub packed: Option<Packed>,
+    /// The folder this member is compressed in, when that folder decodes whole: a solid
+    /// folder's members arrive only in order, so a reader that holds every member's bytes
+    /// decodes the folder once and slices this one out. `None` when the member is stored,
+    /// encrypted, or compressed in a way this crate does not decode.
+    pub solid: Option<Solid>,
     pub encrypted: bool,
     /// How to decrypt `data`.
     pub crypt: Option<Encryption>,
@@ -48,6 +53,19 @@ pub struct Entry {
 pub struct Packed {
     pub range: Range<u64>,
     pub method: Method,
+}
+
+/// The folder a compressed member shares with others, decoding to every member's bytes in
+/// order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Solid {
+    /// Packed byte range of the whole folder.
+    pub range: Range<u64>,
+    pub method: Method,
+    /// Where this member's content starts in the decoded folder.
+    pub at: Range<u64>,
+    /// The decoded folder's size, which an LZMA stream needs before it decodes.
+    pub size: u64,
 }
 
 /// A compression method this crate can decode on the fly.
@@ -354,6 +372,7 @@ type Stream = (
     Option<u32>,
     Option<Range<u64>>,
     Option<Packed>,
+    Option<Solid>,
     bool,
     Option<Encryption>,
 );
@@ -757,30 +776,55 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
             let crypt = aes(f, c.offset)?;
             let fits = packed >= *size && packed % BLOCK as u64 == 0;
             let end = start.checked_add(packed).ok_or_else(overflow)?;
-            streams.push((*size, *crc, fits.then_some(start..end), None, true, crypt));
+            streams.push((
+                *size,
+                *crc,
+                fits.then_some(start..end),
+                None,
+                None,
+                true,
+                crypt,
+            ));
             continue;
         }
-        // A folder with one LZMA/LZMA2 coder, one packed stream and one file decodes
-        // standalone; anything else (solid multi-file folders, chains) is not streamable.
-        let packed = match f.coders.as_slice() {
-            [coder] if f.packed_streams == 1 && subs.len() == 1 => {
-                // LZMA2 is chunked and decodes chunk-wise on the fly; a solid LZMA1
-                // stream is not random-access enough to stream, so it stays unsupported.
-                let method = match coder.id.as_slice() {
-                    LZMA2 => Some(Method::Lzma2),
-                    _ => None,
-                };
-                method.and_then(|method| {
-                    let size = *s.pack_sizes.get(first_pack)?;
-                    let end = start.checked_add(size)?;
-                    Some(Packed {
-                        range: start..end,
-                        method,
-                    })
+        // A folder with one LZMA/LZMA2 coder and one packed stream decodes whole, in
+        // order: its single file streams, and a reader holding every member's bytes can
+        // slice any of them out. Chains and other coders stay unsupported.
+        let codec = match f.coders.as_slice() {
+            [coder] if f.packed_streams == 1 => match coder.id.as_slice() {
+                LZMA => Some(Method::Lzma(coder.props.clone())),
+                LZMA2 => Some(Method::Lzma2),
+                _ => None,
+            },
+            _ => None,
+        };
+        let range = codec.as_ref().and_then(|_| {
+            let size = *s.pack_sizes.get(first_pack)?;
+            start.checked_add(size).map(|end| start..end)
+        });
+        // LZMA2 is chunked and decodes chunk-wise on the fly; a solid LZMA1 stream is not
+        // random-access enough to stream, so only LZMA2 becomes `packed`.
+        let packed = range
+            .clone()
+            .zip(codec.clone())
+            .filter(|(_, method)| *method == Method::Lzma2)
+            .map(|(range, method)| Packed { range, method });
+        let solid = match (range, codec) {
+            (Some(range), Some(method)) if !encrypted => {
+                let size = subs
+                    .iter()
+                    .try_fold(0u64, |acc, (size, _)| acc.checked_add(*size))
+                    .ok_or_else(overflow)?;
+                Some(Solid {
+                    range,
+                    method,
+                    at: 0..0,
+                    size,
                 })
             }
             _ => None,
         };
+        let mut at = 0u64;
         for &(size, crc) in subs {
             let end = start.checked_add(size).ok_or_else(overflow)?;
             streams.push((
@@ -788,10 +832,15 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
                 crc,
                 f.stored().then_some(start..end),
                 packed.clone(),
+                solid.as_ref().map(|solid| Solid {
+                    at: at..at + size,
+                    ..solid.clone()
+                }),
                 encrypted,
                 None,
             ));
             start = end;
+            at += size;
         }
     }
     let mut streams = streams.into_iter();
@@ -800,12 +849,12 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
         if file.dir {
             continue;
         }
-        let (size, crc32, data, packed, encrypted, crypt) = if file.has_stream {
+        let (size, crc32, data, packed, solid, encrypted, crypt) = if file.has_stream {
             streams
                 .next()
                 .ok_or_else(|| c.corrupt("more files than streams"))?
         } else {
-            (0, None, Some(0..0), None, false, None)
+            (0, None, Some(0..0), None, None, false, None)
         };
         out.push(Entry {
             name: file.name,
@@ -813,6 +862,7 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
             crc32,
             data,
             packed,
+            solid,
             encrypted,
             crypt,
         });
