@@ -1865,8 +1865,14 @@ async fn import_altmount_with_progress(
     drop(client);
     // Probes downloaded articles; store those bytes, even when the import failed, or the
     // next attempt reloads the balance from before these probes.
-    quotas.flush().await;
+    let stored = quotas.flush().await;
     let imported = imported?;
+    stored.map_err(|error| {
+        anyhow::anyhow!(
+            "the provider usage the import's probes downloaded could not be stored ({error}); \
+             fix the config folder and restart to resume"
+        )
+    })?;
 
     if imported.retryable_failures > 0 {
         anyhow::bail!(
@@ -1890,6 +1896,12 @@ async fn import_altmount_with_progress(
     if providers_overridden && !upgrade.quota_used.is_empty() {
         quotas.configure(&upgrade.settings.providers);
         quotas.seed(&upgrade.quota_used).await;
+        quotas.flush().await.map_err(|error| {
+            anyhow::anyhow!(
+                "the carried-over provider usage could not be stored ({error}); \
+                 fix the config folder and restart to resume"
+            )
+        })?;
     }
     store.generate_missing_secrets().await?;
 
