@@ -14,7 +14,9 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
 - Arr queue management, webhooks, daily library reconciliation — a file the Arr reassigns in place keeps its ownership, its symlink and **Repair via Arr**, because the new file id is looked up after the Arr's import history is checked
 - SQLite + PostgreSQL, accounts, OIDC SSO, optional local-network sign-in bypass
 - Backup/restore (SQLite), scheduled maintenance, Prometheus metrics at `/metrics` (see [Metrics and dashboards](Metrics-and-Dashboards)), read traces, support packs
-- One-time import of a 1.x config/library/history
+- One-time import of a 1.x config/library/history, and of an altmount install
+  (metadata tree, NZBs, history, queue, providers, Arr instances and settings) after a
+  read-only survey with `import-report --from altmount`
 - Outbound notifications to Gotify, ntfy or any webhook (health, repair, watchtower, import events) — Settings → Extras → Notifications
 
 ## Ported by this fork (not planned upstream)
