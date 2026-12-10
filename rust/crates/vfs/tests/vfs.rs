@@ -787,14 +787,16 @@ async fn deleted_completed_links_hide_without_changing_what_is_stored() {
     );
 
     // The hides lift when the history row goes: a later download under the same folder
-    // shows again on the same instance, the hide does not get stuck.
-    assert_eq!(
-        vfs.lookup("/completed-symlinks/tv/job/a.mkv")
-            .await
-            .unwrap(),
-        None
-    );
+    // shows again on the same instance, the hide does not get stuck. The watcher lifts
+    // asynchronously and announces each path that shows again, so wait for the
+    // announcements instead of reading the tree first; their order is arbitrary.
     db.add_history(&completed(&job), &[], &[]).await.unwrap();
+    let mut lifted = [
+        next_link(&mut listings).await,
+        next_link(&mut listings).await,
+    ];
+    lifted.sort();
+    assert_eq!(lifted, ["/content/tv/job", "/content/tv/job/a.mkv"]);
     assert!(
         vfs.lookup("/completed-symlinks/tv/job/a.mkv")
             .await
