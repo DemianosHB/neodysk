@@ -1,0 +1,52 @@
+name: GitHub Actions audit
+
+# zizmor audits the workflows themselves: template injection through ${{ }}
+# inside run: blocks, credential persistence, excessive permissions and unsafe
+# pull_request_target use. The actions in this repo are pinned to commit SHAs
+# already, so pinning is not what this adds. Findings go to the Security tab as
+# SARIF and never fail the run — the action only fails on its own errors, which
+# keeps a refactor of the workflows from blocking unrelated PRs.
+# Weekly, because a new zizmor release ships new audits for unchanged files.
+
+on:
+  pull_request:
+    branches: [rust]
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+  schedule:
+    - cron: "0 6 * * 5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: actions-audit-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Findings are reported, never enforced. This also covers a pull request from
+    # a fork, where security-events: write is not granted and the SARIF upload
+    # inside the action would otherwise turn the job red.
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: v1.33.1
+          inputs: .github/workflows
+          collect: workflows
+          advanced-security: true
+          persona: regular
+          min-severity: low

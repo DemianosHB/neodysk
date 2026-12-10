@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "react", "typescript", "unicorn"],
+  "env": { "browser": true, "es2024": true },
+  "categories": { "correctness": "warn" },
+  "rules": {
+    "no-eval": "error",
+    "no-new-func": "error",
+    "no-script-url": "error",
+    "react/rules-of-hooks": "error",
+    "react/no-danger": "error",
+    "react/no-danger-with-children": "error",
+    "react/react-in-jsx-scope": "off",
+    "unicorn/no-document-cookie": "error"
+  },
+  "ignorePatterns": ["src/api/schema.d.ts"]
+}

@@ -1,0 +1,104 @@
+name: Rust image scan
+
+# Weekly CVE rescan of the published image, and the only place a finding fails
+# the run. rust-docker-build-push.yml scans the image it just built but reports
+# only, because a fresh advisory must not block a release; here the newest v2*
+# image is scanned again, so CVEs published after that release still surface
+# (base OS packages, ffmpeg, fuse3, postgresql-client — none of them visible to
+# cargo audit). --ignore-unfixed keeps it to advisories that have a fix.
+# Thursday 06:00 UTC, so it does not share the day with the dependency audit
+# (Mon), the secret scan (Tue) and CodeQL (Wed). Also runnable by hand, for a
+# single tag via the input.
+
+on:
+  schedule:
+    - cron: "0 6 * * 4"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to scan (empty = newest v2* tag)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-image-scan-${{ github.workflow }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Scan ${{ matrix.platform }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+          - platform: linux/arm64
+            arch: arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The newest release tag is resolved from the tags, not from a branch.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve the image tag
+        id: vars
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then
+            tag="$(git tag --list 'v2*' --sort=-v:refname | head -n1)"
+          fi
+          if [ -z "$tag" ]; then
+            echo "::error::no v2* tag found to scan"
+            exit 1
+          fi
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}-rust" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Scanning ${GITHUB_REPOSITORY,,}-rust:$tag"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+          cache: true
+
+      - name: trivy image (fails on a fixed high/critical advisory)
+        env:
+          IMAGE: ${{ steps.vars.outputs.image }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          trivy image \
+            --platform "${{ matrix.platform }}" \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            --format sarif \
+            --output "trivy-scan-${{ matrix.arch }}.sarif" \
+            "$IMAGE:$TAG"
+
+      - name: Upload the Trivy report
+        if: always()
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-scan-${{ matrix.arch }}.sarif
+          category: trivy-image-scan-${{ matrix.arch }}
