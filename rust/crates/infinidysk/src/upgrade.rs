@@ -1804,22 +1804,26 @@ async fn import_altmount_with_progress(
     }
 
     let overrides = crate::config::parse_overrides(vars.iter().cloned())?;
-    let supplied = crate::config::check_supplied(&overrides, default_cache_dir)?;
+    // Single values from the variables, before anything is validated: the combined settings
+    // below are what startup would check.
+    let supplied = crate::config::supplied(&overrides)?;
     let public_url_override = crate::config::overrides_path(&overrides, &["network", "public_url"])
         .then_some(supplied.network.public_url.as_str());
     let upgrade =
         altmount_settings_with_public_url(&install, default_cache_dir, public_url_override);
     // Startup applies the variables on top of the saved settings; check that pair now,
     // before "done" makes the import skip on the next start.
-    if let Err(error) =
-        crate::config::check_saved_with(&upgrade.settings, &overrides, default_cache_dir)
-    {
-        anyhow::bail!(
-            "the settings carried over from altmount do not work with the INFINIDYSK__ \
-             variables that are set ({error}); change or remove that variable and restart \
-             to finish the import"
-        );
-    }
+    let checked = crate::config::check_saved_with(&upgrade.settings, &overrides, default_cache_dir)
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "the settings carried over from altmount do not work with the INFINIDYSK__ \
+                 variables that are set ({error}); change or remove that variable and restart \
+                 to finish the import"
+            )
+        })?;
+    // The probes below connect before startup would publish the proxy, so publish it now:
+    // a provider reachable only through SOCKS5 must import without a direct attempt.
+    crate::config::publish_proxy(&checked);
 
     let providers_overridden = crate::config::overrides_path(&overrides, &["providers"]);
     let effective_providers = if providers_overridden {
@@ -1840,13 +1844,13 @@ async fn import_altmount_with_progress(
     if !providers_overridden {
         quotas.seed(&unseeded).await;
     }
+    // The probes follow the effective settings, so a speed limit or connection cap the
+    // operator set by variable holds here too; only the source-derived settings are saved.
     let client = Client::new(crate::app::providers(
         effective_providers,
         &quotas,
-        &Arc::new(Bandwidth::new(crate::app::download_limit(
-            &upgrade.settings,
-        ))),
-        &Connections::new(upgrade.settings.network.max_connections.map(usize::from)),
+        &Arc::new(Bandwidth::new(crate::app::download_limit(&checked))),
+        &Connections::new(checked.network.max_connections.map(usize::from)),
     )?);
     let queue_dir = env_var(vars, IMPORT_QUEUE_DIR_VAR).map(PathBuf::from);
     let imported = infinidysk_import::altmount::apply_with_queue_dir(
@@ -4012,6 +4016,88 @@ providers:
 
             std::fs::remove_dir_all(work).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn altmount_startup_accepts_an_override_that_only_works_with_the_imported_settings() {
+        use sqlx::ConnectOptions as _;
+        use sqlx::sqlite::SqliteConnectOptions;
+
+        fn copy_dir(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_dir(&entry.path(), &target);
+                } else {
+                    std::fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../import/tests/fixtures/altmount");
+        let work = std::env::temp_dir().join(format!("infinidysk-am-env-{}", Uuid::new_v4()));
+        let src = work.join("altmount");
+        let config_dir = work.join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        copy_dir(&fixtures, &src);
+        std::fs::remove_file(src.join("metadata/tv/1/4.mkv.meta")).unwrap();
+        std::fs::remove_file(src.join("metadata/tv/3/11.mkv.meta")).unwrap();
+        std::fs::write(
+            src.join("config.yaml"),
+            std::fs::read_to_string(src.join("config.yaml"))
+                .unwrap()
+                .replace("import_strategy: 'SYMLINK'", "import_strategy: 'STRM'")
+                .replace("host: ''", "host: 'media.local'"),
+        )
+        .unwrap();
+        let sql = std::fs::read_to_string(src.join("altmount.sql")).unwrap();
+        let mut raw_db = SqliteConnectOptions::new()
+            .filename(src.join("altmount.db"))
+            .create_if_missing(true)
+            .connect()
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&mut raw_db)
+            .await
+            .unwrap();
+        drop(raw_db);
+
+        let db = Db::connect(&format!(
+            "sqlite:{}",
+            config_dir.join("infinidysk.sqlite").display()
+        ))
+        .await
+        .unwrap();
+        // STRM needs a public URL; the imported settings bring one, the variables alone do
+        // not. The pair must be checked together, not the variables against the defaults.
+        let vars = vec![
+            (
+                IMPORT_FROM_VAR.to_owned(),
+                format!("altmount:{}", src.display()),
+            ),
+            (
+                "INFINIDYSK__IMPORTS__STRATEGY".to_owned(),
+                "strm".to_owned(),
+            ),
+        ];
+        let cache = work.join("cache").to_string_lossy().into_owned();
+        import_with_progress(&db, &config_dir, &vars, &cache, |_| {})
+            .await
+            .unwrap();
+        let store = ConfigStore::load_in(db.clone(), std::iter::empty(), cache)
+            .await
+            .unwrap();
+        assert_eq!(store.settings().imports.strategy, ImportStrategy::Strm);
+        assert_eq!(
+            store.settings().network.public_url,
+            "http://media.local:8080"
+        );
+
+        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[tokio::test]

@@ -2404,9 +2404,11 @@ pub(crate) fn parse_overrides(
         .collect())
 }
 
-/// The settings the variables alone produce, checked as startup checks them.
-pub(crate) fn check_supplied(env: &[Override], default_cache_dir: &str) -> Result<Settings, Error> {
-    effective(&Map::new(), env, default_cache_dir)
+/// The settings the variables alone produce on top of the defaults, merged but not
+/// validated: an import reads single values from them and validates the settings it will
+/// save together with the variables.
+pub(crate) fn supplied(env: &[Override]) -> Result<Settings, Error> {
+    merged_layers(&Map::new(), env)
 }
 
 /// The settings startup would use once `settings` is saved and `env` applies on top,
@@ -2666,18 +2668,15 @@ impl ConfigStore {
 
 /// Publishes the outbound proxy settings to the process-wide state that connections read
 /// per connect, so a save applies to new connections.
-fn publish_proxy(settings: &Settings) {
+pub(crate) fn publish_proxy(settings: &Settings) {
     infinidysk_proxy::set_global(infinidysk_proxy::OutboundProxy::new(
         Some(settings.proxy.socks5.as_str()),
         Some(settings.proxy.socks5_bypass.as_str()),
     ));
 }
 
-fn effective(
-    stored: &Map<String, Value>,
-    env: &[Override],
-    default_cache_dir: &str,
-) -> Result<Settings, Error> {
+/// The stored settings with `env` applied on top, merged and cleaned up but not validated.
+fn merged_layers(stored: &Map<String, Value>, env: &[Override]) -> Result<Settings, Error> {
     let mut tree = serde_json::to_value(Settings::default())?;
     merge(&mut tree, Value::Object(stored.clone()));
     for o in env {
@@ -2686,6 +2685,15 @@ fn effective(
     reject_readarr(&tree)?;
     let mut settings: Settings = serde_json::from_value(tree)?;
     settings.reset_invalid();
+    Ok(settings)
+}
+
+fn effective(
+    stored: &Map<String, Value>,
+    env: &[Override],
+    default_cache_dir: &str,
+) -> Result<Settings, Error> {
+    let mut settings = merged_layers(stored, env)?;
     settings.validate_in(default_cache_dir)?;
     check_rc_url_override(stored, env, &settings.rclone_rc)?;
     Ok(settings)
