@@ -25,6 +25,7 @@ mod backup;
 mod connect;
 mod fold;
 pub mod hits;
+pub mod import;
 pub mod legacy_repairs;
 pub mod metrics;
 pub mod notifications;
@@ -41,6 +42,7 @@ pub mod watchtower;
 
 pub use backup::{FileCheck, check_file, latest_sqlite_schema};
 pub use connect::ConnectFailure;
+pub use import::LegacyPathItem;
 
 /// The SQLite migrations; [`check_file`] compares a backup's history with them.
 static SQLITE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");

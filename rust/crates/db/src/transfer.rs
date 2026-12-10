@@ -77,6 +77,8 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     ("config", Key::One("key")),
     ("accounts", Key::Two("kind", "username")),
     ("handoff_files", Key::One("path")),
+    ("legacy_paths", Key::One("path_hash")),
+    ("legacy_job_ids", Key::One("external_id_hash")),
     ("library_files", Key::One("source")),
     // v1-fork Phase 3 (migration 0013).
     ("warden_sources", Key::One("id")),
