@@ -695,6 +695,10 @@ async fn put_settings(
     Ok(Json(view))
 }
 
+/// A `PATCH /api/v1/settings` built on a revision the store no longer holds.
+const STALE_REVISION: &str =
+    "The settings changed since this revision was read; reload them and retry";
+
 /// A partial settings change based on a `revision` from [`SettingsView`].
 #[derive(Deserialize, ToSchema)]
 struct SettingsPatch {
@@ -719,6 +723,11 @@ async fn patch_settings(
     // The probe can hang on a dead share, so it runs before the settings lock.
     let (probed, mut imports) = {
         let store = admin.config.read().await;
+        // A stale patch is refused before its probe creates the folder with modes nobody
+        // will save; the check below stays for a save that lands during the probe.
+        if store.revision() != patch.revision {
+            return Err(Fail::Conflict(STALE_REVISION.to_owned()));
+        }
         let merged = store
             .merged(&patch.changes)
             .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
@@ -740,9 +749,7 @@ async fn patch_settings(
     }
     let mut store = admin.config.write().await;
     if store.revision() != patch.revision {
-        return Err(Fail::Conflict(
-            "The settings changed since this revision was read; reload them and retry".to_owned(),
-        ));
+        return Err(Fail::Conflict(STALE_REVISION.to_owned()));
     }
     let merged = store
         .merged(&patch.changes)
