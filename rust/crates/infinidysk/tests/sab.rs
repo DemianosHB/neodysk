@@ -48,6 +48,40 @@ async fn setup_with(extra_env: &[(&str, &str)]) -> (Router, Db) {
 
 /// [`setup_with`], also handing back the notifier the SAB API reads warnings from.
 async fn setup_and_notifier(extra_env: &[(&str, &str)]) -> (Router, Db, Arc<Notifier>) {
+    // A provider the client runs, and one configured but disabled.
+    boot(
+        vec![
+            provider("news.example", Uuid::new_v4(), true, 1),
+            provider("old.example", Uuid::new_v4(), false, 3),
+        ],
+        extra_env,
+    )
+    .await
+}
+
+/// [`setup`] over exactly `providers`, each enabled one running in the client.
+async fn setup_with_providers(providers: Vec<ConfigProvider>) -> (Router, Db) {
+    let (app, db, _) = boot(providers, &[]).await;
+    (app, db)
+}
+
+/// A configured provider.
+fn provider(name: &str, id: Uuid, enabled: bool, max_connections: u16) -> ConfigProvider {
+    ConfigProvider {
+        id,
+        name: name.to_owned(),
+        hostname: "127.0.0.1".to_owned(),
+        max_connections,
+        enabled,
+        ..ConfigProvider::default()
+    }
+}
+
+/// A SAB API over a fresh database and `providers`, whose queue worker never runs.
+async fn boot(
+    providers: Vec<ConfigProvider>,
+    extra_env: &[(&str, &str)],
+) -> (Router, Db, Arc<Notifier>) {
     let path = std::env::temp_dir().join(format!("infinidysk-sab-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -66,46 +100,35 @@ async fn setup_and_notifier(extra_env: &[(&str, &str)]) -> (Router, Db, Arc<Noti
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
     );
     let mut config = ConfigStore::load(db.clone(), env).await.unwrap();
-    // A provider the client runs, and one configured but disabled.
-    let running = Uuid::new_v4();
-    let disabled = Uuid::new_v4();
     let mut settings = config.settings().clone();
-    settings.providers = vec![
-        ConfigProvider {
-            id: running,
-            name: "news.example".to_owned(),
-            hostname: "127.0.0.1".to_owned(),
-            max_connections: 1,
-            enabled: true,
-            ..ConfigProvider::default()
-        },
-        ConfigProvider {
-            id: disabled,
-            name: "old.example".to_owned(),
-            hostname: "127.0.0.1".to_owned(),
-            max_connections: 3,
-            enabled: false,
-            ..ConfigProvider::default()
-        },
-    ];
+    settings.providers = providers.clone();
     config.save(settings).await.unwrap();
     // Never contacted: the queue worker is not running.
     let endpoint =
         Endpoint::new("127.0.0.1", 9, TlsMode::Plain, None, Duration::from_secs(1)).unwrap();
-    let config_pool = PoolConfig {
-        max_connections: 1,
-        pipeline_depth: 1,
-        idle_timeout: Duration::from_secs(1),
-        min_connections: 0,
-    };
-    let pool = Pool::new(endpoint, config_pool, Downloads::new(1)).unwrap();
-    let client = Arc::new(Client::new([Provider {
-        pool,
-        key: running.to_string(),
-        name: "news.example".to_owned(),
-        priority: 0,
-        backbone: None,
-    }]));
+    let client = Arc::new(Client::new(
+        providers
+            .iter()
+            .filter(|provider| provider.enabled)
+            .map(|provider| Provider {
+                pool: Pool::new(
+                    endpoint.clone(),
+                    PoolConfig {
+                        max_connections: usize::from(provider.max_connections),
+                        pipeline_depth: 1,
+                        idle_timeout: Duration::from_secs(1),
+                        min_connections: 0,
+                    },
+                    Downloads::new(1),
+                )
+                .unwrap(),
+                key: provider.id.to_string(),
+                name: provider.name.clone(),
+                priority: provider.priority,
+                backbone: provider.backbone.clone(),
+            })
+            .collect::<Vec<_>>(),
+    ));
     let queue = Arc::new(Queue::new(db.clone(), Arc::clone(&client)));
     let search = Arc::new(infinidysk::search::service_from_settings(
         &config.settings().clone(),
@@ -804,6 +827,61 @@ async fn server_stats_and_status_report_every_configured_provider() {
     assert_eq!(servers[1]["serveractive"], false);
     assert_eq!(servers[1]["servertotalconn"], 3);
     assert_eq!(servers[1]["serveractiveconn"], 0);
+}
+
+/// SABnzbd lists a server under its name, so two providers sharing one would collapse into
+/// a single entry; the second carries its id instead and both stay in the answer.
+#[tokio::test]
+async fn a_repeated_provider_name_keeps_both_servers_and_their_sums() {
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let (app, _db) = setup_with_providers(vec![
+        provider("news.example", first, true, 2),
+        provider("news.example", second, true, 5),
+    ])
+    .await;
+
+    let (code, body) = send(&app, get("mode=server_stats&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let servers = body["servers"].as_object().unwrap();
+    assert_eq!(servers.len(), 2, "{body}");
+    // The first provider keeps the plain name; the second one names its id.
+    let named = format!("news.example ({})", &second.to_string()[..8]);
+    for name in ["news.example", named.as_str()] {
+        let server = &servers[name];
+        assert!(server.is_object(), "{name} missing from {body}");
+        for field in [
+            "day",
+            "week",
+            "month",
+            "total",
+            "daily",
+            "articles_tried",
+            "articles_success",
+            "articles_failed",
+        ] {
+            assert!(!server[field].is_null(), "{field} missing from {body}");
+        }
+        assert_eq!(server["total"], 0, "{body}");
+    }
+    // Both providers count towards the sums above the entries, once each.
+    assert_eq!(body["total"], 0, "{body}");
+
+    let (code, body) = send(&app, get("mode=status&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let servers = body["status"]["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 2, "{body}");
+    for server in servers {
+        assert_eq!(server["servername"], "news.example");
+        assert_eq!(server["serveractive"], true);
+    }
+    assert_eq!(
+        [
+            servers[0]["servertotalconn"].as_u64(),
+            servers[1]["servertotalconn"].as_u64()
+        ],
+        [Some(2), Some(5)],
+        "{body}"
+    );
 }
 
 #[tokio::test]
