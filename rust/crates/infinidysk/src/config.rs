@@ -2352,9 +2352,76 @@ impl ArrInstance {
     }
 }
 
-struct Override {
+pub(crate) struct Override {
     path: Vec<String>,
     value: Value,
+}
+
+/// Whether any parsed environment override sets `target` or a parent object containing it.
+pub(crate) fn overrides_path(overrides: &[Override], target: &[&str]) -> bool {
+    overrides
+        .iter()
+        .any(|o| o.path.len() <= target.len() && o.path.iter().zip(target).all(|(a, b)| a == b))
+}
+
+/// Parses `INFINIDYSK__*` variables into settings paths on top of the defaults.
+pub(crate) fn parse_overrides(
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> Result<Vec<Override>, Error> {
+    let defaults = serde_json::to_value(Settings::default())?;
+    Ok(vars
+        .into_iter()
+        .filter_map(|(key, raw)| {
+            let raw_path: Vec<String> = key
+                .strip_prefix(ENV_PREFIX)?
+                .split("__")
+                .map(str::to_ascii_lowercase)
+                .collect();
+            // Sections serialized camelCase (play.*, preflight.*, …) are addressed by
+            // snake_case env segments: retry with each segment in camelCase.
+            let path = if lookup(&defaults, &raw_path).is_some() {
+                raw_path
+            } else {
+                let camel: Vec<String> = raw_path.iter().map(|s| snake_to_camel(s)).collect();
+                if lookup(&defaults, &camel).is_some() {
+                    camel
+                } else {
+                    raw_path
+                }
+            };
+            let Some(default) = lookup(&defaults, &path) else {
+                tracing::warn!(key, "ignoring unknown config environment variable");
+                return None;
+            };
+            // Strings stay verbatim so a numeric password is not parsed as a number.
+            let value = if default.is_string() {
+                Value::String(raw)
+            } else {
+                serde_json::from_str(&raw).unwrap_or(Value::String(raw))
+            };
+            Some(Override { path, value })
+        })
+        .collect())
+}
+
+/// The settings the variables alone produce, checked as startup checks them.
+pub(crate) fn check_supplied(env: &[Override], default_cache_dir: &str) -> Result<Settings, Error> {
+    effective(&Map::new(), env, default_cache_dir)
+}
+
+/// The settings startup would use once `settings` is saved and `env` applies on top,
+/// checked as startup checks them. A one-time import runs it before it saves, so a
+/// variable that clashes with an imported setting fails before the import is done.
+pub(crate) fn check_saved_with(
+    settings: &Settings,
+    env: &[Override],
+    default_cache_dir: &str,
+) -> Result<Settings, Error> {
+    let stored = match serde_json::to_value(settings)? {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    effective(&stored, env, default_cache_dir)
 }
 
 /// Effective settings plus the layers they came from.
@@ -2386,40 +2453,7 @@ impl ConfigStore {
         vars: impl IntoIterator<Item = (String, String)>,
         default_cache_dir: String,
     ) -> Result<Self, Error> {
-        let defaults = serde_json::to_value(Settings::default())?;
-        let mut env: Vec<Override> = vars
-            .into_iter()
-            .filter_map(|(key, raw)| {
-                let raw_path: Vec<String> = key
-                    .strip_prefix(ENV_PREFIX)?
-                    .split("__")
-                    .map(str::to_ascii_lowercase)
-                    .collect();
-                // Sections serialized camelCase (play.*, preflight.*, …) are addressed by
-                // snake_case env segments: retry with each segment in camelCase.
-                let path = if lookup(&defaults, &raw_path).is_some() {
-                    raw_path
-                } else {
-                    let camel: Vec<String> = raw_path.iter().map(|s| snake_to_camel(s)).collect();
-                    if lookup(&defaults, &camel).is_some() {
-                        camel
-                    } else {
-                        raw_path
-                    }
-                };
-                let Some(default) = lookup(&defaults, &path) else {
-                    tracing::warn!(key, "ignoring unknown config environment variable");
-                    return None;
-                };
-                // Strings stay verbatim so a numeric password is not parsed as a number.
-                let value = if default.is_string() {
-                    Value::String(raw)
-                } else {
-                    serde_json::from_str(&raw).unwrap_or(Value::String(raw))
-                };
-                Some(Override { path, value })
-            })
-            .collect();
+        let mut env = parse_overrides(vars)?;
 
         let mut stored = Map::new();
         for (key, value) in db.config().await? {
