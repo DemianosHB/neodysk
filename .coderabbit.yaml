@@ -6,7 +6,7 @@ reviews:
     enabled: true
     drafts: false
     base_branches:
-      - rust
+      - "^rust$"
   path_filters:
     - "rust/crates/**"
     - "rust/ui/src/**"
