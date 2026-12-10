@@ -9,6 +9,7 @@ import { api, body, type Schemas } from "../api/client";
 import { ago, bucketTime, bytes, clock, duration, fixed, longDuration, millis, num, pct, rate, seconds, share, stamp, utcHour } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
+import { nextReset, usageBar } from "../lib/indexer";
 import { copyText } from "../settings";
 import { cn } from "@/lib/utils";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -1052,20 +1053,20 @@ function IndexerApiUsage({ rows }: { rows: Schemas["IndexerApiUsageRow"][] }) {
   );
 }
 
+const tones = { primary: "bg-primary", warning: "bg-warning", destructive: "bg-destructive" };
+
 /** One indexer's hits against its limit; `aria` reads the bar out. */
 function UsageBar({ used, limit, aria }: { used: number; limit?: number | null; aria: string }) {
   const { t } = useTranslation();
-  const capped = limit != null && limit > 0;
-  const filled = capped ? Math.min(100, (used / limit) * 100) : 0;
-  const tone = filled >= 100 ? "bg-destructive" : filled >= 80 ? "bg-warning" : "bg-primary";
+  const { capped, filled, tone } = usageBar(used, limit);
   return (
     <div className="flex min-w-0 items-center gap-2.5">
       <div className="bg-muted h-2 min-w-0 flex-1 overflow-hidden rounded-full" role="img" aria-label={aria}>
-        <div className={cn("h-full", tone)} style={{ width: `${filled}%` }} />
+        <div className={cn("h-full", tones[tone])} style={{ width: `${filled}%` }} />
       </div>
       <span className="shrink-0 text-xs whitespace-nowrap tabular-nums">
         {num(used)}
-        {capped ? (
+        {capped && limit != null ? (
           <span className="text-muted-foreground"> / {num(limit)}</span>
         ) : (
           <span className="text-muted-foreground"> · {t("overview.indexers.usage.unlimited")}</span>
@@ -1077,12 +1078,10 @@ function UsageBar({ used, limit, aria }: { used: number; limit?: number | null; 
 
 /** "in 3.4 h (06:00 UTC)" for a fixed daily reset, else the rolling window the tracker counts in. */
 function resetText(t: TFunction, resetAtMs: number, resetHourUtc: number | null | undefined, nowMs: number): string {
-  // Only 0 to 23 is a fixed daily hour; anything else is the rolling window (`HitTracker::compute_window`),
-  // whose next reset is always "now + 24 h" and says nothing about when a hit frees up.
-  if (resetHourUtc == null || resetHourUtc < 0 || resetHourUtc > 23) return t("overview.indexers.usage.rolling_window");
-  const remaining = resetAtMs - nowMs;
-  if (remaining <= 0) return t("overview.indexers.usage.reset_now");
-  return t("overview.indexers.usage.reset_in_at", { when: longDuration(remaining), hour: utcHour(resetHourUtc) });
+  const reset = nextReset(resetAtMs, resetHourUtc, nowMs);
+  if (reset.kind === "rolling") return t("overview.indexers.usage.rolling_window");
+  if (reset.kind === "passed") return t("overview.indexers.usage.reset_now");
+  return t("overview.indexers.usage.reset_in_at", { when: longDuration(reset.remainingMs), hour: utcHour(reset.hour) });
 }
 
 type Read = Schemas["RecentRead"];
