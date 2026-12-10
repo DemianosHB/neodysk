@@ -893,13 +893,19 @@ fn file_health_status(
     HealthStatus::default()
 }
 
-/// A queue id that no other row of this import owns: `base` when it is free, else a stable
-/// per-path id, and if that is taken too, its next deterministic variant. Deterministic
-/// across resumes, because the rows are read in the same order and claim in the same order.
-fn claim_queue_id(base: JobId, path: &str, taken: &mut HashSet<JobId>) -> JobId {
+/// A queue id that no other row of this import owns and no history row uses: `base` when it
+/// is free, else a stable per-path id, and if that is taken too, its next deterministic
+/// variant. Deterministic across resumes, because the rows are read in the same order and
+/// claim in the same order.
+fn claim_queue_id(
+    base: JobId,
+    path: &str,
+    taken: &mut HashSet<JobId>,
+    history: &HashSet<JobId>,
+) -> JobId {
     let mut candidate = base;
     for attempt in 0.. {
-        if taken.insert(candidate) {
+        if !history.contains(&candidate) && taken.insert(candidate) {
             return candidate;
         }
         let variant = match attempt {
@@ -1165,13 +1171,23 @@ async fn import_queue(
                 // owns it; assign a stable per-path ID so this job is neither dropped nor
                 // collides with the row that took the shared one.
                 (
-                    claim_queue_id(fallback_id, &row.nzb_path, &mut claimed_source_ids),
+                    claim_queue_id(
+                        fallback_id,
+                        &row.nzb_path,
+                        &mut claimed_source_ids,
+                        &history_ids,
+                    ),
                     None,
                 )
             }
         } else {
             (
-                claim_queue_id(fallback_id, &row.nzb_path, &mut claimed_source_ids),
+                claim_queue_id(
+                    fallback_id,
+                    &row.nzb_path,
+                    &mut claimed_source_ids,
+                    &history_ids,
+                ),
                 None,
             )
         };
@@ -1324,6 +1340,22 @@ async fn import_queue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queued_job_never_takes_an_id_the_history_owns() {
+        let base = JobId(Uuid::new_v4());
+        let path = "tv/1/1.nzb";
+        let mut taken = HashSet::new();
+        let history: HashSet<JobId> = [base].into_iter().collect();
+        // Neither the shared id nor its first per-path variant: a pending job that finishes
+        // under a history row's id could never write its own history row.
+        let first = claim_queue_id(base, path, &mut taken, &history);
+        assert_ne!(first, base);
+        let second = claim_queue_id(base, path, &mut taken, &history);
+        assert_ne!(second, base);
+        assert_ne!(second, first);
+        assert!(!history.contains(&second));
+    }
 
     #[test]
     fn a_legacy_quota_row_belongs_to_one_provider_only() {
