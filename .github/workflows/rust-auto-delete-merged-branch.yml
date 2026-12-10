@@ -29,11 +29,15 @@ jobs:
       github.event.pull_request.head.ref != 'rust'
     runs-on: ubuntu-latest
     steps:
-      - name: Delete head branch ${{ github.event.pull_request.head.ref }}
+      - name: Delete the merged head branch
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           set -euo pipefail
-          echo "PR #${{ github.event.pull_request.number }} merged into ${{ github.event.pull_request.base.ref }}; deleting head branch '${{ github.event.pull_request.head.ref }}'"
-          gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/${{ github.event.pull_request.head.ref }}" \
+          echo "PR #$PR_NUMBER merged into $BASE_REF; deleting head branch '$HEAD_REF'"
+          gh api -X DELETE "repos/$REPO/git/refs/heads/$HEAD_REF" \
             || echo "Head ref already gone (deleted manually or by a previous run); nothing to do."
