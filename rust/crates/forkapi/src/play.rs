@@ -688,12 +688,15 @@ fn create_streams(
         &subtitle_languages,
     );
     let native_label = play.emit_nzb_url.then(|| native_description(&description));
+    let container = nzb_details
+        .as_ref()
+        .map_or("mkv", |d| container_extension(&d.file_name));
     let mut items = vec![StreamItem {
         name: format!("[NZB] {indexer}"),
         title: description.clone(),
         description,
         url: Some(format!(
-            "{base}/adapters/addon/{token}/play/{play_token}.mkv"
+            "{base}/adapters/addon/{token}/play/{play_token}.{container}"
         )),
         nzb_url: None,
         file_idx,
@@ -916,16 +919,26 @@ async fn play(
     response
 }
 
-/// What a play URL names: the release's video (`{token}.mkv`) or one of its sidecar subtitle
-/// files (`{token}/{name}`), so a streamed release's subtitles need no route of their own
-/// (#526).
+/// What a play URL names: the release's video (`{token}.{container}`) or one of its sidecar
+/// subtitle files (`{token}/{name}`), so a streamed release's subtitles need no route of
+/// their own (#526).
 pub fn play_file_parts(file: &str) -> Option<(&str, Option<&str>)> {
-    if let Some((token, name)) = file.split_once('/') {
-        let serve =
-            !token.is_empty() && infinidysk_core::subs::is_subtitle(name) && !name.contains('/');
-        return serve.then_some((token, Some(name)));
+    if !file.contains('/') && infinidysk_core::media::is_video(file) {
+        return file.rsplit_once('.').map(|(token, _)| (token, None));
     }
-    file.strip_suffix(".mkv").map(|token| (token, None))
+    let (token, name) = file.split_once('/')?;
+    let serve =
+        !token.is_empty() && !name.contains('/') && infinidysk_core::subs::is_subtitle(name);
+    serve.then_some((token, Some(name)))
+}
+
+/// The container the play URL ends in when the NZB names its own video file, `.mkv`
+/// otherwise: a client that sniffs by extension then picks the demuxer it needs (#526).
+fn container_extension(file_name: &str) -> &str {
+    match file_name.rsplit_once('.') {
+        Some((_, ext)) if infinidysk_core::media::is_video(file_name) => ext,
+        _ => "mkv",
+    }
 }
 
 /// The largest sidecar subtitle served whole; a bigger "subtitle" is not one.
@@ -2093,9 +2106,10 @@ async fn run_batch(
                         (Some(response), CommitReason::Completed, None)
                     }
                     Some(_) => {
-                        debug!(
+                        info!(
                             url = %redact::credentials(&best.candidate.nzb_url),
-                            "play direct stream: head read failed (503); marking candidate failed"
+                            reason = "the head read failed",
+                            "play direct stream: candidate unservable; trying the next one"
                         );
                         // The winner's head read failed, so the candidates the hedge never
                         // fired are the batch's only remaining way to play this click: fire
@@ -2821,6 +2835,68 @@ async fn stream_direct(
         );
         return None;
     }
+    let mut out = HeaderMap::new();
+    out.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(infinidysk_webdav::content_type(&name)),
+    );
+    out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    // A player that reconnects or resumes validates the entity it saw before. The
+    // validator is the content hash of the segments the stream reads, the same key the
+    // geometry cache uses, so a player may keep it across seeks and reconnects while a
+    // failover swap onto another release changes it with the bytes (#387).
+    let etag = geometry_key
+        .as_deref()
+        .and_then(|key| HeaderValue::try_from(format!("\"{key}\"")).ok());
+    if let Some(etag) = &etag {
+        out.insert(header::ETAG, etag.clone());
+    }
+    // The release's own date is the closest thing to a representation date it has; a
+    // release without one gets no `Last-Modified` rather than an invented one.
+    let modified = pv
+        .candidate
+        .usenet_date
+        .or(pv.candidate.posted)
+        .and_then(|at| HeaderValue::try_from(search::rfc1123(at)).ok());
+    if let Some(modified) = &modified {
+        out.insert(header::LAST_MODIFIED, modified.clone());
+    }
+    if let Ok(disposition) = HeaderValue::try_from(content_disposition(&pv.candidate.title, &name))
+    {
+        out.insert(header::CONTENT_DISPOSITION, disposition);
+    }
+    // A validator that no longer matches means the client asked for a resume of bytes
+    // this response does not continue: the Range is ignored and the whole file served
+    // (RFC 9110 §13.1.5) instead of handing it a slice of another entity.
+    let requested = if if_range_holds(req.headers, etag.as_ref(), modified.as_ref()) {
+        infinidysk_webdav::range(req.headers, size)
+    } else {
+        Ok(None)
+    };
+    let (status, start, end) = match requested {
+        Ok(None) => (StatusCode::OK, 0, size),
+        Ok(Some((start, end))) => {
+            if let Ok(value) = HeaderValue::try_from(format!("bytes {start}-{}/{size}", end - 1)) {
+                out.insert(header::CONTENT_RANGE, value);
+            }
+            (StatusCode::PARTIAL_CONTENT, start, end)
+        }
+        Err(()) => {
+            if let Ok(value) = HeaderValue::try_from(format!("bytes */{size}")) {
+                out.insert(header::CONTENT_RANGE, value);
+            }
+            state.counters.record(PlayOutcome::RangeUnsatisfiable);
+            return Some((StatusCode::RANGE_NOT_SATISFIABLE, out).into_response());
+        }
+    };
+    let remaining = end - start;
+    out.insert(header::CONTENT_LENGTH, HeaderValue::from(remaining));
+    // A probe asks for the entity's metadata, not its bytes: answering here leaves no
+    // session row and no stall watch behind, and needs neither the open nor a body (#526).
+    if req.head {
+        state.counters.record(PlayOutcome::Head);
+        return Some((status, out).into_response());
+    }
     let client = req
         .headers
         .get(header::USER_AGENT)
@@ -2898,68 +2974,6 @@ async fn stream_direct(
         }
     };
 
-    let mut out = HeaderMap::new();
-    out.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(infinidysk_webdav::content_type(&name)),
-    );
-    out.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    // A player that reconnects or resumes validates the entity it saw before. The
-    // validator is the content hash of the segments the stream reads, the same key the
-    // geometry cache uses, so a player may keep it across seeks and reconnects while a
-    // failover swap onto another release changes it with the bytes (#387).
-    let etag = geometry_key
-        .as_deref()
-        .and_then(|key| HeaderValue::try_from(format!("\"{key}\"")).ok());
-    if let Some(etag) = &etag {
-        out.insert(header::ETAG, etag.clone());
-    }
-    // The release's own date is the closest thing to a representation date it has; a
-    // release without one gets no `Last-Modified` rather than an invented one.
-    let modified = pv
-        .candidate
-        .usenet_date
-        .or(pv.candidate.posted)
-        .and_then(|at| HeaderValue::try_from(search::rfc1123(at)).ok());
-    if let Some(modified) = &modified {
-        out.insert(header::LAST_MODIFIED, modified.clone());
-    }
-    if let Ok(disposition) = HeaderValue::try_from(content_disposition(&pv.candidate.title, &name))
-    {
-        out.insert(header::CONTENT_DISPOSITION, disposition);
-    }
-    // A validator that no longer matches means the client asked for a resume of bytes
-    // this response does not continue: the Range is ignored and the whole file served
-    // (RFC 9110 §13.1.5) instead of handing it a slice of another entity.
-    let requested = if if_range_holds(req.headers, etag.as_ref(), modified.as_ref()) {
-        infinidysk_webdav::range(req.headers, size)
-    } else {
-        Ok(None)
-    };
-    let (status, start, end) = match requested {
-        Ok(None) => (StatusCode::OK, 0, size),
-        Ok(Some((start, end))) => {
-            if let Ok(value) = HeaderValue::try_from(format!("bytes {start}-{}/{size}", end - 1)) {
-                out.insert(header::CONTENT_RANGE, value);
-            }
-            (StatusCode::PARTIAL_CONTENT, start, end)
-        }
-        Err(()) => {
-            if let Ok(value) = HeaderValue::try_from(format!("bytes */{size}")) {
-                out.insert(header::CONTENT_RANGE, value);
-            }
-            state.counters.record(PlayOutcome::RangeUnsatisfiable);
-            close_session(&session);
-            return Some((StatusCode::RANGE_NOT_SATISFIABLE, out).into_response());
-        }
-    };
-    let remaining = end - start;
-    out.insert(header::CONTENT_LENGTH, HeaderValue::from(remaining));
-    if req.head {
-        state.counters.record(PlayOutcome::Head);
-        close_session(&session);
-        return Some((status, out).into_response());
-    }
     handle.set_end(end);
     if start > 0 && handle.seek(SeekFrom::Start(start)).await.is_err() {
         close_session(&session);
@@ -2967,16 +2981,26 @@ async fn stream_direct(
     }
     let mut body = handle.take(remaining);
     let mut first = vec![0u8; usize::try_from(remaining.min(FIRST_CHUNK)).unwrap_or(usize::MAX)];
-    match body.read(&mut first).await {
-        // The streamable file has size > 0, so an immediate EOF means nothing could be
-        // served: same retryable 503 as a failed read, never the zero-filled buffer.
-        Ok(0) | Err(_) => {
-            state.counters.record(PlayOutcome::Unservable);
-            close_session(&session);
-            return Some(unservable());
-        }
-        Ok(n) => first.truncate(n),
+    // The streamable file has size > 0, so an immediate EOF means nothing could be served:
+    // the same retryable 503 as a failed read, never the zero-filled buffer.
+    let head = body.read(&mut first).await;
+    let reason = match &head {
+        Ok(0) => Some("the first read ended before any byte".to_owned()),
+        Err(error) => Some(error.to_string()),
+        Ok(_) => None,
+    };
+    if let Some(reason) = reason {
+        warn!(
+            url = %redact::credentials(&pv.candidate.nzb_url),
+            name = %name,
+            reason = %reason,
+            "play direct stream: the head could not be read; answering a retryable 503"
+        );
+        state.counters.record(PlayOutcome::Unservable);
+        close_session(&session);
+        return Some(unservable());
     }
+    first.truncate(head.unwrap_or(0));
     // The release's first segment was zero-filled at every provider, so the head of this
     // response is not the release's own. A retryable 503 lets the caller try another
     // candidate instead of handing the player a header of filler (#526).
@@ -3023,6 +3047,14 @@ fn if_range_holds(
     let validator = validator.trim();
     if validator.starts_with('"') || validator.starts_with("W/") {
         return etag.is_some_and(|etag| etag.as_bytes() == validator.as_bytes());
+    }
+    // A client that sends the entity tag without its quotes asked for the same entity: RFC
+    // 9110 makes the quoting mandatory, so this only widens what resumes (§526).
+    if let Some(etag) = etag.and_then(|etag| etag.to_str().ok()) {
+        let unquoted = etag.strip_prefix('"').and_then(|e| e.strip_suffix('"'));
+        if unquoted.is_some_and(|etag| etag == validator) {
+            return true;
+        }
     }
     modified.is_some_and(|modified| modified.as_bytes() == validator.as_bytes())
 }
@@ -4095,6 +4127,16 @@ mod tests {
     }
 
     #[test]
+    fn play_urls_name_the_release_s_own_container() {
+        assert_eq!(container_extension("Release.2026.1080p.mkv"), "mkv");
+        assert_eq!(container_extension("Release.2026.1080p.MP4"), "MP4");
+        assert_eq!(container_extension("Release.2026.ts"), "ts");
+        // No video extension to name: the URL keeps the container it always had.
+        assert_eq!(container_extension("release.rar"), "mkv");
+        assert_eq!(container_extension("release"), "mkv");
+    }
+
+    #[test]
     fn if_range_holds_only_for_the_served_entity() {
         let etag = HeaderValue::from_static("\"abc\"");
         let modified = HeaderValue::from_static("Thu, 01 Jan 2026 00:00:00 GMT");
@@ -4110,6 +4152,7 @@ mod tests {
         assert!(holds("\"abc\""), "the served entity continues the range");
         assert!(!holds("\"other\""), "another entity must not be continued");
         assert!(!holds("W/\"abc\""), "a weak validator never matches");
+        assert!(holds("abc"), "an unquoted entity tag means the same entity");
         assert!(
             holds("Thu, 01 Jan 2026 00:00:00 GMT"),
             "a matching date continues the range"

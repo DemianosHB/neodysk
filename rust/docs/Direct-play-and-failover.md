@@ -4,7 +4,10 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 
 ## The stream
 
-- The play route serves the verified winning candidate directly from your providers, with `Range` support (`206` with an exact `Content-Range`, and `416` past the end).
+- The play route serves the verified winning candidate directly from your providers, with `Range` support
+  (`206` with an exact `Content-Range`, and `416` past the end). The URL ends in the container the
+  release's NZB names, so a player that sniffs by extension picks the right demuxer. A `HEAD` probe is
+  answered from the NZB alone: no read is opened, no stall watch is armed and no segment is fetched.
 - **Stall failover:** a stalled read swaps the running stream to the next candidate of the content group mid-stream; a swapped-to release that stalls too fails over again — one hop per stall, for as long as the stream runs. `play.total_budget_seconds` (default 30) bounds the click's resolution work, not the watch: a stream that plays for an hour is watched for an hour.
 - The video inside a release is chosen the way the library chooses it: a sample next to the
   episode does not become the stream, and when an NZB holds both a small video and the packed
@@ -43,7 +46,7 @@ Releases whose NZB segment sizes are wrong ("untrusted layout") are healed once 
 
 ## Validators and resume
 
-Direct-play responses carry `ETag` (content hash of the streamed segments), `Last-Modified` (release date) and `Content-Disposition: inline` with the release name, so a player can validate and resume. An `If-Range` whose validator no longer matches the served release is ignored and the whole file served. A click resolves a finished or running job by its play content group as well as by release file name, so a re-import under another name still plays from what you have — and every click, the coalesced follower too, lands in the watchdog trail with its own click id.
+Direct-play responses carry `ETag` (content hash of the streamed segments), `Last-Modified` (release date) and `Content-Disposition: inline` with the release name, so a player can validate and resume. An `If-Range` whose validator no longer matches the served release is ignored and the whole file served; the same holds for a client that sends the entity tag without its quotes, which RFC 9110 asks for but some players omit. A click resolves a finished or running job by its play content group as well as by release file name, so a re-import under another name still plays from what you have — and every click, the coalesced follower too, lands in the watchdog trail with its own click id.
 
 ## Metrics
 

@@ -35,7 +35,7 @@ Relevant routes behind it:
 | `GET /adapters/addon/<token>/catalog/{type}/neodysk-<token>/search=<query>.json` | Search the profile's indexers from inside the player ([searchable catalog](#searchable-catalog-search-from-inside-the-player)) |
 | `GET /adapters/addon/<token>/stream/{type}/{id}.json` | Stream list for a movie/series id |
 | `GET /adapters/addon/<token>/subtitles/{type}/{id}.json` | Subtitle list for a movie/series id ([subtitle selection](#subtitle-selection-subtitles-resource)) |
-| `GET /adapters/addon/<token>/play/<nzbToken>.mkv` | Plays the chosen release as an on-demand stream |
+| `GET /adapters/addon/<token>/play/<nzbToken>.<container>` | Plays the chosen release as an on-demand stream (`.mkv` when the release's own container is not known from its NZB) |
 | `GET /adapters/addon/<token>/play/<nzbToken>/<name>.srt` | One sidecar subtitle of that release ([subtitle selection](#subtitle-selection-subtitles-resource)) |
 | `GET /adapters/addon/<token>/configure` | The configure page Stremio opens while installing ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
 | `GET /adapters/addon/<token>/configure/profiles` | The profiles the page offers, and the current pick ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
@@ -58,12 +58,18 @@ Once added, searching a movie or series in the addon returns neodysk streams —
 Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV-style entries, so clients can show meaningful labels and sort/filter like they do for debrid streams:
 
 - `name` (`[NZB] <indexer>`), `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer, and `Ready`/`Verified` markers plus language flags
-- `url`: the absolute play URL (`…/adapters/addon/<token>/play/<nzbToken>.mkv`)
+- `url`: the absolute play URL, ending in the release's own container (`…/adapters/addon/<token>/play/<nzbToken>.mkv`, `.mp4`, `.ts`, …) so a player that sniffs by extension picks the right demuxer; a release whose video only shows up inside an archive keeps `.mkv`
 - `nzbUrl` instead of `url`: the native variant ([native NZB streams](#native-nzb-streams-nzburl)) that a player with its own Usenet engine plays, only listed when `play.emit-nzb-url` is on
 - `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
 - `behaviorHints`: `filename`, `videoSize`, `bingeGroup` (`nzbdav|<indexer>|<type>`), `notWebReady`
 - `meta`: `indexer`, `inLibrary`, `availability` (`available` when preflight-verified), `par2` (whether the NZB carries PAR2 recovery blocks), `languages`, `subtitleLanguages`
 - `failoverId` / `extra.failoverId`: the play token, so AIOStreams can group failover entries
+
+The play token is 64 random bits (the first 8 bytes of a UUIDv4). That is deliberate: it is not a
+credential of its own — the URL also carries the profile token, which is the secret — and it
+expires with `play.resolution_cache_ttl_hours` (default 168 h, env
+`INFINIDYSK__PLAY__RESOLUTION_CACHE_TTL_HOURS`), so a leaked link stops working with the group it
+belongs to. Keep the profile token private; that is the part that cannot be guessed.
 
 The same `availability` marker appears on search results (`/api/search-indexers`). Availability is derived from the preflight verifier's cache plus the NZB itself — no per-request provider probing at stream-list time.
 
