@@ -63,7 +63,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use infinidysk_core::{FileMeta, JobId, NzbFile, Segment, Segments, redact};
 use infinidysk_db::watchdog::{NewWatchdogEntry, WatchdogOutcome};
@@ -78,6 +78,7 @@ use infinidysk_queue::{Queue, Submission};
 use infinidysk_search::sorter::QualitySortMode;
 use infinidysk_search::{audio, language, quality};
 use infinidysk_settings::Play as PlaySettings;
+use infinidysk_stream::Report;
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 
 use crate::failover::DirectLink;
@@ -1826,6 +1827,7 @@ async fn run_batch(
     );
 
     let mut ready: BTreeMap<i32, PreVerifyResult> = BTreeMap::new();
+    let mut spawned: HashSet<usize> = HashSet::from([0]);
 
     // Hedge: if the primary has not passed by `hedge_delay`, fire the backups.
     if pool.len() > 1 {
@@ -1840,13 +1842,13 @@ async fn run_batch(
             () = tokio::time::sleep(hedge_delay) => {
                 for (i, c) in pool.iter().enumerate().skip(1) {
                     starts_at.insert(c.nzb_url.clone(), Timestamp::now());
+                    spawned.insert(i);
                     spawn_preverify(state, &mut handles, i, c.clone(), &tx, &batch_ct,
                         verify_mode, verify_sample_count, prefer_subtitles, settings);
                 }
             }
         }
     }
-    drop(tx);
 
     while !pending.is_empty() || !ready.is_empty() {
         while let Ok((i, res)) = rx.try_recv() {
@@ -1900,6 +1902,31 @@ async fn run_batch(
                             url = %redact::credentials(&best.candidate.nzb_url),
                             "play direct stream: head read failed (503); marking candidate failed"
                         );
+                        // The winner's head read failed, so the candidates the hedge never
+                        // fired are the batch's only remaining way to play this click: fire
+                        // them now instead of ending with nothing (#526).
+                        let waiting: Vec<usize> = pool
+                            .iter()
+                            .enumerate()
+                            .map(|(i, _)| i)
+                            .filter(|i| pending.contains(i) && !spawned.contains(i))
+                            .collect();
+                        for i in waiting {
+                            spawned.insert(i);
+                            starts_at.insert(pool[i].nzb_url.clone(), Timestamp::now());
+                            spawn_preverify(
+                                state,
+                                &mut handles,
+                                i,
+                                pool[i].clone(),
+                                &tx,
+                                &batch_ct,
+                                verify_mode,
+                                verify_sample_count,
+                                prefer_subtitles,
+                                settings,
+                            );
+                        }
                         (None, CommitReason::QueueFailed, None)
                     }
                     None => {
@@ -2610,10 +2637,27 @@ async fn stream_direct(
         client,
         player: None,
     };
-    let mut handle = match state
-        .vfs
-        .open_adhoc(&meta, &name, origin, geometry_key.as_deref())
-    {
+    // A direct stream must not open on filler: the container header sits in the first
+    // segment, and a player that decodes zeros starts with a broken file. The observer
+    // records the lowest zero-filled segment of this read, so the gate before the body
+    // refuses a head that is not the release's own (#526).
+    let lowest_filled = Arc::new(AtomicU64::new(u64::MAX));
+    let observer: Report = {
+        let lowest_filled = Arc::clone(&lowest_filled);
+        Arc::new(move |index, _| {
+            lowest_filled.fetch_min(
+                u64::try_from(index).unwrap_or(u64::MAX - 1),
+                Ordering::Relaxed,
+            );
+        })
+    };
+    let mut handle = match state.vfs.open_adhoc(
+        &meta,
+        &name,
+        origin,
+        geometry_key.as_deref(),
+        Some(observer),
+    ) {
         Ok(handle) => handle,
         Err(e) => {
             debug!(
@@ -2743,6 +2787,25 @@ async fn stream_direct(
             );
         }
         Ok(n) => first.truncate(n),
+    }
+    // The release's first segment was zero-filled at every provider, so the head of this
+    // response is not the release's own. A retryable 503 lets the caller try another
+    // candidate instead of handing the player a header of filler (#526).
+    if lowest_filled.load(Ordering::Relaxed) == 0 {
+        warn!(
+            url = %redact::credentials(&pv.candidate.nzb_url),
+            name = %name,
+            "play direct stream: the first segment was zero-filled; answering a retryable 503"
+        );
+        state.counters.record(PlayOutcome::Unservable);
+        close_session(&session);
+        return Some(
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::RETRY_AFTER, HeaderValue::from_static("5"))],
+            )
+                .into_response(),
+        );
     }
     let stream =
         futures_util::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(first)) })

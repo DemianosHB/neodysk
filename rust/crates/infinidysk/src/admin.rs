@@ -2792,10 +2792,10 @@ mod tests {
     async fn the_adhoc_section_reports_open_and_finished_direct_play_reads() {
         let vfs = vfs().await;
         let running = vfs
-            .open_adhoc(&meta(), "running.mkv", play_origin(), None)
+            .open_adhoc(&meta(), "running.mkv", play_origin(), None, None)
             .expect("open");
         let ended = vfs
-            .open_adhoc(&meta(), "ended.mkv", play_origin(), None)
+            .open_adhoc(&meta(), "ended.mkv", play_origin(), None, None)
             .expect("open");
         drop(ended);
 
@@ -2816,7 +2816,7 @@ mod tests {
         for i in 0..MAX_ADHOC_READS + 3 {
             let name = format!("{i}.mkv");
             handles.push(
-                vfs.open_adhoc(&meta(), &name, play_origin(), None)
+                vfs.open_adhoc(&meta(), &name, play_origin(), None, None)
                     .expect("open"),
             );
         }

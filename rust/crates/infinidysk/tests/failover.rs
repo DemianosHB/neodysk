@@ -587,6 +587,7 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
                 player: None,
             },
             None,
+            None,
         )
         .unwrap();
     let item = handle.session().unwrap().item;
@@ -705,6 +706,7 @@ async fn a_swap_to_a_release_of_another_length_ends_the_read() {
                 client: "test".into(),
                 player: None,
             },
+            None,
             None,
         )
         .unwrap();
@@ -830,6 +832,7 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
                 player: None,
             },
             None,
+            None,
         )
         .unwrap();
     let session = handle.session().unwrap().clone();
@@ -952,6 +955,7 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
                 client: "test".into(),
                 player: None,
             },
+            None,
             None,
         )
         .unwrap();

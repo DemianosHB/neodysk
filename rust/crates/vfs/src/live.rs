@@ -60,6 +60,9 @@ pub(crate) struct Opened {
     pub failover: Option<watch::Receiver<Option<ItemId>>>,
     /// Bulk work that must never take a permit or lane a player waits for (#473).
     pub bulk: bool,
+    /// Also told every zero-filled segment of this read, next to the repair report: a
+    /// direct stream checks that its first bytes are the release's own (#526).
+    pub observer: Option<Report>,
 }
 
 impl Opened {
@@ -78,6 +81,17 @@ impl Opened {
                 }
             }) as Report
         });
+        let report = match (report, self.observer.as_ref()) {
+            (Some(report), Some(observer)) => {
+                let observer = Arc::clone(observer);
+                Some(Arc::new(move |index, fault| {
+                    report(index, fault);
+                    observer(index, fault);
+                }) as Report)
+            }
+            (report, None) => report,
+            (None, Some(observer)) => Some(Arc::clone(observer)),
+        };
         let reader = Reader::new(
             meta,
             source,
