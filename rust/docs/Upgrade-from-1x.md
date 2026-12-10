@@ -5,7 +5,7 @@
 
 ## What carries over
 
-The Rust 2.x line ships a **one-time importer** (`crates/import`) that reads the C# 1.x `/config`: config keys, the library and the download history. The importer also migrates saved 1.x repair data: candidates are verified with full PAR2 checks before they become active repairs; unusable candidates are reported and kept in the original directory.
+The Rust 2.x line ships a **one-time importer** (`crates/import`) that reads the C# 1.x `/config`: config keys, the library and the download history. The importer also migrates saved 1.x repair data: candidates are verified with full PAR2 checks before they become active repairs; unusable candidates are reported and kept in the original directory. Valid candidates still migrate. Previously staged copies are checked and kept if their originals become unusable, and retries replace corrupt saved copies from usable originals. Saved bytes become repairs only after complete PAR2 verification. The importer retires its old reader after a complete rewrite pass and seven days without use; original C# files are retained.
 
 Behavior that stays identical across the move: the SABnzbd API (`/api?mode=…`) and the WebDAV paths/semantics (`/view`, `/content`, `/nzbs`, `/.ids`, `/completed-symlinks`).
 

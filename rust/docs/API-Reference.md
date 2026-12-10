@@ -1,6 +1,6 @@
 # API reference
 
-neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The machine-readable schema of the JSON API lives at `GET /api/v1/openapi.json` — this page is the overview; treat the schema as the source of truth for parameters.
+neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The machine-readable schema of the JSON API lives at `GET /api/v1/openapi.json` — this page is the overview; treat the schema as the source of truth for parameters. Set `INFINIDYSK_API_DOCS=true` to serve an interactive API browser at `/api/v1/docs` (off by default).
 
 ## Authentication
 
