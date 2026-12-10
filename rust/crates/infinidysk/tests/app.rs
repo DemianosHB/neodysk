@@ -1025,6 +1025,23 @@ async fn patch_settings_applies_changes_and_refuses_a_stale_revision() {
         json!(["10.0.0.0/8"])
     );
 
+    // A stale revision is refused before its STRM folder is probed, so the probe cannot
+    // create that folder with modes nobody saves.
+    let root = std::env::temp_dir().join(format!("infinidysk-app-strm-{}", ItemId::new()));
+    let unused = root.join("unused");
+    let stale = admin_request(
+        "PATCH",
+        "/api/v1/settings",
+        &json!({
+            "revision": revision,
+            "changes": { "imports": { "strategy": "strm", "strm_dir": unused.display().to_string() } },
+        })
+        .to_string(),
+    );
+    let (code, _) = send(addr, &stale).await;
+    assert_eq!(code, "HTTP/1.1 409 Conflict");
+    assert!(!unused.exists(), "a refused patch probes nothing");
+
     // The spec lists the patch operation.
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/openapi.json", "")).await;
     let spec: Value = serde_json::from_str(&body).unwrap();

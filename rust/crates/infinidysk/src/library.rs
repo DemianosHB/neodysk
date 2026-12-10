@@ -3293,11 +3293,6 @@ pub async fn post_library_confirm(
     };
     // A mode the write cannot parse would make the probed folder with the default one.
     imports.check_modes()?;
-    // A stale confirmation is refused before its probe creates the folder with modes
-    // nobody will save; the check below stays for a preview that changes during the probe.
-    if !admin.library.lock().preview_ready(generation) {
-        return Err(Fail::Conflict(PREVIEW_CHANGED.to_owned()));
-    }
     // The probe can hang on a dead share, so it runs before the settings lock.
     if let Some(dir) = &probed
         && let Err(reason) = admin.live.probe_strm_dir(dir, &imports).await
@@ -3311,7 +3306,9 @@ pub async fn post_library_confirm(
     let before = store.settings().clone();
     let next = confirmed(&before, &req, key.as_deref(), probed.as_deref())?;
     if !admin.library.lock().preview_ready(generation) {
-        return Err(Fail::Conflict(PREVIEW_CHANGED.to_owned()));
+        return Err(Fail::Conflict(
+            "the preview changed; confirm again".to_owned(),
+        ));
     }
     store.save(next).await?;
     admin.library.lock().confirmed_preview(generation);
@@ -3334,9 +3331,6 @@ pub async fn post_library_confirm(
 fn strm_dir_of(s: &Settings) -> Option<&str> {
     (s.imports.strategy == ImportStrategy::Strm).then_some(s.imports.strm_dir.as_str())
 }
-
-/// A confirmation of a preview that changed since it was requested.
-const PREVIEW_CHANGED: &str = "the preview changed; confirm again";
 
 /// `current` changed by `req`, unless the STRM directory to write is no longer `probed`.
 fn confirmed(
