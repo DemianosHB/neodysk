@@ -3286,11 +3286,13 @@ pub async fn post_library_confirm(
     let Some((generation, req, key, preview)) = finished else {
         return Err(Fail::Conflict("no finished preview to confirm".to_owned()));
     };
-    let (probed, imports) = {
+    let (probed, mut imports) = {
         let mut next = admin.config.read().await.settings().clone();
         req.apply(&mut next, key.as_deref());
         (strm_dir_of(&next).map(str::to_owned), next.imports)
     };
+    // A mode the write cannot parse would make the probed folder with the default one.
+    imports.check_modes()?;
     // The probe can hang on a dead share, so it runs before the settings lock.
     if let Some(dir) = &probed
         && let Err(reason) = admin.live.probe_strm_dir(dir, &imports).await

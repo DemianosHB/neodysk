@@ -740,6 +740,20 @@ impl Imports {
             .map(Mode::from_bits_truncate)
     }
 
+    /// Trims and checks [`Self::handoff_permissions`] and [`Self::umask`]. The settings page
+    /// probes a new STRM folder before it saves, and a folder made by that probe keeps the
+    /// mode it got, so these run before the probe too.
+    pub fn check_modes(&mut self) -> Result<(), Error> {
+        self.handoff_permissions = octal_mode(
+            "imports.handoff_permissions",
+            "Handoff permissions",
+            "664",
+            self.handoff_permissions.take(),
+        )?;
+        self.umask = octal_mode("imports.umask", "Umask", "022", self.umask.take())?;
+        Ok(())
+    }
+
     /// [`Self::umask`] parsed as an octal mask, `None` when unset or invalid.
     #[must_use]
     pub fn umask_mode(&self) -> Option<Mode> {
@@ -2117,14 +2131,7 @@ impl Settings {
             ));
         }
         self.imports.strm_dir = strm_dir.to_owned();
-        self.imports.handoff_permissions = octal_mode(
-            "imports.handoff_permissions",
-            "Handoff permissions",
-            "664",
-            self.imports.handoff_permissions.take(),
-        )?;
-        self.imports.umask =
-            octal_mode("imports.umask", "Umask", "022", self.imports.umask.take())?;
+        self.imports.check_modes()?;
         self.imports
             .library_dirs
             .retain(|d| !d.path.trim().is_empty());

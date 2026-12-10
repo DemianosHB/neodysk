@@ -672,8 +672,10 @@ async fn save_settings(
     ))]
 async fn put_settings(
     State(admin): State<Arc<Admin>>,
-    Json(settings): Json<Settings>,
+    Json(mut settings): Json<Settings>,
 ) -> Result<Json<SettingsView>, Fail> {
+    // A mode the write cannot parse would make the probed folder with the default one.
+    settings.imports.check_modes()?;
     // The probe can hang on a dead share, so it runs before the settings lock.
     let probed = wanted_strm_dir(
         &admin.config.read().await.settings().imports,
@@ -715,7 +717,7 @@ async fn patch_settings(
     Json(patch): Json<SettingsPatch>,
 ) -> Result<Json<SettingsView>, Fail> {
     // The probe can hang on a dead share, so it runs before the settings lock.
-    let (probed, imports) = {
+    let (probed, mut imports) = {
         let store = admin.config.read().await;
         let merged = store
             .merged(&patch.changes)
@@ -726,6 +728,8 @@ async fn patch_settings(
         drop(store);
         (probed, imports)
     };
+    // A mode the write cannot parse would make the probed folder with the default one.
+    imports.check_modes()?;
     if let Some(dir) = &probed
         && let Err(reason) = admin.live.probe_strm_dir(dir, &imports).await
     {

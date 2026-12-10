@@ -1091,6 +1091,27 @@ fn the_umask_accepts_octal_masks_and_rejects_the_rest() {
 }
 
 #[test]
+fn an_unparsable_mode_is_refused_before_the_strm_folder_is_probed() {
+    let mut s = Settings::default();
+    s.imports.umask = Some("abc".to_owned());
+    assert_eq!(
+        s.imports
+            .check_modes()
+            .err()
+            .and_then(|e| e.path().map(str::to_owned)),
+        Some("imports.umask".to_owned())
+    );
+
+    s.imports.umask = Some(" 002 ".to_owned());
+    s.imports.check_modes().expect("valid");
+    assert_eq!(
+        s.imports.umask.as_deref(),
+        Some("002"),
+        "trimmed for the write"
+    );
+}
+
+#[test]
 fn the_umask_masks_what_neodysk_writes_and_exact_permissions_win() {
     let modes = |umask: Option<&str>, exact: Option<&str>| {
         let mut s = Settings::default();
