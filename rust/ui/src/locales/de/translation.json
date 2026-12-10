@@ -840,7 +840,8 @@
     "account": {
       "auth_off": "Anmeldung deaktiviert",
       "sign_out": "Abmelden",
-      "menu": "{{name}}, Design und Sprache"
+      "menu": "{{name}}, Design und Sprache",
+      "menu_auth_off": "Anmeldung deaktiviert, Design und Sprache"
     },
     "count": {
       "action_needed_one": "Bei {{count, number}} Datei ist Eingreifen nötig",

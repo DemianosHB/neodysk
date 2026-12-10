@@ -2697,9 +2697,10 @@ async fn check_articles(
         .iter()
         .map(|o| segment_keys(&o.meta, job.source))
         .collect::<Result<Vec<_>, _>>()?;
-    let total = keys.iter().map(Vec::len).sum();
-    let mut ids = Vec::with_capacity(total);
-    let mut index = HashMap::with_capacity(total);
+    // No capacity reservation: outputs can share a volume's segments, so the sum of
+    // lengths overcounts the distinct keys the containers actually hold.
+    let mut ids = Vec::new();
+    let mut index = HashMap::new();
     let uses: Vec<Vec<usize>> = keys
         .into_iter()
         .map(|keys| {
