@@ -921,6 +921,138 @@ async fn a_pending_job_reusing_a_history_id_gets_its_own_id() {
 }
 
 #[tokio::test]
+async fn a_queued_nzb_missing_from_the_mounted_queue_folder_stays_retryable() {
+    let server = LoopbackServer::start(Vec::new()).await.unwrap();
+    let client = loopback_client(&server);
+    let dir = install().await;
+    std::fs::remove_file(dir.join("metadata/tv/1/4.mkv.meta")).unwrap();
+    std::fs::remove_file(dir.join("metadata/tv/3/11.mkv.meta")).unwrap();
+    let mut am_db = SqliteConnectOptions::new()
+        .filename(dir.join("altmount.db"))
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("UPDATE import_queue SET nzb_path = '/tmp/.altmount-queue/3.nzb' WHERE id = 3")
+        .execute(&mut am_db)
+        .await
+        .unwrap();
+    drop(am_db);
+    // A queue mount with the wrong folder in it is a fixable mistake, not a lost job.
+    let mounted = dir.join("mounted-queue");
+    std::fs::create_dir_all(&mounted).unwrap();
+
+    let db = Db::connect(&format!(
+        "sqlite:{}",
+        dir.join("infinidysk.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    let imported = apply_with_queue_dir(
+        &dir,
+        Path::new(DEFAULT_SEEN_AS),
+        Some(&mounted),
+        &db,
+        &client,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(imported.queued, 0);
+    assert_eq!(imported.retryable_failures, 1, "{imported}");
+    assert!(
+        imported
+            .queue_omitted
+            .iter()
+            .any(|(_, reason)| reason.contains("INFINIDYSK_IMPORT_QUEUE_DIR")),
+        "{imported}"
+    );
+    assert_eq!(db.queue().await.unwrap().len(), 0);
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The id the importer derives from a queued NZB's path.
+fn path_job_id(nzb_path: &str) -> JobId {
+    use sha2::{Digest as _, Sha256};
+    use uuid::Uuid;
+    let mut hasher = Sha256::new();
+    hasher.update(b"altmount:queue");
+    hasher.update(b"\0");
+    hasher.update(nzb_path.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    JobId(Uuid::from_bytes(bytes))
+}
+
+#[tokio::test]
+async fn two_pending_jobs_sharing_a_download_id_are_both_queued_under_distinct_ids() {
+    let server = LoopbackServer::start(Vec::new()).await.unwrap();
+    let client = loopback_client(&server);
+    let dir = install().await;
+    std::fs::remove_file(dir.join("metadata/tv/1/4.mkv.meta")).unwrap();
+    std::fs::remove_file(dir.join("metadata/tv/3/11.mkv.meta")).unwrap();
+    std::fs::create_dir_all(dir.join(".nzbs/tv")).unwrap();
+    std::fs::write(dir.join(".nzbs/tv/3.nzb"), SAMPLE_NZB).unwrap();
+    std::fs::write(dir.join(".nzbs/tv/4.nzb"), SAMPLE_NZB).unwrap();
+    // The first row's download id is the very id the second row's path derives, so the
+    // second row would otherwise be handed an id another row already owns.
+    let taken = path_job_id("/config/.nzbs/tv/4.nzb");
+    let mut am_db = SqliteConnectOptions::new()
+        .filename(dir.join("altmount.db"))
+        .connect()
+        .await
+        .unwrap();
+    sqlx::query("UPDATE import_queue SET download_id = $1 WHERE status = 'pending'")
+        .bind(taken.0.to_string())
+        .execute(&mut am_db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO import_queue (nzb_path, priority, status, created_at, category) \
+         VALUES ('/config/.nzbs/tv/4.nzb', 1, 'pending', '2026-12-08 03:08:19', 'tv')",
+    )
+    .execute(&mut am_db)
+    .await
+    .unwrap();
+    drop(am_db);
+
+    let db = Db::connect(&format!(
+        "sqlite:{}",
+        dir.join("infinidysk.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    let imported = apply(&dir, Path::new(DEFAULT_SEEN_AS), &db, &client)
+        .await
+        .unwrap();
+    assert_eq!(imported.queued, 2, "neither job is dropped: {imported}");
+    assert_eq!(imported.retryable_failures, 0, "{imported}");
+    let queue = db.queue().await.unwrap();
+    assert_eq!(queue.len(), 2);
+    assert_ne!(queue[0].id, queue[1].id, "each row keeps its own job id");
+    assert_eq!(
+        queue.iter().filter(|j| j.id == taken).count(),
+        1,
+        "the shared id belongs to one job"
+    );
+
+    // A resume mints the same ids for the same rows.
+    let ids: Vec<JobId> = queue.iter().map(|j| j.id).collect();
+    apply(&dir, Path::new(DEFAULT_SEEN_AS), &db, &client)
+        .await
+        .unwrap();
+    let resumed: Vec<JobId> = db.queue().await.unwrap().iter().map(|j| j.id).collect();
+    for id in ids {
+        assert!(resumed.contains(&id), "resume kept job {id}");
+    }
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn provider_error_keeps_probe_file_retryable_while_committing_independent_files() {
     let plain = Corpus::generate(1, 5, ARTICLE).data[..5 * ARTICLE - 100].to_vec();
     let vol1 = Corpus::generate(2, 3, ARTICLE).data[..3 * ARTICLE - 10].to_vec();

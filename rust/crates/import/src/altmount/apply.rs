@@ -884,6 +884,24 @@ fn file_health_status(
     HealthStatus::default()
 }
 
+/// A queue id that no other row of this import owns: `base` when it is free, else a stable
+/// per-path id, and if that is taken too, its next deterministic variant. Deterministic
+/// across resumes, because the rows are read in the same order and claim in the same order.
+fn claim_queue_id(base: JobId, path: &str, taken: &mut HashSet<JobId>) -> JobId {
+    let mut candidate = base;
+    for attempt in 0.. {
+        if taken.insert(candidate) {
+            return candidate;
+        }
+        let variant = match attempt {
+            0 => path.to_owned(),
+            _ => format!("{path}\0{attempt}"),
+        };
+        candidate = JobId(deterministic_uuid("altmount:queue", &variant));
+    }
+    unreachable!("a fresh UUID is not already taken")
+}
+
 fn deterministic_uuid(namespace: &str, key: &str) -> Uuid {
     let mut hasher = Sha256::new();
     hasher.update(namespace.as_bytes());
@@ -1136,13 +1154,17 @@ async fn import_queue(
             } else {
                 // Two distinct pending NZBs share a download_id, or a finished job already
                 // owns it; assign a stable per-path ID so this job is neither dropped nor
-                // collides.
-                claimed_source_ids.insert(fallback_id);
-                (fallback_id, None)
+                // collides with the row that took the shared one.
+                (
+                    claim_queue_id(fallback_id, &row.nzb_path, &mut claimed_source_ids),
+                    None,
+                )
             }
         } else {
-            claimed_source_ids.insert(fallback_id);
-            (fallback_id, None)
+            (
+                claim_queue_id(fallback_id, &row.nzb_path, &mut claimed_source_ids),
+                None,
+            )
         };
         if queued.contains(&id) {
             if let Some(ext) = external_id {
@@ -1176,7 +1198,19 @@ async fn import_queue(
         let raw = match read_limited(&nzb_path, MAX_NZB_BYTES) {
             Ok(raw) => raw,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                done.omit_queue(row.nzb_path, "queued NZB file not found".to_owned(), false);
+                // With a mounted queue folder, the file is missing from it too: the mount
+                // may be the wrong one, so the operator can fix it and restart.
+                let (reason, retryable) = if queue_dir.is_some() {
+                    (
+                        "queued NZB is not in the config folder or the queue mount; check \
+                         INFINIDYSK_IMPORT_QUEUE_DIR"
+                            .to_owned(),
+                        true,
+                    )
+                } else {
+                    ("queued NZB file not found".to_owned(), false)
+                };
+                done.omit_queue(row.nzb_path, reason, retryable);
                 continue;
             }
             Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
