@@ -86,7 +86,7 @@ fn bare_host(entry: &str) -> Option<String> {
 const CHECK_PERCENT: RangeInclusive<u8> = 5..=100;
 const QUEUE_CONCURRENCY: RangeInclusive<u8> = 1..=10;
 const NZB_RETENTION_DAYS: RangeInclusive<u32> = 0..=3650;
-const READ_AHEAD_MB: RangeInclusive<u32> = 1..=1250;
+const READ_AHEAD_MB: RangeInclusive<u32> = 1..=16_000;
 const MEMORY_CACHE_MB: RangeInclusive<u32> = 16..=65_536;
 const META_CACHE_MB: RangeInclusive<u32> = 16..=65_536;
 const DISK_CACHE_GB: RangeInclusive<u32> = 1..=100_000;

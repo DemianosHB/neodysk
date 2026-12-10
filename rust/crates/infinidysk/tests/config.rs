@@ -888,6 +888,31 @@ fn read_ahead_repair_settings_have_v1_defaults_and_range() {
 }
 
 #[test]
+fn read_ahead_window_takes_up_to_16_gb_and_leaves_the_preset_in_charge() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.performance.read_ahead_mb, None);
+    assert_eq!(settings.performance.effective().read_ahead_mb, 60);
+    assert!(settings.validate().is_ok());
+
+    // 1.25 GB and the old values keep working; 16 GB is the new ceiling.
+    for mb in [1, 1250, 16_000] {
+        settings.performance.read_ahead_mb = Some(mb);
+        assert!(
+            settings.validate().is_ok(),
+            "{mb}: {:?}",
+            settings.validate()
+        );
+        assert_eq!(settings.performance.effective().read_ahead_mb, mb);
+    }
+
+    for mb in [0, 16_001] {
+        settings.performance.read_ahead_mb = Some(mb);
+        let error = settings.validate().unwrap_err();
+        assert_eq!(error.path(), Some("performance.read_ahead_mb"), "{mb}");
+    }
+}
+
+#[test]
 fn strm_probe_is_off_by_default_and_follows_the_strm_strategy() {
     let mut settings = Settings::default();
     assert!(
