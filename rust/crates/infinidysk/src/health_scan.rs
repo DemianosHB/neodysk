@@ -199,3 +199,184 @@ pub async fn delete_scan(State(admin): State<Arc<Admin>>) -> Result<StatusCode, 
         Err(Fail::NotFound)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use infinidysk_core::blob;
+    use infinidysk_core::{BlobId, FileMeta, ItemKind, NzbFile, Segment, Segments};
+    use infinidysk_db::{Db, Item};
+    use infinidysk_health::{Health, Settings};
+    use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
+    use infinidysk_testkit::{Article, LoopbackServer, post};
+    use tokio::sync::watch;
+
+    use super::{ScanState, ScanStatus, Scanner};
+
+    const ARTICLE: usize = 16 << 10;
+
+    fn client(server: &LoopbackServer) -> Arc<Client> {
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .expect("endpoint");
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 2,
+                pipeline_depth: 1,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(8),
+        )
+        .expect("pool");
+        Arc::new(Client::new([Provider {
+            pool,
+            key: String::new(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]))
+    }
+
+    fn meta(articles: &[Article]) -> Vec<u8> {
+        let segments = Segments {
+            items: articles
+                .iter()
+                .map(|a| Segment {
+                    id: a.message_id.clone(),
+                    size: u32::try_from(ARTICLE).expect("fits"),
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            sizes_trusted: true,
+            missing: Vec::new(),
+            corrupt: Vec::new(),
+        };
+        blob::encode_meta(&FileMeta::Nzb(NzbFile {
+            segments,
+            proof: None,
+        }))
+        .expect("encoded")
+    }
+
+    async fn library_file(db: &Db, articles: &[Article]) -> Item {
+        let content = db
+            .item_by_path("/content")
+            .await
+            .expect("query")
+            .expect("seeded");
+        let mut item = Item::child(&content, "film.mkv", ItemKind::NzbFile).expect("valid");
+        let meta_id = BlobId::new();
+        item.meta_blob = Some(meta_id);
+        item.size = Some(u64::try_from(articles.len() * ARTICLE).expect("fits"));
+        let bytes = meta(articles);
+        db.insert(&[item.clone()], &[(meta_id, &bytes)])
+            .await
+            .expect("insert");
+        item
+    }
+
+    fn scanner(db: &Db, server: &LoopbackServer) -> Scanner {
+        let (_arr, arr) = watch::channel(Vec::new());
+        let settings = Settings {
+            sample_percent: 100,
+            ..Settings::default()
+        };
+        let (_settings, settings) = watch::channel(settings);
+        let health = Health::new(db.clone(), client(server), arr, settings).expect("health");
+        Scanner::new(Arc::new(health))
+    }
+
+    async fn finished(scanner: &Scanner) -> ScanStatus {
+        for _ in 0..600 {
+            if let Some(status) = scanner.status()
+                && status.state != ScanState::Running
+            {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the scan did not end");
+    }
+
+    #[tokio::test]
+    async fn a_scan_reports_live_progress_and_ends_done() {
+        let articles = post("scan", "film.mkv", &vec![3_u8; 2 * ARTICLE], ARTICLE);
+        let server = LoopbackServer::start(articles.clone())
+            .await
+            .expect("server");
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        library_file(&db, &articles).await;
+        let scanner = scanner(&db, &server);
+
+        assert!(scanner.status().is_none(), "no scan has run yet");
+        scanner.start().expect("starts");
+        let running = scanner.status().expect("running");
+        assert_eq!(running.state, ScanState::Running);
+
+        let done = finished(&scanner).await;
+        assert_eq!(done.state, ScanState::Done);
+        assert_eq!(done.items_total, 1);
+        assert_eq!(done.items_done, 1);
+        assert_eq!(done.available, 1);
+        assert_eq!(done.damaged, 0);
+        assert_eq!(done.error, None);
+        assert!(done.finished_at.is_some());
+        assert!(done.started_at <= done.finished_at.expect("finished"));
+        assert!(done.articles_checked >= 1);
+        assert!(done.body_bytes >= 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_scan_while_one_runs_is_refused_and_the_first_can_be_cancelled() {
+        let articles = post("cancel", "film.mkv", &vec![5_u8; ARTICLE], ARTICLE);
+        let server = LoopbackServer::start(articles.clone())
+            .await
+            .expect("server");
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        library_file(&db, &articles).await;
+        let scanner = scanner(&db, &server);
+
+        let (arrived, release) = server.hold_article(&articles[0].message_id);
+        scanner.start().expect("starts");
+        tokio::time::timeout(Duration::from_secs(5), arrived)
+            .await
+            .expect("the scan reached the provider")
+            .expect("held");
+
+        assert_eq!(
+            scanner.start().expect_err("one scan at a time"),
+            "a library scan is already running"
+        );
+        assert!(scanner.cancel_running(), "the running scan is cancelled");
+
+        let cancelled = finished(&scanner).await;
+        assert_eq!(cancelled.state, ScanState::Cancelled);
+        release.send(()).expect("released");
+    }
+
+    #[tokio::test]
+    async fn cancelling_reports_nothing_to_cancel_without_a_running_scan() {
+        let articles = post("idle", "film.mkv", &vec![9_u8; ARTICLE], ARTICLE);
+        let server = LoopbackServer::start(articles).await.expect("server");
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        let scanner = scanner(&db, &server);
+
+        assert!(!scanner.cancel_running(), "no scan has run yet");
+
+        scanner.start().expect("starts");
+        assert_eq!(finished(&scanner).await.state, ScanState::Done);
+        assert!(
+            !scanner.cancel_running(),
+            "a finished scan is no longer running"
+        );
+    }
+}
