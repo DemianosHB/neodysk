@@ -257,17 +257,26 @@ fn resolve_provider_quota_used(
     now_ms: i64,
 ) -> Vec<u64> {
     let keys = config.provider_quota_keys();
-    let mut legacy_counts: HashMap<&str, usize> = HashMap::new();
+    // A provider without an id reads the legacy key directly; one with an id may fall back
+    // to it only when nobody else claims it either, or two counters would start from the
+    // same balance.
+    let mut direct: HashMap<&str, usize> = HashMap::new();
+    let mut fallbacks: HashMap<&str, usize> = HashMap::new();
     for (primary, legacy) in &keys {
-        if primary != legacy {
-            *legacy_counts.entry(legacy.as_str()).or_default() += 1;
+        if primary == legacy {
+            *direct.entry(legacy.as_str()).or_default() += 1;
+        } else {
+            *fallbacks.entry(legacy.as_str()).or_default() += 1;
         }
     }
     let lookup = |prefix: &str, primary: &str, legacy: &str| -> Option<i64> {
         if let Some(&v) = stats.get(&format!("{prefix}{primary}")) {
             return Some(v);
         }
-        if primary != legacy && legacy_counts.get(legacy).copied() == Some(1) {
+        if primary != legacy
+            && direct.get(legacy).copied().unwrap_or(0) == 0
+            && fallbacks.get(legacy).copied() == Some(1)
+        {
             return stats.get(&format!("{prefix}{legacy}")).copied();
         }
         None
@@ -1315,6 +1324,38 @@ async fn import_queue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legacy_quota_row_belongs_to_one_provider_only() {
+        // Two providers share host:port and user; only one has a provider id.
+        let yaml = "
+providers:
+  - id: primary
+    host: news.example.net
+    port: 563
+    username: u1
+  - host: news.example.net
+    port: 563
+    username: u1
+";
+        let config = Config::parse(yaml).unwrap();
+        let mut stats = HashMap::new();
+        stats.insert("quota_used:news.example.net:563+u1".to_owned(), 100_i64);
+        // The provider without an id reads the legacy row; the one with an id must not
+        // also start at that balance.
+        assert_eq!(resolve_provider_quota_used(&config, &stats, 0), [0, 100]);
+
+        // A legacy row nobody reads directly still serves its only provider with an id.
+        let yaml = "
+providers:
+  - id: primary
+    host: news.example.net
+    port: 563
+    username: u1
+";
+        let config = Config::parse(yaml).unwrap();
+        assert_eq!(resolve_provider_quota_used(&config, &stats, 0), [100]);
+    }
 
     #[test]
     fn parses_sqlite_and_go_driver_timestamps() {
