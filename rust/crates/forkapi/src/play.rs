@@ -2647,13 +2647,7 @@ async fn stream_direct(
             // mid-stream swap re-arms the watch on the release the session serves now
             // (#382), and the watch ends with the budget even when the idle reaper is
             // off and the session stays open (#305, #383).
-            failover.watch_session(
-                Arc::clone(state.vfs.sessions()),
-                session.id,
-                item,
-                window,
-                total_ct.clone(),
-            );
+            failover.watch_session(Arc::clone(state.vfs.sessions()), session.id, item, window);
         }
     }
     // Early returns below serve no body, so no idle guard wraps the session: close it

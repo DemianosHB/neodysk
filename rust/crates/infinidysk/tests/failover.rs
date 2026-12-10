@@ -797,11 +797,11 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
     .expect("both swaps left a watchdog row for the click");
 }
 
-/// The per-session stall watch ends when its budget token cancels, even while the session
-/// is still open and nothing reaps it (idle reaping disabled) — with a never-cancelled
-/// token it would poll forever (#305, #383).
+/// The per-session stall watch lives as long as the session, not as long as the play
+/// budget: a stream that plays for a minute is still watched after its 2 s resolution
+/// budget ran out (#526), and the watch ends once the session closes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_stall_watch_ends_at_its_budget_while_the_session_is_open() {
+async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
     let data_a: Vec<u8> = (0..2 * ARTICLE)
         .map(|i| u8::try_from(i % 251).unwrap())
         .collect();
@@ -860,33 +860,25 @@ async fn the_stall_watch_ends_at_its_budget_while_the_session_is_open() {
             requested_title: "<release-name>".to_owned(),
         },
     );
-    let budget_ct = tokio_util::sync::CancellationToken::new();
-    tokio::spawn({
-        let watcher = budget_ct.clone();
-        async move {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            watcher.cancel();
-        }
-    });
     let watch = failover.watch_session(
         Arc::clone(vfs.sessions()),
         session.id,
         item,
         Duration::from_secs(60),
-        budget_ct,
     );
-    // Nothing reads the handle and nothing reaps it: the session stays open, so only the
-    // budget token can end the watch.
+    // Nothing reads the handle and nothing reaps it. The watch keeps polling far past the
+    // 2 s play budget it used to end at.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !watch.is_finished(),
+        "the watch ended with the play budget instead of with the session"
+    );
+
+    drop(handle);
     tokio::time::timeout(Duration::from_secs(8), watch)
         .await
-        .expect("the stall watch did not end at its budget")
+        .expect("the stall watch did not end with its session")
         .unwrap();
-    assert_eq!(
-        vfs.sessions().open().len(),
-        1,
-        "the session was still open when the budget ended"
-    );
-    drop(handle);
 }
 
 /// Waits for the next swap delivered on `swapped` and returns its target item.
