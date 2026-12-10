@@ -2544,7 +2544,7 @@
         "umask": "Permission mask (umask)",
         "umask_about": "About the permission mask",
         "umask_hint": "Three or four octal digits: 002 lets the group write, 022 leaves writes to the owner.",
-        "umask_tip": "Left out of everything neodysk writes: handed-off STRM files and subtitles with their folders, and pinned cache files. Leave it empty to let the process umask decide, as before."
+        "umask_tip": "Left out of everything neodysk writes: handed-off STRM files and subtitles with their folders, and pinned cache files. An exact mode in imports.handoff_permissions wins over it; leave it empty to let the process umask decide, as before."
       },
       "season_packs": {
         "panel": "Season packs",

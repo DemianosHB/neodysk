@@ -46,6 +46,8 @@ pub const RESERVE: u64 = 1_000_000_000;
 /// hex key per line, so the pinned set survives restarts and the scan.
 const PINNED_FILE: &str = "pinned.idx";
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
+/// `file_mode` of an instance the settings gave no mode, which is outside every mode.
+const MODE_UNSET: u32 = u32::MAX;
 /// A hit refreshes the file's mtime at most this often; the next run's scan reads
 /// recency back from it.
 const TOUCH_EVERY: Duration = Duration::from_secs(60);
@@ -76,7 +78,8 @@ pub(crate) struct Disk {
     waiting: Arc<Semaphore>,
     /// Ends this run's unfinished writes, which the scan running alongside must keep.
     tmp_suffix: String,
-    /// Mode cached files are chmodded to; `0` leaves what the process umask gives them.
+    /// Mode cached files are chmodded to; [`MODE_UNSET`] leaves what the process umask
+    /// gives them.
     file_mode: AtomicU32,
     indexing: AtomicBool,
     written: AtomicU64,
@@ -204,7 +207,7 @@ impl Disk {
                 writes,
                 waiting: Arc::new(Semaphore::new(WAITING_REPLACEMENTS)),
                 tmp_suffix,
-                file_mode: AtomicU32::new(file_mode.unwrap_or(0)),
+                file_mode: AtomicU32::new(file_mode.unwrap_or(MODE_UNSET)),
                 indexing: AtomicBool::new(true),
                 written: AtomicU64::new(0),
                 evicted: AtomicU64::new(0),
@@ -239,13 +242,13 @@ impl Disk {
 
     pub(crate) fn set_file_mode(&self, file_mode: Option<u32>) {
         self.file_mode
-            .store(file_mode.unwrap_or(0), Ordering::Relaxed);
+            .store(file_mode.unwrap_or(MODE_UNSET), Ordering::Relaxed);
     }
 
     /// The mode for the next file written, `None` leaving the process umask's.
     fn mode(&self) -> Option<u32> {
         match self.file_mode.load(Ordering::Relaxed) {
-            0 => None,
+            MODE_UNSET => None,
             mode => Some(mode),
         }
     }
@@ -1023,6 +1026,14 @@ mod tests {
         disk.offer("c@d", posted(0, 4), Bytes::from_static(b"body"));
         until(|| disk.stats().items == 2).await;
         assert_eq!(mode("c@d"), 0o600);
+
+        // A mask that leaves no bit at all is a mode, not an unset one.
+        disk.set_file_mode(Some(0));
+        disk.offer("e@f", posted(0, 4), Bytes::from_static(b"body"));
+        until(|| disk.stats().items == 3).await;
+        assert_eq!(mode("e@f"), 0);
+        disk.set_file_mode(None);
+        assert_eq!(disk.mode(), None);
 
         let closed = Arc::downgrade(&disk);
         drop(disk);

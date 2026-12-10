@@ -159,27 +159,46 @@ impl Root {
         let (dirs, name) = self.split(path)?;
         let (chain, made) = self.dirs(&dirs, Some(owner))?;
         let dir = last(&chain);
-        let tmp = temporary(name);
         let (file_mode, dir_mode) = (modes.file(), modes.dir());
-        let fd = openat(
-            dir,
-            tmp.as_os_str(),
-            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::from_bits_truncate(FILE_MODE),
-        )?;
         let written = (|| {
-            let mut file = File::from(fd);
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            if let Some(mode) = file_mode {
-                fchmod(file.as_fd(), mode)?;
+            let tmp = temporary(name);
+            // Never wider than the mode the file ends up with: the umask below only removes
+            // bits, so a configured mode withholds them from the first byte written.
+            let create = file_mode.unwrap_or_else(|| Mode::from_bits_truncate(FILE_MODE));
+            let fd = openat(
+                dir,
+                tmp.as_os_str(),
+                OFlag::O_WRONLY
+                    | OFlag::O_CREAT
+                    | OFlag::O_EXCL
+                    | OFlag::O_NOFOLLOW
+                    | OFlag::O_CLOEXEC,
+                create,
+            )?;
+            let landed = (|| {
+                let mut file = File::from(fd);
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                if let Some(mode) = file_mode {
+                    fchmod(file.as_fd(), mode)?;
+                }
+                own(&file, owner)?;
+                renameat(dir, tmp.as_os_str(), dir, name)?;
+                io::Result::Ok(())
+            })();
+            if landed.is_err() {
+                let _ = unlinkat(dir, tmp.as_os_str(), UnlinkatFlags::NoRemoveDir);
             }
-            own(&file, owner)?;
-            renameat(dir, tmp.as_os_str(), dir, name)?;
-            io::Result::Ok(())
+            landed
         })();
         if written.is_err() {
-            let _ = unlinkat(dir, tmp.as_os_str(), UnlinkatFlags::NoRemoveDir);
+            // The folders stay for the next attempt, which finds them and so never chmods
+            // them itself.
+            if let Some(mode) = dir_mode {
+                for &i in &made {
+                    let _ = fchmod(&chain[i], mode);
+                }
+            }
         }
         written?;
         // Only now that the file is in place: a folder mode without the execute bit would
@@ -509,6 +528,33 @@ mod tests {
                 path.display()
             );
         }
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_folders_it_made_group_writable() {
+        let tmp = scratch();
+        let owner = {
+            let m = fs::metadata(&tmp).unwrap();
+            (m.uid(), m.gid())
+        };
+        let root = Root::open(&tmp.join("root")).unwrap();
+        // A name no filesystem accepts, so the write fails after the folder was made.
+        let long = "a".repeat(300);
+
+        let failed = root.write(
+            &tmp.join("root/cat").join(long),
+            b"x",
+            owner,
+            Modes::masked_by(Mode::from_bits_truncate(0o002)),
+        );
+
+        assert!(failed.is_err());
+        assert_eq!(
+            fs::metadata(tmp.join("root/cat")).unwrap().mode() & 0o777,
+            0o775,
+            "the next attempt finds the folder and would never chmod it"
+        );
         fs::remove_dir_all(&tmp).unwrap();
     }
 

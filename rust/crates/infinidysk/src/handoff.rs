@@ -21,7 +21,7 @@ use tokio::io::AsyncReadExt as _;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
-use crate::config::{ImportStrategy, Settings};
+use crate::config::{ImportStrategy, Imports, Settings};
 use crate::confined::{Entry, Modes, Root};
 use crate::probe::MediaInfo;
 use nix::sys::stat::{Mode, fchmod};
@@ -103,15 +103,16 @@ impl Writer {
         *self.config.write().unwrap_or_else(PoisonError::into_inner) = Config::new(settings);
     }
 
-    /// Checks that STRM files can be written in `dir`, creating it if missing.
-    pub async fn probe(&self, dir: &str) -> Result<(), String> {
+    /// Checks that STRM files can be written in `dir` under `imports`, creating it if
+    /// missing. The settings are the ones being saved, which the writer does not hold yet.
+    pub async fn probe(&self, dir: &str, imports: &Imports) -> Result<(), String> {
         let (dir, owner) = (PathBuf::from(dir), self.owner);
         let gate = if dir == Path::new(&self.config().strm_dir) {
             &self.busy
         } else {
             &self.probing
         };
-        let dir_mode = self.config().modes.dir();
+        let dir_mode = imports.write_modes().dir();
         bounded(
             gate,
             FS_TIMEOUT,
@@ -1287,16 +1288,39 @@ mod tests {
 
         // A call into the current folder still running.
         let held = writer.busy.try_lock().unwrap();
-        assert!(refused(writer.probe(&current).await));
-        assert_eq!(writer.probe(&candidate).await, Ok(()));
+        assert!(refused(writer.probe(&current, &settings.imports).await));
+        assert_eq!(writer.probe(&candidate, &settings.imports).await, Ok(()));
         drop(held);
 
         // A candidate probe that has not returned.
         let held = writer.probing.try_lock().unwrap();
-        assert!(refused(writer.probe(&candidate).await));
-        assert_eq!(writer.probe(&current).await, Ok(()));
+        assert!(refused(writer.probe(&candidate, &settings.imports).await));
+        assert_eq!(writer.probe(&current, &settings.imports).await, Ok(()));
         assert_eq!(writer.taken("tv", "job").await, Ok(false));
         drop(held);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_probe_makes_the_folder_with_the_modes_it_is_given() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-handoff-{}", ItemId::new()));
+        fs::create_dir_all(&dir).unwrap();
+        // The writer still holds the settings before the save, without a umask.
+        let (writer, _db) = handoff_writer(&dir, false, ImportStrategy::Strm).await;
+        let mut imports = Settings::default().imports;
+        imports.umask = Some("002".to_owned());
+        let candidate = dir.join("strm");
+
+        writer
+            .probe(&candidate.display().to_string(), &imports)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            fs::metadata(&candidate).unwrap().mode() & 0o777,
+            0o775,
+            "the folder the probe made follows the settings being saved"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

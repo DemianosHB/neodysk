@@ -680,7 +680,7 @@ async fn put_settings(
         &settings.imports,
     );
     if let Some(dir) = &probed
-        && let Err(reason) = admin.live.probe_strm_dir(dir).await
+        && let Err(reason) = admin.live.probe_strm_dir(dir, &settings.imports).await
     {
         return Err(Fail::Setting(
             "imports.strm_dir".to_owned(),
@@ -715,15 +715,19 @@ async fn patch_settings(
     Json(patch): Json<SettingsPatch>,
 ) -> Result<Json<SettingsView>, Fail> {
     // The probe can hang on a dead share, so it runs before the settings lock.
-    let probed = {
+    let (probed, imports) = {
         let store = admin.config.read().await;
         let merged = store
             .merged(&patch.changes)
             .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
-        wanted_strm_dir(&store.settings().imports, &merged.imports)
+        let probed = wanted_strm_dir(&store.settings().imports, &merged.imports);
+        let imports = merged.imports.clone();
+        drop(merged);
+        drop(store);
+        (probed, imports)
     };
     if let Some(dir) = &probed
-        && let Err(reason) = admin.live.probe_strm_dir(dir).await
+        && let Err(reason) = admin.live.probe_strm_dir(dir, &imports).await
     {
         return Err(Fail::Setting(
             "imports.strm_dir".to_owned(),

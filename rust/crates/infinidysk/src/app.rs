@@ -1418,9 +1418,10 @@ impl Live {
         fuse_enabled(self.fuse)
     }
 
-    /// Checks that STRM files can be written in `dir`.
-    pub async fn probe_strm_dir(&self, dir: &str) -> Result<(), String> {
-        self.handoff.probe(dir).await
+    /// Checks that STRM files can be written in `dir` under `imports`, the settings being
+    /// saved.
+    pub async fn probe_strm_dir(&self, dir: &str, imports: &config::Imports) -> Result<(), String> {
+        self.handoff.probe(dir, imports).await
     }
 }
 
