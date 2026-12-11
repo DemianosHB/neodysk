@@ -31,14 +31,14 @@ cargo run --release --locked -p infinidysk-bench -- --scenario par2-
 
 ## Fuzzing
 
-The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, indexer XML, yEnc, archive headers) have [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets in [`rust/fuzz/`](../fuzz), a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
+The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, archive headers) have [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets in [`rust/fuzz/`](../fuzz), a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
 
 ```sh
 cd rust/fuzz
 cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
 ```
 
-Targets: `nzb_parse`, `nzb_bz2`, `indexer_xml`, `yenc_decode`, `archive_sniff`. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (the `fuzz-build` job in `.github/workflows/rust-ci.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer as an artifact.
+Targets: `nzb_parse`, `nzb_bz2`, `nzb_container`, `indexer_xml`, `yenc_decode`, `archive_sniff`. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (the `fuzz-build` job in `.github/workflows/rust-ci.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer as an artifact.
 
 ## Security scanning
 

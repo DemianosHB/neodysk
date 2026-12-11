@@ -35,6 +35,10 @@ path = "fuzz_targets/yenc_decode.rs"
 name = "archive_sniff"
 path = "fuzz_targets/archive_sniff.rs"
 
+[[bin]]
+name = "nzb_container"
+path = "fuzz_targets/nzb_container.rs"
+
 # Kept out of the main workspace on purpose: cargo-fuzz builds with a nightly
 # toolchain, sanitizer flags and -Zbuild-std, none of which may leak into the
 # product build.

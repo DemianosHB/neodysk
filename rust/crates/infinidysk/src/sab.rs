@@ -808,10 +808,43 @@ async fn add_file(state: &Sab, ctx: &Ctx, mut p: Params) -> Result<Value, Fail> 
         indexer_name: None,
     };
     let _writing = state.queue.db().write_permit().await;
-    match state.queue.enqueue_owned(&job, raw).await {
-        Ok(id) => Ok(json!({ "status": true, "error": null, "nzo_ids": [id.to_string()] })),
-        Err(error) => Err(queue_failed(error)),
+    match state.queue.enqueue_all(&job, raw).await {
+        Ok(enqueued) => Ok(json!({
+            "status": true,
+            "error": null,
+            "nzo_ids": nzo_ids(&enqueued),
+        })),
+        // Part of the upload queued before it stopped: its ids go out with the reason.
+        Err(stopped) => {
+            let ids = nzo_ids(&stopped.queued);
+            if ids.is_empty() {
+                return Err(queue_failed(*stopped.error));
+            }
+            Ok(json!({
+                "status": false,
+                "error": stopped.error.to_string(),
+                "nzo_ids": ids,
+            }))
+        }
     }
+}
+
+/// The ids a SABnzbd answer carries: every NZB of the upload that queued, and for an upload
+/// that was one NZB also the id of the job health asked an Arr to replace. SABnzbd answers the
+/// id of a job it took even when that job lands in the history as failed, and a single NZB did
+/// so before archived uploads existed. What an archive's rejected members answer is left open.
+fn nzo_ids(enqueued: &service::Enqueued) -> Vec<String> {
+    let rejected = if enqueued.single {
+        enqueued.rejected.as_slice()
+    } else {
+        &[]
+    };
+    enqueued
+        .queued
+        .iter()
+        .chain(rejected)
+        .map(ToString::to_string)
+        .collect()
 }
 
 /// Fetches the NZB at `name` and queues it. Like SABnzbd, it answers with a job id even

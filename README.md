@@ -41,6 +41,7 @@ The 2.x base is vendored from upstream `main` at `89db517` (originally with the 
 | Stremio addon + Newznab adapter routes, play routes | Not planned | **Ported** — `/adapters/…`, `/api/search/…` in `crates/infinidysk` |
 | Watchtower, Preflight, Warden (+ the Watchdog log behind them) | Not planned | **Ported** — `crates/db` + routes in `crates/infinidysk` |
 | Web UI pages for all of the above | — | **Ported** — `rust/ui/src/pages/` |
+| Archived NZB uploads: a ZIP, RAR or 7z holding NZBs is unpacked and every NZB becomes its own queue job, named after the member | — | **New** — SAB `addfile` and `POST /api/v1/queue`, `crates/queue/src/nzb/container.rs` |
 | SOCKS5 outbound proxy with bypass list, for NNTP, indexer and NZB-fetch traffic | — | **Ported** — `crates/proxy`, `proxy.socks5` / `proxy.socks5_bypass` |
 | Read-ahead PAR2 repair (repair first, failover second) | PAR2 repair experiment only | **Ported** — `crates/stream/src/readahead.rs` |
 | Pin to disk: keep selected files in the disk cache permanently (prefetched whole, exempt from eviction) | — | **New** — Explorer → Pin to disk, `performance.pin_cache_gb` |

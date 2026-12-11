@@ -14,6 +14,8 @@ In Sonarr/Radarr (or another Arr app), search and request as usual. neodysk pick
 
 Without an Arr app: open the **Search** page in the neodysk UI, pick a search profile, and search for a title. Send a result to the queue to import it into the library. This needs at least one indexer (see [Prerequisites](Prerequisites)).
 
+You can also add NZB files by hand: drop them on the **Queue** page. An upload can be one NZB, a gzip or bzip2 one, or a ZIP, RAR or 7z archive holding several — each NZB inside becomes its own queue entry, named after the file in the archive.
+
 ## Play directly in Stremio-based apps
 
 If you connected a Stremio addon (Nuvio, Streamio, AiOstreams), search inside the player app and press play — neodysk streams the chosen release straight from Usenet. See [Stremio addons](Stremio‐Addons).

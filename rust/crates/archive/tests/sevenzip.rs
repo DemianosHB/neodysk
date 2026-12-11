@@ -2,8 +2,11 @@
 //! (`-v40000`, and `-mhe=on -p…`) from the `SharpCompress` MIT test files; the
 //! other 7z fixtures are `SharpCompress` test archives.
 
+use std::io::Read;
+
 use infinidysk_archive::Error;
-use infinidysk_archive::sevenzip::{Entry, Reader, Step};
+use infinidysk_archive::sevenzip::{Entry, Method, Reader, Solid, Step};
+use lzma_rs::decompress::{Options, UnpackedSize};
 use simd_yenc::crc32;
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -31,6 +34,65 @@ fn read(archive: &[u8]) -> Result<Vec<Entry>, Error> {
             Step::Done(entries) => return Ok(entries),
         }
     }
+}
+
+/// The folder `solid` names, decoded whole: a solid folder's members only decode in order.
+fn decode_folder(archive: &[u8], solid: &Solid) -> Vec<u8> {
+    let start = usize::try_from(solid.range.start).expect("fits");
+    let end = usize::try_from(solid.range.end).expect("fits");
+    let packed = &archive[start..end];
+    let mut out = Vec::new();
+    match &solid.method {
+        Method::Lzma(props) => {
+            let options = Options {
+                unpacked_size: UnpackedSize::UseProvided(Some(solid.size)),
+                ..Options::default()
+            };
+            lzma_rs::lzma_decompress_with_options(
+                &mut props.as_slice().chain(packed),
+                &mut out,
+                &options,
+            )
+            .expect("the folder decodes");
+        }
+        Method::Lzma2 => {
+            lzma_rs::lzma2_decompress(&mut &packed[..], &mut out).expect("the folder decodes");
+        }
+    }
+    assert_eq!(out.len() as u64, solid.size);
+    out
+}
+
+#[test]
+fn a_compressed_folder_maps_each_member_to_its_bytes() {
+    let archive = fixture("7Zip.LZMA.7z");
+    let entries = read(&archive).unwrap();
+    let mapped: Vec<Entry> = entries.into_iter().filter(|e| e.solid.is_some()).collect();
+    assert_eq!(mapped.len(), 2, "{mapped:?}");
+    let solid = mapped[0].solid.as_ref().expect("filtered above");
+    let plain = decode_folder(&archive, solid);
+    let mut at = 0;
+    for entry in &mapped {
+        let solid = entry.solid.as_ref().expect("filtered above");
+        assert_eq!(solid.range, mapped[0].solid.as_ref().expect("first").range);
+        assert_eq!(solid.size, plain.len() as u64);
+        assert_eq!(solid.at, at..at + entry.size, "{}", entry.name);
+        let bytes = &plain[usize::try_from(solid.at.start).expect("fits")
+            ..usize::try_from(solid.at.end).expect("fits")];
+        assert_eq!(Some(crc32(0, bytes)), entry.crc32, "{}", entry.name);
+        at += entry.size;
+    }
+    // The executable is compressed behind an extra x86 filter, a coder chain this crate
+    // does not decode, so it maps no folder.
+    assert!(entries_named(&archive, "exe/test.exe").solid.is_none());
+}
+
+fn entries_named(archive: &[u8], name: &str) -> Entry {
+    read(archive)
+        .expect("the archive reads")
+        .into_iter()
+        .find(|e| e.name == name)
+        .unwrap_or_else(|| panic!("{name} is in the archive"))
 }
 
 #[test]

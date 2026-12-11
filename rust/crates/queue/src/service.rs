@@ -84,6 +84,38 @@ pub struct Submission<'a> {
     pub indexer_name: Option<&'a str>,
 }
 
+/// What an upload queued, split by outcome: a member that did not parse, or that health asked
+/// an Arr to replace, is recorded as a failed history entry and lands in `rejected`, never in
+/// `queued`.
+#[derive(Debug, Default)]
+pub struct Enqueued {
+    /// The jobs that queued, one per NZB the upload carried.
+    pub queued: Vec<JobId>,
+    /// The members that were recorded as failed instead of queued.
+    pub rejected: Vec<JobId>,
+    /// The upload was one NZB rather than an archive holding several. The SAB route answers
+    /// the rejected id too for that shape, as it did before archived uploads existed.
+    pub single: bool,
+}
+
+/// An upload that stopped on an error after queuing some of its NZBs. The answer reports both,
+/// so a client is never told nothing happened when part of the upload is already queued.
+#[derive(Debug)]
+pub struct Stopped {
+    /// What queued before the error.
+    pub queued: Enqueued,
+    /// Why the upload stopped.
+    pub error: Box<Error>,
+}
+
+/// What validating and storing one NZB ended in: it queued, or health asked an Arr to replace
+/// the release and it was recorded as a failed history entry instead.
+#[derive(Debug)]
+enum Placement {
+    Queued(JobId),
+    Rejected(JobId),
+}
+
 /// Writes what an Arr imports a finished job from, outside the tree
 /// (`infinidysk-lab:docs/strm-support-proposal.md` §4.2).
 pub trait HandoffWriter: Send + Sync {
@@ -557,12 +589,38 @@ impl Queue {
         raw: Vec<u8>,
         consent: bool,
     ) -> Result<JobId, Error> {
-        let checked = blocking(move || -> Result<_, nzb::Error> {
-            let decompressed = match nzb::decompress(&raw)? {
+        let decompressed = blocking(move || -> Result<Vec<u8>, nzb::Error> {
+            // A plain NZB is not compressed, so it is used as it came instead of copied.
+            let owned = match nzb::decompress(&raw)? {
                 Cow::Owned(xml) => Some(xml),
                 Cow::Borrowed(_) => None,
             };
-            let xml = decompressed.unwrap_or(raw);
+            Ok(owned.unwrap_or(raw))
+        })
+        .await;
+        let xml = match decompressed {
+            Ok(xml) => xml,
+            Err(error) => {
+                let job = self.refuse(job, 0, error.to_string()).await?;
+                return Err(Error::Invalid { job, error });
+            }
+        };
+        Ok(match self.enqueue_parsed(job, xml, consent).await? {
+            Placement::Queued(id) | Placement::Rejected(id) => id,
+        })
+    }
+
+    /// Like [`enqueue_with_unread_consent`](Self::enqueue_with_unread_consent), but for NZB
+    /// bytes that are already decompressed: the parts of an archived upload are decompressed
+    /// and capped once in [`nzb::expand`], so they are validated here without a second
+    /// decompression pass that would get a fresh [`nzb::MAX_NZB`] budget per part.
+    async fn enqueue_parsed(
+        &self,
+        job: &Submission<'_>,
+        xml: Vec<u8>,
+        consent: bool,
+    ) -> Result<Placement, Error> {
+        let checked = blocking(move || -> Result<_, nzb::Error> {
             let parsed = nzb::parse(&xml)?;
             let content_hash = parsed.content_hash();
             Ok((Arc::new(xml), parsed, content_hash))
@@ -580,10 +638,11 @@ impl Queue {
         let _submit = self.submit.lock().await;
         if let Some(id) = self.db.duplicate_submission(&content_hash, consent).await? {
             tracing::info!(job = %id, "same NZB already queued; returning that job");
-            return Ok(id);
+            return Ok(Placement::Queued(id));
         }
         if self.rejected(&job_name, &parsed).await? {
-            return self.refuse(job, total_bytes, REJECTED.to_owned()).await;
+            let id = self.refuse(job, total_bytes, REJECTED.to_owned()).await?;
+            return Ok(Placement::Rejected(id));
         }
         let mut nzb_blob = BlobId::new();
         for id in self.db.nzbs_with_content(&content_hash).await? {
@@ -627,7 +686,82 @@ impl Queue {
             .enqueue_with_unread_consent(&entry, &encoded, consent)
             .await?;
         self.wake.notify_one();
-        Ok(entry.id)
+        Ok(Placement::Queued(entry.id))
+    }
+
+    /// Validates and stores every NZB `raw` carries and queues each one: one job when the
+    /// upload is one NZB (plain, gzip or bzip2), and one job per `.nzb` member when it is a
+    /// ZIP, RAR or 7z archive holding them, as SABnzbd adds them, each named after its
+    /// member. An upload that holds no NZB at all is refused as one invalid NZB is. A member
+    /// that does not parse, or that health asked an Arr to replace, is recorded as a failed job
+    /// and reported in [`Enqueued::rejected`], not as a queued one. An error after some NZBs
+    /// queued is returned as [`Stopped`], carrying what queued with it.
+    pub async fn enqueue_all(
+        &self,
+        job: &Submission<'_>,
+        raw: Vec<u8>,
+    ) -> Result<Enqueued, Stopped> {
+        let parts = match blocking(move || nzb::expand(&raw)).await {
+            Ok(parts) => parts,
+            Err(error) => {
+                let failed = match self.refuse(job, 0, error.to_string()).await {
+                    Ok(failed) => failed,
+                    Err(refused) => {
+                        return Err(Stopped {
+                            queued: Enqueued::default(),
+                            error: Box::new(refused),
+                        });
+                    }
+                };
+                return Err(Stopped {
+                    queued: Enqueued::default(),
+                    error: Box::new(Error::Invalid { job: failed, error }),
+                });
+            }
+        };
+        let mut out = Enqueued {
+            queued: Vec::with_capacity(parts.len()),
+            rejected: Vec::new(),
+            single: false,
+        };
+        for part in parts {
+            let Some(name) = part.name else {
+                // The upload is one NZB; `expand` already decompressed it within the cap.
+                out.single = true;
+                return match self.enqueue_parsed(job, part.data, false).await {
+                    Ok(Placement::Queued(id)) => {
+                        out.queued.push(id);
+                        Ok(out)
+                    }
+                    Ok(Placement::Rejected(id)) => {
+                        out.rejected.push(id);
+                        Ok(out)
+                    }
+                    Err(error) => Err(Stopped {
+                        queued: out,
+                        error: Box::new(error),
+                    }),
+                };
+            };
+            let file_name =
+                names::member_file_name(&name).unwrap_or_else(|| job.file_name.to_owned());
+            let submission = Submission {
+                file_name: &file_name,
+                ..job.clone()
+            };
+            match self.enqueue_parsed(&submission, part.data, false).await {
+                Ok(Placement::Queued(id)) => out.queued.push(id),
+                Ok(Placement::Rejected(id)) => out.rejected.push(id),
+                Err(Error::Invalid { job, .. }) => out.rejected.push(job),
+                Err(error) => {
+                    return Err(Stopped {
+                        queued: out,
+                        error: Box::new(error),
+                    });
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Records a submission that never queues as a failed job, without its NZB.

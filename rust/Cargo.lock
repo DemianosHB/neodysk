@@ -1938,6 +1938,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "unrar-rs",
 ]
 
 [[package]]

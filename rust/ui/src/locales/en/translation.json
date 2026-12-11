@@ -2034,7 +2034,10 @@
       "category_label": "Category for new NZBs",
       "category_value": "<muted>Category </muted>{{category}}",
       "queued_one": "Queued {{count, number}} NZB in {{category}}",
-      "queued_other": "Queued {{count, number}} NZBs in {{category}}"
+      "queued_other": "Queued {{count, number}} NZBs in {{category}}",
+      "rejected_one": "{{count, number}} NZB was rejected and is in the history as failed",
+      "rejected_other": "{{count, number}} NZBs were rejected and are in the history as failed",
+      "stopped": "The upload stopped early: {{reason}}"
     },
     "added_at": "Added {{time}}",
     "column": {

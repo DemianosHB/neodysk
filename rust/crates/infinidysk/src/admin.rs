@@ -930,7 +930,7 @@ async fn get_queue(State(admin): State<Arc<Admin>>) -> Result<Json<Vec<QueueJob>
     Ok(Json(jobs))
 }
 
-/// One NZB to queue.
+/// One NZB to queue, or an archive holding several.
 #[derive(ToSchema)]
 #[allow(dead_code)] // OpenAPI shape only; `post_queue` reads the form fields itself.
 struct Upload {
@@ -942,10 +942,15 @@ struct Upload {
 
 #[derive(Serialize, ToSchema)]
 struct Queued {
-    id: Uuid,
+    /// The jobs the upload queued: one per NZB it carried, so an archive holding several queues several.
+    ids: Vec<Uuid>,
+    /// The members the upload carried that were recorded as failed instead of queued.
+    rejected: Vec<Uuid>,
+    /// Why the upload stopped before it was done, when it did: the ids above still queued.
+    error: Option<String>,
 }
 
-/// Queues an uploaded NZB, like a download client's `addfile`.
+/// Queues an uploaded NZB, like a download client's `addfile`; an archive holding NZBs queues one job per NZB.
 #[utoipa::path(post, path = "/api/v1/queue", tag = "queue",
     request_body(content = Upload, content_type = "multipart/form-data"),
     responses((status = 201, body = Queued), (status = 400, body = ApiError)))]
@@ -989,14 +994,36 @@ async fn post_queue(
         post_processing: 0,
         indexer_name: None,
     };
-    match admin.queue.enqueue_owned(&job, Vec::from(data)).await {
-        Ok(id) => Ok((StatusCode::CREATED, Json(Queued { id: id.0 }))),
-        Err(error @ (service::Error::Nzb(_) | service::Error::Invalid { .. })) => {
-            Err(Fail::Bad(error.to_string()))
-        }
-        Err(error) => {
-            tracing::warn!(reason = %error, "could not queue an uploaded NZB");
-            Err(Fail::Internal)
+    match admin.queue.enqueue_all(&job, Vec::from(data)).await {
+        Ok(enqueued) => Ok((
+            StatusCode::CREATED,
+            Json(Queued {
+                ids: enqueued.queued.iter().map(|id| id.0).collect(),
+                rejected: enqueued.rejected.iter().map(|id| id.0).collect(),
+                error: None,
+            }),
+        )),
+        // Nothing queued: the upload is refused as a whole.
+        Err(stopped) if stopped.queued.queued.is_empty() => match *stopped.error {
+            error @ (service::Error::Nzb(_) | service::Error::Invalid { .. }) => {
+                Err(Fail::Bad(error.to_string()))
+            }
+            error => {
+                tracing::warn!(reason = %error, "could not queue an uploaded NZB");
+                Err(Fail::Internal)
+            }
+        },
+        // Part of the upload queued; its ids go out with the reason it stopped.
+        Err(stopped) => {
+            tracing::warn!(reason = %stopped.error, "an uploaded NZB stopped part-way");
+            Ok((
+                StatusCode::CREATED,
+                Json(Queued {
+                    ids: stopped.queued.queued.iter().map(|id| id.0).collect(),
+                    rejected: stopped.queued.rejected.iter().map(|id| id.0).collect(),
+                    error: Some(stopped.error.to_string()),
+                }),
+            ))
         }
     }
 }
@@ -1083,7 +1110,14 @@ async fn post_queue_from_url(
     };
     drop(writing);
     match queued {
-        Ok(id) => Ok((StatusCode::CREATED, Json(Queued { id: id.0 }))),
+        Ok(id) => Ok((
+            StatusCode::CREATED,
+            Json(Queued {
+                ids: vec![id.0],
+                rejected: Vec::new(),
+                error: None,
+            }),
+        )),
         Err(error @ (service::Error::Nzb(_) | service::Error::Invalid { .. })) => {
             Err(Fail::Bad(error.to_string()))
         }
@@ -1297,7 +1331,14 @@ async fn post_retry(
     Path(id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<Queued>), Fail> {
     match admin.queue.retry(JobId(id)).await {
-        Ok(id) => Ok((StatusCode::CREATED, Json(Queued { id: id.0 }))),
+        Ok(id) => Ok((
+            StatusCode::CREATED,
+            Json(Queued {
+                ids: vec![id.0],
+                rejected: Vec::new(),
+                error: None,
+            }),
+        )),
         Err(service::Error::NotInHistory) => Err(Fail::NotFound),
         Err(
             error @ (service::Error::Nzb(_) | service::Error::NotFailed | service::Error::NoNzb),
