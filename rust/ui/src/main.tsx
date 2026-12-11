@@ -26,6 +26,7 @@ const Watchtower = named(() => import("./pages/watchtower"), "Watchtower");
 const Watchdog = named(() => import("./pages/watchdog"), "Watchdog");
 const Search = named(() => import("./pages/search"), "Search");
 const Recommendations = named(() => import("./pages/recommendations"), "Recommendations");
+const Setup = named(() => import("./pages/setup"), "Setup");
 const AddonConfigure = named(() => import("./pages/addon-configure"), "AddonConfigure");
 
 // A tab from an older build asks for page chunks the server no longer has.
@@ -59,6 +60,8 @@ const router = createBrowserRouter(
           </Gate>
         }
       >
+        {/* The first-run wizard (#582) sits inside the sign-in gate but outside the shell. */}
+        <Route path="setup" element={<Setup />} />
         <Route element={<Layout />}>
           <Route index element={<Navigate to="/overview" replace />} />
           <Route path="overview" element={<Overview />} />

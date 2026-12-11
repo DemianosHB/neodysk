@@ -3,14 +3,15 @@ import { ChevronRight, CircleAlert, Copy, Info, Star, X } from "lucide-react";
 import type { TFunction } from "i18next";
 import { type PointerEvent, type ReactNode, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
 import { ago, bucketTime, bytes, clock, duration, fixed, longDuration, millis, num, pct, rate, seconds, share, stamp, utcHour } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
 import { nextReset, usageBar } from "../lib/indexer";
-import { copyText } from "../settings";
+import { copyText, useSettings } from "../settings";
+import { isFirstRun, SKIPPED_KEY } from "../setup";
 import { cn } from "@/lib/utils";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -158,6 +159,19 @@ export function Overview() {
     staleTime: Infinity,
   });
   const history = useHistory(span);
+  // A fresh install starts here after sign-in: the wizard (#582) takes over until it is
+  // done, skipped, or the install already has a provider or a profile (a restored config).
+  const settings = useSettings();
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (
+      settings.data &&
+      isFirstRun(settings.data.settings) &&
+      localStorage.getItem(SKIPPED_KEY) !== "1"
+    ) {
+      void navigate("/setup", { replace: true });
+    }
+  }, [settings.data, navigate]);
 
   return (
     <>

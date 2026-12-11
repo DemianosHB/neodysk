@@ -1,0 +1,81 @@
+// The first-run wizard's helpers in `src/setup.ts` are pure, so Node runs them as they
+// are: `npm test`.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as s from "../src/setup.ts";
+
+const settings = (providers: number, profiles: number) =>
+  ({
+    providers: Array.from({ length: providers }, () => ({})),
+    profiles: { profiles: Array.from({ length: profiles }, () => ({ token: "t", name: "p" })) },
+  }) as never;
+
+test("a fresh install is first run until a provider or a profile exists", () => {
+  assert.equal(s.isFirstRun(settings(0, 0)), true);
+  assert.equal(s.isFirstRun(settings(1, 0)), false);
+  assert.equal(s.isFirstRun(settings(0, 1)), false, "a restored profile also counts as set up");
+});
+
+test("the provider form starts with the Usenet defaults", () => {
+  const form = s.providerForm();
+  assert.equal(form.port, 563);
+  assert.equal(form.tls, true);
+  assert.equal(form.maxConnections, 10);
+  assert.equal(s.providerFormError(form), "name");
+});
+
+test("the provider form names the first missing field", () => {
+  const full = { ...s.providerForm(), name: "Main", hostname: "news.example.com", username: "u", password: "p" };
+  assert.equal(s.providerFormError(full), null, "a filled form can be saved");
+  assert.equal(s.providerFormError({ ...full, name: "  " }), "name");
+  assert.equal(s.providerFormError({ ...full, hostname: "" }), "hostname");
+  assert.equal(s.providerFormError({ ...full, username: "" }), "username");
+  assert.equal(s.providerFormError({ ...full, password: "" }), "password");
+  assert.equal(s.providerFormError({ ...full, port: 0 }), "port");
+  assert.equal(s.providerFormError({ ...full, port: 65_536 }), "port");
+  assert.equal(s.providerFormError({ ...full, maxConnections: 0 }), "maxConnections");
+});
+
+test("the saved provider carries what the settings page writes", () => {
+  const form = {
+    name: " Main ",
+    hostname: " news.example.com ",
+    username: " user ",
+    password: "secret",
+    port: 563,
+    tls: false,
+    maxConnections: 20,
+  };
+  const provider = s.providerFromForm(form, "3f2b");
+  assert.equal(provider.id, "3f2b");
+  assert.equal(provider.name, "Main", "whitespace is trimmed");
+  assert.equal(provider.hostname, "news.example.com");
+  assert.equal(provider.username, "user");
+  assert.equal(provider.password, "secret");
+  assert.equal(provider.port, 563);
+  assert.equal(provider.tls, false);
+  assert.equal(provider.max_connections, 20);
+  assert.equal(provider.pipeline_depth, 4);
+  assert.equal(provider.enabled, true);
+});
+
+test("the indexer step accepts nothing filled in, and nothing half filled in", () => {
+  const empty = { name: "", url: "", apiKey: "" };
+  assert.equal(s.indexerFormError(empty), false, "all three empty skips the step");
+  assert.equal(s.indexerFormError({ ...empty, name: "Prowlarr" }), true);
+  const full = { name: " Prowlarr ", url: "https://idx.example.com/api/", apiKey: " k " };
+  assert.equal(s.indexerFormError(full), false);
+  const indexer = s.indexerFromForm(full);
+  assert.equal(indexer.name, "Prowlarr");
+  assert.equal(indexer.url, "https://idx.example.com/api", "a trailing slash is dropped");
+  assert.equal(indexer.apiKey, "k");
+  assert.equal(indexer.enabled, true);
+});
+
+test("the addon URL is the manifest of every profile", () => {
+  const urls = s.addonUrls("http://host:3000", {
+    profiles: { profiles: [{ token: "abc", name: "Movies" }] },
+  } as never);
+  assert.deepEqual(urls, [{ name: "Movies", url: "http://host:3000/adapters/addon/abc/manifest.json" }]);
+  assert.deepEqual(s.addonUrls("http://host:3000", settings(0, 0)), []);
+});

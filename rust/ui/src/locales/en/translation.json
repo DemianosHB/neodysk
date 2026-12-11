@@ -3000,6 +3000,61 @@
       "user": "Username"
     }
   },
+  "setup": {
+    "addon": {
+      "copy": "Copy URL",
+      "intro": "Add the addon in Stremio, Nuvio or AiOStreams by pasting its manifest URL. It lists one URL per search profile.",
+      "no_profile": "No search profile exists yet, so there is no addon URL. Create one under Settings → Search profiles, then copy its manifest URL there.",
+      "profiles": "Open search profiles"
+    },
+    "finish": "Finish",
+    "indexer": {
+      "add": "Add and continue",
+      "api_key": "API key",
+      "intro": "Optional: an indexer lets you search from the player. Prowlarr or a Newznab server both work.",
+      "name": "Name",
+      "partial": "Fill in the name, URL and API key, or leave all three empty to skip.",
+      "url": "URL",
+      "url_hint": "The Newznab API address, e.g. https://indexer.example.com/api."
+    },
+    "later": "Do this later",
+    "next": "Save and continue",
+    "performance": {
+      "balanced": "Balanced",
+      "balanced_hint": "The default: smooth playback without a large footprint.",
+      "intro": "Pick how neodysk spends memory and connections. You can change this any time under Performance.",
+      "low_resources": "Low resources",
+      "low_resources_hint": "For small containers: less read-ahead, less memory.",
+      "max_playback": "Max playback",
+      "max_playback_hint": "The widest read-ahead and the most memory: best for big remux files."
+    },
+    "provider": {
+      "check_failed": "The provider could not be reached or refused the login.",
+      "check_ok": "The provider answered and accepted the login.",
+      "connections": "Connections",
+      "connections_hint": "How many connections neodysk may use. Your plan's limit still applies.",
+      "hostname": "Server",
+      "hostname_hint": "The server name from your provider's setup page, e.g. news.example.com.",
+      "intro": "Your Usenet provider login streams everything else; neodysk stores it in the config directory.",
+      "name": "Name",
+      "password": "Password",
+      "port": "Port",
+      "test": "Test connection",
+      "tls": "Use TLS",
+      "tls_hint": "Leave it on unless your provider names a plain port.",
+      "username": "Username"
+    },
+    "required": "Fill this in",
+    "skip": "Skip setup",
+    "step": "Step {{current}} of {{total}}",
+    "steps": {
+      "addon": "Addon URL",
+      "indexer": "Indexer",
+      "performance": "Performance",
+      "provider": "Provider"
+    },
+    "title": "Set up neodysk"
+  },
   "stats": {
     "apps": {
       "app": "App",
