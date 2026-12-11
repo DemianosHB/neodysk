@@ -78,10 +78,15 @@ fn release_with(
             Some(anon.saturating_add(swap).saturating_sub(in_use))
         });
         if overhead.is_none_or(|bytes| bytes < min_overhead_bytes) {
+            // Recheck freshness first: `mallinfo2` locks arenas, so a probe that went stale
+            // while waiting is not a measured "below threshold" and must not start the
+            // cooldown. Playback or shutdown that started meanwhile aborts the trim instead.
+            if cancel.is_cancelled() || sampled_at.elapsed() >= SAMPLE_EVERY {
+                return ReleaseOutcome::Aborted;
+            }
             return ReleaseOutcome::SkippedBelowThreshold;
         }
-        // Recheck freshness after `mallinfo2` locks arenas, so playback or shutdown that
-        // started while waiting on an arena lock does not still trigger `malloc_trim(0)`.
+        // Same recheck after `mallinfo2` before `malloc_trim(0)` runs.
         if cancel.is_cancelled() || sampled_at.elapsed() >= SAMPLE_EVERY {
             return ReleaseOutcome::Aborted;
         }
@@ -355,6 +360,29 @@ mod tests {
         assert_eq!(
             entries[2].fields,
             "released=false elapsed_ms=11 rss_error=unavailable"
+        );
+    }
+
+    /// The integration path: `release` goes through `spawn_blocking` and the real allocator.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[tokio::test]
+    async fn release_runs_the_real_trim_path() {
+        // A threshold of 0 skips the allocator statistics and always attempts the trim.
+        let outcome = release(Instant::now(), CancellationToken::new(), 0).await;
+        assert!(
+            matches!(
+                outcome,
+                ReleaseOutcome::Trimmed(_) | ReleaseOutcome::Aborted
+            ),
+            "the real release path answered {outcome:?}"
+        );
+        let stale = Instant::now()
+            .checked_sub(SAMPLE_EVERY)
+            .expect("a past sample");
+        assert_eq!(
+            release(stale, CancellationToken::new(), 0).await,
+            ReleaseOutcome::Aborted,
+            "a stale probe never reaches malloc_trim"
         );
     }
 }

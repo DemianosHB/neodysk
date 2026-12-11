@@ -313,11 +313,13 @@ struct Resources {
     /// Page cache and reclaimable slab (dentries, inodes); the kernel may free it under
     /// memory pressure, but it still counts toward the cgroup limit.
     memory_kernel_cache_bytes: u64,
-    /// `memory.max`, or the host's memory when that is lower or unset.
+    /// The tightest finite `memory.max` on the way up from this cgroup, or the host's memory
+    /// when that is lower or unset.
     memory_limit_bytes: u64,
     /// Whether `memory_limit_bytes` is a cgroup limit rather than the host's memory.
     memory_limited: bool,
-    /// Raw finite `memory.max` from the cgroup, even when equal to or above host memory.
+    /// Raw finite `memory.max` of this cgroup (the leaf), even when equal to or above host
+    /// memory.
     #[serde(skip)]
     cgroup_memory_max_bytes: Option<u64>,
     /// Sum of the segment lengths the in-memory cache holds, not capped like
@@ -1659,13 +1661,9 @@ impl Metrics {
             .sum();
         // Only counters that moved bytes are work: an ended read that served and fetched
         // nothing (a metadata probe the kernel page cache answered) is not, and neither
-        // is a health or queue counter ticking without a fetch.
-        let interval_work = idle_trim.is_some()
-            && deltas.keys().any(|k| {
-                k.starts_with("served.")
-                    || (k.starts_with("p.") && k.rsplit('.').next() == Some("bytes"))
-                    || matches!(*k, "cache.memory_hits" | "cache.disk_hits" | "cache.joined")
-            });
+        // is a health or queue counter ticking without a fetch. Pure health checks decode
+        // too, so their bytes never count as foreground work.
+        let interval_work = idle_trim.is_some() && deltas.keys().any(|k| is_foreground_work_key(k));
         state.last = totals;
         if state.minute.len() == SAMPLES_PER_MINUTE {
             state.minute.pop_front();
@@ -1749,10 +1747,10 @@ impl Metrics {
                 || view.budget_waiters != 0
                 // Health checks decode too; they must not keep the trim from ever running.
                 || infinidysk_nntp::decoding_foreground_article_bytes() != 0
-                || view
-                    .providers
-                    .iter()
-                    .any(|p| p.busy != 0 || p.connecting != 0);
+                // A connecting socket is setup work. Busy requests are not enough to look
+                // busy on their own: health checks hold connections too, and the byte and
+                // decode counters above are the foreground signal that separates them.
+                || view.providers.iter().any(|p| p.connecting != 0);
             idle.sample(now, busy, overhead_high)
         });
         self.live.send_replace(Arc::new(view));
@@ -3339,6 +3337,21 @@ pub async fn get_prometheus(State(admin): State<Arc<Admin>>) -> Response {
         .into_response()
 }
 
+/// Counter keys that count as foreground work for idle memory trimming.
+///
+/// Playback, imports and cache traffic reset the idle timer; routine background health
+/// checks (`p.<key>.health.*`) do not starve trimming.
+fn is_foreground_work_key(key: &str) -> bool {
+    key.starts_with("served.")
+        || (key.starts_with("p.")
+            && key.rsplit('.').next() == Some("bytes")
+            && !key.contains(".health."))
+        || matches!(
+            key,
+            "cache.memory_hits" | "cache.disk_hits" | "cache.joined"
+        )
+}
+
 /// Result of checking performance settings against the container or host memory limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryBudgetWarning {
@@ -3376,8 +3389,9 @@ fn host_memory_bytes() -> Option<u64> {
         .and_then(|meminfo| kb_field(meminfo, "MemTotal"))
 }
 
-fn estimated_working_set_bytes(tuning: &crate::config::Tuning) -> u64 {
+fn estimated_working_set_bytes(performance: &crate::config::Performance) -> u64 {
     const MB: u64 = 1_000_000;
+    let tuning = performance.effective();
     let memory_cache = if tuning.memory_cache_enabled {
         u64::from(tuning.memory_cache_mb).saturating_mul(MB)
     } else {
@@ -3392,9 +3406,12 @@ fn estimated_working_set_bytes(tuning: &crate::config::Tuning) -> u64 {
 
 /// Checks whether the configured read-ahead, memory cache and metadata cache working set
 /// exceed 85% of `limit_bytes`, recommending the highest-performance preset that fits.
+///
+/// Candidates keep every setting the user pinned (`Some(..)` overrides and locked values),
+/// so a recommendation never assumes that switching presets would undo an override.
 #[must_use]
 pub fn check_memory_budget(
-    tuning: &crate::config::Tuning,
+    performance: &crate::config::Performance,
     limit_bytes: u64,
     container_limited: bool,
 ) -> Option<MemoryBudgetWarning> {
@@ -3402,7 +3419,7 @@ pub fn check_memory_budget(
         return None;
     }
     let safe_bytes = (limit_bytes / 100).saturating_mul(MEMORY_WARN_PERCENT);
-    let estimated_bytes = estimated_working_set_bytes(tuning);
+    let estimated_bytes = estimated_working_set_bytes(performance);
     if estimated_bytes <= safe_bytes {
         return None;
     }
@@ -3412,7 +3429,13 @@ pub fn check_memory_budget(
         crate::config::Preset::LowResources,
     ]
     .into_iter()
-    .find(|&candidate| estimated_working_set_bytes(&candidate.tuning()) <= safe_bytes);
+    .find(|&candidate| {
+        let candidate = crate::config::Performance {
+            preset: candidate,
+            ..performance.clone()
+        };
+        estimated_working_set_bytes(&candidate) <= safe_bytes
+    });
     Some(MemoryBudgetWarning {
         estimated_bytes,
         limit_bytes,
@@ -3422,11 +3445,11 @@ pub fn check_memory_budget(
 }
 
 /// Logs one warning when the performance settings exceed 85% of the detected memory limit.
-pub fn warn_memory_budget(tuning: &crate::config::Tuning, preset: crate::config::Preset) {
+pub fn warn_memory_budget(performance: &crate::config::Performance) {
     let Some((limit_bytes, container_limited)) = cgroup_memory_limit() else {
         return;
     };
-    let Some(warning) = check_memory_budget(tuning, limit_bytes, container_limited) else {
+    let Some(warning) = check_memory_budget(performance, limit_bytes, container_limited) else {
         return;
     };
     let reason = if warning.container_limited {
@@ -3437,7 +3460,7 @@ pub fn warn_memory_budget(tuning: &crate::config::Tuning, preset: crate::config:
     warn!(
         estimated_mb = warning.estimated_bytes / 1_000_000,
         limit_mb = warning.limit_bytes / 1_000_000,
-        preset = preset.label(),
+        preset = performance.preset.label(),
         recommended_preset = warning.recommended_preset.map(crate::config::Preset::label),
         reason,
         "configured memory settings may cause out-of-memory kills; lower read-ahead or memory cache settings or raise the memory limit"
@@ -3551,7 +3574,10 @@ impl Cgroup {
             limit(&read("memory.current")?).ok_or("cgroup memory.current is not a number.")?;
         let stat = read("memory.stat")?;
         let cache = kernel_cache(&stat).min(current);
-        let max = limit(&read("memory.max")?);
+        let leaf_max = limit(&read("memory.max")?);
+        // The tightest finite `memory.max` on the way up binds this process too: the leaf
+        // often says `max` inside a container whose parent carries the real limit.
+        let max = effective_memory_max(&self.dir, &self.root).or(leaf_max);
         // cpu.max is missing when the cpu controller is not delegated.
         let quota = read("cpu.max").ok().as_deref().and_then(cpu_quota);
         let parallel = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
@@ -3572,7 +3598,7 @@ impl Cgroup {
                 memory_kernel_cache_bytes: cache,
                 memory_limit_bytes: max.map_or(self.host_memory, |m| m.min(self.host_memory)),
                 memory_limited: max.is_some_and(|m| m < self.host_memory),
-                cgroup_memory_max_bytes: max,
+                cgroup_memory_max_bytes: leaf_max,
                 segment_cache_logical_bytes: 0,
                 segment_cache_capacity_bytes: 0,
                 cgroup_anon_bytes: stat_field(&stat, "anon"),
@@ -4673,39 +4699,73 @@ mod tests {
 
     #[test]
     fn a_working_set_above_the_memory_limit_warns_with_a_smaller_preset() {
-        let small = crate::config::Preset::LowResources.tuning();
+        let estimate =
+            |performance: &crate::config::Performance| estimated_working_set_bytes(performance);
+        let small = crate::config::Performance {
+            preset: crate::config::Preset::LowResources,
+            ..crate::config::Performance::default()
+        };
         assert!(
             check_memory_budget(&small, 8_000_000_000, false).is_none(),
             "the small preset fits in 8 GB"
         );
-        let mut heavy = small;
-        heavy.read_ahead_memory_mb = 8_000;
-        let warning = check_memory_budget(&heavy, 8_000_000_000, true).expect("over budget");
+        let heavy = crate::config::Performance {
+            read_ahead_memory_mb: Some(8_000),
+            ..small
+        };
+        let limit = 8_000_000_000;
+        let warning = check_memory_budget(&heavy, limit, true).expect("over budget");
         assert!(warning.container_limited);
-        assert_eq!(warning.limit_bytes, 8_000_000_000);
-        assert!(warning.estimated_bytes > warning.limit_bytes / 100 * MEMORY_WARN_PERCENT);
+        assert_eq!(warning.limit_bytes, limit);
+        assert!(warning.estimated_bytes > limit / 100 * MEMORY_WARN_PERCENT);
         assert_eq!(
-            warning.recommended_preset,
-            Some(crate::config::Preset::MaxPlayback)
-        );
-        assert!(
-            check_memory_budget(
-                &crate::config::Preset::MaxPlayback.tuning(),
-                8_000_000_000,
-                true
-            )
-            .is_none(),
-            "the recommended preset must fit the limit it was picked for"
-        );
-        let tight = check_memory_budget(&heavy, 100_000_000, true).expect("over budget");
-        assert_eq!(
-            tight.recommended_preset, None,
-            "no preset fits in 100 MB, so none is recommended"
+            warning.recommended_preset, None,
+            "a pinned override keeps every preset over budget, so none is recommended"
         );
         assert!(
             check_memory_budget(&heavy, 0, false).is_none(),
             "an unknown limit never warns"
         );
+
+        // Without overrides the recommendation is the highest-performance preset that fits.
+        let max = crate::config::Performance {
+            preset: crate::config::Preset::MaxPlayback,
+            ..crate::config::Performance::default()
+        };
+        // Just below the limit whose 85 % would cover the largest preset.
+        let limit = estimate(&max) * 100 / MEMORY_WARN_PERCENT - 1;
+        let threshold = limit / 100 * MEMORY_WARN_PERCENT;
+        let warning = check_memory_budget(&max, limit, false).expect("over budget");
+        let recommended = warning.recommended_preset;
+        assert!(recommended.is_some(), "a smaller preset fits the limit");
+        if let Some(preset) = recommended {
+            let fits = crate::config::Performance {
+                preset,
+                ..max.clone()
+            };
+            assert!(
+                estimate(&fits) <= threshold,
+                "the recommended preset must fit the limit it was picked for"
+            );
+        }
+        assert!(
+            estimate(&max) > threshold,
+            "the largest preset does not fit, so it is never recommended"
+        );
+    }
+
+    #[test]
+    fn health_bytes_are_not_foreground_work() {
+        assert!(is_foreground_work_key("served.fuse"));
+        assert!(is_foreground_work_key("p.a.stream.bytes"));
+        assert!(is_foreground_work_key("p.a.queue.bytes"));
+        assert!(is_foreground_work_key("cache.memory_hits"));
+        assert!(
+            !is_foreground_work_key("p.a.health.bytes"),
+            "a health check decodes too, but it must not reset the idle window"
+        );
+        assert!(!is_foreground_work_key("p.a.stream.failed"));
+        assert!(!is_foreground_work_key("p.a.health.ok"));
     }
 
     #[test]
