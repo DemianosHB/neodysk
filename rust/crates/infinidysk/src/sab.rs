@@ -502,14 +502,28 @@ struct ServerStats {
     daily: BTreeMap<i64, u64>,
     articles_tried: u64,
     articles_success: u64,
+    /// Requests that ended in a failure the provider owns. A cancelled request is not one:
+    /// its reply was drained and never failed.
+    articles_failed: u64,
 }
 
 impl ServerStats {
-    /// `live` is the provider's counters, none for a provider no pool runs for.
-    fn of(live: Option<&ProviderStats>, days: &BTreeMap<i64, u64>, today: i64) -> Self {
+    /// `workloads` are the provider's counters since start, none when it never ran one.
+    fn of(workloads: Option<&[WorkloadStats]>, days: &BTreeMap<i64, u64>, today: i64) -> Self {
         let since = |first: i64| days.range(first..).map(|(_, bytes)| *bytes).sum();
-        let workloads: &[WorkloadStats] = live.map_or(&[], |provider| &provider.workloads);
+        let workloads = workloads.unwrap_or(&[]);
         let summed = |field: fn(&WorkloadStats) -> u64| workloads.iter().map(field).sum();
+        let failed = |workload: &WorkloadStats| -> u64 {
+            workload
+                .attempts
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| {
+                    !matches!(Outcome::ALL[*at], Outcome::Retrieved | Outcome::Cancelled)
+                })
+                .map(|(_, count)| *count)
+                .sum()
+        };
         Self {
             day: days.get(&today).copied().unwrap_or(0),
             week: since(today - 6 * DAY_MS),
@@ -518,6 +532,7 @@ impl ServerStats {
             daily: days.clone(),
             articles_tried: summed(|w| w.attempts.iter().sum()),
             articles_success: summed(|w| w.attempts[Outcome::Retrieved.index()]),
+            articles_failed: summed(failed),
         }
     }
 
@@ -537,7 +552,7 @@ impl ServerStats {
             "articles_success": self.articles_success,
             // SABnzbd 4 answers `articles_failed` where its own reference lists
             // `articles_success`, so both go out and either client finds its field.
-            "articles_failed": self.articles_tried.saturating_sub(self.articles_success),
+            "articles_failed": self.articles_failed,
         })
     }
 }
@@ -569,6 +584,9 @@ struct Configured {
     max_connections: usize,
     /// The provider's live counters; none while it is disabled.
     live: Option<ProviderStats>,
+    /// The counters it collected while no pool ran for it, so a disabled provider keeps what
+    /// it already downloaded instead of falling back to zero.
+    stored: Option<Vec<WorkloadStats>>,
 }
 
 /// Every configured provider, enabled or not: SABnzbd lists disabled servers too, with
@@ -589,6 +607,12 @@ async fn configured(state: &Sab) -> Vec<Configured> {
         .iter()
         .map(|provider| {
             let key = provider.id.to_string();
+            let now = live.remove(&key);
+            let stored = if now.is_some() {
+                None
+            } else {
+                state.client.stored_stats(&key)
+            };
             Configured {
                 name: if provider.name.is_empty() {
                     provider.hostname.clone()
@@ -599,7 +623,8 @@ async fn configured(state: &Sab) -> Vec<Configured> {
                 priority: provider.priority,
                 tls: provider.tls,
                 max_connections: usize::from(provider.max_connections),
-                live: live.remove(&key),
+                live: now,
+                stored,
                 key,
             }
         })
@@ -638,11 +663,12 @@ async fn server_stats(state: &Sab) -> Result<Value, Fail> {
     let mut servers = Map::new();
     let (mut day, mut week, mut month, mut total) = (0_u64, 0_u64, 0_u64, 0_u64);
     for provider in configured(state).await {
-        let stats = ServerStats::of(
-            provider.live.as_ref(),
-            days.get(&provider.key).unwrap_or(&none),
-            today,
-        );
+        let workloads = provider
+            .live
+            .as_ref()
+            .map(|live| live.workloads.as_slice())
+            .or(provider.stored.as_deref());
+        let stats = ServerStats::of(workloads, days.get(&provider.key).unwrap_or(&none), today);
         day += stats.day;
         week += stats.week;
         month += stats.month;
@@ -659,6 +685,14 @@ async fn server_stats(state: &Sab) -> Result<Value, Fail> {
     }))
 }
 
+/// The connection counts `servers` reports: SABnzbd counts every open connection as active,
+/// whether a request is on it or not, and the provider's configured limit as its total.
+fn connection_counts(live: Option<&ProviderStats>, max_connections: usize) -> (usize, usize) {
+    live.map_or((0, max_connections), |provider| {
+        (provider.live, provider.max_connections)
+    })
+}
+
 /// The `servers` array of SABnzbd's `status`: every configured provider with its
 /// connections, its current rate and why it last failed.
 async fn servers(state: &Sab) -> Vec<Value> {
@@ -671,11 +705,12 @@ async fn servers(state: &Sab) -> Vec<Value> {
         .into_iter()
         .map(|provider| {
             let live = provider.live.as_ref();
+            let (active, total) = connection_counts(live, provider.max_connections);
             json!({
                 "servername": provider.name,
                 "serveractive": provider.enabled,
-                "serveractiveconn": live.map_or(0, |provider| provider.active),
-                "servertotalconn": live.map_or(provider.max_connections, |provider| provider.max_connections),
+                "serveractiveconn": active,
+                "servertotalconn": total,
                 "serverconnections": [],
                 "serverssl": provider.tls,
                 "serversslinfo": null,
@@ -1392,7 +1427,7 @@ mod tests {
             today,
         );
         let live = provider("p1", 5_000, 90, 10);
-        let stats = ServerStats::of(Some(&live), &days["p1"], today);
+        let stats = ServerStats::of(Some(&live.workloads), &days["p1"], today);
         assert_eq!(
             (stats.day, stats.week, stats.month, stats.total),
             (250, 350, 750, 5_000)
@@ -1414,8 +1449,8 @@ mod tests {
     fn server_stats_without_history_reports_no_window_traffic() {
         let today = 20_000 * DAY_MS;
         let live = provider("p1", 700, 7, 0);
-        let stats = ServerStats::of(Some(&live), &BTreeMap::new(), today);
-        // A disabled provider runs no pool: the history still counts, nothing else does.
+        let stats = ServerStats::of(Some(&live.workloads), &BTreeMap::new(), today);
+        // A provider no counter exists for reports nothing at all.
         let off = ServerStats::of(None, &BTreeMap::new(), today);
         assert_eq!((off.total, off.articles_tried), (0, 0));
         assert_eq!(
@@ -1425,6 +1460,42 @@ mod tests {
         let body = stats.json();
         assert!(body["daily"].as_object().unwrap().is_empty());
         assert_eq!(body["articles_failed"], 0);
+    }
+
+    #[test]
+    fn a_disabled_provider_keeps_the_counters_it_already_collected() {
+        let today = 20_000 * DAY_MS;
+        let live = provider("p1", 700, 7, 0);
+        // It runs no pool now, but the client still holds what it downloaded before.
+        let stored = ServerStats::of(Some(&live.workloads), &BTreeMap::new(), today);
+        assert_eq!(
+            (stored.total, stored.articles_tried, stored.articles_success),
+            (700, 7, 7)
+        );
+        assert_eq!(stored.json()["total"], 700);
+    }
+
+    #[test]
+    fn a_cancelled_request_is_not_an_article_failure() {
+        let today = 20_000 * DAY_MS;
+        let mut live = provider("p1", 0, 5, 2);
+        // The caller stopped waiting; the reply itself arrived.
+        live.workloads[Workload::Stream as usize].attempts[Outcome::Cancelled.index()] = 3;
+        let body = ServerStats::of(Some(&live.workloads), &BTreeMap::new(), today).json();
+        assert_eq!(body["articles_tried"], 10);
+        assert_eq!(body["articles_success"], 5);
+        // Only the two missing articles failed; the cancellations are not failures.
+        assert_eq!(body["articles_failed"], 2, "{body}");
+    }
+
+    #[test]
+    fn every_open_connection_counts_as_active() {
+        let live = provider("p1", 0, 0, 0);
+        // One of its two open connections is idle right now.
+        assert_eq!((live.live, live.active), (2, 1));
+        assert_eq!(connection_counts(Some(&live), live.max_connections), (2, 8));
+        // Without a pool the provider has no connections and keeps its limit.
+        assert_eq!(connection_counts(None, 3), (0, 3));
     }
 
     #[test]
