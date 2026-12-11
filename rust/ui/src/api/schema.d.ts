@@ -4958,7 +4958,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a26400-815f-73ed-a372-98011347efa4
+             * @default 01a26457-2157-76da-8ead-920f0209067d
              */
             id: string;
             /**
@@ -5264,6 +5264,8 @@ export interface components {
         /** @enum {string} */
         QueueStatus: "importing" | "queued" | "paused" | "waiting";
         Queued: {
+            /** @description Why the upload stopped before it was done, when it did: the ids above still queued. */
+            error?: string | null;
             /** @description The jobs the upload queued: one per NZB it carried, so an archive holding several queues several. */
             ids: string[];
             /** @description The members the upload carried that were recorded as failed instead of queued. */

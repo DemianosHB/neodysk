@@ -946,6 +946,8 @@ struct Queued {
     ids: Vec<Uuid>,
     /// The members the upload carried that were recorded as failed instead of queued.
     rejected: Vec<Uuid>,
+    /// Why the upload stopped before it was done, when it did: the ids above still queued.
+    error: Option<String>,
 }
 
 /// Queues an uploaded NZB, like a download client's `addfile`; an archive holding NZBs queues one job per NZB.
@@ -998,14 +1000,30 @@ async fn post_queue(
             Json(Queued {
                 ids: enqueued.queued.iter().map(|id| id.0).collect(),
                 rejected: enqueued.rejected.iter().map(|id| id.0).collect(),
+                error: None,
             }),
         )),
-        Err(error @ (service::Error::Nzb(_) | service::Error::Invalid { .. })) => {
-            Err(Fail::Bad(error.to_string()))
-        }
-        Err(error) => {
-            tracing::warn!(reason = %error, "could not queue an uploaded NZB");
-            Err(Fail::Internal)
+        // Nothing queued: the upload is refused as a whole.
+        Err(stopped) if stopped.queued.queued.is_empty() => match *stopped.error {
+            error @ (service::Error::Nzb(_) | service::Error::Invalid { .. }) => {
+                Err(Fail::Bad(error.to_string()))
+            }
+            error => {
+                tracing::warn!(reason = %error, "could not queue an uploaded NZB");
+                Err(Fail::Internal)
+            }
+        },
+        // Part of the upload queued; its ids go out with the reason it stopped.
+        Err(stopped) => {
+            tracing::warn!(reason = %stopped.error, "an uploaded NZB stopped part-way");
+            Ok((
+                StatusCode::CREATED,
+                Json(Queued {
+                    ids: stopped.queued.queued.iter().map(|id| id.0).collect(),
+                    rejected: stopped.queued.rejected.iter().map(|id| id.0).collect(),
+                    error: Some(stopped.error.to_string()),
+                }),
+            ))
         }
     }
 }
@@ -1097,6 +1115,7 @@ async fn post_queue_from_url(
             Json(Queued {
                 ids: vec![id.0],
                 rejected: Vec::new(),
+                error: None,
             }),
         )),
         Err(error @ (service::Error::Nzb(_) | service::Error::Invalid { .. })) => {
@@ -1317,6 +1336,7 @@ async fn post_retry(
             Json(Queued {
                 ids: vec![id.0],
                 rejected: Vec::new(),
+                error: None,
             }),
         )),
         Err(service::Error::NotInHistory) => Err(Fail::NotFound),

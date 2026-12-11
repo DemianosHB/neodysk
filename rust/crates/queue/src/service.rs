@@ -93,6 +93,19 @@ pub struct Enqueued {
     pub queued: Vec<JobId>,
     /// The members that were recorded as failed instead of queued.
     pub rejected: Vec<JobId>,
+    /// The upload was one NZB rather than an archive holding several. The SAB route answers
+    /// the rejected id too for that shape, as it did before archived uploads existed.
+    pub single: bool,
+}
+
+/// An upload that stopped on an error after queuing some of its NZBs. The answer reports both,
+/// so a client is never told nothing happened when part of the upload is already queued.
+#[derive(Debug)]
+pub struct Stopped {
+    /// What queued before the error.
+    pub queued: Enqueued,
+    /// Why the upload stopped.
+    pub error: Box<Error>,
 }
 
 /// What validating and storing one NZB ended in: it queued, or health asked an Arr to replace
@@ -681,32 +694,53 @@ impl Queue {
     /// ZIP, RAR or 7z archive holding them, as SABnzbd adds them, each named after its
     /// member. An upload that holds no NZB at all is refused as one invalid NZB is. A member
     /// that does not parse, or that health asked an Arr to replace, is recorded as a failed job
-    /// and reported in [`Enqueued::rejected`], not as a queued one.
-    pub async fn enqueue_all(&self, job: &Submission<'_>, raw: Vec<u8>) -> Result<Enqueued, Error> {
+    /// and reported in [`Enqueued::rejected`], not as a queued one. An error after some NZBs
+    /// queued is returned as [`Stopped`], carrying what queued with it.
+    pub async fn enqueue_all(
+        &self,
+        job: &Submission<'_>,
+        raw: Vec<u8>,
+    ) -> Result<Enqueued, Stopped> {
         let parts = match blocking(move || nzb::expand(&raw)).await {
             Ok(parts) => parts,
             Err(error) => {
-                let failed = self.refuse(job, 0, error.to_string()).await?;
-                return Err(Error::Invalid { job: failed, error });
+                let failed = match self.refuse(job, 0, error.to_string()).await {
+                    Ok(failed) => failed,
+                    Err(refused) => {
+                        return Err(Stopped {
+                            queued: Enqueued::default(),
+                            error: Box::new(refused),
+                        });
+                    }
+                };
+                return Err(Stopped {
+                    queued: Enqueued::default(),
+                    error: Box::new(Error::Invalid { job: failed, error }),
+                });
             }
         };
         let mut out = Enqueued {
             queued: Vec::with_capacity(parts.len()),
             rejected: Vec::new(),
+            single: false,
         };
         for part in parts {
             let Some(name) = part.name else {
                 // The upload is one NZB; `expand` already decompressed it within the cap.
+                out.single = true;
                 return match self.enqueue_parsed(job, part.data, false).await {
-                    Ok(Placement::Queued(id)) => Ok(Enqueued {
-                        queued: vec![id],
-                        rejected: Vec::new(),
+                    Ok(Placement::Queued(id)) => {
+                        out.queued.push(id);
+                        Ok(out)
+                    }
+                    Ok(Placement::Rejected(id)) => {
+                        out.rejected.push(id);
+                        Ok(out)
+                    }
+                    Err(error) => Err(Stopped {
+                        queued: out,
+                        error: Box::new(error),
                     }),
-                    Ok(Placement::Rejected(id)) => Ok(Enqueued {
-                        queued: Vec::new(),
-                        rejected: vec![id],
-                    }),
-                    Err(error) => Err(error),
                 };
             };
             let file_name =
@@ -719,7 +753,12 @@ impl Queue {
                 Ok(Placement::Queued(id)) => out.queued.push(id),
                 Ok(Placement::Rejected(id)) => out.rejected.push(id),
                 Err(Error::Invalid { job, .. }) => out.rejected.push(job),
-                Err(error) => return Err(error),
+                Err(error) => {
+                    return Err(Stopped {
+                        queued: out,
+                        error: Box::new(error),
+                    });
+                }
             }
         }
         Ok(out)

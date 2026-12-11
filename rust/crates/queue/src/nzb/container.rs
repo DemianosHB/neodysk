@@ -20,10 +20,11 @@ pub struct Part {
 /// Every NZB `raw` carries, in the order the upload lists them: the upload itself when that
 /// is one NZB (plain, gzip or bzip2), else one part per `.nzb` member of a ZIP, RAR or 7z
 /// archive, named after that member. The parts together stay within [`MAX_NZB`], and so do
-/// the folder decodes together, so an archive that is small on the wire cannot expand into
-/// unbounded memory or an unbounded queue. A decode is charged to its own budget and not to
-/// the parts' one, so a member is never counted twice. A member that is itself an archive is
-/// not opened: nesting is out of scope.
+/// the folder decodes together (for a solid RAR, the members decoded ahead of the NZB count
+/// too), so an archive that is small on the wire cannot expand into unbounded memory or an
+/// unbounded queue. A decode is charged to its own budget and not to the parts' one, so a
+/// member is never counted twice. A member that is itself an archive is not opened: nesting is
+/// out of scope.
 pub fn expand(raw: &[u8]) -> Result<Vec<Part>, Error> {
     let Some(format) = archive::detect(raw) else {
         return Ok(vec![Part {
@@ -376,13 +377,26 @@ impl Write for Limited<'_> {
 }
 
 /// RAR members are decoded by unrar-rs, which reads through one `Read + Seek` it owns, so
-/// the upload's bytes are copied into one.
+/// the upload's bytes are copied into one. A solid archive decodes every member from the
+/// start of its block, so each skipped member before an NZB is decoded and thrown away; that
+/// work is charged against the same cap as the NZBs, or a compressed archive with a large
+/// non-NZB prefix could make this blocking path decode far past it.
 fn rar_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Result<(), Error> {
     let mut archive = RarArchive::open(Cursor::new(raw.to_vec()))
         .map_err(|error| Error::Container(error.to_string()))?;
+    let solid = archive.is_solid();
     let members: Vec<_> = archive.entries().collect();
+    let mut decoding = MAX_NZB;
     for (index, member) in members.iter().enumerate() {
-        if member.is_directory || !is_nzb(&member.name) {
+        if member.is_directory {
+            continue;
+        }
+        if solid {
+            decoding = decoding
+                .checked_sub(member.unpacked_size.unwrap_or_default())
+                .ok_or(Error::TooLarge)?;
+        }
+        if !is_nzb(&member.name) {
             continue;
         }
         if member.is_encrypted {

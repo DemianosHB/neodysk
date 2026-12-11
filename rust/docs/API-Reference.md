@@ -16,7 +16,7 @@ neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The 
 | `/api?mode=…` | The SABnzbd API the Arrs talk to (queue, history, addurl/addfile, categories) |
 | `/sabnzbd/api?mode=…` | The same API under SABnzbd's default URL base |
 
-`mode=addfile` and `POST /api/v1/queue` take one NZB, a gzip or bzip2 one, or a ZIP, RAR or 7z archive holding NZBs: every `.nzb` member becomes its own job, named after the member, and the answer carries one entry per queued job (`nzo_ids` for the SAB route, `ids` for the admin route). A member that does not parse is recorded as failed in the history and listed separately in the admin answer's `rejected`, never among the queued `ids`.
+`mode=addfile` and `POST /api/v1/queue` take one NZB, a gzip or bzip2 one, or a ZIP, RAR or 7z archive holding NZBs: every `.nzb` member becomes its own job, named after the member, and the answer carries one entry per queued job (`nzo_ids` for the SAB route, `ids` for the admin route). A member that does not parse is recorded as failed in the history and listed separately in the admin answer's `rejected`, never among the queued `ids`. An upload that stops part-way after queuing some NZBs keeps those ids in the answer and carries the reason in the admin answer's `error` (and in the SAB answer's `error` beside its `nzo_ids`); one NZB that health asked an Arr to replace answers its id, as before archives were accepted.
 
 See [Connect Arr apps](Connect‐Arr‐Apps).
 
