@@ -302,10 +302,12 @@ mod tests {
         let start = Instant::now();
         // A clean heap never arms, however long it stays idle.
         let mut clean = IdleTrim::default();
-        assert_eq!(quiet(&mut clean, start, 360, false), [0_u32; 0]);
-        // The same timeline with overhead above the threshold trims once.
+        assert_eq!(quiet(&mut clean, start, 240, false), [0_u32; 0]);
+        // The same timeline with overhead above the threshold trims once. The window stays
+        // shorter than the cooldown because this simulation leaves `mark_trimmed` to the
+        // release path, which a real trim always runs.
         let mut dirty = IdleTrim::default();
-        assert_eq!(quiet(&mut dirty, start, 360, true), [120]);
+        assert_eq!(quiet(&mut dirty, start, 240, true), [120]);
     }
 
     #[test]

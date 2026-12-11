@@ -562,21 +562,16 @@ fn library_dirs_stored_as_plain_paths_still_load() {
 }
 
 #[test]
-fn idle_memory_trim_is_opt_in_and_survives_a_settings_round_trip() {
+fn the_retired_idle_trim_experiment_no_longer_loads() {
     let _proxy_publish = PROXY_PUBLISH_LOCK.blocking_lock();
 
-    let enabled = |settings: &Settings| {
-        settings
-            .experiments
-            .iter()
-            .any(|name| name == "idle-memory-trim")
-    };
-    assert!(!enabled(&Settings::default()));
-    assert!(!enabled(&serde_json::from_str("{}").expect("old settings")));
+    // Saved settings may still name the experiment we retired; it is dropped, not an error.
     let settings: Settings =
-        serde_json::from_str(r#"{"experiments":["idle-memory-trim"]}"#).expect("opt in");
+        serde_json::from_str(r#"{"experiments":["idle-memory-trim","par2-repair"]}"#)
+            .expect("old settings load");
     let saved = serde_json::to_vec(&settings).expect("save");
-    assert!(enabled(&serde_json::from_slice(&saved).expect("reload")));
+    let reloaded: Settings = serde_json::from_slice(&saved).expect("reload");
+    assert_eq!(reloaded.experiments, vec!["par2-repair".to_owned()]);
 }
 
 #[test]

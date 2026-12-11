@@ -52,6 +52,10 @@ const SAMPLES_PER_MINUTE: usize = 30;
 const SLOW_READ_EVERY: Duration = Duration::from_mins(1);
 /// Idle trims kept for support packs, newest last.
 const MAX_TRIM_HISTORY: usize = 20;
+/// Share of the detected memory limit the configured working set may use before warning.
+const MEMORY_WARN_PERCENT: u64 = 85;
+/// Assumed process overhead on top of the configured caches, bytes.
+const MEMORY_BASELINE_BYTES: u64 = 256_000_000;
 /// Memory samples kept for support packs: 10 minutes at [`SAMPLE_EVERY`].
 const RESOURCE_SAMPLES: usize = 300;
 const MINUTE_MS: i64 = 60_000;
@@ -1238,9 +1242,7 @@ impl Metrics {
         let mut minute = now_ms() / MINUTE_MS;
         self.state().pending_minute = minute * MINUTE_MS;
         let mut pruned = None;
-        let mut idle_trim = (infinidysk_allocator::SUPPORTED
-            && infinidysk_core::experiment(crate::config::IDLE_MEMORY_TRIM))
-        .then(IdleTrim::default);
+        let mut idle_trim = infinidysk_allocator::SUPPORTED.then(IdleTrim::default);
         loop {
             tokio::select! {
                 () = cancel.cancelled() => break,
@@ -3322,8 +3324,136 @@ pub async fn get_prometheus(State(admin): State<Arc<Admin>>) -> Response {
         .into_response()
 }
 
-/// infinidysk's cgroup v2 directory and the host's memory.
+/// Result of checking performance settings against the container or host memory limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryBudgetWarning {
+    pub estimated_bytes: u64,
+    pub limit_bytes: u64,
+    pub container_limited: bool,
+    pub recommended_preset: Option<crate::config::Preset>,
+}
+
+/// Container or host memory limit in bytes, and whether a cgroup `memory.max` below host
+/// memory enforces it. Without cgroup v2 (for example on cgroup v1) the host memory from
+/// `/proc/meminfo` is the limit. Returns `None` when host memory is unreadable.
+#[must_use]
+pub fn cgroup_memory_limit() -> Option<(u64, bool)> {
+    let host_memory = host_memory_bytes()?;
+    let max = Cgroup::find()
+        .ok()
+        .and_then(|cgroup| effective_memory_max(&cgroup.dir, &cgroup.root));
+    Some(memory_limit(host_memory, max))
+}
+
+/// The tighter of host memory and a cgroup `memory.max`, and whether the cgroup limit is the
+/// tighter one.
+fn memory_limit(host_memory: u64, max: Option<u64>) -> (u64, bool) {
+    let limit_bytes = max.map_or(host_memory, |m| m.min(host_memory));
+    let container_limited = max.is_some_and(|m| m < host_memory);
+    (limit_bytes, container_limited)
+}
+
+/// `MemTotal` from `/proc/meminfo` in bytes.
+fn host_memory_bytes() -> Option<u64> {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .as_deref()
+        .and_then(|meminfo| kb_field(meminfo, "MemTotal"))
+}
+
+fn estimated_working_set_bytes(tuning: &crate::config::Tuning) -> u64 {
+    const MB: u64 = 1_000_000;
+    let memory_cache = if tuning.memory_cache_enabled {
+        u64::from(tuning.memory_cache_mb).saturating_mul(MB)
+    } else {
+        0
+    };
+    u64::from(tuning.read_ahead_memory_mb)
+        .saturating_mul(MB)
+        .saturating_add(memory_cache)
+        .saturating_add(u64::from(tuning.meta_cache_mb).saturating_mul(MB))
+        .saturating_add(MEMORY_BASELINE_BYTES)
+}
+
+/// Checks whether the configured read-ahead, memory cache and metadata cache working set
+/// exceed 85% of `limit_bytes`, recommending the highest-performance preset that fits.
+#[must_use]
+pub fn check_memory_budget(
+    tuning: &crate::config::Tuning,
+    limit_bytes: u64,
+    container_limited: bool,
+) -> Option<MemoryBudgetWarning> {
+    if limit_bytes == 0 {
+        return None;
+    }
+    let safe_bytes = (limit_bytes / 100).saturating_mul(MEMORY_WARN_PERCENT);
+    let estimated_bytes = estimated_working_set_bytes(tuning);
+    if estimated_bytes <= safe_bytes {
+        return None;
+    }
+    let recommended_preset = [
+        crate::config::Preset::MaxPlayback,
+        crate::config::Preset::Balanced,
+        crate::config::Preset::LowResources,
+    ]
+    .into_iter()
+    .find(|&candidate| estimated_working_set_bytes(&candidate.tuning()) <= safe_bytes);
+    Some(MemoryBudgetWarning {
+        estimated_bytes,
+        limit_bytes,
+        container_limited,
+        recommended_preset,
+    })
+}
+
+/// Logs one warning when the performance settings exceed 85% of the detected memory limit.
+pub fn warn_memory_budget(tuning: &crate::config::Tuning, preset: crate::config::Preset) {
+    let Some((limit_bytes, container_limited)) = cgroup_memory_limit() else {
+        return;
+    };
+    let Some(warning) = check_memory_budget(tuning, limit_bytes, container_limited) else {
+        return;
+    };
+    let reason = if warning.container_limited {
+        "configured memory settings exceed 85% of the container memory limit"
+    } else {
+        "configured memory settings exceed 85% of host memory"
+    };
+    warn!(
+        estimated_mb = warning.estimated_bytes / 1_000_000,
+        limit_mb = warning.limit_bytes / 1_000_000,
+        preset = preset.label(),
+        recommended_preset = warning.recommended_preset.map(crate::config::Preset::label),
+        reason,
+        "configured memory settings may cause out-of-memory kills; lower read-ahead or memory cache settings or raise the memory limit"
+    );
+}
+
+/// Walks `dir` and its visible ancestors up to `root`, returning the tightest finite
+/// `memory.max` in bytes.
+fn effective_memory_max(dir: &Path, root: &Path) -> Option<u64> {
+    let mut best: Option<u64> = None;
+    for ancestor in dir.ancestors() {
+        if !ancestor.starts_with(root) {
+            break;
+        }
+        if let Some(max) = fs::read_to_string(ancestor.join("memory.max"))
+            .ok()
+            .as_deref()
+            .and_then(limit)
+        {
+            best = Some(best.map_or(max, |cur| cur.min(max)));
+        }
+        if ancestor == root {
+            break;
+        }
+    }
+    best
+}
+
+/// infinidysk's cgroup v2 directory, the visible cgroup mount root, and the host's memory.
 struct Cgroup {
+    root: PathBuf,
     dir: PathBuf,
     host_memory: u64,
 }
@@ -3358,7 +3488,11 @@ impl Cgroup {
             .as_deref()
             .and_then(|meminfo| kb_field(meminfo, "MemTotal"))
             .ok_or("/proc/meminfo has no MemTotal.")?;
-        Ok(Self { dir, host_memory })
+        Ok(Self {
+            root: root.to_owned(),
+            dir,
+            host_memory,
+        })
     }
 
     /// CPU time used so far in microseconds, and resources without `cpu_cores`, the segment
@@ -3787,6 +3921,7 @@ mod tests {
              slab_reclaimable 512\nslab_unreclaimable 64\nsock 16\n",
         );
         let cgroup = Cgroup {
+            root: dir.clone(),
             dir: dir.clone(),
             host_memory: 1 << 40,
         };
@@ -3943,6 +4078,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("infinidysk-cgroup-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).expect("temp dir is writable");
         let cgroup = Cgroup {
+            root: dir.clone(),
             dir: dir.clone(),
             host_memory: 1 << 40,
         };
@@ -4069,6 +4205,7 @@ mod tests {
         // `sample` reuses the fresh slot through the age guard instead of reading again, so
         // the swap reading must survive that hand-over.
         let cgroup = Cgroup {
+            root: dir.clone(),
             dir: dir.clone(),
             host_memory: 1 << 40,
         };
@@ -4489,5 +4626,49 @@ mod tests {
         for line in out.lines() {
             assert!(valid_exposition_line(line), "bad exposition line: {line:?}");
         }
+    }
+
+    #[test]
+    fn a_working_set_above_the_memory_limit_warns_with_a_smaller_preset() {
+        let small = crate::config::Preset::LowResources.tuning();
+        assert!(
+            check_memory_budget(&small, 8_000_000_000, false).is_none(),
+            "the small preset fits in 8 GB"
+        );
+        let mut heavy = small;
+        heavy.read_ahead_memory_mb = 8_000;
+        let warning = check_memory_budget(&heavy, 8_000_000_000, true).expect("over budget");
+        assert!(warning.container_limited);
+        assert_eq!(warning.limit_bytes, 8_000_000_000);
+        assert!(warning.estimated_bytes > warning.limit_bytes / 100 * MEMORY_WARN_PERCENT);
+        assert_eq!(
+            warning.recommended_preset,
+            Some(crate::config::Preset::MaxPlayback)
+        );
+        assert!(
+            check_memory_budget(
+                &crate::config::Preset::MaxPlayback.tuning(),
+                8_000_000_000,
+                true
+            )
+            .is_none(),
+            "the recommended preset must fit the limit it was picked for"
+        );
+        let tight = check_memory_budget(&heavy, 100_000_000, true).expect("over budget");
+        assert_eq!(
+            tight.recommended_preset, None,
+            "no preset fits in 100 MB, so none is recommended"
+        );
+        assert!(
+            check_memory_budget(&heavy, 0, false).is_none(),
+            "an unknown limit never warns"
+        );
+    }
+
+    #[test]
+    fn the_cgroup_limit_only_wins_when_it_is_tighter_than_host_memory() {
+        assert_eq!(memory_limit(1_000, Some(500)), (500, true));
+        assert_eq!(memory_limit(1_000, Some(2_000)), (1_000, false));
+        assert_eq!(memory_limit(1_000, None), (1_000, false));
     }
 }

@@ -1359,6 +1359,7 @@ impl Live {
         self.handoff.configure(settings);
         add_categories(&self.dav.queue, settings).await;
         let tuning = effective_tuning(&settings.performance, &self.default_cache_dir);
+        crate::metrics::warn_memory_budget(&tuning, settings.performance.preset);
         self.dav
             .vfs
             .set_read_ahead(u64::from(tuning.read_ahead_mb) * MB);
