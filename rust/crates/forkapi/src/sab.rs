@@ -824,14 +824,23 @@ async fn add_url(
     let (priority, post_processing, category) = options(view, p)?;
     let given = p.get("nzbname").filter(|n| !n.trim().is_empty());
     let given = given.map(nzb_file_name).transpose().map_err(bad)?;
-    // The fetcher and its policy live in the binary; the reason it returns is fit for
-    // history and never carries the URL.
+    // The fetcher, its policy and the indexer attribution live in the binary and come from
+    // one settings read; its reason is fit for history and never carries the URL.
     let fetched = state.ctx.sab_fetch_nzb(url).await;
+    // v1 `AddUrlRequest`: an NZB URL served by a configured indexer attributes the grab
+    // to it (and counts a download hit), like the search-page "queue" action.
+    if let Some(name) = &fetched.indexer {
+        state
+            .search
+            .hit_tracker()
+            .record(name, HitType::Download, jiff::Timestamp::now())
+            .await;
+    }
     // An explicit `nzbname` wins; then the first name the response suggests that is
     // valid. An invalid suggestion is skipped, never an error. Otherwise the job is
     // named by time.
     let suggested = given.or_else(|| {
-        let names = fetched.as_ref().ok().map(|f| f.names.as_slice());
+        let names = fetched.nzb.as_ref().ok().map(|f| f.names.as_slice());
         names
             .unwrap_or_default()
             .iter()
@@ -840,7 +849,7 @@ async fn add_url(
     // No name anywhere: the NZB's own meta name names the job.
     let file_name = match suggested {
         Some(name) => name,
-        None => match &fetched {
+        None => match &fetched.nzb {
             Ok(f) => {
                 let body = f.body.clone();
                 tokio::task::spawn_blocking(move || nzb_meta_name(&body))
@@ -853,32 +862,19 @@ async fn add_url(
         },
     };
     let file_name = nzb_file_name(&file_name).map_err(bad)?;
-    // v1 `AddUrlRequest`: an NZB URL served by a configured indexer attributes the grab
-    // to it (and counts a download hit), like the search-page "queue" action.
-    let indexer_name = view
-        .indexers
-        .match_enabled_by_host(url)
-        .map(|x| x.name.clone());
-    if let Some(name) = &indexer_name {
-        state
-            .search
-            .hit_tracker()
-            .record(name, HitType::Download, jiff::Timestamp::now())
-            .await;
-    }
     let job = Submission {
         file_name: &file_name,
         category: &category,
         priority,
         post_processing,
-        indexer_name: indexer_name.as_deref(),
+        indexer_name: fetched.indexer.as_deref(),
     };
     let writing = state.queue.db().write_permit().await;
-    let queued = match fetched {
-        Ok(fetched) => {
+    let queued = match fetched.nzb {
+        Ok(nzb) => {
             state
                 .queue
-                .enqueue_with_unread_consent(&job, fetched.body, unread_client)
+                .enqueue_with_unread_consent(&job, nzb.body, unread_client)
                 .await
         }
         Err(reason) => state.queue.refuse(&job, 0, reason).await,
@@ -1368,7 +1364,6 @@ mod tests {
             completed_dir: "/mnt/x/completed-symlinks".to_owned(),
             links_dir: "/mnt/x/completed-symlinks".to_owned(),
             permissions: String::new(),
-            indexers: infinidysk_indexer::models::IndexerConfig::default(),
             providers: Vec::new(),
         }
     }

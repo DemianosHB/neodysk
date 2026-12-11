@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use infinidysk_forkapi::{
     BoxFuture, CommitOk, CommitSync, ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest,
-    PlayView, PreflightCacheHitDto, ProviderDay, ProwlarrSnapshot, SabFetched, SabProvider,
-    SabStatsError, SabView, SabWarning, SearchView, SyncFailure, SyncStatus, VerdictDto,
-    VerifyOutcomeDto, WardenView, WatchtowerView,
+    PlayView, PreflightCacheHitDto, ProviderDay, ProwlarrSnapshot, SabFetch, SabFetched,
+    SabProvider, SabStatsError, SabView, SabWarning, SearchView, SyncFailure, SyncStatus,
+    VerdictDto, VerifyOutcomeDto, WardenView, WatchtowerView,
 };
 use infinidysk_indexer::sync;
 use infinidysk_profiles::{SearchService, SearchSettings};
@@ -229,7 +229,6 @@ impl From<&Settings> for SabView {
             },
             links_dir,
             permissions: s.imports.reported_permissions(),
-            indexers: s.indexers.clone(),
             providers: s.providers.iter().map(SabProvider::from).collect(),
         }
     }
@@ -655,19 +654,33 @@ impl ForkContext for AppForkContext {
         })
     }
 
-    fn sab_fetch_nzb<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<SabFetched, String>> {
+    fn sab_fetch_nzb<'a>(&'a self, url: &'a str) -> BoxFuture<'a, SabFetch> {
         Box::pin(async move {
-            // A broken fetcher is a known failure: one reason, no backtrace.
-            let fetcher = self.fetcher()?;
-            let policy = {
+            // Policy and indexer attribution from one settings read, as v1 took them: a
+            // Prowlarr sync in between must not let the fetch and the attribution see
+            // different configurations. The clones keep the guard out of the fetch.
+            let (policy, indexers) = {
                 let store = self.config.read().await;
-                crate::fetch::Policy::from_settings(store.settings())
+                let settings = store.settings();
+                let out = (
+                    crate::fetch::Policy::from_settings(settings),
+                    settings.indexers.clone(),
+                );
+                drop(store);
+                out
             };
-            let fetched = fetcher.fetch(url, &policy).await?;
-            Ok(SabFetched {
-                names: fetched.names,
-                body: fetched.body,
-            })
+            let indexer = indexers
+                .match_enabled_by_host(url)
+                .map(|matched| matched.name.clone());
+            let nzb = match self.fetcher() {
+                Ok(fetcher) => fetcher.fetch(url, &policy).await.map(|fetched| SabFetched {
+                    names: fetched.names,
+                    body: fetched.body,
+                }),
+                // A broken fetcher is a known failure: one reason, no backtrace.
+                Err(reason) => Err(reason),
+            };
+            SabFetch { indexer, nzb }
         })
     }
 
