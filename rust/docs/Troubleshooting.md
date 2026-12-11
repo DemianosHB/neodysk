@@ -71,7 +71,7 @@ At startup and on every settings save neodysk compares read-ahead memory, the me
 
 ### The container is OOM-killed
 
-An OOM kill means the kernel found nothing left to reclaim, so less configured memory helps more than a bigger cache: start with the warning above and remember that every connection's pipeline holds several articles in flight. neodysk returns unused memory after idle time, but it never evicts the segment cache or the metadata cache under pressure — those only follow their own size limits.
+An OOM kill means the kernel found nothing left to reclaim, so less configured memory helps more than a bigger cache: start with the warning above and remember that every connection's pipeline holds several articles in flight. While neodysk runs it also warns, at most once every ten minutes, when anonymous memory inside its cgroup passes 85 % of the limit — that warning means the pressure is real right now, not just configured. neodysk returns unused memory after idle time, but it never evicts the segment cache or the metadata cache under pressure — those only follow their own size limits.
 
 ### Memory stays high after playback stops
 

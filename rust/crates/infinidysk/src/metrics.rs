@@ -56,6 +56,8 @@ const MAX_TRIM_HISTORY: usize = 20;
 const MEMORY_WARN_PERCENT: u64 = 85;
 /// Assumed process overhead on top of the configured caches, bytes.
 const MEMORY_BASELINE_BYTES: u64 = 256_000_000;
+/// How often live memory pressure may warn.
+const MEMORY_PRESSURE_WARN_EVERY: Duration = Duration::from_mins(10);
 /// Memory samples kept for support packs: 10 minutes at [`SAMPLE_EVERY`].
 const RESOURCE_SAMPLES: usize = 300;
 const MINUTE_MS: i64 = 60_000;
@@ -162,6 +164,8 @@ struct Sampled {
     last: HashMap<String, u64>,
     last_at: Option<Instant>,
     maintenance_generation: u64,
+    /// The last sample that warned about cgroup memory pressure, rate-limiting it.
+    last_pressure_warn: Option<Instant>,
     /// Providers whose breaker is open, by key.
     open: HashMap<String, Outage>,
     /// Bytes served per open read at the last sample.
@@ -294,7 +298,7 @@ struct LiveImport {
 /// They overlap, so never add them to each other or to the `memory_*` fields: `kernel`
 /// includes `slab`, `slab` includes `slab_reclaimable`, `anon_thp` is part of `anon` and
 /// `file` includes `shmem`.
-#[derive(Clone, Copy, Serialize, ToSchema)]
+#[derive(Clone, Copy, Default, Serialize, ToSchema)]
 struct Resources {
     /// Cores busy on average since the previous sample; none on the first.
     cpu_cores: Option<f64>,
@@ -1415,6 +1419,17 @@ impl Metrics {
                 (None, Some(reason))
             }
         };
+        if let Some(pressure) = resources
+            .as_ref()
+            .and_then(|r| check_anon_pressure(r, &mut state.last_pressure_warn, now))
+        {
+            let (anon, limit_bytes) = pressure;
+            warn!(
+                anon_mb = anon / 1_000_000,
+                limit_mb = limit_bytes / 1_000_000,
+                "anonymous memory is above 85% of the cgroup memory limit; the kernel may kill this process"
+            );
+        }
         let rate = |bytes: u64| {
             bytes
                 .saturating_mul(1000)
@@ -3429,6 +3444,34 @@ pub fn warn_memory_budget(tuning: &crate::config::Tuning, preset: crate::config:
     );
 }
 
+/// Checks whether container anonymous memory exceeds 85% of the cgroup limit, rate-limited to
+/// one warning per [`MEMORY_PRESSURE_WARN_EVERY`].
+fn check_anon_pressure(
+    resources: &Resources,
+    last_warn: &mut Option<Instant>,
+    now: Instant,
+) -> Option<(u64, u64)> {
+    if !resources.memory_limited {
+        return None;
+    }
+    let anon = resources.cgroup_anon_bytes?;
+    let limit_bytes = resources.memory_limit_bytes;
+    if limit_bytes == 0 {
+        return None;
+    }
+    let threshold = (limit_bytes / 100).saturating_mul(MEMORY_WARN_PERCENT);
+    if anon <= threshold {
+        return None;
+    }
+    if last_warn
+        .is_some_and(|prev| now.saturating_duration_since(prev) < MEMORY_PRESSURE_WARN_EVERY)
+    {
+        return None;
+    }
+    *last_warn = Some(now);
+    Some((anon, limit_bytes))
+}
+
 /// Walks `dir` and its visible ancestors up to `root`, returning the tightest finite
 /// `memory.max` in bytes.
 fn effective_memory_max(dir: &Path, root: &Path) -> Option<u64> {
@@ -4662,6 +4705,46 @@ mod tests {
         assert!(
             check_memory_budget(&heavy, 0, false).is_none(),
             "an unknown limit never warns"
+        );
+    }
+
+    #[test]
+    fn live_memory_pressure_warns_once_per_interval() {
+        let now = Instant::now();
+        let mut last = None;
+        let over = Resources {
+            memory_limit_bytes: 1_000,
+            cgroup_anon_bytes: Some(900),
+            ..Resources::default()
+        };
+        assert!(
+            check_anon_pressure(&over, &mut last, now).is_none(),
+            "host memory is not a limit to warn about"
+        );
+        let limited = Resources {
+            memory_limited: true,
+            ..over
+        };
+        assert_eq!(
+            check_anon_pressure(&limited, &mut last, now),
+            Some((900, 1_000))
+        );
+        assert!(
+            check_anon_pressure(&limited, &mut last, now + MEMORY_PRESSURE_WARN_EVERY / 2)
+                .is_none(),
+            "one warning per interval"
+        );
+        assert!(
+            check_anon_pressure(&limited, &mut last, now + MEMORY_PRESSURE_WARN_EVERY).is_some(),
+            "the next interval warns again"
+        );
+        let calm = Resources {
+            cgroup_anon_bytes: Some(500),
+            ..limited
+        };
+        assert!(
+            check_anon_pressure(&calm, &mut last, now + MEMORY_PRESSURE_WARN_EVERY * 2).is_none(),
+            "below 85% is not pressure"
         );
     }
 
