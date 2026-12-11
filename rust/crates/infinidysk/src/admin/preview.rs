@@ -13,6 +13,7 @@ use axum::Json;
 use axum::extract::{Multipart, Query, State};
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use infinidysk_forkapi::sab;
 use infinidysk_nntp::{Client, Workload};
 use infinidysk_queue::names;
 use infinidysk_queue::nzb::{self, Nzb};
@@ -22,7 +23,6 @@ use utoipa::{IntoParams, ToSchema};
 
 use super::inspect::{InspectDiagnostics, InspectedArchive, InspectedFile, view};
 use super::{Admin, ApiError, Fail};
-use crate::sab;
 
 /// Files one sample reads availability for.
 const SAMPLE_FILES: usize = 100;

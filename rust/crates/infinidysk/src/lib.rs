@@ -36,7 +36,6 @@ mod rclone_rc;
 pub mod recommendations;
 mod release_notes;
 pub mod repair;
-pub mod sab;
 pub mod search;
 mod ui;
 pub mod update;

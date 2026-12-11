@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use infinidysk_forkapi::{
     BoxFuture, CommitOk, CommitSync, ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest,
-    PlayView, PreflightCacheHitDto, ProwlarrSnapshot, SearchView, SyncFailure, SyncStatus,
-    VerdictDto, VerifyOutcomeDto, WardenView, WatchtowerView,
+    PlayView, PreflightCacheHitDto, ProwlarrSnapshot, SabFetched, SabProvider, SabStatsError,
+    SabView, SabWarning, SearchView, SyncFailure, SyncStatus, VerdictDto, VerifyOutcomeDto,
+    WardenView, WatchtowerView,
 };
 use infinidysk_indexer::sync;
 use infinidysk_profiles::{SearchService, SearchSettings};
@@ -24,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use crate::auth::Auth;
-use crate::config::{ConfigStore, MASK, ProwlarrSyncStatus, Settings};
+use crate::config::{ConfigStore, ImportStrategy, MASK, Provider, ProwlarrSyncStatus, Settings};
 use crate::notifications::{EventKind, Notifier};
 use crate::nzb_fetch::{FetchError, NzbFetchCoalescer};
 use crate::preflight::{Orchestrator, Verdict};
@@ -46,6 +47,16 @@ pub struct AppForkContext {
     preflight: std::sync::RwLock<Option<Arc<Orchestrator>>>,
     /// Set right after the warden is built (the warden itself needs this context).
     warden: std::sync::RwLock<Option<Arc<infinidysk_forkapi::warden::Warden>>>,
+    /// The Arr probe registry the path middleware marks as arrived; set at boot, and a
+    /// harness without one simply records no probes.
+    arr_probes: std::sync::RwLock<Option<Arc<crate::arr::Probes>>>,
+    /// Metrics history for the SAB API's `server_stats` windows and `status` rates; set
+    /// at boot, and a harness without one reports no traffic instead of made-up zeroes.
+    metrics: std::sync::RwLock<Option<Arc<crate::metrics::Metrics>>>,
+    /// `mode=addurl`'s fetcher, built once on first use. Boot calls
+    /// [`Self::warm_nzb_fetcher`] so a broken TLS setup still fails at start, as it did
+    /// while the SAB module owned the fetcher.
+    fetcher: std::sync::OnceLock<Result<crate::fetch::Fetcher, String>>,
 }
 
 impl AppForkContext {
@@ -65,6 +76,9 @@ impl AppForkContext {
             notifier,
             preflight: std::sync::RwLock::new(None),
             warden: std::sync::RwLock::new(None),
+            arr_probes: std::sync::RwLock::new(None),
+            metrics: std::sync::RwLock::new(None),
+            fetcher: std::sync::OnceLock::new(),
         }
     }
 
@@ -78,6 +92,43 @@ impl AppForkContext {
 
     fn warden_handle(&self) -> Option<Arc<infinidysk_forkapi::warden::Warden>> {
         self.warden.read().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Wires the Arr probe registry the SAB routes mark (see field doc).
+    pub fn set_arr_probes(&self, probes: Arc<crate::arr::Probes>) {
+        *self
+            .arr_probes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(probes);
+    }
+
+    fn arr_probes_handle(&self) -> Option<Arc<crate::arr::Probes>> {
+        self.arr_probes.read().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Wires the metrics history the SAB API reports provider traffic from (see field doc).
+    pub fn set_metrics(&self, metrics: Arc<crate::metrics::Metrics>) {
+        *self
+            .metrics
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(metrics);
+    }
+
+    fn metrics_handle(&self) -> Option<Arc<crate::metrics::Metrics>> {
+        self.metrics.read().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Builds the `mode=addurl` fetcher now, so a broken TLS setup fails at boot rather
+    /// than on a download client's first URL grab. `Err` carries the reason.
+    pub fn warm_nzb_fetcher(&self) -> Result<(), String> {
+        self.fetcher().map(|_| ())
+    }
+
+    fn fetcher(&self) -> Result<&crate::fetch::Fetcher, String> {
+        self.fetcher
+            .get_or_init(|| crate::fetch::Fetcher::new().map_err(|error| format!("{error:#}")))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     /// Wires the preflight orchestrator once it exists (see field doc).
@@ -160,6 +211,42 @@ fn masked_indexers_json(s: &Settings) -> String {
         }
     }
     serde_json::to_string(&value).unwrap_or_default()
+}
+
+impl From<&Settings> for SabView {
+    /// The SAB API's settings snapshot, including the handoff paths derived from the
+    /// mount and the import strategy and the permissions reported to clients.
+    fn from(s: &Settings) -> Self {
+        let links_dir = format!("{}/completed-symlinks", s.mount.dir.trim_end_matches('/'));
+        Self {
+            api_key: s.sab.api_key.0.clone(),
+            unread_api_key: s.sab.unread_api_key.0.clone(),
+            categories: s.sab.categories().map(str::to_owned).collect(),
+            manual_category: s.sab.manual_category.clone(),
+            completed_dir: match s.imports.strategy {
+                ImportStrategy::Symlinks => links_dir.clone(),
+                ImportStrategy::Strm => s.imports.strm_dir.trim_end_matches('/').to_owned(),
+            },
+            links_dir,
+            permissions: s.imports.reported_permissions(),
+            indexers: s.indexers.clone(),
+            providers: s.providers.iter().map(SabProvider::from).collect(),
+        }
+    }
+}
+
+impl From<&Provider> for SabProvider {
+    fn from(p: &Provider) -> Self {
+        Self {
+            key: p.id.to_string(),
+            name: p.name.clone(),
+            hostname: p.hostname.clone(),
+            enabled: p.enabled,
+            priority: p.priority,
+            tls: p.tls,
+            max_connections: usize::from(p.max_connections),
+        }
+    }
 }
 
 impl ForkContext for AppForkContext {
@@ -556,5 +643,152 @@ impl ForkContext for AppForkContext {
             NotifyKind::WatchtowerGrabFailed => EventKind::WatchtowerGrabFailed,
         };
         self.notifier.emit(kind, message, item);
+    }
+
+    fn sab_view(&self) -> BoxFuture<'_, SabView> {
+        let config = Arc::clone(&self.config);
+        Box::pin(async move {
+            let store = config.read().await;
+            let view = SabView::from(store.settings());
+            drop(store);
+            view
+        })
+    }
+
+    fn sab_fetch_nzb<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<SabFetched, String>> {
+        Box::pin(async move {
+            // A broken fetcher is a known failure: one reason, no backtrace.
+            let fetcher = self.fetcher()?;
+            let policy = {
+                let store = self.config.read().await;
+                crate::fetch::Policy::from_settings(store.settings())
+            };
+            let fetched = fetcher.fetch(url, &policy).await?;
+            Ok(SabFetched {
+                names: fetched.names,
+                body: fetched.body,
+            })
+        })
+    }
+
+    fn sab_provider_days(
+        &self,
+        since_ms: i64,
+    ) -> BoxFuture<'_, Result<Vec<(String, i64, u64)>, SabStatsError>> {
+        let metrics = self.metrics_handle();
+        Box::pin(async move {
+            let Some(metrics) = metrics else {
+                return Ok(Vec::new());
+            };
+            metrics.provider_days(since_ms).await.map_err(|error| {
+                warn!(reason = %error, "SAB API request failed");
+                SabStatsError
+            })
+        })
+    }
+
+    fn sab_provider_rates(&self) -> HashMap<String, u64> {
+        self.metrics_handle()
+            .map_or_else(HashMap::new, |metrics| metrics.provider_rates())
+    }
+
+    fn recent_warnings(&self) -> Vec<SabWarning> {
+        self.notifier
+            .recent()
+            .into_iter()
+            .map(|event| SabWarning {
+                text: event.message,
+                severity: event.kind.severity(),
+                at_ms: event.timestamp_ms,
+            })
+            .collect()
+    }
+
+    fn clear_warnings(&self) {
+        self.notifier.clear_recent();
+    }
+
+    fn sab_probe(&self, extensions: &Extensions) -> Option<String> {
+        extensions
+            .get::<crate::arr::Probe>()
+            .map(|probe| probe.0.clone())
+    }
+
+    fn sab_probe_arrived(&self, nonce: &str) {
+        if let Some(probes) = self.arr_probes_handle() {
+            probes.arrived(nonce);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider(name: &str) -> Provider {
+        Provider {
+            id: uuid::Uuid::nil(),
+            name: name.to_owned(),
+            hostname: "news.example".to_owned(),
+            max_connections: 8,
+            ..Provider::default()
+        }
+    }
+
+    #[test]
+    fn the_sab_view_derives_the_categories_and_the_symlink_handoff_paths() {
+        let settings = Settings::default();
+        let view = SabView::from(&settings);
+        assert_eq!(view.links_dir, "/mnt/infinidysk/completed-symlinks");
+        assert_eq!(view.completed_dir, view.links_dir);
+        assert_eq!(view.manual_category, "uncategorized");
+        // The manual category comes first, with the configured ones behind it.
+        assert_eq!(
+            view.categories,
+            ["uncategorized", "audio", "software", "tv", "movies"]
+        );
+        // Neither an exact mode nor a umask: the process umask decides.
+        assert_eq!(view.permissions, "");
+    }
+
+    #[test]
+    fn the_sab_view_reports_the_strm_folder_and_the_configured_modes() {
+        let mut settings = Settings::default();
+        settings.imports.strategy = ImportStrategy::Strm;
+        settings.imports.strm_dir = "/data/strm/".to_owned();
+        let view = SabView::from(&settings);
+        assert_eq!(view.completed_dir, "/data/strm");
+        // The symlink mirror stays where jobs without a stored path landed.
+        assert_eq!(view.links_dir, "/mnt/infinidysk/completed-symlinks");
+        // An exact mode wins over the umask, as SABnzbd reports it.
+        settings.imports.handoff_permissions = Some("664".to_owned());
+        assert_eq!(SabView::from(&settings).permissions, "664");
+        settings.imports.handoff_permissions = None;
+        settings.imports.umask = Some("002".to_owned());
+        assert_eq!(SabView::from(&settings).permissions, "664");
+    }
+
+    #[test]
+    fn the_sab_view_trims_categories_and_carries_every_configured_provider() {
+        let mut settings = Settings::default();
+        settings.sab.categories = vec![" tv ".to_owned(), String::new()];
+        settings.providers = vec![provider("Eweka")];
+        let view = SabView::from(&settings);
+        assert_eq!(view.categories, ["uncategorized", "tv"]);
+        assert_eq!(view.providers.len(), 1);
+        let only = &view.providers[0];
+        assert_eq!(
+            (
+                only.key.as_str(),
+                only.name.as_str(),
+                only.hostname.as_str()
+            ),
+            (
+                "00000000-0000-0000-0000-000000000000",
+                "Eweka",
+                "news.example"
+            )
+        );
+        assert_eq!(only.max_connections, 8);
     }
 }

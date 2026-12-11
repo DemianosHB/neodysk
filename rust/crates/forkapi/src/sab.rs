@@ -2,6 +2,12 @@
 //!
 //! Parameters come from the query string, then the form body; empty values count as absent.
 //! Every response is JSON, whatever `output` asks for.
+//!
+//! Split out of the `infinidysk` binary crate (#394). The queue, the provider client and
+//! the search service are handles from the lower crates; the settings snapshot, the
+//! metrics history, the event ring, the NZB fetcher and the Arr-probe bookkeeping reach
+//! this module through the [`ForkContext`] seam, so routes, gates and response shapes
+//! stay byte-identical.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -23,18 +29,13 @@ use infinidysk_queue::import::Snapshot;
 use infinidysk_queue::{Queue, Submission, service};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::sync::RwLock;
 use uuid::Uuid;
 
-use crate::arr::{Probe, Probes};
-use crate::config::{ConfigStore, ImportStrategy, Sab as SabSettings, Settings};
-use crate::fetch::{Fetcher, Policy};
-use crate::metrics::Metrics;
-use crate::notifications::Notifier;
+use crate::{ForkContext, SabView};
 
 /// The SABnzbd version we answer as. `assets/api-docs/sab.json` states it too.
-pub(crate) const VERSION: &str = "4.5.1";
-pub(crate) const MAX_NZB: usize = infinidysk_queue::nzb::MAX_UPLOAD;
+pub const VERSION: &str = "4.5.1";
+pub const MAX_NZB: usize = infinidysk_queue::nzb::MAX_UPLOAD;
 const MAX_NAME: usize = 255;
 const HISTORY_CAP: usize = 10_000;
 const AUTH_WARN_EVERY_MS: i64 = 5 * 60 * 1000;
@@ -43,7 +44,7 @@ const DAY_MS: i64 = 86_400_000;
 const STATS_DAYS: i64 = 30;
 /// The modes answered, besides `config`, which is answered only with `name=speedlimit`.
 /// `assets/api-docs/sab.json` documents each one.
-pub(crate) const MODES: [&str; 14] = [
+pub const MODES: [&str; 14] = [
     "version",
     "get_config",
     "get_cats",
@@ -61,57 +62,43 @@ pub(crate) const MODES: [&str; 14] = [
 ];
 const FOLDER_GONE: &str = "Download folder no longer exists.";
 
+/// Shared state for the SAB routes: the lower-crate handles plus the [`ForkContext`] seam.
 pub struct Sab {
     pub queue: Arc<Queue>,
-    pub config: Arc<RwLock<ConfigStore>>,
-    /// Shared with the search routes: records indexer download hits on `addurl` and
-    /// attributes the grab to the indexer whose host serves the NZB URL (v1 behavior).
-    pub search: Arc<SearchService>,
-    /// Arr discovery probes our SAB calls answer.
-    pub probes: Arc<Probes>,
     /// Provider counters behind `server_stats` and the per-server part of `status`.
     client: Arc<Client>,
-    /// Provider traffic per UTC day and the current rate; none without the history.
-    metrics: Option<Arc<Metrics>>,
-    /// The recent events `warnings` reports, newest first.
-    warnings: Arc<Notifier>,
-    fetcher: Fetcher,
+    /// Shared with the search routes: records indexer download hits on `addurl` and
+    /// attributes the grab to the indexer whose host serves the NZB URL (v1 behavior).
+    search: Arc<SearchService>,
+    /// Settings, metrics history, the event ring and the NZB fetcher.
+    ctx: Arc<dyn ForkContext>,
     last_auth_warning: AtomicI64,
 }
 
-/// What the SAB API answers from.
+/// What the SAB API is built from.
 pub struct Parts {
     pub queue: Arc<Queue>,
-    pub config: Arc<RwLock<ConfigStore>>,
-    pub search: Arc<SearchService>,
     pub client: Arc<Client>,
-    /// The metrics history. Without it `server_stats` reports the counters it has and no
-    /// traffic for the windows, never made-up numbers.
-    pub metrics: Option<Arc<Metrics>>,
-    pub warnings: Arc<Notifier>,
+    pub search: Arc<SearchService>,
+    pub ctx: Arc<dyn ForkContext>,
 }
 
 impl Sab {
-    pub fn new(parts: Parts) -> Result<Self, reqwest::Error> {
+    #[must_use]
+    pub fn new(parts: Parts) -> Self {
         let Parts {
             queue,
-            config,
-            search,
             client,
-            metrics,
-            warnings,
+            search,
+            ctx,
         } = parts;
-        Ok(Self {
+        Self {
             queue,
-            config,
-            search,
             client,
-            metrics,
-            warnings,
-            probes: Arc::default(),
-            fetcher: Fetcher::new()?,
+            search,
+            ctx,
             last_auth_warning: AtomicI64::new(i64::MIN),
-        })
+        }
     }
 }
 
@@ -242,10 +229,10 @@ impl Params {
             .filter(|v| !v.is_empty())
     }
 
-    fn category(&self, settings: &SabSettings) -> Option<String> {
+    fn category(&self, view: &SabView) -> Option<String> {
         let cat = self.get("cat").or_else(|| self.get("category"))?;
         Some(if cat == "*" {
-            settings.manual_category.clone()
+            view.manual_category.clone()
         } else {
             cat.to_owned()
         })
@@ -276,35 +263,6 @@ impl Params {
     }
 }
 
-struct Ctx {
-    sab: SabSettings,
-    /// Where the current import strategy hands jobs off.
-    completed_dir: String,
-    /// `/completed-symlinks` in the mount, where jobs without a stored path were handed off.
-    links_dir: String,
-    /// SABnzbd's `misc.permissions`: the configured handoff chmod, else what the configured
-    /// umask leaves of a file, empty when the process umask decides.
-    permissions: String,
-}
-
-impl Ctx {
-    fn new(settings: &Settings) -> Self {
-        let links_dir = format!(
-            "{}/completed-symlinks",
-            settings.mount.dir.trim_end_matches('/')
-        );
-        Self {
-            sab: settings.sab.clone(),
-            completed_dir: match settings.imports.strategy {
-                ImportStrategy::Symlinks => links_dir.clone(),
-                ImportStrategy::Strm => settings.imports.strm_dir.trim_end_matches('/').to_owned(),
-            },
-            links_dir,
-            permissions: settings.imports.reported_permissions(),
-        }
-    }
-}
-
 async fn api(State(state): State<Arc<Sab>>, req: Request) -> Response {
     match handle(&state, req).await {
         Ok(body) => Json(body).into_response(),
@@ -318,9 +276,10 @@ async fn handle(state: &Sab, req: Request) -> Result<Value, Fail> {
         .get("x-api-key")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let probe = req.extensions().get::<Probe>().cloned();
+    // An Arr's probe call carries its nonce; it counts only once the call authorized.
+    let probe = state.ctx.sab_probe(req.extensions());
     let p = Params::read(req).await?;
-    let ctx = Ctx::new(state.config.read().await.settings());
+    let view = state.ctx.sab_view().await;
     let mode = p.get("mode").unwrap_or_default();
     let name = p.get("name").unwrap_or_default();
     let known = MODES.contains(&mode) || (mode, name) == ("config", "speedlimit");
@@ -328,45 +287,53 @@ async fn handle(state: &Sab, req: Request) -> Result<Value, Fail> {
         return Err(bad("Invalid mode"));
     }
     let key = header_key.as_deref().or_else(|| p.get("apikey"));
-    let unread_client = !ctx.sab.unread_api_key.0.is_empty()
-        && ctx.sab.unread_api_key != ctx.sab.api_key
-        && key.is_some_and(|k| same(k.as_bytes(), ctx.sab.unread_api_key.0.as_bytes()));
+    let unread_client = !view.unread_api_key.is_empty()
+        && view.unread_api_key != view.api_key
+        && key.is_some_and(|k| same(k.as_bytes(), view.unread_api_key.as_bytes()));
     if mode != "version" {
         if !(unread_client
             && (mode == "addurl" || (matches!(mode, "queue" | "history") && name.is_empty())))
         {
-            authorize(state, &ctx.sab, key, mode)?;
+            authorize(state, &view, key, mode)?;
         }
         // Arr discovery only counts a caller with the regular key.
-        if !unread_client && let Some(Probe(nonce)) = probe {
-            state.probes.arrived(&nonce);
+        if !unread_client && let Some(nonce) = probe {
+            state.ctx.sab_probe_arrived(&nonce);
         }
     }
     match (mode, name) {
         ("version", _) => Ok(json!({ "status": true, "error": null, "version": VERSION })),
-        ("get_config", _) => Ok(get_config(&ctx)),
+        ("get_config", _) => Ok(get_config(&view)),
         ("get_cats", _) => {
             let cats: Vec<&str> = std::iter::once("*")
-                .chain(ctx.sab.categories().filter(|c| *c != "*"))
+                .chain(
+                    view.categories
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|c| *c != "*"),
+                )
                 .collect();
             Ok(json!({ "categories": cats }))
         }
-        ("status" | "fullstatus", _) => Ok(json!({ "status": {
-            "completedir": ctx.completed_dir,
-            "paused": state.queue.is_paused(),
-            "speedlimit": "0",
-            "speedlimit_abs": "0",
-            "servers": servers(state).await,
-        }})),
-        ("server_stats", _) => server_stats(state).await,
+        ("status" | "fullstatus", _) => {
+            let servers = servers(state, &view).await;
+            Ok(json!({ "status": {
+                "completedir": view.completed_dir,
+                "paused": state.queue.is_paused(),
+                "speedlimit": "0",
+                "speedlimit_abs": "0",
+                "servers": servers,
+            }}))
+        }
+        ("server_stats", _) => server_stats(state, &view).await,
         ("warnings", name) => {
             if name == "clear" {
-                state.warnings.clear_recent();
+                state.ctx.clear_warnings();
             }
             Ok(warnings(state))
         }
-        ("addfile", _) => add_file(state, &ctx, p).await,
-        ("addurl", _) => add_url(state, &ctx, &p, unread_client).await,
+        ("addfile", _) => add_file(state, &view, p).await,
+        ("addurl", _) => add_url(state, &view, &p, unread_client).await,
         ("pause" | "resume", _) => {
             state
                 .queue
@@ -393,19 +360,17 @@ async fn handle(state: &Sab, req: Request) -> Result<Value, Fail> {
                 .collect();
             Ok(json!({ "status": true, "error": null, "nzo_ids": ids }))
         }
-        ("queue", _) => list_queue(state, &ctx, &p).await,
+        ("queue", _) => list_queue(state, &view, &p).await,
         ("history", "delete") => delete_history(state, &p).await,
         ("retry", _) => retry(state, &p).await,
-        _ => list_history(state, &ctx, &p).await,
+        _ => list_history(state, &view, &p).await,
     }
 }
 
-fn authorize(state: &Sab, sab: &SabSettings, given: Option<&str>, mode: &str) -> Result<(), Fail> {
+fn authorize(state: &Sab, view: &SabView, given: Option<&str>, mode: &str) -> Result<(), Fail> {
     let fail = match given {
         None => "API Key Required",
-        Some(key)
-            if !sab.api_key.0.is_empty() && same(key.as_bytes(), sab.api_key.0.as_bytes()) =>
-        {
+        Some(key) if !view.api_key.is_empty() && same(key.as_bytes(), view.api_key.as_bytes()) => {
             return Ok(());
         }
         Some(_) => "API Key Incorrect",
@@ -427,27 +392,30 @@ fn authorize(state: &Sab, sab: &SabSettings, given: Option<&str>, mode: &str) ->
     Err(Fail::Auth(fail))
 }
 
-pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
+/// Compares two secrets without an early exit, so a timing side channel cannot reveal a
+/// shared prefix.
+#[must_use]
+pub fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn get_config(ctx: &Ctx) -> Value {
+fn get_config(view: &SabView) -> Value {
     let mut categories = vec![json!({
         "name": "*", "order": 0, "pp": "3", "script": "None", "dir": "", "newzbin": "", "priority": 0,
     })];
-    categories.extend(ctx.sab.categories().map(|c| {
+    categories.extend(view.categories.iter().map(|c| {
         json!({
             "name": c, "order": 0, "pp": "", "script": "Default", "dir": c, "newzbin": "", "priority": -100,
         })
     }));
     json!({ "config": {
         "misc": {
-            "complete_dir": ctx.completed_dir,
+            "complete_dir": view.completed_dir,
             "pre_check": 0,
             "history_retention": "",
             "history_retention_option": "all",
             "history_retention_number": 1,
-            "permissions": ctx.permissions,
+            "permissions": view.permissions,
         },
         "categories": categories,
         "servers": [],
@@ -591,22 +559,17 @@ struct Configured {
 
 /// Every configured provider, enabled or not: SABnzbd lists disabled servers too, with
 /// `serveractive` false, and the history still knows their past traffic.
-async fn configured(state: &Sab) -> Vec<Configured> {
+async fn configured(state: &Sab, view: &SabView) -> Vec<Configured> {
     let mut live: HashMap<String, ProviderStats> = state
         .client
         .stats()
         .into_iter()
         .map(|provider| (provider.key.clone(), provider))
         .collect();
-    state
-        .config
-        .read()
-        .await
-        .settings()
-        .providers
+    view.providers
         .iter()
         .map(|provider| {
-            let key = provider.id.to_string();
+            let key = provider.key.clone();
             let now = live.remove(&key);
             let stored = if now.is_some() {
                 None
@@ -622,7 +585,7 @@ async fn configured(state: &Sab) -> Vec<Configured> {
                 enabled: provider.enabled,
                 priority: provider.priority,
                 tls: provider.tls,
-                max_connections: usize::from(provider.max_connections),
+                max_connections: provider.max_connections,
                 live: now,
                 stored,
                 key,
@@ -650,19 +613,21 @@ fn unique_name(taken: &mut HashSet<String>, name: &str, key: &str) -> String {
 
 /// SABnzbd's `server_stats`: per provider the bytes downloaded today, this week, in the
 /// last 30 days and since start, the days behind those windows, and the article counts.
-async fn server_stats(state: &Sab) -> Result<Value, Fail> {
+async fn server_stats(state: &Sab, view: &SabView) -> Result<Value, Fail> {
     let now = now_ms();
     let today = now - now.rem_euclid(DAY_MS);
     let since = today - (STATS_DAYS - 1) * DAY_MS;
-    let days = match &state.metrics {
-        Some(metrics) => days_by_provider(metrics.provider_days(since).await?, since, today),
-        None => HashMap::new(),
+    // The binary's metrics history logs its own reason; without it there is no window
+    // traffic to report, never zeroes it made up.
+    let days = match state.ctx.sab_provider_days(since).await {
+        Ok(rows) => days_by_provider(rows, since, today),
+        Err(_) => return Err(Fail::Internal),
     };
     let none = BTreeMap::new();
     let mut taken = HashSet::new();
     let mut servers = Map::new();
     let (mut day, mut week, mut month, mut total) = (0_u64, 0_u64, 0_u64, 0_u64);
-    for provider in configured(state).await {
+    for provider in configured(state, view).await {
         let workloads = provider
             .live
             .as_ref()
@@ -695,12 +660,9 @@ fn connection_counts(live: Option<&ProviderStats>, max_connections: usize) -> (u
 
 /// The `servers` array of SABnzbd's `status`: every configured provider with its
 /// connections, its current rate and why it last failed.
-async fn servers(state: &Sab) -> Vec<Value> {
-    let rates = state
-        .metrics
-        .as_ref()
-        .map_or_else(HashMap::new, |metrics| metrics.provider_rates());
-    configured(state)
+async fn servers(state: &Sab, view: &SabView) -> Vec<Value> {
+    let rates = state.ctx.sab_provider_rates();
+    configured(state, view)
         .await
         .into_iter()
         .map(|provider| {
@@ -732,14 +694,14 @@ async fn servers(state: &Sab) -> Vec<Value> {
 /// first, as `text`, `type` and the Unix second they happened.
 fn warnings(state: &Sab) -> Value {
     let warnings: Vec<Value> = state
-        .warnings
-        .recent()
+        .ctx
+        .recent_warnings()
         .into_iter()
         .map(|event| {
             json!({
-                "text": event.message,
-                "type": event.kind.severity(),
-                "time": event.timestamp_ms / 1000,
+                "text": event.text,
+                "type": event.severity,
+                "time": event.at_ms / 1000,
             })
         })
         .collect();
@@ -757,7 +719,7 @@ fn nzb_meta_name(body: &[u8]) -> Option<String> {
 }
 
 /// SABnzbd's NZB naming: trimmed, no `.gz` or `.bz2`, ending in `.nzb`, one path segment.
-pub(crate) fn nzb_file_name(raw: &str) -> Result<String, &'static str> {
+pub fn nzb_file_name(raw: &str) -> Result<String, &'static str> {
     let name = raw.trim();
     let name = [".gz", ".bz2"]
         .into_iter()
@@ -787,7 +749,7 @@ pub(crate) fn nzb_file_name(raw: &str) -> Result<String, &'static str> {
     Ok(name)
 }
 
-async fn add_file(state: &Sab, ctx: &Ctx, mut p: Params) -> Result<Value, Fail> {
+async fn add_file(state: &Sab, view: &SabView, mut p: Params) -> Result<Value, Fail> {
     let Some((form_name, raw)) = p.nzb.take() else {
         return Err(bad("Invalid nzbFile/name param"));
     };
@@ -799,7 +761,7 @@ async fn add_file(state: &Sab, ctx: &Ctx, mut p: Params) -> Result<Value, Fail> 
         return Err(bad("NZB filename could not be determined."));
     }
     let file_name = nzb_file_name(name).map_err(bad)?;
-    let (priority, post_processing, category) = options(ctx, &p)?;
+    let (priority, post_processing, category) = options(view, &p)?;
     let job = Submission {
         file_name: &file_name,
         category: &category,
@@ -851,21 +813,21 @@ fn nzo_ids(enqueued: &service::Enqueued) -> Vec<String> {
 /// when the fetch or the NZB fails; that job is in history as failed with the reason.
 /// `unread_client` marks a submission with the unread cleanup key, which records
 /// consent for unread cleanup.
-async fn add_url(state: &Sab, ctx: &Ctx, p: &Params, unread_client: bool) -> Result<Value, Fail> {
+async fn add_url(
+    state: &Sab,
+    view: &SabView,
+    p: &Params,
+    unread_client: bool,
+) -> Result<Value, Fail> {
     let Some(url) = p.get("name").map(str::trim) else {
         return Err(bad("Invalid URL"));
     };
-    let (priority, post_processing, category) = options(ctx, p)?;
+    let (priority, post_processing, category) = options(view, p)?;
     let given = p.get("nzbname").filter(|n| !n.trim().is_empty());
-    let (policy, indexers) = {
-        let store = state.config.read().await;
-        let settings = store.settings();
-        let out = (Policy::from_settings(settings), settings.indexers.clone());
-        drop(store);
-        out
-    };
     let given = given.map(nzb_file_name).transpose().map_err(bad)?;
-    let fetched = state.fetcher.fetch(url, &policy).await;
+    // The fetcher and its policy live in the binary; the reason it returns is fit for
+    // history and never carries the URL.
+    let fetched = state.ctx.sab_fetch_nzb(url).await;
     // An explicit `nzbname` wins; then the first name the response suggests that is
     // valid. An invalid suggestion is skipped, never an error. Otherwise the job is
     // named by time.
@@ -894,7 +856,10 @@ async fn add_url(state: &Sab, ctx: &Ctx, p: &Params, unread_client: bool) -> Res
     let file_name = nzb_file_name(&file_name).map_err(bad)?;
     // v1 `AddUrlRequest`: an NZB URL served by a configured indexer attributes the grab
     // to it (and counts a download hit), like the search-page "queue" action.
-    let indexer_name = indexers.match_enabled_by_host(url).map(|x| x.name.clone());
+    let indexer_name = view
+        .indexers
+        .match_enabled_by_host(url)
+        .map(|x| x.name.clone());
     if let Some(name) = &indexer_name {
         state
             .search
@@ -928,7 +893,7 @@ async fn add_url(state: &Sab, ctx: &Ctx, p: &Params, unread_client: bool) -> Res
 }
 
 /// `priority`, `pp` and `cat` of an add request.
-fn options(ctx: &Ctx, p: &Params) -> Result<(i16, i16, String), Fail> {
+fn options(view: &SabView, p: &Params) -> Result<(i16, i16, String), Fail> {
     // -2 adds the job paused.
     let priority = match p.get("priority") {
         None | Some("-100" | "0") => 0,
@@ -941,8 +906,8 @@ fn options(ctx: &Ctx, p: &Params) -> Result<(i16, i16, String), Fail> {
         Some(_) => return Err(bad("Invalid pp param")),
     };
     let category = p
-        .category(&ctx.sab)
-        .unwrap_or_else(|| ctx.sab.manual_category.clone());
+        .category(view)
+        .unwrap_or_else(|| view.manual_category.clone());
     Ok((priority, post_processing, category))
 }
 
@@ -989,10 +954,10 @@ fn page<T>(items: Vec<T>, start: usize, limit: Option<usize>) -> impl Iterator<I
 }
 
 // The queue honors `sort`/`dir` (name, size, age); history stays newest-first. (#95)
-async fn list_queue(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
+async fn list_queue(state: &Sab, view: &SabView, p: &Params) -> Result<Value, Fail> {
     let start = p.start()?;
     let limit = p.limit("limit", "Invalid limit parameter")?;
-    let category = p.category(&ctx.sab);
+    let category = p.category(view);
     let search = p.search();
     let wanted = p.get("status").map(str::to_ascii_lowercase);
     let active = state.queue.active();
@@ -1162,7 +1127,7 @@ fn reported(entry: &HistoryEntry, dir: Option<&String>) -> (&'static str, String
     }
 }
 
-async fn list_history(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail> {
+async fn list_history(state: &Sab, view: &SabView, p: &Params) -> Result<Value, Fail> {
     let start = p.start()?;
     // Like `limit`-ignoring SABnzbd setups: download clients ask for a short page and then
     // miss older jobs they still track, so only the explicit `pageSize` limits.
@@ -1224,7 +1189,7 @@ async fn list_history(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail>
                 "history": { "slots": [], "noofslots": 0 } }));
         }
     };
-    let category = p.category(&ctx.sab);
+    let category = p.category(view);
     let search = p.search();
 
     let (rows, total) = state
@@ -1250,7 +1215,7 @@ async fn list_history(state: &Sab, ctx: &Ctx, p: &Params) -> Result<Value, Fail>
                 h.storage.clone().unwrap_or_else(|| {
                     format!(
                         "{}{}",
-                        ctx.links_dir,
+                        view.links_dir,
                         d.strip_prefix("/content").unwrap_or(&d)
                     )
                 })
@@ -1394,19 +1359,41 @@ mod tests {
         assert!(jobs.iter().map(|j| j.job_name.as_str()).eq(["b", "a"]));
     }
 
+    /// A settings snapshot as the binary hands it over.
+    fn view() -> SabView {
+        SabView {
+            api_key: "key".to_owned(),
+            unread_api_key: String::new(),
+            categories: ["uncategorized".to_owned(), "tv".to_owned()].into(),
+            manual_category: "uncategorized".to_owned(),
+            completed_dir: "/mnt/x/completed-symlinks".to_owned(),
+            links_dir: "/mnt/x/completed-symlinks".to_owned(),
+            permissions: String::new(),
+            indexers: infinidysk_indexer::models::IndexerConfig::default(),
+            providers: Vec::new(),
+        }
+    }
+
     #[test]
-    fn get_config_reports_misc_permissions_like_sabnzbd() {
-        let mut settings = Settings::default();
-        let ctx = Ctx::new(&settings);
-        assert_eq!(get_config(&ctx)["config"]["misc"]["permissions"], "");
-        settings.imports.handoff_permissions = Some("664".to_owned());
-        let ctx = Ctx::new(&settings);
-        assert_eq!(get_config(&ctx)["config"]["misc"]["permissions"], "664");
-        // A configured umask lands the files on its own mode, which clients read here.
-        settings.imports.handoff_permissions = None;
-        settings.imports.umask = Some("002".to_owned());
-        let ctx = Ctx::new(&settings);
-        assert_eq!(get_config(&ctx)["config"]["misc"]["permissions"], "664");
+    fn get_config_reports_the_categories_and_the_reported_permissions() {
+        let mut view = view();
+        let body = get_config(&view);
+        assert_eq!(
+            body["config"]["misc"]["complete_dir"],
+            "/mnt/x/completed-symlinks"
+        );
+        assert_eq!(body["config"]["misc"]["permissions"], "");
+        let categories = body["config"]["categories"].as_array().unwrap();
+        assert_eq!(categories[0]["name"], "*");
+        let names: Vec<&str> = categories
+            .iter()
+            .skip(1)
+            .filter_map(|c| c["name"].as_str())
+            .collect();
+        assert_eq!(names, ["uncategorized", "tv"]);
+        // The permissions snapshot the binary reports goes out verbatim.
+        view.permissions = "664".to_owned();
+        assert_eq!(get_config(&view)["config"]["misc"]["permissions"], "664");
     }
 
     /// One provider that fetched `bytes` and had `retrieved` of `tried` articles hit.

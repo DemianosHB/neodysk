@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Multipart, State};
 use infinidysk_core::media;
+use infinidysk_forkapi::sab;
 use infinidysk_queue::import::{
     Access, ArchiveSet, ArchiveType, Encrypted, Failure, FailureKind, Inspection, NameSource, Step,
 };
@@ -15,7 +16,6 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::{Admin, ApiError, Fail};
-use crate::sab;
 
 /// One NZB to inspect.
 #[derive(ToSchema)]

@@ -51,8 +51,8 @@ use crate::provider_test;
 use crate::quota;
 use crate::recommendations;
 use crate::release_notes;
-use crate::sab;
 use crate::upgrade;
+use infinidysk_forkapi::sab;
 
 mod docs;
 mod inspect;
@@ -981,10 +981,10 @@ async fn post_queue(
         return Err(Fail::Bad("no NZB file was sent".to_owned()));
     };
     let file_name = sab::nzb_file_name(&name).map_err(|e| Fail::Bad(e.to_owned()))?;
-    let sab = admin.config.read().await.settings().sab.clone();
+    let sab_settings = admin.config.read().await.settings().sab.clone();
     let category = match category.filter(|c| !c.is_empty()) {
-        None => sab.manual_category,
-        Some(c) if sab.categories().any(|known| known == c) => c,
+        None => sab_settings.manual_category,
+        Some(c) if sab_settings.categories().any(|known| known == c) => c,
         Some(c) => return Err(Fail::Bad(format!("unknown category {c:?}"))),
     };
     let job = Submission {
