@@ -827,15 +827,6 @@ async fn add_url(
     // The fetcher, its policy and the indexer attribution live in the binary and come from
     // one settings read; its reason is fit for history and never carries the URL.
     let fetched = state.ctx.sab_fetch_nzb(url).await;
-    // v1 `AddUrlRequest`: an NZB URL served by a configured indexer attributes the grab
-    // to it (and counts a download hit), like the search-page "queue" action.
-    if let Some(name) = &fetched.indexer {
-        state
-            .search
-            .hit_tracker()
-            .record(name, HitType::Download, jiff::Timestamp::now())
-            .await;
-    }
     // An explicit `nzbname` wins; then the first name the response suggests that is
     // valid. An invalid suggestion is skipped, never an error. Otherwise the job is
     // named by time.
@@ -862,6 +853,16 @@ async fn add_url(
         },
     };
     let file_name = nzb_file_name(&file_name).map_err(bad)?;
+    // v1 `AddUrlRequest`: an NZB URL served by a configured indexer attributes the grab
+    // to it (and counts a download hit), like the search-page "queue" action. Recorded
+    // only once the request survived the name check, so a refused submission is not a hit.
+    if let Some(name) = &fetched.indexer {
+        state
+            .search
+            .hit_tracker()
+            .record(name, HitType::Download, jiff::Timestamp::now())
+            .await;
+    }
     let job = Submission {
         file_name: &file_name,
         category: &category,
