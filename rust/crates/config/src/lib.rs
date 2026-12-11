@@ -95,6 +95,7 @@ fn bare_host(entry: &str) -> Option<String> {
 const CHECK_PERCENT: RangeInclusive<u8> = 5..=100;
 const QUEUE_CONCURRENCY: RangeInclusive<u8> = 1..=10;
 const NZB_RETENTION_DAYS: RangeInclusive<u32> = 0..=3650;
+const HISTORY_RETENTION_DAYS: RangeInclusive<u32> = 1..=3650;
 const READ_AHEAD_MB: RangeInclusive<u32> = 1..=16_000;
 const MEMORY_CACHE_MB: RangeInclusive<u32> = 16..=65_536;
 const META_CACHE_MB: RangeInclusive<u32> = 16..=65_536;
@@ -878,6 +879,8 @@ pub struct Queue {
     pub extra_blocklist: Vec<String>,
     /// Days an NZB is kept after nothing uses it anymore; 0 deletes it at once.
     pub nzb_retention_days: u32,
+    /// Days a finished history entry is kept; `None` keeps the history forever.
+    pub history_retention_days: Option<u32>,
 }
 
 impl Default for Queue {
@@ -886,6 +889,7 @@ impl Default for Queue {
             concurrency: 2,
             extra_blocklist: Vec::new(),
             nzb_retention_days: 30,
+            history_retention_days: Some(30),
         }
     }
 }
@@ -1900,6 +1904,14 @@ impl Settings {
             &NZB_RETENTION_DAYS,
             d.queue.nzb_retention_days,
         );
+        // `None` (keep forever) has no range; only a bounded value can be out of it.
+        if let Some(days) = self.queue.history_retention_days
+            && !HISTORY_RETENTION_DAYS.contains(&days)
+        {
+            let default = format!("{:?}", d.queue.history_retention_days);
+            reset_warning("queue.history_retention_days", &days, &default);
+            self.queue.history_retention_days = d.queue.history_retention_days;
+        }
         reset(
             "repair.readahead_window_seconds",
             &mut self.repair.readahead_window_seconds,
@@ -2074,6 +2086,14 @@ impl Settings {
             self.queue.nzb_retention_days,
             &NZB_RETENTION_DAYS,
         )?;
+        if let Some(days) = self.queue.history_retention_days {
+            check(
+                "queue.history_retention_days",
+                "History retention days",
+                days,
+                &HISTORY_RETENTION_DAYS,
+            )?;
+        }
         self.queue.extra_blocklist = self
             .queue
             .extra_blocklist

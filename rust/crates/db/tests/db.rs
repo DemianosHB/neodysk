@@ -1079,6 +1079,24 @@ async fn exercise(db: &Db) {
         db.item(out.id).await.expect("query").is_some(),
         "pruning keeps downloads"
     );
+    // History retention is a setting now: days, or `None` to keep history forever.
+    assert_eq!(
+        db.history_retention_ms(),
+        Some(30 * 24 * 60 * 60 * 1000),
+        "30 days by default"
+    );
+    db.set_history_retention_days(Some(7));
+    assert_eq!(
+        db.history_retention_ms(),
+        Some(7 * 24 * 60 * 60 * 1000),
+        "a configured window"
+    );
+    db.set_history_retention_days(None);
+    assert_eq!(
+        db.history_retention_ms(),
+        None,
+        "None keeps history forever"
+    );
     db.delete_item(ep.id).await.expect("delete");
     assert_eq!(
         db.item(out.id).await.expect("query"),

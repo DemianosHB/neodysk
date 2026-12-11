@@ -127,6 +127,12 @@ Experimental features are toggled in **Settings → System → Experiments** and
 
 **Releasing unused memory when idle** is no longer an experiment: on Linux the process returns unused heap pages to the OS once it has been idle for two minutes and the allocator overhead above its live allocations exceeds 64 MB, at most once every ten minutes. It keeps the segment cache and the metadata cache and logs the observed drop in MB; the history is in the support pack (see [Troubleshooting](Troubleshooting#memory)).
 
+## Download history
+
+Finished downloads keep a history entry (the **History** page, the Arr download-client answers and the SAB history). **Keep history (days)** in *Settings → Platform → Imports* (`queue.history_retention_days`, 1 to 3650) sets how long an entry stays after its download finished; the default of 30 days matches earlier releases. Turning on **Keep history forever** stores `null` and keeps every entry, which is what a backlog you want to look at weeks later needs — the table then keeps growing.
+
+Only the entry goes: the download files, the files the unlinked-file cleanup records and the handed-off pointers stay, so the "Files reported missing or damaged" and library sweeps keep working with pruned history. A shorter window applies at once when you save; the daily cleanup does the pruning in batches of 500 rows. NZB retention (`queue.nzb_retention_days`) is a separate setting: it decides how long the NZB of a job nothing references anymore is kept.
+
 ## Database
 
 SQLite by default, PostgreSQL supported; the UI can move an existing SQLite install to PostgreSQL.

@@ -575,6 +575,39 @@ fn the_retired_idle_trim_experiment_no_longer_loads() {
 }
 
 #[test]
+fn history_retention_takes_days_or_forever_and_rejects_zero() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.blocking_lock();
+
+    let mut settings = Settings::default();
+    assert_eq!(
+        settings.queue.history_retention_days,
+        Some(30),
+        "30 days by default"
+    );
+    for days in [1, 30, 3650] {
+        settings.queue.history_retention_days = Some(days);
+        settings.validate().expect("a day window is valid");
+    }
+    settings.queue.history_retention_days = None;
+    settings.validate().expect("keeping history is valid");
+
+    // 0 already means "delete at once" for NZB retention, so it is not a history window.
+    settings.queue.history_retention_days = Some(0);
+    let error = settings.validate().expect_err("0 is not a window");
+    assert_eq!(error.path(), Some("queue.history_retention_days"));
+    settings.queue.history_retention_days = Some(3651);
+    let error = settings.validate().expect_err("beyond ten years");
+    assert_eq!(error.path(), Some("queue.history_retention_days"));
+
+    // A null survives a round trip, and a document without the key keeps the default.
+    let saved = serde_json::to_vec(&settings).expect("save");
+    let reloaded: Settings = serde_json::from_slice(&saved).expect("reload");
+    assert_eq!(reloaded.queue.history_retention_days, Some(3651));
+    let old: Settings = serde_json::from_str("{}").expect("old settings");
+    assert_eq!(old.queue.history_retention_days, Some(30));
+}
+
+#[test]
 fn retired_experiments_are_dropped_on_load() {
     let _proxy_publish = PROXY_PUBLISH_LOCK.blocking_lock();
 

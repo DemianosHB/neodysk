@@ -422,6 +422,7 @@ pub async fn serve(
     queue.restore().await.context("loading the queue pause")?;
     queue.set_concurrency(settings.queue.concurrency.into());
     db.set_nzb_retention_days(settings.queue.nzb_retention_days);
+    db.set_history_retention_days(settings.queue.history_retention_days);
     let cleanup = Arc::new(Notify::new());
     set_rules(&queue, &settings);
     // Subscribed before anything is added, so the first forget covers it.
@@ -1354,6 +1355,10 @@ impl Live {
             .queue
             .db()
             .set_nzb_retention_days(settings.queue.nzb_retention_days);
+        self.dav
+            .queue
+            .db()
+            .set_history_retention_days(settings.queue.history_retention_days);
         self.cleanup.notify_one();
         set_rules(&self.dav.queue, settings);
         self.dav.queue.set_strm_probe(strm_probe(settings));

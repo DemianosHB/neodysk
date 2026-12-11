@@ -297,6 +297,8 @@ pub struct Db {
     listings: broadcast::Sender<ListingChange>,
     /// See [`Db::set_nzb_retention_days`].
     nzb_retention_ms: Arc<AtomicI64>,
+    /// See [`Db::set_history_retention_days`]; `i64::MAX` keeps history forever.
+    history_retention_ms: Arc<AtomicI64>,
     /// See [`Db::write_permit`].
     writes: Arc<RwLock<()>>,
     /// Serializes the replacement cap within this process; one process owns the
@@ -1789,6 +1791,7 @@ impl Db {
             changes: broadcast::channel(CHANGES).0,
             listings: broadcast::channel(LISTING_EVENTS).0,
             nzb_retention_ms: Arc::new(AtomicI64::new(30 * DAY_MS)),
+            history_retention_ms: Arc::new(AtomicI64::new(30 * DAY_MS)),
             writes: Arc::default(),
             replacements: Arc::default(),
             announcing: Arc::default(),
@@ -1869,6 +1872,23 @@ impl Db {
     pub fn set_nzb_retention_days(&self, days: u32) {
         self.nzb_retention_ms
             .store(i64::from(days) * DAY_MS, Ordering::Relaxed);
+    }
+
+    /// How long a finished history entry is kept (default 30 days); `None` keeps history
+    /// forever. The daily cleanup prunes finished jobs older than this.
+    pub fn set_history_retention_days(&self, days: Option<u32>) {
+        let ms = days.map_or(i64::MAX, |days| i64::from(days) * DAY_MS);
+        self.history_retention_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// How long a finished history entry is kept, `None` when history is kept forever.
+    /// See [`Db::set_history_retention_days`].
+    #[must_use]
+    pub fn history_retention_ms(&self) -> Option<i64> {
+        match self.history_retention_ms.load(Ordering::Relaxed) {
+            i64::MAX => None,
+            ms => Some(ms),
+        }
     }
 
     /// Deletes NZBs unreferenced longer than the retention window, in bounded batches.

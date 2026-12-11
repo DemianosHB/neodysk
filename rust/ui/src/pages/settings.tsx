@@ -1292,6 +1292,46 @@ export function Settings() {
                       onChange={(e) => patch("queue", { nzb_retention_days: Number(e.target.value) })}
                     />
                   </Field>
+                  <Field
+                    id="queue-history-retention"
+                    layout="row"
+                    label={label(t("settings.imports.history_retention"), "queue.history_retention_days", {
+                      about: t("settings.imports.history_retention_about"),
+                      text: t("settings.imports.history_retention_tip"),
+                    })}
+                    hint={t("settings.imports.history_retention_hint")}
+                    error={fieldError("queue.history_retention_days")}
+                  >
+                    <Input
+                      id="queue-history-retention"
+                      type="number"
+                      className="w-28"
+                      min={1}
+                      max={3650}
+                      required
+                      disabled={
+                        locked("queue.history_retention_days") ||
+                        draft.queue.history_retention_days == null
+                      }
+                      value={draft.queue.history_retention_days ?? 30}
+                      onChange={(e) =>
+                        patch("queue", { history_retention_days: Number(e.target.value) })
+                      }
+                    />
+                  </Field>
+                  <Toggle
+                    id="queue-history-forever"
+                    label={label(t("settings.imports.history_forever"), "queue.history_retention_days", {
+                      about: t("settings.imports.history_forever_about"),
+                      text: t("settings.imports.history_forever_tip"),
+                    })}
+                    hint={t("settings.imports.history_forever_hint")}
+                    checked={draft.queue.history_retention_days == null}
+                    disabled={locked("queue.history_retention_days")}
+                    onChange={(checked) =>
+                      patch("queue", { history_retention_days: checked ? null : 30 })
+                    }
+                  />
                 </SettingsPanel>
                 <SettingsPanel title={t("settings.imports.arr_queue")}>
                   <Toggle
