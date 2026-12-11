@@ -100,6 +100,10 @@ impl EventKind {
     }
 }
 
+/// The `client-delete` experiment name: the settings list it, and the remover the binary
+/// installs checks it.
+pub const CLIENT_DELETE_EXPERIMENT: &str = "client-delete";
+
 /// v1 `preflight.*` — background verification of search candidates (Phase 3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]

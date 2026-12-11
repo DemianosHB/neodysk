@@ -504,7 +504,7 @@ pub const EXPERIMENTS: [Experiment; 4] = [
         description: "Articles of 2.1 MB or more count as a full connection's pipeline, so a deep pipeline cannot stack them on one connection. Matters most with a high pipeline depth.",
     },
     Experiment {
-        name: crate::client_delete::EXPERIMENT,
+        name: infinidysk_settings::CLIENT_DELETE_EXPERIMENT,
         title: "Delete downloads from file managers",
         description: "Lets WebDAV and FUSE mount clients delete folders and files of downloads in categories no Arr uses. Deletes are permanent. Downloads an Arr imported, Arr categories and files being played cannot be deleted.",
     },

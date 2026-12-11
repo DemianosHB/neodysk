@@ -13,6 +13,7 @@ pub mod redact;
 pub mod repair;
 pub mod subs;
 pub mod trace;
+pub mod url;
 pub mod wait;
 
 use std::fmt;

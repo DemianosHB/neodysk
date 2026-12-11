@@ -11,7 +11,9 @@ use tokio::sync::RwLock;
 use crate::arr::Discovery;
 use crate::config::ConfigStore;
 
-pub const EXPERIMENT: &str = "client-delete";
+/// The `client-delete` fork experiment; the name lives in `infinidysk-settings` because the
+/// settings list it.
+pub use infinidysk_settings::CLIENT_DELETE_EXPERIMENT as EXPERIMENT;
 
 pub struct Parts {
     pub db: Db,
