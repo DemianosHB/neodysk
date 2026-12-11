@@ -9,10 +9,10 @@ use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
+use infinidysk_config::modes::{DIR_MODE, FILE_MODE};
 use infinidysk_core::ItemId;
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat, readlinkat, renameat};
-use nix::libc::mode_t;
 use nix::sys::stat::{FileStat, Mode, SFlag, fchmod, fstat, fstatat, mkdirat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, fchownat, fsync, symlinkat, unlinkat};
 
@@ -20,60 +20,8 @@ const DIR: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
     .union(OFlag::O_CLOEXEC);
 
-/// The mode a written file asks for, before the process umask and any chmod.
-const FILE_MODE: mode_t = 0o666;
-/// The mode a folder made for a written file asks for.
-const DIR_MODE: mode_t = 0o777;
-
-/// What a write chmods what it creates to: 1.x let the process umask decide, which is
-/// what an unconfigured [`Modes`] still does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Modes {
-    /// One exact mode for the file and every folder made for it.
-    exact: Option<Mode>,
-    /// Permission bits removed from the `0666` file and `0777` folder modes.
-    mask: Option<Mode>,
-}
-
-impl Modes {
-    /// The file and every folder made for it are chmodded to exactly `mode`.
-    #[must_use]
-    pub const fn exact(mode: Mode) -> Self {
-        Self {
-            exact: Some(mode),
-            mask: None,
-        }
-    }
-
-    /// `mask` is removed from the `0666` file and `0777` folder modes, whatever the process
-    /// umask leaves.
-    #[must_use]
-    pub const fn masked_by(mask: Mode) -> Self {
-        Self {
-            exact: None,
-            mask: Some(mask),
-        }
-    }
-
-    /// The mode to chmod a written file to; `None` keeps what the process umask left.
-    #[must_use]
-    pub fn file(self) -> Option<Mode> {
-        self.exact
-            .or_else(|| self.mask.map(|mask| without(FILE_MODE, mask)))
-    }
-
-    /// The mode to chmod a folder made for a written file to.
-    #[must_use]
-    pub fn dir(self) -> Option<Mode> {
-        self.exact
-            .or_else(|| self.mask.map(|mask| without(DIR_MODE, mask)))
-    }
-}
-
-/// `mode` without the permission bits `mask` holds.
-fn without(mode: mode_t, mask: Mode) -> Mode {
-    Mode::from_bits_truncate(mode & !mask.bits())
-}
+/// The modes a write applies; they are settings-derived and live with the settings crate.
+pub use infinidysk_config::Modes;
 
 /// What is at a path, as found without following a symlink there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

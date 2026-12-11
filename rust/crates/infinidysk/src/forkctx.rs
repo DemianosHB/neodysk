@@ -164,18 +164,18 @@ impl From<VerdictDto> for Verdict {
     }
 }
 
-impl From<ProwlarrSyncStatus> for SyncStatus {
-    fn from(s: ProwlarrSyncStatus) -> Self {
-        Self {
-            last_attempt_at: s.last_attempt_at,
-            last_success_at: s.last_success_at,
-            last_error: s.last_error,
-            remote_indexer_count: s.remote_indexer_count,
-            added: s.added,
-            updated: s.updated,
-            removed: s.removed,
-            skipped: s.skipped,
-        }
+/// `ProwlarrSyncStatus` as the seam's [`SyncStatus`]; the two types live in different crates
+/// now, so this is a function, not a `From` impl (the orphan rule).
+fn sync_status(s: &ProwlarrSyncStatus) -> SyncStatus {
+    SyncStatus {
+        last_attempt_at: s.last_attempt_at,
+        last_success_at: s.last_success_at,
+        last_error: s.last_error.clone(),
+        remote_indexer_count: s.remote_indexer_count,
+        added: s.added,
+        updated: s.updated,
+        removed: s.removed,
+        skipped: s.skipped,
     }
 }
 
@@ -191,7 +191,7 @@ fn snapshot_from_store(store: &ConfigStore) -> ProwlarrSnapshot {
             .prowlarr
             .sync_status
             .clone()
-            .map_or_else(SyncStatus::default, SyncStatus::from),
+            .map_or_else(SyncStatus::default, |status| sync_status(&status)),
         indexers_env_managed: store.env_managed(INDEXERS_INSTANCES),
         profiles_env_managed: store.env_managed(PROFILES_INSTANCES),
     }
@@ -213,38 +213,36 @@ fn masked_indexers_json(s: &Settings) -> String {
     serde_json::to_string(&value).unwrap_or_default()
 }
 
-impl From<&Settings> for SabView {
-    /// The SAB API's settings snapshot, including the handoff paths derived from the
-    /// mount and the import strategy and the permissions reported to clients.
-    fn from(s: &Settings) -> Self {
-        let links_dir = format!("{}/completed-symlinks", s.mount.dir.trim_end_matches('/'));
-        Self {
-            api_key: s.sab.api_key.0.clone(),
-            unread_api_key: s.sab.unread_api_key.0.clone(),
-            categories: s.sab.categories().map(str::to_owned).collect(),
-            manual_category: s.sab.manual_category.clone(),
-            completed_dir: match s.imports.strategy {
-                ImportStrategy::Symlinks => links_dir.clone(),
-                ImportStrategy::Strm => s.imports.strm_dir.trim_end_matches('/').to_owned(),
-            },
-            links_dir,
-            permissions: s.imports.reported_permissions(),
-            providers: s.providers.iter().map(SabProvider::from).collect(),
-        }
+/// The SAB API's settings snapshot, including the handoff paths derived from the mount and
+/// the import strategy and the permissions reported to clients. A function, not a `From`
+/// impl: `Settings` and `SabView` now live in different crates (the orphan rule).
+fn view_of(s: &Settings) -> SabView {
+    let links_dir = format!("{}/completed-symlinks", s.mount.dir.trim_end_matches('/'));
+    SabView {
+        api_key: s.sab.api_key.0.clone(),
+        unread_api_key: s.sab.unread_api_key.0.clone(),
+        categories: s.sab.categories().map(str::to_owned).collect(),
+        manual_category: s.sab.manual_category.clone(),
+        completed_dir: match s.imports.strategy {
+            ImportStrategy::Symlinks => links_dir.clone(),
+            ImportStrategy::Strm => s.imports.strm_dir.trim_end_matches('/').to_owned(),
+        },
+        links_dir,
+        permissions: s.imports.reported_permissions(),
+        providers: s.providers.iter().map(sab_provider).collect(),
     }
 }
 
-impl From<&Provider> for SabProvider {
-    fn from(p: &Provider) -> Self {
-        Self {
-            key: p.id.to_string(),
-            name: p.name.clone(),
-            hostname: p.hostname.clone(),
-            enabled: p.enabled,
-            priority: p.priority,
-            tls: p.tls,
-            max_connections: usize::from(p.max_connections),
-        }
+/// One configured provider as the SAB view lists it; a function for the same reason.
+fn sab_provider(p: &Provider) -> SabProvider {
+    SabProvider {
+        key: p.id.to_string(),
+        name: p.name.clone(),
+        hostname: p.hostname.clone(),
+        enabled: p.enabled,
+        priority: p.priority,
+        tls: p.tls,
+        max_connections: usize::from(p.max_connections),
     }
 }
 
@@ -648,7 +646,7 @@ impl ForkContext for AppForkContext {
         let config = Arc::clone(&self.config);
         Box::pin(async move {
             let store = config.read().await;
-            let view = SabView::from(store.settings());
+            let view = view_of(store.settings());
             drop(store);
             view
         })
@@ -751,7 +749,7 @@ mod tests {
     #[test]
     fn the_sab_view_derives_the_categories_and_the_symlink_handoff_paths() {
         let settings = Settings::default();
-        let view = SabView::from(&settings);
+        let view = view_of(&settings);
         assert_eq!(view.links_dir, "/mnt/infinidysk/completed-symlinks");
         assert_eq!(view.completed_dir, view.links_dir);
         assert_eq!(view.manual_category, "uncategorized");
@@ -769,16 +767,16 @@ mod tests {
         let mut settings = Settings::default();
         settings.imports.strategy = ImportStrategy::Strm;
         settings.imports.strm_dir = "/data/strm/".to_owned();
-        let view = SabView::from(&settings);
+        let view = view_of(&settings);
         assert_eq!(view.completed_dir, "/data/strm");
         // The symlink mirror stays where jobs without a stored path landed.
         assert_eq!(view.links_dir, "/mnt/infinidysk/completed-symlinks");
         // An exact mode wins over the umask, as SABnzbd reports it.
         settings.imports.handoff_permissions = Some("664".to_owned());
-        assert_eq!(SabView::from(&settings).permissions, "664");
+        assert_eq!(view_of(&settings).permissions, "664");
         settings.imports.handoff_permissions = None;
         settings.imports.umask = Some("002".to_owned());
-        assert_eq!(SabView::from(&settings).permissions, "664");
+        assert_eq!(view_of(&settings).permissions, "664");
     }
 
     #[test]
@@ -786,7 +784,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.sab.categories = vec![" tv ".to_owned(), String::new()];
         settings.providers = vec![provider("Eweka")];
-        let view = SabView::from(&settings);
+        let view = view_of(&settings);
         assert_eq!(view.categories, ["uncategorized", "tv"]);
         assert_eq!(view.providers.len(), 1);
         let only = &view.providers[0];

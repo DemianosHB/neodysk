@@ -1569,6 +1569,7 @@ dependencies = [
  "infinidysk-allocator",
  "infinidysk-archive",
  "infinidysk-arr",
+ "infinidysk-config",
  "infinidysk-core",
  "infinidysk-db",
  "infinidysk-forkapi",
@@ -1669,6 +1670,30 @@ dependencies = [
  "tokio-util",
  "tower",
  "unrar-rs",
+]
+
+[[package]]
+name = "infinidysk-config"
+version = "0.0.0"
+dependencies = [
+ "infinidysk-core",
+ "infinidysk-db",
+ "infinidysk-indexer",
+ "infinidysk-nntp",
+ "infinidysk-proxy",
+ "infinidysk-search",
+ "infinidysk-settings",
+ "infinidysk-stream",
+ "infinidysk-webdav",
+ "nix",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "utoipa",
+ "uuid",
 ]
 
 [[package]]

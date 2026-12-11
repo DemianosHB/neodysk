@@ -1,6 +1,7 @@
 //! The product server: config, auth, the admin API, WebDAV/FUSE wiring and the embedded
 //! UI. The v1-fork routers (SABnzbd API, search, play, watchtower, …) live in
-//! `infinidysk_forkapi` and reach this crate's internals through `forkctx`.
+//! `infinidysk_forkapi` and reach this crate's internals through `forkctx`; the settings
+//! store lives in `infinidysk_config` and is re-exported here as `config`.
 
 pub mod admin;
 pub mod app;
@@ -9,7 +10,7 @@ pub mod auth;
 mod backup;
 mod cleanup;
 mod client_delete;
-pub mod config;
+pub use infinidysk_config as config;
 mod confined;
 pub mod database;
 mod fetch;
