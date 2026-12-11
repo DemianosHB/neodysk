@@ -20,11 +20,11 @@ pub struct Part {
 /// Every NZB `raw` carries, in the order the upload lists them: the upload itself when that
 /// is one NZB (plain, gzip or bzip2), else one part per `.nzb` member of a ZIP, RAR or 7z
 /// archive, named after that member. The parts together stay within [`MAX_NZB`], and so do
-/// the folder decodes together (for a solid RAR, the members decoded ahead of the last NZB
-/// count too), so an archive that is small on the wire cannot expand into unbounded memory or
-/// an unbounded queue. A decode is charged to its own budget and not to the parts' one, so a
-/// member is never counted twice. A member that is itself an archive is not opened: nesting is
-/// out of scope.
+/// the decodes together — the ZIP members' inflates, the 7z folder decodes, and for a solid
+/// RAR the members decoded ahead of the last NZB — so an archive that is small on the wire
+/// cannot expand into unbounded memory or an unbounded queue. A decode is charged to its own
+/// budget and not to the parts' one, so a member is never counted twice. A member that is
+/// itself an archive is not opened: nesting is out of scope.
 pub fn expand(raw: &[u8]) -> Result<Vec<Part>, Error> {
     let Some(format) = archive::detect(raw) else {
         return Ok(vec![Part {
@@ -77,6 +77,12 @@ fn record(
 }
 
 fn zip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Result<(), Error> {
+    // Inflating a member carries its own cumulative budget, like the 7z folder decodes: the
+    // stream the decoder produces is charged here, so a ZIP of many members that each inflate
+    // to a large stream cannot buy unbounded work while the NZBs they hold stay small. The
+    // members' final NZB bytes are charged to `budget` when they are recorded, so nothing is
+    // counted twice.
+    let mut decoding = Decoding::new();
     for entry in zip::central_directory(raw, raw.len() as u64)? {
         if !is_nzb(&entry.name) {
             continue;
@@ -94,7 +100,11 @@ fn zip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Result<()
         );
         let data = match entry.method {
             zip::Method::Stored => packed?.to_vec(),
-            zip::Method::Deflate => deflate(packed?, *budget)?,
+            zip::Method::Deflate => {
+                let decoded = deflate(packed?, decoding.room(*budget))?;
+                decoding.spend(decoded.len() as u64);
+                decoded
+            }
             zip::Method::Other(_) => {
                 return Err(Error::Container(format!(
                     "{}: the ZIP compression method is not one this build decodes",
@@ -589,6 +599,17 @@ mod tests {
         ));
         // An archive holding no NZB decodes nothing and so is charged nothing.
         assert!(solid_decoding(&[("big.mkv", Some(MAX_NZB))], None).is_ok());
+    }
+
+    #[test]
+    fn a_zips_inflates_are_charged_together_whatever_its_nzbs_weigh() {
+        // Two deflated members whose streams inflate to 150 MB each while the NZBs inside are
+        // a few bytes: the first is spent here, so the second no longer fits the cap.
+        let mut decoding = Decoding::new();
+        decoding.spend(150_000_000);
+        assert!(decoding.room(MAX_NZB) < 150_000_000);
+        // The parts' room still bounds a decode, whatever the decodes have left.
+        assert_eq!(decoding.room(10_000), 10_000);
     }
 
     #[test]
