@@ -2324,7 +2324,7 @@ fn write_memory_prometheus(out: &mut String, m: &MemoryPrometheus<'_>) {
         let _ = writeln!(out, "infinidysk_{name} {value}");
     }
     process_prometheus(out, process);
-    cgroup_prometheus(out, resources);
+    cgroup_prometheus(out, resources.as_ref());
     allocator_prometheus(out, allocator, trims);
 }
 
@@ -2371,7 +2371,7 @@ fn process_prometheus(out: &mut String, process: Option<ProcessMemory>) {
     }
 }
 
-fn cgroup_prometheus(out: &mut String, resources: Option<Resources>) {
+fn cgroup_prometheus(out: &mut String, resources: Option<&Resources>) {
     let Some(r) = resources else {
         return;
     };
