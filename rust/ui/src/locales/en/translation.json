@@ -2544,7 +2544,7 @@
         "umask": "Permission mask (umask)",
         "umask_about": "About the permission mask",
         "umask_hint": "Three or four octal digits: 002 lets the group write, 022 leaves writes to the owner.",
-        "umask_tip": "Left out of what neodysk hands off (STRM files, subtitles and the folders it makes for them), the pinned cache files, and the library pointers inside the completed STRM folder. Pointers elsewhere keep the process umask. An exact imports.handoff_permissions still sets the handed-off files and the folders made for them; with this mask empty it keeps doing that, and the process umask decides for the rest."
+        "umask_tip": "Left out of what neodysk writes: the handed-off files (STRM files, subtitles and the folders it makes for them), the disk cache's segment files (pinned and unpinned alike), and the library pointers inside the completed STRM folder. When imports.handoff_permissions is set, all of those get that exact mode instead and this mask does not apply to them; pointers in other library folders keep the process umask, which also decides when both settings are empty."
       },
       "season_packs": {
         "panel": "Season packs",
