@@ -559,6 +559,7 @@ mod tests {
             0,
             0,
             CancellationToken::new(),
+            None,
         );
         let file = vfs
             .open(

@@ -14,7 +14,7 @@ pub use invalidate::{Invalidation, Invalidator};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, SeekFrom};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::os::unix::fs::MetadataExt;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bytes::{BufMut, Bytes, BytesMut};
+use futures_util::future::BoxFuture;
 use futures_util::stream::{self, Stream};
 use futures_util::{FutureExt as _, StreamExt as _};
 use infinidysk_fuse::raw::MountHandle;
@@ -38,7 +39,7 @@ use nix::libc;
 use nix::mount::{MntFlags, MsFlags, umount2};
 use nix::unistd::SysconfVar;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
 
@@ -89,6 +90,12 @@ const ORDER_WAIT: Duration = Duration::from_millis(20);
 const INTERRUPT_RECHECK: Duration = Duration::from_millis(20);
 /// A handle position nobody knows: after an error.
 const UNKNOWN: u64 = u64::MAX;
+/// How long shutdown retries an `EBUSY` unmount before leaving teardown to the session.
+const UNMOUNT_RETRY_BUDGET: Duration = Duration::from_secs(2);
+/// Wait between `EBUSY` unmount retries.
+const UNMOUNT_RETRY_INTERVAL: Duration = Duration::from_millis(50);
+/// The kernel's own default `max_background` when INIT leaves it unset.
+const DEFAULT_MAX_BACKGROUND: NonZeroU16 = NonZeroU16::new(12).expect("12 is non-zero");
 
 /// A write the read-only mount refused; the binary turns it into a notification.
 pub struct WriteRejected {
@@ -160,7 +167,7 @@ pub async fn run(
                 warn!(path = %dir.display(), reason = %error, "FUSE mount failed");
                 state.send_modify(|s| *s = Err(error.to_string()));
             }
-            Ok(mut handle) => {
+            Ok((mut handle, closed)) => {
                 info!(path = %dir.display(), "FUSE mounted");
                 let kernel = tune(&config).await;
                 state.send_modify(|s| *s = Ok(kernel));
@@ -175,11 +182,40 @@ pub async fn run(
                         let open_files = vfs.sessions().open().len();
                         info!(path = %dir.display(), open_files, "unmounting FUSE");
                         let started = Instant::now();
-                        match handle.unmount().await {
-                            Ok(()) => info!(path = %dir.display(), ms = started.elapsed().as_millis(), "FUSE unmounted"),
-                            Err(error) => {
-                                warn!(path = %dir.display(), reason = %error, "FUSE unmount failed; detaching");
-                                unmount_stale(&dir).await;
+                        match unmount_with_retry(
+                            &mut handle,
+                            UNMOUNT_RETRY_BUDGET,
+                            UNMOUNT_RETRY_INTERVAL,
+                            |handle| Box::pin(handle.unmount()),
+                            |error| {
+                                debug!(
+                                    path = %dir.display(),
+                                    reason = %error,
+                                    "FUSE unmount busy; retrying"
+                                );
+                            },
+                        )
+                        .await
+                        {
+                            Ok(attempts) => info!(
+                                path = %dir.display(),
+                                ms = started.elapsed().as_millis(),
+                                attempts,
+                                "FUSE unmounted"
+                            ),
+                            Err((error, attempts)) => {
+                                warn!(
+                                    path = %dir.display(),
+                                    attempts,
+                                    reason = %error,
+                                    "FUSE unmount failed; leaving cleanup to the session"
+                                );
+                                // Do not detach by pathname here: the library owns mount
+                                // identity checks. Dropping the handle triggers session
+                                // teardown; await `closed` so callbacks and `destroy` finish
+                                // before the app saves read times and closes the database.
+                                drop(handle);
+                                let _ = closed.await;
                             }
                         }
                         return;
@@ -198,12 +234,46 @@ pub async fn run(
     }
 }
 
+/// Retries `attempt` while the OS refuses unmount with `EBUSY`, up to `budget`.
+/// Returns `Ok(attempts)` on detach, or `Err((error, attempts))` on retry exhaustion or any
+/// non-`EBUSY` error.
+async fn unmount_with_retry<T>(
+    target: &mut T,
+    budget: Duration,
+    interval: Duration,
+    mut attempt: impl for<'a> FnMut(&'a mut T) -> BoxFuture<'a, std::io::Result<()>>,
+    mut on_first_busy: impl FnMut(&std::io::Error),
+) -> std::result::Result<usize, (std::io::Error, usize)> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        match attempt(target).await {
+            Ok(()) => return Ok(attempts),
+            Err(error) if error.raw_os_error() == Some(libc::EBUSY) => {
+                if attempts == 1 {
+                    on_first_busy(&error);
+                }
+                let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
+                else {
+                    return Err((error, attempts));
+                };
+                if remaining.is_zero() {
+                    return Err((error, attempts));
+                }
+                tokio::time::sleep(interval.min(remaining)).await;
+            }
+            Err(error) => return Err((error, attempts)),
+        }
+    }
+}
+
 async fn mount(
     vfs: Arc<Vfs>,
     invalidator: Arc<Invalidator>,
     config: &Config,
     stopping: CancellationToken,
-) -> std::io::Result<MountHandle> {
+) -> std::io::Result<(MountHandle, oneshot::Receiver<()>)> {
     tokio::fs::create_dir_all(&config.mount_dir).await?;
     // Every opt-in INIT capability stays off. The mount is read-only, so atomic O_TRUNC,
     // POSIX ACLs and NFS export have nothing to serve. Symlink caching would be wrong:
@@ -217,7 +287,15 @@ async fn mount(
         .nonempty(true)
         .force_readdir_plus(true)
         .custom_options(format!("max_read={}", config.max_read));
-    let mut fs = Fs::new(vfs, invalidator, config.uid, config.gid, stopping);
+    let (closed_tx, closed) = oneshot::channel();
+    let mut fs = Fs::new(
+        vfs,
+        invalidator,
+        config.uid,
+        config.gid,
+        stopping,
+        Some(closed_tx),
+    );
     // The kernel keeps up to two readahead windows of reads in flight.
     fs.order_span = 2 * u64::from(config.max_readahead) + u64::from(config.max_read);
     fs.epoch_times = config.epoch_times;
@@ -226,11 +304,14 @@ async fn mount(
     let session = Session::new(options);
     // The helper's connection reads requests without a blocking-pool hop each, so root
     // uses it too and mounts directly only without fusermount3.
-    if nix::unistd::geteuid().is_root() && !has_fusermount3() {
-        session.mount(fs, &config.mount_dir).await
+    let handle = if nix::unistd::geteuid().is_root() && !has_fusermount3() {
+        session.mount(fs, &config.mount_dir).await?
     } else {
-        session.mount_with_unprivileged(fs, &config.mount_dir).await
-    }
+        session
+            .mount_with_unprivileged(fs, &config.mount_dir)
+            .await?
+    };
+    Ok((handle, closed))
 }
 
 fn has_fusermount3() -> bool {
@@ -459,10 +540,8 @@ async fn tune(config: &Config) -> Kernel {
         connection.join("max_background"),
         connection.join("congestion_threshold"),
     );
-    let requested = (
-        config.max_background,
-        congestion_threshold(config.max_background),
-    );
+    let requested_bg = NonZeroU16::new(config.max_background).unwrap_or(DEFAULT_MAX_BACKGROUND);
+    let requested = (requested_bg.get(), congestion_threshold(requested_bg).get());
     let kernel = Kernel {
         read_ahead_kb: read_number(Path::new(&readahead)).await,
         max_background: read_number(&background).await,
@@ -509,10 +588,11 @@ async fn tune(config: &Config) -> Kernel {
 /// The kernel starts throttling background requests at three quarters of the limit, and
 /// at least at 1: Linux ignores a threshold of 0 in INIT and keeps its default of 9, above
 /// a limit of 1.
-fn congestion_threshold(max_background: u16) -> u16 {
-    u16::try_from(u32::from(max_background) * 3 / 4)
+fn congestion_threshold(max_background: NonZeroU16) -> NonZeroU16 {
+    let value = u16::try_from(u32::from(max_background.get()) * 3 / 4)
         .expect("three quarters of a u16 is at most u16::MAX")
-        .max(1)
+        .max(1);
+    NonZeroU16::new(value).expect("clamped to at least 1")
 }
 
 fn known<T: std::fmt::Display>(value: Option<T>) -> String {
@@ -583,6 +663,8 @@ struct Fs {
     max_background: u16,
     /// Called for every write the read-only mount refuses.
     events: Option<EventHook>,
+    /// Dropped last so teardown waiters resume only after `handles`, `inodes` and `vfs` drop.
+    _closed: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for Fs {
@@ -1078,6 +1160,7 @@ impl Fs {
         uid: u32,
         gid: u32,
         stopping: CancellationToken,
+        closed: Option<oneshot::Sender<()>>,
     ) -> Self {
         let root: Arc<str> = "/".into();
         Self {
@@ -1099,8 +1182,9 @@ impl Fs {
             order_span: 0,
             epoch_times: false,
             // The kernel's own default until the mount sets the configured limit.
-            max_background: 12,
+            max_background: DEFAULT_MAX_BACKGROUND.get(),
             events: None,
+            _closed: closed,
         }
     }
 
@@ -1377,8 +1461,10 @@ impl Filesystem for Fs {
         // need no writable fusectl. Without CAP_SYS_ADMIN it caps them at the
         // `fuse.max_user_bgreq` and `fuse.max_user_congthresh` module parameters, the same
         // caps a fusectl write gets.
-        reply.max_background = Some(self.max_background);
-        reply.congestion_threshold = Some(congestion_threshold(self.max_background));
+        if let Some(max_background) = NonZeroU16::new(self.max_background) {
+            reply.max_background = Some(max_background);
+            reply.congestion_threshold = Some(congestion_threshold(max_background));
+        }
         Ok(reply)
     }
 
@@ -1904,6 +1990,7 @@ mod tests {
             0,
             0,
             CancellationToken::new(),
+            None,
         )
     }
 
@@ -2183,16 +2270,20 @@ mod tests {
         fs.max_background = 64;
         let reply = fs.init(Request::default()).await.unwrap();
         assert_eq!(reply.max_write.get(), 128 * 1024);
-        assert_eq!(reply.max_background, Some(64));
-        assert_eq!(reply.congestion_threshold, Some(48));
+        assert_eq!(reply.max_background, NonZeroU16::new(64));
+        assert_eq!(reply.congestion_threshold, NonZeroU16::new(48));
         fs.max_background = 1;
         let reply = fs.init(Request::default()).await.unwrap();
-        assert_eq!(reply.max_background, Some(1));
+        assert_eq!(reply.max_background, NonZeroU16::new(1));
         assert_eq!(
             reply.congestion_threshold,
-            Some(1),
+            NonZeroU16::new(1),
             "Linux ignores 0 and keeps 9"
         );
+        fs.max_background = 0;
+        let reply = fs.init(Request::default()).await.unwrap();
+        assert_eq!(reply.max_background, None);
+        assert_eq!(reply.congestion_threshold, None);
 
         let (retained, forgotten) = {
             let mut table = lock(&fs.inodes);
@@ -2217,6 +2308,94 @@ mod tests {
         assert!(!table.by_path.contains_key("/retained"));
         assert!(!table.by_path.contains_key("/forgotten"));
         drop(table);
+    }
+
+    #[tokio::test]
+    async fn unmount_retries_busy_until_detached_or_budget_expires() {
+        let busy = || std::io::Error::from_raw_os_error(libc::EBUSY);
+
+        // Transient EBUSY retries on the same handle and reports busy only once.
+        let mut remaining_busy: usize = 2;
+        let mut first_busy: usize = 0;
+        let attempts = tokio::time::timeout(
+            Duration::from_secs(1),
+            unmount_with_retry(
+                &mut remaining_busy,
+                Duration::from_secs(1),
+                Duration::from_millis(1),
+                |left| {
+                    Box::pin(async move {
+                        if *left > 0 {
+                            *left -= 1;
+                            Err(busy())
+                        } else {
+                            Ok(())
+                        }
+                    })
+                },
+                |error| {
+                    assert_eq!(error.raw_os_error(), Some(libc::EBUSY));
+                    first_busy += 1;
+                },
+            ),
+        )
+        .await
+        .expect("transient EBUSY finishes quickly")
+        .expect("retry succeeds once busy clears");
+        assert_eq!(attempts, 3);
+        assert_eq!(first_busy, 1);
+
+        // Persistent EBUSY stops once the budget expires.
+        let mut calls: usize = 0;
+        let mut first_busy: usize = 0;
+        let (error, attempts) = tokio::time::timeout(
+            Duration::from_secs(1),
+            unmount_with_retry(
+                &mut calls,
+                Duration::from_millis(25),
+                Duration::from_millis(5),
+                |count| {
+                    Box::pin(async move {
+                        *count += 1;
+                        Err(busy())
+                    })
+                },
+                |_| first_busy += 1,
+            ),
+        )
+        .await
+        .expect("persistent EBUSY respects budget")
+        .expect_err("persistent EBUSY returns an error");
+        assert_eq!(error.raw_os_error(), Some(libc::EBUSY));
+        assert_eq!(attempts, calls);
+        assert!(attempts >= 2, "must retry before giving up");
+        assert_eq!(first_busy, 1);
+
+        // Non-EBUSY errors stop immediately without retrying.
+        let mut calls: usize = 0;
+        let mut first_busy: usize = 0;
+        let (error, attempts) = tokio::time::timeout(
+            Duration::from_millis(200),
+            unmount_with_retry(
+                &mut calls,
+                Duration::from_secs(5),
+                Duration::from_secs(1),
+                |count| {
+                    Box::pin(async move {
+                        *count += 1;
+                        Err(std::io::Error::from_raw_os_error(libc::EPERM))
+                    })
+                },
+                |_| first_busy += 1,
+            ),
+        )
+        .await
+        .expect("non-EBUSY fails without waiting for retry interval")
+        .expect_err("non-EBUSY returns an error");
+        assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+        assert_eq!(attempts, 1);
+        assert_eq!(calls, 1);
+        assert_eq!(first_busy, 0);
     }
 
     #[test]
