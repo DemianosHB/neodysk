@@ -276,23 +276,27 @@ function AddNzbs() {
     mutationFn: async (files: File[]) => {
       let queued = 0;
       let rejected = 0;
+      let stopped: string | null = null;
       for (const file of files) {
         const form = new FormData();
         if (chosen) form.append("category", chosen);
         form.append("nzb", file);
         try {
-          const { ids, rejected: failed } = await body(api.POST("/api/v1/queue", { body: {} as Schemas["Upload"], bodySerializer: () => form }));
+          const { ids, rejected: failed, error } = await body(api.POST("/api/v1/queue", { body: {} as Schemas["Upload"], bodySerializer: () => form }));
           queued += ids.length;
           rejected += failed.length;
+          // An upload that stopped part-way still queued the ids above; its reason is shown.
+          if (error && stopped === null) stopped = error;
         } catch (error) {
           toast.error(`${file.name}: ${(error as Error).message}`);
         }
       }
-      return { queued, rejected };
+      return { queued, rejected, stopped };
     },
-    onSuccess: ({ queued, rejected }) => {
+    onSuccess: ({ queued, rejected, stopped }) => {
       if (queued > 0) toast.success(t("queue.add.queued", { count: queued, category: chosen }));
       if (rejected > 0) toast.error(t("queue.add.rejected", { count: rejected }));
+      if (stopped) toast.error(t("queue.add.stopped", { reason: stopped }));
     },
     onSettled: () => client.invalidateQueries({ queryKey: ["queue"] }),
   });

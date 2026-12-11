@@ -2135,7 +2135,8 @@
       "queued_one": "{{count, number}} NZB in {{category}} eingereiht",
       "queued_other": "{{count, number}} NZBs in {{category}} eingereiht",
       "rejected_one": "{{count, number}} NZB wurde abgelehnt und liegt als fehlgeschlagen in der Historie",
-      "rejected_other": "{{count, number}} NZBs wurden abgelehnt und liegen als fehlgeschlagen in der Historie"
+      "rejected_other": "{{count, number}} NZBs wurden abgelehnt und liegen als fehlgeschlagen in der Historie",
+      "stopped": "Der Upload wurde vorzeitig abgebrochen: {{reason}}"
     },
     "added_at": "Hinzugefügt am {{time}}",
     "column": {
