@@ -34,6 +34,24 @@ test("the provider form names the first missing field", () => {
   assert.equal(s.providerFormError({ ...full, port: 0 }), "port");
   assert.equal(s.providerFormError({ ...full, port: 65_536 }), "port");
   assert.equal(s.providerFormError({ ...full, maxConnections: 0 }), "maxConnections");
+  assert.equal(s.providerFormError({ ...full, maxConnections: 1.5 }), "maxConnections");
+  assert.equal(s.providerFormError({ ...full, maxConnections: 101 }), "maxConnections");
+});
+
+test("the wizard creates a search profile the settings document accepts", () => {
+  const token = s.newProfileToken();
+  assert.match(token, /^[0-9a-f]{16}$/, "a token without crypto.randomUUID");
+  const profile = s.profileFromName("  Default ", token);
+  assert.equal(profile.token, token);
+  assert.equal(profile.name, "Default");
+  assert.equal(profile.indexerNames.length, 0);
+  assert.equal(profile.enabledAdapters, null);
+  assert.equal(profile.qualitySort, "Off");
+  assert.equal(profile.movieFallback, "Off");
+  assert.equal(profile.tvFallback, "Off");
+  assert.equal(profile.movieFallbackMinResults, 3);
+  assert.equal(profile.tvFallbackMinResults, 3);
+  assert.equal(profile.requireAddonConfiguration, false);
 });
 
 test("the saved provider carries what the settings page writes", () => {

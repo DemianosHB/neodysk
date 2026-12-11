@@ -3969,9 +3969,12 @@
     },
     "addon": {
       "intro": "Füge das Addon in Stremio, Nuvio oder AiOStreams hinzu, indem du seine Manifest-URL einfügst. Es gibt eine URL pro Suchprofil.",
-      "no_profile": "Es gibt noch kein Suchprofil, also auch keine Addon-URL. Lege eines unter Einstellungen → Suchprofile an und kopiere dort seine Manifest-URL.",
+      "no_profile": "Es gibt noch kein Suchprofil. Benenne unten eines, dann erscheint hier seine Addon-URL.",
+      "profile_name": "Profilname",
       "copy": "URL kopieren",
-      "profiles": "Suchprofile öffnen"
+      "profiles": "Suchprofile öffnen",
+      "profile_name": "Profilname",
+      "create_profile": "Profil anlegen und URL zeigen"
     }
   }
 }

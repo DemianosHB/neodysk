@@ -3003,8 +3003,10 @@
   "setup": {
     "addon": {
       "copy": "Copy URL",
+      "create_profile": "Create profile and show the URL",
       "intro": "Add the addon in Stremio, Nuvio or AiOStreams by pasting its manifest URL. It lists one URL per search profile.",
-      "no_profile": "No search profile exists yet, so there is no addon URL. Create one under Settings → Search profiles, then copy its manifest URL there.",
+      "no_profile": "No search profile exists yet. Name one below and its addon URL appears here.",
+      "profile_name": "Profile name",
       "profiles": "Open search profiles"
     },
     "finish": "Finish",
@@ -3053,6 +3055,7 @@
       "performance": "Performance",
       "provider": "Provider"
     },
+    "tab": "setup.tab",
     "title": "Set up neodysk"
   },
   "stats": {

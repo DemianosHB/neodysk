@@ -40,6 +40,7 @@ export function providerFormError(form: ProviderForm): keyof ProviderForm | null
   if (form.password === "") return "password";
   if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65_535) return "port";
   if (form.maxConnections < 1 || form.maxConnections > 100) return "maxConnections";
+  if (!Number.isInteger(form.maxConnections)) return "maxConnections";
   return null;
 }
 
@@ -85,4 +86,30 @@ export function addonUrls(origin: string, settings: Settings): { name: string; u
     name: profile.name,
     url: `${origin}/adapters/addon/${profile.token}/manifest.json`,
   }));
+}
+
+/** One search profile as the settings document stores it. */
+export type SetupProfile = Settings["profiles"]["profiles"][number];
+
+/** A new profile token; `crypto.randomUUID` needs a secure context, a plain-HTTP LAN is none. */
+export function newProfileToken(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The default search profile the wizard creates when the install has none. */
+export function profileFromName(name: string, token: string): SetupProfile {
+  return {
+    token,
+    name: name.trim(),
+    indexerNames: [],
+    enabledAdapters: null,
+    qualitySort: "Off",
+    preferredAudioLanguages: null,
+    movieFallback: "Off",
+    tvFallback: "Off",
+    movieFallbackMinResults: 3,
+    tvFallbackMinResults: 3,
+    queryFallbackMinResults: null,
+    requireAddonConfiguration: false,
+  };
 }
