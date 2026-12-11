@@ -1395,7 +1395,7 @@ async fn play_direct_stream_is_reaped_after_the_idle_timeout() {
     let budget = play.vfs.budget();
     assert_eq!(
         budget.available(),
-        usize::try_from(budget.capacity()).unwrap(),
+        budget.capacity(),
         "the reaped read released its read-ahead budget"
     );
     // Polling again after the gap cuts the stream off instead of resuming it.

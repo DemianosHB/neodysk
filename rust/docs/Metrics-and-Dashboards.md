@@ -85,6 +85,37 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 | `infinidysk_health_checks_total` | counter | `result` (`healthy`, `unhealthy`, `inconclusive`) | Health checks by result |
 | `infinidysk_health_repairs_total` | counter | — | Unhealthy files an Arr is replacing |
 
+### Memory
+
+| Series | Type | Labels | Meaning |
+|---|---|---|---|
+| `infinidysk_memory_article_budget_bytes` | gauge | — | Read-ahead budget bytes held by completed leases of open readers |
+| `infinidysk_memory_article_budget_capacity_bytes` | gauge | — | Configured read-ahead budget across all open readers |
+| `infinidysk_memory_decoding_articles_bytes` | gauge | — | Backing heap bytes of in-flight yEnc decode buffers |
+| `infinidysk_memory_segment_cache_bytes` | gauge | — | Logical bytes stored in the in-memory segment cache |
+| `infinidysk_memory_segment_cache_capacity_bytes` | gauge | — | Configured capacity of the in-memory segment cache |
+| `infinidysk_memory_vfs_meta_bytes` | gauge | — | Estimated bytes stored in the VFS decoded metadata cache |
+| `infinidysk_memory_vfs_meta_capacity_bytes` | gauge | — | Configured capacity of the VFS decoded metadata cache |
+| `infinidysk_process_resident_memory_bytes` | gauge | — | Process resident set size (`VmRSS`) |
+| `infinidysk_process_anon_memory_bytes` | gauge | — | Process anonymous resident memory (`RssAnon`) |
+| `infinidysk_process_file_memory_bytes` | gauge | — | Process file-backed resident memory (`RssFile`) |
+| `infinidysk_process_anon_huge_pages_bytes` | gauge | — | Anonymous memory backed by transparent huge pages |
+| `infinidysk_process_swap_bytes` | gauge | — | Process swapped-out memory (`VmSwap`) |
+| `infinidysk_process_threads` | gauge | — | OS threads in the process |
+| `infinidysk_cgroup_memory_bytes` | gauge | — | cgroup memory in use (`memory.current`) |
+| `infinidysk_cgroup_anon_memory_bytes` | gauge | — | Anonymous memory in the cgroup (`memory.stat anon`) |
+| `infinidysk_cgroup_memory_limit_bytes` | gauge | — | The cgroup's own `memory.max`, also when it is at or above host RAM |
+| `infinidysk_allocator_in_use_bytes` | gauge | — | Live heap bytes (`mallinfo2` `uordblks + hblkhd`) |
+| `infinidysk_allocator_arena_bytes` | gauge | — | Bytes glibc obtained for arenas |
+| `infinidysk_allocator_mmapped_bytes` | gauge | — | Bytes in active direct `mmap` regions |
+| `infinidysk_allocator_trim_total` | counter | — | Idle allocator trims completed |
+| `infinidysk_allocator_trim_released_bytes_total` | counter | — | Cumulative RSS drop observed across idle trims |
+
+The `process_*` and `allocator_*` series come from a once-a-minute blocking read of
+`/proc/self/status`, `/proc/self/smaps_rollup` and `mallinfo2`, so they exist on hosts
+without a readable cgroup v2 as well. They overlap: never add them together or to the
+`memory_*` series.
+
 ## Grafana queries and alert rules
 
 Provider error rate (alert when it climbs):

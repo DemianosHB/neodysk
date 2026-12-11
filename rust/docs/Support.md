@@ -21,6 +21,13 @@
 - For playback problems: a **read trace** from the Traces page covering the stall.
 - Steps to reproduce, and what you expected to happen.
 
+For a memory question, the support pack carries `status/memory.json`: the process's own memory
+from `/proc/self/status`, the glibc allocator counters behind `mallinfo2`, the signed
+`anon_minus_in_use_bytes` delta, the bytes in flight in decoder buffers, the read-ahead budget,
+the segment and metadata caches, transparent-hugepage state, thread names by count and the
+recent idle trims. On Linux glibc it also carries `status/malloc-info.xml`, the raw per-arena
+allocator report.
+
 > [!CAUTION]
 > **Never post provider passwords, API keys, cookies, tokens or signed URLs** — not in issues, logs, screenshots or support packs. Redact them first. Release names are not needed either; describe the file generically (e.g. "stored RAR5 episode").
 >

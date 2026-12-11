@@ -407,6 +407,17 @@ impl quick_cache::Weighter<(BlobId, u64), (i64, Arc<FileMeta>)> for BySegments {
     }
 }
 
+/// Decoded file-metadata cache occupancy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MetaCacheStats {
+    /// Estimated decoded metadata bytes currently cached.
+    pub bytes: u64,
+    /// Maximum estimated metadata bytes the cache will hold.
+    pub capacity: u64,
+    /// Number of cached metadata entries.
+    pub items: u64,
+}
+
 impl Vfs {
     /// Readers fetch up to `read_ahead` bytes ahead and share `budget`.
     pub fn new(
@@ -747,6 +758,16 @@ impl Vfs {
     /// How long a measured geometry stays cached for (`play.geometry-cache-ttl-seconds`).
     pub fn set_geometry_ttl(&self, ttl: std::time::Duration) {
         self.geometry.set_ttl(ttl);
+    }
+
+    /// Decoded file-metadata cache occupancy.
+    #[must_use]
+    pub fn meta_cache_stats(&self) -> MetaCacheStats {
+        MetaCacheStats {
+            bytes: self.metas.weight(),
+            capacity: self.metas.capacity(),
+            items: self.metas.len() as u64,
+        }
     }
 
     /// Decoded bytes all readers may hold together.
