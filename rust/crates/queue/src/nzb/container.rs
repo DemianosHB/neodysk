@@ -19,12 +19,11 @@ pub struct Part {
 
 /// Every NZB `raw` carries, in the order the upload lists them: the upload itself when that
 /// is one NZB (plain, gzip or bzip2), else one part per `.nzb` member of a ZIP, RAR or 7z
-/// archive, named after that member. The parts together stay within [`MAX_NZB`], and a solid
-/// 7z folder's whole decode stays within the room left at that point, so an archive that is
-/// small on the wire cannot expand into unbounded memory or an unbounded queue. A folder's
-/// decode is transient and is not spent from that budget, because each member is charged
-/// again when it is recorded; a member is therefore never counted twice. A member that is
-/// itself an archive is not opened: nesting is out of scope.
+/// archive, named after that member. The parts together stay within [`MAX_NZB`], and so do
+/// the folder decodes together, so an archive that is small on the wire cannot expand into
+/// unbounded memory or an unbounded queue. A decode is charged to its own budget and not to
+/// the parts' one, so a member is never counted twice. A member that is itself an archive is
+/// not opened: nesting is out of scope.
 pub fn expand(raw: &[u8]) -> Result<Vec<Part>, Error> {
     let Some(format) = archive::detect(raw) else {
         return Ok(vec![Part {
@@ -114,6 +113,10 @@ fn sevenzip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Resu
     // re-decoded from its start for each member. `folder` holds the last decoded folder,
     // keyed by the start of its packed range.
     let mut folder: Option<(u64, Vec<u8>)> = None;
+    // The decodes carry their own cumulative budget: the members are charged to `budget` when
+    // they are recorded, and a run of folders that each declared a large size would otherwise
+    // buy unbounded decode work.
+    let mut decoding = MAX_NZB;
     for entry in &entries {
         if !is_nzb(&entry.name) {
             continue;
@@ -128,9 +131,12 @@ fn sevenzip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Resu
                     .as_ref()
                     .is_none_or(|(at, _)| *at != solid.range.start)
                 {
-                    // The decode is bounded by the room left, but it is not spent from it:
-                    // the members themselves are charged when they are recorded.
-                    let decoded = decode_folder(raw, solid, *budget)?;
+                    // A decode must fit the room the parts have left and what the folder
+                    // decodes together have spent. The members themselves are charged to
+                    // `budget` when they are recorded, so nothing is counted twice.
+                    let room = (*budget).min(decoding);
+                    let decoded = decode_folder(raw, solid, room)?;
+                    decoding = decoding.saturating_sub(decoded.len() as u64);
                     folder = Some((solid.range.start, decoded));
                 }
                 let (_, decoded) = folder.as_ref().expect("decoded above");
