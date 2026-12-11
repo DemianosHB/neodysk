@@ -265,14 +265,16 @@ async fn unmount_with_retry<T>(
                 if attempts == 1 {
                     on_first_busy(&error);
                 }
-                let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now())
-                else {
-                    return Err((error, attempts));
-                };
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if remaining.is_zero() {
                     return Err((error, attempts));
                 }
                 tokio::time::sleep(interval.min(remaining)).await;
+                // The sleep can use up the last of the budget, so the next attempt must not
+                // start once the deadline has passed.
+                if tokio::time::Instant::now() >= deadline {
+                    return Err((error, attempts));
+                }
             }
             Err(error) => return Err((error, attempts)),
         }

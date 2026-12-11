@@ -535,17 +535,24 @@ async fn busy_unmount_retries_until_open_file_closes() {
         off_runtime(move || infinidysk_mount::answers(&mount).is_ok(), limit).unwrap_or(false)
     }
 
-    fn detached_state(mount: &std::path::Path, limit: Duration) -> (bool, usize) {
+    fn detached_state(mount: &std::path::Path, limit: Duration) -> (bool, std::io::Result<usize>) {
         let mount = mount.to_owned();
         off_runtime(
             move || {
                 let detached = infinidysk_mount::answers(&mount).is_err();
-                let entries = std::fs::read_dir(&mount).map_or(0, std::iter::Iterator::count);
+                // A dead ENOTCONN mount fails `read_dir` too; an error must not pass as an
+                // empty directory.
+                let entries = std::fs::read_dir(&mount).map(std::iter::Iterator::count);
                 (detached, entries)
             },
             limit,
         )
-        .unwrap_or((false, usize::MAX))
+        .unwrap_or_else(|| {
+            (
+                false,
+                Err(std::io::Error::other("the mount did not answer in time")),
+            )
+        })
     }
 
     INSTALL.call_once(|| {
@@ -633,7 +640,8 @@ async fn busy_unmount_retries_until_open_file_closes() {
     let (answers_err, entry_count) = detached_state(&mount, Duration::from_secs(2));
     assert!(answers_err, "mount detached cleanly");
     assert_eq!(
-        entry_count, 0,
+        entry_count.expect("the mount point stays a readable directory"),
+        0,
         "mount point is a plain empty directory, not a dead ENOTCONN mount"
     );
 
