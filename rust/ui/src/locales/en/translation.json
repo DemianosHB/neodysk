@@ -2488,7 +2488,7 @@
       "concurrency_tip": "Playback always goes first. Lowering it lets running imports finish.",
       "history_forever": "Keep history forever",
       "history_forever_about": "About keeping history forever",
-      "history_forever_hint": "No entry is ever forgotten, so the history list keeps growing.",
+      "history_forever_hint": "The timed cleanup never forgets an entry, so the history list keeps growing; the Remove unread downloads job still deletes the entries it covers.",
       "history_forever_tip": "Turn it off to prune again from the retention window above.",
       "history_retention": "Keep history (days)",
       "history_retention_about": "About keeping history (days)",

@@ -2609,7 +2609,7 @@
       "history_retention_tip": "Höher setzen, um einen längeren Rückblick auf fertige Aufträge zu behalten.",
       "history_forever": "Verlauf unbegrenzt aufbewahren",
       "history_forever_about": "Info zu „Verlauf unbegrenzt aufbewahren“",
-      "history_forever_hint": "Kein Eintrag wird je vergessen, die Verlaufsliste wächst also weiter.",
+      "history_forever_hint": "Die zeitgesteuerte Bereinigung vergisst keinen Eintrag, die Verlaufsliste wächst also weiter; der Auftrag „Ungelesene Downloads entfernen“ löscht weiterhin die Einträge, die er abdeckt.",
       "history_forever_tip": "Ausschalten, um wieder ab dem eingestellten Zeitraum zu löschen.",
       "sample": "Stichprobe beim Import",
       "sample_hint": "Wird geprüft, bevor ein Import abgeschlossen ist. Bei 100 % zählt ein bestandener Import als erste Integritätsprüfung; die Datei wird dabei nicht vollständig heruntergeladen."
