@@ -14,6 +14,7 @@ import {
   indexerFormError,
   indexerFromForm,
   newProfileToken,
+  performanceWithPreset,
   PRESETS,
   profileFromName,
   providerForm,
@@ -25,9 +26,8 @@ import {
   type ProviderForm,
 } from "../setup";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { choiceCard, Field, Loading, Panel, Status, Toggle, useTitle } from "../ui";
+import { Field, Loading, OptionCards, Panel, Status, Toggle, useTitle } from "../ui";
 import { cn } from "@/lib/utils";
 
 type Step = 0 | 1 | 2 | 3;
@@ -41,6 +41,8 @@ export function Setup() {
   const settings = useSettings();
   const save = usePatchSettings();
   const [step, setStep] = useState<Step>(0);
+  // One id per wizard visit: a retried save after a lost response updates nothing twice.
+  const [providerId] = useState(() => uuid());
   const [provider, setProvider] = useState<ProviderForm>(providerForm);
   const [indexer, setIndexer] = useState<IndexerForm>({ name: "", url: "", apiKey: "" });
   const [preset, setPreset] = useState<Preset>("balanced");
@@ -78,7 +80,7 @@ export function Setup() {
     setCheckError(null);
     try {
       const check = (await body(
-        api.POST("/api/v1/providers/check", { body: providerFromForm(provider, uuid()) }),
+        api.POST("/api/v1/providers/check", { body: providerFromForm(provider, providerId) }),
       )) as Schemas["ProviderCheck"];
       if (check.error) {
         setChecked({ state: "failed", for: signature });
@@ -95,7 +97,10 @@ export function Setup() {
   const tested = checked.for === signature ? checked.state : "idle";
 
   const saveProvider = async () => {
-    await patch({ providers: [...view.settings.providers, providerFromForm(provider, uuid())] });
+    // A retry after a lost response must not add the same provider twice.
+    if (!view.settings.providers.some((saved) => saved.id === providerId)) {
+      await patch({ providers: [...view.settings.providers, providerFromForm(provider, providerId)] });
+    }
     setStep(1);
   };
 
@@ -114,7 +119,7 @@ export function Setup() {
   };
 
   const savePreset = async () => {
-    await patch({ performance: { ...view.settings.performance, preset } });
+    await patch({ performance: performanceWithPreset(view.settings.performance, preset) });
     setStep(3);
   };
 
@@ -326,20 +331,16 @@ export function Setup() {
         <Panel>
           <div className="flex flex-col gap-3">
             <p className="text-muted-foreground text-sm">{t("setup.performance.intro")}</p>
-            <div className="grid gap-2 sm:grid-cols-3">
-              {PRESETS.map((option) => (
-                <Card key={option} className={cn(choiceCard, preset === option && "border-primary")}>
-                  <CardContent className="p-3">
-                    <button type="button" className="text-left" onClick={() => setPreset(option)}>
-                      <span className="block font-medium">{t(`setup.performance.${option}`)}</span>
-                      <span className="text-muted-foreground block text-xs">
-                        {t(`setup.performance.${option}_hint`)}
-                      </span>
-                    </button>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
+            <OptionCards
+              label={t("setup.performance.intro")}
+              value={preset}
+              options={PRESETS.map((option) => ({
+                value: option,
+                title: t(`setup.performance.${option}`),
+                description: t(`setup.performance.${option}_hint`),
+              }))}
+              onChange={setPreset}
+            />
             <div className="flex flex-wrap items-center gap-2">
               <Button disabled={save.isPending} onClick={() => void savePreset()}>
                 {t("setup.next")}

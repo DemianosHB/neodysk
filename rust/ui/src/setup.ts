@@ -91,6 +91,35 @@ export function addonUrls(origin: string, settings: Settings): { name: string; u
 /** One search profile as the settings document stores it. */
 export type SetupProfile = Settings["profiles"]["profiles"][number];
 
+/** The overrides a preset owns; switching presets clears them, as the performance editor does. */
+const OVERRIDE_KEYS = [
+  "read_ahead_mb",
+  "memory_cache_enabled",
+  "memory_cache_mb",
+  "meta_cache_mb",
+  "disk_cache_enabled",
+  "disk_cache_dir",
+  "disk_cache_gb",
+  "disk_cache_max_age_hours",
+  "pin_cache_gb",
+  "read_ahead_memory_mb",
+  "read_ahead_hedges",
+  "fuse_max_readahead_kb",
+  "fuse_max_background",
+] as const;
+
+/**
+ * The performance settings for a chosen preset: the overrides are cleared, so the preset is
+ * what actually applies instead of a leftover `read_ahead_mb` from an earlier edit.
+ */
+export function performanceWithPreset(
+  performance: Settings["performance"],
+  preset: Preset,
+): Settings["performance"] {
+  const cleared = Object.fromEntries(OVERRIDE_KEYS.map((key) => [key, null]));
+  return { ...performance, ...cleared, preset } as Settings["performance"];
+}
+
 /** A new profile token; `crypto.randomUUID` needs a secure context, a plain-HTTP LAN is none. */
 export function newProfileToken(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");

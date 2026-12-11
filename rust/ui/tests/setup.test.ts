@@ -90,6 +90,28 @@ test("the indexer step accepts nothing filled in, and nothing half filled in", (
   assert.equal(indexer.enabled, true);
 });
 
+test("a wizard preset choice clears the overrides the performance editor clears", () => {
+  const performance = {
+    preset: "balanced",
+    read_ahead_mb: 800,
+    memory_cache_mb: 4096,
+    meta_cache_mb: 128,
+    disk_cache_dir: "/cache",
+    fuse_max_background: 12,
+  };
+  const low = s.performanceWithPreset(performance as never, "low_resources");
+  assert.equal(low.preset, "low_resources");
+  assert.equal((low as Record<string, unknown>).read_ahead_mb, null);
+  assert.equal((low as Record<string, unknown>).memory_cache_mb, null);
+  assert.equal((low as Record<string, unknown>).meta_cache_mb, null);
+  assert.equal((low as Record<string, unknown>).fuse_max_background, null);
+  assert.equal(
+    (low as Record<string, unknown>).disk_cache_dir,
+    null,
+    "the disk cache directory is an override too",
+  );
+});
+
 test("the addon URL is the manifest of every profile", () => {
   const urls = s.addonUrls("http://host:3000", {
     profiles: { profiles: [{ token: "abc", name: "Movies" }] },
