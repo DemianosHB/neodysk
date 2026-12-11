@@ -8,11 +8,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use infinidysk::auth::Auth;
 use infinidysk::config::{ConfigStore, Provider as ConfigProvider};
+use infinidysk::forkctx::AppForkContext;
 use infinidysk::notifications::{EventKind, Notifier};
-use infinidysk::sab::{Sab, router};
 use infinidysk_core::{ItemId, ItemKind, JobId};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus};
+use infinidysk_forkapi::sab::{self, Sab};
 use infinidysk_nntp::{Client, Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_queue::Queue;
 use serde_json::Value;
@@ -135,16 +137,21 @@ async fn boot(
     ));
     let config = Arc::new(RwLock::new(config));
     let notifier = Arc::new(Notifier::new(Arc::clone(&config), db.clone()).unwrap());
-    let sab = Sab::new(infinidysk::sab::Parts {
+    let auth = Arc::new(Auth::load(db.clone(), Arc::clone(&config)).await.unwrap());
+    let fork_ctx = Arc::new(AppForkContext::new(
+        Arc::clone(&config),
+        auth,
+        Arc::clone(&search),
+        Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
+        Arc::clone(&notifier),
+    )) as Arc<dyn infinidysk_forkapi::ForkContext>;
+    let sab = Sab::new(sab::Parts {
         queue,
-        config,
-        search,
         client,
-        metrics: None,
-        warnings: Arc::clone(&notifier),
-    })
-    .unwrap();
-    (router(Arc::new(sab)), db, notifier)
+        search,
+        ctx: fork_ctx,
+    });
+    (sab::router(Arc::new(sab)), db, notifier)
 }
 
 #[tokio::test]

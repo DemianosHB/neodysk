@@ -22,6 +22,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use infinidysk_db::Db;
+use infinidysk_forkapi::sab::same;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
@@ -30,7 +31,6 @@ use utoipa::ToSchema;
 
 use crate::admin::ApiError;
 use crate::config::{self, AuthMode, ConfigStore, Settings};
-use crate::sab::same;
 
 pub(crate) const COOKIE: &str = "infinidysk_session";
 /// Marks a session started through SSO: `sso.<expiry>.<username>.<role>.<settings>.<mac>`

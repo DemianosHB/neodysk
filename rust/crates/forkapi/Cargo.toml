@@ -1,6 +1,6 @@
 [package]
 name = "infinidysk-forkapi"
-description = "v1-fork API routes (search, play, Prowlarr sync, warden, watchdog, watchtower, failover) split out of the binary crate"
+description = "v1-fork API routes (SABnzbd API, search, play, Prowlarr sync, warden, watchdog, watchtower, failover) split out of the binary crate"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum = { workspace = true, features = ["form", "json", "query", "tokio"] }
+axum = { workspace = true, features = ["form", "json", "multipart", "query", "tokio"] }
 infinidysk-core.workspace = true
 infinidysk-db.workspace = true
 infinidysk-indexer.workspace = true

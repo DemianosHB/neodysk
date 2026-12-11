@@ -1,8 +1,8 @@
 //! v1-fork API routes split out of the `infinidysk` binary crate.
 //!
-//! Each fork-phase router (search, play, Prowlarr sync, warden, watchdog,
-//! watchtower) lives here as a module, plus play's mid-stream failover driver;
-//! the binary merges them in `app.rs`.
+//! Each router the binary mounts from here lives in a module: the SABnzbd API, the
+//! search routes, play, Prowlarr sync, warden, watchdog and watchtower, plus play's
+//! mid-stream failover driver; the binary merges them in `app.rs`.
 //! Dependencies point downward only, so these modules cannot import the
 //! binary's `auth`/`config`/`search` internals — they work through the
 //! [`ForkContext`] seam instead, implemented by the binary until `auth` and
@@ -30,6 +30,7 @@ use infinidysk_stream::HealedGeometry;
 pub mod failover;
 pub mod play;
 pub mod prowlarr_sync;
+pub mod sab;
 pub mod search;
 pub mod warden;
 pub mod watchdog;
@@ -179,6 +180,38 @@ pub trait ForkContext: Send + Sync + 'static {
 
     /// Outbound event notification (v1 `Notifier.Emit`).
     fn notify(&self, kind: NotifyKind, message: String, item: Option<String>);
+
+    /// Settings and derived handoff paths the SAB API answers from.
+    fn sab_view(&self) -> BoxFuture<'_, SabView>;
+
+    /// `mode=addurl`: fetch one NZB and attribute the grab to the indexer whose host
+    /// serves the URL. The fetch policy and that attribution come from one settings read,
+    /// so a Prowlarr sync in between cannot make them disagree. The error is a reason fit
+    /// for history and never carries the URL.
+    fn sab_fetch_nzb<'a>(&'a self, url: &'a str) -> BoxFuture<'a, SabFetch>;
+
+    /// Bytes each provider fetched per UTC day since `since_ms`, the windows behind
+    /// `mode=server_stats`; empty while the metrics history is off.
+    fn sab_provider_days(
+        &self,
+        since_ms: i64,
+    ) -> BoxFuture<'_, Result<Vec<ProviderDay>, SabStatsError>>;
+
+    /// Bytes per second each provider delivered at the last sample, by provider key.
+    fn sab_provider_rates(&self) -> HashMap<String, u64>;
+
+    /// The newest events `mode=warnings` reports, newest first.
+    fn recent_warnings(&self) -> Vec<SabWarning>;
+
+    /// Forgets the events [`Self::recent_warnings`] reports (`mode=warnings&name=clear`).
+    fn clear_warnings(&self);
+
+    /// The Arr probe nonce this request carries, if any: the binary's path middleware
+    /// turns `…/infinidysk-probe-<nonce>/api` into `/api` and attaches the nonce.
+    fn sab_probe(&self, extensions: &Extensions) -> Option<String>;
+
+    /// Records that a probe's call arrived with this installation's API key.
+    fn sab_probe_arrived(&self, nonce: &str);
 }
 
 /// Settings sections the watchtower reads.
@@ -323,4 +356,146 @@ pub enum SyncFailure {
     ProfilesEnvManaged,
     /// Saving the settings failed; carries the formatted error.
     Save(String),
+}
+
+/// Settings and derived handoff paths the SAB API answers from.
+///
+/// The two keys never leave this struct's masked `Debug` output: the view crosses into
+/// `infinidysk-forkapi` and may end up in a log or a bug report.
+#[derive(Clone)]
+pub struct SabView {
+    /// The key Arrs and other download clients send.
+    pub api_key: String,
+    /// The optional key that opts a client's URL submissions into unread cleanup.
+    pub unread_api_key: String,
+    /// Categories offered to download clients: the manual category first, trimmed.
+    pub categories: Vec<String>,
+    /// Category for NZBs submitted without one, or with `*`.
+    pub manual_category: String,
+    /// Where the current import strategy hands jobs off (`status.completedir`).
+    pub completed_dir: String,
+    /// `/completed-symlinks` in the mount, where jobs without a stored path were handed off.
+    pub links_dir: String,
+    /// SABnzbd's `misc.permissions`: the configured handoff chmod, else what the configured
+    /// umask leaves of a file, empty when the process umask decides.
+    pub permissions: String,
+    /// Every configured provider, enabled or not: SABnzbd lists disabled servers too.
+    pub providers: Vec<SabProvider>,
+}
+
+impl std::fmt::Debug for SabView {
+    /// Masks both keys, as `config::MASK` does outside the process; everything else stays
+    /// readable so a bug report still shows the setup.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SabView")
+            .field("api_key", &masked(&self.api_key))
+            .field("unread_api_key", &masked(&self.unread_api_key))
+            .field("categories", &self.categories)
+            .field("manual_category", &self.manual_category)
+            .field("completed_dir", &self.completed_dir)
+            .field("links_dir", &self.links_dir)
+            .field("permissions", &self.permissions)
+            .field("providers", &self.providers)
+            .finish()
+    }
+}
+
+/// What every non-empty secret looks like in a debug line, matching `config::MASK`.
+const MASK: &str = "********";
+
+/// [`MASK`] for a set secret, empty for an unset one.
+fn masked(secret: &str) -> &'static str {
+    if secret.is_empty() { "" } else { MASK }
+}
+
+/// One configured provider as the SAB API reads it.
+#[derive(Clone, Debug)]
+pub struct SabProvider {
+    /// The settings id as a string; the key the client and the metrics history use.
+    pub key: String,
+    /// The display name, or empty when the provider has none.
+    pub name: String,
+    pub hostname: String,
+    pub enabled: bool,
+    pub priority: u32,
+    pub tls: bool,
+    pub max_connections: usize,
+}
+
+/// One `mode=addurl` fetch: the indexer the grab belongs to, and the NZB itself.
+#[derive(Clone)]
+pub struct SabFetch {
+    /// The enabled indexer whose host serves the URL, read together with the fetch policy;
+    /// `None` when no configured indexer serves it.
+    pub indexer: Option<String>,
+    /// The fetched NZB, or the history-ready reason the fetch failed.
+    pub nzb: Result<SabFetched, String>,
+}
+
+/// One fetched NZB.
+#[derive(Clone)]
+pub struct SabFetched {
+    /// Job names the response suggests, best first.
+    pub names: Vec<String>,
+    pub body: Vec<u8>,
+}
+
+/// One provider's bytes for one UTC day (the day's start in Unix milliseconds), the unit
+/// `mode=server_stats` reports its windows in.
+pub type ProviderDay = (String, i64, u64);
+
+/// The metrics history could not answer `mode=server_stats`. The binary logs the reason
+/// (a known failure, one warning with a `reason` field), so this carries no detail.
+#[derive(Clone, Copy, Debug)]
+pub struct SabStatsError;
+
+/// One event `mode=warnings` reports.
+#[derive(Clone, Debug)]
+pub struct SabWarning {
+    pub text: String,
+    /// SABnzbd's `WARNING`, or `ERROR` for a failure.
+    pub severity: &'static str,
+    /// Unix milliseconds.
+    pub at_ms: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A view carrying keys, as the binary builds one.
+    fn view() -> SabView {
+        SabView {
+            api_key: "sab-secret-key".to_owned(),
+            unread_api_key: "unread-secret-key".to_owned(),
+            categories: ["uncategorized".to_owned()].into(),
+            manual_category: "uncategorized".to_owned(),
+            completed_dir: "/mnt/x/completed-symlinks".to_owned(),
+            links_dir: "/mnt/x/completed-symlinks".to_owned(),
+            permissions: "664".to_owned(),
+            providers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_sab_view_never_prints_a_key() {
+        let printed = format!("{:?}", view());
+        assert!(!printed.contains("sab-secret-key"), "{printed}");
+        assert!(!printed.contains("unread-secret-key"), "{printed}");
+        // Masked like `config::MASK`, so a debug line shows that a key is set.
+        assert!(printed.contains(MASK), "{printed}");
+        // The rest stays readable for a bug report.
+        assert!(printed.contains("/mnt/x/completed-symlinks"), "{printed}");
+        assert!(printed.contains("664"), "{printed}");
+    }
+
+    #[test]
+    fn an_unset_key_stays_empty_in_the_debug_output() {
+        let mut view = view();
+        view.api_key.clear();
+        view.unread_api_key.clear();
+        let printed = format!("{view:?}");
+        assert!(!printed.contains(MASK), "{printed}");
+        assert!(printed.contains("permissions: \"664\""), "{printed}");
+    }
 }

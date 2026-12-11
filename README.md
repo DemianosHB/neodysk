@@ -38,8 +38,8 @@ The 2.x base is vendored from upstream `main` at `89db517` (originally with the 
 | Area | Upstream infinidysk 2.x | This fork (`rust` branch) |
 |---|---|---|
 | Indexer search (Newznab), Prowlarr pull-sync, search profiles | Not planned | **Ported** — `crates/indexer`, `crates/search`, `crates/profiles` |
-| Stremio addon + Newznab adapter routes, play routes | Not planned | **Ported** — `/adapters/…`, `/api/search/…` in `crates/infinidysk` |
-| Watchtower, Preflight, Warden (+ the Watchdog log behind them) | Not planned | **Ported** — `crates/db` + routes in `crates/infinidysk` |
+| Stremio addon + Newznab adapter routes, play routes | Not planned | **Ported** — `/adapters/…`, `/api/search/…` in `crates/forkapi` |
+| Watchtower, Preflight, Warden (+ the Watchdog log behind them) | Not planned | **Ported** — `crates/db` + routes in `crates/forkapi` |
 | Web UI pages for all of the above | — | **Ported** — `rust/ui/src/pages/` |
 | Archived NZB uploads: a ZIP, RAR or 7z holding NZBs is unpacked and every NZB becomes its own queue job, named after the member | — | **New** — SAB `addfile` and `POST /api/v1/queue`, `crates/queue/src/nzb/container.rs` |
 | SOCKS5 outbound proxy with bypass list, for NNTP, indexer and NZB-fetch traffic | — | **Ported** — `crates/proxy`, `proxy.socks5` / `proxy.socks5_bypass` |

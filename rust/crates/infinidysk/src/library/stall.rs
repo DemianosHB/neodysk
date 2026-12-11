@@ -11,6 +11,7 @@ use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt as _;
 use infinidysk_core::ItemId;
 use infinidysk_db::{Conversion, Db};
+use infinidysk_forkapi::sab::{self, Sab};
 use infinidysk_nntp::Client;
 use infinidysk_queue::Queue;
 use infinidysk_stream::Budget;
@@ -26,7 +27,6 @@ use super::{
 };
 use crate::arr::Discovery;
 use crate::config::{ConfigStore, LibraryDir};
-use crate::sab::Sab;
 
 /// Paths whose filesystem calls hang until released.
 static STALLS: Mutex<Vec<(PathBuf, Arc<Stall>)>> = Mutex::new(Vec::new());
@@ -232,19 +232,31 @@ impl Fixture {
             subtitle_grace_secs: std::sync::atomic::AtomicU64::new(0),
         });
         let search = Arc::new(crate::search::service_from_settings(&settings));
-        let sab = Sab::new(crate::sab::Parts {
+        let notifier =
+            Arc::new(crate::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap());
+        let auth = Arc::new(
+            crate::auth::Auth::load(db.clone(), Arc::clone(&config))
+                .await
+                .unwrap(),
+        );
+        let fork_ctx_impl = Arc::new(crate::forkctx::AppForkContext::new(
+            Arc::clone(&config),
+            auth,
+            Arc::clone(&search),
+            Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
+            notifier,
+        ));
+        // The SAB API marks the Arr probe calls that come back with our API key.
+        let arr_probes = Arc::new(crate::arr::Probes::default());
+        fork_ctx_impl.set_arr_probes(Arc::clone(&arr_probes));
+        let fork_ctx = fork_ctx_impl as Arc<dyn infinidysk_forkapi::ForkContext>;
+        let sab = Sab::new(sab::Parts {
             queue: Arc::clone(&queue),
-            config: Arc::clone(&config),
-            search,
             client,
-            metrics: None,
-            warnings: Arc::new(
-                crate::notifications::Notifier::new(Arc::clone(&config), db.clone()).unwrap(),
-            ),
-        })
-        .unwrap();
-        let discovery =
-            Arc::new(Discovery::new(Arc::clone(&config), Arc::clone(&sab.probes), queue).unwrap());
+            search,
+            ctx: fork_ctx,
+        });
+        let discovery = Arc::new(Discovery::new(Arc::clone(&config), arr_probes, queue).unwrap());
         let mut library = Library::load(Parts {
             db: db.clone(),
             vfs,
@@ -263,7 +275,7 @@ impl Fixture {
             mount,
             db,
             library,
-            sab: crate::sab::router(Arc::new(sab)),
+            sab: sab::router(Arc::new(sab)),
             tv,
             movies,
         }

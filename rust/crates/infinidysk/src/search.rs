@@ -14,6 +14,7 @@ use tracing::warn;
 
 use infinidysk_core::redact;
 use infinidysk_forkapi::NzbFetchRequest;
+use infinidysk_forkapi::sab::same;
 use infinidysk_indexer::http;
 use infinidysk_profiles::resolvers::ResolverConfig;
 use infinidysk_profiles::{Resolvers, SearchService, SearchSettings};
@@ -21,7 +22,6 @@ use infinidysk_profiles::{Resolvers, SearchService, SearchSettings};
 use crate::auth::Auth;
 use crate::config::{ConfigStore, Settings};
 use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES, NzbFetchCoalescer};
-use crate::sab::same;
 
 /// Builds the [`SearchSettings`] snapshot for the service from the app settings.
 pub fn search_settings(s: &Settings) -> SearchSettings {

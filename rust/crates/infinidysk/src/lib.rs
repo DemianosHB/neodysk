@@ -1,4 +1,6 @@
-//! The product server: config, auth, SAB API, admin API and embedded UI.
+//! The product server: config, auth, the admin API, WebDAV/FUSE wiring and the embedded
+//! UI. The v1-fork routers (SABnzbd API, search, play, watchtower, …) live in
+//! `infinidysk_forkapi` and reach this crate's internals through `forkctx`.
 
 pub mod admin;
 pub mod app;
@@ -36,7 +38,6 @@ mod rclone_rc;
 pub mod recommendations;
 mod release_notes;
 pub mod repair;
-pub mod sab;
 pub mod search;
 mod ui;
 pub mod update;

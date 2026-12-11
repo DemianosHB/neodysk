@@ -172,7 +172,7 @@ mod tests {
                 params.find(|p| p["name"] == "mode")?["schema"]["enum"][0].as_str()
             })
             .collect();
-        let answered: BTreeSet<&str> = crate::sab::MODES
+        let answered: BTreeSet<&str> = infinidysk_forkapi::sab::MODES
             .into_iter()
             .chain(std::iter::once("config"))
             .collect();
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn the_sab_document_states_our_version_and_its_refs_resolve() {
         let spec: serde_json::Value = serde_json::from_str(super::SAB).unwrap();
-        assert_eq!(spec["info"]["version"], crate::sab::VERSION);
+        assert_eq!(spec["info"]["version"], infinidysk_forkapi::sab::VERSION);
         let mut refs = Vec::new();
         collect_refs(&spec, &mut refs);
         assert_ne!(refs.len(), 0);

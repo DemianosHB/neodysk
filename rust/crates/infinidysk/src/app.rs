@@ -14,6 +14,7 @@ use anyhow::Context as _;
 use axum::extract::Request;
 use infinidysk_core::ItemId;
 use infinidysk_db::Db;
+use infinidysk_forkapi::sab::{self, Sab};
 use infinidysk_health::{
     Arr, Health, Profile, Settings as HealthSettings, UnownedAction, Unverified,
 };
@@ -39,7 +40,6 @@ use crate::auth::{self, Auth};
 use crate::config::{self, ConfigStore, Settings, Tuning};
 use crate::metrics::{Metrics, Sources};
 use crate::quota::Quotas;
-use crate::sab::{self, Sab};
 use crate::ui;
 
 const MB: u64 = 1_000_000;
@@ -715,16 +715,8 @@ pub async fn serve(
         hits,
         groups, selections, "hydrated persisted search state after start"
     );
-    let sab = Sab::new(crate::sab::Parts {
-        queue: Arc::clone(&queue),
-        config: Arc::clone(&config),
-        search: Arc::clone(&search_service),
-        client: Arc::clone(&client),
-        metrics: Some(Arc::clone(&metrics)),
-        warnings: Arc::clone(&notifier),
-    })
-    .context("building the NZB fetcher")?;
-    // Fork-API seam: one context backs the forkapi services (warden, watchdog, prowlarr sync).
+    // Fork-API seam: one context backs the forkapi services (SAB API, warden, watchdog,
+    // prowlarr sync).
     let fork_ctx_impl = Arc::new(crate::forkctx::AppForkContext::new(
         Arc::clone(&config),
         Arc::clone(&auth),
@@ -732,7 +724,21 @@ pub async fn serve(
         Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
         Arc::clone(&notifier),
     ));
+    fork_ctx_impl
+        .warm_nzb_fetcher()
+        .map_err(|reason| anyhow::anyhow!("building the NZB fetcher: {reason}"))?;
+    // Arr discovery probes arrive through the SAB API, which marks the ones that came
+    // with our API key.
+    let arr_probes = Arc::new(crate::arr::Probes::default());
+    fork_ctx_impl.set_arr_probes(Arc::clone(&arr_probes));
+    fork_ctx_impl.set_metrics(Arc::clone(&metrics));
     let fork_ctx = fork_ctx_impl.clone() as Arc<dyn infinidysk_forkapi::ForkContext>;
+    let sab = Sab::new(sab::Parts {
+        queue: Arc::clone(&queue),
+        client: Arc::clone(&client),
+        search: Arc::clone(&search_service),
+        ctx: Arc::clone(&fork_ctx),
+    });
     // Phase 3: Warden dead-list + preflight orchestrator, wired as search hooks.
     let warden = infinidysk_forkapi::warden::build(db.clone(), Arc::clone(&fork_ctx));
     fork_ctx_impl.set_warden(Arc::clone(&warden));
@@ -876,7 +882,7 @@ pub async fn serve(
     let discovery = Arc::new(
         Discovery::new(
             Arc::clone(&config),
-            Arc::clone(&sab.probes),
+            Arc::clone(&arr_probes),
             Arc::clone(&queue),
         )
         .context("building the Arr client")?,

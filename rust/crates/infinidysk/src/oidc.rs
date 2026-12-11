@@ -672,13 +672,13 @@ async fn check(
         .and_then(|v| Flow::open(key, v, crate::auth::now()))
         .ok_or(SsoError::FlowMissing)?;
     let state = answer.state.unwrap_or_default();
-    if !crate::sab::same(state.as_bytes(), flow.state.as_bytes()) {
+    if !infinidysk_forkapi::sab::same(state.as_bytes(), flow.state.as_bytes()) {
         return Err(SsoError::StateMismatch);
     }
     // The exchange below uses the flow's redirect URI; a session must only vouch for
     // settings the whole sign-in ran under.
     let current = crate::auth::sso_settings(key, settings);
-    if !crate::sab::same(flow.settings.as_bytes(), current.as_bytes()) {
+    if !infinidysk_forkapi::sab::same(flow.settings.as_bytes(), current.as_bytes()) {
         return Err(SsoError::SettingsChanged);
     }
     let code = answer.code.ok_or(SsoError::NoCode)?;
