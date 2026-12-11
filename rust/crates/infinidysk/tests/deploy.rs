@@ -1,6 +1,15 @@
 //! The compose template is the first-install path, so it may not lose what the container
 //! needs. A file-level test instead of a YAML dependency: the template is small and stays
-//! plain.
+//! plain, and only *active* lines count — commenting a volume out must fail the test.
+
+/// The template's active lines: blank lines and comments (commented-out settings included)
+/// are dropped, so a disabled volume or device cannot pass as configured.
+fn active(text: &str) -> Vec<&str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+}
 
 #[test]
 fn the_compose_template_keeps_what_the_container_needs() {
@@ -9,7 +18,8 @@ fn the_compose_template_keeps_what_the_container_needs() {
         "/../../deploy/docker-compose.yml"
     );
     let text = std::fs::read_to_string(path).expect("the compose template ships with the repo");
-    for needle in [
+    let lines = active(&text);
+    for entry in [
         "ghcr.io/demianoshb/neodysk-rust:${NEODYSK_TAG:-latest}",
         "container_name: neodysk",
         "restart: unless-stopped",
@@ -23,15 +33,17 @@ fn the_compose_template_keeps_what_the_container_needs() {
         "/dev/fuse:/dev/fuse",
         "SYS_ADMIN",
         "apparmor:unconfined",
-        "docker compose up -d",
     ] {
         assert!(
-            text.contains(needle),
-            "deploy/docker-compose.yml lost {needle}"
+            lines.iter().any(|line| line.contains(entry)),
+            "deploy/docker-compose.yml lost an active {entry}"
         );
     }
-    assert!(
-        text.contains("NEODYSK_TAG=v"),
-        "the template names a pinnable release tag, e.g. NEODYSK_TAG=v2.5.0"
-    );
+    // The pin example and the run command are guidance, so they live in the comments.
+    for note in ["NEODYSK_TAG=v", "docker compose up -d"] {
+        assert!(
+            text.contains(note),
+            "the template no longer explains {note}"
+        );
+    }
 }
