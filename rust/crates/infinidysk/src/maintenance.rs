@@ -2470,6 +2470,71 @@ pub async fn delete_report(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn report_header_omits_files_and_compact_clears_exact_only_when_not_reviewable() {
+        use std::path::PathBuf;
+
+        let make = |dry_run: bool, outcome: super::RunOutcome| super::MaintenanceReport {
+            job: super::MaintenanceJob::RemoveUnlinked,
+            dry_run,
+            trigger: super::RunTrigger::Window,
+            at_ms: 1,
+            finished_ms: 2,
+            outcome,
+            reason: None,
+            warnings: Vec::new(),
+            checked: 1,
+            unlinked: 1,
+            unlinked_bytes: 10,
+            newly_unlinked: 1,
+            deferred: 0,
+            removed: 1,
+            removed_bytes: 10,
+            skipped_open: 0,
+            folders_removed: 0,
+            databases: Vec::new(),
+            backup: None,
+            files: vec![super::MaintenanceFile {
+                id: uuid::Uuid::nil(),
+                path: "/content/tv/a.mkv".to_owned(),
+                exact: PathBuf::from("/content/tv/a.mkv"),
+                size_bytes: 10,
+                created_ms: 1,
+                removed: !dry_run,
+                removable_ms: None,
+                arrs: Vec::new(),
+                owners: Vec::new(),
+            }],
+        };
+
+        let finished = make(false, super::RunOutcome::Finished);
+        let header = finished.header();
+        assert!(header.files.is_empty(), "the header carries no files");
+        assert_eq!(header.checked, finished.checked);
+        assert_eq!(header.at_ms, finished.at_ms);
+        assert_eq!(header.warnings, finished.warnings);
+
+        let mut finished = make(false, super::RunOutcome::Finished);
+        finished.compact();
+        assert_eq!(finished.files.len(), 1, "the display list stays");
+        assert!(
+            finished.files[0].exact.as_os_str().is_empty(),
+            "the duplicate path is released"
+        );
+        assert_eq!(finished.files[0].path, "/content/tv/a.mkv");
+
+        let mut held = make(false, super::RunOutcome::Held);
+        held.compact();
+        assert_eq!(held.files[0].exact, PathBuf::from("/content/tv/a.mkv"));
+        assert!(held.reviewable());
+
+        let mut dry = make(true, super::RunOutcome::Finished);
+        dry.compact();
+        assert_eq!(dry.files[0].exact, PathBuf::from("/content/tv/a.mkv"));
+        assert!(dry.reviewable());
+        assert!(!make(false, super::RunOutcome::Finished).reviewable());
+    }
+
+    #[test]
     fn completed_maintenance_is_seen_once_between_samples() {
         let tracker = super::Tracker::default();
         let mut generation = 0;

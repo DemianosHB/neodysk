@@ -760,6 +760,40 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn queued_bytes_cap_rejects_overflow_and_releases_on_drop() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let first = try_reserve_bytes(&counter, 40, 64).expect("room for 40 bytes");
+        assert_eq!(counter.load(Ordering::Relaxed), 40);
+
+        // Exactly at the limit fits; one byte more does not.
+        let second = try_reserve_bytes(&counter, 24, 64).expect("exactly at the limit");
+        assert_eq!(counter.load(Ordering::Relaxed), 64);
+        assert!(
+            try_reserve_bytes(&counter, 1, 64).is_none(),
+            "one byte over the cap is refused"
+        );
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            64,
+            "a refused reservation charges nothing"
+        );
+
+        drop(second);
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            40,
+            "dropping returns the bytes"
+        );
+        drop(first);
+
+        // A replacement charges the counter even when it is already full.
+        let forced = force_reserve_bytes(&counter, 8);
+        assert_eq!(counter.load(Ordering::Relaxed), 8);
+        drop(forced);
+        assert_eq!(counter.load(Ordering::Relaxed), 0);
+    }
+
     const fn posted(offset: u64, announced: u64) -> Posted {
         Posted { offset, announced }
     }

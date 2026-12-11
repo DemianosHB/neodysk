@@ -303,6 +303,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decoding_buffer_shrinks_oversized_slack_only() {
+        static DECODING: AtomicU64 = AtomicU64::new(0);
+        const LEN: usize = 4096;
+
+        let take = |capacity: usize, len: usize| {
+            let mut buffer = DecodingBuffer::with_counter(capacity, &DECODING);
+            buffer.with(|v| v.resize(len, 7));
+            buffer.take_bytes()
+        };
+
+        // Exactly one byte under the threshold keeps the allocation.
+        let kept = take(LEN + SHRINK_SLACK_BYTES - 1, LEN);
+        assert_eq!(
+            kept.try_into_mut().unwrap().capacity(),
+            LEN + SHRINK_SLACK_BYTES - 1
+        );
+        // At and above the threshold the buffer shrinks before the handoff.
+        for slack in [SHRINK_SLACK_BYTES, SHRINK_SLACK_BYTES + 1] {
+            let bytes = take(LEN + slack, LEN);
+            assert_eq!(DECODING.load(Ordering::Relaxed), 0, "counter released");
+            assert_eq!(bytes.len(), LEN);
+            assert!(bytes.iter().all(|&b| b == 7), "payload untouched");
+            assert!(bytes.is_unique(), "handoff stays unique");
+            let capacity = bytes.try_into_mut().unwrap().capacity();
+            assert!(capacity >= LEN);
+            assert!(capacity < LEN + slack, "slack {slack}: expected a shrink");
+        }
+    }
+
+    #[test]
     fn a_run_expects_exact_articles_except_the_end_of_untrusted_data() {
         let segment = |id: &str, size| infinidysk_core::Segment {
             id: id.into(),

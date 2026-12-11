@@ -80,7 +80,8 @@ pub fn configure() -> Applied {
     }
 
     let env_set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    let tunables = std::env::var("GLIBC_TUNABLES").ok();
+    // `var` fails on non-UTF-8 bytes and would drop valid entries along with them.
+    let tunables = std::env::var_os("GLIBC_TUNABLES").map(|v| v.to_string_lossy().into_owned());
     let overrides = env_overrides(
         tunables.as_deref(),
         env_set("MALLOC_ARENA_MAX"),
