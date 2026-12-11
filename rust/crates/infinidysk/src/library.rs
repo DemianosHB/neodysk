@@ -32,7 +32,7 @@ use uuid::Uuid;
 use crate::admin::{Admin, ApiError, Fail};
 use crate::arr::Discovery;
 use crate::config::{self, ConfigStore, ImportStrategy, Settings};
-use crate::confined::{Entry, Root};
+use crate::confined::{Entry, Modes, Root};
 use crate::handoff::{self, MAX_STRM_BYTES, MAX_SUBTITLE_BYTES};
 use crate::upgrade::{LEGACY_STRM_KEY, LegacyStrm};
 use gate::{Gated, Gates, folder_of};
@@ -1488,6 +1488,7 @@ impl Library {
             folders(settings),
         );
         let folder = folder_of(&folders, &path);
+        let modes = pointer_modes(settings, &path);
         let rewritten = self
             .gates
             .run(&folder, move |_| {
@@ -1495,7 +1496,7 @@ impl Library {
                 if holds(&root, &path, &from)? != Some(true) {
                     return Ok(false);
                 }
-                put(&root, &path, &to, owner)?;
+                put(&root, &path, &to, owner, modes)?;
                 Ok(true)
             })
             .await?;
@@ -1531,6 +1532,7 @@ impl Library {
             folders(settings),
         );
         let folder = folder_of(&folders, &path);
+        let modes = pointer_modes(settings, &path);
         let copied = self
             .gates
             .run(&folder, move |_| {
@@ -1538,7 +1540,7 @@ impl Library {
                 if holds(&root, &path, &from)? != Some(true) {
                     return Ok(false);
                 }
-                root.write(&path, &bytes, owner, None)?;
+                root.write(&path, &bytes, owner, modes)?;
                 Ok(true)
             })
             .await?;
@@ -1624,7 +1626,7 @@ impl Library {
         self.writing(db.put_conversion(&c))
             .await
             .map_err(|e| Fault::Wait(e.to_string()))?;
-        if self.steps(c, owned, false, &folders(settings)).await? {
+        if self.steps(c, owned, false, settings).await? {
             self.progress(|p| p.converted += 1);
         }
         Ok(())
@@ -1639,7 +1641,6 @@ impl Library {
         waiting: &mut Option<String>,
         cancel: &CancellationToken,
     ) -> Result<bool, Stop> {
-        let folders = folders(settings);
         let rows = self
             .parts
             .db
@@ -1653,7 +1654,7 @@ impl Library {
             }
             let owned: Vec<Owned> = serde_json::from_str(&c.owners).unwrap_or_default();
             let source = PathBuf::from(&c.source);
-            match self.steps(c, owned, true, &folders).await {
+            match self.steps(c, owned, true, settings).await {
                 Ok(_) => {}
                 Err(Fault::Wait(reason)) => return Err(Stop::Wait(reason)),
                 Err(Fault::Stalled(reason)) => {
@@ -1673,24 +1674,26 @@ impl Library {
     /// the source changed meanwhile, what was done is undone. `resumed`: after a restart,
     /// a source missing after the move was removed by us, and a target in the new form
     /// may be the late write of an earlier attempt. Source and target share a folder, which
-    /// lies in one of `folders`.
+    /// lies in one of the settings' folders.
     async fn steps(
         &self,
         mut c: Conversion,
         owned: Vec<Owned>,
         resumed: bool,
-        folders: &[PathBuf],
+        settings: &Settings,
     ) -> Result<bool, Fault> {
         let db = &self.parts.db;
         let (source, target) = (PathBuf::from(&c.source), PathBuf::from(&c.target));
         let from = Pointer::new(c.from_link, c.original.clone());
         let to = Pointer::new(c.to_link, c.written.clone());
         let owner = self.parts.handoff.owner();
+        let folders = folders(settings);
         if c.state == INTENT {
             // The pointers and folders the write takes; `to` and `folders` stay for undoing.
             let written = {
                 let (s, t, from, to) = (source.clone(), target.clone(), from.clone(), to.clone());
-                let (item, folders, wrote) = (c.item, folders.to_vec(), Arc::clone(&self.wrote));
+                let modes = pointer_modes(settings, &t);
+                let (item, folders, wrote) = (c.item, folders.clone(), Arc::clone(&self.wrote));
                 let folder = folder_of(&folders, &s);
                 self.gates
                     .run(&folder, move |_| {
@@ -1725,9 +1728,9 @@ impl Library {
                             }
                         }
                         #[cfg(test)]
-                        let put = stall::fail_point(&t, || put(&root, &t, &to, owner));
+                        let put = stall::fail_point(&t, || put(&root, &t, &to, owner, modes));
                         #[cfg(not(test))]
-                        let put = put(&root, &t, &to, owner);
+                        let put = put(&root, &t, &to, owner, modes);
                         match put {
                             Ok(()) => {}
                             // The target is in place; only its folder's sync failed.
@@ -1761,7 +1764,7 @@ impl Library {
                     // the target by an Arr or a user while we were down, so its target
                     // stays.
                     if matches!(conflict, Write::SourceChanged) {
-                        self.take_back(&c, &to, folders).await?;
+                        self.take_back(&c, &to, &folders).await?;
                     }
                     self.writing(db.forget_conversion(&c.source))
                         .await
@@ -1803,10 +1806,10 @@ impl Library {
                 .map_err(|e| Fault::Wait(e.to_string()))?;
         }
         if c.state == MOVED {
-            let (s, owned_folders) = (source.clone(), folders.to_vec());
+            let (s, owned_folders) = (source.clone(), folders.clone());
             let removed = self
                 .gates
-                .run(&folder_of(folders, &source), move |_| {
+                .run(&folder_of(&folders, &source), move |_| {
                     let root = Root::below(&owned_folders, &s)?;
                     match holds(&root, &s, &from)? {
                         Some(true) => root.remove(&s, usize::MAX).map(|()| true),
@@ -1819,7 +1822,7 @@ impl Library {
             match removed {
                 Ok(true) => {}
                 Ok(false) => {
-                    self.undo(&c, &owned, &to, folders).await?;
+                    self.undo(&c, &owned, &to, &folders).await?;
                     return Ok(false);
                 }
                 // Whether the source changed is unknown, so the journal stays for a later run.
@@ -2402,6 +2405,7 @@ impl Library {
                 let owner = self.parts.handoff.owner();
                 let (path, from, folders) = (f.path.clone(), f.pointer.clone(), folders(&settings));
                 let folder = folder_of(&folders, &path);
+                let modes = pointer_modes(&settings, &path);
                 let done = self
                     .gates
                     .run(&folder, move |_| {
@@ -2409,7 +2413,7 @@ impl Library {
                         if holds(&root, &path, &from)? != Some(true) {
                             return Ok(false);
                         }
-                        put(&root, &path, &Pointer::Strm(rewritten), owner)?;
+                        put(&root, &path, &Pointer::Strm(rewritten), owner, modes)?;
                         Ok(true)
                     })
                     .await;
@@ -2980,10 +2984,27 @@ pub(crate) fn unlink(f: &Found, folders: &[PathBuf]) -> io::Result<bool> {
 }
 
 /// Writes `pointer` at `path`, replacing what is there.
-fn put(root: &Root, path: &Path, pointer: &Pointer, owner: (u32, u32)) -> io::Result<()> {
+fn put(
+    root: &Root,
+    path: &Path,
+    pointer: &Pointer,
+    owner: (u32, u32),
+    modes: Modes,
+) -> io::Result<()> {
     match pointer {
         Pointer::Link(text) => root.link(path, text, owner),
-        Pointer::Strm(text) => root.write(path, text.as_bytes(), owner, None),
+        Pointer::Strm(text) => root.write(path, text.as_bytes(), owner, modes),
+    }
+}
+
+/// What a rewrite of the file at `path` chmods what it writes to: the handoff modes inside
+/// the completed STRM directory, which is what a handoff write would use, else the process
+/// umask, as before.
+fn pointer_modes(settings: &Settings, path: &Path) -> Modes {
+    if path.starts_with(&settings.imports.strm_dir) {
+        settings.imports.write_modes()
+    } else {
+        Modes::default()
     }
 }
 
@@ -3265,14 +3286,16 @@ pub async fn post_library_confirm(
     let Some((generation, req, key, preview)) = finished else {
         return Err(Fail::Conflict("no finished preview to confirm".to_owned()));
     };
-    let probed = {
+    let (probed, mut imports) = {
         let mut next = admin.config.read().await.settings().clone();
         req.apply(&mut next, key.as_deref());
-        strm_dir_of(&next).map(str::to_owned)
+        (strm_dir_of(&next).map(str::to_owned), next.imports)
     };
+    // A mode the write cannot parse would make the probed folder with the default one.
+    imports.check_modes()?;
     // The probe can hang on a dead share, so it runs before the settings lock.
     if let Some(dir) = &probed
-        && let Err(reason) = admin.live.probe_strm_dir(dir).await
+        && let Err(reason) = admin.live.probe_strm_dir(dir, &imports).await
     {
         return Err(Fail::Setting(
             "imports.strm_dir".to_owned(),

@@ -672,15 +672,17 @@ async fn save_settings(
     ))]
 async fn put_settings(
     State(admin): State<Arc<Admin>>,
-    Json(settings): Json<Settings>,
+    Json(mut settings): Json<Settings>,
 ) -> Result<Json<SettingsView>, Fail> {
+    // A mode the write cannot parse would make the probed folder with the default one.
+    settings.imports.check_modes()?;
     // The probe can hang on a dead share, so it runs before the settings lock.
     let probed = wanted_strm_dir(
         &admin.config.read().await.settings().imports,
         &settings.imports,
     );
     if let Some(dir) = &probed
-        && let Err(reason) = admin.live.probe_strm_dir(dir).await
+        && let Err(reason) = admin.live.probe_strm_dir(dir, &settings.imports).await
     {
         return Err(Fail::Setting(
             "imports.strm_dir".to_owned(),
@@ -692,6 +694,10 @@ async fn put_settings(
     drop(store);
     Ok(Json(view))
 }
+
+/// A `PATCH /api/v1/settings` built on a revision the store no longer holds.
+const STALE_REVISION: &str =
+    "The settings changed since this revision was read; reload them and retry";
 
 /// A partial settings change based on a `revision` from [`SettingsView`].
 #[derive(Deserialize, ToSchema)]
@@ -715,15 +721,26 @@ async fn patch_settings(
     Json(patch): Json<SettingsPatch>,
 ) -> Result<Json<SettingsView>, Fail> {
     // The probe can hang on a dead share, so it runs before the settings lock.
-    let probed = {
+    let (probed, mut imports) = {
         let store = admin.config.read().await;
+        // A stale patch is refused before its probe creates the folder with modes nobody
+        // will save; the check below stays for a save that lands during the probe.
+        if store.revision() != patch.revision {
+            return Err(Fail::Conflict(STALE_REVISION.to_owned()));
+        }
         let merged = store
             .merged(&patch.changes)
             .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
-        wanted_strm_dir(&store.settings().imports, &merged.imports)
+        let probed = wanted_strm_dir(&store.settings().imports, &merged.imports);
+        let imports = merged.imports.clone();
+        drop(merged);
+        drop(store);
+        (probed, imports)
     };
+    // A mode the write cannot parse would make the probed folder with the default one.
+    imports.check_modes()?;
     if let Some(dir) = &probed
-        && let Err(reason) = admin.live.probe_strm_dir(dir).await
+        && let Err(reason) = admin.live.probe_strm_dir(dir, &imports).await
     {
         return Err(Fail::Setting(
             "imports.strm_dir".to_owned(),
@@ -732,9 +749,7 @@ async fn patch_settings(
     }
     let mut store = admin.config.write().await;
     if store.revision() != patch.revision {
-        return Err(Fail::Conflict(
-            "The settings changed since this revision was read; reload them and retry".to_owned(),
-        ));
+        return Err(Fail::Conflict(STALE_REVISION.to_owned()));
     }
     let merged = store
         .merged(&patch.changes)

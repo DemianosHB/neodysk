@@ -12,12 +12,68 @@ use std::path::{Component, Path, PathBuf};
 use infinidysk_core::ItemId;
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, openat, readlinkat, renameat};
+use nix::libc::mode_t;
 use nix::sys::stat::{FileStat, Mode, SFlag, fchmod, fstat, fstatat, mkdirat};
 use nix::unistd::{Gid, Uid, UnlinkatFlags, fchown, fchownat, fsync, symlinkat, unlinkat};
 
 const DIR: OFlag = OFlag::O_RDONLY
     .union(OFlag::O_DIRECTORY)
     .union(OFlag::O_CLOEXEC);
+
+/// The mode a written file asks for, before the process umask and any chmod.
+const FILE_MODE: mode_t = 0o666;
+/// The mode a folder made for a written file asks for.
+const DIR_MODE: mode_t = 0o777;
+
+/// What a write chmods what it creates to: 1.x let the process umask decide, which is
+/// what an unconfigured [`Modes`] still does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modes {
+    /// One exact mode for the file and every folder made for it.
+    exact: Option<Mode>,
+    /// Permission bits removed from the `0666` file and `0777` folder modes.
+    mask: Option<Mode>,
+}
+
+impl Modes {
+    /// The file and every folder made for it are chmodded to exactly `mode`.
+    #[must_use]
+    pub const fn exact(mode: Mode) -> Self {
+        Self {
+            exact: Some(mode),
+            mask: None,
+        }
+    }
+
+    /// `mask` is removed from the `0666` file and `0777` folder modes, whatever the process
+    /// umask leaves.
+    #[must_use]
+    pub const fn masked_by(mask: Mode) -> Self {
+        Self {
+            exact: None,
+            mask: Some(mask),
+        }
+    }
+
+    /// The mode to chmod a written file to; `None` keeps what the process umask left.
+    #[must_use]
+    pub fn file(self) -> Option<Mode> {
+        self.exact
+            .or_else(|| self.mask.map(|mask| without(FILE_MODE, mask)))
+    }
+
+    /// The mode to chmod a folder made for a written file to.
+    #[must_use]
+    pub fn dir(self) -> Option<Mode> {
+        self.exact
+            .or_else(|| self.mask.map(|mask| without(DIR_MODE, mask)))
+    }
+}
+
+/// `mode` without the permission bits `mask` holds.
+fn without(mode: mode_t, mask: Mode) -> Mode {
+    Mode::from_bits_truncate(mode & !mask.bits())
+}
 
 /// What is at a path, as found without following a symlink there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,44 +148,64 @@ impl Root {
 
     /// Writes `bytes` to `path` through a private temporary file, durably, creating its
     /// folders. Files are requested `0666` and folders `0777`, so the process umask
-    /// decides the mode (as 1.x did); `perms` overrides that with an exact chmod.
+    /// decides the mode (as 1.x did); `modes` chmods them to what the settings ask for.
     pub fn write(
         &self,
         path: &Path,
         bytes: &[u8],
         owner: (u32, u32),
-        perms: Option<Mode>,
+        modes: Modes,
     ) -> io::Result<()> {
         let (dirs, name) = self.split(path)?;
         let (chain, made) = self.dirs(&dirs, Some(owner))?;
         let dir = last(&chain);
-        let tmp = temporary(name);
-        let fd = openat(
-            dir,
-            tmp.as_os_str(),
-            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::from_bits_truncate(0o666),
-        )?;
+        let (file_mode, dir_mode) = (modes.file(), modes.dir());
         let written = (|| {
-            let mut file = File::from(fd);
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            if let Some(perms) = perms {
-                fchmod(file.as_fd(), perms)?;
+            let tmp = temporary(name);
+            // Never wider than the mode the file ends up with: the umask below only removes
+            // bits, so a configured mode withholds them from the first byte written.
+            let create = file_mode.unwrap_or_else(|| Mode::from_bits_truncate(FILE_MODE));
+            let fd = openat(
+                dir,
+                tmp.as_os_str(),
+                OFlag::O_WRONLY
+                    | OFlag::O_CREAT
+                    | OFlag::O_EXCL
+                    | OFlag::O_NOFOLLOW
+                    | OFlag::O_CLOEXEC,
+                create,
+            )?;
+            let landed = (|| {
+                let mut file = File::from(fd);
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                if let Some(mode) = file_mode {
+                    fchmod(file.as_fd(), mode)?;
+                }
+                own(&file, owner)?;
+                renameat(dir, tmp.as_os_str(), dir, name)?;
+                io::Result::Ok(())
+            })();
+            if landed.is_err() {
+                let _ = unlinkat(dir, tmp.as_os_str(), UnlinkatFlags::NoRemoveDir);
             }
-            own(&file, owner)?;
-            renameat(dir, tmp.as_os_str(), dir, name)?;
-            io::Result::Ok(())
+            landed
         })();
         if written.is_err() {
-            let _ = unlinkat(dir, tmp.as_os_str(), UnlinkatFlags::NoRemoveDir);
+            // The folders stay for the next attempt, which finds them and so never chmods
+            // them itself.
+            if let Some(mode) = dir_mode {
+                for &i in &made {
+                    let _ = fchmod(&chain[i], mode);
+                }
+            }
         }
         written?;
         // Only now that the file is in place: a folder mode without the execute bit would
         // otherwise refuse the writes into it.
         for &i in &made {
-            if let Some(perms) = perms {
-                fchmod(&chain[i], perms)?;
+            if let Some(mode) = dir_mode {
+                fchmod(&chain[i], mode)?;
             }
         }
         fsync(dir).map_err(unsynced)
@@ -261,7 +337,7 @@ impl Root {
     /// The root and each of `dirs` in turn, opened without following a symlink, plus the
     /// indices in the chain of the folders this made. With `create`, missing folders are
     /// made `0777` (the umask decides) and given to that owner; the caller chmods the made
-    /// ones to `perms` once it is done writing below them.
+    /// ones to [`Modes::dir`] once it is done writing below them.
     fn dirs(
         &self,
         dirs: &[&OsStr],
@@ -277,7 +353,7 @@ impl Root {
             let fd = match (openat(parent, name, flags, Mode::empty()), create) {
                 (Ok(fd), _) => fd,
                 (Err(Errno::ENOENT), Some(owner)) => {
-                    let created = match mkdirat(parent, name, Mode::from_bits_truncate(0o777)) {
+                    let created = match mkdirat(parent, name, Mode::from_bits_truncate(DIR_MODE)) {
                         Ok(()) => true,
                         Err(Errno::EEXIST) => false,
                         Err(error) => return Err(error.into()),
@@ -365,7 +441,7 @@ mod tests {
         let root = Root::open(&tmp.join("root")).unwrap();
 
         let error = root
-            .write(&tmp.join("root/sub/a.strm"), b"x", owner, None)
+            .write(&tmp.join("root/sub/a.strm"), b"x", owner, Modes::default())
             .unwrap_err();
         assert!(error.to_string().contains("is a symlink"), "{error}");
         assert!(root.link(&tmp.join("root/sub/a"), "t", owner).is_err());
@@ -388,7 +464,7 @@ mod tests {
         };
         symlink(tmp.join("outside"), tmp.join("link")).unwrap();
         let root = Root::open(&tmp.join("link")).unwrap();
-        root.write(&tmp.join("link/a/b.strm"), b"x", owner, None)
+        root.write(&tmp.join("link/a/b.strm"), b"x", owner, Modes::default())
             .unwrap();
         assert_eq!(fs::read(tmp.join("outside/a/b.strm")).unwrap(), b"x");
         fs::remove_dir_all(&tmp).unwrap();
@@ -407,7 +483,7 @@ mod tests {
             &tmp.join("root/cat/job/a.strm"),
             b"x",
             owner,
-            Some(Mode::from_bits_truncate(0o2775)),
+            Modes::exact(Mode::from_bits_truncate(0o2775)),
         )
         .unwrap();
         for path in [
@@ -423,6 +499,84 @@ mod tests {
             );
         }
         fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_configured_umask_leaves_the_file_and_the_folders_group_writable() {
+        let tmp = scratch();
+        let owner = {
+            let m = fs::metadata(&tmp).unwrap();
+            (m.uid(), m.gid())
+        };
+        let root = Root::open(&tmp.join("root")).unwrap();
+        root.write(
+            &tmp.join("root/cat/job/a.strm"),
+            b"x",
+            owner,
+            Modes::masked_by(Mode::from_bits_truncate(0o002)),
+        )
+        .unwrap();
+        for (path, mode) in [
+            (tmp.join("root/cat/job/a.strm"), 0o664),
+            (tmp.join("root/cat/job"), 0o775),
+            (tmp.join("root/cat"), 0o775),
+        ] {
+            assert_eq!(
+                fs::metadata(&path).unwrap().mode() & 0o777,
+                mode,
+                "{}",
+                path.display()
+            );
+        }
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_folders_it_made_group_writable() {
+        let tmp = scratch();
+        let owner = {
+            let m = fs::metadata(&tmp).unwrap();
+            (m.uid(), m.gid())
+        };
+        let root = Root::open(&tmp.join("root")).unwrap();
+        // A name no filesystem accepts, so the write fails after the folder was made.
+        let long = "a".repeat(300);
+
+        let failed = root.write(
+            &tmp.join("root/cat").join(long),
+            b"x",
+            owner,
+            Modes::masked_by(Mode::from_bits_truncate(0o002)),
+        );
+
+        assert!(failed.is_err());
+        assert_eq!(
+            fs::metadata(tmp.join("root/cat")).unwrap().mode() & 0o777,
+            0o775,
+            "the next attempt finds the folder and would never chmod it"
+        );
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn modes_without_a_setting_keep_what_the_process_umask_leaves() {
+        assert_eq!(Modes::default().file(), None);
+        assert_eq!(Modes::default().dir(), None);
+        let umask = Mode::from_bits_truncate(0o022);
+        assert_eq!(
+            Modes::masked_by(umask).file(),
+            Some(Mode::from_bits_truncate(0o644))
+        );
+        assert_eq!(
+            Modes::masked_by(umask).dir(),
+            Some(Mode::from_bits_truncate(0o755))
+        );
+        assert_eq!(
+            Modes::exact(umask).file(),
+            Some(umask),
+            "the exact mode wins"
+        );
+        assert_eq!(Modes::exact(umask).dir(), Some(umask));
     }
 
     #[test]
@@ -452,7 +606,7 @@ mod tests {
         fs::write(&victim, b"keep").unwrap();
         symlink(&victim, tmp.join("root/.a.strm.partial")).unwrap();
         let root = Root::open(&tmp.join("root")).unwrap();
-        root.write(&tmp.join("root/a.strm"), b"new", owner, None)
+        root.write(&tmp.join("root/a.strm"), b"new", owner, Modes::default())
             .unwrap();
         assert_eq!(fs::read(&victim).unwrap(), b"keep");
         assert_eq!(fs::read(tmp.join("root/a.strm")).unwrap(), b"new");

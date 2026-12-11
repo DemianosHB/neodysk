@@ -248,7 +248,8 @@ struct Ctx {
     completed_dir: String,
     /// `/completed-symlinks` in the mount, where jobs without a stored path were handed off.
     links_dir: String,
-    /// SABnzbd's `misc.permissions`: the configured handoff chmod, empty when the umask decides.
+    /// SABnzbd's `misc.permissions`: the configured handoff chmod, else what the configured
+    /// umask leaves of a file, empty when the process umask decides.
     permissions: String,
 }
 
@@ -265,11 +266,7 @@ impl Ctx {
                 ImportStrategy::Strm => settings.imports.strm_dir.trim_end_matches('/').to_owned(),
             },
             links_dir,
-            permissions: settings
-                .imports
-                .handoff_permissions
-                .clone()
-                .unwrap_or_default(),
+            permissions: settings.imports.reported_permissions(),
         }
     }
 }
@@ -1035,6 +1032,11 @@ mod tests {
         let ctx = Ctx::new(&settings);
         assert_eq!(get_config(&ctx)["config"]["misc"]["permissions"], "");
         settings.imports.handoff_permissions = Some("664".to_owned());
+        let ctx = Ctx::new(&settings);
+        assert_eq!(get_config(&ctx)["config"]["misc"]["permissions"], "664");
+        // A configured umask lands the files on its own mode, which clients read here.
+        settings.imports.handoff_permissions = None;
+        settings.imports.umask = Some("002".to_owned());
         let ctx = Ctx::new(&settings);
         assert_eq!(get_config(&ctx)["config"]["misc"]["permissions"], "664");
     }

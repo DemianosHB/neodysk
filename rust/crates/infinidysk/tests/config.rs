@@ -1066,6 +1066,84 @@ fn handoff_permissions_accept_octal_modes_and_reject_the_rest() {
 }
 
 #[test]
+fn the_umask_accepts_octal_masks_and_rejects_the_rest() {
+    let path = |umask: Option<&str>| {
+        let mut s = Settings::default();
+        s.imports.umask = umask.map(str::to_owned);
+        s.validate().err().and_then(|e| e.path().map(str::to_owned))
+    };
+    assert_eq!(path(None), None);
+    for good in ["002", " 022 ", "077", "0022"] {
+        let mut s = Settings::default();
+        s.imports.umask = Some(good.to_owned());
+        s.validate().expect("valid");
+        assert_eq!(
+            s.imports.umask_mode(),
+            Some(Mode::from_bits_truncate(
+                nix::libc::mode_t::from_str_radix(good.trim(), 8).unwrap()
+            )),
+            "{good}"
+        );
+    }
+    for bad in ["888", "12345", "-1", "abc", ""] {
+        assert_eq!(path(Some(bad)).as_deref(), Some("imports.umask"), "{bad}");
+    }
+}
+
+#[test]
+fn an_unparsable_mode_is_refused_before_the_strm_folder_is_probed() {
+    let mut s = Settings::default();
+    s.imports.umask = Some("abc".to_owned());
+    assert_eq!(
+        s.imports
+            .check_modes()
+            .err()
+            .and_then(|e| e.path().map(str::to_owned)),
+        Some("imports.umask".to_owned())
+    );
+
+    s.imports.umask = Some(" 002 ".to_owned());
+    s.imports.check_modes().expect("valid");
+    assert_eq!(
+        s.imports.umask.as_deref(),
+        Some("002"),
+        "trimmed for the write"
+    );
+}
+
+#[test]
+fn the_umask_masks_what_neodysk_writes_and_exact_permissions_win() {
+    let modes = |umask: Option<&str>, exact: Option<&str>| {
+        let mut s = Settings::default();
+        s.imports.umask = umask.map(str::to_owned);
+        s.imports.handoff_permissions = exact.map(str::to_owned);
+        s.validate().expect("valid");
+        let modes = s.imports.write_modes();
+        (
+            modes.file().map(|m| m.bits() & 0o7777),
+            modes.dir().map(|m| m.bits() & 0o7777),
+            s.imports.cache_mode(),
+            s.imports.reported_permissions(),
+        )
+    };
+    assert_eq!(modes(None, None), (None, None, None, String::new()));
+    assert_eq!(
+        modes(Some("002"), None),
+        (Some(0o664), Some(0o775), Some(0o664), "664".to_owned()),
+        "a group-writable handoff, and the same mode reported to SAB clients"
+    );
+    assert_eq!(
+        modes(Some("022"), None),
+        (Some(0o644), Some(0o755), Some(0o644), "644".to_owned())
+    );
+    assert_eq!(
+        modes(Some("002"), Some("664")),
+        (Some(0o664), Some(0o664), Some(0o664), "664".to_owned()),
+        "the exact chmod wins over the umask"
+    );
+}
+
+#[test]
 fn the_unread_cleanup_key_must_differ_from_the_sab_key() {
     let mut s = Settings::default();
     s.sab.api_key = Secret("same".into());

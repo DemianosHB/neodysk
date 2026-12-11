@@ -22,7 +22,7 @@ use tower::ServiceExt as _;
 use super::gate::Gates;
 use super::{
     ConversionState, Fault, INTENT, KEYS_KEY, Library, Next, Parts, PreviewRequest, PreviousKey,
-    Run, SWEEP_KEY, Sweep, folders,
+    Run, SWEEP_KEY, Sweep,
 };
 use crate::arr::Discovery;
 use crate::config::{ConfigStore, LibraryDir};
@@ -503,10 +503,7 @@ async fn a_write_that_lands_late_is_finished_from_the_journal() {
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
     let hung = Hung::new(&f.movies);
-    let stepped = f
-        .library
-        .steps(c, Vec::new(), false, &folders(&settings))
-        .await;
+    let stepped = f.library.steps(c, Vec::new(), false, &settings).await;
     assert!(matches!(stepped, Err(Fault::Stalled(_))));
     let journal = f.db.conversions().await.unwrap();
     assert_eq!(
@@ -702,10 +699,7 @@ async fn a_late_write_for_a_changed_source_is_taken_back() {
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
     let hung = Hung::new(&f.movies);
-    let stepped = f
-        .library
-        .steps(c, Vec::new(), false, &folders(&settings))
-        .await;
+    let stepped = f.library.steps(c, Vec::new(), false, &settings).await;
     assert!(matches!(stepped, Err(Fault::Stalled(_))));
     drop(hung);
     f.library.gates.settled(&f.movies).await;
@@ -826,10 +820,7 @@ async fn a_write_that_fails_before_it_landed_does_not_own_the_target() {
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
     FAILS.lock().unwrap().push((target.clone(), Fail::Before));
-    let stepped = f
-        .library
-        .steps(c, Vec::new(), false, &folders(&settings))
-        .await;
+    let stepped = f.library.steps(c, Vec::new(), false, &settings).await;
     FAILS.lock().unwrap().retain(|(p, _)| *p != target);
     assert!(matches!(stepped, Err(Fault::File(_))), "the write failed");
     assert!(
@@ -890,10 +881,7 @@ async fn a_write_that_fails_after_it_landed_keeps_its_intent() {
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
     FAILS.lock().unwrap().push((target.clone(), Fail::Landed));
-    let stepped = f
-        .library
-        .steps(c, Vec::new(), false, &folders(&settings))
-        .await;
+    let stepped = f.library.steps(c, Vec::new(), false, &settings).await;
     FAILS.lock().unwrap().retain(|(p, _)| *p != target);
     assert!(matches!(stepped, Err(Fault::File(_))));
     assert!(target.exists(), "the write landed");
@@ -945,10 +933,7 @@ async fn a_landed_target_whose_folder_cannot_be_synced_keeps_its_source() {
     f.db.put_conversion(&c).await.unwrap();
     let settings = f.library.settings().await;
     FAILS.lock().unwrap().push((target.clone(), Fail::Landed));
-    let stepped = f
-        .library
-        .steps(c, Vec::new(), false, &folders(&settings))
-        .await;
+    let stepped = f.library.steps(c, Vec::new(), false, &settings).await;
     FAILS.lock().unwrap().retain(|(p, _)| *p != target);
     assert!(matches!(stepped, Err(Fault::File(_))));
     assert!(target.exists(), "the write landed");
