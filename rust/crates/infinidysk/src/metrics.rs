@@ -38,7 +38,7 @@ use crate::admin::{Admin, Fail};
 
 mod idle_trim;
 pub(crate) mod unread;
-use idle_trim::IdleTrim;
+use idle_trim::{IdleTrim, TrimRecord};
 use unread::Unread;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
@@ -50,6 +50,8 @@ const SEGMENT_OUTCOMES: [&str; 5] = ["hit", "miss", "hedge", "failover", "repair
 const SAMPLES_PER_MINUTE: usize = 30;
 /// Swap and `/proc/self/status` are read this often, not every sample.
 const SLOW_READ_EVERY: Duration = Duration::from_mins(1);
+/// Idle trims kept for support packs, newest last.
+const MAX_TRIM_HISTORY: usize = 20;
 /// Memory samples kept for support packs: 10 minutes at [`SAMPLE_EVERY`].
 const RESOURCE_SAMPLES: usize = 300;
 const MINUTE_MS: i64 = 60_000;
@@ -178,6 +180,12 @@ struct Sampled {
     resources: VecDeque<ResourceSample>,
     /// Why the last sample had no resources.
     resources_unavailable: Option<String>,
+    /// Completed idle trims since start.
+    trim_count: u64,
+    /// Cumulative RSS drop observed across idle trims.
+    trim_released_bytes: u64,
+    /// Most recent idle trims, oldest first, capped at [`MAX_TRIM_HISTORY`].
+    trims: VecDeque<TrimRecord>,
     /// The hot-path series for `/metrics`, from this sample.
     hot: HotPath,
 }
@@ -238,6 +246,10 @@ pub struct LiveView {
     /// Decoded bytes readers hold now, and the most they may hold together.
     article_bytes: u64,
     article_cap: u64,
+    /// Physical backing heap bytes held by in-flight yEnc decode buffers.
+    decoding_article_bytes: u64,
+    /// Estimated decoded metadata bytes held in the VFS metadata cache.
+    vfs_meta_bytes: u64,
     /// Reads waiting for budget other reads hold.
     budget_waiters: usize,
     /// What the kernel applied to the FUSE mount; none while not mounted.
@@ -252,6 +264,10 @@ pub struct LiveView {
     resources: Option<Resources>,
     /// Why `resources` is missing.
     resources_unavailable: Option<String>,
+    /// This process alone from `/proc/self/status`, populated even when cgroup reads fail.
+    process_memory: Option<ProcessMemory>,
+    /// Linux glibc allocator stats (`mallinfo2`), read once a minute on a blocking thread.
+    allocator_memory: Option<AllocatorMemory>,
     /// Why history is not being saved.
     writer_error: Option<String>,
 }
@@ -293,6 +309,9 @@ struct Resources {
     memory_limit_bytes: u64,
     /// Whether `memory_limit_bytes` is a cgroup limit rather than the host's memory.
     memory_limited: bool,
+    /// Raw finite `memory.max` from the cgroup, even when equal to or above host memory.
+    #[serde(skip)]
+    cgroup_memory_max_bytes: Option<u64>,
     /// Sum of the segment lengths the in-memory cache holds, not capped like
     /// `memory_segment_cache_bytes`. Logical bytes, not resident memory.
     segment_cache_logical_bytes: u64,
@@ -458,8 +477,8 @@ impl Resources {
     }
 }
 
-/// This process alone, from `/proc/self/status` once a minute; none for a line this kernel
-/// does not report.
+/// This process alone, from `/proc/self/status` and `/proc/self/smaps_rollup` once a
+/// minute; none for a line this kernel does not report.
 #[derive(Clone, Copy, Default, Serialize, ToSchema)]
 struct ProcessMemory {
     /// When it was read, Unix milliseconds.
@@ -472,6 +491,8 @@ struct ProcessMemory {
     rss_anon_bytes: Option<u64>,
     /// `RssFile`: mapped files such as the binary.
     rss_file_bytes: Option<u64>,
+    /// `AnonHugePages` from `/proc/self/smaps_rollup`: anonymous memory backed by THP.
+    anon_huge_pages_bytes: Option<u64>,
     /// `VmHWM`: the most `rss_bytes` has been since the process last started.
     rss_peak_bytes: Option<u64>,
     /// `VmSwap`.
@@ -479,6 +500,83 @@ struct ProcessMemory {
     /// `Threads`.
     threads: Option<u32>,
 }
+
+/// Linux glibc allocator counters from `mallinfo2`, sampled on a blocking thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, ToSchema)]
+struct AllocatorMemory {
+    /// When it was read, Unix milliseconds.
+    at: i64,
+    /// Bytes allocated by the program across arenas and direct `mmap` blocks (`uordblks + hblkhd`).
+    in_use_bytes: u64,
+    /// Bytes glibc obtained from the OS for arenas (`arena`).
+    arena_bytes: u64,
+    /// Bytes held in active direct `mmap` blocks (`hblkhd`).
+    mmapped_bytes: u64,
+    /// Count of active direct `mmap` blocks (`hblks`).
+    mmapped_blocks: u64,
+    /// Free chunks in glibc arena bins and tops (`fordblks`). Includes pages already
+    /// returned to the OS via `MADV_DONTNEED`, so it is not resident RSS.
+    free_bytes: u64,
+    /// Wall time spent inside `mallinfo2`, in milliseconds.
+    sample_ms: u64,
+}
+
+/// Point-in-time memory breakdown for support packs (`status/memory.json`).
+#[derive(Serialize)]
+pub struct MemorySnapshot {
+    at: i64,
+    notes: &'static str,
+    process_memory: Option<ProcessMemory>,
+    allocator: Option<AllocatorMemory>,
+    /// Signed difference `(rss_anon_bytes + swap_bytes) - allocator.in_use_bytes`.
+    ///
+    /// Positive values reflect resident anonymous memory beyond glibc's live allocations
+    /// (unreturned arenas, thread stacks, THP inflation). Negative values occur when
+    /// allocated buffers reserve virtual capacity whose pages have not been touched yet.
+    anon_minus_in_use_bytes: Option<i64>,
+    subsystems: SubsystemMemory,
+    transparent_hugepage: Option<TransparentHugepage>,
+    threads_by_name: Option<BTreeMap<String, usize>>,
+    idle_trims: TrimSummary,
+}
+
+#[derive(Serialize)]
+struct SubsystemMemory {
+    decoding_articles_bytes: u64,
+    article_budget_bytes: u64,
+    article_budget_capacity_bytes: u64,
+    segment_cache_enabled: bool,
+    segment_cache_bytes: u64,
+    segment_cache_capacity_bytes: u64,
+    segment_cache_items: u64,
+    vfs_meta_bytes: u64,
+    vfs_meta_capacity_bytes: u64,
+    vfs_meta_items: u64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct TransparentHugepage {
+    enabled: Option<String>,
+    defrag: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TrimSummary {
+    supported: bool,
+    total_runs: u64,
+    total_released_bytes: u64,
+    recent: Vec<TrimRecord>,
+}
+
+const MEMORY_SNAPSHOT_NOTES: &str = "allocator.in_use_bytes = mallinfo2 uordblks + hblkhd \
+    (deduplicated live heap across arenas and active mmap regions). anon_minus_in_use_bytes is \
+    the signed delta (rss_anon_bytes + swap_bytes) - allocator.in_use_bytes (omitted when either \
+    input is unavailable); it does not, by itself, identify the cause because positive values mix \
+    unreturned glibc heaps, thread stacks and THP inflation, while negative values occur when \
+    allocated buffers reserve virtual capacity whose pages have not been touched yet. \
+    allocator.free_bytes (fordblks) includes pages already returned to the kernel via \
+    MADV_DONTNEED and does not measure resident RSS. subsystems.decoding_articles_bytes tracks \
+    in-flight yEnc decode buffer capacity.";
 
 #[derive(Clone, Serialize, ToSchema)]
 struct LiveRead {
@@ -1045,6 +1143,81 @@ impl Metrics {
         }
     }
 
+    /// Fresh process, allocator, THP and thread-name snapshot for support packs.
+    pub async fn memory_snapshot(&self) -> MemorySnapshot {
+        let now = Instant::now();
+        let (process_memory, allocator, transparent_hugepage, threads_by_name) =
+            tokio::task::spawn_blocking(move || {
+                let slow = read_slow(
+                    None,
+                    Path::new("/proc/self/status"),
+                    Path::new("/proc/self/smaps_rollup"),
+                    now,
+                    infinidysk_allocator::SUPPORTED,
+                );
+                let proc_mem = slow.process_readable.then_some(slow.process);
+                let thp =
+                    read_transparent_hugepage(Path::new("/sys/kernel/mm/transparent_hugepage"));
+                let threads = read_thread_counts(Path::new("/proc/self/task"));
+                (proc_mem, slow.allocator, thp, threads)
+            })
+            .await
+            .unwrap_or((None, None, None, None));
+
+        let anon_minus_in_use_bytes = process_memory
+            .zip(allocator)
+            .and_then(|(p, a)| anon_minus_in_use_bytes(p, a));
+
+        let budget = self.sources.vfs.budget();
+        let article_cap = budget.capacity() as u64;
+        let cache = self.sources.cache.stats();
+        let vfs_meta = self.sources.vfs.meta_cache_stats();
+        let idle_trims = {
+            let state = self.state();
+            TrimSummary {
+                supported: infinidysk_allocator::SUPPORTED,
+                total_runs: state.trim_count,
+                total_released_bytes: state.trim_released_bytes,
+                recent: state.trims.iter().copied().collect(),
+            }
+        };
+
+        MemorySnapshot {
+            at: now_ms(),
+            notes: MEMORY_SNAPSHOT_NOTES,
+            process_memory,
+            allocator,
+            anon_minus_in_use_bytes,
+            subsystems: SubsystemMemory {
+                decoding_articles_bytes: infinidysk_nntp::decoding_article_bytes(),
+                article_budget_bytes: budget.held() as u64,
+                article_budget_capacity_bytes: article_cap,
+                segment_cache_enabled: cache.memory_enabled,
+                segment_cache_bytes: cache.memory_bytes,
+                segment_cache_capacity_bytes: cache.memory_capacity,
+                segment_cache_items: cache.memory_items,
+                vfs_meta_bytes: vfs_meta.bytes,
+                vfs_meta_capacity_bytes: vfs_meta.capacity,
+                vfs_meta_items: vfs_meta.items,
+            },
+            transparent_hugepage,
+            threads_by_name,
+            idle_trims,
+        }
+    }
+
+    fn record_trim(&self, record: TrimRecord) {
+        let mut state = self.state();
+        state.trim_count = state.trim_count.saturating_add(1);
+        if let Some(drop_bytes) = record.rss_drop_bytes {
+            state.trim_released_bytes = state.trim_released_bytes.saturating_add(drop_bytes);
+        }
+        if state.trims.len() == MAX_TRIM_HISTORY {
+            state.trims.pop_front();
+        }
+        state.trims.push_back(record);
+    }
+
     /// Opens the store, then samples every 2 s and writes each finished minute until
     /// `cancel`, then writes the rest and closes the store.
     pub async fn run(&self, cancel: CancellationToken) {
@@ -1062,10 +1235,13 @@ impl Metrics {
                 () = cancel.cancelled() => break,
                 _ = tick.tick() => {}
             }
-            if let Some(sampled_at) = self.sample(idle_trim.as_mut())
-                && !idle_trim::release(sampled_at, cancel.clone()).await
-            {
-                idle_trim = Some(IdleTrim::AfterWork);
+            refresh_slow_slot(&self.state, Instant::now(), infinidysk_allocator::SUPPORTED).await;
+            if let Some(sampled_at) = self.sample(idle_trim.as_mut()) {
+                if let Some(record) = idle_trim::release(sampled_at, cancel.clone()).await {
+                    self.record_trim(record);
+                } else {
+                    idle_trim = Some(IdleTrim::AfterWork);
+                }
             }
             let now = now_ms();
             if now / MINUTE_MS == minute {
@@ -1462,7 +1638,7 @@ impl Metrics {
             .iter()
             .fold((0, 0, 0), |(r, f, b), m| (r + m.0, f + m.1, b + m.2));
         let budget = self.sources.vfs.budget();
-        let article_cap = u64::from(budget.capacity());
+        let article_cap = budget.capacity() as u64;
         let budget_waiters = budget.waiters();
         let fuse = self.sources.mount.borrow().as_ref().ok().map(|k| LiveFuse {
             read_ahead_kb: k.read_ahead_kb,
@@ -1482,6 +1658,7 @@ impl Metrics {
             .sources
             .maintenance
             .sample(&mut state.maintenance_generation);
+        let slow = state.slow;
         let view = LiveView {
             at,
             read_bps,
@@ -1489,8 +1666,10 @@ impl Metrics {
             requests_minute: minute.0,
             failures_minute: minute.1,
             read_minute: minute.2,
-            article_bytes: article_cap.saturating_sub(budget.available() as u64),
+            article_bytes: budget.held() as u64,
             article_cap,
+            decoding_article_bytes: infinidysk_nntp::decoding_article_bytes(),
+            vfs_meta_bytes: self.sources.vfs.meta_cache_stats().bytes,
             budget_waiters,
             fuse,
             reads,
@@ -1513,6 +1692,8 @@ impl Metrics {
             permits_free: self.sources.client.free_permits(),
             resources,
             resources_unavailable,
+            process_memory: slow.filter(|s| s.process_readable).map(|s| s.process),
+            allocator_memory: slow.and_then(|s| s.allocator),
             writer_error: state.error.clone(),
         };
         drop(guard);
@@ -2052,7 +2233,225 @@ impl Metrics {
         }
         direct_play(&mut out, &self.sources.play.counts());
         hot_path(&mut out, &self.state().hot);
+        let live = self.live();
+        let budget = self.sources.vfs.budget();
+        let article_cap = budget.capacity() as u64;
+        let vfs_meta = self.sources.vfs.meta_cache_stats();
+        let (trim_count, trim_released_bytes) = {
+            let state = self.state();
+            (state.trim_count, state.trim_released_bytes)
+        };
+        write_memory_prometheus(
+            &mut out,
+            &MemoryPrometheus {
+                article_budget_bytes: budget.held() as u64,
+                article_budget_cap: article_cap,
+                decoding_articles_bytes: infinidysk_nntp::decoding_article_bytes(),
+                cache: &c,
+                vfs_meta,
+                process: live.process_memory,
+                resources: live.resources,
+                allocator: live.allocator_memory,
+                trims: infinidysk_allocator::SUPPORTED.then_some((trim_count, trim_released_bytes)),
+            },
+        );
         out
+    }
+}
+
+struct MemoryPrometheus<'a> {
+    article_budget_bytes: u64,
+    article_budget_cap: u64,
+    decoding_articles_bytes: u64,
+    cache: &'a CacheStats,
+    vfs_meta: infinidysk_vfs::MetaCacheStats,
+    process: Option<ProcessMemory>,
+    resources: Option<Resources>,
+    allocator: Option<AllocatorMemory>,
+    trims: Option<(u64, u64)>,
+}
+
+fn write_memory_prometheus(out: &mut String, m: &MemoryPrometheus<'_>) {
+    let &MemoryPrometheus {
+        article_budget_bytes,
+        article_budget_cap,
+        decoding_articles_bytes,
+        cache,
+        vfs_meta,
+        process,
+        resources,
+        allocator,
+        trims,
+    } = m;
+    for (name, help, value) in [
+        (
+            "memory_article_budget_bytes",
+            "Read-ahead budget bytes held by completed leases of open readers.",
+            article_budget_bytes,
+        ),
+        (
+            "memory_article_budget_capacity_bytes",
+            "Configured read-ahead budget across all open readers.",
+            article_budget_cap,
+        ),
+        (
+            "memory_decoding_articles_bytes",
+            "Backing heap bytes of in-flight yEnc decode buffers.",
+            decoding_articles_bytes,
+        ),
+        (
+            "memory_segment_cache_bytes",
+            "Logical bytes stored in the in-memory segment cache.",
+            cache.memory_bytes,
+        ),
+        (
+            "memory_segment_cache_capacity_bytes",
+            "Configured capacity of the in-memory segment cache.",
+            cache.memory_capacity,
+        ),
+        (
+            "memory_vfs_meta_bytes",
+            "Estimated bytes stored in the VFS decoded metadata cache.",
+            vfs_meta.bytes,
+        ),
+        (
+            "memory_vfs_meta_capacity_bytes",
+            "Configured capacity of the VFS decoded metadata cache.",
+            vfs_meta.capacity,
+        ),
+    ] {
+        family(out, name, "gauge", help);
+        let _ = writeln!(out, "infinidysk_{name} {value}");
+    }
+    process_prometheus(out, process);
+    cgroup_prometheus(out, resources);
+    allocator_prometheus(out, allocator, trims);
+}
+
+fn process_prometheus(out: &mut String, process: Option<ProcessMemory>) {
+    let Some(p) = process else {
+        return;
+    };
+    for (name, help, value) in [
+        (
+            "process_resident_memory_bytes",
+            "Process resident set size (VmRSS).",
+            p.rss_bytes,
+        ),
+        (
+            "process_anon_memory_bytes",
+            "Process anonymous resident memory (RssAnon).",
+            p.rss_anon_bytes,
+        ),
+        (
+            "process_file_memory_bytes",
+            "Process file-backed resident memory (RssFile).",
+            p.rss_file_bytes,
+        ),
+        (
+            "process_anon_huge_pages_bytes",
+            "Process anonymous memory backed by transparent huge pages (AnonHugePages).",
+            p.anon_huge_pages_bytes,
+        ),
+        (
+            "process_swap_bytes",
+            "Process swapped-out memory (VmSwap).",
+            p.swap_bytes,
+        ),
+        (
+            "process_threads",
+            "OS threads in the infinidysk process.",
+            p.threads.map(u64::from),
+        ),
+    ] {
+        if let Some(value) = value {
+            family(out, name, "gauge", help);
+            let _ = writeln!(out, "infinidysk_{name} {value}");
+        }
+    }
+}
+
+fn cgroup_prometheus(out: &mut String, resources: Option<Resources>) {
+    let Some(r) = resources else {
+        return;
+    };
+    family(
+        out,
+        "cgroup_memory_bytes",
+        "gauge",
+        "Total cgroup memory in use (memory.current).",
+    );
+    let _ = writeln!(
+        out,
+        "infinidysk_cgroup_memory_bytes {}",
+        r.memory_process_bytes
+            .saturating_add(r.memory_kernel_cache_bytes)
+    );
+    if let Some(anon) = r.cgroup_anon_bytes {
+        family(
+            out,
+            "cgroup_anon_memory_bytes",
+            "gauge",
+            "Anonymous memory in the cgroup (memory.stat anon).",
+        );
+        let _ = writeln!(out, "infinidysk_cgroup_anon_memory_bytes {anon}");
+    }
+    if let Some(max) = r.cgroup_memory_max_bytes {
+        family(
+            out,
+            "cgroup_memory_limit_bytes",
+            "gauge",
+            "Configured cgroup memory limit (memory.max).",
+        );
+        let _ = writeln!(out, "infinidysk_cgroup_memory_limit_bytes {max}");
+    }
+}
+
+fn allocator_prometheus(
+    out: &mut String,
+    allocator: Option<AllocatorMemory>,
+    trims: Option<(u64, u64)>,
+) {
+    if let Some(a) = allocator {
+        for (name, help, value) in [
+            (
+                "allocator_in_use_bytes",
+                "Live heap bytes allocated by the program (glibc mallinfo2 uordblks + hblkhd).",
+                a.in_use_bytes,
+            ),
+            (
+                "allocator_arena_bytes",
+                "Bytes obtained from the OS for glibc arenas (mallinfo2 arena).",
+                a.arena_bytes,
+            ),
+            (
+                "allocator_mmapped_bytes",
+                "Bytes in active glibc direct mmap regions (mallinfo2 hblkhd).",
+                a.mmapped_bytes,
+            ),
+        ] {
+            family(out, name, "gauge", help);
+            let _ = writeln!(out, "infinidysk_{name} {value}");
+        }
+    }
+    if let Some((count, released)) = trims {
+        family(
+            out,
+            "allocator_trim_total",
+            "counter",
+            "Idle allocator trim calls completed.",
+        );
+        let _ = writeln!(out, "infinidysk_allocator_trim_total {count}");
+        family(
+            out,
+            "allocator_trim_released_bytes_total",
+            "counter",
+            "Cumulative process RSS drop observed across idle allocator trims.",
+        );
+        let _ = writeln!(
+            out,
+            "infinidysk_allocator_trim_released_bytes_total {released}"
+        );
     }
 }
 
@@ -2902,12 +3301,14 @@ struct Cgroup {
     host_memory: u64,
 }
 
-/// Swap and this process's memory, read once a minute rather than every sample.
+/// Swap, this process's memory and allocator stats, read once a minute on a blocking thread.
 #[derive(Clone, Copy)]
 struct SlowRead {
     at: Instant,
     cgroup_swap_bytes: Option<u64>,
     process: ProcessMemory,
+    process_readable: bool,
+    allocator: Option<AllocatorMemory>,
 }
 
 impl Cgroup {
@@ -2967,6 +3368,7 @@ impl Cgroup {
                 memory_kernel_cache_bytes: cache,
                 memory_limit_bytes: max.map_or(self.host_memory, |m| m.min(self.host_memory)),
                 memory_limited: max.is_some_and(|m| m < self.host_memory),
+                cgroup_memory_max_bytes: max,
                 segment_cache_logical_bytes: 0,
                 segment_cache_capacity_bytes: 0,
                 cgroup_anon_bytes: stat_field(&stat, "anon"),
@@ -2987,25 +3389,128 @@ impl Cgroup {
         ))
     }
 
-    /// `last` while it is younger than [`SLOW_READ_EVERY`], else swap and `status`
-    /// (`/proc/self/status`) read again; a missing or unreadable file leaves its values none.
+    /// `last` while it is younger than [`SLOW_READ_EVERY`], else swap, `status`
+    /// (`/proc/self/status`), `/proc/self/smaps_rollup` and allocator stats read again; a
+    /// missing or unreadable file leaves its values none.
     fn read_slow(&self, status: &Path, last: Option<SlowRead>, now: Instant) -> SlowRead {
         if let Some(last) = last
             && now - last.at < SLOW_READ_EVERY
         {
             return last;
         }
-        let cgroup_swap_bytes = fs::read_to_string(self.dir.join("memory.swap.current"))
+        read_slow(
+            Some(&self.dir.join("memory.swap.current")),
+            status,
+            Path::new("/proc/self/smaps_rollup"),
+            now,
+            infinidysk_allocator::SUPPORTED,
+        )
+    }
+}
+
+/// Reads swap (when a cgroup swap path is provided), `/proc/self/status`,
+/// `/proc/self/smaps_rollup` and optionally glibc `mallinfo2`.
+fn read_slow(
+    swap_path: Option<&Path>,
+    status_path: &Path,
+    smaps_rollup_path: &Path,
+    now: Instant,
+    read_allocator: bool,
+) -> SlowRead {
+    let cgroup_swap_bytes = swap_path
+        .and_then(|path| fs::read_to_string(path).ok())
+        .as_deref()
+        .and_then(limit);
+    let status = fs::read_to_string(status_path).ok();
+    let smaps_rollup = fs::read_to_string(smaps_rollup_path).ok();
+    let at = now_ms();
+    let process_readable = status.is_some();
+    let process = process_memory(
+        status.as_deref().unwrap_or_default(),
+        smaps_rollup.as_deref(),
+        at,
+        crate::logs::started_ms(),
+    );
+    let allocator = if read_allocator {
+        let start = Instant::now();
+        infinidysk_allocator::stats().map(|s| AllocatorMemory {
+            at: now_ms(),
+            in_use_bytes: s.in_use_bytes,
+            arena_bytes: s.arena_bytes,
+            mmapped_bytes: s.mmapped_bytes,
+            mmapped_blocks: s.mmapped_blocks,
+            free_bytes: s.free_bytes,
+            sample_ms: ms(start.elapsed()),
+        })
+    } else {
+        None
+    };
+    SlowRead {
+        at: now,
+        cgroup_swap_bytes,
+        process,
+        process_readable,
+        allocator,
+    }
+}
+
+/// Refreshes `state.slow` on a blocking thread at most once every [`SLOW_READ_EVERY`], so
+/// this process's own memory and the allocator stats are reported on hosts without a
+/// readable cgroup v2 too.
+async fn refresh_slow_slot(state: &Mutex<Sampled>, now: Instant, read_allocator: bool) {
+    let last = state.lock().unwrap_or_else(PoisonError::into_inner).slow;
+    if last.is_some_and(|prev| now.saturating_duration_since(prev.at) < SLOW_READ_EVERY) {
+        return;
+    }
+    if let Ok(slow) = tokio::task::spawn_blocking(move || {
+        read_slow(
+            None,
+            Path::new("/proc/self/status"),
+            Path::new("/proc/self/smaps_rollup"),
+            now,
+            read_allocator,
+        )
+    })
+    .await
+    {
+        state.lock().unwrap_or_else(PoisonError::into_inner).slow = Some(slow);
+    }
+}
+
+/// Signed delta `(rss_anon_bytes + swap_bytes) - allocator.in_use_bytes`, or `None` when
+/// either `rss_anon_bytes` or `swap_bytes` was not reported.
+fn anon_minus_in_use_bytes(process: ProcessMemory, allocator: AllocatorMemory) -> Option<i64> {
+    let anon_plus_swap = i128::from(process.rss_anon_bytes?) + i128::from(process.swap_bytes?);
+    i64::try_from(anon_plus_swap - i128::from(allocator.in_use_bytes)).ok()
+}
+
+fn read_transparent_hugepage(dir: &Path) -> Option<TransparentHugepage> {
+    let read = |name: &str| {
+        fs::read_to_string(dir.join(name))
             .ok()
-            .as_deref()
-            .and_then(limit);
-        let status = fs::read_to_string(status).unwrap_or_default();
-        SlowRead {
-            at: now,
-            cgroup_swap_bytes,
-            process: process_memory(&status, now_ms(), crate::logs::started_ms()),
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let thp = TransparentHugepage {
+        enabled: read("enabled"),
+        defrag: read("defrag"),
+    };
+    (thp.enabled.is_some() || thp.defrag.is_some()).then_some(thp)
+}
+
+fn read_thread_counts(task_dir: &Path) -> Option<BTreeMap<String, usize>> {
+    let entries = fs::read_dir(task_dir).ok()?;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in entries.flatten() {
+        let Ok(comm) = fs::read_to_string(entry.path().join("comm")) else {
+            continue;
+        };
+        let name = comm.trim();
+        if !name.is_empty() {
+            *counts.entry(name.to_owned()).or_default() += 1;
         }
     }
+    (!counts.is_empty()).then_some(counts)
 }
 
 /// The v2 entry of `/proc/self/cgroup`.
@@ -3053,15 +3558,21 @@ fn kb_field(text: &str, key: &str) -> Option<u64> {
     kib.checked_mul(1024)
 }
 
-/// This process's memory from `/proc/self/status`, read at `at` by a process that started at
-/// `started`, both Unix milliseconds.
-fn process_memory(status: &str, at: i64, started: i64) -> ProcessMemory {
+/// This process's memory from `/proc/self/status` and `/proc/self/smaps_rollup`, read at
+/// `at` by a process that started at `started`, both Unix milliseconds.
+fn process_memory(
+    status: &str,
+    smaps_rollup: Option<&str>,
+    at: i64,
+    started: i64,
+) -> ProcessMemory {
     ProcessMemory {
         at,
         uptime_ms: (at - started).max(0).cast_unsigned(),
         rss_bytes: kb_field(status, "VmRSS"),
         rss_anon_bytes: kb_field(status, "RssAnon"),
         rss_file_bytes: kb_field(status, "RssFile"),
+        anon_huge_pages_bytes: smaps_rollup.and_then(|s| kb_field(s, "AnonHugePages")),
         rss_peak_bytes: kb_field(status, "VmHWM"),
         swap_bytes: kb_field(status, "VmSwap"),
         threads: status
@@ -3188,7 +3699,7 @@ mod tests {
         let status = "Name:\tinfinidysk\nVmHWM:\t    3000 kB\nVmRSS:\t    2000 kB\n\
             RssAnon:\t    1500 kB\nRssFile:\t     500 kB\nRssShmem:\t       0 kB\nThreads:\t42\n";
         assert_eq!(
-            serde_json::to_value(process_memory(status, 61_000, 1_000))
+            serde_json::to_value(process_memory(status, None, 61_000, 1_000))
                 .expect("process memory serializes"),
             serde_json::json!({
                 "at": 61_000,
@@ -3417,6 +3928,155 @@ mod tests {
         );
 
         fs::remove_dir_all(&dir).expect("temp dir is removable");
+    }
+
+    #[test]
+    fn anon_minus_in_use_preserves_negative_deltas_for_untouched_allocations() {
+        let make = |anon: Option<u64>, swap: Option<u64>, in_use: u64| {
+            anon_minus_in_use_bytes(
+                ProcessMemory {
+                    rss_anon_bytes: anon,
+                    swap_bytes: swap,
+                    ..ProcessMemory::default()
+                },
+                AllocatorMemory {
+                    in_use_bytes: in_use,
+                    ..AllocatorMemory::default()
+                },
+            )
+        };
+        assert_eq!(make(Some(100_000), Some(10_000), 60_000), Some(50_000));
+        assert_eq!(make(Some(60_000), Some(0), 60_000), Some(0));
+        // Reserved but untouched decode buffer capacity makes in_use exceed RssAnon.
+        assert_eq!(make(Some(20_000), Some(0), 35_000), Some(-15_000));
+        // Partial readings without RssAnon or VmSwap return None instead of assuming zero.
+        assert_eq!(make(Some(20_000), None, 35_000), None);
+        assert_eq!(make(None, Some(10_000), 10_000), None);
+    }
+
+    #[test]
+    fn a_slow_read_reports_swap_process_memory_and_thp_pages() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-slow-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("temp dir is writable");
+        let swap = dir.join("memory.swap.current");
+        let status = dir.join("status");
+        let rollup = dir.join("smaps_rollup");
+
+        // Missing files are unavailable, not 0.
+        let missing = read_slow(Some(&swap), &status, &rollup, Instant::now(), false);
+        assert_eq!(
+            (
+                missing.cgroup_swap_bytes,
+                missing.process.rss_bytes,
+                missing.process_readable,
+                missing.allocator
+            ),
+            (None, None, false, None)
+        );
+
+        fs::write(&swap, "4096\n").expect("temp dir is writable");
+        fs::write(&status, "VmRSS:\t       2 kB\n").expect("temp dir is writable");
+        fs::write(&rollup, "AnonHugePages:\t    2048 kB\n").expect("temp dir is writable");
+        let read = read_slow(Some(&swap), &status, &rollup, Instant::now(), false);
+        assert_eq!(
+            (
+                read.cgroup_swap_bytes,
+                read.process.rss_bytes,
+                read.process.anon_huge_pages_bytes,
+                read.process_readable,
+            ),
+            (Some(4096), Some(2048), Some(2048 * 1024), true)
+        );
+        // Without a cgroup the process reading still works.
+        let no_cgroup = read_slow(None, &status, &rollup, Instant::now(), false);
+        assert_eq!(no_cgroup.cgroup_swap_bytes, None);
+        assert_eq!(no_cgroup.process.rss_bytes, Some(2048));
+
+        fs::remove_dir_all(&dir).expect("temp dir is removable");
+    }
+
+    #[test]
+    fn memory_prometheus_and_proc_helpers_report_process_allocator_and_thp() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-memdiag-{}", Uuid::new_v4()));
+        let task = dir.join("task");
+        let thp = dir.join("thp");
+        for name in ["100", "101", "102"] {
+            fs::create_dir_all(task.join(name)).expect("temp dir is writable");
+        }
+        fs::create_dir_all(&thp).expect("temp dir is writable");
+        fs::write(task.join("100/comm"), "tokio-rt-worker\n").expect("writable");
+        fs::write(task.join("101/comm"), "tokio-rt-worker\n").expect("writable");
+        fs::write(task.join("102/comm"), "sqlx-sqlite\n").expect("writable");
+        fs::write(thp.join("enabled"), "[always] madvise never\n").expect("writable");
+        fs::write(thp.join("defrag"), "always defer [madvise] never\n").expect("writable");
+
+        assert_eq!(
+            read_thread_counts(&task),
+            Some(BTreeMap::from([
+                ("sqlx-sqlite".to_owned(), 1),
+                ("tokio-rt-worker".to_owned(), 2),
+            ]))
+        );
+        assert_eq!(
+            read_transparent_hugepage(&thp),
+            Some(TransparentHugepage {
+                enabled: Some("[always] madvise never".to_owned()),
+                defrag: Some("always defer [madvise] never".to_owned()),
+            })
+        );
+        fs::remove_dir_all(&dir).expect("temp dir is removable");
+
+        let mut out = String::new();
+        let cache = CacheStats {
+            memory_bytes: 20_000,
+            memory_capacity: 500_000,
+            ..CacheStats::default()
+        };
+        write_memory_prometheus(
+            &mut out,
+            &MemoryPrometheus {
+                article_budget_bytes: 10_000,
+                article_budget_cap: 600_000,
+                decoding_articles_bytes: 1_500,
+                cache: &cache,
+                vfs_meta: infinidysk_vfs::MetaCacheStats {
+                    bytes: 4_000,
+                    capacity: 64_000_000,
+                    items: 3,
+                },
+                process: Some(ProcessMemory {
+                    rss_bytes: Some(100_000),
+                    rss_anon_bytes: Some(80_000),
+                    rss_file_bytes: Some(20_000),
+                    anon_huge_pages_bytes: Some(4096),
+                    swap_bytes: Some(0),
+                    threads: Some(12),
+                    ..ProcessMemory::default()
+                }),
+                resources: None,
+                allocator: Some(AllocatorMemory {
+                    in_use_bytes: 50_000,
+                    arena_bytes: 70_000,
+                    mmapped_bytes: 10_000,
+                    ..AllocatorMemory::default()
+                }),
+                trims: Some((2, 30_000)),
+            },
+        );
+        for expected in [
+            "infinidysk_memory_article_budget_bytes 10000",
+            "infinidysk_memory_decoding_articles_bytes 1500",
+            "infinidysk_memory_segment_cache_bytes 20000",
+            "infinidysk_memory_vfs_meta_bytes 4000",
+            "infinidysk_process_resident_memory_bytes 100000",
+            "infinidysk_process_anon_huge_pages_bytes 4096",
+            "infinidysk_process_threads 12",
+            "infinidysk_allocator_in_use_bytes 50000",
+            "infinidysk_allocator_trim_total 2",
+            "infinidysk_allocator_trim_released_bytes_total 30000",
+        ] {
+            assert!(out.contains(expected), "missing `{expected}` in:\n{out}");
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_util::either::Either;
 
-use crate::article::{Body, Expect, MAX_DECODED_LEN, Placement, crc_field, field};
+use crate::article::{Body, DecodingBuffer, Expect, MAX_DECODED_LEN, Placement, crc_field, field};
 use crate::{Bandwidth, Credentials, Error, Usage, resolve, tls};
 
 /// Socket read buffer; large enough that one TLS record batch fits per fill.
@@ -889,7 +889,7 @@ impl Connection {
             checked = true;
         }
 
-        let mut data = Vec::with_capacity(expected.min(MAX_DECODED_LEN) + DECODE_SLACK);
+        let mut data = DecodingBuffer::with_capacity(expected.min(MAX_DECODED_LEN) + DECODE_SLACK);
         let mut state = DecoderState::default();
         let mut crc = 0;
         // Decoded bytes already sent to `progress`.
@@ -912,8 +912,8 @@ impl Connection {
             let buf = self.fill_timed(&mut window_wait).await?;
             let decoded = data.len();
             let started = Instant::now();
-            let (used, end) = decode_incremental(buf, &mut data, &mut state);
-            crc = crc32(crc, &data[decoded..]);
+            let (used, end) = data.with(|data| decode_incremental(buf, data, &mut state));
+            crc = data.with(|data| crc32(crc, &data[decoded..]));
             self.timing.decode += started.elapsed();
             self.stream.consume(used);
             window_bytes = window_bytes.saturating_add(used as u64);
@@ -929,7 +929,9 @@ impl Connection {
                 && progress.wanted.load(Ordering::Relaxed)
                 && !progress.tx.is_closed()
             {
-                let _ = progress.tx.send((sent, Bytes::from(data[sent..].to_vec())));
+                let _ = progress
+                    .tx
+                    .send((sent, Bytes::from(data.as_slice()[sent..].to_vec())));
                 sent = data.len();
             }
             match end {
@@ -996,7 +998,7 @@ impl Connection {
                                 (offset, expected) = (begin, len);
                                 let fits = len.min(MAX_DECODED_LEN) + DECODE_SLACK;
                                 if data.is_empty() && data.capacity() > fits {
-                                    data = Vec::with_capacity(fits);
+                                    data = DecodingBuffer::with_capacity(fits);
                                 }
                             }
                             None if !checked => {
@@ -1031,7 +1033,7 @@ impl Connection {
             }
         }
         Ok(Body {
-            data: data.into(),
+            data: data.take_bytes(),
             offset,
             file_size,
             part,

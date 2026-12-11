@@ -1278,6 +1278,7 @@ async fn support_pack_holds_diagnostics_without_secrets() {
         "traces/index.json",
         "traces/fuse-ops.json",
         "status/resources.json",
+        "status/memory.json",
     ] {
         assert!(zip.by_name(name).is_ok(), "{name}");
     }
@@ -1290,11 +1291,15 @@ async fn support_pack_holds_diagnostics_without_secrets() {
         serde_json::from_str(&text).unwrap()
     };
     let manifest = json(&mut zip, "manifest.json");
-    assert_eq!(manifest["pack_version"], 2);
+    assert_eq!(manifest["pack_version"], 3);
     assert!(manifest["generated_unix_ms"].as_u64().unwrap() > 0);
     let resources = json(&mut zip, "status/resources.json");
     assert_eq!(resources["sample_every_ms"], 2000);
     assert!(resources["samples"].is_array());
+    let memory = json(&mut zip, "status/memory.json");
+    assert!(memory["notes"].as_str().unwrap().contains("mallinfo2"));
+    assert!(memory["subsystems"]["article_budget_capacity_bytes"].is_u64());
+    assert!(memory["idle_trims"]["total_runs"].is_u64());
     let ops = json(&mut zip, "traces/fuse-ops.json");
     assert_eq!(ops["min_took_us"], 1000);
     assert!(ops["ops"].is_array());

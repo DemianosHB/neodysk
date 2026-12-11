@@ -238,8 +238,11 @@ impl Layout {
 #[derive(Debug, Clone)]
 pub struct Budget {
     semaphore: Arc<Semaphore>,
-    bytes: u32,
+    bytes: usize,
     waiting: Arc<AtomicUsize>,
+    /// Bytes of completed leases. Not `bytes - available`: Tokio hands free permits to
+    /// the first waiter before its whole request fits, and those are not held yet.
+    held: Arc<AtomicUsize>,
 }
 
 impl Budget {
@@ -247,18 +250,30 @@ impl Budget {
         let bytes = bytes.clamp(1, Semaphore::MAX_PERMITS);
         Self {
             semaphore: Arc::new(Semaphore::new(bytes)),
-            // A single lease is a u32; any real segment is far below that.
-            bytes: u32::try_from(bytes).unwrap_or(u32::MAX),
+            bytes,
             waiting: Arc::default(),
+            held: Arc::default(),
         }
     }
 
-    /// Bytes not held by any reader.
+    /// Largest single lease: a lease is a u32, and any real segment is far below that.
+    fn max_lease(&self) -> u32 {
+        u32::try_from(self.bytes).unwrap_or(u32::MAX)
+    }
+
+    /// Bytes a new lease can take now: not held by a reader and not reserved for a
+    /// waiting one.
     pub fn available(&self) -> usize {
         self.semaphore.available_permits()
     }
 
-    pub const fn capacity(&self) -> u32 {
+    /// Bytes held by completed leases; excludes bytes reserved for a waiting lease.
+    pub fn held(&self) -> usize {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    /// All bytes the budget holds, held or not.
+    pub const fn capacity(&self) -> usize {
         self.bytes
     }
 
@@ -279,13 +294,16 @@ impl Drop for Waiting<'_> {
 
 /// Budget one segment holds, counted on its reader's [`Watch`] until dropped.
 struct Held {
-    _permit: OwnedSemaphorePermit,
+    permit: OwnedSemaphorePermit,
     bytes: u64,
     watch: Option<Arc<Watch>>,
+    leased: Arc<AtomicUsize>,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
+        self.leased
+            .fetch_sub(self.permit.num_permits(), Ordering::Relaxed);
         if let Some(watch) = &self.watch {
             watch.release(self.bytes);
         }
@@ -339,10 +357,14 @@ impl Lease {
             if let Some(watch) = &watch {
                 watch.hold(bytes);
             }
+            budget
+                .held
+                .fetch_add(permit.num_permits(), Ordering::Relaxed);
             Held {
-                _permit: permit,
+                permit,
                 bytes,
                 watch,
+                leased: budget.held,
             }
         })
     }
@@ -989,10 +1011,7 @@ impl SegmentReader {
         let Some(read_ahead) = &self.read_ahead else {
             return base;
         };
-        let cap = self
-            .budget
-            .as_ref()
-            .map_or(u64::MAX, |b| u64::from(b.bytes));
+        let cap = self.budget.as_ref().map_or(u64::MAX, |b| b.bytes as u64);
         let window =
             readahead::window_bytes(read_ahead.rate.rate(), read_ahead.window_seconds, cap);
         if window == 0 {
@@ -1077,7 +1096,7 @@ impl SegmentReader {
                         budget: budget.clone(),
                         bytes: u32::try_from(healed_size)
                             .unwrap_or(u32::MAX)
-                            .min(budget.bytes),
+                            .min(budget.max_lease()),
                         previous: self.acquired.replace(next),
                         acquired,
                         urgent,
@@ -2378,6 +2397,45 @@ mod tests {
         assert_eq!(reader(0).read_ahead_hedges, 0);
         assert_eq!(reader(99).read_ahead_hedges, *READ_AHEAD_HEDGES_RANGE.end());
         assert_eq!(reader(3).read_ahead_hedges, 3);
+    }
+
+    #[test]
+    fn a_budget_above_4_gb_keeps_its_full_capacity_but_caps_one_lease() {
+        let budget = Budget::new(8_000_000_000);
+        assert_eq!(budget.capacity(), 8_000_000_000);
+        assert_eq!(budget.available(), 8_000_000_000);
+        assert_eq!(budget.max_lease(), u32::MAX);
+        assert_eq!(Budget::new(2_000_000_000).max_lease(), 2_000_000_000);
+    }
+
+    #[tokio::test]
+    async fn held_budget_counts_completed_leases_not_bytes_reserved_for_a_waiter() {
+        fn lease(budget: &Budget, bytes: u32) -> Lease {
+            Lease {
+                budget: budget.clone(),
+                bytes,
+                previous: None,
+                acquired: oneshot::channel().0,
+                urgent: Arc::new(Notify::new()),
+                watch: None,
+            }
+        }
+        let budget = Budget::new(100);
+        let first = lease(&budget, 60).acquire().await.unwrap();
+        let waiter = tokio::spawn(lease(&budget, 80).acquire());
+        while budget.waiters() == 0 {
+            tokio::task::yield_now().await;
+        }
+        // Tokio reserves the free 40 bytes for the waiter, but nothing holds them yet.
+        assert_eq!(budget.available(), 0);
+        assert_eq!(budget.held(), 60);
+
+        drop(first);
+        let second = waiter.await.unwrap().unwrap();
+        assert_eq!(budget.held(), 80);
+        drop(second);
+        assert_eq!(budget.held(), 0);
+        assert_eq!(budget.available(), 100);
     }
 
     #[test]
