@@ -1079,6 +1079,24 @@ async fn exercise(db: &Db) {
         db.item(out.id).await.expect("query").is_some(),
         "pruning keeps downloads"
     );
+    // History retention is a setting now: days, or `None` to keep history forever.
+    assert_eq!(
+        db.history_retention_ms(),
+        Some(30 * 24 * 60 * 60 * 1000),
+        "30 days by default"
+    );
+    db.set_history_retention_days(Some(7));
+    assert_eq!(
+        db.history_retention_ms(),
+        Some(7 * 24 * 60 * 60 * 1000),
+        "a configured window"
+    );
+    db.set_history_retention_days(None);
+    assert_eq!(
+        db.history_retention_ms(),
+        None,
+        "None keeps history forever"
+    );
     db.delete_item(ep.id).await.expect("delete");
     assert_eq!(
         db.item(out.id).await.expect("query"),
@@ -5014,5 +5032,56 @@ async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
             .await
             .expect("no group"),
         None
+    );
+
+    // History retention: the window prunes only entries past it, and `None` keeps all.
+    let day: i64 = 24 * 60 * 60 * 1000;
+    let entry = |age_days: i64| HistoryEntry {
+        id: JobId::new(),
+        created_at: infinidysk_db::now_ms() - age_days * day,
+        file_name: "keep.nzb".into(),
+        job_name: "keep".into(),
+        category: "manual".into(),
+        status: JobStatus::Completed,
+        total_bytes: 1,
+        download_seconds: 1,
+        fail_message: None,
+        download_dir: None,
+        nzb_blob: None,
+        storage: None,
+        indexer_name: None,
+    };
+    let stale = entry(31);
+    let fresh = entry(29);
+    db.add_history(&stale, &[], &[]).await.expect("add");
+    db.add_history(&fresh, &[], &[]).await.expect("add");
+    // Entries this exercise created earlier may already be old, so only the boundary
+    // matters here: the 29-day entry survives a 30-day window, the 31-day one does not.
+    let pruned = db
+        .prune_history(infinidysk_db::now_ms() - 30 * day)
+        .await
+        .expect("prune");
+    assert!(pruned >= 1, "the 31-day entry is past a 30-day window");
+    assert!(
+        db.history_entry(fresh.id).await.expect("query").is_some(),
+        "the entry inside the window stays"
+    );
+    assert!(
+        db.history_entry(stale.id).await.expect("query").is_none(),
+        "the entry past it goes"
+    );
+    db.set_history_retention_days(None);
+    assert_eq!(
+        db.history_retention_ms(),
+        None,
+        "None keeps history forever, so nothing is pruned"
+    );
+    db.set_history_retention_days(Some(7));
+    db.prune_history(infinidysk_db::now_ms() - db.history_retention_ms().expect("window"))
+        .await
+        .expect("prune");
+    assert!(
+        db.history_entry(fresh.id).await.expect("query").is_none(),
+        "a one-week window takes the 29-day entry too"
     );
 }

@@ -5227,6 +5227,10 @@ export interface components {
              * @default 30
              */
             nzb_retention_days: number;
+            /**
+             * Days a finished history entry is kept; `None` keeps the history forever.
+             */
+            history_retention_days?: number | null;
         };
         QueueJob: {
             /**

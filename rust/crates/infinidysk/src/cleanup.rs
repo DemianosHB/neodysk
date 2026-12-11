@@ -1,6 +1,7 @@
-//! The daily cleanup (import policy §8, §9, §10.4): forgets history older than 30 days,
-//! deletes NZBs past their retention window, reconciles with each Arr's library and
-//! removes handed-off STRM files no Arr imported. Downloads always stay.
+//! The daily cleanup (import policy §8, §9, §10.4): forgets history past its configured
+//! retention (30 days by default, forever when unset), deletes NZBs past their retention
+//! window, reconciles with each Arr's library and removes handed-off STRM files no Arr
+//! imported. Downloads always stay.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +16,6 @@ use uuid::Uuid;
 use crate::arr::Discovery;
 use crate::handoff::Writer;
 
-const HISTORY_MS: i64 = 30 * DAY_MS;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const RETRY: Duration = Duration::from_hours(1);
 /// When the last full run finished, so a restart does not run it again early.
@@ -111,16 +111,34 @@ pub async fn run(
 }
 
 async fn daily(db: &Db) {
-    match db.prune_history(now_ms() - HISTORY_MS).await {
-        Ok(0) => {}
-        Ok(n) => info!(jobs = n, "forgot history older than 30 days"),
-        Err(error) => warn!(reason = %error, "could not prune history"),
-    }
+    forget_history(db).await;
     expire(db).await;
     let now = now_ms().to_string();
     if let Err(error) = db.write_config(&[(LAST_KEY, &now)], &[]).await {
         warn!(reason = %error, "could not record the cleanup run");
     }
+}
+
+/// Forgets finished jobs past `queue.history_retention_days`; kept history is left alone.
+async fn forget_history(db: &Db) {
+    let retention_ms = db.history_retention_ms();
+    let Some(before) = history_cutoff(now_ms(), retention_ms) else {
+        return;
+    };
+    match db.prune_history(before).await {
+        Ok(0) => {}
+        Ok(jobs) => info!(
+            jobs,
+            days = retention_ms.unwrap_or(0) / DAY_MS,
+            "forgot history past its retention"
+        ),
+        Err(error) => warn!(reason = %error, "could not prune history"),
+    }
+}
+
+/// The cutoff [`Db::prune_history`] takes, or `None` when history is kept forever.
+fn history_cutoff(now: i64, retention_ms: Option<i64>) -> Option<i64> {
+    retention_ms.map(|ms| now - ms)
 }
 
 async fn expire(db: &Db) {
@@ -175,5 +193,26 @@ mod tests {
         assert!(clock.due(start + 2 * RETRY));
         clock.track(false, start + 2 * RETRY);
         assert!(!clock.due(start + 3 * RETRY));
+    }
+
+    #[test]
+    fn the_history_cutoff_follows_the_retention_or_is_skipped() {
+        let now = 1_000 * DAY_MS;
+        assert_eq!(
+            history_cutoff(now, Some(30 * DAY_MS)),
+            Some(now - 30 * DAY_MS),
+            "an entry exactly 30 days old is past the cutoff"
+        );
+        assert_eq!(
+            history_cutoff(now, Some(30 * DAY_MS - 1)),
+            Some(now - 30 * DAY_MS + 1),
+            "one day less keeps a little more"
+        );
+        assert_eq!(history_cutoff(now, Some(1)), Some(now - 1));
+        assert_eq!(
+            history_cutoff(now, None),
+            None,
+            "kept history is never pruned"
+        );
     }
 }
