@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 
+use crate::Workload;
+
 /// Upper bound on one decoded article; real articles are around 1 MiB.
 pub const MAX_DECODED_LEN: usize = 32 * 1024 * 1024;
 /// Shrink a finished decode buffer before handoff whenever unused capacity reaches this
@@ -11,12 +13,31 @@ pub const MAX_DECODED_LEN: usize = 32 * 1024 * 1024;
 /// memory cache, or disk write-behind queues.
 const SHRINK_SLACK_BYTES: usize = 64 * 1024;
 
+/// Decode buffers of stream and queue requests.
 static DECODING_ARTICLE_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Decode buffers of routine health checks, kept apart so they do not count as
+/// foreground work.
+static DECODING_HEALTH_ARTICLE_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// Backing heap bytes currently held by in-flight yEnc decode buffers before completion.
 #[must_use]
 pub fn decoding_article_bytes() -> u64 {
+    DECODING_ARTICLE_BYTES
+        .load(Ordering::Relaxed)
+        .saturating_add(DECODING_HEALTH_ARTICLE_BYTES.load(Ordering::Relaxed))
+}
+
+/// [`decoding_article_bytes`] without routine health check requests.
+#[must_use]
+pub fn decoding_foreground_article_bytes() -> u64 {
     DECODING_ARTICLE_BYTES.load(Ordering::Relaxed)
+}
+
+const fn decoding_counter(workload: Workload) -> &'static AtomicU64 {
+    match workload {
+        Workload::Health => &DECODING_HEALTH_ARTICLE_BYTES,
+        Workload::Stream | Workload::Queue => &DECODING_ARTICLE_BYTES,
+    }
 }
 
 /// In-flight decode buffer whose heap capacity is tracked in `decoding` until dropped or
@@ -41,8 +62,8 @@ impl Default for DecodingBuffer {
 }
 
 impl DecodingBuffer {
-    pub(crate) fn with_capacity(capacity: usize) -> Self {
-        Self::with_counter(capacity, &DECODING_ARTICLE_BYTES)
+    pub(crate) fn with_capacity(capacity: usize, workload: Workload) -> Self {
+        Self::with_counter(capacity, decoding_counter(workload))
     }
 
     fn with_counter(capacity: usize, decoding: &'static AtomicU64) -> Self {
@@ -301,6 +322,20 @@ pub fn crc_field(line: &[u8], key: &[u8]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_decodes_are_not_foreground_decodes() {
+        assert!(std::ptr::eq(
+            decoding_counter(Workload::Health),
+            &raw const DECODING_HEALTH_ARTICLE_BYTES
+        ));
+        for workload in [Workload::Stream, Workload::Queue] {
+            assert!(std::ptr::eq(
+                decoding_counter(workload),
+                &raw const DECODING_ARTICLE_BYTES
+            ));
+        }
+    }
 
     #[test]
     fn decoding_buffer_shrinks_oversized_slack_only() {

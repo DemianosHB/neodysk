@@ -38,7 +38,7 @@ use crate::admin::{Admin, Fail};
 
 mod idle_trim;
 pub(crate) mod unread;
-use idle_trim::{IdleTrim, TrimRecord};
+use idle_trim::{IdleTrim, ReleaseOutcome, TRIM_OVERHEAD_THRESHOLD, TrimRecord};
 use unread::Unread;
 
 const SAMPLE_EVERY: Duration = Duration::from_secs(2);
@@ -1248,10 +1248,20 @@ impl Metrics {
             }
             self.refresh_slow(Instant::now()).await;
             if let Some(sampled_at) = self.sample(idle_trim.as_mut()) {
-                if let Some(record) = idle_trim::release(sampled_at, cancel.clone()).await {
-                    self.record_trim(record);
-                } else {
-                    idle_trim = Some(IdleTrim::AfterWork);
+                let outcome =
+                    idle_trim::release(sampled_at, cancel.clone(), TRIM_OVERHEAD_THRESHOLD).await;
+                if let ReleaseOutcome::Trimmed(record) = &outcome {
+                    self.record_trim(*record);
+                }
+                if let Some(idle) = idle_trim.as_mut() {
+                    match outcome {
+                        // A skipped trim still waits out the cooldown, so a clean heap is not
+                        // probed every two seconds.
+                        ReleaseOutcome::Trimmed(_) | ReleaseOutcome::SkippedBelowThreshold => {
+                            idle.mark_trimmed(Instant::now());
+                        }
+                        ReleaseOutcome::Aborted => idle.rearm(),
+                    }
                 }
             }
             let now = now_ms();
@@ -1708,6 +1718,10 @@ impl Metrics {
             writer_error: state.error.clone(),
         };
         drop(guard);
+        let overhead_high = {
+            let state = self.state();
+            state.slow.is_some_and(overhead_high)
+        };
         let trim_due = idle_trim.is_some_and(|idle| {
             let busy = interval_work
                 || maintenance_started
@@ -1716,11 +1730,13 @@ impl Metrics {
                 || view.maintenance.is_some()
                 || view.article_bytes != 0
                 || view.budget_waiters != 0
+                // Health checks decode too; they must not keep the trim from ever running.
+                || infinidysk_nntp::decoding_foreground_article_bytes() != 0
                 || view
                     .providers
                     .iter()
                     .any(|p| p.busy != 0 || p.connecting != 0);
-            idle.sample(now, busy)
+            idle.sample(now, busy, overhead_high)
         });
         self.live.send_replace(Arc::new(view));
         trim_due.then_some(now)
@@ -3493,6 +3509,22 @@ async fn refresh_slow_slot(
     {
         state.lock().unwrap_or_else(PoisonError::into_inner).slow = Some(slow);
     }
+}
+
+/// Whether the allocator holds at least [`TRIM_OVERHEAD_THRESHOLD`] of resident bytes it
+/// cannot hand back, so an idle trim is worth the page faults it costs afterwards.
+fn overhead_high(slow: SlowRead) -> bool {
+    let (Some(process), Some(allocator)) = (
+        slow.process_readable.then_some(slow.process),
+        slow.allocator,
+    ) else {
+        return false;
+    };
+    let anon = process.rss_anon_bytes.unwrap_or(0);
+    let swap = process.swap_bytes.unwrap_or(0);
+    anon.saturating_add(swap)
+        .saturating_sub(allocator.in_use_bytes)
+        >= TRIM_OVERHEAD_THRESHOLD
 }
 
 /// Signed delta `(rss_anon_bytes + swap_bytes) - allocator.in_use_bytes`, or `None` when
