@@ -28,8 +28,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::Sha256;
 
-use crate::auth::Auth;
-use crate::config::{self, Settings};
+use crate::Auth;
+use config::Settings;
+use infinidysk_config as config;
 
 pub const LOGIN: &str = "/auth/oidc/login";
 pub const CALLBACK: &str = "/auth/oidc/callback";
@@ -53,7 +54,7 @@ const MAX_USER: usize = 1024;
 
 /// Why SSO sign-in failed. Messages never contain provider text, tokens, codes or usernames.
 #[derive(Clone, Debug, thiserror::Error)]
-pub(crate) enum SsoError {
+pub enum SsoError {
     #[error("SSO is turned off")]
     Off,
     #[error("the session key is missing")]
@@ -181,15 +182,9 @@ impl From<ClaimsVerificationError> for SsoError {
     }
 }
 
-/// `https://`, or `http://` to this machine: the only transports SSO uses, for the issuer
-/// and for every endpoint discovery names.
-pub(crate) fn secure(scheme: &str, host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    scheme == "https"
-        || (scheme == "http"
-            && (host.eq_ignore_ascii_case("localhost")
-                || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())))
-}
+/// `https://`, or `http://` to this machine, for the issuer and every endpoint discovery
+/// names; the check and its test live in `infinidysk-core`.
+pub use infinidysk_core::url::secure;
 
 #[derive(Debug, thiserror::Error)]
 enum HttpError {
@@ -241,7 +236,7 @@ impl<'c> AsyncHttpClient<'c> for Http {
     }
 }
 
-pub(crate) struct Sso {
+pub struct Sso {
     http: Http,
     discovered: Arc<tokio::sync::Mutex<Option<Discovered>>>,
 }
@@ -264,9 +259,9 @@ impl Discovered {
 }
 
 impl Sso {
-    pub(crate) fn new() -> Result<Self, reqwest::Error> {
+    pub fn new() -> Result<Self, reqwest::Error> {
         let http = reqwest::Client::builder()
-            .user_agent(format!("infinidysk/{}", crate::update::VERSION))
+            .user_agent(format!("infinidysk/{}", infinidysk_core::version::VERSION))
             // Following redirects would let a provider send us anywhere (SSRF).
             .redirect(reqwest::redirect::Policy::none())
             .timeout(HTTP_TIMEOUT)
@@ -345,12 +340,9 @@ impl Sso {
             nonce: nonce.secret().clone(),
             verifier: verifier.into_secret(),
             redirect_uri: redirect,
-            settings: crate::auth::sso_settings(key, settings),
+            settings: crate::sso_settings(key, settings),
         };
-        Ok((
-            url.to_string(),
-            flow.seal(key, crate::auth::now() + FLOW_SECS),
-        ))
+        Ok((url.to_string(), flow.seal(key, crate::now() + FLOW_SECS)))
     }
 
     /// Exchanges `code`, checks the ID token and returns the username and its role.
@@ -359,7 +351,7 @@ impl Sso {
         oidc: &config::Oidc,
         flow: Flow,
         code: String,
-    ) -> Result<(String, crate::auth::Role), SsoError> {
+    ) -> Result<(String, crate::Role), SsoError> {
         let metadata = self.metadata(&oidc.issuer).await?;
         let algs: Vec<CoreJwsSigningAlgorithm> = metadata
             .id_token_signing_alg_values_supported()
@@ -402,18 +394,18 @@ impl Sso {
 /// The role the ID token's claims grant: `admin` when `role_claim` (a string or a list of
 /// strings) holds `admin_role`; read-only otherwise — including when no mapping is
 /// configured, so SSO fails closed.
-fn role(claims: &Map<String, Value>, oidc: &config::Oidc) -> crate::auth::Role {
+fn role(claims: &Map<String, Value>, oidc: &config::Oidc) -> crate::Role {
     if oidc.role_claim.is_empty() || oidc.admin_role.is_empty() {
-        return crate::auth::Role::ReadOnly;
+        return crate::Role::ReadOnly;
     }
     let is_admin = |value: &Value| value.as_str().is_some_and(|v| v.trim() == oidc.admin_role);
     let granted = claims
         .get(&oidc.role_claim)
         .is_some_and(|v| is_admin(v) || v.as_array().is_some_and(|a| a.iter().any(is_admin)));
     if granted {
-        crate::auth::Role::Admin
+        crate::Role::Admin
     } else {
-        crate::auth::Role::ReadOnly
+        crate::Role::ReadOnly
     }
 }
 
@@ -526,7 +518,7 @@ struct Flow {
     nonce: String,
     verifier: String,
     redirect_uri: String,
-    /// [`crate::auth::sso_settings`] when the flow started; the callback refuses any other.
+    /// [`crate::sso_settings`] when the flow started; the callback refuses any other.
     settings: String,
 }
 
@@ -564,7 +556,7 @@ fn flow_mac(key: &str, expiry: &str, body: &str) -> Hmac<Sha256> {
 
 fn flow_cookie(secure: bool, value: &str, max_age: u64) -> String {
     // Lax: the provider's redirect back is a cross-site top-level GET.
-    crate::auth::cookie_header(secure, FLOW_COOKIE, value, max_age, "Lax")
+    crate::cookie_header(secure, FLOW_COOKIE, value, max_age, "Lax")
 }
 
 /// A redirect that is never cached, with `cookies` set.
@@ -581,7 +573,7 @@ fn found<const N: usize>(location: &str, cookies: [String; N]) -> Response {
 }
 
 /// Starts SSO: redirects to the provider. Public.
-pub(crate) async fn login(
+pub async fn login(
     State(auth): State<Arc<Auth>>,
     uri: axum::http::Uri,
     headers: HeaderMap,
@@ -591,7 +583,7 @@ pub(crate) async fn login(
     if !settings.auth.oidc.enabled() {
         return found("/?sso=off", []);
     }
-    let secure = crate::auth::secure_cookie(&settings, &headers, &extensions);
+    let secure = crate::secure_cookie(&settings, &headers, &extensions);
     let peer = extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(a)| a.ip());
@@ -619,7 +611,7 @@ pub(crate) async fn login(
 
 /// The provider's answer. `error_description` is provider text and is never read.
 #[derive(Deserialize)]
-pub(crate) struct Answer {
+pub struct Answer {
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
@@ -627,14 +619,14 @@ pub(crate) struct Answer {
 
 /// The provider's redirect back: checks it and starts a session. Public. Every outcome,
 /// including a query that does not parse, clears the flow cookie and redirects.
-pub(crate) async fn callback(
+pub async fn callback(
     State(auth): State<Arc<Auth>>,
     headers: HeaderMap,
     extensions: Extensions,
     query: Result<Query<Answer>, QueryRejection>,
 ) -> Response {
     let settings = auth.settings().await;
-    let secure = crate::auth::secure_cookie(&settings, &headers, &extensions);
+    let secure = crate::secure_cookie(&settings, &headers, &extensions);
     let clear = flow_cookie(secure, "", 0);
     let checked = match query {
         Ok(Query(answer)) => check(&auth, &settings, &headers, answer).await,
@@ -643,7 +635,7 @@ pub(crate) async fn callback(
     match checked {
         Ok((user, role, proven)) => {
             tracing::info!(role = ?role, "signed in with SSO");
-            let session = crate::auth::sso_session(secure, &settings.auth, &user, role, &proven);
+            let session = crate::sso_session(secure, &settings.auth, &user, role, &proven);
             found("/", [clear, session])
         }
         Err(error) => {
@@ -659,7 +651,7 @@ async fn check(
     settings: &Settings,
     headers: &HeaderMap,
     answer: Answer,
-) -> Result<(String, crate::auth::Role, String), SsoError> {
+) -> Result<(String, crate::Role, String), SsoError> {
     let oidc = &settings.auth.oidc;
     let key = &settings.auth.session_key.0;
     if !oidc.enabled() {
@@ -668,17 +660,17 @@ async fn check(
     if let Some(error) = answer.error {
         return Err(SsoError::Refused(oauth_code(&error)));
     }
-    let flow = crate::auth::cookie(headers, FLOW_COOKIE)
-        .and_then(|v| Flow::open(key, v, crate::auth::now()))
+    let flow = crate::cookie(headers, FLOW_COOKIE)
+        .and_then(|v| Flow::open(key, v, crate::now()))
         .ok_or(SsoError::FlowMissing)?;
     let state = answer.state.unwrap_or_default();
-    if !infinidysk_forkapi::sab::same(state.as_bytes(), flow.state.as_bytes()) {
+    if !infinidysk_core::secret::same(state.as_bytes(), flow.state.as_bytes()) {
         return Err(SsoError::StateMismatch);
     }
     // The exchange below uses the flow's redirect URI; a session must only vouch for
     // settings the whole sign-in ran under.
-    let current = crate::auth::sso_settings(key, settings);
-    if !infinidysk_forkapi::sab::same(flow.settings.as_bytes(), current.as_bytes()) {
+    let current = crate::sso_settings(key, settings);
+    if !infinidysk_core::secret::same(flow.settings.as_bytes(), current.as_bytes()) {
         return Err(SsoError::SettingsChanged);
     }
     let code = answer.code.ok_or(SsoError::NoCode)?;
@@ -718,7 +710,7 @@ mod tests {
 
     #[test]
     fn role_claim_maps_to_admin_only_on_a_match_and_fails_closed() {
-        use crate::auth::Role;
+        use crate::Role;
         let mut oidc = config::Oidc::default();
         let claims = |v: Value| v.as_object().cloned().expect("an object");
         // No mapping configured: read-only even when the claim says admin.
@@ -843,19 +835,6 @@ mod tests {
         assert_eq!(Flow::open(&key, &tampered, now), None);
         assert_eq!(Flow::open(&other, &sealed, now), None);
         assert_eq!(Flow::open(&key, &sealed, now + 60), None);
-    }
-
-    #[test]
-    fn secure_allows_https_and_loopback_http_only() {
-        assert!(secure("https", "auth.example.com"));
-        assert!(secure("https", "10.0.0.5"));
-        for host in ["localhost", "127.0.0.1", "[::1]"] {
-            assert!(secure("http", host), "{host}");
-        }
-        for host in ["10.0.0.5", "auth.example.com"] {
-            assert!(!secure("http", host), "{host}");
-        }
-        assert!(!secure("ftp", "localhost"));
     }
 
     #[tokio::test]

@@ -1,24 +1,32 @@
 //! Settings: defaults, overlaid by values stored in the database, overlaid by
 //! `INFINIDYSK__<SECTION>__<KEY>` environment variables. The environment layer is
 //! authoritative and never written back; only differences from the defaults are stored.
+//!
+//! The binary re-exports this crate as its `config` module, so `crate::config::…` keeps
+//! every path it had before the split (#394).
 
 use std::collections::HashSet;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+use infinidysk_core::url::secure;
 use infinidysk_db::Db;
 use infinidysk_indexer::models::IndexerConfig;
 use infinidysk_nntp::catalog;
 use infinidysk_search::profile::ProfileConfig;
-
-use crate::confined::Modes;
-pub use infinidysk_settings::{Play, Preflight, Watchtower};
+use infinidysk_settings::EventKind;
 use nix::sys::stat::Mode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+pub mod modes;
+
+pub use infinidysk_settings::{Play, Preflight, Watchtower};
+/// The file and folder modes a write applies (`imports.handoff_permissions`/`imports.umask`).
+pub use modes::Modes;
 
 /// What every non-empty secret looks like outside the process. Saving it back keeps the
 /// stored secret.
@@ -198,7 +206,7 @@ impl Secret {
         }
     }
 
-    pub(crate) fn restore(&mut self, current: &Self) {
+    pub fn restore(&mut self, current: &Self) {
         if self.0 == MASK {
             self.0.clone_from(&current.0);
         }
@@ -444,7 +452,7 @@ pub struct Webhook {
     pub format: WebhookFormat,
     pub enabled: bool,
     /// Events this webhook receives; empty means all events.
-    pub events: Vec<crate::notifications::EventKind>,
+    pub events: Vec<EventKind>,
     /// Signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for `ntfy`
     /// it is sent as `Authorization: Bearer`. Never included in payloads or logs.
     pub secret: Option<Secret>,
@@ -485,7 +493,7 @@ pub struct Experiment {
     pub description: &'static str,
 }
 
-pub(crate) const IDLE_MEMORY_TRIM: &str = "idle-memory-trim";
+pub const IDLE_MEMORY_TRIM: &str = "idle-memory-trim";
 
 pub const EXPERIMENTS: [Experiment; 4] = [
     Experiment {
@@ -504,7 +512,7 @@ pub const EXPERIMENTS: [Experiment; 4] = [
         description: "Articles of 2.1 MB or more count as a full connection's pipeline, so a deep pipeline cannot stack them on one connection. Matters most with a high pipeline depth.",
     },
     Experiment {
-        name: crate::client_delete::EXPERIMENT,
+        name: infinidysk_settings::CLIENT_DELETE_EXPERIMENT,
         title: "Delete downloads from file managers",
         description: "Lets WebDAV and FUSE mount clients delete folders and files of downloads in categories no Arr uses. Deletes are permanent. Downloads an Arr imported, Arr categories and files being played cannot be deleted.",
     },
@@ -1184,7 +1192,7 @@ impl Oidc {
 
     /// Trims the fields; checks them only while SSO is on, so clearing the issuer alone
     /// always turns SSO off.
-    pub(crate) fn validate(&mut self) -> Result<(), Error> {
+    pub fn validate(&mut self) -> Result<(), Error> {
         self.issuer = self.issuer.trim().to_owned();
         self.client_id = self.client_id.trim().to_owned();
         self.redirect_uri = self.redirect_uri.trim().to_owned();
@@ -1245,11 +1253,11 @@ impl Oidc {
 /// Fits the sign-in button on a phone screen.
 const MAX_DISPLAY_NAME: usize = 40;
 
-/// `https://`, or `http://` to this machine ([`crate::oidc::secure`]), with no query or
-/// fragment. The trailing slash stays: discovery compares the issuer exactly.
+/// `https://`, or `http://` to this machine ([`infinidysk_core::url::secure`]), with no
+/// query or fragment. The trailing slash stays: discovery compares the issuer exactly.
 fn issuer_ok(issuer: &str) -> bool {
     reqwest::Url::parse(issuer).is_ok_and(|u| {
-        crate::oidc::secure(u.scheme(), u.host_str().unwrap_or_default())
+        secure(u.scheme(), u.host_str().unwrap_or_default())
             && u.query().is_none()
             && u.fragment().is_none()
     })
@@ -1317,7 +1325,7 @@ pub struct RcloneRc {
 
 impl RcloneRc {
     /// The `vfs/forget` endpoint below [`Self::url`].
-    pub(crate) fn forget_url(&self) -> Result<reqwest::Url, Error> {
+    pub fn forget_url(&self) -> Result<reqwest::Url, Error> {
         let bad = || {
             invalid(
                 "rclone_rc.url",
@@ -1328,7 +1336,7 @@ impl RcloneRc {
         };
         let mut url = reqwest::Url::parse(&self.url).map_err(|_| bad())?;
         let host = url.host_str().ok_or_else(bad)?;
-        if !crate::oidc::secure(url.scheme(), host)
+        if !secure(url.scheme(), host)
             || !url.username().is_empty()
             || url.password().is_some()
             || url.query().is_some()
@@ -1979,7 +1987,7 @@ impl Settings {
     }
 
     /// [`Self::validate`], with the disk cache in `default_cache_dir` when none is saved.
-    pub(crate) fn validate_in(&mut self, default_cache_dir: &str) -> Result<(), Error> {
+    pub fn validate_in(&mut self, default_cache_dir: &str) -> Result<(), Error> {
         if !self.mount.dir.starts_with('/') {
             return Err(invalid(
                 "mount.dir",
@@ -2308,7 +2316,7 @@ impl Provider {
             .map_or("", String::as_str)
     }
 
-    pub(crate) fn resolve(&mut self) -> Result<(), Error> {
+    pub fn resolve(&mut self) -> Result<(), Error> {
         const P: &str = "providers";
         let label = self.label().to_owned();
         check(
@@ -2398,7 +2406,7 @@ impl Provider {
 }
 
 impl ArrInstance {
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), Error> {
         const A: &str = "arr_instances";
         let label = &self.name;
         if label.trim().is_empty() {
@@ -2424,20 +2432,20 @@ impl ArrInstance {
     }
 }
 
-pub(crate) struct Override {
+pub struct Override {
     path: Vec<String>,
     value: Value,
 }
 
 /// Whether any parsed environment override sets `target` or a parent object containing it.
-pub(crate) fn overrides_path(overrides: &[Override], target: &[&str]) -> bool {
+pub fn overrides_path(overrides: &[Override], target: &[&str]) -> bool {
     overrides
         .iter()
         .any(|o| o.path.len() <= target.len() && o.path.iter().zip(target).all(|(a, b)| a == b))
 }
 
 /// Parses `INFINIDYSK__*` variables into settings paths on top of the defaults.
-pub(crate) fn parse_overrides(
+pub fn parse_overrides(
     vars: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Vec<Override>, Error> {
     let defaults = serde_json::to_value(Settings::default())?;
@@ -2479,14 +2487,14 @@ pub(crate) fn parse_overrides(
 /// The settings the variables alone produce on top of the defaults, merged but not
 /// validated: an import reads single values from them and validates the settings it will
 /// save together with the variables.
-pub(crate) fn supplied(env: &[Override]) -> Result<Settings, Error> {
+pub fn supplied(env: &[Override]) -> Result<Settings, Error> {
     merged_layers(&Map::new(), env)
 }
 
 /// The settings startup would use once `settings` is saved and `env` applies on top,
 /// checked as startup checks them. A one-time import runs it before it saves, so a
 /// variable that clashes with an imported setting fails before the import is done.
-pub(crate) fn check_saved_with(
+pub fn check_saved_with(
     settings: &Settings,
     env: &[Override],
     default_cache_dir: &str,
@@ -2522,7 +2530,7 @@ impl ConfigStore {
     }
 
     /// [`Self::load`], checking the disk cache in `default_cache_dir` when none is saved.
-    pub(crate) async fn load_in(
+    pub async fn load_in(
         db: Db,
         vars: impl IntoIterator<Item = (String, String)>,
         default_cache_dir: String,
@@ -2599,12 +2607,12 @@ impl ConfigStore {
     }
 
     /// Whether an `INFINIDYSK__` variable pins this settings path (v1 `IsEnvironmentManaged`).
-    pub(crate) fn env_managed(&self, path: [&str; 2]) -> bool {
+    pub fn env_managed(&self, path: [&str; 2]) -> bool {
         self.env_sets(path)
     }
 
     /// Wakes on the next successful [`Self::save`] (v1 `ConfigManager.OnConfigChanged`).
-    pub(crate) fn changed(&self) -> Arc<tokio::sync::Notify> {
+    pub fn changed(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.changed)
     }
 
@@ -2740,7 +2748,7 @@ impl ConfigStore {
 
 /// Publishes the outbound proxy settings to the process-wide state that connections read
 /// per connect, so a save applies to new connections.
-pub(crate) fn publish_proxy(settings: &Settings) {
+pub fn publish_proxy(settings: &Settings) {
     infinidysk_proxy::set_global(infinidysk_proxy::OutboundProxy::new(
         Some(settings.proxy.socks5.as_str()),
         Some(settings.proxy.socks5_bypass.as_str()),

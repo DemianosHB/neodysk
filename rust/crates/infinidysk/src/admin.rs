@@ -587,14 +587,8 @@ impl IntoResponse for Fail {
     }
 }
 
-/// Every API error body.
-#[derive(Serialize, ToSchema)]
-pub struct ApiError {
-    pub error: String,
-    /// The dotted setting path the error is about, like `mount.dir`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
+/// Every API error body; the auth handlers answer with it too, so it lives with them.
+pub use infinidysk_auth::ApiError;
 
 #[derive(Serialize, ToSchema)]
 struct SettingsView {
