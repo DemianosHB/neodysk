@@ -2133,7 +2133,9 @@
       "category_label": "Kategorie für neue NZBs",
       "category_value": "<muted>Kategorie </muted>{{category}}",
       "queued_one": "{{count, number}} NZB in {{category}} eingereiht",
-      "queued_other": "{{count, number}} NZBs in {{category}} eingereiht"
+      "queued_other": "{{count, number}} NZBs in {{category}} eingereiht",
+      "rejected_one": "{{count, number}} NZB wurde abgelehnt und liegt als fehlgeschlagen in der Historie",
+      "rejected_other": "{{count, number}} NZBs wurden abgelehnt und liegen als fehlgeschlagen in der Historie"
     },
     "added_at": "Hinzugefügt am {{time}}",
     "column": {

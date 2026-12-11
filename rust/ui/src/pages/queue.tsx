@@ -275,21 +275,24 @@ function AddNzbs() {
   const upload = useMutation({
     mutationFn: async (files: File[]) => {
       let queued = 0;
+      let rejected = 0;
       for (const file of files) {
         const form = new FormData();
         if (chosen) form.append("category", chosen);
         form.append("nzb", file);
         try {
-          const { ids } = await body(api.POST("/api/v1/queue", { body: {} as Schemas["Upload"], bodySerializer: () => form }));
+          const { ids, rejected: failed } = await body(api.POST("/api/v1/queue", { body: {} as Schemas["Upload"], bodySerializer: () => form }));
           queued += ids.length;
+          rejected += failed.length;
         } catch (error) {
           toast.error(`${file.name}: ${(error as Error).message}`);
         }
       }
-      return queued;
+      return { queued, rejected };
     },
-    onSuccess: (queued) => {
+    onSuccess: ({ queued, rejected }) => {
       if (queued > 0) toast.success(t("queue.add.queued", { count: queued, category: chosen }));
+      if (rejected > 0) toast.error(t("queue.add.rejected", { count: rejected }));
     },
     onSettled: () => client.invalidateQueries({ queryKey: ["queue"] }),
   });

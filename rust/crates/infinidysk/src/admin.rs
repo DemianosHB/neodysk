@@ -929,6 +929,8 @@ struct Upload {
 struct Queued {
     /// The jobs the upload queued: one per NZB it carried, so an archive holding several queues several.
     ids: Vec<Uuid>,
+    /// The members the upload carried that were recorded as failed instead of queued.
+    rejected: Vec<Uuid>,
 }
 
 /// Queues an uploaded NZB, like a download client's `addfile`; an archive holding NZBs queues one job per NZB.
@@ -976,10 +978,11 @@ async fn post_queue(
         indexer_name: None,
     };
     match admin.queue.enqueue_all(&job, Vec::from(data)).await {
-        Ok(ids) => Ok((
+        Ok(enqueued) => Ok((
             StatusCode::CREATED,
             Json(Queued {
-                ids: ids.iter().map(|id| id.0).collect(),
+                ids: enqueued.queued.iter().map(|id| id.0).collect(),
+                rejected: enqueued.rejected.iter().map(|id| id.0).collect(),
             }),
         )),
         Err(error @ (service::Error::Nzb(_) | service::Error::Invalid { .. })) => {
@@ -1074,7 +1077,13 @@ async fn post_queue_from_url(
     };
     drop(writing);
     match queued {
-        Ok(id) => Ok((StatusCode::CREATED, Json(Queued { ids: vec![id.0] }))),
+        Ok(id) => Ok((
+            StatusCode::CREATED,
+            Json(Queued {
+                ids: vec![id.0],
+                rejected: Vec::new(),
+            }),
+        )),
         Err(error @ (service::Error::Nzb(_) | service::Error::Invalid { .. })) => {
             Err(Fail::Bad(error.to_string()))
         }
@@ -1288,7 +1297,13 @@ async fn post_retry(
     Path(id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<Queued>), Fail> {
     match admin.queue.retry(JobId(id)).await {
-        Ok(id) => Ok((StatusCode::CREATED, Json(Queued { ids: vec![id.0] }))),
+        Ok(id) => Ok((
+            StatusCode::CREATED,
+            Json(Queued {
+                ids: vec![id.0],
+                rejected: Vec::new(),
+            }),
+        )),
         Err(service::Error::NotInHistory) => Err(Fail::NotFound),
         Err(
             error @ (service::Error::Nzb(_) | service::Error::NotFailed | service::Error::NoNzb),

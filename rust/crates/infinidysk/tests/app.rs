@@ -881,6 +881,11 @@ async fn serves_every_api_on_one_port_and_applies_settings_live() {
     let (_, body) = send(addr, &upload).await;
     let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(answer["ids"].as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(
+        answer["rejected"].as_array().map(Vec::len),
+        Some(0),
+        "{body}"
+    );
 
     // The explorer lists the whole tree and keeps /content itself.
     let (code, body) = send(addr, &admin_request("GET", "/api/v1/files?path=/", "")).await;

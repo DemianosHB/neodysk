@@ -626,6 +626,22 @@ async fn an_uploaded_zip_queues_one_job_per_nzb_it_holds() {
 }
 
 #[tokio::test]
+async fn a_member_that_does_not_parse_is_reported_failed_not_queued() {
+    let (app, db) = setup().await;
+    let [one, _] = two_nzbs();
+    let archive = zip_of(&[("one.nzb", &one), ("broken.nzb", "<nzb>not xml")]);
+    let (code, body) = send(&app, upload("nzbs.zip", &archive)).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    // The member that did not parse is not an id the client is told it queued.
+    assert_eq!(body["nzo_ids"].as_array().map(Vec::len), Some(1), "{body}");
+    assert_eq!(db.queue().await.unwrap().len(), 1);
+    let history = db.history().await.unwrap();
+    assert_eq!(history.len(), 1, "{:?}", history.len());
+    assert_eq!(history[0].0.status, JobStatus::Failed);
+    assert_eq!(history[0].0.file_name, "broken.nzb");
+}
+
+#[tokio::test]
 async fn a_broken_container_is_refused_and_lands_in_history_as_failed() {
     let (app, db) = setup().await;
     let (code, body) = send(&app, upload("nzbs.zip", b"PK\x03\x04 not really a zip")).await;

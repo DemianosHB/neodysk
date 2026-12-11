@@ -242,9 +242,38 @@ pub fn without_password(file_name: &str) -> String {
     }
 }
 
+/// One compression extension off the end of a name, as SABnzbd reads `a.nzb.gz` as `a.nzb`.
+fn strip_compression(name: &str) -> &str {
+    for suffix in [".gz", ".bz2"] {
+        if name.len() > suffix.len()
+            && name
+                .get(name.len() - suffix.len()..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+        {
+            return &name[..name.len() - suffix.len()];
+        }
+    }
+    name
+}
+
+/// The file name an archive member contributes to the queue: its last path segment without
+/// one compression extension, sanitized for the file system, with a `{{password}}` marker
+/// kept verbatim so the import reads the same password a direct upload of that member would.
+pub fn member_file_name(member: &str) -> Option<String> {
+    let base = member.rsplit(['/', '\\']).next().unwrap_or(member);
+    let base = strip_compression(base);
+    let (stem, password) = split_password(base);
+    let stem = sanitize(stem)?;
+    Some(match password {
+        Some(password) => format!("{stem}{{{{{password}}}}}.nzb"),
+        None => format!("{stem}.nzb"),
+    })
+}
+
 /// The file name without directories, `.nzb` and password, and the password.
 fn split_password(file_name: &str) -> (&str, Option<&str>) {
     let base = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
+    let base = strip_compression(base);
     let base = match base.len().checked_sub(4) {
         Some(cut)
             if base
@@ -325,6 +354,24 @@ mod tests {
             None
         );
         assert_eq!(sanitize(".."), None);
+    }
+
+    #[test]
+    fn member_names_keep_the_password_and_drop_the_compression_extension() {
+        assert_eq!(
+            member_file_name("sub/dir/rel{{p:w}}.nzb.gz").as_deref(),
+            Some("rel{{p:w}}.nzb")
+        );
+        assert_eq!(member_file_name("a.NZB.BZ2").as_deref(), Some("a.nzb"));
+        assert_eq!(
+            member_file_name("dir/b - password=s3cret.nzb").as_deref(),
+            Some("b{{s3cret}}.nzb")
+        );
+        assert_eq!(member_file_name("..nzb"), None);
+        assert_eq!(job_name("rel{{p:w}}.nzb.gz"), "rel");
+        assert_eq!(password("rel{{p:w}}.nzb.gz"), Some("p:w"));
+        assert_eq!(job_name("a.nzb.bz2"), "a");
+        assert_eq!(without_password("a{{pw}}.nzb.gz"), "a.nzb");
     }
 
     #[test]
