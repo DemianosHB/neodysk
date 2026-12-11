@@ -3973,15 +3973,15 @@
       "low_resources_hint": "Für kleine Container: weniger Read-Ahead, weniger Speicher."
     },
     "addon": {
+      "copy": "URL kopieren",
+      "copied": "URL kopiert",
+      "create_profile": "Profil anlegen und URL zeigen",
       "intro": "Füge das Addon in Stremio, Nuvio oder AiOStreams hinzu, indem du seine Manifest-URL einfügst. Es gibt eine URL pro Suchprofil.",
       "no_profile": "Es gibt noch kein Suchprofil. Benenne unten eines, dann erscheint hier seine Addon-URL.",
       "profile_name": "Profilname",
-      "copy": "URL kopieren",
-      "profiles": "Suchprofile öffnen",
-      "docs": "Dokumentation zu diesem Schritt öffnen",
-      "profile_name": "Profilname",
       "profile_placeholder": "z. B. Standard",
-      "create_profile": "Profil anlegen und URL zeigen"
-    }
+      "profiles": "Suchprofile öffnen"
+    },
+    "docs": "Dokumentation zu diesem Schritt öffnen"
   }
 }

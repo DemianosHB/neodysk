@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { Check, Copy, Loader2, Plug, SkipForward } from "lucide-react";
+import { toast } from "sonner";
 import type { Schemas } from "../api/client";
 import { api, body } from "../api/client";
 import type { MessageKey } from "../i18n";
@@ -263,6 +264,7 @@ export function Setup() {
             >
               <Input
                 id="setup-provider-name"
+                disabled={save.isPending}
                 value={provider.name}
                 onChange={(e) => setProvider({ ...provider, name: e.target.value })}
               />
@@ -279,7 +281,7 @@ export function Setup() {
             >
               <Input
                 id="setup-provider-host"
-                disabled={provider.profile !== null}
+                disabled={save.isPending || provider.profile !== null}
                 value={provider.hostname}
                 onChange={(e) => setProvider({ ...provider, hostname: e.target.value })}
               />
@@ -292,9 +294,9 @@ export function Setup() {
               >
                 <Input
                   id="setup-provider-port"
+                  disabled={save.isPending || provider.profile !== null}
                   type="number"
                   className="w-28"
-                  disabled={provider.profile !== null}
                   value={provider.port}
                   onChange={(e) => setProvider({ ...provider, port: Number(e.target.value) })}
                 />
@@ -307,6 +309,7 @@ export function Setup() {
               >
                 <Input
                   id="setup-provider-connections"
+                  disabled={save.isPending}
                   type="number"
                   className="w-28"
                   value={provider.maxConnections}
@@ -323,6 +326,7 @@ export function Setup() {
             >
               <Input
                 id="setup-provider-user"
+                disabled={save.isPending}
                 autoComplete="off"
                 value={provider.username}
                 onChange={(e) => setProvider({ ...provider, username: e.target.value })}
@@ -335,6 +339,7 @@ export function Setup() {
             >
               <Input
                 id="setup-provider-pass"
+                disabled={save.isPending}
                 type="password"
                 autoComplete="off"
                 value={provider.password}
@@ -346,6 +351,7 @@ export function Setup() {
               label={t("setup.provider.tls")}
               hint={t("setup.provider.tls_hint")}
               checked={provider.tls}
+              disabled={save.isPending}
               onChange={(tls) => setProvider({ ...provider, tls })}
             />
             {tested === "failed" && (
@@ -379,6 +385,7 @@ export function Setup() {
             <Field id="setup-indexer-name" label={t("setup.indexer.name")}>
               <Input
                 id="setup-indexer-name"
+                disabled={save.isPending}
                 value={indexer.name}
                 onChange={(e) => setIndexer({ ...indexer, name: e.target.value })}
               />
@@ -386,6 +393,7 @@ export function Setup() {
             <Field id="setup-indexer-url" label={t("setup.indexer.url")} hint={t("setup.indexer.url_hint")}>
               <Input
                 id="setup-indexer-url"
+                disabled={save.isPending}
                 value={indexer.url}
                 onChange={(e) => setIndexer({ ...indexer, url: e.target.value })}
               />
@@ -393,6 +401,7 @@ export function Setup() {
             <Field id="setup-indexer-key" label={t("setup.indexer.api_key")}>
               <Input
                 id="setup-indexer-key"
+                disabled={save.isPending}
                 type="password"
                 autoComplete="off"
                 value={indexer.apiKey}
@@ -422,6 +431,7 @@ export function Setup() {
             <OptionCards
               label={t("setup.performance.intro")}
               value={preset}
+              disabled={save.isPending}
               options={PRESETS.map((option) => ({
                 value: option,
                 title: t(PRESET_LABELS[option]),
@@ -453,6 +463,7 @@ export function Setup() {
                   <Field id="setup-profile-name" label={t("setup.addon.profile_name")}>
                     <Input
                       id="setup-profile-name"
+                      disabled={save.isPending}
                       className="w-56"
                       placeholder={t("setup.addon.profile_placeholder")}
                       value={profileName}
@@ -474,7 +485,17 @@ export function Setup() {
                     <code className="bg-muted max-w-full truncate rounded px-2 py-1 text-xs">
                       {entry.url}
                     </code>
-                    <Button variant="ghost" size="sm" onClick={() => void copyText(entry.url)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        void copyText(entry.url).then(
+                          () => toast.success(t("setup.addon.copied")),
+                          (error: unknown) =>
+                            toast.error(error instanceof Error ? error.message : String(error)),
+                        )
+                      }
+                    >
                       <Copy /> {t("setup.addon.copy")}
                     </Button>
                     <span className="text-muted-foreground text-xs">{entry.name}</span>

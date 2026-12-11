@@ -3002,6 +3002,7 @@
   },
   "setup": {
     "addon": {
+      "copied": "URL copied",
       "copy": "Copy URL",
       "create_profile": "Create profile and show the URL",
       "intro": "Add the addon in Stremio, Nuvio or AiOStreams by pasting its manifest URL. It lists one URL per search profile.",
@@ -3010,7 +3011,7 @@
       "profile_placeholder": "e.g. Default",
       "profiles": "Open search profiles"
     },
-    "docs": "setup.docs",
+    "docs": "Open the documentation for this step",
     "finish": "Finish",
     "indexer": {
       "add": "Add and continue",
