@@ -116,7 +116,7 @@ fn sevenzip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Resu
     // The decodes carry their own cumulative budget: the members are charged to `budget` when
     // they are recorded, and a run of folders that each declared a large size would otherwise
     // buy unbounded decode work.
-    let mut decoding = MAX_NZB;
+    let mut decoding = Decoding::new();
     for entry in &entries {
         if !is_nzb(&entry.name) {
             continue;
@@ -134,9 +134,9 @@ fn sevenzip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Resu
                     // A decode must fit the room the parts have left and what the folder
                     // decodes together have spent. The members themselves are charged to
                     // `budget` when they are recorded, so nothing is counted twice.
-                    let room = (*budget).min(decoding);
+                    let room = decoding.room(*budget);
                     let decoded = decode_folder(raw, solid, room)?;
-                    decoding = decoding.saturating_sub(decoded.len() as u64);
+                    decoding.spend(decoded.len() as u64);
                     folder = Some((solid.range.start, decoded));
                 }
                 let (_, decoded) = folder.as_ref().expect("decoded above");
@@ -199,6 +199,26 @@ fn sevenzip_entries(raw: &[u8]) -> Result<Vec<sevenzip::Entry>, Error> {
             sevenzip::Step::Key(_) => return Err(Error::Encrypted),
             sevenzip::Step::Done(entries) => return Ok(entries),
         }
+    }
+}
+
+/// The decode budget of one upload: every folder decode is charged here, so a run of folders
+/// that each declare a large size cannot decode far past [`MAX_NZB`] together.
+struct Decoding(u64);
+
+impl Decoding {
+    const fn new() -> Self {
+        Self(MAX_NZB)
+    }
+
+    /// The room a decode may use, given the room the parts have left.
+    const fn room(&self, left: u64) -> u64 {
+        if self.0 < left { self.0 } else { left }
+    }
+
+    /// Charges a decoded folder against what the decodes have left.
+    fn spend(&mut self, decoded: u64) {
+        self.0 = self.0.saturating_sub(decoded);
     }
 }
 
@@ -540,6 +560,26 @@ mod tests {
         }
         stream.push(0);
         assert!(lzma2_declared_size(&stream, 62_000).is_ok());
+    }
+
+    #[test]
+    fn the_folder_decodes_of_one_upload_share_the_cap() {
+        let mut decoding = Decoding::new();
+        // One folder of 150 MB fits while the parts have room for it; its members are charged
+        // to the parts' budget when they are recorded, so nothing is counted twice here.
+        assert_eq!(decoding.room(MAX_NZB), MAX_NZB);
+        decoding.spend(150_000_000);
+        // A second folder of that size no longer fits: the decodes together stay within the
+        // cap, though the parts' budget is almost untouched.
+        assert_eq!(decoding.room(MAX_NZB), MAX_NZB - 150_000_000);
+        assert!(
+            decoding.room(MAX_NZB) < 150_000_000,
+            "a second 150 MB folder must not pass"
+        );
+        // Whichever is smaller still bounds a decode.
+        assert_eq!(decoding.room(10), 10);
+        decoding.spend(MAX_NZB);
+        assert_eq!(decoding.room(MAX_NZB), 0);
     }
 
     #[test]
