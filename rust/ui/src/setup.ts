@@ -73,8 +73,9 @@ export function providerFormError(form: ProviderForm): keyof ProviderForm | null
   if (form.username.trim() === "") return "username";
   if (form.password === "") return "password";
   if (!Number.isInteger(form.port) || form.port < 1 || form.port > 65_535) return "port";
-  if (form.maxConnections < 1 || form.maxConnections > 100) return "maxConnections";
-  if (!Number.isInteger(form.maxConnections)) return "maxConnections";
+  if (!Number.isInteger(form.maxConnections) || form.maxConnections < 1 || form.maxConnections > 1_000) {
+    return "maxConnections";
+  }
   return null;
 }
 

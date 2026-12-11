@@ -61,6 +61,13 @@ const PRESET_HINTS: Record<Preset, MessageKey> = {
   balanced: "setup.performance.balanced_hint",
   low_resources: "setup.performance.low_resources_hint",
 };
+/** The wiki page that explains each step; the wizard doubles as onboarding. */
+const STEP_DOCS: Record<(typeof SLUGS)[number], string> = {
+  provider: "https://github.com/DemianosHB/neodysk/wiki/Configuration",
+  indexer: "https://github.com/DemianosHB/neodysk/wiki/Search-and-Profiles",
+  performance: "https://github.com/DemianosHB/neodysk/wiki/performance",
+  addon: "https://github.com/DemianosHB/neodysk/wiki/Stremio‐Addons",
+};
 type Checked = "idle" | "running" | "ok" | "failed";
 
 export function Setup() {
@@ -76,7 +83,7 @@ export function Setup() {
   const [provider, setProvider] = useState<ProviderForm>(providerForm);
   const [indexer, setIndexer] = useState<IndexerForm>({ name: "", url: "", apiKey: "" });
   const [preset, setPreset] = useState<Preset>("balanced");
-  const [profileName, setProfileName] = useState("Default");
+  const [profileName, setProfileName] = useState("");
   // The test result belongs to the login it checked: editing a field drops it.
   const signature = [
     provider.name.trim(),
@@ -200,6 +207,18 @@ export function Setup() {
           </li>
         ))}
       </ol>
+
+      <p className="text-xs">
+        {/* A new tab keeps the typed values in this form. */}
+        <a
+          className="text-primary underline"
+          href={STEP_DOCS[SLUGS[step]]}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {t("setup.docs")}
+        </a>
+      </p>
 
       {save.isError && <Status tone="destructive">{save.error.message}</Status>}
 
@@ -435,6 +454,7 @@ export function Setup() {
                     <Input
                       id="setup-profile-name"
                       className="w-56"
+                      placeholder={t("setup.addon.profile_placeholder")}
                       value={profileName}
                       onChange={(e) => setProfileName(e.target.value)}
                     />

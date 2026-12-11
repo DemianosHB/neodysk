@@ -35,7 +35,12 @@ test("the provider form names the first missing field", () => {
   assert.equal(s.providerFormError({ ...full, port: 65_536 }), "port");
   assert.equal(s.providerFormError({ ...full, maxConnections: 0 }), "maxConnections");
   assert.equal(s.providerFormError({ ...full, maxConnections: 1.5 }), "maxConnections");
-  assert.equal(s.providerFormError({ ...full, maxConnections: 101 }), "maxConnections");
+  assert.equal(s.providerFormError({ ...full, maxConnections: 1_001 }), "maxConnections");
+  assert.equal(
+    s.providerFormError({ ...full, maxConnections: 200 }),
+    null,
+    "the provider editor offers the same upper bound",
+  );
 });
 
 test("the wizard creates a search profile the settings document accepts", () => {

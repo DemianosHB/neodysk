@@ -3007,8 +3007,10 @@
       "intro": "Add the addon in Stremio, Nuvio or AiOStreams by pasting its manifest URL. It lists one URL per search profile.",
       "no_profile": "No search profile exists yet. Name one below and its addon URL appears here.",
       "profile_name": "Profile name",
+      "profile_placeholder": "e.g. Default",
       "profiles": "Open search profiles"
     },
+    "docs": "setup.docs",
     "finish": "Finish",
     "indexer": {
       "add": "Add and continue",

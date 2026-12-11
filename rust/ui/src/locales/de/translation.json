@@ -3978,7 +3978,9 @@
       "profile_name": "Profilname",
       "copy": "URL kopieren",
       "profiles": "Suchprofile öffnen",
+      "docs": "Dokumentation zu diesem Schritt öffnen",
       "profile_name": "Profilname",
+      "profile_placeholder": "z. B. Standard",
       "create_profile": "Profil anlegen und URL zeigen"
     }
   }
