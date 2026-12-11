@@ -520,6 +520,37 @@ async fn busy_unmount_retries_until_open_file_closes() {
         let _ = tracing::subscriber::set_global_default(BusySubscriber(&BUSY));
     });
 
+    // `answers()` blocks until the FUSE server answers. Both checks run off the runtime, so a
+    // mount that stops answering fails the assertion instead of stalling runtime teardown.
+    fn off_runtime<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+        limit: Duration,
+    ) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(limit).ok()
+    }
+
+    fn answers_within(mount: &std::path::Path, limit: Duration) -> bool {
+        let mount = mount.to_owned();
+        off_runtime(move || infinidysk_mount::answers(&mount).is_ok(), limit).unwrap_or(false)
+    }
+
+    fn detached_state(mount: &std::path::Path, limit: Duration) -> (bool, usize) {
+        let mount = mount.to_owned();
+        off_runtime(
+            move || {
+                let detached = infinidysk_mount::answers(&mount).is_err();
+                let entries = std::fs::read_dir(&mount).map_or(0, |dir| dir.count());
+                (detached, entries)
+            },
+            limit,
+        )
+        .unwrap_or((false, usize::MAX))
+    }
+
     let tmp = std::env::temp_dir().join(format!("infinidysk-fuse-{}", ItemId::new()));
     std::fs::create_dir_all(&tmp).unwrap();
     let db = Db::connect(&format!("sqlite:{}", tmp.join("db.sqlite").display()))
@@ -580,17 +611,10 @@ async fn busy_unmount_retries_until_open_file_closes() {
         !task.is_finished(),
         "mount must keep retrying EBUSY instead of detaching immediately"
     );
-    tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio::task::spawn_blocking({
-            let mount = mount.clone();
-            move || infinidysk_mount::answers(&mount)
-        }),
-    )
-    .await
-    .expect("checking mount stays responsive")
-    .unwrap()
-    .expect("mount stays attached and serving metadata after EBUSY");
+    assert!(
+        answers_within(&mount, Duration::from_secs(2)),
+        "mount stays attached and serving metadata after EBUSY"
+    );
 
     tokio::time::timeout(
         Duration::from_secs(2),
@@ -605,21 +629,7 @@ async fn busy_unmount_retries_until_open_file_closes() {
         .expect("mount unmounts cleanly once the open file closes")
         .unwrap();
 
-    let (answers_err, entry_count) = tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio::task::spawn_blocking({
-            let mount = mount.clone();
-            move || {
-                (
-                    infinidysk_mount::answers(&mount).is_err(),
-                    std::fs::read_dir(&mount).unwrap().count(),
-                )
-            }
-        }),
-    )
-    .await
-    .expect("checking detached mount finishes")
-    .unwrap();
+    let (answers_err, entry_count) = detached_state(&mount, Duration::from_secs(2));
     assert!(answers_err, "mount detached cleanly");
     assert_eq!(
         entry_count, 0,
