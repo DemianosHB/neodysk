@@ -1143,6 +1143,17 @@ impl Metrics {
         }
     }
 
+    /// Refreshes the once-a-minute memory evidence, with the cgroup's swap path when there
+    /// is a readable cgroup.
+    async fn refresh_slow(&self, now: Instant) {
+        let swap = self
+            .cgroup
+            .as_ref()
+            .ok()
+            .map(|cgroup| cgroup.dir.join("memory.swap.current"));
+        refresh_slow_slot(&self.state, now, infinidysk_allocator::SUPPORTED, swap).await;
+    }
+
     /// Fresh process, allocator, THP and thread-name snapshot for support packs.
     pub async fn memory_snapshot(&self) -> MemorySnapshot {
         let now = Instant::now();
@@ -1235,7 +1246,7 @@ impl Metrics {
                 () = cancel.cancelled() => break,
                 _ = tick.tick() => {}
             }
-            refresh_slow_slot(&self.state, Instant::now(), infinidysk_allocator::SUPPORTED).await;
+            self.refresh_slow(Instant::now()).await;
             if let Some(sampled_at) = self.sample(idle_trim.as_mut()) {
                 if let Some(record) = idle_trim::release(sampled_at, cancel.clone()).await {
                     self.record_trim(record);
@@ -3456,15 +3467,22 @@ fn read_slow(
 
 /// Refreshes `state.slow` on a blocking thread at most once every [`SLOW_READ_EVERY`], so
 /// this process's own memory and the allocator stats are reported on hosts without a
-/// readable cgroup v2 too.
-async fn refresh_slow_slot(state: &Mutex<Sampled>, now: Instant, read_allocator: bool) {
+/// readable cgroup v2 too. `swap` is the cgroup's `memory.swap.current` when there is one:
+/// the later `sample` reuses this slot through the age guard in [`Cgroup::read_slow`], so a
+/// swap reading left out here would never reach the resource history.
+async fn refresh_slow_slot(
+    state: &Mutex<Sampled>,
+    now: Instant,
+    read_allocator: bool,
+    swap: Option<PathBuf>,
+) {
     let last = state.lock().unwrap_or_else(PoisonError::into_inner).slow;
     if last.is_some_and(|prev| now.saturating_duration_since(prev.at) < SLOW_READ_EVERY) {
         return;
     }
     if let Ok(slow) = tokio::task::spawn_blocking(move || {
         read_slow(
-            None,
+            swap.as_deref(),
             Path::new("/proc/self/status"),
             Path::new("/proc/self/smaps_rollup"),
             now,
@@ -3993,6 +4011,38 @@ mod tests {
         let no_cgroup = read_slow(None, &status, &rollup, Instant::now(), false);
         assert_eq!(no_cgroup.cgroup_swap_bytes, None);
         assert_eq!(no_cgroup.process.rss_bytes, Some(2048));
+
+        fs::remove_dir_all(&dir).expect("temp dir is removable");
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_slow_slot_keeps_the_swap_reading_through_the_sample_age_guard() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-swapslot-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("temp dir is writable");
+        let swap = dir.join("memory.swap.current");
+        let status = dir.join("status");
+        fs::write(&swap, "8192\n").expect("temp dir is writable");
+        fs::write(&status, "VmRSS:\t       2 kB\n").expect("temp dir is writable");
+
+        let state = Mutex::new(Sampled::default());
+        let now = Instant::now();
+        refresh_slow_slot(&state, now, false, Some(swap)).await;
+        let refreshed = state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .slow
+            .expect("refreshed slot");
+        assert_eq!(refreshed.cgroup_swap_bytes, Some(8192));
+
+        // `sample` reuses the fresh slot through the age guard instead of reading again, so
+        // the swap reading must survive that hand-over.
+        let cgroup = Cgroup {
+            dir: dir.clone(),
+            host_memory: 1 << 40,
+        };
+        let reused = cgroup.read_slow(&status, Some(refreshed), now + SAMPLE_EVERY);
+        assert_eq!(reused.cgroup_swap_bytes, Some(8192));
+        assert_eq!(reused.process.rss_bytes, Some(2048));
 
         fs::remove_dir_all(&dir).expect("temp dir is removable");
     }
