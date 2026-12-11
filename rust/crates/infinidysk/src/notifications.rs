@@ -43,96 +43,9 @@ const REJECTION_KEYS: usize = 1024;
 /// Events kept for the SAB API's `warnings` answer, newest last.
 const RECENT: usize = 32;
 
-/// What happened. Serialized as the dotted name webhooks are subscribed to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
-pub enum EventKind {
-    #[serde(rename = "health.failed")]
-    HealthFailed,
-    #[serde(rename = "health.repaired")]
-    HealthRepaired,
-    #[serde(rename = "par2.repair.succeeded")]
-    Par2RepairSucceeded,
-    #[serde(rename = "par2.repair.failed")]
-    Par2RepairFailed,
-    #[serde(rename = "watchtower.found")]
-    WatchtowerFound,
-    #[serde(rename = "watchtower.grab.failed")]
-    WatchtowerGrabFailed,
-    #[serde(rename = "queue.import.failed")]
-    QueueImportFailed,
-    #[serde(rename = "provider.unreachable")]
-    ProviderUnreachable,
-    #[serde(rename = "takedown")]
-    Takedown,
-    #[serde(rename = "write.rejected")]
-    WriteRejected,
-}
-
-impl EventKind {
-    pub const ALL: [Self; 10] = [
-        Self::HealthFailed,
-        Self::HealthRepaired,
-        Self::Par2RepairSucceeded,
-        Self::Par2RepairFailed,
-        Self::WatchtowerFound,
-        Self::WatchtowerGrabFailed,
-        Self::QueueImportFailed,
-        Self::ProviderUnreachable,
-        Self::Takedown,
-        Self::WriteRejected,
-    ];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::HealthFailed => "health.failed",
-            Self::HealthRepaired => "health.repaired",
-            Self::Par2RepairSucceeded => "par2.repair.succeeded",
-            Self::Par2RepairFailed => "par2.repair.failed",
-            Self::WatchtowerFound => "watchtower.found",
-            Self::WatchtowerGrabFailed => "watchtower.grab.failed",
-            Self::QueueImportFailed => "queue.import.failed",
-            Self::ProviderUnreachable => "provider.unreachable",
-            Self::Takedown => "takedown",
-            Self::WriteRejected => "write.rejected",
-        }
-    }
-
-    /// SABnzbd's `WARNING` or `ERROR`, for the SAB API's `warnings` answer. A failure is
-    /// an error; everything else is news the user should see.
-    #[must_use]
-    pub const fn severity(self) -> &'static str {
-        match self {
-            Self::HealthFailed
-            | Self::Par2RepairFailed
-            | Self::WatchtowerGrabFailed
-            | Self::QueueImportFailed
-            | Self::ProviderUnreachable
-            | Self::Takedown => "ERROR",
-            Self::HealthRepaired
-            | Self::Par2RepairSucceeded
-            | Self::WatchtowerFound
-            | Self::WriteRejected => "WARNING",
-        }
-    }
-
-    /// A short human title for the payload; the message carries the detail.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::HealthFailed => "Health check failed",
-            Self::HealthRepaired => "File repaired",
-            Self::Par2RepairSucceeded => "PAR2 repair succeeded",
-            Self::Par2RepairFailed => "PAR2 repair failed",
-            Self::WatchtowerFound => "Watchtower found a release",
-            Self::WatchtowerGrabFailed => "Watchtower grab failed",
-            Self::QueueImportFailed => "Import failed",
-            Self::ProviderUnreachable => "Provider unreachable",
-            Self::Takedown => "Takedown detected",
-            Self::WriteRejected => "Write rejected (read-only)",
-        }
-    }
-}
+/// The kinds a webhook subscribes to, and the SAB `warnings` severities; the enum lives in
+/// `infinidysk-settings` because the notification settings list it.
+pub use infinidysk_settings::EventKind;
 
 /// One occurrence worth telling the user about. `item` is a job or file id the user
 /// can look up in the UI; payloads never carry provider credentials.
