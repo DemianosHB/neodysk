@@ -4041,8 +4041,14 @@ mod tests {
             host_memory: 1 << 40,
         };
         let reused = cgroup.read_slow(&status, Some(refreshed), now + SAMPLE_EVERY);
+        assert_eq!(
+            reused.at, refreshed.at,
+            "the fresh slot is reused, not read again"
+        );
         assert_eq!(reused.cgroup_swap_bytes, Some(8192));
-        assert_eq!(reused.process.rss_bytes, Some(2048));
+        // `refresh_slow_slot` reads the real `/proc/self/status`, so compare with the value it
+        // saw instead of assuming this process's RSS.
+        assert_eq!(reused.process.rss_bytes, refreshed.process.rss_bytes);
 
         fs::remove_dir_all(&dir).expect("temp dir is removable");
     }
