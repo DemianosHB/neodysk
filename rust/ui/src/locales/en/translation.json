@@ -3031,10 +3031,14 @@
       "max_playback_hint": "The widest read-ahead and the most memory: best for big remux files."
     },
     "provider": {
+      "catalog": "Provider",
+      "catalog_hint": "Pick your provider to fill in its server and backbone, or keep your own server.",
+      "catalog_placeholder": "Choose a provider",
       "check_failed": "The provider could not be reached or refused the login.",
       "check_ok": "The provider answered and accepted the login.",
       "connections": "Connections",
       "connections_hint": "How many connections neodysk may use. Your plan's limit still applies.",
+      "custom": "Own server",
       "hostname": "Server",
       "hostname_hint": "The server name from your provider's setup page, e.g. news.example.com.",
       "intro": "Your Usenet provider login streams everything else; neodysk stores it in the config directory.",

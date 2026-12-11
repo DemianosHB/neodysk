@@ -8,7 +8,8 @@ import { useNavigate } from "react-router";
 import { Check, Copy, Loader2, Plug, SkipForward } from "lucide-react";
 import type { Schemas } from "../api/client";
 import { api, body } from "../api/client";
-import { copyText, usePatchSettings, useSettings, uuid } from "../settings";
+import type { MessageKey } from "../i18n";
+import { copyText, useCatalog, usePatchSettings, useSettings, uuid } from "../settings";
 import {
   addonUrls,
   indexerFormError,
@@ -20,18 +21,46 @@ import {
   providerForm,
   providerFormError,
   providerFromForm,
+  providerWithProfile,
   SKIPPED_KEY,
+  withIndexer,
+  withProvider,
   type IndexerForm,
   type Preset,
   type ProviderForm,
 } from "../setup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Field, Loading, OptionCards, Panel, Status, Toggle, useTitle } from "../ui";
 import { cn } from "@/lib/utils";
 
 type Step = 0 | 1 | 2 | 3;
 const SLUGS = ["provider", "indexer", "performance", "addon"] as const;
+/** Select values cannot be empty; this one stands in for "not a catalog profile". */
+const CUSTOM = "custom";
+const STEP_LABELS: Record<(typeof SLUGS)[number], MessageKey> = {
+  provider: "setup.steps.provider",
+  indexer: "setup.steps.indexer",
+  performance: "setup.steps.performance",
+  addon: "setup.steps.addon",
+};
+const PRESET_LABELS: Record<Preset, MessageKey> = {
+  max_playback: "setup.performance.max_playback",
+  balanced: "setup.performance.balanced",
+  low_resources: "setup.performance.low_resources",
+};
+const PRESET_HINTS: Record<Preset, MessageKey> = {
+  max_playback: "setup.performance.max_playback_hint",
+  balanced: "setup.performance.balanced_hint",
+  low_resources: "setup.performance.low_resources_hint",
+};
 type Checked = "idle" | "running" | "ok" | "failed";
 
 export function Setup() {
@@ -39,6 +68,7 @@ export function Setup() {
   useTitle(t("setup.tab"));
   const navigate = useNavigate();
   const settings = useSettings();
+  const catalog = useCatalog();
   const save = usePatchSettings();
   const [step, setStep] = useState<Step>(0);
   // One id per wizard visit: a retried save after a lost response updates nothing twice.
@@ -97,10 +127,14 @@ export function Setup() {
   const tested = checked.for === signature ? checked.state : "idle";
 
   const saveProvider = async () => {
-    // A retry after a lost response must not add the same provider twice.
-    if (!view.settings.providers.some((saved) => saved.id === providerId)) {
-      await patch({ providers: [...view.settings.providers, providerFromForm(provider, providerId)] });
-    }
+    // A retried save replaces this wizard's provider instead of adding it twice, and a
+    // changed password after a lost response is stored rather than skipped.
+    const next = withProvider(
+      view.settings.providers,
+      providerId,
+      providerFromForm(provider, providerId),
+    );
+    await patch({ providers: next });
     setStep(1);
   };
 
@@ -111,7 +145,7 @@ export function Setup() {
       await patch({
         indexers: {
           ...view.settings.indexers,
-          indexers: [...view.settings.indexers.indexers, indexerFromForm(indexer)],
+          indexers: withIndexer(view.settings.indexers.indexers, indexerFromForm(indexer)),
         },
       });
     }
@@ -162,7 +196,7 @@ export function Setup() {
             )}
           >
             {index < step && <Check className="mr-1 inline size-3" />}
-            {t(`setup.steps.${slug}`)}
+            {t(STEP_LABELS[slug])}
           </li>
         ))}
       </ol>
@@ -174,6 +208,35 @@ export function Setup() {
         <Panel>
           <div className="flex flex-col gap-3">
             <p className="text-muted-foreground text-sm">{t("setup.provider.intro")}</p>
+            <Field
+              id="setup-provider-catalog"
+              label={t("setup.provider.catalog")}
+              hint={t("setup.provider.catalog_hint")}
+            >
+              <Select
+                value={provider.profile ?? CUSTOM}
+                onValueChange={(value) =>
+                  setProvider(
+                    providerWithProfile(
+                      provider,
+                      catalog.data?.profiles.find((entry) => entry.id === value) ?? null,
+                    ),
+                  )
+                }
+              >
+                <SelectTrigger id="setup-provider-catalog" className="w-full">
+                  <SelectValue placeholder={t("setup.provider.catalog_placeholder")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={CUSTOM}>{t("setup.provider.custom")}</SelectItem>
+                  {(catalog.data?.profiles ?? []).map((entry) => (
+                    <SelectItem key={entry.id} value={entry.id}>
+                      {entry.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
             <Field
               id="setup-provider-name"
               label={t("setup.provider.name")}
@@ -336,8 +399,8 @@ export function Setup() {
               value={preset}
               options={PRESETS.map((option) => ({
                 value: option,
-                title: t(`setup.performance.${option}`),
-                description: t(`setup.performance.${option}_hint`),
+                title: t(PRESET_LABELS[option]),
+                description: t(PRESET_HINTS[option]),
               }))}
               onChange={setPreset}
             />

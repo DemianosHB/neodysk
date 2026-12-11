@@ -11,6 +11,10 @@ export const PRESETS = ["max_playback", "balanced", "low_resources"] as const;
 export type Preset = (typeof PRESETS)[number];
 
 export type ProviderForm = {
+  /** The catalog profile, or `null` for a custom server. */
+  profile: string | null;
+  /** The catalog backbone; the server derives it from `profile` when that is set. */
+  backbone: string | null;
   name: string;
   hostname: string;
   username: string;
@@ -29,7 +33,37 @@ export function isFirstRun(settings: Settings): boolean {
 
 /** The empty provider form; a Usenet server listens on 563 with TLS. */
 export function providerForm(): ProviderForm {
-  return { name: "", hostname: "", username: "", password: "", port: 563, tls: true, maxConnections: 10 };
+  return {
+    profile: null,
+    backbone: null,
+    name: "",
+    hostname: "",
+    username: "",
+    password: "",
+    port: 563,
+    tls: true,
+    maxConnections: 10,
+  };
+}
+
+/**
+ * A catalog pick fills the server the profile names (see the provider sheet); the custom
+ * choice keeps the typed server but drops the profile and backbone.
+ */
+export function providerWithProfile(
+  form: ProviderForm,
+  profile: Schemas["CatalogProfile"] | null,
+): ProviderForm {
+  if (!profile) return { ...form, profile: null, backbone: null };
+  const server = profile.servers[0];
+  return {
+    ...form,
+    profile: profile.id,
+    backbone: null,
+    hostname: server?.hostname ?? "",
+    port: server?.port ?? form.port,
+    tls: true,
+  };
 }
 
 /** The first field the form still misses, or `null` when it can be saved. */
@@ -47,7 +81,7 @@ export function providerFormError(form: ProviderForm): keyof ProviderForm | null
 /** The provider document the wizard adds; the defaults match the settings page. */
 export function providerFromForm(form: ProviderForm, id: string): Schemas["Provider"] {
   return {
-    backbone: null,
+    backbone: form.backbone,
     enabled: true,
     hostname: form.hostname.trim(),
     id,
@@ -57,11 +91,41 @@ export function providerFromForm(form: ProviderForm, id: string): Schemas["Provi
     pipeline_depth: 4,
     port: form.port,
     priority: 0,
-    profile: null,
+    profile: form.profile,
     quota: null,
     tls: form.tls,
     username: form.username.trim(),
   };
+}
+
+/**
+ * The provider list with form's provider at `id`: replaces the entry a retried save already
+ * stored, so a changed password after a lost response is not skipped.
+ */
+export function withProvider(
+  providers: Schemas["Provider"][],
+  id: string,
+  provider: Schemas["Provider"],
+): Schemas["Provider"][] {
+  return providers.some((saved) => saved.id === id)
+    ? providers.map((saved) => (saved.id === id ? provider : saved))
+    : [...providers, provider];
+}
+
+/**
+ * The indexer list with form's indexer: the same name and URL replaces the stored entry
+ * instead of being appended twice by a retried save.
+ */
+export function withIndexer(
+  indexers: ForkIndexer[],
+  indexer: ForkIndexer,
+): ForkIndexer[] {
+  const same = indexers.findIndex(
+    (saved) => saved.name.trim() === indexer.name.trim() && saved.url.trim() === indexer.url.trim(),
+  );
+  return same === -1
+    ? [...indexers, indexer]
+    : indexers.map((saved, index) => (index === same ? indexer : saved));
 }
 
 /** The indexer entry the wizard appends, enabled and without extra tuning. */

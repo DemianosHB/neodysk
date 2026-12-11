@@ -3935,6 +3935,10 @@
     },
     "provider": {
       "intro": "Mit deinem Usenet-Provider-Zugang wird alles andere gestreamt; neodysk speichert ihn im Konfigurationsordner.",
+      "catalog": "Provider",
+      "catalog_hint": "Wähle deinen Provider, um Server und Backbone zu übernehmen, oder behalte deinen eigenen Server.",
+      "catalog_placeholder": "Provider wählen",
+      "custom": "Eigener Server",
       "name": "Name",
       "hostname": "Server",
       "hostname_hint": "Der Servername von der Einrichtungsseite deines Providers, z. B. news.example.com.",

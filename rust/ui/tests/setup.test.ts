@@ -90,6 +90,43 @@ test("the indexer step accepts nothing filled in, and nothing half filled in", (
   assert.equal(indexer.enabled, true);
 });
 
+test("the wizard follows the catalog for a profile and keeps a custom server", () => {
+  const base = { ...s.providerForm(), hostname: "typed.example.com" };
+  const picked = s.providerWithProfile(base, {
+    id: "eweka",
+    name: "Eweka",
+    website: "https://eweka.nl",
+    servers: [{ backbone: "eweka", hostname: "news.eweka.nl", port: 563 }],
+  } as never);
+  assert.equal(picked.profile, "eweka");
+  assert.equal(picked.hostname, "news.eweka.nl");
+  assert.equal(picked.port, 563);
+  assert.equal(picked.tls, true);
+  const custom = s.providerWithProfile(picked, null);
+  assert.equal(custom.profile, null);
+  assert.equal(custom.hostname, "news.eweka.nl", "the typed server survives the switch");
+});
+
+test("a retried save replaces instead of appending", () => {
+  const form = { ...s.providerForm(), profile: "eweka", name: "Main", hostname: "news.eweka.nl", username: "u", password: "p" };
+  const provider = s.providerFromForm(form, "id-1");
+  assert.equal(provider.profile, "eweka", "the catalog profile is stored");
+  assert.equal(s.withProvider([], "id-1", provider).length, 1);
+  const changed = s.providerFromForm({ ...form, password: "new" }, "id-1");
+  const replaced = s.withProvider([provider], "id-1", changed);
+  assert.equal(replaced.length, 1, "the same id is not appended twice");
+  assert.equal(replaced[0].password, "new", "a changed password is stored");
+
+  const first = s.indexerFromForm({ name: "Prowlarr", url: "https://idx/api", apiKey: "k" });
+  assert.equal(s.withIndexer([], first).length, 1);
+  const second = s.indexerFromForm({ name: "Prowlarr", url: "https://idx/api", apiKey: "k2" });
+  const indexers = s.withIndexer([first], second);
+  assert.equal(indexers.length, 1, "the same name and URL is not appended twice");
+  assert.equal(indexers[0].apiKey, "k2");
+  const other = s.indexerFromForm({ name: "Other", url: "https://idx2/api", apiKey: "k" });
+  assert.equal(s.withIndexer([first], other).length, 2);
+});
+
 test("a wizard preset choice clears the overrides the performance editor clears", () => {
   const performance = {
     preset: "balanced",
