@@ -38,10 +38,10 @@ Available tags: `latest` (the newest stable `v2.x.y` release), `v2.x.y` (pin a s
 
 ## 2. First run
 
-Open `http://<host>:3000` and create the admin account, then add your Usenet providers.
+Open `http://<host>:3000` and create the admin account. A fresh install then opens the **setup wizard**: provider login with a live connection test, an optional indexer, the performance preset, and the addon manifest URL with a copy button. Every step saves on its own, **Skip setup** leaves it for later (the pages under **Settings** do the same thing), and an install that already has a provider or a search profile never shows the wizard — a restore goes straight to the app.
 
 > [!WARNING]
-> Do this **before** exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one.
+> Create the admin account **before** exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one.
 
 ## 3. Connect your Arr apps
 

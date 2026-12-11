@@ -3008,6 +3008,72 @@
       "user": "Username"
     }
   },
+  "setup": {
+    "addon": {
+      "copied": "URL copied",
+      "copy": "Copy URL",
+      "create_profile": "Create profile and show the URL",
+      "intro": "Add the addon in Stremio, Nuvio or AiOStreams by pasting its manifest URL. It lists one URL per search profile.",
+      "no_profile": "No search profile exists yet. Name one below and its addon URL appears here.",
+      "profile_name": "Profile name",
+      "profile_placeholder": "e.g. Default",
+      "profiles": "Open search profiles"
+    },
+    "docs": "Open the documentation for this step",
+    "finish": "Finish",
+    "indexer": {
+      "add": "Add and continue",
+      "api_key": "API key",
+      "intro": "Optional: an indexer lets you search from the player. Prowlarr or a Newznab server both work.",
+      "name": "Name",
+      "partial": "Fill in the name, URL and API key, or leave all three empty to skip.",
+      "url": "URL",
+      "url_hint": "The Newznab API address, e.g. https://indexer.example.com/api."
+    },
+    "later": "Do this later",
+    "next": "Save and continue",
+    "performance": {
+      "balanced": "Balanced",
+      "balanced_hint": "The default: smooth playback without a large footprint.",
+      "intro": "Pick how neodysk spends memory and connections. You can change this any time under Performance.",
+      "low_resources": "Low resources",
+      "low_resources_hint": "For small containers: less read-ahead, less memory.",
+      "max_playback": "Max playback",
+      "max_playback_hint": "The widest read-ahead and the most memory: best for big remux files."
+    },
+    "provider": {
+      "catalog": "Provider",
+      "catalog_hint": "Pick your provider to fill in its server and backbone, or keep your own server.",
+      "catalog_placeholder": "Choose a provider",
+      "check_failed": "The provider could not be reached or refused the login.",
+      "check_ok": "The provider answered and accepted the login.",
+      "connections": "Connections",
+      "connections_hint": "How many connections neodysk may use. Your plan's limit still applies.",
+      "custom": "Own server",
+      "hostname": "Server",
+      "hostname_from_catalog": "Filled in from the catalog profile; pick Own server to type one.",
+      "hostname_hint": "The server name from your provider's setup page, e.g. news.example.com.",
+      "intro": "Your Usenet provider login streams everything else; neodysk stores it in the config directory.",
+      "name": "Name",
+      "password": "Password",
+      "port": "Port",
+      "test": "Test connection",
+      "tls": "Use TLS",
+      "tls_hint": "Leave it on unless your provider names a plain port.",
+      "username": "Username"
+    },
+    "required": "Fill this in",
+    "skip": "Skip setup",
+    "step": "Step {{current}} of {{total}}",
+    "steps": {
+      "addon": "Addon URL",
+      "indexer": "Indexer",
+      "performance": "Performance",
+      "provider": "Provider"
+    },
+    "tab": "setup.tab",
+    "title": "Set up neodysk"
+  },
   "stats": {
     "apps": {
       "app": "App",

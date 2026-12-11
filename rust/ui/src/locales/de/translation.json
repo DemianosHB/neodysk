@@ -3925,5 +3925,71 @@
       "movie": "Film",
       "series": "Serie"
     }
+  },
+  "setup": {
+    "tab": "Einrichtung",
+    "title": "neodysk einrichten",
+    "step": "Schritt {{current}} von {{total}}",
+    "skip": "Einrichtung überspringen",
+    "next": "Speichern und weiter",
+    "later": "Später",
+    "finish": "Fertig",
+    "required": "Bitte ausfüllen",
+    "steps": {
+      "provider": "Provider",
+      "indexer": "Indexer",
+      "performance": "Leistung",
+      "addon": "Addon-URL"
+    },
+    "provider": {
+      "intro": "Mit deinem Usenet-Provider-Zugang wird alles andere gestreamt; neodysk speichert ihn im Konfigurationsordner.",
+      "catalog": "Provider",
+      "catalog_hint": "Wähle deinen Provider, um Server und Backbone zu übernehmen, oder behalte deinen eigenen Server.",
+      "catalog_placeholder": "Provider wählen",
+      "custom": "Eigener Server",
+      "name": "Name",
+      "hostname": "Server",
+      "hostname_hint": "Der Servername von der Einrichtungsseite deines Providers, z. B. news.example.com.",
+      "hostname_from_catalog": "Aus dem Katalogprofil übernommen; wähle „Eigener Server“, um selbst einen einzutragen.",
+      "port": "Port",
+      "connections": "Verbindungen",
+      "connections_hint": "Wie viele Verbindungen neodysk nutzen darf. Das Limit deines Tarifs gilt weiterhin.",
+      "username": "Benutzername",
+      "password": "Passwort",
+      "tls": "TLS verwenden",
+      "tls_hint": "Anlassen, außer dein Provider nennt einen unverschlüsselten Port.",
+      "test": "Verbindung testen",
+      "check_ok": "Der Provider hat geantwortet und die Anmeldung angenommen.",
+      "check_failed": "Der Provider war nicht erreichbar oder hat die Anmeldung abgelehnt."
+    },
+    "indexer": {
+      "intro": "Optional: Mit einem Indexer kannst du direkt aus dem Player suchen. Prowlarr oder ein Newznab-Server funktionieren beide.",
+      "name": "Name",
+      "url": "URL",
+      "url_hint": "Die Newznab-API-Adresse, z. B. https://indexer.example.com/api.",
+      "api_key": "API-Schlüssel",
+      "partial": "Name, URL und API-Schlüssel ausfüllen oder alle drei leer lassen, um zu überspringen.",
+      "add": "Hinzufügen und weiter"
+    },
+    "performance": {
+      "intro": "Wähle, wie neodysk Speicher und Verbindungen einsetzt. Änderbar jederzeit unter Leistung.",
+      "max_playback": "Max. Wiedergabe",
+      "max_playback_hint": "Der weiteste Read-Ahead und der meiste Speicher: am besten für große Remux-Dateien.",
+      "balanced": "Ausgeglichen",
+      "balanced_hint": "Der Standard: flüssige Wiedergabe ohne großen Speicherbedarf.",
+      "low_resources": "Wenig Ressourcen",
+      "low_resources_hint": "Für kleine Container: weniger Read-Ahead, weniger Speicher."
+    },
+    "addon": {
+      "copy": "URL kopieren",
+      "copied": "URL kopiert",
+      "create_profile": "Profil anlegen und URL zeigen",
+      "intro": "Füge das Addon in Stremio, Nuvio oder AiOStreams hinzu, indem du seine Manifest-URL einfügst. Es gibt eine URL pro Suchprofil.",
+      "no_profile": "Es gibt noch kein Suchprofil. Benenne unten eines, dann erscheint hier seine Addon-URL.",
+      "profile_name": "Profilname",
+      "profile_placeholder": "z. B. Standard",
+      "profiles": "Suchprofile öffnen"
+    },
+    "docs": "Dokumentation zu diesem Schritt öffnen"
   }
 }
