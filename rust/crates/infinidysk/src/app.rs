@@ -1072,7 +1072,7 @@ pub async fn serve(
         .merge(infinidysk_forkapi::watchdog::router(watchdog))
         .merge(infinidysk_forkapi::watchtower::router(watchtower))
         .merge(hooks)
-        .merge(crate::healthcheck::router(healthcheck))
+        .merge(infinidysk_forkapi::healthcheck::router(healthcheck))
         .merge(admin::router(admin, Arc::clone(&auth)))
         .merge(auth::router(auth))
         .merge(

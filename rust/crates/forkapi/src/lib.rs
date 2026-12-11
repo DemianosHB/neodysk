@@ -28,6 +28,7 @@ use infinidysk_settings::{Play, Preflight, Watchtower};
 use infinidysk_stream::HealedGeometry;
 
 pub mod failover;
+pub mod healthcheck;
 pub mod play;
 pub mod prowlarr_sync;
 pub mod sab;
