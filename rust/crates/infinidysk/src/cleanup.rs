@@ -86,8 +86,6 @@ pub async fn run(
             }
             () = wake.notified() => {
                 let _writing = db.write_permit().await;
-                // A shorter history retention applies at once, like NZB retention does.
-                forget_history(&db).await;
                 expire(&db).await;
             }
             asked = discovery.requested_reconciles() => {
