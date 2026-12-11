@@ -2605,7 +2605,7 @@
       "retention_tip": "Damit dieselbe NZB beim erneuten Senden wiederverwendet wird. Der Verlauf hat unten eine eigene Aufbewahrung; die Downloads bleiben so oder so.",
       "history_retention": "Verlauf aufbewahren (Tage)",
       "history_retention_about": "Info zu „Verlauf aufbewahren (Tage)“",
-      "history_retention_hint": "Wie lange ein abgeschlossener Verlaufseintrag nach dem Ende seines Downloads bleibt. Die Downloads selbst werden davon nie gelöscht.",
+      "history_retention_hint": "Wie lange ein abgeschlossener Verlaufseintrag nach dem Ende seines Downloads bleibt. Die Downloads selbst werden davon nie gelöscht; der Auftrag „Ungelesene Downloads entfernen“ löscht Verlaufseinträge nach eigenen Regeln.",
       "history_retention_tip": "Höher setzen, um einen längeren Rückblick auf fertige Aufträge zu behalten.",
       "history_forever": "Verlauf unbegrenzt aufbewahren",
       "history_forever_about": "Info zu „Verlauf unbegrenzt aufbewahren“",

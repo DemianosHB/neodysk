@@ -2492,7 +2492,7 @@
       "history_forever_tip": "Turn it off to prune again from the retention window above.",
       "history_retention": "Keep history (days)",
       "history_retention_about": "About keeping history (days)",
-      "history_retention_hint": "How long a finished history entry stays after its download is done. Downloads themselves are never deleted by this.",
+      "history_retention_hint": "How long a finished history entry stays after its download is done. Downloads themselves are never deleted by this, and the Remove unread downloads job deletes history on its own schedule.",
       "history_retention_tip": "Raise it to keep a longer backlog of finished jobs.",
       "panel": "Imports",
       "remove_unimportable": "Remove unimportable",
