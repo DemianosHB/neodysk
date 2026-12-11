@@ -24,7 +24,7 @@ The container needs `/dev/fuse`, `SYS_ADMIN`, `apparmor:unconfined`, and `/mnt` 
 
 ### Stopping neodysk while a file is still open
 
-On shutdown neodysk unmounts the FUSE tree and retries for up to 2 seconds (every 50 ms) while the kernel answers `EBUSY`, which it does while a media server or player still holds a file open. The mount keeps serving metadata during the retries instead of being detached at once. Only when the retries run out does it leave teardown to the FUSE session and stop anyway, and the next start clears the stale mount before mounting again.
+On shutdown neodysk unmounts the FUSE tree and paces its retries over 2 seconds (every 50 ms) while the kernel answers `EBUSY`, which it does while a media server or player still holds a file open. The mount keeps serving metadata during the retries instead of being detached at once. A retry that is already running finishes rather than being aborted, so a mount that stops answering can hold shutdown until the kernel returns. When the retries run out, teardown is left to the FUSE session and neodysk waits for that session before it closes the database; the next start clears the stale mount before mounting again.
 
 ### "Cannot be streamed" archive failures
 

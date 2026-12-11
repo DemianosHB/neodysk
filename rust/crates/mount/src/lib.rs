@@ -90,7 +90,11 @@ const ORDER_WAIT: Duration = Duration::from_millis(20);
 const INTERRUPT_RECHECK: Duration = Duration::from_millis(20);
 /// A handle position nobody knows: after an error.
 const UNKNOWN: u64 = u64::MAX;
-/// How long shutdown retries an `EBUSY` unmount before leaving teardown to the session.
+/// How long shutdown paces `EBUSY` unmount retries before leaving teardown to the session.
+/// The budget gates *new* attempts only: an attempt already running finishes, because
+/// aborting a half-done unmount is worse than waiting for the library's own teardown. The
+/// wait for the session to drop afterwards is likewise unbounded; `destroy` must finish
+/// before the app saves read times and closes the database.
 const UNMOUNT_RETRY_BUDGET: Duration = Duration::from_secs(2);
 /// Wait between `EBUSY` unmount retries.
 const UNMOUNT_RETRY_INTERVAL: Duration = Duration::from_millis(50);
@@ -214,6 +218,9 @@ pub async fn run(
                                 // identity checks. Dropping the handle triggers session
                                 // teardown; await `closed` so callbacks and `destroy` finish
                                 // before the app saves read times and closes the database.
+                                // No timeout on purpose: an expired budget says nothing about
+                                // whether teardown finished, and skipping it would close the
+                                // database under running callbacks.
                                 drop(handle);
                                 let _ = closed.await;
                             }
@@ -237,6 +244,10 @@ pub async fn run(
 /// Retries `attempt` while the OS refuses unmount with `EBUSY`, up to `budget`.
 /// Returns `Ok(attempts)` on detach, or `Err((error, attempts))` on retry exhaustion or any
 /// non-`EBUSY` error.
+///
+/// The budget paces retries, not attempts: `attempt` runs to completion once started. An
+/// unmount that hangs therefore holds shutdown, which is deliberate — see
+/// [`UNMOUNT_RETRY_BUDGET`].
 async fn unmount_with_retry<T>(
     target: &mut T,
     budget: Duration,
