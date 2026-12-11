@@ -15,6 +15,7 @@ pub mod secret;
 pub mod subs;
 pub mod trace;
 pub mod url;
+pub mod version;
 pub mod wait;
 
 use std::fmt;

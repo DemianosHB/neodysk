@@ -6,7 +6,7 @@
 pub mod admin;
 pub mod app;
 pub mod arr;
-pub mod auth;
+pub use infinidysk_auth as auth;
 mod backup;
 mod cleanup;
 mod client_delete;
@@ -28,7 +28,7 @@ pub mod metrics;
 mod nfo;
 pub mod notifications;
 pub mod nzb_fetch;
-mod oidc;
+pub use infinidysk_auth::oidc;
 mod pin;
 pub mod preflight;
 mod probe;

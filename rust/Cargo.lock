@@ -1569,6 +1569,7 @@ dependencies = [
  "infinidysk-allocator",
  "infinidysk-archive",
  "infinidysk-arr",
+ "infinidysk-auth",
  "infinidysk-config",
  "infinidysk-core",
  "infinidysk-db",
@@ -1643,6 +1644,31 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "infinidysk-auth"
+version = "0.0.0"
+dependencies = [
+ "argon2",
+ "axum",
+ "base64 0.23.1",
+ "hmac 0.13.0",
+ "infinidysk-config",
+ "infinidysk-core",
+ "infinidysk-db",
+ "infinidysk-import",
+ "infinidysk-webdav",
+ "openidconnect",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "utoipa",
  "uuid",
 ]
 

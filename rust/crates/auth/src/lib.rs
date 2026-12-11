@@ -5,6 +5,12 @@
 //! account's password hash and username, so changing the password or `auth.session_key`
 //! ends every password session of that account. An SSO session also carries the role the
 //! claim mapping granted and is signed over it, the issuer and the client ID instead.
+//!
+//! The binary re-exports this crate as its `auth` module and the [`oidc`] submodule as its
+//! `oidc` module, so every `crate::auth::…`/`crate::oidc::…` path it had still resolves
+//! (#394).
+
+pub mod oidc;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -21,18 +27,18 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
+use infinidysk_core::secret::same;
 use infinidysk_db::Db;
-use infinidysk_forkapi::sab::same;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
 use tokio::sync::{RwLock, Semaphore};
 use utoipa::ToSchema;
 
-use crate::admin::ApiError;
-use crate::config::{self, AuthMode, ConfigStore, Settings};
+use config::{AuthMode, ConfigStore, Settings};
+use infinidysk_config as config;
 
-pub(crate) const COOKIE: &str = "infinidysk_session";
+pub const COOKIE: &str = "infinidysk_session";
 /// Marks a session started through SSO: `sso.<expiry>.<username>.<role>.<settings>.<mac>`
 /// (before roles: `sso.<expiry>.<username>.<settings>.<mac>`). A password session is
 /// `<expiry>.<username>.<mac>` and starts with a digit.
@@ -65,7 +71,7 @@ struct Account {
 /// An account's role, as sessions and the API see it. Mirrors `infinidysk_db::Role`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Role {
+pub enum Role {
     Admin,
     ReadOnly,
 }
@@ -91,12 +97,12 @@ impl From<Role> for infinidysk_db::Role {
 /// How a session was started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Method {
+pub enum Method {
     Password,
     Sso,
 }
 
-pub(crate) struct Session {
+pub struct Session {
     user: String,
     method: Method,
     role: Role,
@@ -114,6 +120,16 @@ pub enum LoadError {
     Env(String),
 }
 
+/// Every API error body. Defined here because the auth handlers answer with it and the
+/// admin API re-exports it, so a client sees one shape whichever route refused.
+#[derive(Serialize, ToSchema)]
+pub struct ApiError {
+    pub error: String,
+    /// The dotted setting path the error is about, like `mount.dir`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
 pub struct Auth {
     db: Db,
     config: Arc<RwLock<ConfigStore>>,
@@ -124,7 +140,7 @@ pub struct Auth {
     hashing: Semaphore,
     /// Failed sign-ins per client address and overall, with progressive lockout.
     throttle: Mutex<LoginThrottle>,
-    pub(crate) sso: crate::oidc::Sso,
+    pub sso: crate::oidc::Sso,
 }
 
 impl Auth {
@@ -236,7 +252,7 @@ impl Auth {
             .cloned()
     }
 
-    pub(crate) async fn settings(&self) -> Settings {
+    pub async fn settings(&self) -> Settings {
         self.config.read().await.settings().clone()
     }
 
@@ -344,11 +360,7 @@ impl Auth {
 
     /// The role a request carries: the local-network bypass and the admin API key are
     /// admin; a session carries its own role. `None` when the request has no credential.
-    pub(crate) async fn clearance(
-        &self,
-        headers: &HeaderMap,
-        extensions: &Extensions,
-    ) -> Option<Role> {
+    pub async fn clearance(&self, headers: &HeaderMap, extensions: &Extensions) -> Option<Role> {
         if self.exempt(headers, extensions).await {
             return Some(Role::Admin);
         }
@@ -370,7 +382,7 @@ impl Auth {
 
     /// A valid session cookie, or `X-Api-Key` / `Authorization: Bearer` equal to
     /// `auth.api_key` (scrapers can only send the latter).
-    pub(crate) async fn allowed(&self, headers: &HeaderMap) -> bool {
+    pub async fn allowed(&self, headers: &HeaderMap) -> bool {
         self.session(headers).await.is_some() || self.api_key(headers).await
     }
 
@@ -391,7 +403,7 @@ impl Auth {
     }
 
     /// Whether `auth.mode` lets this client in without signing in.
-    pub(crate) async fn exempt(&self, headers: &HeaderMap, extensions: &Extensions) -> bool {
+    pub async fn exempt(&self, headers: &HeaderMap, extensions: &Extensions) -> bool {
         let config = self.config.read().await;
         let settings = config.settings();
         let mode = settings.auth.mode;
@@ -525,7 +537,7 @@ pub fn router(auth: Arc<Auth>) -> Router {
         .with_state(auth)
 }
 
-pub(crate) enum Fail {
+pub enum Fail {
     Bad(&'static str),
     Unauthorized,
     Forbidden(&'static str),
@@ -575,13 +587,13 @@ impl IntoResponse for Fail {
 }
 
 #[derive(Deserialize, ToSchema)]
-pub(crate) struct Login {
+pub struct Login {
     username: String,
     password: String,
 }
 
 #[derive(Deserialize, ToSchema)]
-pub(crate) struct NewPassword {
+pub struct NewPassword {
     current_password: String,
     /// Keeps the current username when absent.
     username: Option<String>,
@@ -591,7 +603,7 @@ pub(crate) struct NewPassword {
 
 #[derive(Serialize, ToSchema)]
 #[allow(clippy::struct_excessive_bools)] // Independent flags the sign-in page reads.
-pub(crate) struct AuthStatus {
+pub struct AuthStatus {
     /// This client must sign in; `false` when `auth.mode` exempts it.
     required: bool,
     /// No admin account exists and SSO is off; `POST /api/v1/auth/setup` creates it.
@@ -626,7 +638,7 @@ fn check(username: &str, password: &str) -> Result<(), Fail> {
 
 #[utoipa::path(get, path = "/api/v1/auth", tag = "auth", security(()),
     responses((status = 200, body = AuthStatus)))]
-pub(crate) async fn status(
+pub async fn status(
     State(auth): State<Arc<Auth>>,
     headers: HeaderMap,
     extensions: Extensions,
@@ -668,7 +680,7 @@ async fn sso_on(auth: &Auth) -> bool {
         (status = 403, body = ApiError, description = "Sign-in uses SSO"),
         (status = 409, body = ApiError, description = "An admin account already exists"),
     ))]
-pub(crate) async fn setup(
+pub async fn setup(
     State(auth): State<Arc<Auth>>,
     headers: HeaderMap,
     extensions: Extensions,
@@ -709,7 +721,7 @@ pub(crate) async fn setup(
         (status = 401, body = ApiError),
         (status = 403, body = ApiError, description = "Password sign-in is turned off"),
     ))]
-pub(crate) async fn login(
+pub async fn login(
     State(auth): State<Arc<Auth>>,
     headers: HeaderMap,
     extensions: Extensions,
@@ -767,7 +779,7 @@ pub(crate) async fn login(
 
 #[utoipa::path(post, path = "/api/v1/auth/logout", tag = "auth", security(()),
     responses((status = 204, description = "Clears the session cookie")))]
-pub(crate) async fn logout(
+pub async fn logout(
     State(auth): State<Arc<Auth>>,
     headers: HeaderMap,
     extensions: Extensions,
@@ -782,7 +794,7 @@ pub(crate) async fn logout(
         (status = 204, description = "Changed; a password session gets a fresh cookie"),
         (status = 400, body = ApiError),
     ))]
-pub(crate) async fn change_password(
+pub async fn change_password(
     State(auth): State<Arc<Auth>>,
     headers: HeaderMap,
     extensions: Extensions,
@@ -818,7 +830,7 @@ pub(crate) async fn change_password(
 
 /// An account as the user list reports it; never the hash.
 #[derive(Serialize, ToSchema)]
-pub(crate) struct UserInfo {
+pub struct UserInfo {
     username: String,
     role: Role,
 }
@@ -841,7 +853,7 @@ async fn list_users(State(auth): State<Arc<Auth>>) -> Result<Json<Vec<UserInfo>>
 }
 
 #[derive(Deserialize, ToSchema)]
-pub(crate) struct NewUser {
+pub struct NewUser {
     username: String,
     /// At least 8 characters.
     password: String,
@@ -910,7 +922,7 @@ async fn delete_user(
 }
 
 #[derive(Deserialize, ToSchema)]
-pub(crate) struct UserPassword {
+pub struct UserPassword {
     /// At least 8 characters.
     password: String,
 }
@@ -973,7 +985,7 @@ fn sign_sso(
 
 /// Names the settings that decide an SSO sign-in, so a session can say whether it proves
 /// the saved ones work. Keyed, so the cookie reveals nothing about the client secret.
-pub(crate) fn sso_settings(key: &str, settings: &Settings) -> String {
+pub fn sso_settings(key: &str, settings: &Settings) -> String {
     let oidc = &settings.auth.oidc;
     // An empty redirect URI is derived from the public URL, so that decides the callback.
     let (source, redirect) = if oidc.redirect_uri.is_empty() {
@@ -1011,7 +1023,7 @@ pub(crate) fn sso_settings(key: &str, settings: &Settings) -> String {
 
 /// The `Set-Cookie` value for a session `user` with `role`, started through SSO under the
 /// settings fingerprint `proven`.
-pub(crate) fn sso_session(
+pub fn sso_session(
     secure: bool,
     auth: &config::Auth,
     user: &str,
@@ -1043,7 +1055,7 @@ pub(crate) fn sso_session(
     cookie_header(secure, COOKIE, &token, SESSION_SECS, "Strict")
 }
 
-pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -1060,7 +1072,7 @@ fn set_cookie(secure: bool, value: &str, max_age: u64) -> [(header::HeaderName, 
 }
 
 /// A `Set-Cookie` value; `Secure` when the app is reached over HTTPS (see [`secure_cookie`]).
-pub(crate) fn cookie_header(
+pub fn cookie_header(
     secure: bool,
     name: &str,
     value: &str,
@@ -1099,11 +1111,7 @@ fn client_ip(headers: &HeaderMap, extensions: &Extensions, settings: &Settings) 
 
 /// Whether cookies need `Secure`: `network.public_url` is https, or a trusted proxy's
 /// `X-Forwarded-Proto` says so. The header from any other peer is not trusted.
-pub(crate) fn secure_cookie(
-    settings: &Settings,
-    headers: &HeaderMap,
-    extensions: &Extensions,
-) -> bool {
+pub fn secure_cookie(settings: &Settings, headers: &HeaderMap, extensions: &Extensions) -> bool {
     let public = settings.network.public_url.trim();
     if public
         .get(..8)
@@ -1209,7 +1217,7 @@ const fn local(ip: IpAddr) -> bool {
     }
 }
 
-pub(crate) fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())

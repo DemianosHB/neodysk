@@ -19,14 +19,15 @@ Dependencies point downward only. Parsers do no I/O. No traits just for mocking.
 | | `db` | sqlx, SQLite + PostgreSQL, per-backend migrations; one runtime SQL string per query (`$N` placeholders, portable SQL; PostgreSQL-only row locks such as `FOR UPDATE` run behind a backend check) |
 | | `arr` | Arr HTTP client: profiles, system status, SAB download-client discovery, repair calls |
 | | `config` | settings store (`infinidysk_config`): defaults, the database layer and the `INFINIDYSK__…` environment layer, validation, secret masking, and the file/folder modes a write applies (`modes::Modes`). The binary re-exports it as `config`, so its paths did not move (#394) |
+| | `auth` | admin login and SSO (`infinidysk_auth`): password (argon2id) and OIDC sign-in, session cookies, the admin API key, the role gates and `ApiError`. Re-exported as the binary's `auth`/`oidc` (#394) |
 | L2 | `stream` | multi-segment seekable stream, prefetch |
 | L3 | `vfs` | tree shared by WebDAV and FUSE: lookup, listing, `/.ids`, `/completed-symlinks`, read handles |
 | | `queue` | NZB → archive/multipart → PAR2 → items |
 | | `health` | health checks and repair |
 | L4 | `webdav` | axum WebDAV |
 | | `mount` | FUSE mount on `infinidysk-fuse`; Linux only (`cfg(target_os = "linux")`), so macOS dev builds skip it |
-| | `forkapi` | v1-fork API routes split out of the binary (SABnzbd API, `/healthz`, watchdog, warden, Prowlarr sync, search, watchtower, play + failover; #73, #394); reaches the binary's `auth` through its `ForkContext` trait until that moves into its own crate |
-| bin | `infinidysk` | lib + thin `main.rs`: auth, admin API, the `healthcheck` CLI probe, embedded UI |
+| | `forkapi` | v1-fork API routes split out of the binary (SABnzbd API, `/healthz`, watchdog, warden, Prowlarr sync, search, watchtower, play + failover; #73, #394); takes `infinidysk_auth` directly for the API-key gate |
+| bin | `infinidysk` | lib + thin `main.rs`: admin API, the `healthcheck` CLI probe, embedded UI |
 | side | `import` | one-time importers of a C# `/config` and of an altmount install (deletable, one module per source) |
 | | `testkit` | loopback NNTP server, seed-1025 corpus (dev-dependency only) |
 | | `bench` | benchmarks with C# scenario names |

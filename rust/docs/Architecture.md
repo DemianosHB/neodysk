@@ -18,7 +18,8 @@ A read never downloads the release to disk first: the VFS serves segments on dem
 
 | Crate | What it is |
 |---|---|
-| `infinidysk` | Product binary: auth, admin API, WebDAV/FUSE wiring, embedded UI, the `healthcheck` CLI probe |
+| `infinidysk` | Product binary: admin API, WebDAV/FUSE wiring, embedded UI, the `healthcheck` CLI probe |
+| `auth` | Admin login and SSO (`infinidysk_auth`, re-exported as the binary's `auth` and `oidc`): password and OIDC sign-in, session cookies, the admin API key, the role gates, `ApiError` (#394) |
 | `forkapi` | v1-fork API routes split out of the binary (SABnzbd API, `/healthz`, search, play, Prowlarr sync, warden, watchdog, watchtower, play's failover driver; #73, #394) |
 | `config` | Settings store (`infinidysk_config`, re-exported as the binary's `config`): defaults, database and `INFINIDYSK__…` layers, validation, secret masking, the file modes a write applies (#394) |
 | `nntp` | NNTP client and provider pool (RFC 3977), circuit breaker, provider catalog |
