@@ -113,8 +113,9 @@ export function withProvider(
 }
 
 /**
- * The indexer list with form's indexer: the same name and URL replaces the stored entry
- * instead of being appended twice by a retried save.
+ * The indexer list with form's indexer: the same name and URL replaces the credentials of the
+ * stored entry — keeping its proxy, timeouts and TLS setting — instead of being appended twice
+ * by a retried save.
  */
 export function withIndexer(
   indexers: ForkIndexer[],
@@ -123,9 +124,12 @@ export function withIndexer(
   const same = indexers.findIndex(
     (saved) => saved.name.trim() === indexer.name.trim() && saved.url.trim() === indexer.url.trim(),
   );
-  return same === -1
-    ? [...indexers, indexer]
-    : indexers.map((saved, index) => (index === same ? indexer : saved));
+  if (same === -1) return [...indexers, indexer];
+  return indexers.map((saved, index) =>
+    index === same
+      ? { ...saved, name: indexer.name, url: indexer.url, apiKey: indexer.apiKey, enabled: indexer.enabled }
+      : saved,
+  );
 }
 
 /** The indexer entry the wizard appends, enabled and without extra tuning. */

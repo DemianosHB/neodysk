@@ -119,10 +119,14 @@ test("a retried save replaces instead of appending", () => {
 
   const first = s.indexerFromForm({ name: "Prowlarr", url: "https://idx/api", apiKey: "k" });
   assert.equal(s.withIndexer([], first).length, 1);
+  const tuned = { ...first, proxyUrl: "socks5://proxy:1080", timeoutSeconds: 30, skipTlsVerification: true };
   const second = s.indexerFromForm({ name: "Prowlarr", url: "https://idx/api", apiKey: "k2" });
-  const indexers = s.withIndexer([first], second);
+  const indexers = s.withIndexer([tuned], second);
   assert.equal(indexers.length, 1, "the same name and URL is not appended twice");
   assert.equal(indexers[0].apiKey, "k2");
+  assert.equal(indexers[0].proxyUrl, "socks5://proxy:1080", "the proxy survives the replace");
+  assert.equal(indexers[0].timeoutSeconds, 30);
+  assert.equal(indexers[0].skipTlsVerification, true);
   const other = s.indexerFromForm({ name: "Other", url: "https://idx2/api", apiKey: "k" });
   assert.equal(s.withIndexer([first], other).length, 2);
 });

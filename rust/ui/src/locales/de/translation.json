@@ -3942,6 +3942,7 @@
       "name": "Name",
       "hostname": "Server",
       "hostname_hint": "Der Servername von der Einrichtungsseite deines Providers, z. B. news.example.com.",
+      "hostname_from_catalog": "Aus dem Katalogprofil übernommen; wähle „Eigener Server“, um selbst einen einzutragen.",
       "port": "Port",
       "connections": "Verbindungen",
       "connections_hint": "Wie viele Verbindungen neodysk nutzen darf. Das Limit deines Tarifs gilt weiterhin.",

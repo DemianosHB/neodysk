@@ -251,11 +251,16 @@ export function Setup() {
             <Field
               id="setup-provider-host"
               label={t("setup.provider.hostname")}
-              hint={t("setup.provider.hostname_hint")}
+              hint={
+                provider.profile
+                  ? t("setup.provider.hostname_from_catalog")
+                  : t("setup.provider.hostname_hint")
+              }
               error={formError === "hostname" ? t("setup.required") : undefined}
             >
               <Input
                 id="setup-provider-host"
+                disabled={provider.profile !== null}
                 value={provider.hostname}
                 onChange={(e) => setProvider({ ...provider, hostname: e.target.value })}
               />
@@ -270,6 +275,7 @@ export function Setup() {
                   id="setup-provider-port"
                   type="number"
                   className="w-28"
+                  disabled={provider.profile !== null}
                   value={provider.port}
                   onChange={(e) => setProvider({ ...provider, port: Number(e.target.value) })}
                 />

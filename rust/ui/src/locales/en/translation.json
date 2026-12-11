@@ -3040,6 +3040,7 @@
       "connections_hint": "How many connections neodysk may use. Your plan's limit still applies.",
       "custom": "Own server",
       "hostname": "Server",
+      "hostname_from_catalog": "Filled in from the catalog profile; pick Own server to type one.",
       "hostname_hint": "The server name from your provider's setup page, e.g. news.example.com.",
       "intro": "Your Usenet provider login streams everything else; neodysk stores it in the config directory.",
       "name": "Name",
