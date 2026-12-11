@@ -33,5 +33,8 @@ tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+infinidysk-mount.workspace = true
+
 [lints]
 workspace = true

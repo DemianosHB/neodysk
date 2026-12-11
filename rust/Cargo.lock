@@ -1711,6 +1711,7 @@ dependencies = [
  "infinidysk-core",
  "infinidysk-db",
  "infinidysk-indexer",
+ "infinidysk-mount",
  "infinidysk-nntp",
  "infinidysk-profiles",
  "infinidysk-queue",

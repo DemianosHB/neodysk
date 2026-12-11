@@ -18,8 +18,8 @@ A read never downloads the release to disk first: the VFS serves segments on dem
 
 | Crate | What it is |
 |---|---|
-| `infinidysk` | Product binary: config, auth, admin API, WebDAV/FUSE wiring, embedded UI |
-| `forkapi` | v1-fork API routes split out of the binary (SABnzbd API, search, play, Prowlarr sync, warden, watchdog, watchtower, play's failover driver; #73, #394) |
+| `infinidysk` | Product binary: config, auth, admin API, WebDAV/FUSE wiring, embedded UI, the `healthcheck` CLI probe |
+| `forkapi` | v1-fork API routes split out of the binary (SABnzbd API, `/healthz`, search, play, Prowlarr sync, warden, watchdog, watchtower, play's failover driver; #73, #394) |
 | `nntp` | NNTP client and provider pool (RFC 3977), circuit breaker, provider catalog |
 | `yenc` | yEnc decode (FFI crate) |
 | `stream` | Streaming engine: segments, prefetch, read-ahead PAR2 (`readahead.rs`) |
