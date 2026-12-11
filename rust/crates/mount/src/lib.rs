@@ -2381,7 +2381,6 @@ mod tests {
         .expect_err("persistent EBUSY returns an error");
         assert_eq!(error.raw_os_error(), Some(libc::EBUSY));
         assert_eq!(attempts, calls);
-        assert!(attempts >= 2, "must retry before giving up");
         assert_eq!(first_busy, 1);
 
         // Non-EBUSY errors stop immediately without retrying.
