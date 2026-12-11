@@ -22,6 +22,10 @@ Open an issue at [DemianosHB/neodysk/issues](https://github.com/DemianosHB/neody
 
 The container needs `/dev/fuse`, `SYS_ADMIN`, `apparmor:unconfined`, and `/mnt` mounted `rshared`.
 
+### Stopping neodysk while a file is still open
+
+On shutdown neodysk unmounts the FUSE tree and paces its retries over 2 seconds (every 50 ms) while the kernel answers `EBUSY`, which it does while a media server or player still holds a file open. The mount keeps serving metadata during the retries instead of being detached at once. A retry that is already running finishes rather than being aborted, so a mount that stops answering can hold shutdown until the kernel returns. When the retries run out, teardown is left to the FUSE session and neodysk waits for that session before it closes the database; the next start clears the stale mount before mounting again.
+
 ### "Cannot be streamed" archive failures
 
 These only apply to **encrypted** members, members that are compressed or encrypted on top of an encrypted archive member, and unsupported archive types (solid/LZMA1 7z folders, split ZIPs). Stored, deflate (ZIP), LZMA2 (7z) and packed RAR4/RAR5 members all stream on demand (`archives.stream_compressed`, default on), and so does a stored archive that sits inside an encrypted archive member.

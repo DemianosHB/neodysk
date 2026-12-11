@@ -464,3 +464,187 @@ async fn the_smallest_background_limit_reaches_the_kernel() {
     // Linux ignores a threshold of 0 in INIT and keeps its default of 9.
     assert_eq!(reported.congestion_threshold, Some(1));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs /dev/fuse"]
+async fn busy_unmount_retries_until_open_file_closes() {
+    struct MessageMatcher(bool);
+
+    impl tracing::field::Visit for MessageMatcher {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message"
+                && format!("{value:?}").contains("FUSE unmount busy; retrying")
+            {
+                self.0 = true;
+            }
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "message" && value.contains("FUSE unmount busy; retrying") {
+                self.0 = true;
+            }
+        }
+    }
+
+    struct BusySubscriber(&'static tokio::sync::Notify);
+
+    impl tracing::Subscriber for BusySubscriber {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.target() == "infinidysk_mount"
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut matcher = MessageMatcher(false);
+            event.record(&mut matcher);
+            if matcher.0 {
+                self.0.notify_one();
+            }
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    static BUSY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+
+    // `answers()` blocks until the FUSE server answers. Both checks run off the runtime, so a
+    // mount that stops answering fails the assertion instead of stalling runtime teardown.
+    fn off_runtime<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+        limit: Duration,
+    ) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(work());
+        });
+        rx.recv_timeout(limit).ok()
+    }
+
+    fn answers_within(mount: &std::path::Path, limit: Duration) -> bool {
+        let mount = mount.to_owned();
+        off_runtime(move || infinidysk_mount::answers(&mount).is_ok(), limit).unwrap_or(false)
+    }
+
+    fn detached_state(mount: &std::path::Path, limit: Duration) -> (bool, std::io::Result<usize>) {
+        let mount = mount.to_owned();
+        off_runtime(
+            move || {
+                let detached = infinidysk_mount::answers(&mount).is_err();
+                // A dead ENOTCONN mount fails `read_dir` too; an error must not pass as an
+                // empty directory.
+                let entries = std::fs::read_dir(&mount).map(std::iter::Iterator::count);
+                (detached, entries)
+            },
+            limit,
+        )
+        .unwrap_or_else(|| {
+            (
+                false,
+                Err(std::io::Error::other("the mount did not answer in time")),
+            )
+        })
+    }
+
+    INSTALL.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(BusySubscriber(&BUSY));
+    });
+
+    let tmp = std::env::temp_dir().join(format!("infinidysk-fuse-{}", ItemId::new()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let db = Db::connect(&format!("sqlite:{}", tmp.join("db.sqlite").display()))
+        .await
+        .unwrap();
+    let mount = tmp.join("mnt");
+    let mount_str = mount.to_str().unwrap().to_owned();
+    let vfs = Arc::new(Vfs::new(
+        db.clone(),
+        Arc::new(Client::new([])),
+        Budget::new(1 << 20),
+        1 << 20,
+        &mount_str,
+    ));
+    let cancel = CancellationToken::new();
+    let (state, mut kernel) = tokio::sync::watch::channel(Err(String::new()));
+    let task = tokio::spawn(run(
+        vfs,
+        Arc::new(infinidysk_mount::Invalidator::default()),
+        Config {
+            mount_dir: mount.clone(),
+            uid: nix::unistd::geteuid().as_raw(),
+            gid: nix::unistd::getegid().as_raw(),
+            max_read: 1 << 20,
+            max_readahead: 1_000_000,
+            max_background: 16,
+            epoch_times: false,
+            events: None,
+        },
+        state,
+        cancel.clone(),
+    ));
+    tokio::time::timeout(Duration::from_secs(10), kernel.wait_for(Result::is_ok))
+        .await
+        .expect("mount starts")
+        .unwrap();
+
+    let open_file = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking({
+            let readme = mount.join("README");
+            move || std::fs::File::open(readme)
+        }),
+    )
+    .await
+    .expect("opening README does not hang")
+    .unwrap()
+    .unwrap();
+
+    let mut busy_seen = std::pin::pin!(BUSY.notified());
+    busy_seen.as_mut().enable();
+    cancel.cancel();
+
+    tokio::time::timeout(Duration::from_secs(2), busy_seen)
+        .await
+        .expect("first unmount attempt hits EBUSY and starts retrying");
+    assert!(
+        !task.is_finished(),
+        "mount must keep retrying EBUSY instead of detaching immediately"
+    );
+    assert!(
+        answers_within(&mount, Duration::from_secs(2)),
+        "mount stays attached and serving metadata after EBUSY"
+    );
+
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(move || drop(open_file)),
+    )
+    .await
+    .expect("closing the open file finishes")
+    .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("mount unmounts cleanly once the open file closes")
+        .unwrap();
+
+    let (answers_err, entry_count) = detached_state(&mount, Duration::from_secs(2));
+    assert!(answers_err, "mount detached cleanly");
+    assert_eq!(
+        entry_count.expect("the mount point stays a readable directory"),
+        0,
+        "mount point is a plain empty directory, not a dead ENOTCONN mount"
+    );
+
+    db.close().await;
+    std::fs::remove_dir_all(&tmp).ok();
+}
