@@ -3698,8 +3698,9 @@ mod tests {
         // Any order, unknown lines ignored, a missing line is none; kB is 1024 bytes.
         let status = "Name:\tinfinidysk\nVmHWM:\t    3000 kB\nVmRSS:\t    2000 kB\n\
             RssAnon:\t    1500 kB\nRssFile:\t     500 kB\nRssShmem:\t       0 kB\nThreads:\t42\n";
+        let rollup = "Rss:\t\t    2000 kB\nAnonHugePages:\t     512 kB\n";
         assert_eq!(
-            serde_json::to_value(process_memory(status, None, 61_000, 1_000))
+            serde_json::to_value(process_memory(status, Some(rollup), 61_000, 1_000))
                 .expect("process memory serializes"),
             serde_json::json!({
                 "at": 61_000,
@@ -3707,6 +3708,7 @@ mod tests {
                 "rss_bytes": 2000 * 1024,
                 "rss_anon_bytes": 1500 * 1024,
                 "rss_file_bytes": 500 * 1024,
+                "anon_huge_pages_bytes": 512 * 1024,
                 "rss_peak_bytes": 3000 * 1024,
                 "swap_bytes": null,
                 "threads": 42,
