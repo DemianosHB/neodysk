@@ -2541,6 +2541,13 @@
         "tip": "Switching converts the symlinks and STRM files in them; nothing outside these folders is touched."
       },
       "no_strm_arrs": "Lidarr and Chaptarr cannot import STRM files, so their downloads still arrive as symlinks, which need the mount.",
+      "permissions": {
+        "panel": "File permissions",
+        "umask": "Permission mask (umask)",
+        "umask_about": "About the permission mask",
+        "umask_hint": "Three or four octal digits: 002 lets the group write, 022 leaves writes to the owner.",
+        "umask_tip": "Left out of what neodysk writes: the handed-off files (STRM files, subtitles and the folders it makes for them), the disk cache's segment files (pinned and unpinned alike), and the library pointers inside the completed STRM folder. When imports.handoff_permissions is set, all of those get that exact mode instead and this mask does not apply to them; pointers in other library folders keep the process umask, which also decides when both settings are empty."
+      },
       "season_packs": {
         "panel": "Season packs",
         "split": "One entry per episode",

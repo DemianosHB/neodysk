@@ -94,7 +94,10 @@ tree, so `stream_direct` registers the content-group link in memory (`Failover::
   are group-writable again: handoff files are created `0666` and folders `0777` so the
   process umask decides (1.x behavior, instead of the 2.x `0644`/`0755` regression), and
   the optional `imports.handoff_permissions` (3-4 octal digits, e.g. `"2775"`) chmods them
-  exactly, whatever the umask. SAB clients see it as `misc.permissions` in `get_config`.
+  exactly, whatever the umask. SAB clients see it as `misc.permissions` in `get_config`
+  ([neodysk#572](https://github.com/DemianosHB/neodysk/issues/572) added the fork-only
+  `imports.umask`, which trims the fixed modes and the disk cache's files when the container's
+  own umask is too wide for the group).
 - [infinidysk#2004](https://github.com/infinidysk/infinidysk/issues/2004) — STRM files and
   symlinks carried over from a 1.x import are tied to their download history
   (`handoff_files.job_id`), so cleanup removes them with the job's history row instead of

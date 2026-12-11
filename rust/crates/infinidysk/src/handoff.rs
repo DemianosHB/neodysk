@@ -21,8 +21,8 @@ use tokio::io::AsyncReadExt as _;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
 
-use crate::config::{ImportStrategy, Settings};
-use crate::confined::{Entry, Root};
+use crate::config::{ImportStrategy, Imports, Settings};
+use crate::confined::{Entry, Modes, Root};
 use crate::probe::MediaInfo;
 use nix::sys::stat::{Mode, fchmod};
 
@@ -45,7 +45,7 @@ struct Config {
     /// Name each episode of a season pack after its `SxxExx` tag, in its own season folder.
     season_pack_split: bool,
     mount_dir: String,
-    handoff_perms: Option<Mode>,
+    modes: Modes,
 }
 
 impl Config {
@@ -58,7 +58,7 @@ impl Config {
             strm_probe: s.imports.strm_probe,
             season_pack_split: s.imports.season_pack_split,
             mount_dir: s.mount.dir.trim_end_matches('/').to_owned(),
-            handoff_perms: s.imports.handoff_mode(),
+            modes: s.imports.write_modes(),
         }
     }
 
@@ -103,21 +103,22 @@ impl Writer {
         *self.config.write().unwrap_or_else(PoisonError::into_inner) = Config::new(settings);
     }
 
-    /// Checks that STRM files can be written in `dir`, creating it if missing.
-    pub async fn probe(&self, dir: &str) -> Result<(), String> {
+    /// Checks that STRM files can be written in `dir` under `imports`, creating it if
+    /// missing. The settings are the ones being saved, which the writer does not hold yet.
+    pub async fn probe(&self, dir: &str, imports: &Imports) -> Result<(), String> {
         let (dir, owner) = (PathBuf::from(dir), self.owner);
         let gate = if dir == Path::new(&self.config().strm_dir) {
             &self.busy
         } else {
             &self.probing
         };
-        let perms = self.config().handoff_perms;
+        let dir_mode = imports.write_modes().dir();
         bounded(
             gate,
             FS_TIMEOUT,
             move |_| {
                 let probed = (|| -> io::Result<()> {
-                    make_dir(&dir, owner, perms)?;
+                    make_dir(&dir, owner, dir_mode)?;
                     let probe = dir.join(format!(".infinidysk-probe-{}", ItemId::new()));
                     fs::write(&probe, b"")?;
                     fs::remove_file(&probe)
@@ -215,13 +216,13 @@ impl Writer {
             &self.busy,
             FS_TIMEOUT,
             move |progress| {
-                let perms = c.handoff_perms;
-                let root = make_dir(&root, owner, perms)
+                let modes = c.modes;
+                let root = make_dir(&root, owner, modes.dir())
                     .and_then(|()| Root::open(&root))
                     .map_err(|e| format!("{}: {e}", root.display()))?;
                 let mut done: Vec<Handoff> = Vec::with_capacity(writes.len());
                 for (target, bytes, handoff) in writes {
-                    if let Err(error) = root.write(&target, &bytes, owner, perms) {
+                    if let Err(error) = root.write(&target, &bytes, owner, modes) {
                         for f in &done {
                             remove(&root, Path::new(&f.path));
                         }
@@ -289,11 +290,11 @@ impl Writer {
             &self.busy,
             FS_TIMEOUT,
             move |_| {
-                let perms = c.handoff_perms;
+                let modes = c.modes;
                 let root = Root::open(&root).map_err(|e| format!("{}: {e}", root.display()))?;
                 for path in &paths {
                     let path = Path::new(path);
-                    root.write(path, &bytes, owner, perms)
+                    root.write(path, &bytes, owner, modes)
                         .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 Ok(())
@@ -508,9 +509,9 @@ fn strm_root(c: &Config) -> PathBuf {
 }
 
 /// Creates `dir` and its missing parents, `0777` so the umask decides (as 1.x did);
-/// `perms` chmods only `dir` itself (the configured folder) to exactly that mode — its
+/// `dir_mode` chmods only `dir` itself (the configured folder) to that mode — its
 /// parents keep the umask mode. Folders below it are made by [`Root::write`].
-fn make_dir(dir: &Path, owner: (u32, u32), perms: Option<Mode>) -> io::Result<()> {
+fn make_dir(dir: &Path, owner: (u32, u32), dir_mode: Option<Mode>) -> io::Result<()> {
     if dir.is_dir() {
         return Ok(());
     }
@@ -519,8 +520,8 @@ fn make_dir(dir: &Path, owner: (u32, u32), perms: Option<Mode>) -> io::Result<()
     }
     match DirBuilder::new().create(dir) {
         Ok(()) => {
-            if let Some(perms) = perms {
-                fchmod(fs::File::open(dir)?.as_fd(), perms)?;
+            if let Some(mode) = dir_mode {
+                fchmod(fs::File::open(dir)?.as_fd(), mode)?;
             }
             own(dir, owner)
         }
@@ -854,6 +855,43 @@ mod tests {
         writer.sweep(&db).await;
         assert!(!strm.exists());
         assert!(!dir.join("tv/job/Clip.nfo").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_configured_umask_makes_the_handoff_group_writable() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-handoff-{}", ItemId::new()));
+        let strm_dir = dir.join("strm");
+        fs::create_dir_all(&dir).unwrap();
+        let db = Db::connect(&format!("sqlite:{}", dir.join("db.sqlite").display()))
+            .await
+            .unwrap();
+        let vfs = Arc::new(Vfs::new(
+            db.clone(),
+            Arc::new(Client::new([])),
+            Budget::new(1 << 20),
+            0,
+            "/mnt",
+        ));
+        let mut settings = Settings::default();
+        settings.mount.dir = "/mnt".into();
+        settings.imports.strategy = ImportStrategy::Strm;
+        settings.imports.strm_dir = strm_dir.display().to_string();
+        settings.imports.strm_key.0 = "key".into();
+        settings.network.public_url = "https://media.example".into();
+        settings.imports.umask = Some("002".to_owned());
+        let writer = Writer::new(vfs, (1000, 1000), &settings);
+
+        handed_off(&writer, &db).await;
+
+        let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o777;
+        assert_eq!(mode(&strm_dir), 0o775, "the configured STRM folder");
+        assert_eq!(
+            mode(&strm_dir.join("tv/job")),
+            0o775,
+            "a folder made below it"
+        );
+        assert_eq!(mode(&strm_dir.join("tv/job/Clip.strm")), 0o664);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1250,16 +1288,39 @@ mod tests {
 
         // A call into the current folder still running.
         let held = writer.busy.try_lock().unwrap();
-        assert!(refused(writer.probe(&current).await));
-        assert_eq!(writer.probe(&candidate).await, Ok(()));
+        assert!(refused(writer.probe(&current, &settings.imports).await));
+        assert_eq!(writer.probe(&candidate, &settings.imports).await, Ok(()));
         drop(held);
 
         // A candidate probe that has not returned.
         let held = writer.probing.try_lock().unwrap();
-        assert!(refused(writer.probe(&candidate).await));
-        assert_eq!(writer.probe(&current).await, Ok(()));
+        assert!(refused(writer.probe(&candidate, &settings.imports).await));
+        assert_eq!(writer.probe(&current, &settings.imports).await, Ok(()));
         assert_eq!(writer.taken("tv", "job").await, Ok(false));
         drop(held);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_probe_makes_the_folder_with_the_modes_it_is_given() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-handoff-{}", ItemId::new()));
+        fs::create_dir_all(&dir).unwrap();
+        // The writer still holds the settings before the save, without a umask.
+        let (writer, _db) = handoff_writer(&dir, false, ImportStrategy::Strm).await;
+        let mut imports = Settings::default().imports;
+        imports.umask = Some("002".to_owned());
+        let candidate = dir.join("strm");
+
+        writer
+            .probe(&candidate.display().to_string(), &imports)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            fs::metadata(&candidate).unwrap().mode() & 0o777,
+            0o775,
+            "the folder the probe made follows the settings being saved"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1297,7 +1358,7 @@ mod tests {
             strm_probe: false,
             season_pack_split: true,
             mount_dir: String::new(),
-            handoff_perms: None,
+            modes: Modes::default(),
         };
         assert_eq!(strm_item(&c.strm_url(id, "mkv")), Some(id));
         let other_host = format!("http://old:3000/view/{}?downloadKey=x\n", id.ids_path());
