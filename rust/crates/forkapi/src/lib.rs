@@ -193,7 +193,7 @@ pub trait ForkContext: Send + Sync + 'static {
     fn sab_provider_days(
         &self,
         since_ms: i64,
-    ) -> BoxFuture<'_, Result<Vec<(String, i64, u64)>, SabStatsError>>;
+    ) -> BoxFuture<'_, Result<Vec<ProviderDay>, SabStatsError>>;
 
     /// Bytes per second each provider delivered at the last sample, by provider key.
     fn sab_provider_rates(&self) -> HashMap<String, u64>;
@@ -401,6 +401,10 @@ pub struct SabFetched {
     pub names: Vec<String>,
     pub body: Vec<u8>,
 }
+
+/// One provider's bytes for one UTC day (the day's start in Unix milliseconds), the unit
+/// `mode=server_stats` reports its windows in.
+pub type ProviderDay = (String, i64, u64);
 
 /// The metrics history could not answer `mode=server_stats`. The binary logs the reason
 /// (a known failure, one warning with a `reason` field), so this carries no detail.

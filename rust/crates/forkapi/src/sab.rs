@@ -316,7 +316,7 @@ async fn handle(state: &Sab, req: Request) -> Result<Value, Fail> {
             Ok(json!({ "categories": cats }))
         }
         ("status" | "fullstatus", _) => {
-            let servers = servers(state, &view).await;
+            let servers = servers(state, &view);
             Ok(json!({ "status": {
                 "completedir": view.completed_dir,
                 "paused": state.queue.is_paused(),
@@ -559,7 +559,7 @@ struct Configured {
 
 /// Every configured provider, enabled or not: SABnzbd lists disabled servers too, with
 /// `serveractive` false, and the history still knows their past traffic.
-async fn configured(state: &Sab, view: &SabView) -> Vec<Configured> {
+fn configured(state: &Sab, view: &SabView) -> Vec<Configured> {
     let mut live: HashMap<String, ProviderStats> = state
         .client
         .stats()
@@ -627,7 +627,7 @@ async fn server_stats(state: &Sab, view: &SabView) -> Result<Value, Fail> {
     let mut taken = HashSet::new();
     let mut servers = Map::new();
     let (mut day, mut week, mut month, mut total) = (0_u64, 0_u64, 0_u64, 0_u64);
-    for provider in configured(state, view).await {
+    for provider in configured(state, view) {
         let workloads = provider
             .live
             .as_ref()
@@ -660,10 +660,9 @@ fn connection_counts(live: Option<&ProviderStats>, max_connections: usize) -> (u
 
 /// The `servers` array of SABnzbd's `status`: every configured provider with its
 /// connections, its current rate and why it last failed.
-async fn servers(state: &Sab, view: &SabView) -> Vec<Value> {
+fn servers(state: &Sab, view: &SabView) -> Vec<Value> {
     let rates = state.ctx.sab_provider_rates();
     configured(state, view)
-        .await
         .into_iter()
         .map(|provider| {
             let live = provider.live.as_ref();

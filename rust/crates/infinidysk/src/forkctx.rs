@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use infinidysk_forkapi::{
     BoxFuture, CommitOk, CommitSync, ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest,
-    PlayView, PreflightCacheHitDto, ProwlarrSnapshot, SabFetched, SabProvider, SabStatsError,
-    SabView, SabWarning, SearchView, SyncFailure, SyncStatus, VerdictDto, VerifyOutcomeDto,
-    WardenView, WatchtowerView,
+    PlayView, PreflightCacheHitDto, ProviderDay, ProwlarrSnapshot, SabFetched, SabProvider,
+    SabStatsError, SabView, SabWarning, SearchView, SyncFailure, SyncStatus, VerdictDto,
+    VerifyOutcomeDto, WardenView, WatchtowerView,
 };
 use infinidysk_indexer::sync;
 use infinidysk_profiles::{SearchService, SearchSettings};
@@ -674,7 +674,7 @@ impl ForkContext for AppForkContext {
     fn sab_provider_days(
         &self,
         since_ms: i64,
-    ) -> BoxFuture<'_, Result<Vec<(String, i64, u64)>, SabStatsError>> {
+    ) -> BoxFuture<'_, Result<Vec<ProviderDay>, SabStatsError>> {
         let metrics = self.metrics_handle();
         Box::pin(async move {
             let Some(metrics) = metrics else {
