@@ -516,9 +516,6 @@ async fn busy_unmount_retries_until_open_file_closes() {
 
     static BUSY: tokio::sync::Notify = tokio::sync::Notify::const_new();
     static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| {
-        let _ = tracing::subscriber::set_global_default(BusySubscriber(&BUSY));
-    });
 
     // `answers()` blocks until the FUSE server answers. Both checks run off the runtime, so a
     // mount that stops answering fails the assertion instead of stalling runtime teardown.
@@ -543,13 +540,17 @@ async fn busy_unmount_retries_until_open_file_closes() {
         off_runtime(
             move || {
                 let detached = infinidysk_mount::answers(&mount).is_err();
-                let entries = std::fs::read_dir(&mount).map_or(0, |dir| dir.count());
+                let entries = std::fs::read_dir(&mount).map_or(0, std::iter::Iterator::count);
                 (detached, entries)
             },
             limit,
         )
         .unwrap_or((false, usize::MAX))
     }
+
+    INSTALL.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(BusySubscriber(&BUSY));
+    });
 
     let tmp = std::env::temp_dir().join(format!("infinidysk-fuse-{}", ItemId::new()));
     std::fs::create_dir_all(&tmp).unwrap();
