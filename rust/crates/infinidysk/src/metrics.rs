@@ -318,6 +318,11 @@ struct Resources {
     memory_limit_bytes: u64,
     /// Whether `memory_limit_bytes` is a cgroup limit rather than the host's memory.
     memory_limited: bool,
+    /// Anonymous memory of the tightest cgroup that enforces a finite `memory.max`, and that
+    /// limit; read from that cgroup's own `memory.stat`, so a leaf under a parent limit is
+    /// measured where the limit is enforced.
+    #[serde(skip)]
+    cgroup_limit_pressure: Option<(u64, u64)>,
     /// Raw finite `memory.max` of this cgroup (the leaf), even when equal to or above host
     /// memory.
     #[serde(skip)]
@@ -3467,18 +3472,17 @@ pub fn warn_memory_budget(performance: &crate::config::Performance) {
     );
 }
 
-/// Checks whether container anonymous memory exceeds 85% of the cgroup limit, rate-limited to
-/// one warning per [`MEMORY_PRESSURE_WARN_EVERY`].
+/// Checks whether container memory exceeds 85% of the cgroup limit, rate-limited to one
+/// warning per [`MEMORY_PRESSURE_WARN_EVERY`].
+///
+/// `cgroup_limit_pressure` is the tightest enforcing cgroup's own `anon` against its own
+/// `memory.max`, so a leaf whose parent carries the limit is measured at the parent.
 fn check_anon_pressure(
     resources: &Resources,
     last_warn: &mut Option<Instant>,
     now: Instant,
 ) -> Option<(u64, u64)> {
-    if !resources.memory_limited {
-        return None;
-    }
-    let anon = resources.cgroup_anon_bytes?;
-    let limit_bytes = resources.memory_limit_bytes;
+    let (anon, limit_bytes) = resources.cgroup_limit_pressure?;
     if limit_bytes == 0 {
         return None;
     }
@@ -3493,6 +3497,69 @@ fn check_anon_pressure(
     }
     *last_warn = Some(now);
     Some((anon, limit_bytes))
+}
+
+/// Walks `dir` and its visible ancestors up to `root`, returning the tightest finite
+/// `memory.max` and the highest-pressure `(anon, limit)` pair among all visible cgroups that
+/// enforce a finite `memory.max` below `host_memory`.
+///
+/// The pressure comes from each cgroup's own `memory.stat`, so a leaf whose parent carries
+/// the limit is measured where the limit is enforced — a sibling burning the parent's memory
+/// still shows up.
+fn read_cgroup_limits(
+    dir: &Path,
+    root: &Path,
+    leaf_max: Option<u64>,
+    leaf_anon: Option<u64>,
+    host_memory: u64,
+) -> (Option<u64>, Option<(u64, u64)>) {
+    let mut tightest = leaf_max;
+    let mut worst: Option<(u64, u64)> = None;
+    let mut consider = |limit_bytes: u64, anon: Option<u64>| {
+        if limit_bytes == 0 || limit_bytes >= host_memory {
+            return;
+        }
+        let Some(anon) = anon else {
+            return;
+        };
+        let replace = worst.is_none_or(|(best_anon, best_limit)| {
+            u128::from(anon) * u128::from(best_limit)
+                > u128::from(best_anon) * u128::from(limit_bytes)
+        });
+        if replace {
+            worst = Some((anon, limit_bytes));
+        }
+    };
+    if let Some(max) = leaf_max {
+        consider(max, leaf_anon);
+    }
+    if dir == root {
+        return (tightest, worst);
+    }
+    for ancestor in dir.ancestors().skip(1) {
+        if !ancestor.starts_with(root) {
+            break;
+        }
+        if let Some(max) = fs::read_to_string(ancestor.join("memory.max"))
+            .ok()
+            .as_deref()
+            .and_then(limit)
+        {
+            tightest = Some(tightest.map_or(max, |cur| cur.min(max)));
+            if max > 0 && max < host_memory {
+                let anon = fs::read_to_string(ancestor.join("memory.stat"))
+                    .ok()
+                    .as_deref()
+                    .and_then(|stat| stat_field(stat, "anon"))
+                    .or(leaf_anon);
+                consider(max, anon);
+            }
+        }
+        if ancestor == root {
+            break;
+        }
+    }
+    (tightest, worst)
 }
 
 /// Walks `dir` and its visible ancestors up to `root`, returning the tightest finite
@@ -3577,7 +3644,10 @@ impl Cgroup {
         let leaf_max = limit(&read("memory.max")?);
         // The tightest finite `memory.max` on the way up binds this process too: the leaf
         // often says `max` inside a container whose parent carries the real limit.
-        let max = effective_memory_max(&self.dir, &self.root).or(leaf_max);
+        let leaf_anon = stat_field(&stat, "anon");
+        let (max, pressure) =
+            read_cgroup_limits(&self.dir, &self.root, leaf_max, leaf_anon, self.host_memory);
+        let max = max.or(leaf_max);
         // cpu.max is missing when the cpu controller is not delegated.
         let quota = read("cpu.max").ok().as_deref().and_then(cpu_quota);
         let parallel = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
@@ -3598,6 +3668,7 @@ impl Cgroup {
                 memory_kernel_cache_bytes: cache,
                 memory_limit_bytes: max.map_or(self.host_memory, |m| m.min(self.host_memory)),
                 memory_limited: max.is_some_and(|m| m < self.host_memory),
+                cgroup_limit_pressure: pressure,
                 cgroup_memory_max_bytes: leaf_max,
                 segment_cache_logical_bytes: 0,
                 segment_cache_capacity_bytes: 0,
@@ -4772,18 +4843,14 @@ mod tests {
     fn live_memory_pressure_warns_once_per_interval() {
         let now = Instant::now();
         let mut last = None;
-        let over = Resources {
-            memory_limit_bytes: 1_000,
-            cgroup_anon_bytes: Some(900),
-            ..Resources::default()
-        };
+        let unbounded = Resources::default();
         assert!(
-            check_anon_pressure(&over, &mut last, now).is_none(),
-            "host memory is not a limit to warn about"
+            check_anon_pressure(&unbounded, &mut last, now).is_none(),
+            "host memory alone is not a limit to warn about"
         );
         let limited = Resources {
-            memory_limited: true,
-            ..over
+            cgroup_limit_pressure: Some((900, 1_000)),
+            ..Resources::default()
         };
         assert_eq!(
             check_anon_pressure(&limited, &mut last, now),
@@ -4799,13 +4866,40 @@ mod tests {
             "the next interval warns again"
         );
         let calm = Resources {
-            cgroup_anon_bytes: Some(500),
-            ..limited
+            cgroup_limit_pressure: Some((500, 1_000)),
+            ..Resources::default()
         };
         assert!(
             check_anon_pressure(&calm, &mut last, now + MEMORY_PRESSURE_WARN_EVERY * 2).is_none(),
             "below 85% is not pressure"
         );
+    }
+
+    #[test]
+    fn a_parent_limit_is_measured_at_the_parent() {
+        let root =
+            std::env::temp_dir().join(format!("cgroups-{}-{}", std::process::id(), now_ms()));
+        let leaf = root.join("a").join("b");
+        fs::create_dir_all(&leaf).expect("temp cgroup");
+        // 1 GiB on the parent, 900 MiB of anonymous memory in it; the leaf says `max`.
+        fs::write(root.join("a").join("memory.max"), "1073741824\n").expect("write");
+        fs::write(root.join("a").join("memory.stat"), "anon 943718400\n").expect("write");
+        let (max, pressure) = read_cgroup_limits(&leaf, &root, None, None, 1 << 40);
+        assert_eq!(
+            max,
+            Some(1_073_741_824),
+            "the parent's limit binds the leaf"
+        );
+        assert_eq!(
+            pressure,
+            Some((943_718_400, 1_073_741_824)),
+            "pressure comes from the cgroup that enforces it"
+        );
+        // A limit at or above host memory is no container limit at all.
+        let (tight, none) = read_cgroup_limits(&leaf, &root, None, None, 1 << 20);
+        assert_eq!(tight, Some(1_073_741_824));
+        assert_eq!(none, None, "the host is tighter than the cgroup");
+        fs::remove_dir_all(&root).expect("cleanup");
     }
 
     #[test]
