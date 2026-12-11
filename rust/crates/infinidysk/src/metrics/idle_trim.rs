@@ -367,15 +367,13 @@ mod tests {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[tokio::test]
     async fn release_runs_the_real_trim_path() {
-        // A threshold of 0 skips the allocator statistics and always attempts the trim.
+        // A threshold of 0 skips the allocator statistics, so a fresh probe always trims.
         let outcome = release(Instant::now(), CancellationToken::new(), 0).await;
         assert!(
-            matches!(
-                outcome,
-                ReleaseOutcome::Trimmed(_) | ReleaseOutcome::Aborted
-            ),
-            "the real release path answered {outcome:?}"
+            matches!(outcome, ReleaseOutcome::Trimmed(_)),
+            "a fresh probe runs malloc_trim through spawn_blocking: {outcome:?}"
         );
+        // A stale probe aborts the real path, before the trim runs.
         let stale = Instant::now()
             .checked_sub(SAMPLE_EVERY)
             .expect("a past sample");
@@ -383,6 +381,14 @@ mod tests {
             release(stale, CancellationToken::new(), 0).await,
             ReleaseOutcome::Aborted,
             "a stale probe never reaches malloc_trim"
+        );
+        // A cancelled token aborts it as well.
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert_eq!(
+            release(Instant::now(), cancel, 0).await,
+            ReleaseOutcome::Aborted,
+            "a cancelled probe never reaches malloc_trim"
         );
     }
 }
