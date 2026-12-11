@@ -5,6 +5,11 @@ use bytes::Bytes;
 
 /// Upper bound on one decoded article; real articles are around 1 MiB.
 pub const MAX_DECODED_LEN: usize = 32 * 1024 * 1024;
+/// Shrink a finished decode buffer before handoff whenever unused capacity reaches this
+/// threshold (16x larger than `DECODE_SLACK`, so normal articles never reallocate), ensuring
+/// mis-announced or dynamically grown buffers do not pin megabytes of slack in readers,
+/// memory cache, or disk write-behind queues.
+const SHRINK_SLACK_BYTES: usize = 64 * 1024;
 
 static DECODING_ARTICLE_BYTES: AtomicU64 = AtomicU64::new(0);
 
@@ -88,11 +93,18 @@ impl DecodingBuffer {
     }
 
     /// Releases the in-flight count and returns the backing buffer as a standard [`Bytes`].
+    ///
+    /// Shrinks over-allocated buffers with at least [`SHRINK_SLACK_BYTES`] of unused capacity
+    /// so short or mis-announced bodies do not pin excess backing heap in readers, memory
+    /// cache, or disk write-behind queues.
     pub(crate) fn take_bytes(&mut self) -> Bytes {
-        let data = std::mem::take(&mut self.data);
+        let mut data = std::mem::take(&mut self.data);
         let tracked = std::mem::replace(&mut self.tracked, 0);
         if tracked != 0 {
             self.decoding.fetch_sub(tracked, Ordering::Relaxed);
+        }
+        if data.capacity().saturating_sub(data.len()) >= SHRINK_SLACK_BYTES {
+            data.shrink_to_fit();
         }
         Bytes::from(data)
     }

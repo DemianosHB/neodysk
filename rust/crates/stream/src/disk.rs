@@ -6,7 +6,7 @@ use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +35,12 @@ pub(crate) struct Posted {
 }
 /// Writes waiting for the writer; more are dropped, the cache is best effort.
 const QUEUED_WRITES: usize = 64;
+/// Maximum article bytes queued for ordinary [`Disk::offer`] writes; additional offers are
+/// skipped even when fewer than [`QUEUED_WRITES`] large articles are queued.
+///
+/// Rare [`Disk::replace`] writes still wait rather than dropping (so a wrong on-disk copy is
+/// not left behind) and charge the same counter so ordinary offers back off while they drain.
+const QUEUED_WRITE_BYTES: usize = 64_000_000;
 /// Replacements waiting for room in the queue at once; past it a replacement is
 /// dropped like an offer, so a busy writer cannot pile up one task per replacement.
 const WAITING_REPLACEMENTS: usize = 8;
@@ -74,6 +80,9 @@ pub(crate) struct Disk {
     max_age_secs: AtomicU64,
     index: Mutex<Index>,
     writes: mpsc::Sender<Write>,
+    /// Article bytes queued in `writes`; see [`QUEUED_WRITE_BYTES`].
+    queued_bytes: Arc<AtomicUsize>,
+    max_queued_bytes: usize,
     /// Bounds the replacements waiting for room in the queue.
     waiting: Arc<Semaphore>,
     /// Ends this run's unfinished writes, which the scan running alongside must keep.
@@ -205,6 +214,8 @@ impl Disk {
                 max_age_secs: AtomicU64::new(max_age_secs),
                 index: Mutex::default(),
                 writes,
+                queued_bytes: Arc::new(AtomicUsize::new(0)),
+                max_queued_bytes: QUEUED_WRITE_BYTES,
                 waiting: Arc::new(Semaphore::new(WAITING_REPLACEMENTS)),
                 tmp_suffix,
                 file_mode: AtomicU32::new(file_mode.unwrap_or(MODE_UNSET)),
@@ -306,12 +317,17 @@ impl Disk {
     }
 
     /// Queues `data`, posted as `posted` says, for writing unless a file for the article
-    /// exists; dropped when the writer is behind.
+    /// exists; dropped when the writer is behind by count or queued bytes.
     pub(crate) fn offer(&self, message_id: &str, posted: Posted, data: Bytes) {
         if self.lock().entries.contains_key(&key(message_id)) {
             return;
         }
-        if self.queue(message_id, posted, data, false).is_err() {
+        let Some(queued) = try_reserve_bytes(&self.queued_bytes, data.len(), self.max_queued_bytes)
+        else {
+            self.skipped.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        if self.queue(message_id, posted, data, false, queued).is_err() {
             self.skipped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -324,7 +340,8 @@ impl Disk {
     /// dropped, up to [`WAITING_REPLACEMENTS`] at once. Removing the file here instead
     /// would race the writer.
     pub(crate) fn replace(&self, message_id: &str, posted: Posted, data: Bytes) {
-        if let Err(TrySendError::Full(write)) = self.queue(message_id, posted, data, true) {
+        let queued = force_reserve_bytes(&self.queued_bytes, data.len());
+        if let Err(TrySendError::Full(write)) = self.queue(message_id, posted, data, true, queued) {
             let Ok(permit) = self.waiting.clone().try_acquire_owned() else {
                 self.skipped.fetch_add(1, Ordering::Relaxed);
                 return;
@@ -343,12 +360,14 @@ impl Disk {
         posted: Posted,
         data: Bytes,
         replace: bool,
+        queued: QueuedBytes,
     ) -> Result<(), TrySendError<Write>> {
         let write = Write {
             message_id: message_id.into(),
             posted,
             data,
             replace,
+            _queued: queued,
         };
         self.writes.try_send(write)
     }
@@ -632,6 +651,51 @@ struct Write {
     data: Bytes,
     /// Overwrites a file the article has; an offer never does.
     replace: bool,
+    /// Holds the article's bytes against [`QUEUED_WRITE_BYTES`] until this write is done.
+    _queued: QueuedBytes,
+}
+
+/// Tracks article bytes queued in `Disk::writes` until the `Write` is processed or dropped.
+struct QueuedBytes {
+    bytes: usize,
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for QueuedBytes {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+fn try_reserve_bytes(
+    counter: &Arc<AtomicUsize>,
+    bytes: usize,
+    limit: usize,
+) -> Option<QueuedBytes> {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current.checked_add(bytes)?;
+        if next > limit {
+            return None;
+        }
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => {
+                return Some(QueuedBytes {
+                    bytes,
+                    counter: Arc::clone(counter),
+                });
+            }
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+fn force_reserve_bytes(counter: &Arc<AtomicUsize>, bytes: usize) -> QueuedBytes {
+    counter.fetch_add(bytes, Ordering::Relaxed);
+    QueuedBytes {
+        bytes,
+        counter: Arc::clone(counter),
+    }
 }
 
 async fn write_behind(disk: Weak<Disk>, mut queue: mpsc::Receiver<Write>) {
