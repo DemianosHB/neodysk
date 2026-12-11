@@ -376,6 +376,26 @@ impl Write for Limited<'_> {
     }
 }
 
+/// What a solid archive costs to reach its last NZB (`last` is that member's index in
+/// `members`, `None` when it holds none). Every member up to it is decoded to get there, so
+/// their declared sizes must fit one cap; members after it are never decoded and so are
+/// never charged, and a member whose size is not declared cannot be counted at all: decoding
+/// it would run past the cap unseen, so the upload is refused instead.
+fn solid_decoding(members: &[(&str, Option<u64>)], last: Option<usize>) -> Result<(), Error> {
+    let end = last.map_or(0, |last| last + 1);
+    members
+        .get(..end)
+        .unwrap_or_default()
+        .iter()
+        .try_fold(MAX_NZB, |left, (name, unpacked)| {
+            let unpacked = unpacked.ok_or_else(|| {
+                Error::Container(format!("{name}: the solid archive does not declare a size"))
+            })?;
+            left.checked_sub(unpacked).ok_or(Error::TooLarge)
+        })?;
+    Ok(())
+}
+
 /// RAR members are decoded by unrar-rs, which reads through one `Read + Seek` it owns, so
 /// the upload's bytes are copied into one. A solid archive decodes every member from the
 /// start of its block, so each skipped member before an NZB is decoded and thrown away; that
@@ -386,15 +406,18 @@ fn rar_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Result<()
         .map_err(|error| Error::Container(error.to_string()))?;
     let solid = archive.is_solid();
     let members: Vec<_> = archive.entries().collect();
-    let mut decoding = MAX_NZB;
+    if solid {
+        let listed: Vec<_> = members
+            .iter()
+            .filter(|member| !member.is_directory)
+            .map(|member| (member.name.as_str(), member.unpacked_size))
+            .collect();
+        let last = listed.iter().rposition(|(name, _)| is_nzb(name));
+        solid_decoding(&listed, last)?;
+    }
     for (index, member) in members.iter().enumerate() {
         if member.is_directory {
             continue;
-        }
-        if solid {
-            decoding = decoding
-                .checked_sub(member.unpacked_size.unwrap_or_default())
-                .ok_or(Error::TooLarge)?;
         }
         if !is_nzb(&member.name) {
             continue;
@@ -527,6 +550,45 @@ mod tests {
         assert_eq!(exact.write(b"abcde").unwrap(), 5);
         assert!(exact.complete());
         assert_eq!(exact.buf, b"cde");
+    }
+
+    #[test]
+    fn a_solid_archive_is_charged_only_for_the_members_it_decodes() {
+        // Two NZBs with a 300 MB attachment behind them: the attachment is never decoded, so
+        // it costs nothing and the archive fits.
+        let listed = [
+            ("one.nzb", Some(1_000_000)),
+            ("two.nzb", Some(1_000_000)),
+            ("big.mkv", Some(300_000_000)),
+        ];
+        assert!(solid_decoding(&listed, Some(1)).is_ok());
+        // The same attachment ahead of the NZBs is decoded to reach them, so it is charged.
+        let listed = [
+            ("big.mkv", Some(100_000_000)),
+            ("one.nzb", Some(1_000_000)),
+            ("two.nzb", Some(1_000_000)),
+        ];
+        assert!(solid_decoding(&listed, Some(2)).is_ok());
+        // A prefix that exhausts the cap before the NZBs behind it are reached is refused.
+        assert!(matches!(
+            solid_decoding(
+                &[("big.mkv", Some(MAX_NZB)), ("one.nzb", Some(1_000_000))],
+                Some(1)
+            ),
+            Err(Error::TooLarge)
+        ));
+        // A member whose size is not declared cannot be charged, so it is refused.
+        assert!(matches!(
+            solid_decoding(&[("one.nzb", None)], Some(0)),
+            Err(Error::Container(reason)) if reason.contains("does not declare a size")
+        ));
+        // Declared sizes past the cap are refused before anything is decoded.
+        assert!(matches!(
+            solid_decoding(&[("one.nzb", Some(MAX_NZB + 1))], Some(0)),
+            Err(Error::TooLarge)
+        ));
+        // An archive holding no NZB decodes nothing and so is charged nothing.
+        assert!(solid_decoding(&[("big.mkv", Some(MAX_NZB))], None).is_ok());
     }
 
     #[test]
