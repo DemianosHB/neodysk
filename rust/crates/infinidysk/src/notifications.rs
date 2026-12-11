@@ -8,7 +8,7 @@
 //! keeps the last attempt per webhook in the database for the UI. Payloads carry ids
 //! (`item`), never secrets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -40,6 +40,8 @@ const BUS: usize = 256;
 const REJECTION_WINDOW: Duration = Duration::from_mins(10);
 /// Distinct rejection keys remembered before the expired ones are dropped.
 const REJECTION_KEYS: usize = 1024;
+/// Events kept for the SAB API's `warnings` answer, newest last.
+const RECENT: usize = 32;
 
 /// What happened. Serialized as the dotted name webhooks are subscribed to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
@@ -96,6 +98,24 @@ impl EventKind {
         }
     }
 
+    /// SABnzbd's `WARNING` or `ERROR`, for the SAB API's `warnings` answer. A failure is
+    /// an error; everything else is news the user should see.
+    #[must_use]
+    pub const fn severity(self) -> &'static str {
+        match self {
+            Self::HealthFailed
+            | Self::Par2RepairFailed
+            | Self::WatchtowerGrabFailed
+            | Self::QueueImportFailed
+            | Self::ProviderUnreachable
+            | Self::Takedown => "ERROR",
+            Self::HealthRepaired
+            | Self::Par2RepairSucceeded
+            | Self::WatchtowerFound
+            | Self::WriteRejected => "WARNING",
+        }
+    }
+
     /// A short human title for the payload; the message carries the detail.
     #[must_use]
     pub const fn title(self) -> &'static str {
@@ -149,6 +169,8 @@ pub struct Notifier {
     db: Db,
     /// Which refused writes already had their event.
     rejected: Throttle,
+    /// The newest events, oldest first, for the SAB API's `warnings` answer.
+    recent: Mutex<VecDeque<Event>>,
 }
 
 /// Remembers when each (surface, path, client) last fired a `write.rejected` event.
@@ -191,6 +213,7 @@ impl Notifier {
             config,
             db,
             rejected: Throttle::default(),
+            recent: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -203,12 +226,33 @@ impl Notifier {
     /// Publishes one event; called once per occurrence, so each event fires at most
     /// once. Best-effort: never blocks, never errors.
     pub fn emit(&self, kind: EventKind, message: impl Into<String>, item: Option<String>) {
-        let _ = self.tx.send(Event {
+        let event = Event {
             kind,
             message: message.into(),
             timestamp_ms: now_ms(),
             item,
-        });
+        };
+        {
+            let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+            if recent.len() >= RECENT {
+                recent.pop_front();
+            }
+            recent.push_back(event.clone());
+        }
+        let _ = self.tx.send(event);
+    }
+
+    /// The newest [`RECENT`] events, newest first.
+    #[must_use]
+    pub fn recent(&self) -> Vec<Event> {
+        let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.iter().rev().cloned().collect()
+    }
+
+    /// Forgets the events [`recent`](Self::recent) reports; new ones still arrive.
+    pub fn clear_recent(&self) {
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.clear();
     }
 
     /// Publishes a write the read-only surface refused, at most once per (surface,
@@ -585,6 +629,17 @@ mod tests {
             EventKind::WriteRejected.title(),
             "Write rejected (read-only)"
         );
+    }
+
+    #[test]
+    fn failures_are_errors_and_the_rest_warns() {
+        for kind in EventKind::ALL {
+            assert!(matches!(kind.severity(), "WARNING" | "ERROR"), "{kind:?}");
+        }
+        assert_eq!(EventKind::HealthFailed.severity(), "ERROR");
+        assert_eq!(EventKind::Takedown.severity(), "ERROR");
+        assert_eq!(EventKind::HealthRepaired.severity(), "WARNING");
+        assert_eq!(EventKind::WatchtowerFound.severity(), "WARNING");
     }
 
     #[test]

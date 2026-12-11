@@ -8,7 +8,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use infinidysk::config::ConfigStore;
+use infinidysk::config::{ConfigStore, Provider as ConfigProvider};
+use infinidysk::notifications::{EventKind, Notifier};
 use infinidysk::sab::{Sab, router};
 use infinidysk_core::{ItemId, ItemKind, JobId};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus};
@@ -17,6 +18,7 @@ use infinidysk_queue::Queue;
 use serde_json::Value;
 use tokio::sync::RwLock;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 const NZB: &str = r#"<?xml version="1.0"?><nzb><file poster="p" date="0" subject="a.mkv"><groups><group>a.b</group></groups><segments><segment bytes="100" number="1">a@b</segment></segments></file></nzb>"#;
 
@@ -40,6 +42,46 @@ async fn setup() -> (Router, Db) {
 
 /// [`setup`] with extra `INFINIDYSK__…` environment overrides.
 async fn setup_with(extra_env: &[(&str, &str)]) -> (Router, Db) {
+    let (app, db, _) = setup_and_notifier(extra_env).await;
+    (app, db)
+}
+
+/// [`setup_with`], also handing back the notifier the SAB API reads warnings from.
+async fn setup_and_notifier(extra_env: &[(&str, &str)]) -> (Router, Db, Arc<Notifier>) {
+    // A provider the client runs, and one configured but disabled.
+    boot(
+        vec![
+            provider("news.example", Uuid::new_v4(), true, 1),
+            provider("old.example", Uuid::new_v4(), false, 3),
+        ],
+        extra_env,
+    )
+    .await
+}
+
+/// [`setup`] over exactly `providers`, each enabled one running in the client.
+async fn setup_with_providers(providers: Vec<ConfigProvider>) -> (Router, Db) {
+    let (app, db, _) = boot(providers, &[]).await;
+    (app, db)
+}
+
+/// A configured provider.
+fn provider(name: &str, id: Uuid, enabled: bool, max_connections: u16) -> ConfigProvider {
+    ConfigProvider {
+        id,
+        name: name.to_owned(),
+        hostname: "127.0.0.1".to_owned(),
+        max_connections,
+        enabled,
+        ..ConfigProvider::default()
+    }
+}
+
+/// A SAB API over a fresh database and `providers`, whose queue worker never runs.
+async fn boot(
+    providers: Vec<ConfigProvider>,
+    extra_env: &[(&str, &str)],
+) -> (Router, Db, Arc<Notifier>) {
     let path = std::env::temp_dir().join(format!("infinidysk-sab-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -57,30 +99,52 @@ async fn setup_with(extra_env: &[(&str, &str)]) -> (Router, Db) {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
     );
-    let config = ConfigStore::load(db.clone(), env).await.unwrap();
+    let mut config = ConfigStore::load(db.clone(), env).await.unwrap();
+    let mut settings = config.settings().clone();
+    settings.providers = providers.clone();
+    config.save(settings).await.unwrap();
     // Never contacted: the queue worker is not running.
     let endpoint =
         Endpoint::new("127.0.0.1", 9, TlsMode::Plain, None, Duration::from_secs(1)).unwrap();
-    let config_pool = PoolConfig {
-        max_connections: 1,
-        pipeline_depth: 1,
-        idle_timeout: Duration::from_secs(1),
-        min_connections: 0,
-    };
-    let pool = Pool::new(endpoint, config_pool, Downloads::new(1)).unwrap();
-    let client = Client::new([Provider {
-        pool,
-        key: String::new(),
-        name: String::new(),
-        priority: 0,
-        backbone: None,
-    }]);
-    let queue = Arc::new(Queue::new(db.clone(), Arc::new(client)));
+    let client = Arc::new(Client::new(
+        providers
+            .iter()
+            .filter(|provider| provider.enabled)
+            .map(|provider| Provider {
+                pool: Pool::new(
+                    endpoint.clone(),
+                    PoolConfig {
+                        max_connections: usize::from(provider.max_connections),
+                        pipeline_depth: 1,
+                        idle_timeout: Duration::from_secs(1),
+                        min_connections: 0,
+                    },
+                    Downloads::new(1),
+                )
+                .unwrap(),
+                key: provider.id.to_string(),
+                name: provider.name.clone(),
+                priority: provider.priority,
+                backbone: provider.backbone.clone(),
+            })
+            .collect::<Vec<_>>(),
+    ));
+    let queue = Arc::new(Queue::new(db.clone(), Arc::clone(&client)));
     let search = Arc::new(infinidysk::search::service_from_settings(
         &config.settings().clone(),
     ));
-    let sab = Sab::new(queue, Arc::new(RwLock::new(config)), search).unwrap();
-    (router(Arc::new(sab)), db)
+    let config = Arc::new(RwLock::new(config));
+    let notifier = Arc::new(Notifier::new(Arc::clone(&config), db.clone()).unwrap());
+    let sab = Sab::new(infinidysk::sab::Parts {
+        queue,
+        config,
+        search,
+        client,
+        metrics: None,
+        warnings: Arc::clone(&notifier),
+    })
+    .unwrap();
+    (router(Arc::new(sab)), db, notifier)
 }
 
 #[tokio::test]
@@ -716,4 +780,142 @@ async fn legacy_external_nzo_id_works_for_queue_and_history_lookup_and_responses
     .await;
     assert_eq!(body["status"], true, "{body}");
     assert_eq!(db.history().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn server_stats_and_status_report_every_configured_provider() {
+    let (app, _db) = setup().await;
+    let (code, body) = send(&app, get("mode=server_stats&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    // The disabled provider is configured too, so it keeps its entry.
+    assert_eq!(body["servers"].as_object().unwrap().len(), 2, "{body}");
+    for field in ["day", "week", "month", "total"] {
+        assert!(body[field].is_u64(), "{field}: {body}");
+    }
+    for name in ["news.example", "old.example"] {
+        let server = &body["servers"][name];
+        for field in [
+            "day",
+            "week",
+            "month",
+            "total",
+            "daily",
+            "articles_tried",
+            "articles_success",
+            "articles_failed",
+        ] {
+            assert!(!server[field].is_null(), "{field} missing from {body}");
+        }
+        // No metrics history in this app, so no window traffic is reported rather than
+        // zeroes standing in for a store that never ran.
+        assert!(server["daily"].as_object().unwrap().is_empty(), "{body}");
+        assert_eq!(server["total"], 0);
+    }
+
+    let (code, body) = send(&app, get("mode=status&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let servers = body["status"]["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 2, "{body}");
+    assert_eq!(servers[0]["servername"], "news.example");
+    assert_eq!(servers[0]["serveractive"], true);
+    assert_eq!(servers[0]["servertotalconn"], 1);
+    assert_eq!(servers[0]["serveractiveconn"], 0);
+    assert_eq!(servers[0]["serverbps"], "0");
+    assert_eq!(servers[0]["serveroptional"], 0);
+    // A configured but disabled provider keeps its settings and runs no connections.
+    assert_eq!(servers[1]["servername"], "old.example");
+    assert_eq!(servers[1]["serveractive"], false);
+    assert_eq!(servers[1]["servertotalconn"], 3);
+    assert_eq!(servers[1]["serveractiveconn"], 0);
+}
+
+/// SABnzbd lists a server under its name, so two providers sharing one would collapse into
+/// a single entry; the second carries its id instead and both stay in the answer.
+#[tokio::test]
+async fn a_repeated_provider_name_keeps_both_servers_and_their_sums() {
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    let (app, _db) = setup_with_providers(vec![
+        provider("news.example", first, true, 2),
+        provider("news.example", second, true, 5),
+    ])
+    .await;
+
+    let (code, body) = send(&app, get("mode=server_stats&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let servers = body["servers"].as_object().unwrap();
+    assert_eq!(servers.len(), 2, "{body}");
+    // The first provider keeps the plain name; the second one names its id.
+    let named = format!("news.example ({})", &second.to_string()[..8]);
+    for name in ["news.example", named.as_str()] {
+        let server = &servers[name];
+        assert!(server.is_object(), "{name} missing from {body}");
+        for field in [
+            "day",
+            "week",
+            "month",
+            "total",
+            "daily",
+            "articles_tried",
+            "articles_success",
+            "articles_failed",
+        ] {
+            assert!(!server[field].is_null(), "{field} missing from {body}");
+        }
+        assert_eq!(server["total"], 0, "{body}");
+    }
+    // Both providers count towards the sums above the entries, once each.
+    assert_eq!(body["total"], 0, "{body}");
+
+    let (code, body) = send(&app, get("mode=status&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let servers = body["status"]["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 2, "{body}");
+    for server in servers {
+        assert_eq!(server["servername"], "news.example");
+        assert_eq!(server["serveractive"], true);
+    }
+    assert_eq!(
+        [
+            servers[0]["servertotalconn"].as_u64(),
+            servers[1]["servertotalconn"].as_u64()
+        ],
+        [Some(2), Some(5)],
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn warnings_report_the_newest_events_first_and_clear() {
+    let (app, _db, notifier) = setup_and_notifier(&[]).await;
+    let (code, body) = send(&app, get("mode=warnings&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(body["warnings"].as_array().unwrap().is_empty(), "{body}");
+
+    notifier.emit(
+        EventKind::HealthFailed,
+        "Health check failed: the article is gone",
+        Some("file".to_owned()),
+    );
+    notifier.emit(
+        EventKind::HealthRepaired,
+        "A broken file was replaced.",
+        None,
+    );
+    let (_, body) = send(&app, get("mode=warnings&apikey=key")).await;
+    let warnings = body["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{body}");
+    assert_eq!(warnings[0]["text"], "A broken file was replaced.");
+    assert_eq!(warnings[0]["type"], "WARNING");
+    assert_eq!(
+        warnings[1]["text"],
+        "Health check failed: the article is gone"
+    );
+    assert_eq!(warnings[1]["type"], "ERROR");
+    assert!(warnings[0]["time"].as_i64().unwrap() > 0, "{body}");
+
+    let (code, body) = send(&app, get("mode=warnings&name=clear&apikey=key")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(body["warnings"].as_array().unwrap().is_empty(), "{body}");
+    let (_, body) = send(&app, get("mode=warnings&apikey=key")).await;
+    assert!(body["warnings"].as_array().unwrap().is_empty(), "{body}");
 }

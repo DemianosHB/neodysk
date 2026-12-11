@@ -17,7 +17,7 @@ use crate::connection::validate_message_id;
 use crate::downloads::Downloads;
 use crate::missing::Missing;
 use crate::pool::{Command, Failure, Load, Pool, Tag, join_all};
-use crate::stats::{self, ProviderStats, Rescue, Stats, Workload};
+use crate::stats::{self, ProviderStats, Rescue, Stats, Workload, WorkloadStats};
 use crate::{ArticleFuture, Error, Progress};
 
 /// Sees every body a request returns, with the message-id, who asked, and whether the
@@ -503,6 +503,17 @@ impl Client {
                 }
             })
             .collect()
+    }
+
+    /// The counters this key collected since start, even while no pool runs for it: a
+    /// disabled provider keeps them and finds them again when it is enabled again.
+    #[must_use]
+    pub fn stored_stats(&self, key: &str) -> Option<Vec<WorkloadStats>> {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let found = known.iter().find(|k| k.key == key);
+        let workloads = found.map(|entry| entry.stats.snapshot().2.to_vec());
+        drop(known);
+        workloads
     }
 
     /// Segments a later provider served after an earlier one missed or failed, since

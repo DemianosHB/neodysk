@@ -13,8 +13,13 @@ neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The 
 
 | Route | Purpose |
 |---|---|
-| `/api?mode=…` | The SABnzbd API the Arrs talk to (queue, history, addurl/addfile, categories) |
+| `/api?mode=…` | The SABnzbd API the Arrs talk to (queue, history, addurl/addfile, categories, provider statistics, warnings) |
 | `/sabnzbd/api?mode=…` | The same API under SABnzbd's default URL base |
+
+`mode=server_stats` answers bytes per provider for today, the last 7 and the last 30 UTC days
+from the metrics history, and `mode=warnings` the newest health, repair, import and provider events
+(see [Notifications](Notifications)). Set `INFINIDYSK_API_DOCS=true` and open `/api/v1/docs` for
+the field-by-field reference of every mode.
 
 See [Connect Arr apps](Connect‐Arr‐Apps).
 
