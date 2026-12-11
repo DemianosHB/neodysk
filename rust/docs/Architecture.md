@@ -33,7 +33,7 @@ A read never downloads the release to disk first: the VFS serves segments on dem
 | `mount` | FUSE mount (`/mnt/infinidysk`) |
 | `webdav` | WebDAV server |
 | `db` | SQLite + PostgreSQL (sqlx), migrations, watchtower/watchdog tables |
-| `core` | Shared types/config |
+| `core` | Shared types/config (`url::secure` URL checks, `secret::same` constant-time compare) |
 | `allocator` | Memory accounting |
 | `search` | Search result domain logic: language, quality, sorting, results |
 | `settings` | Pure settings section structs shared by the binary's config and the forkapi modules (watchtower, preflight, play) |

@@ -393,11 +393,8 @@ fn authorize(state: &Sab, view: &SabView, given: Option<&str>, mode: &str) -> Re
 }
 
 /// Compares two secrets without an early exit, so a timing side channel cannot reveal a
-/// shared prefix.
-#[must_use]
-pub fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
-}
+/// shared prefix. Shared with the `auth` and `WebDAV` gates.
+pub use infinidysk_core::secret::same;
 
 fn get_config(view: &SabView) -> Value {
     let mut categories = vec![json!({

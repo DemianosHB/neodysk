@@ -27,6 +27,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use futures_util::{Stream, TryStreamExt as _, stream};
 use hmac::{Hmac, KeyInit as _, Mac as _};
+use infinidysk_core::secret::same;
 use infinidysk_core::wait::{age, now_ns};
 use infinidysk_queue::{Queue, Submission, service};
 use infinidysk_vfs::{Delivery, Kind, Node, Origin, Removal, Session, Sessions, Vfs};
@@ -585,11 +586,6 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(Vec<u8>, Vec<u8>)> {
 /// which one was wrong.
 fn matches(credential: &Credential, user: &[u8], password: &[u8]) -> bool {
     same(user, credential.user.as_bytes()) & same(password, credential.password.as_bytes())
-}
-
-/// Constant-time for equal lengths.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn decode(path: &str) -> Option<String> {
