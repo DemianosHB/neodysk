@@ -2652,7 +2652,7 @@
         "umask": "Rechtemaske (umask)",
         "umask_about": "Info zur Rechtemaske",
         "umask_hint": "Drei oder vier Oktalziffern: 002 lässt die Gruppe schreiben, 022 lässt nur den Eigentümer schreiben.",
-        "umask_tip": "Wird von den übergebenen Dateien (STRM-Dateien, Untertitel und die dafür angelegten Ordner), den angehefteten Cache-Dateien und den Bibliothekszeigern im abgeschlossenen STRM-Ordner abgezogen. Zeiger anderswo behalten die umask des Prozesses, und ein exakter Modus in imports.handoff_permissions hat bei den übergebenen Dateien Vorrang. Leer lassen, dann entscheidet überall die umask des Prozesses."
+        "umask_tip": "Wird von den übergebenen Dateien (STRM-Dateien, Untertitel und die dafür angelegten Ordner), den angehefteten Cache-Dateien und den Bibliothekszeigern im abgeschlossenen STRM-Ordner abgezogen. Zeiger anderswo behalten die umask des Prozesses. Ein exakter Modus in imports.handoff_permissions bestimmt weiterhin die übergebenen Dateien und die dafür angelegten Ordner; bleibt diese Maske leer, bleibt es dabei, und die umask des Prozesses entscheidet für alles Übrige."
       },
       "season_packs": {
         "panel": "Staffelpakete",
