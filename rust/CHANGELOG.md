@@ -1,5 +1,56 @@
 # Changelog
 
+## [2.6.0](https://github.com/DemianosHB/neodysk/compare/v2.5.0...v2.6.0) (2026-12-11)
+
+
+### Features
+
+* **api:** see where the memory goes in metrics and support packs ([#610](https://github.com/DemianosHB/neodysk/issues/610)) ([24028c2](https://github.com/DemianosHB/neodysk/commit/24028c2e4e6c3169e5f9c607f2dbce6a614a11a2))
+* **deploy:** ship a ready-to-run compose template ([#614](https://github.com/DemianosHB/neodysk/issues/614)) ([86cb8f2](https://github.com/DemianosHB/neodysk/commit/86cb8f29a68e88c44d607c308d07b98b22b15182))
+* **health:** direct-play reads appear in the health summary ([c195df1](https://github.com/DemianosHB/neodysk/commit/c195df100845278c30cf4efc01ba11d0145f7d98))
+* **health:** direct-play streams appear in the health summary ([#528](https://github.com/DemianosHB/neodysk/issues/528)) ([c195df1](https://github.com/DemianosHB/neodysk/commit/c195df100845278c30cf4efc01ba11d0145f7d98))
+* **import:** an altmount install can be imported into a fresh config ([#562](https://github.com/DemianosHB/neodysk/issues/562)) ([6740f36](https://github.com/DemianosHB/neodysk/commit/6740f36f90255fae148a3faf0fcbdefd296b6e9a))
+* **import:** handed-off files and cache files follow a configurable umask ([#594](https://github.com/DemianosHB/neodysk/issues/594)) ([c162e4e](https://github.com/DemianosHB/neodysk/commit/c162e4e3479173b720b51904e948e25e0ddf6560))
+* **memory:** tune the allocator, trim idle memory and warn about the memory budget ([#611](https://github.com/DemianosHB/neodysk/issues/611)) ([e033b71](https://github.com/DemianosHB/neodysk/commit/e033b71c69d0018d67c70bb5ffdab5a72a1a9173))
+* **play:** a streamed release offers its sidecar subtitles ([0d5e214](https://github.com/DemianosHB/neodysk/commit/0d5e214912c4a24dd841383f5e078dec23301807))
+* **play:** subtitles for a release you stream instead of download ([#533](https://github.com/DemianosHB/neodysk/issues/533)) ([0d5e214](https://github.com/DemianosHB/neodysk/commit/0d5e214912c4a24dd841383f5e078dec23301807))
+* **queue:** an uploaded ZIP, RAR or 7z of NZBs queues one job per NZB ([#596](https://github.com/DemianosHB/neodysk/issues/596)) ([767939a](https://github.com/DemianosHB/neodysk/commit/767939abd8359924fc877bbf05ac70392326d45f))
+* **queue:** make the download history retention configurable ([#613](https://github.com/DemianosHB/neodysk/issues/613)) ([12e0a33](https://github.com/DemianosHB/neodysk/commit/12e0a332ead101457f24eb8b36403ba254b8394e))
+* **sab:** mobile SABnzbd apps connect — provider statistics and warnings are answered ([#595](https://github.com/DemianosHB/neodysk/issues/595)) ([e8e5d1a](https://github.com/DemianosHB/neodysk/commit/e8e5d1a3c677a56ba78371c50d16cbce00d156c8))
+* **stream:** let the read-ahead window grow to 16 GB for high-bitrate content ([f1b734c](https://github.com/DemianosHB/neodysk/commit/f1b734cca1e4885ab6d2c46a636f36aef1ad0129))
+* **stream:** the read-ahead window can now hold up to 16 GB for 4K remuxes ([#593](https://github.com/DemianosHB/neodysk/issues/593)) ([f1b734c](https://github.com/DemianosHB/neodysk/commit/f1b734cca1e4885ab6d2c46a636f36aef1ad0129))
+* **ui:** move the settings recommendations to a page of their own ([508d1f0](https://github.com/DemianosHB/neodysk/commit/508d1f0f277b7c46312832f0f03d648688cd3270))
+* **ui:** recommendations no longer cover the settings page ([#516](https://github.com/DemianosHB/neodysk/issues/516)) ([508d1f0](https://github.com/DemianosHB/neodysk/commit/508d1f0f277b7c46312832f0f03d648688cd3270))
+* **ui:** walk a fresh install through a setup wizard ([#615](https://github.com/DemianosHB/neodysk/issues/615)) ([b6849fa](https://github.com/DemianosHB/neodysk/commit/b6849fa6f2206051bd9520491f25e98b5b56c96c))
+
+
+### Bug Fixes
+
+* a slow article's body throughput is real again instead of one capped number ([#522](https://github.com/DemianosHB/neodysk/issues/522)) ([4be6fe0](https://github.com/DemianosHB/neodysk/commit/4be6fe050caec188d1ec4a12b406ceb710741484))
+* **ci:** re-check upstream history below the watermark and track perf and dependency bumps ([#554](https://github.com/DemianosHB/neodysk/issues/554)) ([a53b3cf](https://github.com/DemianosHB/neodysk/commit/a53b3cfd1da076d3f1ae7ecc4f8c2873ab38d024))
+* **deps:** bump the github-actions group with 6 updates ([#558](https://github.com/DemianosHB/neodysk/issues/558)) ([6b2d291](https://github.com/DemianosHB/neodysk/commit/6b2d29174ad8f27e08dc9c79e9c07031a78291ba))
+* **logs:** an Arr API key no longer appears in the log ([#523](https://github.com/DemianosHB/neodysk/issues/523)) ([8377295](https://github.com/DemianosHB/neodysk/commit/83772952dd30eafc79f6c7d0cd708803aa6a1d74))
+* **mount:** shutdown waits for open files instead of leaving a dead mount ([#609](https://github.com/DemianosHB/neodysk/issues/609)) ([acc2cef](https://github.com/DemianosHB/neodysk/commit/acc2cefed7f94906a6137c5685b68c5b0318d2a0))
+* **nntp:** keep a body's real transfer time in read traces ([4be6fe0](https://github.com/DemianosHB/neodysk/commit/4be6fe050caec188d1ec4a12b406ceb710741484))
+* **play:** a broken release no longer starts the video with zeros ([#532](https://github.com/DemianosHB/neodysk/issues/532)) ([bb39c48](https://github.com/DemianosHB/neodysk/commit/bb39c48048204e9933d812e25e51e09fbce84fb1))
+* **play:** a failover to another release no longer corrupts the running stream ([#530](https://github.com/DemianosHB/neodysk/issues/530)) ([6eb151f](https://github.com/DemianosHB/neodysk/commit/6eb151f12c6122a85805a5e699e5f2a1b62dc461))
+* **play:** a probe costs nothing and the play link names the real container ([#534](https://github.com/DemianosHB/neodysk/issues/534)) ([1fa1a87](https://github.com/DemianosHB/neodysk/commit/1fa1a87d7beb608e6925cd8ee64fcb51ee7bf23a))
+* **play:** a sample beside the episode no longer plays instead of the release ([#529](https://github.com/DemianosHB/neodysk/issues/529)) ([1ea8cf4](https://github.com/DemianosHB/neodysk/commit/1ea8cf4b0ad2b57c593502dde560a4c487582afc))
+* **play:** a stall an hour into playback still fails over to another release ([#527](https://github.com/DemianosHB/neodysk/issues/527)) ([085e0a5](https://github.com/DemianosHB/neodysk/commit/085e0a56c38e2a215fc3f01565a74cb0e37eebc2))
+* **play:** encrypted releases now stream directly when the NZB carries the password ([#524](https://github.com/DemianosHB/neodysk/issues/524)) ([b608c9f](https://github.com/DemianosHB/neodysk/commit/b608c9f3f8b3a623c2056d57eb684708fbabe17e))
+* **play:** refuse a filler head instead of streaming it ([bb39c48](https://github.com/DemianosHB/neodysk/commit/bb39c48048204e9933d812e25e51e09fbce84fb1))
+* **play:** stream the release, not the sample beside it ([1ea8cf4](https://github.com/DemianosHB/neodysk/commit/1ea8cf4b0ad2b57c593502dde560a4c487582afc))
+* **ponytails:** resolve the markers that need no further research ([#353](https://github.com/DemianosHB/neodysk/issues/353)) ([#536](https://github.com/DemianosHB/neodysk/issues/536)) ([5e7436f](https://github.com/DemianosHB/neodysk/commit/5e7436f6b154fb7684c1cbe24ed5553a328edee7))
+* **stream:** a provider that stops answering is now raced on another provider, so playback recovers faster ([#525](https://github.com/DemianosHB/neodysk/issues/525)) ([6d1a9cf](https://github.com/DemianosHB/neodysk/commit/6d1a9cf43ecb35779bf4d7e083a1ebad9569327f))
+* **ui:** indexer statistics are back on the overview ([#597](https://github.com/DemianosHB/neodysk/issues/597)) ([73d513e](https://github.com/DemianosHB/neodysk/commit/73d513e119200cb93d5306cf5e1eeeec1d835383))
+
+
+### Documentation
+
+* **roadmap:** add the setup-complexity wave with filed issues ([#586](https://github.com/DemianosHB/neodysk/issues/586)) ([52c6dbe](https://github.com/DemianosHB/neodysk/commit/52c6dbeaf1eadcccde1e128d4a0cb4f76c6cd60d))
+* **roadmap:** mark the December 2026 research wave as implemented ([#564](https://github.com/DemianosHB/neodysk/issues/564)) ([dd41d4d](https://github.com/DemianosHB/neodysk/commit/dd41d4d662f815ca17506d1f4f7fa8fde8734617))
+* **roadmap:** rescope [#578](https://github.com/DemianosHB/neodysk/issues/578) to manual pin ergonomics ([#587](https://github.com/DemianosHB/neodysk/issues/587)) ([0192516](https://github.com/DemianosHB/neodysk/commit/01925167671d33d0175554783deba5b9766e1009))
+
 ## [2.5.0](https://github.com/DemianosHB/neodysk/compare/v2.4.0...v2.5.0) (2026-12-09)
 
 
