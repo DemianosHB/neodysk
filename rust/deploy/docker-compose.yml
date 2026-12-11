@@ -1,0 +1,47 @@
+# neodysk, ready to run.
+#
+# Copy this file somewhere persistent, set PUID/PGID/TZ below, then:
+#
+#   docker compose up -d
+#
+# and open http://<host>:3000: the first-run wizard creates the admin account, and no
+# one else can reach the port until you open it.
+#
+# The image tag defaults to `latest`, which every release moves. Pin a release with
+# NEODYSK_TAG instead — the current version is in rust/version.txt:
+#
+#   NEODYSK_TAG=v2.5.0 docker compose up -d
+#
+# Data survives container recreation: everything neodysk stores lives in ./config, and
+# the library is streamed, so it takes no disk space of its own.
+services:
+  neodysk:
+    image: ghcr.io/demianoshb/neodysk-rust:${NEODYSK_TAG:-latest}
+    container_name: neodysk
+    restart: unless-stopped
+    environment:
+      # Owner of the files neodysk writes on the mount; use the uid/gid your media
+      # server runs as, so it can read them (and delete finished downloads).
+      PUID: 1000
+      PGID: 1000
+      # Your time zone, e.g. Europe/Oslo. The maintenance window and the log
+      # timestamps follow it.
+      TZ: Etc/UTC
+    ports:
+      # The UI, the SABnzbd API and WebDAV all answer on this port.
+      - "3000:3000"
+    volumes:
+      # Settings, SQLite database, repairs and backups. This is the folder to back up
+      # before an upgrade, and the one to move when the install moves.
+      - ./config:/config
+      # Your library folders: neodysk mounts the virtual filesystem at /mnt/infinidysk,
+      # so the mount has to propagate into the container (`rshared`).
+      - /mnt:/mnt:rshared
+      # The kernel tunes read-ahead per disk through these attributes.
+      - /sys/devices/virtual/bdi:/sys/devices/virtual/bdi:rw
+    devices:
+      - /dev/fuse:/dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
