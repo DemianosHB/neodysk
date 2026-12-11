@@ -20,9 +20,9 @@ pub struct Part {
 /// Every NZB `raw` carries, in the order the upload lists them: the upload itself when that
 /// is one NZB (plain, gzip or bzip2), else one part per `.nzb` member of a ZIP, RAR or 7z
 /// archive, named after that member. The parts together stay within [`MAX_NZB`], and so do
-/// the folder decodes together (for a solid RAR, the members decoded ahead of the NZB count
-/// too), so an archive that is small on the wire cannot expand into unbounded memory or an
-/// unbounded queue. A decode is charged to its own budget and not to the parts' one, so a
+/// the folder decodes together (for a solid RAR, the members decoded ahead of the last NZB
+/// count too), so an archive that is small on the wire cannot expand into unbounded memory or
+/// an unbounded queue. A decode is charged to its own budget and not to the parts' one, so a
 /// member is never counted twice. A member that is itself an archive is not opened: nesting is
 /// out of scope.
 pub fn expand(raw: &[u8]) -> Result<Vec<Part>, Error> {
