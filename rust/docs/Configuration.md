@@ -72,6 +72,12 @@ Two global caps sit on top of the per-provider limits, in **Settings → Platfor
 - **Download speed limit** (`network.download_limit_mb_per_s`, in MB/s decimal): caps the combined download speed from all providers together, shared by the FUSE mount and WebDAV. While the limit is active, prefetch and background work (imports, health checks, repair) are throttled before active playback reads. Serving files to players is not limited. env: `INFINIDYSK__NETWORK__DOWNLOAD_LIMIT_MB_PER_S`
 - **Total provider connections** (`network.max_connections`): caps the connections to all Usenet providers together; each provider's own connection limit still applies on top, and playback keeps a slot ahead of background work. env: `INFINIDYSK__NETWORK__MAX_CONNECTIONS`
 
+## Memory budget
+
+At startup and on every settings save neodysk compares the working set the settings ask for — **Read-ahead memory, all files** (`performance.read_ahead_memory_mb`), the memory cache, the metadata cache, plus a fixed 256 MB process baseline — against 85 % of the memory limit it detects. The limit is the tightest finite cgroup v2 `memory.max` on the way up from neodysk's own cgroup to the visible mount root, or the host's `MemTotal` from `/proc/meminfo` when no cgroup cap is lower; without cgroup v2 (cgroup v1, a non-Linux host) host memory is the limit and only container-level limits are missed.
+
+Above 85 % one warning is logged (at most one per start and per save) naming the estimate, the detected limit and whether a container limit or host memory is the tighter one, and recommends the highest-performance preset that would fit — `max_playback`, `balanced` or `low_resources`. Nothing is changed automatically. Being over the limit does not stop playback, but the kernel may OOM-kill the process under load, so lower the read-ahead memory or the memory cache, or raise the container's memory limit. See [Troubleshooting](Troubleshooting#memory).
+
 ## Settings recommendations
 
 **Recommendations** is a page of its own in the sidebar, between **System** and **Settings**. A server-side analyzer (`GET /api/v1/settings/recommendations`) checks the saved settings against best practices and reports each finding with a stable rule id and the exact change that would apply it:
@@ -118,6 +124,8 @@ Experimental features are toggled in **Settings → System → Experiments** and
 - A download an Arr imported is refused with `403`, and so is a file that is being streamed right now (`423 Locked`) until the reader lets go.
 - Deletes are permanent. Deleting a job folder also removes its history entry; deleting its files one by one keeps the folder and the history entry until the folder itself goes.
 - WebDAV must have a login (`webdav.password`): without one anyone who reaches the port could delete, so deletes are refused there. The FUSE mount is protected by the mount's own permissions (`PUID`/`PGID`).
+
+**Releasing unused memory when idle** is no longer an experiment: on Linux the process returns unused heap pages to the OS once it has been idle for two minutes and the allocator overhead above its live allocations exceeds 64 MB, at most once every ten minutes. It keeps the segment cache and the metadata cache and logs the observed drop in MB; the history is in the support pack (see [Troubleshooting](Troubleshooting#memory)).
 
 ## Database
 

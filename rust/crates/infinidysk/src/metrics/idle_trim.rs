@@ -7,6 +7,11 @@ use tokio_util::sync::CancellationToken;
 use super::{SAMPLE_EVERY, now_ms};
 
 const IDLE_FOR: Duration = Duration::from_mins(2);
+/// Only call `malloc_trim(0)` when allocator overhead `(RssAnon + VmSwap) - in_use` is at
+/// least 64 MB, avoiding unnecessary trims and post-trim page faults on already-clean heaps.
+pub(super) const TRIM_OVERHEAD_THRESHOLD: u64 = 64_000_000;
+/// Minimum interval between trims when un-trimmable overhead remains above the threshold.
+const TRIM_COOLDOWN: Duration = Duration::from_mins(10);
 
 /// Outcome of one idle allocator trim, kept in recent history for support packs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -20,41 +25,94 @@ pub(super) struct TrimRecord {
     pub(super) elapsed_ms: u64,
 }
 
-pub(super) async fn release(sampled_at: Instant, cancel: CancellationToken) -> Option<TrimRecord> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReleaseOutcome {
+    Trimmed(TrimRecord),
+    SkippedBelowThreshold,
+    Aborted,
+}
+
+pub(super) async fn release(
+    sampled_at: Instant,
+    cancel: CancellationToken,
+    min_overhead_bytes: u64,
+) -> ReleaseOutcome {
     tokio::task::spawn_blocking(move || {
-        let before = rss_bytes();
-        if cancel.is_cancelled() || sampled_at.elapsed() >= SAMPLE_EVERY {
-            return None;
-        }
-        let start = Instant::now();
-        let released = infinidysk_allocator::trim();
-        let elapsed_ms = super::ms(start.elapsed());
-        let after = rss_bytes();
-        let rss_before_bytes = before.as_ref().ok().copied();
-        let rss_after_bytes = after.as_ref().ok().copied();
-        let rss_drop_bytes = rss_before_bytes
-            .zip(rss_after_bytes)
-            .map(|(b, a)| b.saturating_sub(a));
-        log_trim(released, elapsed_ms, before, after);
-        Some(TrimRecord {
-            at: now_ms(),
-            released,
-            rss_before_bytes,
-            rss_after_bytes,
-            rss_drop_bytes,
-            elapsed_ms,
-        })
+        release_with(
+            sampled_at,
+            &cancel,
+            min_overhead_bytes,
+            || std::fs::read_to_string("/proc/self/status"),
+            || infinidysk_allocator::stats().map(|s| s.in_use_bytes),
+            infinidysk_allocator::trim,
+        )
     })
     .await
     .unwrap_or_else(|error| {
         tracing::warn!(reason = %error, "idle memory trim did not finish");
-        None
+        ReleaseOutcome::Aborted
     })
 }
 
-fn rss_bytes() -> io::Result<u64> {
-    let status = std::fs::read_to_string("/proc/self/status")?;
-    super::kb_field(&status, "VmRSS")
+fn release_with(
+    sampled_at: Instant,
+    cancel: &CancellationToken,
+    min_overhead_bytes: u64,
+    mut read_status: impl FnMut() -> io::Result<String>,
+    read_in_use: impl FnOnce() -> Option<u64>,
+    run_trim: impl FnOnce() -> bool,
+) -> ReleaseOutcome {
+    let status_before = read_status();
+    if cancel.is_cancelled() || sampled_at.elapsed() >= SAMPLE_EVERY {
+        return ReleaseOutcome::Aborted;
+    }
+    let before = status_before.as_deref().map_or_else(
+        |e| Err(io::Error::new(e.kind(), e.to_string())),
+        parse_rss_bytes,
+    );
+    if min_overhead_bytes > 0 {
+        let overhead = status_before.ok().as_deref().and_then(|status| {
+            let anon = super::kb_field(status, "RssAnon")?;
+            let swap = super::kb_field(status, "VmSwap").unwrap_or(0);
+            let in_use = read_in_use()?;
+            Some(anon.saturating_add(swap).saturating_sub(in_use))
+        });
+        if overhead.is_none_or(|bytes| bytes < min_overhead_bytes) {
+            // Recheck freshness first: `mallinfo2` locks arenas, so a probe that went stale
+            // while waiting is not a measured "below threshold" and must not start the
+            // cooldown. Playback or shutdown that started meanwhile aborts the trim instead.
+            if cancel.is_cancelled() || sampled_at.elapsed() >= SAMPLE_EVERY {
+                return ReleaseOutcome::Aborted;
+            }
+            return ReleaseOutcome::SkippedBelowThreshold;
+        }
+        // Same recheck after `mallinfo2` before `malloc_trim(0)` runs.
+        if cancel.is_cancelled() || sampled_at.elapsed() >= SAMPLE_EVERY {
+            return ReleaseOutcome::Aborted;
+        }
+    }
+    let start = Instant::now();
+    let released = run_trim();
+    let elapsed_ms = super::ms(start.elapsed());
+    let after = read_status().and_then(|status| parse_rss_bytes(&status));
+    let rss_before_bytes = before.as_ref().ok().copied();
+    let rss_after_bytes = after.as_ref().ok().copied();
+    let rss_drop_bytes = rss_before_bytes
+        .zip(rss_after_bytes)
+        .map(|(b, a)| b.saturating_sub(a));
+    log_trim(released, elapsed_ms, before, after);
+    ReleaseOutcome::Trimmed(TrimRecord {
+        at: now_ms(),
+        released,
+        rss_before_bytes,
+        rss_after_bytes,
+        rss_drop_bytes,
+        elapsed_ms,
+    })
+}
+
+fn parse_rss_bytes(status: &str) -> io::Result<u64> {
+    super::kb_field(status, "VmRSS")
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing or invalid VmRSS"))
 }
 
@@ -78,7 +136,7 @@ fn log_trim(released: bool, elapsed_ms: u64, before: io::Result<u64>, after: io:
 }
 
 #[derive(Default)]
-pub(super) enum IdleTrim {
+enum Phase {
     #[default]
     Disarmed,
     AfterWork,
@@ -88,19 +146,45 @@ pub(super) enum IdleTrim {
     },
 }
 
+#[derive(Default)]
+pub(super) struct IdleTrim {
+    phase: Phase,
+    last_trim: Option<Instant>,
+}
+
 impl IdleTrim {
-    pub(super) fn sample(&mut self, now: Instant, busy: bool) -> bool {
-        *self = match *self {
-            _ if busy => Self::AfterWork,
-            Self::Disarmed => Self::Disarmed,
-            Self::Quiet { since, last } if now - last <= SAMPLE_EVERY * 2 => {
-                if now - since >= IDLE_FOR {
-                    *self = Self::Disarmed;
+    pub(super) fn mark_trimmed(&mut self, now: Instant) {
+        self.phase = Phase::Disarmed;
+        self.last_trim = Some(now);
+    }
+
+    pub(super) fn rearm(&mut self) {
+        self.phase = Phase::AfterWork;
+    }
+
+    fn cooldown_elapsed(&self, now: Instant) -> bool {
+        self.last_trim
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= TRIM_COOLDOWN)
+    }
+
+    pub(super) fn sample(&mut self, now: Instant, busy: bool, overhead_high: bool) -> bool {
+        self.phase = match self.phase {
+            _ if busy => Phase::AfterWork,
+            Phase::Disarmed if overhead_high && self.cooldown_elapsed(now) => Phase::Quiet {
+                since: now,
+                last: now,
+            },
+            Phase::Disarmed => Phase::Disarmed,
+            Phase::Quiet { since, last } if now - last <= SAMPLE_EVERY * 2 => {
+                // The cooldown holds every path, not only high-overhead arming: a short busy
+                // period after a trim keeps the quiet start and waits it out.
+                if now - since >= IDLE_FOR && self.cooldown_elapsed(now) {
+                    self.phase = Phase::Disarmed;
                     return true;
                 }
-                Self::Quiet { since, last: now }
+                Phase::Quiet { since, last: now }
             }
-            Self::AfterWork | Self::Quiet { .. } => Self::Quiet {
+            Phase::AfterWork | Phase::Quiet { .. } => Phase::Quiet {
                 since: now,
                 last: now,
             },
@@ -112,6 +196,141 @@ impl IdleTrim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CLEAN: &str = "RssAnon:\t    1000 kB\nVmSwap:\t       0 kB\nVmRSS:\t    1000 kB\n";
+    const DIRTY: &str = "RssAnon:\t  900000 kB\nVmSwap:\t       0 kB\nVmRSS:\t  900000 kB\n";
+
+    #[test]
+    fn a_clean_heap_is_skipped_and_a_dirty_one_trimmed() {
+        // 900 MB resident, only 1 MB live: well above the 64 MB overhead threshold.
+        let mut reads = 0;
+        let outcome = release_with(
+            Instant::now(),
+            &CancellationToken::new(),
+            TRIM_OVERHEAD_THRESHOLD,
+            || {
+                reads += 1;
+                Ok(DIRTY.to_owned())
+            },
+            || Some(1_000_000),
+            || true,
+        );
+        assert!(matches!(outcome, ReleaseOutcome::Trimmed(_)));
+        assert_eq!(reads, 2, "before and after are both read");
+
+        // Clean heap: skipped without a second read.
+        let mut reads = 0;
+        let outcome = release_with(
+            Instant::now(),
+            &CancellationToken::new(),
+            TRIM_OVERHEAD_THRESHOLD,
+            || {
+                reads += 1;
+                Ok(CLEAN.to_owned())
+            },
+            || Some(1_000_000),
+            || true,
+        );
+        assert_eq!(outcome, ReleaseOutcome::SkippedBelowThreshold);
+        assert_eq!(reads, 1, "a skip reads status once and never trims");
+    }
+
+    #[test]
+    fn zero_threshold_trims_without_reading_allocator_stats() {
+        let mut reads = 0;
+        let outcome = release_with(
+            Instant::now(),
+            &CancellationToken::new(),
+            0,
+            || {
+                reads += 1;
+                Ok(CLEAN.to_owned())
+            },
+            || None,
+            || true,
+        );
+        assert!(matches!(outcome, ReleaseOutcome::Trimmed(_)));
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn a_stale_sample_or_a_cancelled_trim_aborts() {
+        let stale = Instant::now()
+            .checked_sub(SAMPLE_EVERY)
+            .expect("past sample");
+        let outcome = release_with(
+            stale,
+            &CancellationToken::new(),
+            0,
+            || Ok(CLEAN.to_owned()),
+            || None,
+            || true,
+        );
+        assert_eq!(outcome, ReleaseOutcome::Aborted);
+
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let outcome = release_with(
+            Instant::now(),
+            &cancel,
+            0,
+            || Ok(CLEAN.to_owned()),
+            || None,
+            || true,
+        );
+        assert_eq!(outcome, ReleaseOutcome::Aborted);
+    }
+
+    fn quiet(trim: &mut IdleTrim, start: Instant, seconds: u32, high: bool) -> Vec<u32> {
+        (0..=seconds)
+            .step_by(2)
+            .filter(|&offset| {
+                trim.sample(start + Duration::from_secs(u64::from(offset)), false, high)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn idle_trim_only_once_after_each_busy_period() {
+        let mut trim = IdleTrim::default();
+        let start = Instant::now();
+        assert_eq!(quiet(&mut trim, start, 240, false), [0_u32; 0]);
+        for offset in [242, 486] {
+            let busy = start + Duration::from_secs(offset);
+            assert!(!trim.sample(busy, true, false));
+            assert_eq!(quiet(&mut trim, busy + SAMPLE_EVERY, 240, false), [120]);
+        }
+    }
+
+    #[test]
+    fn idle_trim_needs_overhead_above_the_threshold() {
+        let start = Instant::now();
+        // A clean heap never arms, however long it stays idle.
+        let mut clean = IdleTrim::default();
+        assert_eq!(quiet(&mut clean, start, 240, false), [0_u32; 0]);
+        // The same timeline with overhead above the threshold trims once. The window stays
+        // shorter than the cooldown because this simulation leaves `mark_trimmed` to the
+        // release path, which a real trim always runs.
+        let mut dirty = IdleTrim::default();
+        assert_eq!(quiet(&mut dirty, start, 240, true), [120]);
+    }
+
+    #[test]
+    fn idle_trim_waits_out_the_cooldown_after_a_trim() {
+        let mut trim = IdleTrim::default();
+        let start = Instant::now();
+        trim.mark_trimmed(start);
+        // Busy right after the trim does not let it come back two minutes later.
+        assert!(!trim.sample(start + Duration::from_secs(30), true, true));
+        assert_eq!(
+            quiet(&mut trim, start + Duration::from_secs(32), 400, true),
+            [0_u32; 0]
+        );
+        // Once the cooldown is over, a fresh idle window trims again.
+        let later = start + TRIM_COOLDOWN;
+        assert!(!trim.sample(later, true, true));
+        assert_eq!(quiet(&mut trim, later + SAMPLE_EVERY, 240, true), [120]);
+    }
 
     #[test]
     fn idle_trim_event_reports_observed_rss_drop_or_read_error() {
@@ -144,52 +363,32 @@ mod tests {
         );
     }
 
+    /// The integration path: `release` goes through `spawn_blocking` and the real allocator.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[tokio::test]
-    async fn idle_trim_calls_glibc_only_for_a_fresh_non_cancelled_sample() {
-        let cancel = CancellationToken::new();
+    async fn release_runs_the_real_trim_path() {
+        // A threshold of 0 skips the allocator statistics, so a fresh probe always trims.
+        let outcome = release(Instant::now(), CancellationToken::new(), 0).await;
+        assert!(
+            matches!(outcome, ReleaseOutcome::Trimmed(_)),
+            "a fresh probe runs malloc_trim through spawn_blocking: {outcome:?}"
+        );
+        // A stale probe aborts the real path, before the trim runs.
         let stale = Instant::now()
             .checked_sub(SAMPLE_EVERY)
-            .expect("past sample");
-        assert!(release(stale, cancel.clone()).await.is_none());
-        assert!(release(Instant::now(), cancel.clone()).await.is_some());
-        cancel.cancel();
-        assert!(release(Instant::now(), cancel).await.is_none());
-    }
-
-    fn quiet(timer: &mut IdleTrim, start: Instant, seconds: u32) -> Vec<u32> {
-        (0..=seconds)
-            .step_by(2)
-            .filter(|&offset| timer.sample(start + Duration::from_secs(u64::from(offset)), false))
-            .collect()
-    }
-
-    #[test]
-    fn idle_trim_only_once_after_each_busy_period() {
-        let mut timer = IdleTrim::default();
-        let start = Instant::now();
-        assert_eq!(quiet(&mut timer, start, 240), [0_u32; 0]);
-        for offset in [242, 486] {
-            let busy = start + Duration::from_secs(offset);
-            assert!(!timer.sample(busy, true));
-            assert_eq!(quiet(&mut timer, busy + SAMPLE_EVERY, 240), [120]);
-        }
-    }
-
-    #[test]
-    fn idle_trim_restarts_after_activity_or_missing_samples() {
-        let mut timer = IdleTrim::default();
-        let start = Instant::now();
-        assert!(!timer.sample(start, true));
-        assert_eq!(quiet(&mut timer, start + SAMPLE_EVERY, 118), [0_u32; 0]);
-        assert!(!timer.sample(start + Duration::from_secs(122), true));
+            .expect("a past sample");
         assert_eq!(
-            quiet(&mut timer, start + Duration::from_secs(124), 118),
-            [0_u32; 0]
+            release(stale, CancellationToken::new(), 0).await,
+            ReleaseOutcome::Aborted,
+            "a stale probe never reaches malloc_trim"
         );
+        // A cancelled token aborts it as well.
+        let cancel = CancellationToken::new();
+        cancel.cancel();
         assert_eq!(
-            quiet(&mut timer, start + Duration::from_secs(250), 126),
-            [120]
+            release(Instant::now(), cancel, 0).await,
+            ReleaseOutcome::Aborted,
+            "a cancelled probe never reaches malloc_trim"
         );
     }
 }

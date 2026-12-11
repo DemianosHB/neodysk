@@ -309,6 +309,51 @@ pub struct MaintenanceReport {
     files: Vec<MaintenanceFile>,
 }
 
+impl MaintenanceReport {
+    /// Copies report metadata without cloning the file list.
+    fn header(&self) -> Self {
+        Self {
+            job: self.job,
+            dry_run: self.dry_run,
+            trigger: self.trigger,
+            at_ms: self.at_ms,
+            finished_ms: self.finished_ms,
+            outcome: self.outcome,
+            reason: self.reason.clone(),
+            warnings: self.warnings.clone(),
+            checked: self.checked,
+            unlinked: self.unlinked,
+            unlinked_bytes: self.unlinked_bytes,
+            newly_unlinked: self.newly_unlinked,
+            deferred: self.deferred,
+            removed: self.removed,
+            removed_bytes: self.removed_bytes,
+            skipped_open: self.skipped_open,
+            folders_removed: self.folders_removed,
+            databases: self.databases.clone(),
+            backup: self.backup.clone(),
+            files: Vec::new(),
+        }
+    }
+
+    /// Whether [`post_confirm`] can start a review run from this report.
+    const fn reviewable(&self) -> bool {
+        matches!(self.outcome, RunOutcome::Held)
+            || (self.dry_run && matches!(self.outcome, RunOutcome::Finished))
+    }
+
+    /// Releases duplicate filesystem `exact` paths once a report can no longer be confirmed,
+    /// keeping the display list intact for the UI.
+    fn compact(&mut self) {
+        if !self.reviewable() {
+            for file in &mut self.files {
+                file.exact = PathBuf::new();
+            }
+        }
+        self.files.shrink_to_fit();
+    }
+}
+
 #[derive(Clone, Serialize, ToSchema)]
 pub struct DatabaseCompaction {
     /// `library` or `metrics`.
@@ -702,6 +747,7 @@ impl Maintenance {
             deferred: report.deferred,
         };
         let outcome = report.outcome;
+        report.compact();
         let runs = {
             let mut state = self.lock();
             state.reports.insert(run.job, report);
@@ -1676,10 +1722,7 @@ impl Maintenance {
                     always_scheduled: job.always_scheduled(),
                     has_dry_run: job.has_dry_run(),
                     unavailable_reason,
-                    report: state.reports.get(&job).cloned().map(|mut r| {
-                        r.files = Vec::new();
-                        r
-                    }),
+                    report: state.reports.get(&job).map(MaintenanceReport::header),
                 }
             })
             .collect();
@@ -2231,9 +2274,8 @@ pub async fn get_report(
         .cloned()
         .collect();
     let total = report.files.len();
-    let mut head = report.clone();
+    let head = report.header();
     drop(state);
-    head.files = Vec::new();
     Ok(Json(MaintenanceReportPage {
         report: head,
         files,
@@ -2254,9 +2296,7 @@ pub async fn post_confirm(
 ) -> Result<Json<MaintenanceView>, Fail> {
     let report = admin.maintenance.lock().reports.get(&job).cloned();
     let report = report.ok_or(Fail::NotFound)?;
-    let reviewable = report.outcome == RunOutcome::Held
-        || (report.dry_run && report.outcome == RunOutcome::Finished);
-    if report.at_ms != body.at_ms || !reviewable || report.files.is_empty() {
+    if report.at_ms != body.at_ms || !report.reviewable() || report.files.is_empty() {
         return Err(Fail::Conflict(
             "this report changed or has nothing to remove".to_owned(),
         ));
@@ -2429,6 +2469,127 @@ pub async fn delete_report(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn report_header_omits_files_and_compact_clears_exact_only_when_not_reviewable() {
+        use std::path::PathBuf;
+
+        let make = |dry_run: bool, outcome: super::RunOutcome| super::MaintenanceReport {
+            job: super::MaintenanceJob::RemoveUnlinked,
+            dry_run,
+            trigger: super::RunTrigger::Window,
+            at_ms: 1,
+            finished_ms: 2,
+            outcome,
+            reason: Some("held for review".into()),
+            warnings: vec!["the library folders changed".into()],
+            checked: 1,
+            unlinked: 1,
+            unlinked_bytes: 10,
+            newly_unlinked: 1,
+            deferred: 0,
+            removed: 1,
+            removed_bytes: 10,
+            skipped_open: 0,
+            folders_removed: 0,
+            databases: vec![super::DatabaseCompaction {
+                name: "library",
+                size_bytes_before: 100,
+                free_bytes_before: 10,
+                size_bytes_after: Some(50),
+                duration_ms: Some(3),
+                skipped_reason: None,
+            }],
+            backup: None,
+            files: vec![super::MaintenanceFile {
+                id: uuid::Uuid::nil(),
+                path: "/content/tv/a.mkv".to_owned(),
+                exact: PathBuf::from("/content/tv/a.mkv"),
+                size_bytes: 10,
+                created_ms: 1,
+                removed: !dry_run,
+                removable_ms: None,
+                arrs: Vec::new(),
+                owners: Vec::new(),
+            }],
+        };
+
+        let finished = make(false, super::RunOutcome::Finished);
+        let header = finished.header();
+        assert!(header.files.is_empty(), "the header carries no files");
+        // Every metadata field survives, not just the counters the overview shows.
+        assert_eq!(header.job, finished.job);
+        assert_eq!(header.dry_run, finished.dry_run);
+        assert_eq!(header.trigger, finished.trigger);
+        assert_eq!(header.at_ms, finished.at_ms);
+        assert_eq!(header.finished_ms, finished.finished_ms);
+        assert_eq!(header.outcome, finished.outcome);
+        assert_eq!(header.reason, finished.reason);
+        assert_eq!(header.warnings, finished.warnings);
+        assert_eq!(header.checked, finished.checked);
+        assert_eq!(header.unlinked, finished.unlinked);
+        assert_eq!(header.unlinked_bytes, finished.unlinked_bytes);
+        assert_eq!(header.newly_unlinked, finished.newly_unlinked);
+        assert_eq!(header.deferred, finished.deferred);
+        assert_eq!(header.removed, finished.removed);
+        assert_eq!(header.removed_bytes, finished.removed_bytes);
+        assert_eq!(header.skipped_open, finished.skipped_open);
+        assert_eq!(header.folders_removed, finished.folders_removed);
+        assert_eq!(header.databases.len(), 1, "a database stays in the header");
+        assert_eq!(header.databases[0].name, "library");
+        assert_eq!(header.databases[0].size_bytes_after, Some(50));
+        assert!(header.backup.is_none());
+
+        let mut finished = make(false, super::RunOutcome::Finished);
+        finished.compact();
+        assert_eq!(finished.files.len(), 1, "the display list stays");
+        assert!(
+            finished.files[0].exact.as_os_str().is_empty(),
+            "the duplicate path is released"
+        );
+        // The visible file data survives the compaction.
+        assert_file(&finished.files[0], true);
+
+        let mut held = make(false, super::RunOutcome::Held);
+        held.compact();
+        assert_eq!(held.files[0].exact, PathBuf::from("/content/tv/a.mkv"));
+        assert_file(&held.files[0], true);
+        assert!(held.reviewable());
+
+        let mut dry = make(true, super::RunOutcome::Finished);
+        dry.compact();
+        assert_eq!(dry.files[0].exact, PathBuf::from("/content/tv/a.mkv"));
+        assert_file(&dry.files[0], false);
+        assert!(dry.reviewable());
+        assert!(!make(false, super::RunOutcome::Finished).reviewable());
+
+        // Every outcome that cannot be confirmed releases the duplicate path as well.
+        for outcome in [
+            super::RunOutcome::Stopped,
+            super::RunOutcome::Cancelled,
+            super::RunOutcome::Interrupted,
+        ] {
+            let mut report = make(false, outcome);
+            assert!(!report.reviewable(), "{outcome:?} cannot be confirmed");
+            report.compact();
+            assert!(
+                report.files[0].exact.as_os_str().is_empty(),
+                "{outcome:?} releases the duplicate path"
+            );
+            assert_file(&report.files[0], true);
+        }
+    }
+
+    /// The fields the report page shows for one file, apart from the filesystem-only `exact`.
+    fn assert_file(file: &super::MaintenanceFile, removed: bool) {
+        assert_eq!(file.id, uuid::Uuid::nil());
+        assert_eq!(file.path, "/content/tv/a.mkv");
+        assert_eq!(file.size_bytes, 10);
+        assert_eq!(file.created_ms, 1);
+        assert_eq!(file.removed, removed, "a dry run removes nothing");
+        assert_eq!(file.arrs.len(), 0);
+        assert_eq!(file.owners.len(), 0);
+    }
+
     #[test]
     fn completed_maintenance_is_seen_once_between_samples() {
         let tracker = super::Tracker::default();

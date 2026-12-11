@@ -3,15 +3,41 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 
+use crate::Workload;
+
 /// Upper bound on one decoded article; real articles are around 1 MiB.
 pub const MAX_DECODED_LEN: usize = 32 * 1024 * 1024;
+/// Shrink a finished decode buffer before handoff whenever unused capacity reaches this
+/// threshold (16x larger than `DECODE_SLACK`, so normal articles never reallocate), ensuring
+/// mis-announced or dynamically grown buffers do not pin megabytes of slack in readers,
+/// memory cache, or disk write-behind queues.
+const SHRINK_SLACK_BYTES: usize = 64 * 1024;
 
+/// Decode buffers of stream and queue requests.
 static DECODING_ARTICLE_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Decode buffers of routine health checks, kept apart so they do not count as
+/// foreground work.
+static DECODING_HEALTH_ARTICLE_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// Backing heap bytes currently held by in-flight yEnc decode buffers before completion.
 #[must_use]
 pub fn decoding_article_bytes() -> u64 {
+    DECODING_ARTICLE_BYTES
+        .load(Ordering::Relaxed)
+        .saturating_add(DECODING_HEALTH_ARTICLE_BYTES.load(Ordering::Relaxed))
+}
+
+/// [`decoding_article_bytes`] without routine health check requests.
+#[must_use]
+pub fn decoding_foreground_article_bytes() -> u64 {
     DECODING_ARTICLE_BYTES.load(Ordering::Relaxed)
+}
+
+const fn decoding_counter(workload: Workload) -> &'static AtomicU64 {
+    match workload {
+        Workload::Health => &DECODING_HEALTH_ARTICLE_BYTES,
+        Workload::Stream | Workload::Queue => &DECODING_ARTICLE_BYTES,
+    }
 }
 
 /// In-flight decode buffer whose heap capacity is tracked in `decoding` until dropped or
@@ -36,8 +62,8 @@ impl Default for DecodingBuffer {
 }
 
 impl DecodingBuffer {
-    pub(crate) fn with_capacity(capacity: usize) -> Self {
-        Self::with_counter(capacity, &DECODING_ARTICLE_BYTES)
+    pub(crate) fn with_capacity(capacity: usize, workload: Workload) -> Self {
+        Self::with_counter(capacity, decoding_counter(workload))
     }
 
     fn with_counter(capacity: usize, decoding: &'static AtomicU64) -> Self {
@@ -88,11 +114,18 @@ impl DecodingBuffer {
     }
 
     /// Releases the in-flight count and returns the backing buffer as a standard [`Bytes`].
+    ///
+    /// Shrinks over-allocated buffers with at least [`SHRINK_SLACK_BYTES`] of unused capacity
+    /// so short or mis-announced bodies do not pin excess backing heap in readers, memory
+    /// cache, or disk write-behind queues.
     pub(crate) fn take_bytes(&mut self) -> Bytes {
-        let data = std::mem::take(&mut self.data);
+        let mut data = std::mem::take(&mut self.data);
         let tracked = std::mem::replace(&mut self.tracked, 0);
         if tracked != 0 {
             self.decoding.fetch_sub(tracked, Ordering::Relaxed);
+        }
+        if data.capacity().saturating_sub(data.len()) >= SHRINK_SLACK_BYTES {
+            data.shrink_to_fit();
         }
         Bytes::from(data)
     }
@@ -289,6 +322,50 @@ pub fn crc_field(line: &[u8], key: &[u8]) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn health_decodes_are_not_foreground_decodes() {
+        assert!(std::ptr::eq(
+            decoding_counter(Workload::Health),
+            &raw const DECODING_HEALTH_ARTICLE_BYTES
+        ));
+        for workload in [Workload::Stream, Workload::Queue] {
+            assert!(std::ptr::eq(
+                decoding_counter(workload),
+                &raw const DECODING_ARTICLE_BYTES
+            ));
+        }
+    }
+
+    #[test]
+    fn decoding_buffer_shrinks_oversized_slack_only() {
+        static DECODING: AtomicU64 = AtomicU64::new(0);
+        const LEN: usize = 4096;
+
+        let take = |capacity: usize, len: usize| {
+            let mut buffer = DecodingBuffer::with_counter(capacity, &DECODING);
+            buffer.with(|v| v.resize(len, 7));
+            buffer.take_bytes()
+        };
+
+        // Exactly one byte under the threshold keeps the allocation.
+        let kept = take(LEN + SHRINK_SLACK_BYTES - 1, LEN);
+        assert_eq!(
+            kept.try_into_mut().unwrap().capacity(),
+            LEN + SHRINK_SLACK_BYTES - 1
+        );
+        // At and above the threshold the buffer shrinks before the handoff.
+        for slack in [SHRINK_SLACK_BYTES, SHRINK_SLACK_BYTES + 1] {
+            let bytes = take(LEN + slack, LEN);
+            assert_eq!(DECODING.load(Ordering::Relaxed), 0, "counter released");
+            assert_eq!(bytes.len(), LEN);
+            assert!(bytes.iter().all(|&b| b == 7), "payload untouched");
+            assert!(bytes.is_unique(), "handoff stays unique");
+            let capacity = bytes.try_into_mut().unwrap().capacity();
+            assert!(capacity >= LEN);
+            assert!(capacity < LEN + slack, "slack {slack}: expected a shrink");
+        }
+    }
 
     #[test]
     fn a_run_expects_exact_articles_except_the_end_of_untrusted_data() {

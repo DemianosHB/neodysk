@@ -337,6 +337,7 @@ pub async fn serve(
     let settings = store.settings().clone();
     infinidysk_core::enable_experiments(&settings.experiments);
     let tuning = effective_tuning(&settings.performance, &default_cache_dir);
+    crate::metrics::warn_memory_budget(&settings.performance);
 
     let quotas = Arc::new(
         Quotas::load(db.clone())
@@ -1359,6 +1360,7 @@ impl Live {
         self.handoff.configure(settings);
         add_categories(&self.dav.queue, settings).await;
         let tuning = effective_tuning(&settings.performance, &self.default_cache_dir);
+        crate::metrics::warn_memory_budget(&settings.performance);
         self.dav
             .vfs
             .set_read_ahead(u64::from(tuning.read_ahead_mb) * MB);

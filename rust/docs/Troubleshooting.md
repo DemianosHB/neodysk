@@ -67,6 +67,20 @@ A virtual subtitle file (`.de.srt` next to an MKV) is extracted from the video: 
 
 The scheduled health checks fix them over time (**Repair via Arr** before PAR2). To check the whole library at once — after a 1.x import, a provider change or a long offline period — use **Scan library** on the Health page; it shows progress and can be stopped. A file that hit the replacement limit (3 automatic replacements of the same episode, movie, album or book per Arr in 14 days) is kept and moves to Needs action on the Health page (the list shows the count, pages through all files and updates live) — **Repair via Arr** there allows one more attempt past the limit.
 
+## Memory
+
+### The log warns that the memory settings exceed the limit
+
+At startup and on every settings save neodysk compares read-ahead memory, the memory cache and the metadata cache, plus a 256 MB baseline, against 85 % of the memory limit it detects: the tightest cgroup v2 `memory.max` above its own cgroup, otherwise the host's memory. The warning names the estimate, the limit and the preset that would fit (see [Configuration](Configuration#memory-budget)). Nothing changes by itself — lower **Read-ahead memory, all files** or the memory cache, or give the container more memory. Without cgroup v2 the detected limit is the host's memory, so a container cap set on a cgroup v1 host is not seen.
+
+### The container is OOM-killed
+
+An OOM kill means the kernel found nothing left to reclaim, so less configured memory helps more than a bigger cache: start with the warning above and remember that every connection's pipeline holds several articles in flight. While neodysk runs it also warns, at most once every ten minutes, when anonymous memory inside its cgroup passes 85 % of the limit — that warning means the pressure is real right now, not just configured. neodysk returns unused memory after idle time, but it never evicts the segment cache or the metadata cache under pressure — those only follow their own size limits.
+
+### Memory stays high after playback stops
+
+Expected up to a point: the allocator keeps freed pages for reuse. Once the process has been idle for two minutes and that overhead exceeds 64 MB, it hands the unused heap pages back to the OS, at most once every ten minutes; the log shows each trim with the observed drop in MB, the support pack carries the history. A trim that the kernel refuses is retried later, not forced.
+
 ## Upgrades
 
 Back up the config directory (`/config`, including `repairs/`) before upgrading. Moving from 1.x is a breaking change — see [Upgrade from 1.x](Upgrade-from-1x).

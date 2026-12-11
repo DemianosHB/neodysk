@@ -24,6 +24,7 @@ use bytes::Bytes;
 
 pub use article::{
     Body, Expect, MAX_DECODED_LEN, PLACEMENT_QUORUM, Placement, decoding_article_bytes,
+    decoding_foreground_article_bytes,
 };
 pub use bandwidth::Bandwidth;
 pub use client::{BodySink, Client, Lease, Provider, RepairKey, RepairLookup};

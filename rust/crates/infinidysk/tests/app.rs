@@ -724,11 +724,12 @@ async fn serves_every_api_on_one_port_and_applies_settings_live() {
     assert_eq!(code, "HTTP/1.1 200 OK");
     let mut view = serde_json::from_str::<Value>(&body).unwrap();
     assert!(
-        view["experiments"]
+        !view["experiments"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["name"] == "idle-memory-trim")
+            .any(|entry| entry["name"] == "idle-memory-trim"),
+        "the retired idle-trim experiment is gone"
     );
     let mut settings = view["settings"].take();
     assert_eq!(settings["webdav"]["password"], "********");
@@ -780,7 +781,7 @@ async fn serves_every_api_on_one_port_and_applies_settings_live() {
     };
     let mut remote = settings.clone();
     let mut trim = settings.clone();
-    trim["experiments"] = json!(["idle-memory-trim"]);
+    trim["experiments"] = json!(["par2-repair"]);
     assert_eq!(restart_required(&trim).await, true);
     assert_eq!(restart_required(&settings).await, false);
     remote["rclone_rc"] = json!({ "enabled": false, "url": format!("http://{rc}/") });

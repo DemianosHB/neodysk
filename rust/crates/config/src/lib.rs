@@ -493,14 +493,7 @@ pub struct Experiment {
     pub description: &'static str,
 }
 
-pub const IDLE_MEMORY_TRIM: &str = "idle-memory-trim";
-
-pub const EXPERIMENTS: [Experiment; 4] = [
-    Experiment {
-        name: IDLE_MEMORY_TRIM,
-        title: "Release unused memory when idle",
-        description: "On Linux, return unused memory to the OS after two minutes without playback or other work. The log shows the observed drop in process memory in MB. Keeps the segment cache. The next playback may take slightly longer to start.",
-    },
+pub const EXPERIMENTS: [Experiment; 3] = [
     Experiment {
         name: "par2-repair",
         title: "Repair original articles with PAR2",
@@ -1473,6 +1466,16 @@ pub struct Tuning {
 
 impl Preset {
     pub const ALL: [Self; 3] = [Self::Balanced, Self::MaxPlayback, Self::LowResources];
+
+    /// Stable name for logs and the memory-budget warning.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::MaxPlayback => "max_playback",
+            Self::LowResources => "low_resources",
+        }
+    }
 
     #[must_use]
     pub fn tuning(self) -> Tuning {

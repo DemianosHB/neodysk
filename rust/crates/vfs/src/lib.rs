@@ -27,7 +27,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Instant;
 
-use infinidysk_core::{BlobId, FileMeta, ItemId, ItemKind, blob};
+use infinidysk_core::{
+    BlobId, FileMeta, FilePart, ItemId, ItemKind, Par2Proof, Segment, Segments, Slice, blob,
+};
 use infinidysk_db::{Db, HealthState, Item, QueueEntry, now_ms};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Budget, Cache, Fault, Gaps, GeometryCache, Report};
@@ -364,13 +366,14 @@ pub enum Removal {
     Busy,
 }
 
-/// Default decoded-metadata cache: about 570k segments; `performance.meta_cache_mb`
-/// overrides it.
+/// Default decoded-metadata cache; `performance.meta_cache_mb` overrides it per preset.
 const META_CACHE_BYTES: u64 = 64_000_000;
 /// Default healed-geometry cache TTL; `play.geometry-cache-ttl-seconds` overrides it.
 const DEFAULT_GEOMETRY_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
-/// Rough decoded size of one segment: its message id and fields.
-const SEGMENT_BYTES: u64 = 112;
+/// Fixed overhead per cached `FileMeta` entry (`Arc`, struct headers, cache node).
+const META_BASE_BYTES: u64 = 256;
+/// Allocator header and alignment overhead per non-empty heap-allocated string or vector.
+const HEAP_ALLOC_OVERHEAD: u64 = 16;
 
 /// One shard: each shard caps its entries at its share of the capacity, and one large
 /// file's metadata is several MB. Opens are too rare to contend on it.
@@ -402,9 +405,84 @@ struct BySegments;
 
 impl quick_cache::Weighter<(BlobId, u64), (i64, Arc<FileMeta>)> for BySegments {
     fn weight(&self, _: &(BlobId, u64), (_, meta): &(i64, Arc<FileMeta>)) -> u64 {
-        let segments: usize = meta.segment_lists().iter().map(|s| s.items.len()).sum();
-        (segments as u64 + 1) * SEGMENT_BYTES
+        meta_weight(meta)
     }
+}
+
+/// Deterministic heap-byte estimate for a decoded [`FileMeta`].
+fn meta_weight(meta: &FileMeta) -> u64 {
+    let body = match meta {
+        FileMeta::Nzb(f) => {
+            segments_weight(&f.segments).saturating_add(proof_weight(f.proof.as_ref()))
+        }
+        FileMeta::Multipart(f) => parts_weight(&f.parts),
+        FileMeta::Archive(f) => parts_weight(&f.parts),
+        FileMeta::Sliced(f) => {
+            let slices = (f.slices.len() as u64).saturating_mul(size_of::<Slice>() as u64);
+            let parts = f
+                .slices
+                .iter()
+                .fold(0_u64, |acc, s| acc.saturating_add(parts_weight(&s.parts)));
+            slices.saturating_add(parts)
+        }
+    };
+    META_BASE_BYTES.saturating_add(body)
+}
+
+fn parts_weight(parts: &[FilePart]) -> u64 {
+    let base = (parts.len() as u64).saturating_mul(size_of::<FilePart>() as u64);
+    parts.iter().fold(base, |acc, part| {
+        acc.saturating_add(segments_weight(&part.segments))
+            .saturating_add(proof_weight(part.proof.as_ref()))
+    })
+}
+
+fn segments_weight(segments: &Segments) -> u64 {
+    let items_base = (segments.items.len() as u64).saturating_mul(size_of::<Segment>() as u64);
+    let damage = (segments
+        .missing
+        .len()
+        .saturating_add(segments.corrupt.len()) as u64)
+        .saturating_mul(size_of::<u32>() as u64);
+    segments
+        .items
+        .iter()
+        .fold(items_base.saturating_add(damage), |acc, seg| {
+            let id = string_weight(&seg.id);
+            let fallbacks = if seg.fallbacks.is_empty() {
+                0
+            } else {
+                let vec_bytes = (seg.fallbacks.len() as u64)
+                    .saturating_mul(size_of::<String>() as u64)
+                    .saturating_add(HEAP_ALLOC_OVERHEAD);
+                seg.fallbacks
+                    .iter()
+                    .fold(vec_bytes, |sum, fb| sum.saturating_add(string_weight(fb)))
+            };
+            acc.saturating_add(id).saturating_add(fallbacks)
+        })
+}
+
+fn string_weight(s: &str) -> u64 {
+    if s.is_empty() {
+        0
+    } else {
+        (s.len() as u64).saturating_add(HEAP_ALLOC_OVERHEAD)
+    }
+}
+
+fn proof_weight(proof: Option<&Par2Proof>) -> u64 {
+    let Some(p) = proof else {
+        return 0;
+    };
+    let md5 = (p.slice_md5.len() as u64).saturating_mul(size_of::<[u8; 16]>() as u64);
+    let crc = (p.slice_crc32.len() as u64).saturating_mul(size_of::<u32>() as u64);
+    let vec_overhead = if p.slice_md5.is_empty() && p.slice_crc32.is_empty() {
+        0
+    } else {
+        HEAP_ALLOC_OVERHEAD * 2
+    };
+    md5.saturating_add(crc).saturating_add(vec_overhead)
 }
 
 /// Decoded file-metadata cache occupancy.
@@ -1732,6 +1810,66 @@ fn is_at_or_below(path: &str, dir: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meta_weight_accounts_for_message_ids_fallbacks_and_par2_hashes() {
+        use infinidysk_core::NzbFile;
+
+        let plain = FileMeta::Nzb(NzbFile {
+            segments: Segments {
+                items: vec![Segment {
+                    id: "part1@example.test".to_owned(),
+                    size: 750_000,
+                    fallbacks: Vec::new(),
+                }],
+                sizes_trusted: true,
+                missing: Vec::new(),
+                corrupt: Vec::new(),
+            },
+            proof: None,
+        });
+        let with_extras = FileMeta::Nzb(NzbFile {
+            segments: Segments {
+                items: vec![Segment {
+                    id: "part1@example.test".to_owned(),
+                    size: 750_000,
+                    fallbacks: vec![
+                        "fallback1@example.test".to_owned(),
+                        "fallback2@example.test".to_owned(),
+                    ],
+                }],
+                sizes_trusted: true,
+                missing: vec![0],
+                corrupt: Vec::new(),
+            },
+            proof: Some(Par2Proof {
+                set_id: None,
+                file_length: 750_000,
+                slice_size: 750,
+                slice_md5: vec![[0_u8; 16]; 1000],
+                slice_crc32: vec![0_u32; 1000],
+                file_id: [0_u8; 16],
+                file_md5: [0_u8; 16],
+                md5_16k: [0_u8; 16],
+            }),
+        });
+
+        let w_plain = meta_weight(&plain);
+        let w_extras = meta_weight(&with_extras);
+        assert!(w_plain > META_BASE_BYTES);
+        // 1000 PAR2 slices alone add 20,000 bytes, plus fallbacks and the damage array.
+        assert!(
+            w_extras >= w_plain + 20_000,
+            "expected PAR2 + fallbacks to add >= 20 KB: plain={w_plain}, extras={w_extras}"
+        );
+
+        // A cache that fits the plain entry drops the heavier one instead of overshooting.
+        let cache = metas(w_plain + 64);
+        cache.insert((BlobId(Uuid::from_u128(1)), 0), (1, Arc::new(plain)));
+        assert_eq!(cache.weight(), w_plain);
+        cache.insert((BlobId(Uuid::from_u128(2)), 0), (1, Arc::new(with_extras)));
+        assert!(cache.weight() <= w_plain + 64);
+    }
 
     #[test]
     fn id_ranges_cover_exactly_the_prefix() {
