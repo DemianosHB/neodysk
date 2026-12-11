@@ -999,6 +999,36 @@ impl Metrics {
         self.store.get()
     }
 
+    /// Bytes each provider fetched per UTC day since `since_ms`, oldest first: the
+    /// provider key, the day's start in Unix milliseconds and the bytes. Empty while the
+    /// history is off, which the SAB API reports as no traffic rather than as zeroes it
+    /// made up.
+    pub async fn provider_days(
+        &self,
+        since_ms: i64,
+    ) -> Result<Vec<(String, i64, u64)>, infinidysk_db::Error> {
+        let Some(store) = self.store.get() else {
+            return Ok(Vec::new());
+        };
+        let rows = store.series(Grain::Hour, since_ms, DAY_MS).await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(day, key, bytes)| match provider_field(&key) {
+                Some((provider, Field::Bytes(_))) => Some((provider.to_owned(), day, bytes)),
+                _ => None,
+            })
+            .collect())
+    }
+
+    /// Bytes per second each provider delivered at the last 2 s sample, by provider key.
+    pub fn provider_rates(&self) -> HashMap<String, u64> {
+        self.live()
+            .providers
+            .iter()
+            .map(|p| (p.key.clone(), p.bps))
+            .collect()
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<Arc<LiveView>> {
         self.live.subscribe()
     }

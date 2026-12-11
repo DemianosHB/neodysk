@@ -3,7 +3,7 @@
 //! Parameters come from the query string, then the form body; empty values count as absent.
 //! Every response is JSON, whatever `output` asks for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
@@ -13,20 +13,24 @@ use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Query, Request, St
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
+use infinidysk_core::trace::Outcome;
 use infinidysk_core::{JobId, name::fold};
 use infinidysk_db::{HistoryEntry, HistoryQuery, JobStatus, QueueEntry, now_ms};
+use infinidysk_nntp::{Client, ProviderStats, WorkloadStats};
 use infinidysk_profiles::SearchService;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_queue::import::Snapshot;
 use infinidysk_queue::{Queue, Submission, service};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::arr::{Probe, Probes};
 use crate::config::{ConfigStore, ImportStrategy, Sab as SabSettings, Settings};
 use crate::fetch::{Fetcher, Policy};
+use crate::metrics::Metrics;
+use crate::notifications::Notifier;
 
 /// The SABnzbd version we answer as. `assets/api-docs/sab.json` states it too.
 pub(crate) const VERSION: &str = "4.5.1";
@@ -34,9 +38,12 @@ pub(crate) const MAX_NZB: usize = infinidysk_queue::nzb::MAX_UPLOAD;
 const MAX_NAME: usize = 255;
 const HISTORY_CAP: usize = 10_000;
 const AUTH_WARN_EVERY_MS: i64 = 5 * 60 * 1000;
+const DAY_MS: i64 = 86_400_000;
+/// UTC days of per-provider traffic the `server_stats` answer reports, today included.
+const STATS_DAYS: i64 = 30;
 /// The modes answered, besides `config`, which is answered only with `name=speedlimit`.
 /// `assets/api-docs/sab.json` documents each one.
-pub(crate) const MODES: [&str; 12] = [
+pub(crate) const MODES: [&str; 14] = [
     "version",
     "get_config",
     "get_cats",
@@ -49,6 +56,8 @@ pub(crate) const MODES: [&str; 12] = [
     "retry",
     "pause",
     "resume",
+    "server_stats",
+    "warnings",
 ];
 const FOLDER_GONE: &str = "Download folder no longer exists.";
 
@@ -60,20 +69,45 @@ pub struct Sab {
     pub search: Arc<SearchService>,
     /// Arr discovery probes our SAB calls answer.
     pub probes: Arc<Probes>,
+    /// Provider counters behind `server_stats` and the per-server part of `status`.
+    client: Arc<Client>,
+    /// Provider traffic per UTC day and the current rate; none without the history.
+    metrics: Option<Arc<Metrics>>,
+    /// The recent events `warnings` reports, newest first.
+    warnings: Arc<Notifier>,
     fetcher: Fetcher,
     last_auth_warning: AtomicI64,
 }
 
+/// What the SAB API answers from.
+pub struct Parts {
+    pub queue: Arc<Queue>,
+    pub config: Arc<RwLock<ConfigStore>>,
+    pub search: Arc<SearchService>,
+    pub client: Arc<Client>,
+    /// The metrics history. Without it `server_stats` reports the counters it has and no
+    /// traffic for the windows, never made-up numbers.
+    pub metrics: Option<Arc<Metrics>>,
+    pub warnings: Arc<Notifier>,
+}
+
 impl Sab {
-    pub fn new(
-        queue: Arc<Queue>,
-        config: Arc<RwLock<ConfigStore>>,
-        search: Arc<SearchService>,
-    ) -> Result<Self, reqwest::Error> {
+    pub fn new(parts: Parts) -> Result<Self, reqwest::Error> {
+        let Parts {
+            queue,
+            config,
+            search,
+            client,
+            metrics,
+            warnings,
+        } = parts;
         Ok(Self {
             queue,
             config,
             search,
+            client,
+            metrics,
+            warnings,
             probes: Arc::default(),
             fetcher: Fetcher::new()?,
             last_auth_warning: AtomicI64::new(i64::MIN),
@@ -322,7 +356,15 @@ async fn handle(state: &Sab, req: Request) -> Result<Value, Fail> {
             "paused": state.queue.is_paused(),
             "speedlimit": "0",
             "speedlimit_abs": "0",
+            "servers": servers(state).await,
         }})),
+        ("server_stats", _) => server_stats(state).await,
+        ("warnings", name) => {
+            if name == "clear" {
+                state.warnings.clear_recent();
+            }
+            Ok(warnings(state))
+        }
         ("addfile", _) => add_file(state, &ctx, p).await,
         ("addurl", _) => add_url(state, &ctx, &p, unread_client).await,
         ("pause" | "resume", _) => {
@@ -410,6 +452,298 @@ fn get_config(ctx: &Ctx) -> Value {
         "categories": categories,
         "servers": [],
     }})
+}
+
+const UNITS: [&str; 5] = ["", "K", "M", "G", "T"];
+
+/// Bytes in SABnzbd's `to_units` notation: steps of 1024, no decimal under `M`.
+fn sab_units(bytes: u64) -> String {
+    if bytes < 1024 {
+        return bytes.to_string();
+    }
+    #[allow(clippy::cast_precision_loss)] // Display only; a rate never needs 53 bits.
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let mut decimals = usize::from(unit > 1);
+    let mut rounded = round(value, decimals);
+    // Rounding can carry into the next unit, which then shows one decimal.
+    if rounded >= 1024.0 && unit < UNITS.len() - 1 {
+        unit += 1;
+        decimals = usize::from(unit > 1);
+        rounded = round(rounded / 1024.0, decimals);
+    }
+    format!("{rounded:.decimals$} {}", UNITS[unit])
+}
+
+/// `value` to `decimals` places, so a value rounded up to the next unit is visible.
+fn round(value: f64, decimals: usize) -> f64 {
+    let scale = 10f64.powi(i32::try_from(decimals).unwrap_or(0));
+    (value * scale).round() / scale
+}
+
+/// A UTC day start as `YYYY-MM-DD`, the key `daily` uses.
+fn utc_date(day_ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(day_ms)
+        .map_or_default(|at| at.strftime("%Y-%m-%d").to_string())
+}
+
+/// One provider's numbers in the `server_stats` answer.
+struct ServerStats {
+    day: u64,
+    week: u64,
+    month: u64,
+    /// Since the process started; the windows above come from the metrics history.
+    total: u64,
+    /// Bytes per UTC day start, Unix milliseconds.
+    daily: BTreeMap<i64, u64>,
+    articles_tried: u64,
+    articles_success: u64,
+    /// Requests that ended in a failure the provider owns. A cancelled request is not one:
+    /// its reply was drained and never failed.
+    articles_failed: u64,
+}
+
+impl ServerStats {
+    /// `workloads` are the provider's counters since start, none when it never ran one.
+    fn of(workloads: Option<&[WorkloadStats]>, days: &BTreeMap<i64, u64>, today: i64) -> Self {
+        let since = |first: i64| days.range(first..).map(|(_, bytes)| *bytes).sum();
+        let workloads = workloads.unwrap_or(&[]);
+        let summed = |field: fn(&WorkloadStats) -> u64| workloads.iter().map(field).sum();
+        let failed = |workload: &WorkloadStats| -> u64 {
+            workload
+                .attempts
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| {
+                    !matches!(Outcome::ALL[*at], Outcome::Retrieved | Outcome::Cancelled)
+                })
+                .map(|(_, count)| *count)
+                .sum()
+        };
+        Self {
+            day: days.get(&today).copied().unwrap_or(0),
+            week: since(today - 6 * DAY_MS),
+            month: days.values().sum(),
+            total: summed(|w| w.bytes),
+            daily: days.clone(),
+            articles_tried: summed(|w| w.attempts.iter().sum()),
+            articles_success: summed(|w| w.attempts[Outcome::Retrieved.index()]),
+            articles_failed: summed(failed),
+        }
+    }
+
+    fn json(&self) -> Value {
+        let daily: Map<String, Value> = self
+            .daily
+            .iter()
+            .map(|(day, bytes)| (utc_date(*day), json!(bytes)))
+            .collect();
+        json!({
+            "day": self.day,
+            "week": self.week,
+            "month": self.month,
+            "total": self.total,
+            "daily": daily,
+            "articles_tried": self.articles_tried,
+            "articles_success": self.articles_success,
+            // SABnzbd 4 answers `articles_failed` where its own reference lists
+            // `articles_success`, so both go out and either client finds its field.
+            "articles_failed": self.articles_failed,
+        })
+    }
+}
+
+/// Per provider the bytes of each UTC day in `rows`, dropping days outside the window.
+fn days_by_provider(
+    rows: Vec<(String, i64, u64)>,
+    since: i64,
+    today: i64,
+) -> HashMap<String, BTreeMap<i64, u64>> {
+    let mut days: HashMap<String, BTreeMap<i64, u64>> = HashMap::new();
+    for (provider, day, bytes) in rows {
+        if (since..=today).contains(&day) {
+            *days.entry(provider).or_default().entry(day).or_default() += bytes;
+        }
+    }
+    days
+}
+
+/// One entry of `Settings.providers` with whatever the running pools know about it.
+struct Configured {
+    /// The settings id, as a string; the key the client and the history use.
+    key: String,
+    /// The display name, or the hostname when none is set.
+    name: String,
+    enabled: bool,
+    priority: u32,
+    tls: bool,
+    max_connections: usize,
+    /// The provider's live counters; none while it is disabled.
+    live: Option<ProviderStats>,
+    /// The counters it collected while no pool ran for it, so a disabled provider keeps what
+    /// it already downloaded instead of falling back to zero.
+    stored: Option<Vec<WorkloadStats>>,
+}
+
+/// Every configured provider, enabled or not: SABnzbd lists disabled servers too, with
+/// `serveractive` false, and the history still knows their past traffic.
+async fn configured(state: &Sab) -> Vec<Configured> {
+    let mut live: HashMap<String, ProviderStats> = state
+        .client
+        .stats()
+        .into_iter()
+        .map(|provider| (provider.key.clone(), provider))
+        .collect();
+    state
+        .config
+        .read()
+        .await
+        .settings()
+        .providers
+        .iter()
+        .map(|provider| {
+            let key = provider.id.to_string();
+            let now = live.remove(&key);
+            let stored = if now.is_some() {
+                None
+            } else {
+                state.client.stored_stats(&key)
+            };
+            Configured {
+                name: if provider.name.is_empty() {
+                    provider.hostname.clone()
+                } else {
+                    provider.name.clone()
+                },
+                enabled: provider.enabled,
+                priority: provider.priority,
+                tls: provider.tls,
+                max_connections: usize::from(provider.max_connections),
+                live: now,
+                stored,
+                key,
+            }
+        })
+        .collect()
+}
+
+/// A key for the `servers` maps. SABnzbd keys a server by its name, but two providers may
+/// share one, so a repeated name carries the provider's id to keep both entries.
+fn unique_name(taken: &mut HashSet<String>, name: &str, key: &str) -> String {
+    if taken.insert(name.to_owned()) {
+        return name.to_owned();
+    }
+    let mut candidate = format!("{name} ({})", key.get(..8).unwrap_or(key));
+    let mut count = 2;
+    loop {
+        if taken.insert(candidate.clone()) {
+            return candidate;
+        }
+        candidate = format!("{name} ({count})");
+        count += 1;
+    }
+}
+
+/// SABnzbd's `server_stats`: per provider the bytes downloaded today, this week, in the
+/// last 30 days and since start, the days behind those windows, and the article counts.
+async fn server_stats(state: &Sab) -> Result<Value, Fail> {
+    let now = now_ms();
+    let today = now - now.rem_euclid(DAY_MS);
+    let since = today - (STATS_DAYS - 1) * DAY_MS;
+    let days = match &state.metrics {
+        Some(metrics) => days_by_provider(metrics.provider_days(since).await?, since, today),
+        None => HashMap::new(),
+    };
+    let none = BTreeMap::new();
+    let mut taken = HashSet::new();
+    let mut servers = Map::new();
+    let (mut day, mut week, mut month, mut total) = (0_u64, 0_u64, 0_u64, 0_u64);
+    for provider in configured(state).await {
+        let workloads = provider
+            .live
+            .as_ref()
+            .map(|live| live.workloads.as_slice())
+            .or(provider.stored.as_deref());
+        let stats = ServerStats::of(workloads, days.get(&provider.key).unwrap_or(&none), today);
+        day += stats.day;
+        week += stats.week;
+        month += stats.month;
+        total += stats.total;
+        let name = unique_name(&mut taken, &provider.name, &provider.key);
+        servers.insert(name, stats.json());
+    }
+    Ok(json!({
+        "day": day,
+        "week": week,
+        "month": month,
+        "total": total,
+        "servers": servers,
+    }))
+}
+
+/// The connection counts `servers` reports: SABnzbd counts every open connection as active,
+/// whether a request is on it or not, and the provider's configured limit as its total.
+fn connection_counts(live: Option<&ProviderStats>, max_connections: usize) -> (usize, usize) {
+    live.map_or((0, max_connections), |provider| {
+        (provider.live, provider.max_connections)
+    })
+}
+
+/// The `servers` array of SABnzbd's `status`: every configured provider with its
+/// connections, its current rate and why it last failed.
+async fn servers(state: &Sab) -> Vec<Value> {
+    let rates = state
+        .metrics
+        .as_ref()
+        .map_or_else(HashMap::new, |metrics| metrics.provider_rates());
+    configured(state)
+        .await
+        .into_iter()
+        .map(|provider| {
+            let live = provider.live.as_ref();
+            let (active, total) = connection_counts(live, provider.max_connections);
+            json!({
+                "servername": provider.name,
+                "serveractive": provider.enabled,
+                "serveractiveconn": active,
+                "servertotalconn": total,
+                "serverconnections": [],
+                "serverssl": provider.tls,
+                "serversslinfo": null,
+                "serveripaddress": null,
+                "servercanonname": null,
+                "serverwarning": live.and_then(|provider| provider.paused.as_ref())
+                    .map(|paused| paused.reason.to_string()),
+                "servererror": live.and_then(|provider| provider.connect_error.as_deref())
+                    .unwrap_or_default(),
+                "serverpriority": provider.priority,
+                "serveroptional": 0,
+                "serverbps": sab_units(rates.get(&provider.key).copied().unwrap_or(0)),
+            })
+        })
+        .collect()
+}
+
+/// SABnzbd's `warnings`: the newest health, repair, import and provider events, newest
+/// first, as `text`, `type` and the Unix second they happened.
+fn warnings(state: &Sab) -> Value {
+    let warnings: Vec<Value> = state
+        .warnings
+        .recent()
+        .into_iter()
+        .map(|event| {
+            json!({
+                "text": event.message,
+                "type": event.kind.severity(),
+                "time": event.timestamp_ms / 1000,
+            })
+        })
+        .collect();
+    json!({ "warnings": warnings })
 }
 
 /// The NZB's own meta `name` entry, when neither the request nor the served file named
@@ -1005,6 +1339,7 @@ async fn retry_one(state: &Sab, id: JobId) -> Result<JobId, Fail> {
 mod tests {
     use super::*;
     use infinidysk_core::BlobId;
+    use infinidysk_nntp::Workload;
 
     fn entry(name: &str, size: u64, created_at: i64) -> QueueEntry {
         QueueEntry {
@@ -1072,5 +1407,160 @@ mod tests {
         settings.imports.umask = Some("002".to_owned());
         let ctx = Ctx::new(&settings);
         assert_eq!(get_config(&ctx)["config"]["misc"]["permissions"], "664");
+    }
+
+    /// One provider that fetched `bytes` and had `retrieved` of `tried` articles hit.
+    fn provider(key: &str, bytes: u64, retrieved: u64, missing: u64) -> ProviderStats {
+        let mut attempts = [0_u64; Outcome::ALL.len()];
+        attempts[Outcome::Retrieved.index()] = retrieved;
+        attempts[Outcome::NotFound.index()] = missing;
+        let mut workloads = std::array::from_fn(|_| WorkloadStats::default());
+        workloads[Workload::Stream as usize] = WorkloadStats {
+            attempts,
+            bytes,
+            ..WorkloadStats::default()
+        };
+        ProviderStats {
+            id: 0,
+            key: key.to_owned(),
+            name: key.to_owned(),
+            priority: 0,
+            live: 2,
+            busy: 1,
+            active: 1,
+            max_connections: 8,
+            pipeline_depth: 1,
+            connections: Vec::new(),
+            connecting: 0,
+            connect_failures: 0,
+            trips: 0,
+            open_for: None,
+            connected: true,
+            connect_error: None,
+            paused: None,
+            workloads,
+        }
+    }
+
+    #[test]
+    fn server_stats_fills_every_field_the_reference_documents() {
+        let today = 20_000 * DAY_MS;
+        let days = days_by_provider(
+            vec![
+                ("p1".to_owned(), today, 200),
+                // Two rows for one day add up.
+                ("p1".to_owned(), today, 50),
+                ("p1".to_owned(), today - DAY_MS, 100),
+                ("p1".to_owned(), today - 10 * DAY_MS, 400),
+                // Outside the 30-day window, and another provider.
+                ("p1".to_owned(), today - 31 * DAY_MS, 800),
+                ("p2".to_owned(), today, 1_000),
+            ],
+            today - (STATS_DAYS - 1) * DAY_MS,
+            today,
+        );
+        let live = provider("p1", 5_000, 90, 10);
+        let stats = ServerStats::of(Some(&live.workloads), &days["p1"], today);
+        assert_eq!(
+            (stats.day, stats.week, stats.month, stats.total),
+            (250, 350, 750, 5_000)
+        );
+        let body = stats.json();
+        assert_eq!(body["day"], 250);
+        assert_eq!(body["week"], 350);
+        assert_eq!(body["month"], 750);
+        assert_eq!(body["total"], 5_000);
+        assert_eq!(body["daily"].as_object().unwrap().len(), 3);
+        assert_eq!(utc_date(today), "2024-10-04");
+        assert_eq!(body["daily"]["2024-10-04"], 250);
+        assert_eq!(body["articles_tried"], 100);
+        assert_eq!(body["articles_success"], 90);
+        assert_eq!(body["articles_failed"], 10);
+    }
+
+    #[test]
+    fn server_stats_without_history_reports_no_window_traffic() {
+        let today = 20_000 * DAY_MS;
+        let live = provider("p1", 700, 7, 0);
+        let stats = ServerStats::of(Some(&live.workloads), &BTreeMap::new(), today);
+        // A provider no counter exists for reports nothing at all.
+        let off = ServerStats::of(None, &BTreeMap::new(), today);
+        assert_eq!((off.total, off.articles_tried), (0, 0));
+        assert_eq!(
+            (stats.day, stats.week, stats.month, stats.total),
+            (0, 0, 0, 700)
+        );
+        let body = stats.json();
+        assert!(body["daily"].as_object().unwrap().is_empty());
+        assert_eq!(body["articles_failed"], 0);
+    }
+
+    #[test]
+    fn a_disabled_provider_keeps_the_counters_it_already_collected() {
+        let today = 20_000 * DAY_MS;
+        let live = provider("p1", 700, 7, 0);
+        // It runs no pool now, but the client still holds what it downloaded before.
+        let stored = ServerStats::of(Some(&live.workloads), &BTreeMap::new(), today);
+        assert_eq!(
+            (stored.total, stored.articles_tried, stored.articles_success),
+            (700, 7, 7)
+        );
+        assert_eq!(stored.json()["total"], 700);
+    }
+
+    #[test]
+    fn a_cancelled_request_is_not_an_article_failure() {
+        let today = 20_000 * DAY_MS;
+        let mut live = provider("p1", 0, 5, 2);
+        // The caller stopped waiting; the reply itself arrived.
+        live.workloads[Workload::Stream as usize].attempts[Outcome::Cancelled.index()] = 3;
+        let body = ServerStats::of(Some(&live.workloads), &BTreeMap::new(), today).json();
+        assert_eq!(body["articles_tried"], 10);
+        assert_eq!(body["articles_success"], 5);
+        // Only the two missing articles failed; the cancellations are not failures.
+        assert_eq!(body["articles_failed"], 2, "{body}");
+    }
+
+    #[test]
+    fn every_open_connection_counts_as_active() {
+        let live = provider("p1", 0, 0, 0);
+        // One of its two open connections is idle right now.
+        assert_eq!((live.live, live.active), (2, 1));
+        assert_eq!(connection_counts(Some(&live), live.max_connections), (2, 8));
+        // Without a pool the provider has no connections and keeps its limit.
+        assert_eq!(connection_counts(None, 3), (0, 3));
+    }
+
+    #[test]
+    fn a_repeated_provider_name_keeps_both_entries() {
+        let mut taken = HashSet::new();
+        assert_eq!(
+            unique_name(&mut taken, "news.example", "1234abcd-1"),
+            "news.example"
+        );
+        assert_eq!(
+            unique_name(&mut taken, "news.example", "5678ef90-2"),
+            "news.example (5678ef90)"
+        );
+        assert_eq!(
+            unique_name(&mut taken, "other.example", "0"),
+            "other.example"
+        );
+        // A repeated id falls back to a counter, so a third entry never collides.
+        assert_eq!(
+            unique_name(&mut taken, "news.example", "5678ef90-2"),
+            "news.example (2)"
+        );
+    }
+
+    #[test]
+    fn sab_units_matches_sabnzbd_notation() {
+        assert_eq!(sab_units(0), "0");
+        assert_eq!(sab_units(999), "999");
+        assert_eq!(sab_units(2 * 1024), "2 K");
+        // 1048575 would print as "1024 K"; SABnzbd moves it up a unit instead.
+        assert_eq!(sab_units(1_048_575), "1.0 M");
+        assert_eq!(sab_units(11 * 1024 * 1024), "11.0 M");
+        assert_eq!(sab_units(3 * 1024 * 1024 * 1024), "3.0 G");
     }
 }

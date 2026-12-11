@@ -433,3 +433,28 @@ async fn a_refused_write_is_reported_once_per_path_and_client() {
         payloads[2]["message"]
     );
 }
+
+/// The recent-event ring behind the SAB API's `warnings`: newest first, capped, clearable.
+#[tokio::test]
+async fn the_recent_events_ring_keeps_the_newest_and_clears() {
+    let notifier = notifier(Vec::new()).await;
+    assert!(notifier.recent().is_empty());
+    for i in 0..40 {
+        notifier.emit(
+            EventKind::HealthFailed,
+            format!("failure {i}"),
+            Some(i.to_string()),
+        );
+    }
+    let recent = notifier.recent();
+    assert_eq!(recent.len(), 32, "the ring is capped");
+    assert_eq!(recent[0].message, "failure 39", "newest first");
+    assert_eq!(recent[31].message, "failure 8", "oldest kept");
+    assert_eq!(recent[0].kind, EventKind::HealthFailed);
+    assert_eq!(recent[0].item.as_deref(), Some("39"));
+
+    notifier.clear_recent();
+    assert!(notifier.recent().is_empty());
+    notifier.emit(EventKind::HealthRepaired, "repaired", None);
+    assert_eq!(notifier.recent().len(), 1);
+}
