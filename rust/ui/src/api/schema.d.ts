@@ -3110,6 +3110,13 @@ export interface components {
              * @default false
              */
             strm_probe: boolean;
+            /**
+             * @description Permission bits neodysk's own writes leave out, as 3-4 octal digits (e.g. `"022"`),
+             *     applied to handoff files, the folders made for them and cached segments. Unset: the
+             *     process umask decides alone, as 1.x did.
+             * @default null
+             */
+            umask: string | null;
         };
         /** @description One indexer's hit counts in the current reset window (v1 `IndexerApiUsageRow`). */
         IndexerApiUsageRow: {
@@ -5897,7 +5904,8 @@ export interface components {
              *       "strategy": "symlinks",
              *       "strm_dir": "/data/completed-downloads",
              *       "strm_key": "",
-             *       "strm_probe": false
+             *       "strm_probe": false,
+             *       "umask": null
              *     }
              */
             imports: components["schemas"]["Imports"];

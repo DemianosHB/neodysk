@@ -409,6 +409,7 @@ fn run(
                         dir,
                         max_bytes: 2 * corpus.data.len() as u64,
                         max_age: Duration::from_secs(3600),
+                        file_mode: None,
                     }),
                 })
                 .await;

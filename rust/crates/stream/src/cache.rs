@@ -212,6 +212,8 @@ pub struct DiskConfig {
     pub max_bytes: u64,
     /// Files unused this long are deleted.
     pub max_age: Duration,
+    /// Mode cached files are chmodded to; `None` leaves what the process umask gives them.
+    pub file_mode: Option<u32>,
 }
 
 /// Counters since start, and what the tiers hold now.
@@ -326,10 +328,18 @@ impl Cache {
             (None, _) => None,
             (Some(want), Some(disk)) if disk.dir() == want.dir => {
                 disk.set_limits(want.max_bytes, want.max_age.as_secs());
+                disk.set_file_mode(want.file_mode);
                 Some(disk)
             }
             (Some(want), current) => {
-                match Disk::open(want.dir.clone(), want.max_bytes, want.max_age.as_secs()).await {
+                match Disk::open(
+                    want.dir.clone(),
+                    want.max_bytes,
+                    want.max_age.as_secs(),
+                    want.file_mode,
+                )
+                .await
+                {
                     Ok(disk) => {
                         // A symlinked or relative path reopens the same instance.
                         if current.is_some_and(|current| !Arc::ptr_eq(&current, &disk)) {
@@ -1018,6 +1028,7 @@ mod tests {
                     dir: dir.clone(),
                     max_bytes: 1 << 30,
                     max_age: Duration::from_secs(3600),
+                    file_mode: None,
                 }),
             })
             .await;
@@ -1056,6 +1067,7 @@ mod tests {
                 dir: base.join(dir),
                 max_bytes: 1 << 30,
                 max_age: Duration::from_secs(3600),
+                file_mode: None,
             }),
         };
         let cache = Cache::new(true, 1 << 20);

@@ -2,9 +2,11 @@
 //! directory, written behind the reader and evicted least recently used first.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::Permissions;
 use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -44,6 +46,8 @@ pub const RESERVE: u64 = 1_000_000_000;
 /// hex key per line, so the pinned set survives restarts and the scan.
 const PINNED_FILE: &str = "pinned.idx";
 const SWEEP_EVERY: Duration = Duration::from_secs(600);
+/// `file_mode` of an instance the settings gave no mode, which is outside every mode.
+const MODE_UNSET: u32 = u32::MAX;
 /// A hit refreshes the file's mtime at most this often; the next run's scan reads
 /// recency back from it.
 const TOUCH_EVERY: Duration = Duration::from_secs(60);
@@ -74,6 +78,9 @@ pub(crate) struct Disk {
     waiting: Arc<Semaphore>,
     /// Ends this run's unfinished writes, which the scan running alongside must keep.
     tmp_suffix: String,
+    /// Mode cached files are chmodded to; [`MODE_UNSET`] leaves what the process umask
+    /// gives them.
+    file_mode: AtomicU32,
     indexing: AtomicBool,
     written: AtomicU64,
     evicted: AtomicU64,
@@ -165,6 +172,7 @@ impl Disk {
         dir: PathBuf,
         max_bytes: u64,
         max_age_secs: u64,
+        file_mode: Option<u32>,
     ) -> io::Result<Arc<Self>> {
         tokio::fs::create_dir_all(&dir).await?;
         // Resolved, so reads survive the configured symlink being removed.
@@ -172,6 +180,7 @@ impl Disk {
         let open = owner(&owners(), &dir);
         if let Some(disk) = open {
             disk.set_limits(max_bytes, max_age_secs);
+            disk.set_file_mode(file_mode);
             return Ok(disk);
         }
         let run = SystemTime::now()
@@ -187,6 +196,7 @@ impl Disk {
             if let Some(disk) = owner(&owners, &dir) {
                 drop(owners);
                 disk.set_limits(max_bytes, max_age_secs);
+                disk.set_file_mode(file_mode);
                 return Ok(disk);
             }
             let disk = Arc::new(Self {
@@ -197,6 +207,7 @@ impl Disk {
                 writes,
                 waiting: Arc::new(Semaphore::new(WAITING_REPLACEMENTS)),
                 tmp_suffix,
+                file_mode: AtomicU32::new(file_mode.unwrap_or(MODE_UNSET)),
                 indexing: AtomicBool::new(true),
                 written: AtomicU64::new(0),
                 evicted: AtomicU64::new(0),
@@ -227,6 +238,19 @@ impl Disk {
     pub(crate) fn set_limits(&self, max_bytes: u64, max_age_secs: u64) {
         self.max_bytes.store(max_bytes, Ordering::Relaxed);
         self.max_age_secs.store(max_age_secs, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_file_mode(&self, file_mode: Option<u32>) {
+        self.file_mode
+            .store(file_mode.unwrap_or(MODE_UNSET), Ordering::Relaxed);
+    }
+
+    /// The mode for the next file written, `None` leaving the process umask's.
+    fn mode(&self) -> Option<u32> {
+        match self.file_mode.load(Ordering::Relaxed) {
+            MODE_UNSET => None,
+            mode => Some(mode),
+        }
     }
 
     pub(crate) fn stats(&self) -> DiskStats {
@@ -594,6 +618,9 @@ async fn persist_pinned(disk: Weak<Disk>, dir: PathBuf) {
     let path = dir.join(PINNED_FILE);
     let tmp = dir.join(format!("{PINNED_FILE}.{}", disk.tmp_suffix));
     if tokio::fs::write(&tmp, text).await.is_ok() {
+        if let Some(mode) = disk.mode() {
+            let _ = tokio::fs::set_permissions(&tmp, Permissions::from_mode(mode)).await;
+        }
         let _ = tokio::fs::rename(&tmp, &path).await;
     }
 }
@@ -629,6 +656,9 @@ async fn write_behind(disk: Weak<Disk>, mut queue: mpsc::Receiver<Write>) {
             }
             // Owned: tokio copies a borrowed buffer before moving it to a blocking thread.
             tokio::fs::write(&tmp, file).await?;
+            if let Some(mode) = disk.mode() {
+                tokio::fs::set_permissions(&tmp, Permissions::from_mode(mode)).await?;
+            }
             tokio::fs::rename(&tmp, &path).await
         }
         .await;
@@ -662,6 +692,8 @@ async fn sweep(disk: Weak<Disk>) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt as _;
+
     use super::*;
 
     const fn posted(offset: u64, announced: u64) -> Posted {
@@ -695,7 +727,7 @@ mod tests {
     async fn a_replaced_file_holds_the_new_copy_and_an_old_version_is_dropped() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-replace-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !disk.stats().indexing).await;
         disk.offer("a@b", posted(5, 5), Bytes::from_static(b"wrong"));
         until(|| disk.stats().items == 1).await;
@@ -750,7 +782,9 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-touch-{}", std::process::id()));
         {
-            let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX).await.unwrap();
+            let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None)
+                .await
+                .unwrap();
             disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
             until(|| disk.stats().items == 1).await;
         }
@@ -763,7 +797,9 @@ mod tests {
             .unwrap();
 
         // A restart reads recency back from the file time, so the first hit is stale.
-        let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, u64::MAX, None)
+            .await
+            .unwrap();
         until(|| !disk.stats().indexing && disk.stats().items == 1).await;
         assert!(disk.get("a@b", None).await.is_some());
         let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
@@ -788,7 +824,7 @@ mod tests {
     #[tokio::test]
     async fn the_scan_keeps_writes_in_progress() {
         let dir = std::env::temp_dir().join(format!("infinidysk-disk-scan-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         let shard = dir.join("00");
         std::fs::create_dir_all(&shard).unwrap();
         let ours = disk.tmp_path(1);
@@ -821,7 +857,7 @@ mod tests {
     async fn reopening_a_directory_keeps_the_live_writer_s_files() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-reopen-{}", std::process::id()));
-        let first = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let first = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !first.stats().indexing).await;
         let shard = dir.join("00");
         std::fs::create_dir_all(&shard).unwrap();
@@ -829,7 +865,7 @@ mod tests {
         let first_writing = first.tmp_path(1);
         std::fs::write(&first_writing, b"").unwrap();
 
-        let second = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let second = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !second.stats().indexing).await;
         assert!(first_writing.exists(), "the new scan removed a live write");
         std::fs::remove_dir_all(dir).unwrap();
@@ -839,7 +875,7 @@ mod tests {
     async fn a_closed_instance_s_scan_leaves_the_next_one_s_writes() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-old-scan-{}", std::process::id()));
-        let first = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let first = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !first.stats().indexing).await;
         // What a scan of `first` captured before `first` closed.
         let (first_dir, first_suffix) = (first.dir.clone(), first.tmp_suffix.clone());
@@ -847,7 +883,7 @@ mod tests {
         drop(first);
         until(|| closed.strong_count() == 0).await;
 
-        let second = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let second = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !second.stats().indexing).await;
         let writing = second.tmp_path(1);
         std::fs::create_dir_all(writing.parent().unwrap()).unwrap();
@@ -869,11 +905,13 @@ mod tests {
         let alias = base.join("alias");
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, &alias).unwrap();
-        let first = Disk::open(alias.clone(), 1 << 30, 3600).await.unwrap();
+        let first = Disk::open(alias.clone(), 1 << 30, 3600, None)
+            .await
+            .unwrap();
         first.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         until(|| first.stats().items == 1).await;
 
-        let second = Disk::open(real, 1 << 30, 3600).await.unwrap();
+        let second = Disk::open(real, 1 << 30, 3600, None).await.unwrap();
         std::fs::remove_file(alias).unwrap();
         assert_eq!(
             second.get("a@b", None).await,
@@ -887,7 +925,7 @@ mod tests {
     async fn reopening_a_directory_removes_abandoned_writes() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-abandon-{}", std::process::id()));
-        let first = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let first = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !first.stats().indexing).await;
         let shard = dir.join("00");
         std::fs::create_dir_all(&shard).unwrap();
@@ -899,7 +937,7 @@ mod tests {
         drop(first);
         until(|| gone.strong_count() == 0).await;
 
-        let second = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let second = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !second.stats().indexing).await;
         assert!(!abandoned.exists(), "a closed run's write was kept");
         assert!(!legacy.exists(), "an earlier version's write was kept");
@@ -910,7 +948,7 @@ mod tests {
     async fn pinned_entries_are_exempt_from_eviction_and_survive_a_restart() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-pinned-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !disk.stats().indexing).await;
         disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         disk.offer("c@d", posted(0, 4), Bytes::from_static(b"body"));
@@ -934,7 +972,7 @@ mod tests {
         let closed = Arc::downgrade(&disk);
         drop(disk);
         until(|| closed.strong_count() == 0).await;
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !disk.stats().indexing && disk.stats().items == 1).await;
         assert_eq!(disk.stats().pinned_items, 1, "the sidecar restored the pin");
         disk.set_limits(0, 3600);
@@ -950,7 +988,7 @@ mod tests {
     async fn unpinning_makes_an_entry_evictable_again() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-unpin-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         until(|| !disk.stats().indexing).await;
         disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         until(|| disk.stats().items == 1).await;
@@ -968,10 +1006,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_configured_mode_chmods_the_files_it_lands() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-disk-mode-{}", std::process::id()));
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, Some(0o664))
+            .await
+            .unwrap();
+        let mode = |message_id: &str| {
+            std::fs::metadata(disk.path(key(message_id)))
+                .unwrap()
+                .mode()
+                & 0o777
+        };
+        disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
+        until(|| disk.stats().items == 1).await;
+        assert_eq!(mode("a@b"), 0o664);
+
+        // A live change reaches the next write, without reopening the directory.
+        disk.set_file_mode(Some(0o600));
+        disk.offer("c@d", posted(0, 4), Bytes::from_static(b"body"));
+        until(|| disk.stats().items == 2).await;
+        assert_eq!(mode("c@d"), 0o600);
+
+        // A mask that leaves no bit at all is a mode, not an unset one.
+        disk.set_file_mode(Some(0));
+        disk.offer("e@f", posted(0, 4), Bytes::from_static(b"body"));
+        until(|| disk.stats().items == 3).await;
+        assert_eq!(mode("e@f"), 0);
+        disk.set_file_mode(None);
+        assert_eq!(disk.mode(), None);
+
+        let closed = Arc::downgrade(&disk);
+        drop(disk);
+        until(|| closed.strong_count() == 0).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn stats_count_writes_and_evictions() {
         let dir =
             std::env::temp_dir().join(format!("infinidysk-disk-stats-{}", std::process::id()));
-        let disk = Disk::open(dir.clone(), 1 << 30, 3600).await.unwrap();
+        let disk = Disk::open(dir.clone(), 1 << 30, 3600, None).await.unwrap();
         disk.offer("a@b", posted(0, 4), Bytes::from_static(b"body"));
         for _ in 0..500 {
             let stats = disk.stats();
