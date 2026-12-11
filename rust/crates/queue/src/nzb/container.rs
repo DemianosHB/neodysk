@@ -19,9 +19,10 @@ pub struct Part {
 
 /// Every NZB `raw` carries, in the order the upload lists them: the upload itself when that
 /// is one NZB (plain, gzip or bzip2), else one part per `.nzb` member of a ZIP, RAR or 7z
-/// archive, named after that member. The parts together stay within [`MAX_NZB`], so an
-/// archive that is small on the wire cannot expand into unbounded memory or an unbounded
-/// queue. A member that is itself an archive is not opened: nesting is out of scope.
+/// archive, named after that member. The parts together stay within [`MAX_NZB`], and so does
+/// the decode of each solid 7z folder, so an archive that is small on the wire cannot expand
+/// into unbounded memory or an unbounded queue. A member that is itself an archive is not
+/// opened: nesting is out of scope.
 pub fn expand(raw: &[u8]) -> Result<Vec<Part>, Error> {
     let Some(format) = archive::detect(raw) else {
         return Ok(vec![Part {
@@ -99,13 +100,19 @@ fn zip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Result<()
                 )));
             }
         };
+        verify(&entry.name, entry.size, Some(entry.crc), &data)?;
         record(parts, budget, entry.name, &data)?;
     }
     Ok(())
 }
 
 fn sevenzip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Result<(), Error> {
-    for entry in sevenzip_entries(raw)? {
+    let entries = sevenzip_entries(raw)?;
+    // Each solid folder decodes once for every NZB member it holds, so a folder is not
+    // re-decoded from its start for each member. `folder` holds the last decoded folder,
+    // keyed by the start of its packed range.
+    let mut folder: Option<(u64, Vec<u8>)> = None;
+    for entry in &entries {
         if !is_nzb(&entry.name) {
             continue;
         }
@@ -114,7 +121,24 @@ fn sevenzip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Resu
         }
         let data = match (&entry.data, &entry.solid) {
             (Some(range), _) => member_bytes(raw, range.clone(), range.start)?.to_vec(),
-            (None, Some(solid)) => decode_7z(raw, solid, &entry, *budget)?,
+            (None, Some(solid)) => {
+                if folder
+                    .as_ref()
+                    .is_none_or(|(at, _)| *at != solid.range.start)
+                {
+                    let decoded = decode_folder(raw, solid, *budget)?;
+                    *budget = budget.saturating_sub(decoded.len() as u64);
+                    folder = Some((solid.range.start, decoded));
+                }
+                let (_, decoded) = folder.as_ref().expect("decoded above");
+                let start =
+                    usize::try_from(solid.at.start).map_err(|_| outside(solid.range.start))?;
+                let end = usize::try_from(solid.at.end).map_err(|_| outside(solid.range.start))?;
+                decoded
+                    .get(start..end)
+                    .ok_or_else(|| outside(solid.range.start))?
+                    .to_vec()
+            }
             (None, None) if entry.size == 0 => Vec::new(),
             (None, None) => {
                 return Err(Error::Container(format!(
@@ -123,7 +147,29 @@ fn sevenzip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Resu
                 )));
             }
         };
-        record(parts, budget, entry.name, &data)?;
+        verify(&entry.name, entry.size, entry.crc32, &data)?;
+        record(parts, budget, entry.name.clone(), &data)?;
+    }
+    Ok(())
+}
+
+/// Checks a member's extracted bytes against the size and CRC its archive header carries:
+/// a member whose data was corrupted in transit must not be stored as a valid NZB.
+fn verify(name: &str, size: u64, crc32: Option<u32>, data: &[u8]) -> Result<(), Error> {
+    if data.len() as u64 != size {
+        return Err(Error::Container(format!(
+            "{name}: the member holds {} bytes, its header declares {size}",
+            data.len()
+        )));
+    }
+    if let Some(crc) = crc32 {
+        let mut hasher = flate2::Crc::new();
+        hasher.update(data);
+        if hasher.sum() != crc {
+            return Err(Error::Container(format!(
+                "{name}: the member's CRC does not match its data"
+            )));
+        }
     }
     Ok(())
 }
@@ -147,45 +193,155 @@ fn sevenzip_entries(raw: &[u8]) -> Result<Vec<sevenzip::Entry>, Error> {
     }
 }
 
-/// One compressed 7z member, decoded out of the folder it shares with the members before
-/// it. A solid folder only decodes from its start, so the decode runs until this member's
-/// bytes are in hand and then stops.
-fn decode_7z(
-    raw: &[u8],
-    solid: &sevenzip::Solid,
-    entry: &sevenzip::Entry,
-    budget: u64,
-) -> Result<Vec<u8>, Error> {
-    let size = solid.at.end.saturating_sub(solid.at.start);
-    if size > budget {
+/// The decoder dictionary cap: an LZMA coder may declare a large dictionary in its
+/// properties, but the decoder's buffer never holds more than this.
+const MAX_DICT: u64 = MAX_NZB;
+
+/// Decodes one solid 7z folder whole. The folder's declared size caps the whole decode: it
+/// must fit the room the upload has left, the LZMA2 chunk headers are walked first so the
+/// decoder's internal buffer cannot grow past it, and the writer refuses any byte beyond
+/// it. A lying stream therefore fails instead of exhausting memory.
+fn decode_folder(raw: &[u8], solid: &sevenzip::Solid, budget: u64) -> Result<Vec<u8>, Error> {
+    if solid.size > budget {
         return Err(Error::TooLarge);
     }
     let packed = member_bytes(raw, solid.range.clone(), solid.range.start)?;
-    let mut out = Slice::new(solid.at.start, size);
+    let mut out = Vec::new();
+    let mut limited = Limited::new(&mut out, solid.size);
     let decoded = match &solid.method {
         sevenzip::Method::Lzma(props) => {
             let options = lzma_rs::decompress::Options {
                 unpacked_size: lzma_rs::decompress::UnpackedSize::UseProvided(Some(solid.size)),
+                memlimit: Some(usize::try_from(MAX_DICT).unwrap_or(usize::MAX)),
                 ..lzma_rs::decompress::Options::default()
             };
             lzma_rs::lzma_decompress_with_options(
                 &mut props.as_slice().chain(packed),
-                &mut out,
+                &mut limited,
                 &options,
             )
         }
-        sevenzip::Method::Lzma2 => lzma_rs::lzma2_decompress(&mut &packed[..], &mut out),
+        sevenzip::Method::Lzma2 => {
+            lzma2_declared_size(packed, solid.size)?;
+            lzma_rs::lzma2_decompress(&mut &packed[..], &mut limited)
+        }
     };
-    if !out.complete() {
-        return Err(match decoded {
-            Err(error) => Error::Container(format!("{}: {error}", entry.name)),
-            Ok(()) => Error::Container(format!(
-                "{}: the 7z folder stops before this member does",
-                entry.name
-            )),
-        });
+    if let Err(error) = decoded {
+        return Err(Error::Container(format!(
+            "the 7z folder does not decode: {error}"
+        )));
     }
-    Ok(out.buf)
+    if out.len() as u64 != solid.size {
+        return Err(Error::Container(format!(
+            "the 7z folder decodes to {} bytes, its header declares {}",
+            out.len(),
+            solid.size
+        )));
+    }
+    Ok(out)
+}
+
+/// One LZMA2 match can overshoot a chunk's declared size by at most this much.
+const CHUNK_SLACK: u64 = 273 + 1;
+/// Total overshoot the chunk walk allows across all chunks, so the decoder's internal
+/// buffer stays within the folder's declared size plus this.
+const SLACK_CAP: u64 = 16 << 20;
+
+/// Walks an LZMA2 stream's chunk headers and refuses a stream that is truncated, invalid,
+/// or declares more unpacked bytes than `limit` allows. The decoder stops at each chunk's
+/// declared size, so this caps what its internal buffer can hold before the writer sees
+/// anything.
+fn lzma2_declared_size(packed: &[u8], limit: u64) -> Result<(), Error> {
+    let mut at = 0usize;
+    let mut declared = 0u64;
+    let mut chunks = 0u64;
+    loop {
+        let Some(&control) = packed.get(at) else {
+            return Err(Error::Container(
+                "the LZMA2 stream ends before its end marker".to_owned(),
+            ));
+        };
+        at += 1;
+        if control == 0 {
+            return Ok(());
+        }
+        let unpacked = if control == 1 || control == 2 {
+            // Uncompressed chunk: a two-byte size, then that many bytes.
+            let size = u64::from(read_u16(packed, at)?) + 1;
+            at += 2;
+            at = at
+                .checked_add(usize::try_from(size).unwrap_or(usize::MAX))
+                .ok_or_else(|| {
+                    Error::Container("the LZMA2 chunk runs past the folder".to_owned())
+                })?;
+            size
+        } else if control >= 0x80 {
+            // LZMA chunk: two-byte unpacked size, two-byte packed size, maybe one props byte.
+            let unpacked = (u64::from(control & 0x1f) << 16) + u64::from(read_u16(packed, at)?) + 1;
+            let packed_size = u64::from(read_u16(packed, at + 2)?) + 1;
+            let props = u64::from((control >> 5) & 0x3 >= 2);
+            at += 4;
+            at = at
+                .checked_add(usize::try_from(props).unwrap_or(usize::MAX))
+                .and_then(|at| at.checked_add(usize::try_from(packed_size).unwrap_or(usize::MAX)))
+                .ok_or_else(|| {
+                    Error::Container("the LZMA2 chunk runs past the folder".to_owned())
+                })?;
+            unpacked
+        } else {
+            return Err(Error::Container(format!(
+                "invalid LZMA2 chunk control {control:#04x}"
+            )));
+        };
+        declared = declared.checked_add(unpacked).ok_or(Error::TooLarge)?;
+        chunks += 1;
+        // The decoder buffers its whole output internally, so the declared sizes plus the
+        // per-chunk overshoot are the memory it can take.
+        if declared > limit || declared + CHUNK_SLACK * chunks > limit + SLACK_CAP {
+            return Err(Error::TooLarge);
+        }
+        if at > packed.len() {
+            return Err(Error::Container(
+                "the LZMA2 chunk runs past the folder".to_owned(),
+            ));
+        }
+    }
+}
+
+fn read_u16(data: &[u8], at: usize) -> Result<u16, Error> {
+    let bytes = data
+        .get(at..at + 2)
+        .ok_or_else(|| Error::Container("the LZMA2 header is truncated".to_owned()))?;
+    Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+/// A writer that refuses any byte past `limit`, so a decoder that overruns the folder's
+/// declared size stops instead of allocating the overrun.
+struct Limited<'a> {
+    out: &'a mut Vec<u8>,
+    limit: u64,
+}
+
+impl<'a> Limited<'a> {
+    fn new(out: &'a mut Vec<u8>, limit: u64) -> Self {
+        Self { out, limit }
+    }
+}
+
+impl Write for Limited<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.out.len() as u64 + data.len() as u64 > self.limit {
+            return Err(std::io::Error::other(
+                "the folder decodes past its declared size",
+            ));
+        }
+        self.out.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// RAR members are decoded by unrar-rs, which reads through one `Read + Seek` it owns, so
@@ -326,5 +482,49 @@ mod tests {
         assert_eq!(exact.write(b"abcde").unwrap(), 5);
         assert!(exact.complete());
         assert_eq!(exact.buf, b"cde");
+    }
+
+    #[test]
+    fn a_limited_writer_refuses_bytes_past_its_limit() {
+        let mut out = Vec::new();
+        let mut limited = Limited::new(&mut out, 3);
+        assert_eq!(limited.write(b"abc").unwrap(), 3);
+        assert!(limited.write(b"x").is_err());
+        assert_eq!(out, b"abc");
+    }
+
+    #[test]
+    fn lzma2_chunk_headers_are_walked_and_capped() {
+        // The end marker alone is an empty stream.
+        assert!(lzma2_declared_size(&[0], 0).is_ok());
+        // An uncompressed chunk of two bytes, then the end marker.
+        let plain = [1, 0, 1, b'a', b'b', 0];
+        assert!(lzma2_declared_size(&plain, 2).is_ok());
+        assert!(matches!(
+            lzma2_declared_size(&plain, 1),
+            Err(Error::TooLarge)
+        ));
+        // An LZMA chunk (control 0xE0: reset dict, state and props) declaring two bytes,
+        // packing three, carrying one props byte, then the end marker.
+        let lzma = [0xE0, 0x00, 0x01, 0x00, 0x02, 0x40, b'p', b'a', b'c', 0];
+        assert!(lzma2_declared_size(&lzma, 2).is_ok());
+        assert!(matches!(
+            lzma2_declared_size(&lzma, 1),
+            Err(Error::TooLarge)
+        ));
+        // A truncated header, an invalid control byte and a missing end marker all fail.
+        assert!(lzma2_declared_size(&[1, 0], 100).is_err());
+        assert!(lzma2_declared_size(&[0x7f, 0, 0, 0], 100).is_err());
+        assert!(lzma2_declared_size(&[1, 0, 0, b'a'], 100).is_err());
+    }
+
+    #[test]
+    fn a_member_whose_size_or_crc_does_not_match_is_refused() {
+        let data = b"<nzb/>";
+        let mut hasher = flate2::Crc::new();
+        hasher.update(data);
+        assert!(verify("a.nzb", 6, Some(hasher.sum()), data).is_ok());
+        assert!(verify("a.nzb", 5, None, data).is_err());
+        assert!(verify("a.nzb", 6, Some(0), data).is_err());
     }
 }

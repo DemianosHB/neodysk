@@ -25,6 +25,8 @@ const COPY: &[u8] = &[0x00];
 const LZMA: &[u8] = &[0x03, 0x01, 0x01];
 const LZMA2: &[u8] = &[0x21];
 const AES: &[u8] = &[0x06, 0xf1, 0x07, 0x01];
+/// Coder property bytes beyond this are a corrupt header, not a real codec's props.
+const MAX_PROPS: usize = 64;
 
 /// One file in the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -554,6 +556,16 @@ fn folder(c: &mut Cur) -> Result<Folder, Error> {
         };
         let props = if flags & 0x20 != 0 {
             let len = c.count()?;
+            // LZMA carries exactly its five property bytes and LZMA2 at most its one
+            // dictionary byte. Anything longer is a corrupt header, and a folder's props
+            // would be copied once per member below.
+            if len > MAX_PROPS
+                || (id.as_slice() == LZMA && len != 5)
+                || (id.as_slice() == LZMA2 && len > 1)
+            {
+                return Err(c.corrupt("coder properties have an impossible length"));
+            }
+            c.charge(len, 1)?;
             c.take(len)?.to_vec()
         } else {
             Vec::new()
@@ -803,11 +815,15 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
             start.checked_add(size).map(|end| start..end)
         });
         // LZMA2 is chunked and decodes chunk-wise on the fly; a solid LZMA1 stream is not
-        // random-access enough to stream, so only LZMA2 becomes `packed`.
+        // random-access enough to stream, so only LZMA2 becomes `packed`. A folder with
+        // several members is not random access either: its members share the packed range
+        // and only decode from the folder's start, so `Packed` stays limited to the one
+        // member whose bytes are the whole folder.
         let packed = range
             .clone()
             .zip(codec.clone())
             .filter(|(_, method)| *method == Method::Lzma2)
+            .filter(|_| subs.len() == 1)
             .map(|(range, method)| Packed { range, method });
         let solid = match (range, codec) {
             (Some(range), Some(method)) if !encrypted => {
