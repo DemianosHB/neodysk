@@ -47,31 +47,16 @@ This is neodysk **2.0**, rewritten in Rust. On the C# 1.x line? See [Looking for
 
 A new install. Coming from 1.x? Follow [Upgrade from 1.x](docs/Upgrade-from-1x.md) instead, so your library and history carry over.
 
-```yaml
-services:
-  neodysk:
-    image: ghcr.io/demianoshb/neodysk-rust:latest
-    container_name: neodysk
-    restart: unless-stopped
-    environment:
-      PUID: 1000
-      PGID: 1000
-      TZ: Etc/UTC # your time zone, e.g. Europe/Oslo; the maintenance window follows it
-    ports:
-      - "3000:3000"
-    volumes:
-      - ./config:/config
-      - /mnt:/mnt:rshared
-      - /sys/devices/virtual/bdi:/sys/devices/virtual/bdi:rw
-    devices:
-      - /dev/fuse:/dev/fuse
-    cap_add:
-      - SYS_ADMIN
-    security_opt:
-      - apparmor:unconfined
+```bash
+mkdir -p neodysk && cd neodysk
+curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deploy/docker-compose.yml
+# set PUID/PGID to the uid/gid your media server runs as, and TZ to your time zone
+docker compose up -d
 ```
 
-Open `http://<host>:3000`, create the admin account, then add your providers. Do this before exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one.
+The template [deploy/docker-compose.yml](deploy/docker-compose.yml) carries everything the container needs (the four volumes above included), explains each variable in a comment and keeps `restart: unless-stopped`. Its image tag defaults to `latest`, which every release moves; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=v2.5.0 docker compose up -d` — the current version is in [version.txt](version.txt).
+
+Open `http://<host>:3000`, follow the first-run wizard to create the admin account, then add your providers. Do this before exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one. Everything the container stores lives in `./config`, so recreating the container keeps settings, database and history.
 
 | | |
 |---|---|

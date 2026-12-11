@@ -6,37 +6,22 @@ Not sure what you need first (accounts, hardware, costs)? See [Prerequisites](Pr
 
 ## 1. Run the container
 
-```yaml
-services:
-  neodysk:
-    image: ghcr.io/demianoshb/neodysk-rust:latest
-    container_name: neodysk
-    restart: unless-stopped
-    environment:
-      PUID: 1000
-      PGID: 1000
-      TZ: Etc/UTC # your time zone, e.g. Europe/Oslo; the maintenance window follows it
-    ports:
-      - "3000:3000"
-    volumes:
-      - ./config:/config
-      - /mnt:/mnt:rshared
-      - /sys/devices/virtual/bdi:/sys/devices/virtual/bdi:rw
-    devices:
-      - /dev/fuse:/dev/fuse
-    cap_add:
-      - SYS_ADMIN
-    security_opt:
-      - apparmor:unconfined
+```bash
+mkdir -p neodysk && cd neodysk
+curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deploy/docker-compose.yml
+# set PUID/PGID to your user's IDs and TZ to your time zone (both explained below)
+docker compose up -d
 ```
+
+The ready-to-run template [`rust/deploy/docker-compose.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.yml) carries every volume, device and permission neodysk needs, with a comment per variable. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=v2.5.0 docker compose up -d` (the current version is in [`rust/version.txt`](https://github.com/DemianosHB/neodysk/blob/rust/rust/version.txt)).
 
 Available tags: `latest` (the newest stable `v2.x.y` release), `v2.x.y` (pin a specific version), `v2.x.y-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64.
 
-### What each part of the file above does
+### What each part of the template does
 
 | Line | What it means in plain words |
 |---|---|
-| `image: ghcr.io/demianoshb/neodysk-rust:latest` | The neodysk program, downloaded from the public image registry |
+| `image: ghcr.io/demianoshb/neodysk-rust:latest` | The neodysk program, downloaded from the public image registry; `NEODYSK_TAG` picks another tag |
 | `restart: unless-stopped` | Docker starts neodysk automatically after a reboot |
 | `PUID` / `PGID` | Owner IDs for files neodysk creates (use your user's IDs, `id -u` / `id -g`) |
 | `TZ` | Your time zone; the nightly maintenance window follows it |
