@@ -265,6 +265,10 @@ pub fn member_file_name(member: &str) -> Option<String> {
     let (stem, password) = split_password(base);
     let stem = sanitize(stem)?;
     Some(match password {
+        // A stem that already carries a marker of its own cannot take a second one: reading
+        // the name back would take the first marker and swallow the rest, so the password
+        // goes in the `password=` form, which parses back to the same value.
+        Some(password) if stem.contains("{{") => format!("{stem} password={password}.nzb"),
         Some(password) => format!("{stem}{{{{{password}}}}}.nzb"),
         None => format!("{stem}.nzb"),
     })
@@ -372,6 +376,24 @@ mod tests {
         assert_eq!(password("rel{{p:w}}.nzb.gz"), Some("p:w"));
         assert_eq!(job_name("a.nzb.bz2"), "a");
         assert_eq!(without_password("a{{pw}}.nzb.gz"), "a.nzb");
+    }
+
+    #[test]
+    fn a_member_name_parses_back_to_the_password_it_carried() {
+        // A stem that already holds a marker of its own keeps its password readable: a
+        // second `{{…}}` marker would make the first one swallow the rest.
+        let marked = member_file_name("a{{2024}} - password=x.nzb").unwrap();
+        assert_eq!(marked, "a{{2024}} password=x.nzb");
+        assert_eq!(password(&marked), Some("x"));
+        for (member, expected) in [
+            ("b - password=s3cret.nzb", Some("s3cret")),
+            ("c{{p:w}}.nzb", Some("p:w")),
+            ("d{{a:b}} - password=c.nzb", Some("c")),
+            ("e.nzb", None),
+        ] {
+            let name = member_file_name(member).unwrap();
+            assert_eq!(password(&name), expected, "{member} gave {name}");
+        }
     }
 
     #[test]

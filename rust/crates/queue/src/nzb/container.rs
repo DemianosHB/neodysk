@@ -19,10 +19,12 @@ pub struct Part {
 
 /// Every NZB `raw` carries, in the order the upload lists them: the upload itself when that
 /// is one NZB (plain, gzip or bzip2), else one part per `.nzb` member of a ZIP, RAR or 7z
-/// archive, named after that member. The parts together stay within [`MAX_NZB`], and so does
-/// the decode of each solid 7z folder, so an archive that is small on the wire cannot expand
-/// into unbounded memory or an unbounded queue. A member that is itself an archive is not
-/// opened: nesting is out of scope.
+/// archive, named after that member. The parts together stay within [`MAX_NZB`], and a solid
+/// 7z folder's whole decode stays within the room left at that point, so an archive that is
+/// small on the wire cannot expand into unbounded memory or an unbounded queue. A folder's
+/// decode is transient and is not spent from that budget, because each member is charged
+/// again when it is recorded; a member is therefore never counted twice. A member that is
+/// itself an archive is not opened: nesting is out of scope.
 pub fn expand(raw: &[u8]) -> Result<Vec<Part>, Error> {
     let Some(format) = archive::detect(raw) else {
         return Ok(vec![Part {
@@ -126,8 +128,9 @@ fn sevenzip_members(raw: &[u8], parts: &mut Vec<Part>, budget: &mut u64) -> Resu
                     .as_ref()
                     .is_none_or(|(at, _)| *at != solid.range.start)
                 {
+                    // The decode is bounded by the room left, but it is not spent from it:
+                    // the members themselves are charged when they are recorded.
                     let decoded = decode_folder(raw, solid, *budget)?;
-                    *budget = budget.saturating_sub(decoded.len() as u64);
                     folder = Some((solid.range.start, decoded));
                 }
                 let (_, decoded) = folder.as_ref().expect("decoded above");
@@ -241,10 +244,11 @@ fn decode_folder(raw: &[u8], solid: &sevenzip::Solid, budget: u64) -> Result<Vec
     Ok(out)
 }
 
-/// One LZMA2 match can overshoot a chunk's declared size by at most this much.
+/// One LZMA match can overshoot a chunk's declared size by at most this much.
 const CHUNK_SLACK: u64 = 273 + 1;
-/// Total overshoot the chunk walk allows across all chunks, so the decoder's internal
-/// buffer stays within the folder's declared size plus this.
+/// Total overshoot the chunk walk allows across all LZMA chunks, so the decoder's internal
+/// buffer stays within the folder's declared size plus this. An uncompressed chunk copies its
+/// declared size exactly and adds nothing.
 const SLACK_CAP: u64 = 16 << 20;
 
 /// Walks an LZMA2 stream's chunk headers and refuses a stream that is truncated, invalid,
@@ -254,7 +258,7 @@ const SLACK_CAP: u64 = 16 << 20;
 fn lzma2_declared_size(packed: &[u8], limit: u64) -> Result<(), Error> {
     let mut at = 0usize;
     let mut declared = 0u64;
-    let mut chunks = 0u64;
+    let mut slack = 0u64;
     loop {
         let Some(&control) = packed.get(at) else {
             return Err(Error::Container(
@@ -287,6 +291,8 @@ fn lzma2_declared_size(packed: &[u8], limit: u64) -> Result<(), Error> {
                 .ok_or_else(|| {
                     Error::Container("the LZMA2 chunk runs past the folder".to_owned())
                 })?;
+            // Only a match can land past the chunk's declared size.
+            slack = slack.saturating_add(CHUNK_SLACK);
             unpacked
         } else {
             return Err(Error::Container(format!(
@@ -294,10 +300,9 @@ fn lzma2_declared_size(packed: &[u8], limit: u64) -> Result<(), Error> {
             )));
         };
         declared = declared.checked_add(unpacked).ok_or(Error::TooLarge)?;
-        chunks += 1;
         // The decoder buffers its whole output internally, so the declared sizes plus the
-        // per-chunk overshoot are the memory it can take.
-        if declared > limit || declared + CHUNK_SLACK * chunks > limit + SLACK_CAP {
+        // matches' overshoot are the memory it can take.
+        if declared > limit || declared.saturating_add(slack) > limit.saturating_add(SLACK_CAP) {
             return Err(Error::TooLarge);
         }
         if at > packed.len() {
@@ -516,6 +521,19 @@ mod tests {
         assert!(lzma2_declared_size(&[1, 0], 100).is_err());
         assert!(lzma2_declared_size(&[0x7f, 0, 0, 0], 100).is_err());
         assert!(lzma2_declared_size(&[1, 0, 0, b'a'], 100).is_err());
+    }
+
+    #[test]
+    fn uncompressed_chunks_are_not_charged_a_match_slack() {
+        // 62,000 one-byte uncompressed chunks copy their declared size exactly, so a stream
+        // that decodes to exactly its limit is accepted; a match slack per chunk would have
+        // refused it.
+        let mut stream = Vec::with_capacity(62_000 * 4 + 1);
+        for _ in 0..62_000 {
+            stream.extend_from_slice(&[1, 0, 0, b'a']);
+        }
+        stream.push(0);
+        assert!(lzma2_declared_size(&stream, 62_000).is_ok());
     }
 
     #[test]

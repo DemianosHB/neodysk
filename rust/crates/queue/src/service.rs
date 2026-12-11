@@ -84,14 +84,23 @@ pub struct Submission<'a> {
     pub indexer_name: Option<&'a str>,
 }
 
-/// What an upload queued, split by outcome: a member that did not parse is recorded as a
-/// failed history entry and lands in `rejected`, never in `queued`.
+/// What an upload queued, split by outcome: a member that did not parse, or that health asked
+/// an Arr to replace, is recorded as a failed history entry and lands in `rejected`, never in
+/// `queued`.
 #[derive(Debug, Default)]
 pub struct Enqueued {
     /// The jobs that queued, one per NZB the upload carried.
     pub queued: Vec<JobId>,
     /// The members that were recorded as failed instead of queued.
     pub rejected: Vec<JobId>,
+}
+
+/// What validating and storing one NZB ended in: it queued, or health asked an Arr to replace
+/// the release and it was recorded as a failed history entry instead.
+#[derive(Debug)]
+enum Placement {
+    Queued(JobId),
+    Rejected(JobId),
 }
 
 /// Writes what an Arr imports a finished job from, outside the tree
@@ -583,7 +592,9 @@ impl Queue {
                 return Err(Error::Invalid { job, error });
             }
         };
-        self.enqueue_parsed(job, xml, consent).await
+        Ok(match self.enqueue_parsed(job, xml, consent).await? {
+            Placement::Queued(id) | Placement::Rejected(id) => id,
+        })
     }
 
     /// Like [`enqueue_with_unread_consent`](Self::enqueue_with_unread_consent), but for NZB
@@ -595,7 +606,7 @@ impl Queue {
         job: &Submission<'_>,
         xml: Vec<u8>,
         consent: bool,
-    ) -> Result<JobId, Error> {
+    ) -> Result<Placement, Error> {
         let checked = blocking(move || -> Result<_, nzb::Error> {
             let parsed = nzb::parse(&xml)?;
             let content_hash = parsed.content_hash();
@@ -614,10 +625,11 @@ impl Queue {
         let _submit = self.submit.lock().await;
         if let Some(id) = self.db.duplicate_submission(&content_hash, consent).await? {
             tracing::info!(job = %id, "same NZB already queued; returning that job");
-            return Ok(id);
+            return Ok(Placement::Queued(id));
         }
         if self.rejected(&job_name, &parsed).await? {
-            return self.refuse(job, total_bytes, REJECTED.to_owned()).await;
+            let id = self.refuse(job, total_bytes, REJECTED.to_owned()).await?;
+            return Ok(Placement::Rejected(id));
         }
         let mut nzb_blob = BlobId::new();
         for id in self.db.nzbs_with_content(&content_hash).await? {
@@ -661,15 +673,15 @@ impl Queue {
             .enqueue_with_unread_consent(&entry, &encoded, consent)
             .await?;
         self.wake.notify_one();
-        Ok(entry.id)
+        Ok(Placement::Queued(entry.id))
     }
 
     /// Validates and stores every NZB `raw` carries and queues each one: one job when the
     /// upload is one NZB (plain, gzip or bzip2), and one job per `.nzb` member when it is a
     /// ZIP, RAR or 7z archive holding them, as SABnzbd adds them, each named after its
     /// member. An upload that holds no NZB at all is refused as one invalid NZB is. A member
-    /// that does not parse is recorded as a failed job and reported in
-    /// [`Enqueued::rejected`], not as a queued one.
+    /// that does not parse, or that health asked an Arr to replace, is recorded as a failed job
+    /// and reported in [`Enqueued::rejected`], not as a queued one.
     pub async fn enqueue_all(&self, job: &Submission<'_>, raw: Vec<u8>) -> Result<Enqueued, Error> {
         let parts = match blocking(move || nzb::expand(&raw)).await {
             Ok(parts) => parts,
@@ -686,9 +698,13 @@ impl Queue {
             let Some(name) = part.name else {
                 // The upload is one NZB; `expand` already decompressed it within the cap.
                 return match self.enqueue_parsed(job, part.data, false).await {
-                    Ok(id) => Ok(Enqueued {
+                    Ok(Placement::Queued(id)) => Ok(Enqueued {
                         queued: vec![id],
                         rejected: Vec::new(),
+                    }),
+                    Ok(Placement::Rejected(id)) => Ok(Enqueued {
+                        queued: Vec::new(),
+                        rejected: vec![id],
                     }),
                     Err(error) => Err(error),
                 };
@@ -700,7 +716,8 @@ impl Queue {
                 ..job.clone()
             };
             match self.enqueue_parsed(&submission, part.data, false).await {
-                Ok(id) => out.queued.push(id),
+                Ok(Placement::Queued(id)) => out.queued.push(id),
+                Ok(Placement::Rejected(id)) => out.rejected.push(id),
                 Err(Error::Invalid { job, .. }) => out.rejected.push(job),
                 Err(error) => return Err(error),
             }

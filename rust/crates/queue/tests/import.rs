@@ -193,6 +193,34 @@ async fn run(queue: &Queue, db: &Db, xml: &[u8]) -> infinidysk_db::HistoryEntry 
     db.history_entry(id).await.unwrap().unwrap()
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_health_rejected_nzb_is_answered_as_rejected() {
+    let (xml, articles) = release_of(&[("Clip.mkv", mkv(20_000, 3))]);
+    let (_server, queue) = setup(articles).await;
+    // Health remembers a rejected release by its name and leading article ids.
+    let parsed = infinidysk_queue::nzb::parse(&xml).unwrap();
+    let first = parsed.files[0].segments[0].id.clone();
+    let now = infinidysk_db::now_ms();
+    queue
+        .db()
+        .reject_release("job", &[first.as_str()], now, now + 60_000)
+        .await
+        .unwrap();
+    let job = Submission {
+        file_name: "job.nzb",
+        category: "tv",
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    let enqueued = queue.enqueue_all(&job, xml).await.unwrap();
+    assert_eq!(enqueued.queued.len(), 0, "queued");
+    assert_eq!(enqueued.rejected.len(), 1, "rejected");
+    let history = queue.db().history().await.unwrap();
+    assert_eq!(history.len(), 1, "{history:?}");
+    assert_eq!(history[0].0.status, JobStatus::Failed);
+}
+
 async fn meta(db: &Db, path: &str) -> Option<FileMeta> {
     let item = db.item_by_path(path).await.unwrap()?;
     let raw = db.blob(item.meta_blob.unwrap()).await.unwrap().unwrap();
