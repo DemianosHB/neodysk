@@ -1143,7 +1143,7 @@ async fn the_measured_first_segment_is_not_fetched_again_by_the_stream() {
     );
 }
 
-/// The play body leaves in frames of the WebDAV path's size, not `ReaderStream`'s 4 KiB
+/// The play body leaves in frames of the `WebDAV` path's size, not `ReaderStream`'s 4 KiB
 /// default: after the head, a frame carries what the reader had ready (#661).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_play_body_is_framed_in_large_chunks() {
