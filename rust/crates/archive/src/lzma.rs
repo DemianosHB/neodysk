@@ -204,12 +204,12 @@ mod tests {
         let body = writer.finish().expect("finishing into a Vec cannot fail");
         let body = &body[..];
         assert_eq!(
-            decode(&Method::Lzma(props.to_vec()), body, 9).as_deref(),
+            decode(&Method::Lzma(props.clone()), body, 9).as_deref(),
             Ok(&b"abcabcabc"[..])
         );
         // A shorter declared size stops the decoder there.
         assert_eq!(
-            decode(&Method::Lzma(props.to_vec()), body, 3).as_deref(),
+            decode(&Method::Lzma(props.clone()), body, 3).as_deref(),
             Ok(&b"abc"[..])
         );
         assert_eq!(
@@ -217,7 +217,7 @@ mod tests {
             Err(DecodeError::Properties)
         );
         assert!(matches!(
-            decode(&Method::Lzma(props.to_vec()), &[0xff; 8], 1 << 20),
+            decode(&Method::Lzma(props.clone()), &[0xff; 8], 1 << 20),
             Err(DecodeError::Stream(_))
         ));
     }

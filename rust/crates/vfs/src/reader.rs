@@ -880,6 +880,19 @@ fn lzma_step(
         *comp_pos += result.bytes_consumed;
         written += result.bytes_produced;
         let stalled = result.bytes_consumed == 0 && result.bytes_produced == 0;
+        // With all input handed over and room to write, a decoder that neither reads nor
+        // writes would be asked again forever.
+        if stalled
+            && action == lzma_rust2::Action::Finish
+            && *comp_pos < comp.len()
+            && written < out.len()
+            && result.status != lzma_rust2::Status::StreamEnd
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{what} stream made no progress"),
+            ));
+        }
         if written == out.len() || stalled || result.status == lzma_rust2::Status::StreamEnd {
             return Ok(written);
         }
@@ -963,8 +976,8 @@ impl DecodeReader {
         self.end = end.min(self.plain);
     }
 
-    /// Restarts decoding from the member's first compressed byte. When the whole
-    /// member is already decoded and staged, a backward seek just rewinds the stage.
+    /// Restarts decoding from the member's first compressed byte: a backward seek decodes
+    /// the member again from its start.
     fn reset(&mut self) -> io::Result<()> {
         if matches!(self.codec, Codec::Rar { .. }) {
             if let Some(rar) = &mut self.rar {
@@ -2157,6 +2170,30 @@ mod tests {
             decoded.extend_from_slice(&out[..n]);
         }
         decoded
+    }
+
+    #[test]
+    fn a_corrupt_lzma2_member_fails_instead_of_stalling() {
+        use infinidysk_core::Codec;
+        // A control byte no LZMA2 chunk starts with.
+        let packed = [0x7f_u8; 64];
+        let Decoder::Lzma2(mut stream) = DecodeReader::new_decoder(&Codec::Lzma2Dict(20), 1000)
+        else {
+            panic!("an LZMA2 decoder");
+        };
+        let (mut at, mut out) = (0, [0; 100]);
+        let result = lzma_step(
+            "LZMA2",
+            |input, buf, action| stream.process(input, buf, action),
+            &packed,
+            &mut at,
+            &mut out,
+            lzma_rust2::Action::Finish,
+        );
+        assert_eq!(
+            result.map_err(|e| e.kind()),
+            Err(io::ErrorKind::InvalidData)
+        );
     }
 
     #[test]

@@ -18,8 +18,8 @@ const START_HEADER: u64 = 32;
 const MAX_HEADER: u64 = 256 << 20;
 /// Memory the parsed header may take; the same ceiling as the header bytes.
 const MAX_INDEX: usize = 256 << 20;
-/// Decoder memory a packed header may take on top of its decoded size: room for the LZMA
-/// probability model of any common property set.
+/// Slack on top of the decoder's output, dictionary and model (which `lzma::peak_bytes`
+/// counts): the decoders' fixed buffers, the largest being the 64 KiB read chunk.
 const DECODE_SLACK: u64 = 1 << 20;
 
 const COPY: &[u8] = &[0x00];
