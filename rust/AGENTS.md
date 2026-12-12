@@ -122,7 +122,7 @@ Local checks verify the change. PR CI verifies the workspace.
 
 - For Rust changes, run `cargo fmt --all --check` and the smallest test that exercises the changed behavior. For UI changes, run `npm run lint` in `rust/ui` as well. For docs-only changes, skip builds and tests.
 - Reuse a passing local result while its inputs are unchanged. Committing, pushing, opening a PR, or editing its description is not a reason to rerun a check.
-- Leave workspace-wide Clippy, the full test suite, dependency checks, and production builds to PR CI. Run a broader check locally only when the maintainer asks, when diagnosing a specific failure, or when CI does not cover the behavior you need to verify. PR CI runs the full suite via `cargo nextest run --workspace --locked`; locally, plain `cargo test` remains the tool. Coverage is its own weekly workflow (`.github/workflows/rust-coverage.yml`), not part of PR CI: instrumenting the suite doubled the per-PR test time.
+- Leave workspace-wide Clippy, the full test suite, dependency checks, and production builds to PR CI. Run a broader check locally only when the maintainer asks, when diagnosing a specific failure, or when CI does not cover the behavior you need to verify. PR CI runs the full suite via `cargo nextest run --workspace --locked` (no release build; see `rust/docs/Development.md` for the jobs and their caches); locally, plain `cargo test` remains the tool. Coverage is its own weekly workflow (`.github/workflows/rust-coverage.yml`), not part of PR CI: instrumenting the suite doubled the per-PR test time.
 - In the PR test plan, distinguish checks passed locally from checks left to CI. Do not report pending checks as passed.
 
 ### Tests and coverage
@@ -139,7 +139,7 @@ cd rust/fuzz
 cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
 ```
 
-Targets: `nzb_parse`, `nzb_bz2`, `indexer_xml`, `yenc_decode`, `archive_sniff`, `archive_headers` (RAR4/RAR5/7z, whole input vs. windowed reads must agree), `par2_scan` and `par2_packets` (PAR2 packet scanning, chunked vs. whole reads, repair setup). Under `cfg(fuzzing)` the archive crate's `crc_ok` accepts every checksum, so mutations reach the parser logic behind header CRCs; it is compiled out of normal builds. The seed corpus lives in `fuzz/corpus/` (kept byte-exact by `.gitattributes`, each seed under 16 KB); commit new interesting inputs there. PR CI only builds the targets (`fuzz-build` in `.github/workflows/rust-ci.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer.
+Targets: `nzb_parse`, `nzb_bz2`, `indexer_xml`, `yenc_decode`, `archive_sniff`, `archive_headers` (RAR4/RAR5/7z, whole input vs. windowed reads must agree), `par2_scan` and `par2_packets` (PAR2 packet scanning, chunked vs. whole reads, repair setup). Under `cfg(fuzzing)` the archive crate's `crc_ok` accepts every checksum, so mutations reach the parser logic behind header CRCs; it is compiled out of normal builds. The seed corpus lives in `fuzz/corpus/` (kept byte-exact by `.gitattributes`, each seed under 16 KB); commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer.
 
 ## Never write media titles
 

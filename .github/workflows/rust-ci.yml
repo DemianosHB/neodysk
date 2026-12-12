@@ -8,6 +8,13 @@ name: Rust CI
 # and manual dispatch. The push trigger was removed on purpose: a merged PR used to re-run
 # the whole suite on the same tree the PR run had already covered. Coverage moved to
 # rust-coverage.yml (scheduled), so PRs no longer pay for the instrumented re-run.
+#
+# Caches: PR jobs only restore. A cache saved in a PR is visible to that PR alone, so
+# saving here filled the 10 GB repo cache with PR-scoped entries no other PR could read
+# (and evicted the useful ones). rust-ci-cache.yml rebuilds the `lint` and `test` caches
+# on every push to `rust`, where every PR can restore them. Keep the `shared-key`s, the
+# toolchain steps and the cargo commands of both workflows in step, or PRs start cold.
+# No sccache: it duplicated rust-cache and wrote one cache entry per compiled crate.
 on:
   pull_request:
     branches: [rust]
@@ -30,11 +37,14 @@ env:
 jobs:
   paths:
     # The workflow also triggers on .github/** for the script and ponytail
-    # checks; when a PR changes nothing under rust/, the Rust jobs below skip
-    # instead of paying for a full toolchain install and workspace build.
+    # checks. `rust_changed` is true when anything under rust/ outside rust/ui/
+    # and rust/docs/ changed: UI-only and docs-only PRs skip the Rust jobs
+    # (nothing in the Rust build reads either folder except the embedded
+    # ui/dist, which tests do not need). `ui_changed` gates the UI job.
     runs-on: ubuntu-latest
     outputs:
       rust_changed: ${{ steps.filter.outputs.rust_changed }}
+      ui_changed: ${{ steps.filter.outputs.ui_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,13 +53,20 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "rust_changed=true" >> "$GITHUB_OUTPUT"
+            echo "ui_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --quiet origin "$GITHUB_BASE_REF"
+          changed=$(git diff --name-only "origin/$GITHUB_BASE_REF" HEAD -- rust/)
+          if printf '%s\n' "$changed" | grep -v -e '^rust/ui/' -e '^rust/docs/' | grep -q .; then
+            echo "rust_changed=true" >> "$GITHUB_OUTPUT"
           else
-            git fetch --quiet origin "$GITHUB_BASE_REF"
-            if git diff --name-only "origin/$GITHUB_BASE_REF" HEAD -- rust/ | grep -q .; then
-              echo "rust_changed=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "rust_changed=false" >> "$GITHUB_OUTPUT"
-            fi
+            echo "rust_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$changed" | grep -q '^rust/ui/'; then
+            echo "ui_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ui_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
   workflow-scripts:
@@ -66,6 +83,8 @@ jobs:
         run: bash .github/scripts/test-upstream-check.sh
       - name: Verify the ponytail-check fixtures
         run: bash .github/scripts/test-ponytail-check.sh
+      - name: Verify the postgres-test-filter fixtures
+        run: bash .github/scripts/test-postgres-test-filter.sh
 
   ponytail:
     runs-on: ubuntu-latest
@@ -82,8 +101,7 @@ jobs:
 
   lint:
     # fmt + clippy merged into one job: they share checkout and toolchain
-    # instead of paying for both twice. No sccache here: clippy-driver output
-    # cannot be cached by sccache.
+    # instead of paying for both twice.
     needs: paths
     if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
@@ -92,7 +110,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup
           key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
@@ -104,10 +122,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          # One shared key for all jobs instead of a per-job key: fewer cache
-          # entries means less pressure on the 10 GB repo cache limit, which
-          # otherwise evicts the small ~/.rustup cache (actions/cache is LRU).
+          # Written by rust-ci-cache.yml on pushes to rust; PRs only read it.
+          shared-key: lint
           add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/rust' }}
       - name: cargo fmt --check
         working-directory: rust
         run: cargo fmt --all --check
@@ -126,35 +144,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Forward the Actions cache service env for sccache
-        # The runner injects ACTIONS_CACHE_URL (cache service v1) or
-        # ACTIONS_RESULTS_URL (v2) plus ACTIONS_RUNTIME_TOKEN and the v2 marker
-        # ACTIONS_CACHE_SERVICE_V2 only into JavaScript actions, never into run:
-        # steps. A JS step re-exports whichever are present into the job env so
-        # the shell check below (and the sccache server cargo launches) can see
-        # them. Exporting empties would shadow actions/cache, so skip missing ones.
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            for (const name of ['ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL',
-                                'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_RUNTIME_TOKEN']) {
-              if (process.env[name]) core.exportVariable(name, process.env[name]);
-            }
-      - name: Enable sccache when the runner exposes the Actions cache service
-        # sccache's GHA backend speaks the Actions cache service (v2 via
-        # ACTIONS_RESULTS_URL, v1 via ACTIONS_CACHE_URL) and needs
-        # ACTIONS_RUNTIME_TOKEN, which the github-script step above forwards into
-        # the job env. Only enable sccache when actually present, so the build
-        # degrades gracefully instead of failing.
-        run: |
-          if [ -n "${ACTIONS_RESULTS_URL:-}${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
-            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-            echo "sccache: GHA cache backend enabled"
-          else
-            echo "sccache: Actions cache env not present, continuing without sccache"
-          fi
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup
           key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
@@ -166,20 +156,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          # One shared key for all jobs instead of a per-job key: fewer cache
-          # entries means less pressure on the 10 GB repo cache limit, which
-          # otherwise evicts the small ~/.rustup cache (actions/cache is LRU).
+          # Written by rust-ci-cache.yml on pushes to rust; PRs only read it.
+          shared-key: test
           add-job-id-key: false
+          save-if: ${{ github.ref == 'refs/heads/rust' }}
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: cargo-nextest,sccache
+          tool: cargo-nextest
       - name: cargo nextest run --workspace
         working-directory: rust
         run: cargo nextest run --workspace --locked
 
   test-postgres:
-    # Runs in parallel with the test job (public repo: minutes are free), so the
-    # PR wall-clock counts max(test, test-postgres), not the sum.
+    # Runs in parallel with the test job, so the PR wall-clock counts
+    # max(test, test-postgres), not the sum. Only the tests that reach
+    # PostgreSQL run here: every other test already ran in the test job,
+    # and these skip themselves there because INFINIDYSK_TEST_POSTGRES_URL is unset.
     needs: paths
     if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
@@ -198,37 +190,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Forward the Actions cache service env for sccache
-        # The runner injects ACTIONS_CACHE_URL (cache service v1) or
-        # ACTIONS_RESULTS_URL (v2) plus ACTIONS_RUNTIME_TOKEN and the v2 marker
-        # ACTIONS_CACHE_SERVICE_V2 only into JavaScript actions, never into run:
-        # steps. A JS step re-exports whichever are present into the job env so
-        # the shell check below (and the sccache server cargo launches) can see
-        # them. Exporting empties would shadow actions/cache, so skip missing ones.
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            for (const name of ['ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL',
-                                'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_RUNTIME_TOKEN']) {
-              if (process.env[name]) core.exportVariable(name, process.env[name]);
-            }
-      - name: Enable sccache when the runner exposes the Actions cache service
-        # sccache's GHA backend speaks the Actions cache service (v2 via
-        # ACTIONS_RESULTS_URL, v1 via ACTIONS_CACHE_URL) and needs
-        # ACTIONS_RUNTIME_TOKEN, which the github-script step above forwards into
-        # the job env. Only enable sccache when actually present, so the build
-        # degrades gracefully instead of failing.
-        run: |
-          if [ -n "${ACTIONS_RESULTS_URL:-}${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
-            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-            echo "sccache: GHA cache backend enabled"
-          else
-            echo "sccache: Actions cache env not present, continuing without sccache"
-          fi
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: sccache
       # pg_dump/psql must match the service's major version (17); ubuntu-latest ships an older client.
       - name: Install PostgreSQL 17 client tools
         run: |
@@ -237,7 +198,7 @@ jobs:
           curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends postgresql-client-17
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup
           key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
@@ -249,13 +210,27 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          # One shared key for all jobs instead of a per-job key: fewer cache
-          # entries means less pressure on the 10 GB repo cache limit, which
-          # otherwise evicts the small ~/.rustup cache (actions/cache is LRU).
+          # Same dev/test profile as the test job, so its cache fits.
+          shared-key: test
           add-job-id-key: false
-      - name: cargo test against PostgreSQL
+          save-if: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest
+      - name: Select the tests that reach PostgreSQL
+        id: select
+        run: bash .github/scripts/postgres-test-filter.sh rust >> "$GITHUB_OUTPUT"
+      - name: cargo nextest run against PostgreSQL
         working-directory: rust
-        run: cargo test -p infinidysk-db -p infinidysk -p infinidysk-import --locked
+        env:
+          PACKAGES: ${{ steps.select.outputs.packages }}
+          FILTER: ${{ steps.select.outputs.filter }}
+        run: |
+          echo "Packages: $PACKAGES"
+          echo "Filter: $FILTER"
+          # PACKAGES is a list of `-p <name>` pairs and must split into words.
+          # shellcheck disable=SC2086
+          cargo nextest run --locked $PACKAGES -E "$FILTER"
 
   deny:
     needs: paths
@@ -270,17 +245,16 @@ jobs:
         with:
           manifest-path: rust/Cargo.toml
 
-  build:
-    # The binary embeds the built UI (rust-embed), so build rust/ui first, like rust/Dockerfile.
-    # No cargo check on PRs: the lint job's clippy --workspace --all-targets already
-    # type-checks the whole workspace. The full release build runs on manual dispatch
-    # (the Docker workflow does the real release build on tags anyway). On PRs the
-    # cargo build is scoped to the crates the PR touched; changes to the workspace
-    # manifest, lockfile or toolchain fall back to the full workspace build.
+  ui:
+    # The UI checks used to share a job with `cargo build --release`, which took
+    # 12+ minutes (fat LTO, one codegen unit) and set every PR's wall-clock. That
+    # release build is gone from PRs: clippy --all-targets type-checks the whole
+    # workspace, the test job builds and runs it, and the Docker workflow does the
+    # real release build on tags.
     needs: paths
-    if: needs.paths.outputs.rust_changed == 'true'
+    if: needs.paths.outputs.ui_changed == 'true' || needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -309,79 +283,3 @@ jobs:
       - name: Check the English i18n catalog
         working-directory: rust/ui
         run: npm run i18n
-      - name: Forward the Actions cache service env for sccache
-        # The runner injects ACTIONS_CACHE_URL (cache service v1) or
-        # ACTIONS_RESULTS_URL (v2) plus ACTIONS_RUNTIME_TOKEN and the v2 marker
-        # ACTIONS_CACHE_SERVICE_V2 only into JavaScript actions, never into run:
-        # steps. A JS step re-exports whichever are present into the job env so
-        # the shell check below (and the sccache server cargo launches) can see
-        # them. Exporting empties would shadow actions/cache, so skip missing ones.
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            for (const name of ['ACTIONS_CACHE_URL', 'ACTIONS_RESULTS_URL',
-                                'ACTIONS_CACHE_SERVICE_V2', 'ACTIONS_RUNTIME_TOKEN']) {
-              if (process.env[name]) core.exportVariable(name, process.env[name]);
-            }
-      - name: Enable sccache when the runner exposes the Actions cache service
-        # sccache's GHA backend speaks the Actions cache service (v2 via
-        # ACTIONS_RESULTS_URL, v1 via ACTIONS_CACHE_URL) and needs
-        # ACTIONS_RUNTIME_TOKEN, which the github-script step above forwards into
-        # the job env. Only enable sccache when actually present, so the build
-        # degrades gracefully instead of failing.
-        run: |
-          if [ -n "${ACTIONS_RESULTS_URL:-}${ACTIONS_CACHE_URL:-}" ] && [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]; then
-            echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
-            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-            echo "sccache: GHA cache backend enabled"
-          else
-            echo "sccache: Actions cache env not present, continuing without sccache"
-          fi
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
-        with:
-          tool: sccache
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.rustup
-          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-rustup-
-      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
-        working-directory: rust
-        run: rustup toolchain install
-      - name: Resolve the crates touched by this PR
-        if: github.event_name == 'pull_request'
-        id: touched
-        run: |
-          git fetch --quiet origin "$GITHUB_BASE_REF"
-          # Two-dot diff on purpose: the checkout is shallow (fetch-depth: 1), so
-          # there is no merge base for a three-dot diff. Comparing the tips directly
-          # can only over-approximate the touched crates, never miss one.
-          base="origin/$GITHUB_BASE_REF"
-          if git diff --name-only "$base" HEAD -- rust/Cargo.toml rust/Cargo.lock rust/rust-toolchain.toml | grep -q .; then
-            echo "Workspace manifest, lockfile or toolchain changed; building the full workspace"
-            exit 0
-          fi
-          dirs=$(git diff --name-only "$base" HEAD -- rust/crates | cut -d/ -f3 | sort -u)
-          if [ -z "$dirs" ]; then
-            exit 0
-          fi
-          mapfile -t darr <<< "$dirs"
-          pkgs=$(cargo metadata --no-deps --format-version 1 --manifest-path rust/Cargo.toml \
-            | jq -r --args '.packages[] | select(.manifest_path as $m | $ARGS.positional | any(. as $d | $m | endswith("/crates/" + $d + "/Cargo.toml"))) | .name' "${darr[@]}" \
-            | sort -u | tr '\n' ' ')
-          echo "Touched crates: $pkgs"
-          echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: rust
-          # One shared key for all jobs instead of a per-job key: fewer cache
-          # entries means less pressure on the 10 GB repo cache limit, which
-          # otherwise evicts the small ~/.rustup cache (actions/cache is LRU).
-          add-job-id-key: false
-      - name: cargo build --release --locked
-        working-directory: rust
-        run: |
-          pkgs=""
-          for p in ${{ steps.touched.outputs.pkgs }}; do pkgs="$pkgs -p $p"; done
-          cargo build --release --locked $pkgs

@@ -17,6 +17,20 @@ cargo test --workspace --locked
 
 Local checks verify your change; PR CI (`.github/workflows/rust-ci.yml`) verifies the workspace. Tests use deterministic generated data and a loopback NNTP server — never live Usenet providers in CI.
 
+PR CI runs these jobs in parallel:
+
+| Job | What it runs |
+| --- | --- |
+| `lint` | `cargo fmt --check` and `cargo clippy --workspace --all-targets -D warnings` |
+| `test` | `cargo nextest run --workspace` on SQLite |
+| `test-postgres` | only the tests that reach PostgreSQL (selected by `.github/scripts/postgres-test-filter.sh`), against a PostgreSQL 17 service |
+| `deny` | `cargo deny` |
+| `ui` | `npm audit`, oxlint, the UI build and tests, the i18n check |
+
+PRs that only change `rust/ui/` or `rust/docs/` skip the Rust jobs. PRs do not run a release build: clippy type-checks the workspace and the test job builds it, and the Docker workflow builds the release binary on tags. A PostgreSQL test is found by the `INFINIDYSK_TEST_POSTGRES_URL` it reads, so keep such a test in the file (or a module below the file) that reads the variable.
+
+PR jobs only restore their caches. `.github/workflows/rust-ci-cache.yml` rebuilds them on every push to `rust`, where every PR can read them; a cache saved inside a PR would be visible to that PR alone.
+
 With `/dev/fuse` and mount permission:
 
 ```sh
@@ -38,7 +52,7 @@ cd rust/fuzz
 cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
 ```
 
-Targets: `nzb_parse`, `nzb_bz2`, `nzb_container`, `indexer_xml`, `yenc_decode`, `archive_sniff`, `archive_headers`, `par2_scan`, `par2_packets`. Under `cfg(fuzzing)` the archive header CRC checks accept every checksum so mutations reach the parsers behind them. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (the `fuzz-build` job in `.github/workflows/rust-ci.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer as an artifact.
+Targets: `nzb_parse`, `nzb_bz2`, `nzb_container`, `indexer_xml`, `yenc_decode`, `archive_sniff`, `archive_headers`, `par2_scan`, `par2_packets`. Under `cfg(fuzzing)` the archive header CRC checks accept every checksum so mutations reach the parsers behind them. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`, on PRs that touch `rust/fuzz/`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer as an artifact.
 
 ## Security scanning
 
@@ -49,7 +63,7 @@ Besides the compile and test checks, these run on their own workflows, so a scan
 | CodeQL over `rust/` | `rust-codeql.yml`, weekly | reports to the Security tab |
 | gitleaks over the full history | `secret-scan.yml`, PR and weekly | fails the run |
 | `cargo audit` and `cargo deny` | `rust-deps-audit.yml` (dependencies only) and `rust-ci.yml` | fails the run |
-| `npm audit --omit=dev` and oxlint over `rust/ui` | `rust-ci.yml`, `build` job | fails the run |
+| `npm audit --omit=dev` and oxlint over `rust/ui` | `rust-ci.yml`, `ui` job | fails the run |
 | Trivy over the published image | `rust-docker-build-push.yml` (reports only) and `rust-image-scan.yml` (weekly) | reports to the Security tab; only the weekly rescan fails |
 | zizmor over `.github/workflows` | `rust-actions-audit.yml`, PR and weekly | reports to the Security tab |
 | cargo-fuzz targets | `rust-fuzz.yml`, nightly | fails the run, keeps the reproducer |
@@ -65,7 +79,7 @@ INFINIDYSK_CONFIG_DIR="$PWD/scrap/config" cargo run -p infinidysk
 cd ui && npm ci && npm run dev
 ```
 
-The UI has its own checks, and PR CI runs them in the `build` job:
+The UI has its own checks, and PR CI runs them in the `ui` job:
 
 ```sh
 cd rust/ui
