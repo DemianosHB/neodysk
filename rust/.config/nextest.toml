@@ -22,3 +22,13 @@ priority = 80
 [[profile.default.overrides]]
 filter = 'binary(app) & test(=rclone_forget_finishes_before_the_owning_arr_is_told)'
 priority = 70
+
+# The backup crash tests each spawn up to eight child processes. Run all five at once they
+# compete for the same cores and each takes far longer than it needs (12-30 s on a CI run
+# where the work of one alone is a few seconds), so at most two run together.
+[test-groups.backup-crash]
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = 'binary(infinidysk) & test(/^backup::tests::(undo|restore|restore_rollback|undo_rollback)_survives_a_crash_after_every_step$|^backup::tests::interrupted_undo_cleanup_never_rolls_back$/)'
+test-group = 'backup-crash'
