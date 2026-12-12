@@ -38,7 +38,7 @@ treats as a temporary outage and retries later instead of filling a gap with zer
 
 ## Network / proxy
 
-An optional process-wide **SOCKS5 outbound proxy** covers NNTP, indexer HTTP **and NZB fetches** (`mode=addurl` from the SAB API and add-by-URL), with a bypass list:
+An optional process-wide **SOCKS5 outbound proxy** covers NNTP, indexer HTTP, Watchtower list and metadata requests **and NZB fetches** (`mode=addurl` from the SAB API and add-by-URL), with a bypass list:
 
 - UI: **Settings → System → Network** (`proxy.socks5`, `proxy.socks5_bypass`)
 - env: `INFINIDYSK__PROXY__SOCKS5` / `INFINIDYSK__PROXY__SOCKS5_BYPASS`
