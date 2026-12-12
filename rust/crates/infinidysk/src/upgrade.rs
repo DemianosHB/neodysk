@@ -2126,9 +2126,9 @@ async fn import_altmount_with_progress(
     // These two keys switch the compatibility on: the VFS resolves an altmount symlink path
     // through `legacy_paths`, and `/api/files/stream` serves an altmount STRM URL, each
     // counting its uses.
-    // ponytail: nothing rewrites the leftover symlinks and STRM files to native targets yet,
-    // so neither flag retires on its own; a rewrite pass plus a quiet period on the use
-    // counters retires them (`rust/AGENTS.md`, "Old pointer formats retire"). (#353)
+    // ponytail: nothing rewrites leftover altmount links to native targets yet (#353);
+    // neither flag retires on its own. A rewrite pass plus a quiet period on the use
+    // counters retires them (`rust/AGENTS.md`, "Old pointer formats retire").
     if !mount_dir.is_empty() || db.has_legacy_paths().await? {
         set.push((
             ALTMOUNT_PATHS_KEY,
@@ -2770,9 +2770,29 @@ mod tests {
         db.close().await;
     }
 
+    /// A temporary directory removed on drop, also when an assertion fails first.
+    struct TempDir(std::path::PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A database in its own file: the two savers write at the same time, which an
+    /// in-memory SQLite database answers with "table is locked".
+    async fn file_db() -> (Db, TempDir) {
+        let dir = std::env::temp_dir().join(format!("infinidysk-am-savers-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::connect(&format!("sqlite:{}", dir.join("app.sqlite").display()))
+            .await
+            .unwrap();
+        (db, TempDir(dir))
+    }
+
     #[tokio::test]
     async fn altmount_use_savers_flush_metadata_intact_and_do_not_resurrect_retired_keys() {
-        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let (db, _dir) = file_db().await;
         let initial_paths = AltmountPaths {
             mount_dir: "/mnt/altmount".to_owned(),
             uses: 2,
@@ -2845,7 +2865,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_altmount_strm_row_without_a_version_converts_once_and_keeps_its_metadata() {
-        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let (db, _dir) = file_db().await;
         // Version 0 stored `sha256(api_key)`, which is the `download_key` of altmount's URLs.
         let download_key = sha256_hex("legacy-api-key");
         let verifier = sha256_hex(&download_key);
@@ -2879,7 +2899,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreadable_altmount_row_is_left_alone_and_a_legacy_strm_row_starts_over() {
-        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let (db, _dir) = file_db().await;
         db.write_config(
             &[
                 (ALTMOUNT_STRM_KEY, "not json"),
