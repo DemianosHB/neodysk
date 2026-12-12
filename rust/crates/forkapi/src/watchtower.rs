@@ -353,8 +353,9 @@ async fn http_get(
     }
 }
 
-/// Reads the body with a hard size limit, never buffering more than `max` bytes. Cancelling
-/// `ct` stops the read.
+/// Reads the whole body with a hard size limit, never buffering more than `max` bytes. A
+/// body that ends early is an error: a truncated list must not be synced as the full set.
+/// Cancelling `ct` stops the read.
 async fn read_capped(
     resp: reqwest::Response,
     max: u64,
@@ -362,7 +363,7 @@ async fn read_capped(
 ) -> Result<Vec<u8>, infinidysk_http::Error> {
     tokio::select! {
         () = ct.cancelled() => Err(infinidysk_http::Error::Transport),
-        r = infinidysk_http::read_bounded(resp, max) => r,
+        r = infinidysk_http::read_complete(resp, max) => r,
     }
 }
 
@@ -3608,6 +3609,20 @@ mod tests {
             .unwrap();
         assert_eq!(body.as_deref(), Some(&b"tt001"[..]));
         assert_eq!(status, Some(200));
+    }
+
+    #[tokio::test]
+    async fn a_truncated_list_body_is_an_error() {
+        let url = serve_canned(
+            "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n",
+            b"tt0000001\n".to_vec(),
+        )
+        .await;
+        let err = ListSourceEnumerator::new(1000)
+            .http_get_body_with_status(&url, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err, "List request failed.");
     }
 
     #[tokio::test]
