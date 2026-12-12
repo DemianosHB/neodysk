@@ -4272,7 +4272,7 @@ fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
         out.push((0xFF00u16 >> extra).to_le_bytes()[0] | v.to_le_bytes()[extra]);
         out.extend_from_slice(&v.to_le_bytes()[..extra]);
     }
-    let packed = lzma2_compress(&plain);
+    let packed = lzma2_compress(plain);
     // One pack stream, one LZMA2 folder (coder id 0x21 with a one-byte dict-size
     // attribute), one substream the size of `plain`.
     let mut h = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
