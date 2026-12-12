@@ -21,6 +21,31 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 - An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate-negative-cache-ttl-minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
 - A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it from the start, under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them.
 
+## A release the player gives up on is skipped on the next click
+
+Some players cannot handle one specific release: they open the stream, read the first few
+hundred KB and close it, over and over, while the server looks healthy (#646). Retrying the
+same release never helps, so the server remembers it:
+
+- A direct-play session counts as a **head-only abandonment** when it ends after serving
+  less than 1 MB, without a seek, without a stall and without finishing the range it was
+  asked for.
+- **Two in a row** on the same release, within 10 minutes and with no progress in between,
+  mark it. A session that seeks, reads more than the head or finishes its range clears the
+  count, so players that probe the head first and then read the tail are not affected.
+- The next click on the same content skips the marked release and serves the next candidate
+  of the group, exactly as it skips a stall-marked one. The mark lasts as long as a stall
+  mark (`play.stall-negative-marking-minutes`, default 15) and is advisory: when every
+  candidate is marked, the best one plays again instead of failing.
+- The server logs one warning with `reason = player_abandoned_head_only` when it sets a mark,
+  and the skipped candidate shows in the watchdog trail as skipped for that reason.
+- **Settings → Play → Mark releases the player abandons** (`play.abandon_marking_enabled`,
+  default on) turns this off. It needs the watchdog (`play.watchdog_enabled`).
+
+This works for every client of the play URL, including Nuvio behind AIOStreams: the addon
+lists the candidates and the server picks among them on each click, so no client has to
+support a candidate list.
+
 ## The first play of a new release starts healed
 
 An NZB only claims segment sizes; where an article's bytes really sit in the file is known once a

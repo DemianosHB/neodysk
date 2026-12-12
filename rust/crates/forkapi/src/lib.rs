@@ -163,6 +163,16 @@ pub trait ForkContext: Send + Sync + 'static {
     /// Preflight negative cache: mark an NZB URL stalled.
     fn preflight_mark_stalled(&self, nzb_url: &str);
 
+    /// Preflight negative cache: a player gave up on this NZB URL after the head (#646).
+    /// `true` when it just reached `sessions` such abandonments and is marked now.
+    fn preflight_note_abandoned(&self, nzb_url: &str, sessions: u32) -> bool;
+
+    /// Preflight negative cache: the player progressed on this NZB URL (#646).
+    fn preflight_clear_abandoned(&self, nzb_url: &str);
+
+    /// Preflight negative cache: did a player abandon this NZB URL after the head (#646)?
+    fn preflight_is_abandoned(&self, nzb_url: &str, ttl: Duration) -> bool;
+
     /// Preflight negative cache: is this file name broken?
     fn preflight_is_file_name_broken(&self, file_name: &str, ttl: Duration) -> bool;
 

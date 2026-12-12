@@ -2654,6 +2654,10 @@
       "socks5_tip": "All non-local outbound traffic — NNTP provider connections and HTTP (indexers, metadata resolvers, rclone RC) — is tunneled through this proxy, e.g. a Gluetun container on the same Docker network. DNS is resolved by the proxy and TLS stays end-to-end between client and server. Loopback addresses and single-label Docker service names always connect directly."
     },
     "play": {
+      "abandon_marking": {
+        "hint": "A player that reads only the start of a release and gives up, twice in a row without seeking, marks that release. The next click then serves the next candidate. Uses the stall mark lifetime; advisory only, fails open when every candidate is marked.",
+        "label": "Mark releases the player abandons"
+      },
       "budget": {
         "hint": "3–180, default 30.",
         "label": "Total time budget (seconds)"

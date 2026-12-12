@@ -2765,6 +2765,10 @@
       "updates": "Updates"
     },
     "play": {
+      "abandon_marking": {
+        "hint": "Ein Player, der nur den Anfang eines Releases liest und zweimal hintereinander ohne Springen aufgibt, markiert dieses Release. Der nächste Klick spielt dann den nächsten Kandidaten. Nutzt die Lebensdauer der Hänger-Markierung; nur beratend, fällt offen aus, wenn alle Kandidaten markiert sind.",
+        "label": "Vom Player abgebrochene Releases markieren"
+      },
       "budget": {
         "hint": "3–180, Standard 30.",
         "label": "Gesamtzeitbudget (Sekunden)"

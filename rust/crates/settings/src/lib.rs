@@ -189,6 +189,10 @@ pub struct Play {
     pub stall_negative_marking_enabled: bool,
     /// v1 default 15 min, clamp 1..=1440.
     pub stall_negative_marking_minutes: u32,
+    /// Fork (#646): a player that reads only the head of a direct stream and gives up, twice
+    /// in a row, marks the release for `stall_negative_marking_minutes`, so the next click
+    /// serves the next candidate. Default true; the mark is advisory and fails open.
+    pub abandon_marking_enabled: bool,
     /// v1 default 5 min, clamp 1..=1440.
     pub candidate_negative_cache_minutes: u32,
     /// v1 default 168 h, clamp 1..=720.
@@ -228,6 +232,7 @@ impl Default for Play {
             watchdog_enabled: true,
             stall_negative_marking_enabled: false,
             stall_negative_marking_minutes: 15,
+            abandon_marking_enabled: true,
             candidate_negative_cache_minutes: 5,
             resolution_cache_ttl_hours: 168,
             geometry_cache_ttl_seconds: 3600,

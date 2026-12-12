@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use infinidysk_core::ItemId;
 use infinidysk_db::watchdog::WatchdogOutcome;
 use infinidysk_db::{Db, now_ms, repair::Owner};
-use infinidysk_vfs::{Sessions, Vfs};
+use infinidysk_vfs::{Session, Sessions, Vfs};
 
 use crate::play::{self, Play};
 
@@ -31,6 +31,40 @@ const FAULT_MIN_SEGMENTS: usize = 2;
 
 /// Poll interval of the per-session stall watch ([`Failover::watch_session`]).
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// A direct-play session that served fewer bytes than this and ended without a seek read
+/// only the head of its release (#646).
+pub const ABANDON_HEAD_BYTES: u64 = 1_000_000;
+
+/// Head-only abandonments of one release, in a row and without progress in between, that
+/// mark it (#646).
+pub const ABANDON_SESSIONS: u32 = 2;
+
+/// What an ended direct-play session says about the release it streamed (#646).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Abandon {
+    /// The player read the head only and gave up: no seek, no stall, no full response.
+    HeadOnly,
+    /// The player made progress (a seek, a full response or more than the head).
+    Progressed,
+    /// Nothing to learn: no byte served, or a stall, which has its own mark.
+    Unknown,
+}
+
+/// Classifies an ended session that was asked for `expected` bytes.
+#[must_use]
+pub fn classify_abandon(served: u64, seeks: u64, stalls: u64, expected: u64) -> Abandon {
+    if stalls > 0 {
+        return Abandon::Unknown;
+    }
+    if seeks > 0 || served >= expected || served >= ABANDON_HEAD_BYTES {
+        return Abandon::Progressed;
+    }
+    if served == 0 {
+        return Abandon::Unknown;
+    }
+    Abandon::HeadOnly
+}
 
 /// Upper bound for following a swap chain ([`Failover::current_item`]); a corrupt cycle
 /// must not spin.
@@ -198,6 +232,47 @@ impl Failover {
                 if session.waiting().is_some_and(|w| w >= window) {
                     this.stall(stream);
                 }
+            }
+        })
+    }
+
+    /// Watches one direct-play session until it ends and records what it says about the
+    /// release it streamed (#646): a player that reads only the head and gives up,
+    /// [`ABANDON_SESSIONS`] times in a row, marks the release so the next click serves the
+    /// next candidate. A session that made progress clears the count. `expected` is the
+    /// number of bytes the request asked for.
+    pub fn watch_abandonment(
+        self: &Arc<Self>,
+        session: Arc<Session>,
+        nzb_url: String,
+        expected: u64,
+    ) -> tokio::task::JoinHandle<()> {
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            while session.closed_at().is_none() {
+                tokio::time::sleep(POLL_INTERVAL).await;
+            }
+            let ctx = &this.play.ctx;
+            match classify_abandon(
+                session.served(),
+                session.seeks(),
+                session.stalls().0,
+                expected,
+            ) {
+                Abandon::Progressed => ctx.preflight_clear_abandoned(&nzb_url),
+                Abandon::HeadOnly => {
+                    if ctx.preflight_note_abandoned(&nzb_url, ABANDON_SESSIONS) {
+                        tracing::warn!(
+                            reason = "player_abandoned_head_only",
+                            url = %infinidysk_core::redact::credentials(&nzb_url),
+                            served_bytes = session.served(),
+                            sessions = ABANDON_SESSIONS,
+                            "the player read only the head of a release and gave up again; \
+                             the next play of this content tries the next candidate"
+                        );
+                    }
+                }
+                Abandon::Unknown => {}
             }
         })
     }
@@ -431,5 +506,38 @@ impl Failover {
             }
             drop(items);
         }
+    }
+}
+
+#[cfg(test)]
+mod abandon_tests {
+    use super::{ABANDON_HEAD_BYTES, Abandon, classify_abandon};
+
+    const FILE: u64 = 4_000_000_000;
+
+    #[test]
+    fn a_head_only_read_without_seek_or_stall_is_an_abandonment() {
+        assert_eq!(classify_abandon(750_000, 0, 0, FILE), Abandon::HeadOnly);
+        assert_eq!(
+            classify_abandon(ABANDON_HEAD_BYTES - 1, 0, 0, FILE),
+            Abandon::HeadOnly
+        );
+    }
+
+    #[test]
+    fn a_seek_more_than_the_head_or_a_full_response_is_progress() {
+        assert_eq!(classify_abandon(300_000, 1, 0, FILE), Abandon::Progressed);
+        assert_eq!(
+            classify_abandon(ABANDON_HEAD_BYTES, 0, 0, FILE),
+            Abandon::Progressed
+        );
+        // A probe that asked for 4 KB and got them is not an abandonment.
+        assert_eq!(classify_abandon(4096, 0, 0, 4096), Abandon::Progressed);
+    }
+
+    #[test]
+    fn a_stall_or_an_empty_session_says_nothing() {
+        assert_eq!(classify_abandon(100_000, 0, 1, FILE), Abandon::Unknown);
+        assert_eq!(classify_abandon(0, 0, 0, FILE), Abandon::Unknown);
     }
 }

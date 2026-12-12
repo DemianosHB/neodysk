@@ -4578,6 +4578,11 @@ export interface components {
              */
             stallNegativeMarkingMinutes: number;
             /**
+             * @description Fork (#646): mark a release the player abandons after its head.
+             * @default true
+             */
+            abandonMarkingEnabled: boolean;
+            /**
              * @description `direct` | `queue` — `direct` streams the winning candidate on demand from the
              *     play URL without queueing a download first (default); `queue` downloads the
              *     release completely and redirects to the library file (v1 behavior).
@@ -6032,6 +6037,7 @@ export interface components {
              *       "nzbUrlSource": "server",
              *       "preferSubtitles": true,
              *       "resolutionCacheTtlHours": 168,
+             *       "abandonMarkingEnabled": true,
              *       "stallNegativeMarkingEnabled": false,
              *       "stallNegativeMarkingMinutes": 15,
              *       "streamMode": "direct",

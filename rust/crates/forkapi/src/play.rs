@@ -1747,11 +1747,16 @@ async fn leader_body(
     };
     // Fork (stall negative marking): advisory marks; ignored for this click when every
     // non-permanently-excluded candidate already carries a warm stall mark (fail-open).
-    let ignore_stall_marks = mark_stalled
+    let mark_abandoned = play.abandon_marking_enabled;
+    let is_marked = |c: &Candidate| {
+        (mark_stalled && state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl))
+            || (mark_abandoned && state.ctx.preflight_is_abandoned(&c.nzb_url, stall_ttl))
+    };
+    let ignore_stall_marks = (mark_stalled || mark_abandoned)
         && fallback_queue
             .iter()
             .filter(|c| !state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl) && !is_dead(c))
-            .all(|c| state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl));
+            .all(|c| is_marked(c));
 
     let mut rank_index: HashMap<String, i32> = HashMap::new();
     let mut display_rank: i32 = 0;
@@ -1795,17 +1800,21 @@ async fn leader_body(
                 );
                 continue;
             }
-            if mark_stalled
-                && !ignore_stall_marks
-                && state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl)
-            {
+            if !ignore_stall_marks && is_marked(&c) {
                 display_rank += 1;
                 rank_index.insert(c.nzb_url.clone(), skipped_rank);
                 starts_at.insert(c.nzb_url.clone(), Timestamp::now());
                 record_attempt(
                     state, &click_id, &c, &content_type, &requested_title, skipped_rank,
                     WatchdogOutcome::PreVerifyDead,
-                    Some("Recently aborted for a serving stall — skipped while its stall mark is warm".to_owned()),
+                    Some(
+                        if state.ctx.preflight_is_abandoned(&c.nzb_url, stall_ttl) {
+                            "Recently abandoned by the player after its head — skipped while its mark is warm"
+                        } else {
+                            "Recently aborted for a serving stall — skipped while its stall mark is warm"
+                        }
+                        .to_owned(),
+                    ),
                     &starts_at, false, cgk.as_deref(), Some(providers.clone()), None,
                 );
                 continue;
@@ -3045,6 +3054,13 @@ async fn stream_direct(
                 requested_title: entry.primary().title.clone(),
             },
         );
+        if settings.play.abandon_marking_enabled && settings.play.watchdog_enabled {
+            failover.watch_abandonment(
+                Arc::clone(session),
+                pv.candidate.nzb_url.clone(),
+                remaining,
+            );
+        }
         if settings.stall_failover_enabled && settings.play.watchdog_enabled {
             let window = Duration::from_secs(u64::from(settings.stall_failover_window_seconds));
             // Armed per session (not per item id) and bounded by the play budget: a
@@ -3614,6 +3630,8 @@ pub(crate) async fn commit_fallback(
             || tried.contains(&c.nzb_url)
             || state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl)
             || state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl)
+            || (play.abandon_marking_enabled
+                && state.ctx.preflight_is_abandoned(&c.nzb_url, stall_ttl))
             || state.ctx.preflight_is_file_name_broken(&file_name, neg_ttl)
         {
             continue;
