@@ -1410,6 +1410,7 @@ async fn follower_stream(
         verdict,
         responder_host,
         has_sidecar_subs,
+        doc: None,
     };
     let total_budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
     let deadline = Instant::now() + total_budget;
@@ -1558,6 +1559,9 @@ struct PreVerifyResult {
     verdict: Verdict,
     responder_host: Option<String>,
     has_sidecar_subs: bool,
+    /// The NZB parsed once for the sidecar check, when that ran, so resolving the stream
+    /// does not parse the same bytes again (#664).
+    doc: Option<Arc<nzb::Nzb>>,
 }
 
 /// v1 `ResolveLeaderBodyAsync`.
@@ -1628,6 +1632,7 @@ async fn leader_body(
             verdict: Verdict::Available,
             responder_host: None,
             has_sidecar_subs: false,
+            doc: None,
         };
         // Fork `play.stream-mode = direct`: stream on demand instead of queueing.
         if play.stream_mode() == "direct"
@@ -2593,6 +2598,7 @@ async fn pre_verify(
         verdict,
         responder_host: None,
         has_sidecar_subs: false,
+        doc: None,
     };
     // A verdict reached moments ago stands, whatever the mode: the followers of a click,
     // a seek of the same playback and a retry see the release as it was verified, and the
@@ -2602,13 +2608,14 @@ async fn pre_verify(
         && stored.verdict == Verdict::Available
         && stored.verified_at.elapsed() < VERDICT_REUSE
     {
-        let sidecar = detect_sidecar && has_sidecar_subtitles(&stored.bytes);
+        let (sidecar, doc) = sidecar_check(detect_sidecar, &stored.bytes);
         return PreVerifyResult {
             candidate: c.clone(),
             nzb_bytes: Some(stored.bytes),
             verdict: Verdict::Available,
             responder_host: stored.responder_host,
             has_sidecar_subs: sidecar,
+            doc,
         };
     }
     if verify_mode != "body"
@@ -2616,13 +2623,14 @@ async fn pre_verify(
         && hit.verdict == Verdict::Available
         && let Some(bytes) = hit.nzb_bytes.clone()
     {
-        let sidecar = detect_sidecar && has_sidecar_subtitles(&bytes);
+        let (sidecar, doc) = sidecar_check(detect_sidecar, &bytes);
         return PreVerifyResult {
             candidate: c.clone(),
             nzb_bytes: Some(bytes),
             verdict: Verdict::Available,
             responder_host: hit.responder_host,
             has_sidecar_subs: sidecar,
+            doc,
         };
     }
     if ct.is_cancelled() {
@@ -2655,13 +2663,14 @@ async fn pre_verify(
             outcome.responder_host.clone(),
         );
     }
-    let sidecar = detect_sidecar && has_sidecar_subtitles(&bytes);
+    let (sidecar, doc) = sidecar_check(detect_sidecar, &bytes);
     PreVerifyResult {
         candidate: c.clone(),
         nzb_bytes: Some(bytes),
         verdict: outcome.verdict,
         responder_host: outcome.responder_host,
         has_sidecar_subs: sidecar,
+        doc,
     }
 }
 
@@ -2713,16 +2722,25 @@ fn verified_nzb(state: &Play, nzb_url: &str) -> Option<(Verdict, Arc<Vec<u8>>, O
 }
 
 /// v1 `HasSidecarSubtitlesAsync`: any subtitle sidecar file inside the NZB.
-fn has_sidecar_subtitles(nzb_bytes: &[u8]) -> bool {
-    let Ok(xml) = nzb::decompress(nzb_bytes) else {
-        return false;
-    };
-    let Ok(doc) = nzb::parse(&xml) else {
-        return false;
-    };
+fn has_sidecar_subtitles(doc: &nzb::Nzb) -> bool {
     doc.files
         .iter()
         .any(|f| language::is_subtitle_file(Some(f.name())))
+}
+
+/// Parses `nzb_bytes` once for a candidate's pre-verification: whether a subtitle sidecar
+/// is inside (only asked for when `detect` is set) and the parsed NZB, kept for the stream
+/// that may follow (#664).
+fn sidecar_check(detect: bool, nzb_bytes: &[u8]) -> (bool, Option<Arc<nzb::Nzb>>) {
+    if !detect {
+        return (false, None);
+    }
+    let doc = nzb::decompress(nzb_bytes)
+        .ok()
+        .and_then(|xml| nzb::parse(&xml).ok())
+        .map(Arc::new);
+    let sidecar = doc.as_deref().is_some_and(has_sidecar_subtitles);
+    (sidecar, doc)
 }
 
 /// Why the indexer could not deliver a candidate's NZB. None of them says anything about
@@ -3146,26 +3164,30 @@ async fn resolve_stream(
         );
         return None;
     };
-    let xml = match nzb::decompress(bytes) {
-        Ok(xml) => xml,
-        Err(e) => {
-            debug!(
-                url = %redact::credentials(&pv.candidate.nzb_url),
-                error = %e,
-                "play direct stream: NZB decompress failed; falling back to queue path"
-            );
-            return None;
-        }
-    };
-    let doc = match nzb::parse(&xml) {
-        Ok(doc) => doc,
-        Err(e) => {
-            debug!(
-                url = %redact::credentials(&pv.candidate.nzb_url),
-                error = %e,
-                "play direct stream: NZB parse failed; falling back to queue path"
-            );
-            return None;
+    let doc = if let Some(doc) = &pv.doc {
+        Arc::clone(doc)
+    } else {
+        let xml = match nzb::decompress(bytes) {
+            Ok(xml) => xml,
+            Err(e) => {
+                debug!(
+                    url = %redact::credentials(&pv.candidate.nzb_url),
+                    error = %e,
+                    "play direct stream: NZB decompress failed; falling back to queue path"
+                );
+                return None;
+            }
+        };
+        match nzb::parse(&xml) {
+            Ok(doc) => Arc::new(doc),
+            Err(e) => {
+                debug!(
+                    url = %redact::credentials(&pv.candidate.nzb_url),
+                    error = %e,
+                    "play direct stream: NZB parse failed; falling back to queue path"
+                );
+                return None;
+            }
         }
     };
     let (meta, name) =
@@ -4701,6 +4723,7 @@ mod tests {
             verdict: Verdict::Available,
             responder_host: None,
             has_sidecar_subs: true,
+            doc: None,
         };
         match published_stream(&pv) {
             Published::Stream {
