@@ -187,8 +187,9 @@ impl Gaps {
     pub(crate) fn confirm(&self) {
         let mut state = self.lock();
         if !state.confirmed {
+            // Only the sweep coordination ends: a correct prefix says nothing about a
+            // later segment, whose adoption is still timed.
             state.confirmed = true;
-            state.adoption = Adoption::Done;
         }
         drop(state);
         self.swept.notify_waiters();
@@ -268,6 +269,9 @@ impl Gaps {
                 cache.store(key, uniform);
             }
         }
+        drop(state);
+        // Reads waiting on a sweep go on, whoever measured: a hedge holds no sweep.
+        self.swept.notify_waiters();
         true
     }
 
@@ -472,6 +476,53 @@ pub(crate) mod tests {
         drop(gaps.sweep(2).await);
         tokio::time::advance(Duration::from_secs(5)).await;
         assert_eq!(gaps.take_adoption(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_correct_prefix_does_not_end_the_adoption_timing() {
+        let gaps = Gaps::default();
+        drop(gaps.sweep(1).await);
+        gaps.confirm();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(gaps.take_adoption(), Some(Duration::from_secs(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_take_turns_and_a_stuck_sweep_is_not_waited_on_forever() {
+        let gaps = Arc::new(Gaps::default());
+        let lead = gaps.sweep(1).await;
+        assert!(lead.is_some());
+        let waiting = {
+            let gaps = Arc::clone(&gaps);
+            tokio::spawn(async move { gaps.sweep(2).await.is_some() })
+        };
+        tokio::task::yield_now().await;
+        drop(lead);
+        assert!(waiting.await.unwrap(), "the next read leads once it ends");
+        // The new lead is held by nobody now; hold one and let a waiter time out.
+        let held = gaps.sweep(3).await;
+        assert!(held.is_some());
+        let started = Instant::now();
+        assert!(gaps.sweep(4).await.is_none());
+        assert_eq!(started.elapsed(), SWEEP_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_adoption_wakes_the_reads_waiting_on_a_sweep() {
+        let gaps = Arc::new(Gaps::default());
+        let lead = gaps.sweep(1).await;
+        assert!(lead.is_some());
+        let waiting = {
+            let gaps = Arc::clone(&gaps);
+            tokio::spawn(async move { gaps.sweep(2).await.is_none() })
+        };
+        tokio::task::yield_now().await;
+        let started = Instant::now();
+        // Someone without the sweep (a hedge) measured the layout.
+        assert!(gaps.adopt(1, &placement(2, 6, 1000, 1000, 6000, 2, true), 6));
+        assert!(waiting.await.unwrap(), "the wait ends, settled");
+        assert!(started.elapsed() < SWEEP_WAIT);
+        assert!(gaps.take_adoption().is_some());
     }
 
     #[tokio::test(start_paused = true)]
