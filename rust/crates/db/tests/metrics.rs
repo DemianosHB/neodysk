@@ -200,6 +200,7 @@ async fn reads_keep_their_item() {
         stall_ms: 0,
         seeks: 0,
         end_reason: "eof".to_owned(),
+        label: None,
     };
     let (a, b) = (ItemId::new(), ItemId::new());
     let reads = [
@@ -225,6 +226,47 @@ async fn reads_keep_their_item() {
 }
 
 #[tokio::test]
+async fn a_play_read_keeps_the_label_of_its_release() {
+    let path = temp_path();
+    let metrics = Metrics::open(&path).await.expect("open");
+    let read = |delivery: &str, closed_at, label: Option<&str>| SessionRecord {
+        item: Some(ItemId::new()),
+        opened_at: 0,
+        closed_at,
+        path: "file.mkv".to_owned(),
+        delivery: delivery.to_owned(),
+        client: "test".to_owned(),
+        size: 10,
+        served: 10,
+        first_byte_ms: None,
+        stalls: 0,
+        stall_ms: 0,
+        seeks: 0,
+        end_reason: "eof".to_owned(),
+        label: label.map(str::to_owned),
+    };
+    let reads = [
+        read("play", 3, Some("<release-name>")),
+        read("webdav", 2, None),
+        read("play", 1, None),
+    ];
+    metrics.write(0, &[], &reads, &[]).await.expect("write");
+    let plays = metrics.delivery_sessions("play", 10).await.expect("plays");
+    assert_eq!(plays.len(), 2, "only the play reads");
+    assert_eq!(plays[0].label.as_deref(), Some("<release-name>"));
+    assert_eq!(plays[1].label, None);
+    assert_eq!(
+        metrics
+            .delivery_sessions("play", 1)
+            .await
+            .expect("one")
+            .len(),
+        1
+    );
+    remove(&path);
+}
+
+#[tokio::test]
 async fn usage_groups_reads_by_program_without_pids_or_addresses() {
     let path = temp_path();
     let metrics = Metrics::open(&path).await.expect("open");
@@ -242,6 +284,7 @@ async fn usage_groups_reads_by_program_without_pids_or_addresses() {
         stall_ms: 0,
         seeks: 0,
         end_reason: "eof".to_owned(),
+        label: None,
     };
     let reads = [
         read("fuse", "player (pid 1, tid 2) · uid 0 gid 0", 10),

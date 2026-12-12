@@ -2112,6 +2112,16 @@
       "description": "No new import starts until you resume it; running imports finish.",
       "title": "The queue is paused"
     },
+    "plays": {
+      "closed": "Ended",
+      "description": "Releases streamed straight from Usenet without an import. They are not in the history above.",
+      "duration": "Duration",
+      "release": "Release",
+      "seeks": "Seeks",
+      "served": "Served",
+      "stalls": "Stalls",
+      "title": "Direct plays"
+    },
     "quiet": {
       "description": "Failed imports older than a day are hidden here.",
       "show_failed": "Show failed imports",

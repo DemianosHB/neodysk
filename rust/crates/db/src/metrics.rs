@@ -63,6 +63,8 @@ pub struct SessionRecord {
     pub seeks: i64,
     /// `eof` when read to the end, else `closed`.
     pub end_reason: String,
+    /// What a direct-play read streamed, as its play link named it.
+    pub label: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -240,8 +242,8 @@ impl Metrics {
         for s in sessions {
             sqlx::query(
                 "INSERT INTO sessions (opened_at, closed_at, path, delivery, client, size, \
-                 served, first_byte_ms, stalls, stall_ms, seeks, end_reason, item_id) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+                 served, first_byte_ms, stalls, stall_ms, seeks, end_reason, item_id, label) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
             )
             .bind(s.opened_at)
             .bind(s.closed_at)
@@ -256,6 +258,7 @@ impl Metrics {
             .bind(s.seeks)
             .bind(&s.end_reason)
             .bind(s.item.map(|i| i.0))
+            .bind(&s.label)
             .execute(&mut *tx)
             .await?;
         }
@@ -347,9 +350,27 @@ impl Metrics {
     pub async fn sessions(&self, limit: u32) -> Result<Vec<SessionRecord>, Error> {
         let rows: Vec<SessionRow> = sqlx::query_as(
             "SELECT opened_at, closed_at, path, delivery, client, size, served, first_byte_ms, \
-             stalls, stall_ms, seeks, end_reason, item_id FROM sessions \
+             stalls, stall_ms, seeks, end_reason, item_id, label FROM sessions \
              ORDER BY closed_at DESC LIMIT $1",
         )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(SessionRow::into_record).collect())
+    }
+
+    /// The newest finished reads of `delivery`.
+    pub async fn delivery_sessions(
+        &self,
+        delivery: &str,
+        limit: u32,
+    ) -> Result<Vec<SessionRecord>, Error> {
+        let rows: Vec<SessionRow> = sqlx::query_as(
+            "SELECT opened_at, closed_at, path, delivery, client, size, served, first_byte_ms, \
+             stalls, stall_ms, seeks, end_reason, item_id, label FROM sessions \
+             WHERE delivery = $1 ORDER BY closed_at DESC LIMIT $2",
+        )
+        .bind(delivery)
         .bind(i64::from(limit))
         .fetch_all(&self.pool)
         .await?;
@@ -364,7 +385,7 @@ impl Metrics {
     ) -> Result<Vec<SessionRecord>, Error> {
         let rows: Vec<SessionRow> = sqlx::query_as(
             "SELECT opened_at, closed_at, path, delivery, client, size, served, first_byte_ms, \
-             stalls, stall_ms, seeks, end_reason, item_id FROM sessions \
+             stalls, stall_ms, seeks, end_reason, item_id, label FROM sessions \
              WHERE item_id = $1 ORDER BY closed_at DESC LIMIT $2",
         )
         .bind(item.0)

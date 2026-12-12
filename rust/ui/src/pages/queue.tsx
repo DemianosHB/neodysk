@@ -482,6 +482,59 @@ function ArrIssues() {
 }
 
 /** Active jobs first, then finished ones, paged as one list. */
+/** Finished direct plays: streamed straight from an NZB, so they are no import and not in the history above (#633). */
+function Plays() {
+  const { t } = useTranslation();
+  const plays = useQuery({
+    queryKey: ["history", "plays"],
+    queryFn: () => body(api.GET("/api/v1/history/plays")),
+    refetchInterval: 30_000,
+  });
+  if (plays.error) return <Failure error={plays.error} className="mt-6" />;
+  const rows = plays.data ?? [];
+  if (rows.length === 0) return null;
+  return (
+    <section className="mt-8">
+      <h2 className="mb-1 font-medium">{t("queue.plays.title")}</h2>
+      <p className="text-muted-foreground mb-3 text-sm">{t("queue.plays.description")}</p>
+      <Panel>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>{t("queue.plays.release")}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t("queue.plays.closed")}</TableHead>
+              <TableHead className="text-right">{t("queue.plays.served")}</TableHead>
+              <TableHead className="hidden text-right sm:table-cell">{t("queue.plays.duration")}</TableHead>
+              <TableHead className="hidden text-right md:table-cell">{t("queue.plays.stalls")}</TableHead>
+              <TableHead className="hidden text-right md:table-cell">{t("queue.plays.seeks")}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => {
+              const name = r.label ?? r.path;
+              return (
+                <TableRow key={`${r.opened_at}-${r.closed_at}-${r.path}`}>
+                  <TableCell className="w-full max-w-0">
+                    <span className="block font-medium whitespace-normal wrap-anywhere" title={name}>
+                      <ReleaseName name={name} />
+                    </span>
+                    <span className="text-muted-foreground block text-xs whitespace-normal wrap-anywhere">{r.client}</span>
+                  </TableCell>
+                  <TableCell className="text-muted-foreground hidden sm:table-cell">{ago(r.closed_at)}</TableCell>
+                  <TableCell className="text-right tabular-nums">{bytes(r.served)}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums sm:table-cell">{duration(Math.max(1, Math.round((r.closed_at - r.opened_at) / 1000)))}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums md:table-cell">{r.stalls}</TableCell>
+                  <TableCell className="hidden text-right tabular-nums md:table-cell">{r.seeks}</TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </Panel>
+    </section>
+  );
+}
+
 export function Queue() {
   const { t } = useTranslation();
   const client = useQueryClient();
@@ -755,6 +808,7 @@ export function Queue() {
               <Pager offset={offset} more={more} onChange={setOffset} />
             </>
           )}
+          <Plays />
         </>
       )}
     </>
