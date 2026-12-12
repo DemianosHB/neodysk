@@ -437,10 +437,6 @@ impl SessionRegistry {
 /// v1 `CandidateNegativeCache`: failed (queue-failure), stalled (serving-stall, shorter
 /// TTL), broken-history-item and broken-file-name marks; TTLs come from `play.*`.
 #[derive(Default)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "each map holds the marked-at timestamp"
-)]
 pub struct CandidateNegativeCache {
     failed_at: Mutex<HashMap<String, Timestamp>>,
     stalled_at: Mutex<HashMap<String, Timestamp>>,
@@ -556,10 +552,11 @@ impl CandidateNegativeCache {
         marked
     }
 
-    /// The player progressed on this NZB URL (a seek or a full response): earlier
-    /// abandonments no longer count (#646).
+    /// The player progressed on this NZB URL (a seek or more than the head): earlier
+    /// abandonments no longer count and an existing mark is lifted (#646).
     pub fn clear_abandoned(&self, nzb_url: &str) {
         self.abandons.lock().expect("lock").remove(nzb_url);
+        self.abandoned_at.lock().expect("lock").remove(nzb_url);
     }
 
     /// Was this NZB URL marked as abandoned by a player within `ttl` (#646)?
@@ -1038,6 +1035,10 @@ mod tests {
         assert!(c.note_abandoned("u", 2), "the second one in a row marks");
         assert!(c.is_abandoned("u", ttl));
         assert!(!c.is_abandoned("v", ttl), "marks are per release");
+        c.clear_abandoned("u");
+        assert!(!c.is_abandoned("u", ttl), "progress lifts the mark");
+        assert!(!c.note_abandoned("u", 2));
+        assert!(c.note_abandoned("u", 2));
         assert!(
             !c.is_abandoned("u", Duration::from_millis(0)),
             "marks expire"

@@ -32,11 +32,12 @@ same release never helps, so the server remembers it:
   asked for.
 - **Two in a row** on the same release, within 10 minutes and with no progress in between,
   mark it. A session that seeks, reads more than the head or finishes its range clears the
-  count, so players that probe the head first and then read the tail are not affected.
+  count and lifts an existing mark the moment it happens, so players that probe the head first and then read the tail are not affected.
 - The next click on the same content skips the marked release and serves the next candidate
   of the group, exactly as it skips a stall-marked one. The mark lasts as long as a stall
   mark (`play.stall-negative-marking-minutes`, default 15) and is advisory: when every
-  candidate is marked, the best one plays again instead of failing.
+  candidate is marked, or the unmarked ones turn out unplayable, the marked ones are tried
+  after all instead of failing.
 - The server logs one warning with `reason = player_abandoned_head_only` when it sets a mark,
   and the skipped candidate shows in the watchdog trail as skipped for that reason.
 - **Settings → Play → Mark releases the player abandons** (`play.abandon_marking_enabled`,

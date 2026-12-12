@@ -54,13 +54,11 @@ pub enum Abandon {
 /// Classifies an ended session that was asked for `expected` bytes.
 #[must_use]
 pub fn classify_abandon(served: u64, seeks: u64, stalls: u64, expected: u64) -> Abandon {
-    if stalls > 0 {
-        return Abandon::Unknown;
-    }
+    // Proven progress counts even when a stall followed it.
     if seeks > 0 || served >= expected || served >= ABANDON_HEAD_BYTES {
         return Abandon::Progressed;
     }
-    if served == 0 {
+    if stalls > 0 || served == 0 {
         return Abandon::Unknown;
     }
     Abandon::HeadOnly
@@ -249,10 +247,17 @@ impl Failover {
     ) -> tokio::task::JoinHandle<()> {
         let this = Arc::clone(self);
         tokio::spawn(async move {
+            let ctx = &this.play.ctx;
             while session.closed_at().is_none() {
+                // Progress counts the moment it happens, not when the session ends: a
+                // tail read that seeks may stay open while a later head-only request of
+                // the same release ends.
+                if session.seeks() > 0 || session.served() >= ABANDON_HEAD_BYTES {
+                    ctx.preflight_clear_abandoned(&nzb_url);
+                    return;
+                }
                 tokio::time::sleep(POLL_INTERVAL).await;
             }
-            let ctx = &this.play.ctx;
             match classify_abandon(
                 session.served(),
                 session.seeks(),
@@ -538,6 +543,12 @@ mod abandon_tests {
     #[test]
     fn a_stall_or_an_empty_session_says_nothing() {
         assert_eq!(classify_abandon(100_000, 0, 1, FILE), Abandon::Unknown);
+        // Progress before the stall still counts as progress.
+        assert_eq!(
+            classify_abandon(ABANDON_HEAD_BYTES, 0, 1, FILE),
+            Abandon::Progressed
+        );
+        assert_eq!(classify_abandon(300_000, 1, 1, FILE), Abandon::Progressed);
         assert_eq!(classify_abandon(0, 0, 0, FILE), Abandon::Unknown);
     }
 }
