@@ -57,6 +57,23 @@ async fn read_parity(
     client: &Client,
     nzb: &nzb::Nzb,
     budget: &mut Budget,
+    recovery: Option<(Id, usize, &mut infinidysk_par2::Rank<'_>)>,
+) -> Result<infinidysk_par2::Reader, Error> {
+    let reader = read_volumes(client, nzb, budget, recovery).await?;
+    // Damaged PAR2 data can exhaust the scanner's rescan budget; the packets it skipped
+    // cannot count towards a repair, so say why a repair may come up short.
+    if reader.rescan_limited() {
+        tracing::warn!(reason = RESCAN_LIMITED, "skipped damaged PAR2 packets");
+    }
+    Ok(reader)
+}
+
+const RESCAN_LIMITED: &str = "damaged PAR2 data exhausted the scanner's rescan budget";
+
+async fn read_volumes(
+    client: &Client,
+    nzb: &nzb::Nzb,
+    budget: &mut Budget,
     mut recovery: Option<(Id, usize, &mut infinidysk_par2::Rank<'_>)>,
 ) -> Result<infinidysk_par2::Reader, Error> {
     let mut reader = infinidysk_par2::Reader::default();
