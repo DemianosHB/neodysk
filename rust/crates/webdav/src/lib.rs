@@ -417,11 +417,12 @@ async fn altmount_stream(
     if !allowed {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    if params.paths.is_empty() {
+    let paths = params.raw_path.map_or_default(path_candidates);
+    if paths.is_empty() {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let mut resolved = None;
-    for candidate in &params.paths {
+    for candidate in &paths {
         match dav.vfs.lookup_legacy_stream(candidate).await {
             Ok(Some(node)) => {
                 resolved = Some(node);
@@ -454,19 +455,42 @@ async fn altmount_stream(
 
 /// What `/api/files/stream` carries.
 #[derive(Debug, PartialEq, Eq)]
-struct AltmountStreamQuery {
+struct AltmountStreamQuery<'a> {
     download_key: Option<String>,
-    /// Candidate values of `path`, best first: the whole percent-decoded text, which keeps a
-    /// `+` or `&` as altmount wrote it (it only escapes spaces); then the form-decoded one
-    /// (`+` is a space); then the same two cut at each `&`, longest first, for extra
-    /// parameters after the name.
-    paths: Vec<String>,
+    /// The undecoded text after `path=`, up to a trailing `download_key`; see
+    /// [`path_candidates`]. It is not decoded before the key is checked, so a request without
+    /// a valid key costs no more than finding the key.
+    raw_path: Option<&'a str>,
+}
+
+/// The most `&` cuts tried in a path: a name rarely holds more, and each costs a lookup.
+const MAX_PATH_CUTS: usize = 16;
+
+/// Candidate values of a raw `path`, best first: the whole percent-decoded text, which keeps a
+/// `+` or `&` as altmount wrote it (it only escapes spaces); then the form-decoded one (`+` is
+/// a space); then the same two cut at each `&` from the right, longest first, for extra
+/// parameters after the name.
+fn path_candidates(raw: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let cuts = raw
+        .match_indices('&')
+        .rev()
+        .take(MAX_PATH_CUTS)
+        .map(|(at, _)| &raw[..at]);
+    for text in std::iter::once(raw).chain(cuts) {
+        for candidate in [decode(text), decode_form(text)].into_iter().flatten() {
+            if !candidate.trim_matches('/').is_empty() && !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+    }
+    paths
 }
 
 /// Splits altmount's query. Its writer escapes only spaces in `path`, so a file name may hold
 /// a raw `&`, `=` or `+`, even the text `&download_key=`. The key is therefore taken from
 /// before `path=` when it is there, and otherwise from the last `&download_key=`.
-fn parse_altmount_stream_query(query: &str) -> AltmountStreamQuery {
+fn parse_altmount_stream_query(query: &str) -> AltmountStreamQuery<'_> {
     let (before, after) = if let Some(rest) = query.strip_prefix("path=") {
         ("", Some(rest))
     } else if let Some((before, rest)) = query.split_once("&path=") {
@@ -479,29 +503,16 @@ fn parse_altmount_stream_query(query: &str) -> AltmountStreamQuery {
         .filter_map(|pair| pair.split_once('='))
         .rfind(|(name, _)| *name == "download_key")
         .and_then(|(_, value)| decode_form(value));
-    let mut paths = Vec::new();
-    if let Some(after) = after {
-        let raw = match after.rsplit_once("&download_key=") {
-            Some((raw, key)) if download_key.is_none() => {
-                download_key = decode_form(key.split('&').next().unwrap_or(""));
-                raw
-            }
-            _ => after,
-        };
-        // The whole text first, then cut at each `&` from the right: a name may hold `&`,
-        // and extra parameters may follow the name, so the longest literal name wins.
-        let cuts = raw.match_indices('&').rev().map(|(at, _)| &raw[..at]);
-        for text in std::iter::once(raw).chain(cuts) {
-            for candidate in [decode(text), decode_form(text)].into_iter().flatten() {
-                if !candidate.trim_matches('/').is_empty() && !paths.contains(&candidate) {
-                    paths.push(candidate);
-                }
-            }
+    let raw_path = after.map(|after| match after.rsplit_once("&download_key=") {
+        Some((raw, key)) if download_key.is_none() => {
+            download_key = decode_form(key.split('&').next().unwrap_or(""));
+            raw
         }
-    }
+        _ => after,
+    });
     AltmountStreamQuery {
         download_key,
-        paths,
+        raw_path,
     }
 }
 
@@ -1350,6 +1361,26 @@ pub fn content_type(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stream_query_defers_decoding_and_bounds_the_candidates() {
+        // The parser finds the key and leaves the path text alone.
+        let q = parse_altmount_stream_query("path=/tv/a%20b&x=1&download_key=K");
+        assert_eq!(q.download_key.as_deref(), Some("K"));
+        assert_eq!(q.raw_path, Some("/tv/a%20b&x=1"));
+        assert_eq!(parse_altmount_stream_query("download_key=K").raw_path, None);
+
+        // Longest name first, then each cut from the right; a repeat is listed once.
+        assert_eq!(
+            path_candidates("/tv/a&b&c"),
+            ["/tv/a&b&c", "/tv/a&b", "/tv/a"]
+        );
+        assert_eq!(path_candidates("//"), Vec::<String>::new());
+
+        // A path of thousands of `&` yields a bounded list.
+        let many = format!("/tv/{}", "a&".repeat(8000));
+        assert!(path_candidates(&many).len() <= 2 * (MAX_PATH_CUTS + 1));
+    }
 
     #[test]
     fn ranges_follow_rfc_9110() {

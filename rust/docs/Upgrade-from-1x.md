@@ -66,7 +66,11 @@ report.
 Links left over from altmount keep playing. The import records `legacy_paths` (each altmount
 path and the imported file it names) and two switches, `upgrade.altmount_paths` and
 `upgrade.altmount_strm`, which hold altmount's mount path, its STRM origin and a one-way
-verifier of each of its admin API keys (never the key itself). While they are present:
+verifier of each of its API keys, the admin keys and the key override if one is set (never
+the key itself). Anyone who holds one of those keys can open the STRM route; restoring an
+older backup of this server brings back the stored form from before the conversion, which
+older versions kept as the URL key itself, so retire a key in altmount before you expose a
+restored copy. While they are present:
 
 - a symlink that points into altmount's old mount path resolves through the mount and
   `WebDAV`, read-only, by the path altmount used;
