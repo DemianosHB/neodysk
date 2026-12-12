@@ -455,13 +455,32 @@ impl ForkContext for AppForkContext {
         ct: CancellationToken,
     ) -> BoxFuture<'_, Result<Option<Vec<u8>>, NzbFetchError>> {
         let coalescer = Arc::clone(&self.nzb_coalescer);
+        let config = Arc::clone(&self.config);
         Box::pin(async move {
-            crate::search::fetch_nzb(&coalescer, &req, &ct, timeout, warn_oversized)
-                .await
-                .map_err(|e| match e {
-                    FetchError::Cancelled => NzbFetchError::Cancelled,
-                    FetchError::Failed => NzbFetchError::Failed,
-                })
+            let (policy, indexer_host) = {
+                let store = config.read().await;
+                let settings = store.settings();
+                let fetch = (
+                    crate::fetch::policy_from_settings(settings),
+                    settings.indexers.host_of(&req.indexer_name),
+                );
+                drop(store);
+                fetch
+            };
+            crate::search::fetch_nzb(
+                &coalescer,
+                &req,
+                policy,
+                indexer_host,
+                &ct,
+                timeout,
+                warn_oversized,
+            )
+            .await
+            .map_err(|e| match e {
+                FetchError::Cancelled => NzbFetchError::Cancelled,
+                FetchError::Failed => NzbFetchError::Failed,
+            })
         })
     }
 
@@ -677,7 +696,7 @@ impl ForkContext for AppForkContext {
                 let store = self.config.read().await;
                 let settings = store.settings();
                 let out = (
-                    crate::fetch::Policy::from_settings(settings),
+                    crate::fetch::policy_from_settings(settings),
                     settings.indexers.clone(),
                 );
                 drop(store);

@@ -106,7 +106,13 @@ impl From<infinidysk_http::Error> for Error {
                 max_bytes,
                 declared_bytes,
             },
-            infinidysk_http::Error::Transport => Self::Transport,
+            infinidysk_http::Error::Cancelled => Self::Cancelled,
+            // The indexer client never sends a policed request, so these only arise from the
+            // shared module's other entry points; they read as a generic transport failure.
+            infinidysk_http::Error::Transport
+            | infinidysk_http::Error::Refused(_)
+            | infinidysk_http::Error::Timeout
+            | infinidysk_http::Error::Redirect => Self::Transport,
         }
     }
 }

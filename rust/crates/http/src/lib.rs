@@ -6,13 +6,19 @@
 //!   therefore changes the key, and the next request gets a fresh client without a restart.
 //! * [`read_bounded`] reads a response body with a hard size limit.
 //!
+//! * [`get_policed`] downloads a URL we were handed (an indexer's NZB link) under the
+//!   network safety rules of [`policy`]: checked on every redirect hop and at DNS resolution.
+//!
 //! Errors never carry the request URL: it can hold an API key in its query string.
 
 mod body;
 mod clients;
+mod policed;
+pub mod policy;
 
 pub use body::read_bounded;
 pub use clients::{Options, client};
+pub use policed::{PolicedGet, get_policed};
 
 /// A failure that is safe to log and to show to a user.
 #[derive(Debug, thiserror::Error)]
@@ -34,4 +40,16 @@ pub enum Error {
     /// The connection failed while the body was read. Generic on purpose.
     #[error("The HTTP request failed.")]
     Transport,
+    /// The network safety policy refused the destination. The reason names no URL.
+    #[error("{0}")]
+    Refused(String),
+    /// The caller cancelled the request.
+    #[error("The HTTP request was cancelled.")]
+    Cancelled,
+    /// The whole request, redirects included, took longer than allowed.
+    #[error("The HTTP request timed out.")]
+    Timeout,
+    /// More redirects than allowed, or a redirect without a usable location.
+    #[error("The server redirected to an invalid location or too many times.")]
+    Redirect,
 }

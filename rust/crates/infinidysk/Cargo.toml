@@ -28,6 +28,7 @@ infinidysk-indexer.workspace = true
 infinidysk-import.workspace = true
 infinidysk-nntp.workspace = true
 infinidysk-profiles.workspace = true
+infinidysk-http.workspace = true
 infinidysk-proxy.workspace = true
 infinidysk-queue.workspace = true
 infinidysk-search.workspace = true

@@ -56,7 +56,7 @@ If an external **rclone** mount serves the WebDAV root, neodysk can tell rclone'
 
 ## NZB fetch allowlist
 
-Two more settings narrow where the server itself may fetch NZBs from: `mode=addurl` on the SAB API, queue-from-URL and the NZB preview by URL.
+Two more settings narrow where the server itself may fetch NZBs from: `mode=addurl` on the SAB API, queue-from-URL, the NZB preview by URL **and the download links indexers return in search results** (Play, preflight, Watchtower and the search NZB proxy). A result link to the indexer's own host is allowed even when private addresses are off, so a LAN indexer keeps working; a link to any other host, and every redirect, follows the rules below.
 
 - **Only fetch NZBs from allowed hosts** (`network.fetch_allowlist_enabled`, off by default): while on, a fetch whose host is not on the allowlist is refused, and the job lands in history as failed with that reason.
 - **Allowed NZB hosts** (`network.fetch_allow_hosts`): one bare host name per entry, such as `indexer.example.com`. A pasted `https://host:9696/api` is saved as `host`, because only the host counts — scheme, port and path do not matter.

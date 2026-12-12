@@ -293,6 +293,8 @@ pub struct SearchView {
 #[derive(Clone, Debug)]
 pub struct NzbFetchRequest {
     pub url: String,
+    /// The indexer the link came from. Its own host may be private.
+    pub indexer_name: String,
     pub proxy_url: String,
     pub user_agent: String,
     pub skip_tls_verification: bool,
