@@ -10,7 +10,7 @@ mod body;
 
 use std::fmt::Write as _;
 use std::io::SeekFrom;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
@@ -539,12 +539,16 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
     let throttled = matches!(dav.access().auth, Auth::Basic(_));
     let throttle_ip = || {
         let peer = peer(request.extensions()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        client_ip(request.headers(), peer, &dav.access().trusted_proxies).unwrap_or(peer)
+        throttle_key(
+            client_ip(request.headers(), peer, &dav.access().trusted_proxies).unwrap_or(peer),
+        )
     };
     // A locked-out client is refused before its credentials are looked at, so the answer
     // does not tell whether a guess was right.
     if throttled && let Some(wait) = dav.login_throttle.check(throttle_ip, Instant::now()) {
-        tracing::warn!(
+        // The lockout itself was logged once when it started; a client retrying with the
+        // wrong password must not flood the log.
+        tracing::debug!(
             client = %throttle_ip(), retry_after = wait.as_secs(), surface = "webdav",
             "webdav login throttled"
         );
@@ -725,6 +729,15 @@ fn forwarded(headers: &HeaderMap, peer: IpAddr, trusted: &[IpNet]) -> Option<IpA
         }
     }
     client
+}
+
+/// The address failed logins are counted under: IPv6 clients by their /64 network, since
+/// one host usually holds a whole /64 and could otherwise rotate through it.
+fn throttle_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
+        v4 @ IpAddr::V4(_) => v4,
+    }
 }
 
 /// The `429` for a locked-out client; `Retry-After` is the rest of the lockout in seconds.
@@ -1407,6 +1420,15 @@ pub fn content_type(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn throttle_keys_group_ipv6_by_64_and_keep_ipv4() {
+        let key = |s: &str| throttle_key(s.parse().unwrap());
+        assert_eq!(key("2001:db8:1:2:aaaa::1"), key("2001:db8:1:2:bbbb::9"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("203.0.113.7").to_string(), "203.0.113.7");
+        assert_eq!(key("::ffff:203.0.113.7").to_string(), "203.0.113.7");
+    }
 
     #[test]
     fn the_stream_query_defers_decoding_and_bounds_the_candidates() {
