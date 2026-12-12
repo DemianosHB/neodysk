@@ -231,7 +231,14 @@ impl Gaps {
         let before = state.unresolved.len();
         state.unresolved.insert(index);
         state.last_event = Some(Instant::now());
-        before < PAUSE_AFTER && state.unresolved.len() == PAUSE_AFTER
+        let paused = before < PAUSE_AFTER && state.unresolved.len() == PAUSE_AFTER;
+        drop(state);
+        if paused {
+            // The layout is no longer checked: reads waiting on a sweep go on, whether
+            // or not this read held it.
+            self.swept.notify_waiters();
+        }
+        paused
     }
 
     /// Seeds the run's posted geometry from `cache` under `key` and shares this file's
@@ -505,6 +512,24 @@ pub(crate) mod tests {
         let started = Instant::now();
         assert!(gaps.sweep(4).await.is_none());
         assert_eq!(started.elapsed(), SWEEP_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pausing_the_checks_wakes_the_reads_waiting_on_a_sweep() {
+        let gaps = Arc::new(Gaps::default());
+        let lead = gaps.sweep(1).await;
+        assert!(lead.is_some());
+        let waiting = {
+            let gaps = Arc::clone(&gaps);
+            tokio::spawn(async move { gaps.sweep(9).await.is_none() })
+        };
+        tokio::task::yield_now().await;
+        let started = Instant::now();
+        assert!(!gaps.unresolved(2));
+        assert!(!gaps.unresolved(3));
+        assert!(gaps.unresolved(4), "the third stops the checks");
+        assert!(waiting.await.unwrap(), "the wait ends, settled");
+        assert!(started.elapsed() < SWEEP_WAIT);
     }
 
     #[tokio::test(start_paused = true)]
