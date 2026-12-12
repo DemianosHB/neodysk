@@ -31,8 +31,6 @@ use crate::config::ConfigStore;
 use crate::rclone_rc::{Batch, RcClient};
 
 const EVERY: Duration = Duration::from_hours(1);
-/// Finished jobs within this window share one refresh per Arr.
-const COALESCE: Duration = Duration::from_secs(5);
 const RETRY_MIN: Duration = Duration::from_mins(1);
 const RETRY_MAX: Duration = Duration::from_mins(15);
 /// First retry of a failed discovery; Arrs starting alongside us are often up by then.
@@ -203,7 +201,27 @@ pub struct CategoryOwners {
     pub instances: Vec<Uuid>,
 }
 
+/// How often the Arr tasks wake. [`Timing::default`] is what production runs; tests pass
+/// shorter values through [`crate::app::Boot::arr_timing`] so they need not wait in real time.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// Finished jobs within this window share one refresh per Arr.
+    pub coalesce: Duration,
+    /// How often the Arr queues are polled while `arr.queue_management` is on.
+    pub poll: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            coalesce: Duration::from_secs(5),
+            poll: Duration::from_secs(10),
+        }
+    }
+}
+
 pub struct Discovery {
+    timing: Timing,
     http: reqwest::Client,
     config: Arc<RwLock<ConfigStore>>,
     probes: Arc<Probes>,
@@ -235,8 +253,10 @@ impl Discovery {
         config: Arc<RwLock<ConfigStore>>,
         probes: Arc<Probes>,
         queue: Arc<Queue>,
+        timing: Timing,
     ) -> Result<Self, reqwest::Error> {
         Ok(Self {
+            timing,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(30))
                 .build()?,
@@ -448,7 +468,7 @@ impl Discovery {
         let mut changes = db.subscribe();
         let mut retry = Duration::ZERO;
         loop {
-            tokio::time::sleep(COALESCE.max(retry)).await;
+            tokio::time::sleep(self.timing.coalesce.max(retry)).await;
             // Finishes so far are covered by the read below.
             while !matches!(
                 changes.try_recv(),
@@ -480,7 +500,8 @@ impl Discovery {
         use tokio::time::{Instant as Clock, MissedTickBehavior};
         let db = self.queue.db();
         let mut changes = db.subscribe();
-        let mut tick = tokio::time::interval_at(Clock::now() + COALESCE, COALESCE);
+        let mut tick =
+            tokio::time::interval_at(Clock::now() + self.timing.coalesce, self.timing.coalesce);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         // Changes before start, or while the RC server was unreachable, are unknown.
         let (mut startup, mut missed, mut need_arr) = (true, false, true);

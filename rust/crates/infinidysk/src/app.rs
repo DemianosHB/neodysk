@@ -80,6 +80,8 @@ pub struct Boot {
     pub ffprobe: String,
     /// Serve the API browser at `/api/v1/docs`.
     pub api_docs: bool,
+    /// How often the Arr tasks wake; only tests shorten it.
+    pub arr_timing: crate::arr::Timing,
 }
 
 impl Boot {
@@ -108,6 +110,7 @@ impl Boot {
             trace_minutes: var("INFINIDYSK_TRACE_MINUTES", 0)?,
             ffprobe: var("INFINIDYSK_FFPROBE", "ffprobe".to_owned())?,
             api_docs: var("INFINIDYSK_API_DOCS", false)?,
+            arr_timing: crate::arr::Timing::default(),
         })
     }
 }
@@ -899,6 +902,7 @@ pub async fn serve(
             Arc::clone(&config),
             Arc::clone(&arr_probes),
             Arc::clone(&queue),
+            boot.arr_timing,
         )
         .context("building the Arr client")?,
     );

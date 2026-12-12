@@ -1882,6 +1882,7 @@ mod tests {
             config_dir: dir.join("csharp"),
             ffprobe: "ffprobe".to_owned(),
             api_docs: false,
+            arr_timing: crate::arr::Timing::default(),
         }
     }
 

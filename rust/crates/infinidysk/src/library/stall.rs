@@ -257,7 +257,15 @@ impl Fixture {
             search,
             ctx: fork_ctx,
         });
-        let discovery = Arc::new(Discovery::new(Arc::clone(&config), arr_probes, queue).unwrap());
+        let discovery = Arc::new(
+            Discovery::new(
+                Arc::clone(&config),
+                arr_probes,
+                queue,
+                crate::arr::Timing::default(),
+            )
+            .unwrap(),
+        );
         let mut library = Library::load(Parts {
             db: db.clone(),
             vfs,
