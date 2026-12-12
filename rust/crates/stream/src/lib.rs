@@ -2084,14 +2084,7 @@ async fn fetch(
                     if adopted {
                         if let Some(took) = hole.gaps.as_ref().and_then(|gaps| gaps.take_adoption())
                         {
-                            // Once per file and not throttled, so a report shows how
-                            // long the first reads of a fresh release really waited.
-                            tracing::info!(
-                                item = hole.item.as_deref(),
-                                took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
-                                providers = placement.providers,
-                                "the posted layout was adopted"
-                            );
+                            log_adoption(hole.item.as_deref(), took, placement.providers);
                         }
                         size = usize::try_from(posted_size(hole)).unwrap_or(usize::MAX);
                         if let Some(suppressed) = hole.gaps.as_ref().and_then(|gaps| gaps.log()) {
@@ -2275,6 +2268,13 @@ async fn request(
 
 /// No provider has a copy of an untrusted segment posted where the layout guesses: the
 /// guess or every provider is wrong. Remembered for the file so it is asked once.
+/// Once per file and not throttled, so a report shows how long the first reads of a
+/// fresh release really waited for the posted layout.
+fn log_adoption(item: Option<&str>, took: Duration, providers: u16) {
+    let took_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    tracing::info!(item, took_ms, providers, "the posted layout was adopted");
+}
+
 fn unresolved(segment: &Segment, hole: &Hole, expect: Option<Expect>, placement: &Placement) {
     let paused = hole
         .gaps
