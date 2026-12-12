@@ -116,6 +116,7 @@ async fn start(
         config_dir: root.join("config"),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let mut vars = vec![
         (

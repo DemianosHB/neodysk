@@ -29,6 +29,8 @@ PR CI runs these jobs in parallel:
 
 PRs that only change `rust/ui/` or `rust/docs/` skip the Rust jobs. PRs do not run a release build: clippy type-checks the workspace and the test job builds it, and the Docker workflow builds the release binary on tags. A PostgreSQL test is found by the `INFINIDYSK_TEST_POSTGRES_URL` it reads, so keep such a test in the file (or a module below the file) that reads the variable.
 
+`rust/.config/nextest.toml` configures the `test` job (and a local `cargo nextest run`): the slowest tests carry a higher `priority`, so they start first and the run does not end on one that began late; and `slow-timeout` (30 s period, terminated after four) kills a hung test instead of holding the job. A test that waits on the Arr tasks starts the app with a shortened `arr::Timing` (`Boot::arr_timing`) instead of waiting in real time; production always runs `Timing::default()`. The backup crash tests (`crash_every_step`) run the children of several crash points side by side, each on its own fixture, and check them in step order; no crash point is skipped. When you add a test that takes more than about 20 seconds, shorten it first and add it to the priority list only if it cannot get shorter.
+
 PR jobs only restore their caches. `.github/workflows/rust-ci-cache.yml` rebuilds them on every push to `rust`, where every PR can read them; a cache saved inside a PR would be visible to that PR alone.
 
 With `/dev/fuse` and mount permission:

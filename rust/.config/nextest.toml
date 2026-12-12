@@ -1,0 +1,24 @@
+# cargo-nextest settings for the workspace; CI runs `cargo nextest run --workspace --locked`.
+
+[profile.default]
+# A test running longer than the period is reported as slow; after `terminate-after`
+# periods (2 minutes) it is killed, so a hang fails fast instead of holding the job.
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# The slowest tests start first, so the run does not end on a long test that began late.
+# Higher priority runs earlier; the default is 0.
+[[profile.default.overrides]]
+filter = 'binary(infinidysk) & test(/^backup::tests::(undo|restore|restore_rollback|undo_rollback)_survives_a_crash_after_every_step$/)'
+priority = 100
+
+[[profile.default.overrides]]
+filter = 'binary(infinidysk) & test(=backup::tests::interrupted_undo_cleanup_never_rolls_back)'
+priority = 90
+
+[[profile.default.overrides]]
+filter = 'binary(app) & test(=discovers_which_arr_download_clients_are_this_installation)'
+priority = 80
+
+[[profile.default.overrides]]
+filter = 'binary(app) & test(=rclone_forget_finishes_before_the_owning_arr_is_told)'
+priority = 70

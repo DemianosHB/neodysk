@@ -1085,6 +1085,7 @@ mod tests {
             config_dir: dir.clone(),
             ffprobe: "ffprobe".to_owned(),
             api_docs: false,
+            arr_timing: crate::arr::Timing::default(),
         };
         let result = futures_executor_block_on(apply_pending(&boot));
         match result {

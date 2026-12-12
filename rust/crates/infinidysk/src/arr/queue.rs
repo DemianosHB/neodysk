@@ -3,7 +3,6 @@
 //! stuck for a reason we know how to settle.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use infinidysk_arr::queue::{self as arr_queue, Action, Completeness, Entry};
 use infinidysk_arr::{self as arr, Arr, Profile};
@@ -15,7 +14,6 @@ use uuid::Uuid;
 
 use super::{ArrBinding, Discovery};
 
-const POLL: Duration = Duration::from_secs(10);
 /// How long a download must have been finished here before its queue entry is touched,
 /// so the Arr gets its own chance at importing it.
 const GRACE_MS: i64 = 5 * 60 * 1000;
@@ -54,7 +52,7 @@ impl Discovery {
     pub async fn manage_queues(&self) {
         let db = self.queue.db().clone();
         loop {
-            tokio::time::sleep(POLL).await;
+            tokio::time::sleep(self.timing.poll).await;
             let options = self.config.read().await.settings().arr.clone();
             let on = options.queue_management;
             let known: Vec<(Arr, Vec<String>)> = self

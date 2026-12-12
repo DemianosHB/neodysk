@@ -63,6 +63,24 @@ async fn start_with(
     launch(csharp_db, extra, false).await
 }
 
+/// Like [`start`], with the Arr tasks waking every few hundred milliseconds instead of
+/// every 5 and 10 seconds, for tests that wait on them.
+async fn start_quick() -> (SocketAddr, CancellationToken, Server, String) {
+    start_quick_with([]).await
+}
+
+/// Like [`start_quick`], with more environment variables.
+async fn start_quick_with(
+    extra: impl IntoIterator<Item = (&str, String)>,
+) -> (SocketAddr, CancellationToken, Server, String) {
+    let path = std::env::temp_dir().join(format!("infinidysk-app-{}.sqlite", ItemId::new()));
+    let quick = infinidysk::arr::Timing {
+        coalesce: Duration::from_millis(100),
+        poll: Duration::from_millis(500),
+    };
+    launch_timed(path, None, extra, false, quick).await
+}
+
 /// Like [`start_with`], with the API browser switched on or off.
 async fn launch(
     csharp_db: Option<&[u8]>,
@@ -79,6 +97,24 @@ async fn launch_at(
     csharp_db: Option<&[u8]>,
     extra: impl IntoIterator<Item = (&str, String)>,
     api_docs: bool,
+) -> (SocketAddr, CancellationToken, Server, String) {
+    launch_timed(
+        path,
+        csharp_db,
+        extra,
+        api_docs,
+        infinidysk::arr::Timing::default(),
+    )
+    .await
+}
+
+/// Like [`launch_at`], with the Arr tasks waking on `arr_timing`.
+async fn launch_timed(
+    path: std::path::PathBuf,
+    csharp_db: Option<&[u8]>,
+    extra: impl IntoIterator<Item = (&str, String)>,
+    api_docs: bool,
+    arr_timing: infinidysk::arr::Timing,
 ) -> (SocketAddr, CancellationToken, Server, String) {
     if let Some(data) = csharp_db {
         std::fs::create_dir_all(path.with_extension("config")).unwrap();
@@ -99,6 +135,7 @@ async fn launch_at(
         config_dir: path.with_extension("config"),
         ffprobe: "ffprobe".to_owned(),
         api_docs,
+        arr_timing,
     };
     // No providers: a fresh install starts and is configured from the UI.
     let vars = [
@@ -241,6 +278,7 @@ async fn a_refused_postgres_login_stops_startup_without_the_password() {
         config_dir: path.join("csharp"),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let result = Box::pin(serve(listener, &boot, Vec::new(), CancellationToken::new())).await;
     let _ = std::fs::remove_dir_all(&path);
@@ -458,6 +496,7 @@ async fn keeps_the_boot_file_and_disk_cache_in_the_config_folder() {
         config_dir: home.clone(),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let vars = [
         ("INFINIDYSK__WEBDAV__PASSWORD".to_owned(), "pw".to_owned()),
@@ -1532,7 +1571,7 @@ async fn tests_an_arr_connection_before_and_after_saving() {
 
 #[tokio::test]
 async fn discovers_which_arr_download_clients_are_this_installation() {
-    let (addr, cancel, server, database_url) = start().await;
+    let (addr, cancel, server, database_url) = start_quick().await;
     let arr_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let arr = arr_listener.local_addr().unwrap();
     let fake = axum::Router::new().fallback(fake_arr).with_state(addr);
@@ -1768,13 +1807,10 @@ async fn rclone_forget_finishes_before_the_owning_arr_is_told() {
         .route("/rc/vfs/forget", axum::routing::post(rc_forget))
         .with_state(Arc::clone(&order));
     tokio::spawn(async move { axum::serve(rc_listener, recorder).await });
-    let (addr, cancel, server, _) = start_with(
-        None,
-        [
-            ("INFINIDYSK__RCLONE_RC__ENABLED", "true".to_owned()),
-            ("INFINIDYSK__RCLONE_RC__URL", format!("http://{rc}/rc")),
-        ],
-    )
+    let (addr, cancel, server, _) = start_quick_with([
+        ("INFINIDYSK__RCLONE_RC__ENABLED", "true".to_owned()),
+        ("INFINIDYSK__RCLONE_RC__URL", format!("http://{rc}/rc")),
+    ])
     .await;
     let arr_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let arr = arr_listener.local_addr().unwrap();
@@ -1955,7 +1991,8 @@ async fn queue_management(addr: SocketAddr, database_url: &str) {
             "/sonarr/api/v3/queue/{id}?removeFromClient=true&blocklist=true&skipRedownload=false"
         )
     };
-    // Each step waits for up to two polls of 50 pages each, 10 s apart.
+    // Each step waits for up to two polls of 50 pages each, 0.5 s apart (the 45 s keeps
+    // the slack of a loaded CI machine).
     let step = || std::time::Instant::now() + std::time::Duration::from_secs(45);
     // The first poll removes the single download and reads one entry of the pack; the next
     // reads two entries of the pack and reports the 10,001 left.
