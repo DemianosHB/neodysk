@@ -118,6 +118,17 @@ pub struct WriteRejected {
 /// What [`WebDav::set_events`] installs.
 pub type EventHook = Arc<dyn Fn(WriteRejected) + Send + Sync>;
 
+/// Access for altmount's `/api/files/stream` STRM URLs, kept while migrated STRM files
+/// still use them. Holds the SHA-256 hex of altmount's `download_key`, which is itself
+/// `sha256(api_key)`, so the stored row cannot be replayed as a key, and counts every
+/// request served so the route can retire once nothing uses it.
+#[derive(Clone, Debug)]
+pub struct AltmountStrm {
+    /// Lowercase hex of `sha256(download_key)`, one per imported altmount API key.
+    pub key_hashes: Vec<String>,
+    pub uses: Arc<AtomicU64>,
+}
+
 pub struct Access {
     pub auth: Auth,
     /// `downloadKey` that `/view` requires; `/view` refuses everything when `None`.
@@ -130,6 +141,9 @@ pub struct Access {
     pub previous_strm: Vec<(String, Arc<AtomicU64>)>,
     /// Also accept C#'s earlier STRM key form, counting each use.
     pub legacy_strm: Option<Arc<AtomicU64>>,
+    /// Also serve altmount's `/api/files/stream` STRM URLs, counting each use; the route
+    /// answers 404 while this is `None`.
+    pub altmount_strm: Option<AltmountStrm>,
     /// Peers whose `X-Forwarded-For` names the client in read history.
     pub trusted_proxies: Vec<IpNet>,
 }
@@ -298,6 +312,10 @@ impl WebDav {
 pub fn router(state: Arc<WebDav>) -> Router {
     Router::new()
         .route("/view/{*path}", axum::routing::get(view).head(view))
+        .route(
+            "/api/files/stream",
+            axum::routing::get(altmount_stream).head(altmount_stream),
+        )
         .fallback(dav)
         .with_state(state)
 }
@@ -369,6 +387,127 @@ async fn view(
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => failed(&error),
+    }
+}
+
+/// Serves altmount's `/api/files/stream?path=<path>&download_key=<sha256>` STRM URLs while
+/// `upgrade.altmount_strm` is on, and answers 404 while it is off.
+async fn altmount_stream(
+    State(dav): State<Arc<WebDav>>,
+    method: Method,
+    headers: HeaderMap,
+    extensions: Extensions,
+    uri: Uri,
+) -> Response {
+    let (strm, trusted) = {
+        let access = dav.access();
+        (access.altmount_strm.clone(), access.trusted_proxies.clone())
+    };
+    let Some(strm) = strm else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let params = parse_altmount_stream_query(uri.query().unwrap_or(""));
+    // Fold over every stored hash: the comparison time must not depend on which one matched.
+    let allowed = params.download_key.as_deref().is_some_and(|got| {
+        let hashed = hex(&Sha256::digest(got.as_bytes()));
+        strm.key_hashes.iter().fold(false, |ok, want| {
+            ok | same(want.as_bytes(), hashed.as_bytes())
+        })
+    });
+    if !allowed {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if params.paths.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut resolved = None;
+    for candidate in &params.paths {
+        match dav.vfs.lookup_legacy_stream(candidate).await {
+            Ok(Some(node)) => {
+                resolved = Some(node);
+                break;
+            }
+            Ok(None) => {}
+            Err(error) => return failed(&error),
+        }
+    }
+    let Some(node) = resolved else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    strm.uses.fetch_add(1, Ordering::Relaxed);
+    let origin = Origin {
+        delivery: Delivery::WebDav,
+        client: client(&headers, peer(&extensions), &trusted),
+        player: None,
+    };
+    get(
+        &dav.vfs,
+        &node,
+        &headers,
+        method == Method::HEAD,
+        origin,
+        dav.idle_timeout(),
+        dav.subtitle_grace(),
+    )
+    .await
+}
+
+/// What `/api/files/stream` carries.
+#[derive(Debug, PartialEq, Eq)]
+struct AltmountStreamQuery {
+    download_key: Option<String>,
+    /// Candidate values of `path`, best first: the whole percent-decoded text, which keeps a
+    /// `+` or `&` as altmount wrote it (it only escapes spaces); then the form-decoded one
+    /// (`+` is a space); then the same two cut at the first `&`, for extra parameters after it.
+    paths: Vec<String>,
+}
+
+/// Splits altmount's query. Its writer escapes only spaces in `path`, so a file name may hold
+/// a raw `&`, `=` or `+`, even the text `&download_key=`. The key is therefore taken from
+/// before `path=` when it is there, and otherwise from the last `&download_key=`.
+fn parse_altmount_stream_query(query: &str) -> AltmountStreamQuery {
+    let (before, after) = if let Some(rest) = query.strip_prefix("path=") {
+        ("", Some(rest))
+    } else if let Some((before, rest)) = query.split_once("&path=") {
+        (before, Some(rest))
+    } else {
+        (query, None)
+    };
+    let mut download_key = before
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .rfind(|(name, _)| *name == "download_key")
+        .and_then(|(_, value)| decode_form(value));
+    let mut paths = Vec::new();
+    if let Some(after) = after {
+        let raw = match after.rsplit_once("&download_key=") {
+            Some((raw, key)) if download_key.is_none() => {
+                download_key = decode_form(key.split('&').next().unwrap_or(""));
+                raw
+            }
+            _ => after,
+        };
+        let first = raw.split_once('&').map(|(first, _)| first);
+        for text in std::iter::once(raw).chain(first) {
+            for candidate in [decode(text), decode_form(text)].into_iter().flatten() {
+                if !candidate.trim_matches('/').is_empty() && !paths.contains(&candidate) {
+                    paths.push(candidate);
+                }
+            }
+        }
+    }
+    AltmountStreamQuery {
+        download_key,
+        paths,
+    }
+}
+
+/// Percent-decodes `value`, reading `+` as a space as a form does.
+fn decode_form(value: &str) -> Option<String> {
+    if value.contains('+') {
+        decode(&value.replace('+', " "))
+    } else {
+        decode(value)
     }
 }
 
@@ -882,7 +1021,9 @@ async fn get(
         out.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
     }
     let fence = match node {
-        Node::Item(item) | Node::IdFile(item) => vfs.coordinated_fence(item.id),
+        Node::Item(item) | Node::IdFile(item) | Node::LegacyFile(item) => {
+            vfs.coordinated_fence(item.id)
+        }
         _ => None,
     };
     let session = reader.session().cloned();
