@@ -897,6 +897,74 @@ async fn a_conflicting_copy_hidden_by_the_rescan_budget_attaches_no_proof() {
     check_par2_names(10).await;
 }
 
+/// A file whose posts claim a size too small keeps its corrected length when a PAR2 index
+/// hit the rescan budget: the segments end exactly where an intact PAR2 packet says the file
+/// ends, so the length needs no stored proof (#645). The conflicting-copy case stays covered
+/// by `a_conflicting_copy_hidden_by_the_rescan_budget_attaches_no_proof`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrected_length_survives_an_unrelated_index_hitting_the_rescan_budget() {
+    let data: Vec<u8> = (0..100_000usize)
+        .map(|i| ((i * 31 + i / 251) % 256).to_le_bytes()[0])
+        .collect();
+    let mut a = post("a", "0123abcdef", &data, 16 << 10);
+    // The posts claim a smaller file than they carry; the offsets stay right.
+    for (i, article) in a.iter_mut().enumerate() {
+        let line = article.wire.iter().position(|&b| b == b'\n').unwrap();
+        let claim = format!(
+            "=ybegin part={} total={} line=128 size=99000 name=0123abcdef\r\n",
+            i + 1,
+            a_len_parts(data.len(), 16 << 10),
+        );
+        article.wire.splice(..=line, claim.into_bytes());
+    }
+    // The fixture index, naming the file `a.avi`: media, and no container signature to check.
+    let mut par2 = fixture("par2/tests/fixtures/set.par2");
+    let mut at = 0;
+    while at < par2.len() {
+        let len = usize::try_from(u64::from_le_bytes(
+            par2[at + 8..at + 16].try_into().unwrap(),
+        ))
+        .unwrap();
+        let packet = &mut par2[at..at + len];
+        if &packet[48..64] == b"PAR 2.0\0FileDesc" && &packet[120..125] == b"a.bin" {
+            packet[122..125].copy_from_slice(b"avi");
+        }
+        let hash = infinidysk_par2::hash_16k(&packet[32..]);
+        packet[16..32].copy_from_slice(&hash);
+        at += len;
+    }
+    let p = post("p", "x.par2", &par2, 32 << 10);
+    // A second index whose 256 fake headers exhaust the scanner's rescan budget.
+    let mut hidden = Vec::new();
+    for _ in 0..256 {
+        let mut header = [0u8; 64];
+        header[..8].copy_from_slice(b"PAR2\0PKT");
+        header[8..16].copy_from_slice(&65_536u64.to_le_bytes());
+        header[48..64].copy_from_slice(b"PAR 2.0\0Main\0\0\0\0");
+        hidden.extend_from_slice(&header);
+    }
+    hidden.resize(84_000, 0);
+    let q = post("q", "y.par2", &hidden, 32 << 10);
+    let xml = nzb(&[
+        ("0123abcdef", &a, data.len(), 16 << 10),
+        ("\"x.par2\"", &p, par2.len(), 32 << 10),
+        ("\"y.par2\"", &q, hidden.len(), 32 << 10),
+    ]);
+    let (_server, queue) = setup([a.clone(), p.clone(), q].concat()).await;
+    let db = queue.db().clone();
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+}
+
+fn a_len_parts(len: usize, part: usize) -> usize {
+    len.div_ceil(part)
+}
+
 /// `ambiguity`: 10 a conflicting copy behind 256 fake packet headers, which the rescan
 /// budget skips; 0 one index, 1 a second set, 2 a conflicting copy, 3 a copy without
 /// IFSC packets, 4 and 5 a copy without the Main packet listed after or before, 6 a copy
