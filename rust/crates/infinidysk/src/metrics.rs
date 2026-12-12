@@ -1997,11 +1997,12 @@ impl Metrics {
             .collect())
     }
 
-    /// The newest finished direct-play reads, unsaved ones included, newest first.
+    /// The newest finished direct-play reads that know their release, unsaved ones included,
+    /// newest first.
     async fn plays(&self, limit: u32) -> Result<Vec<RecentRead>, infinidysk_db::Error> {
         let play = Delivery::Play.label();
         let stored = match self.store.get() {
-            Some(store) => store.delivery_sessions(play, limit).await?,
+            Some(store) => store.labelled_sessions(play, limit).await?,
             None => Vec::new(),
         };
         let pending: Vec<SessionRecord> = self
@@ -2010,7 +2011,7 @@ impl Metrics {
             .sessions
             .iter()
             .rev()
-            .filter(|s| s.delivery == play)
+            .filter(|s| s.delivery == play && s.label.is_some())
             .cloned()
             .collect();
         Ok(pending

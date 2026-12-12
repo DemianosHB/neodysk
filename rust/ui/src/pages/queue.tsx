@@ -808,9 +808,9 @@ export function Queue() {
               <Pager offset={offset} more={more} onChange={setOffset} />
             </>
           )}
-          <Plays />
         </>
       )}
+      <Plays />
     </>
   );
 }

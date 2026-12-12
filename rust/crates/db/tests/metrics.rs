@@ -249,15 +249,16 @@ async fn a_play_read_keeps_the_label_of_its_release() {
         read("play", 3, Some("<release-name>")),
         read("webdav", 2, None),
         read("play", 1, None),
+        read("play", 0, Some("<other-release>")),
     ];
     metrics.write(0, &[], &reads, &[]).await.expect("write");
-    let plays = metrics.delivery_sessions("play", 10).await.expect("plays");
-    assert_eq!(plays.len(), 2, "only the play reads");
+    let plays = metrics.labelled_sessions("play", 10).await.expect("plays");
+    assert_eq!(plays.len(), 2, "only the labelled play reads");
     assert_eq!(plays[0].label.as_deref(), Some("<release-name>"));
-    assert_eq!(plays[1].label, None);
+    assert_eq!(plays[1].label.as_deref(), Some("<other-release>"));
     assert_eq!(
         metrics
-            .delivery_sessions("play", 1)
+            .labelled_sessions("play", 1)
             .await
             .expect("one")
             .len(),

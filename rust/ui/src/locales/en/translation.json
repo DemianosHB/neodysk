@@ -2113,7 +2113,7 @@
       "title": "The queue is paused"
     },
     "plays": {
-      "closed": "Ended",
+      "closed": "Closed",
       "description": "Releases streamed straight from Usenet without an import. They are not in the history above.",
       "duration": "Duration",
       "release": "Release",

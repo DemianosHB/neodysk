@@ -359,8 +359,8 @@ impl Metrics {
         Ok(rows.into_iter().map(SessionRow::into_record).collect())
     }
 
-    /// The newest finished reads of `delivery`.
-    pub async fn delivery_sessions(
+    /// The newest finished reads of `delivery` that carry a label.
+    pub async fn labelled_sessions(
         &self,
         delivery: &str,
         limit: u32,
@@ -368,7 +368,7 @@ impl Metrics {
         let rows: Vec<SessionRow> = sqlx::query_as(
             "SELECT opened_at, closed_at, path, delivery, client, size, served, first_byte_ms, \
              stalls, stall_ms, seeks, end_reason, item_id, label FROM sessions \
-             WHERE delivery = $1 ORDER BY closed_at DESC LIMIT $2",
+             WHERE delivery = $1 AND label IS NOT NULL ORDER BY closed_at DESC LIMIT $2",
         )
         .bind(delivery)
         .bind(i64::from(limit))

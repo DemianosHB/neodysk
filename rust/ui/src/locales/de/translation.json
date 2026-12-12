@@ -2212,13 +2212,13 @@
       "title": "Die Warteschlange ist pausiert"
     },
     "plays": {
-      "closed": "Beendet",
+      "closed": "Geschlossen",
       "description": "Releases, die ohne Import direkt von Usenet gestreamt wurden. Sie stehen nicht im Verlauf oben.",
       "duration": "Dauer",
       "release": "Release",
       "seeks": "Sprünge",
       "served": "Geliefert",
-      "stalls": "Stockungen",
+      "stalls": "Hänger",
       "title": "Direktwiedergaben"
     },
     "quiet": {
