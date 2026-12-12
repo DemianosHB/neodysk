@@ -309,30 +309,38 @@ fn compose_imdb_title(base_title: &str, content_id: &str) -> String {
     base_title.to_owned()
 }
 
+/// The largest metadata document (`TVmaze`, Kitsu) read from a public API.
+const API_MAX_BYTES: u64 = 10_000_000;
+
 async fn http_get_json(
-    client: &reqwest::Client,
     url: &str,
     ua: &str,
     timeout: Duration,
     ct: &CancellationToken,
 ) -> Option<serde_json::Value> {
-    let resp = http_get(client, url, ua, timeout, ct).await?;
+    let resp = http_get(url, ua, timeout, ct).await?;
     if !resp.status().is_success() {
         return None;
     }
-    let Ok(bytes) = read_bounded(resp, ct).await else {
-        return None;
-    };
+    let bytes = read_capped(resp, API_MAX_BYTES, ct).await.ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
+/// GET through the shared client for the URL's host, so the configured SOCKS5 proxy applies
+/// and connections are reused (#622).
 async fn http_get(
-    client: &reqwest::Client,
     url: &str,
     ua: &str,
     timeout: Duration,
     ct: &CancellationToken,
 ) -> Option<reqwest::Response> {
+    let host = reqwest::Url::parse(url).ok()?.host_str()?.to_owned();
+    let client = infinidysk_http::client(&infinidysk_http::Options {
+        host: &host,
+        skip_tls_verification: false,
+        proxy: None,
+    })
+    .ok()?;
     let fut = client
         .get(url)
         .header(reqwest::header::USER_AGENT, ua)
@@ -345,17 +353,21 @@ async fn http_get(
     }
 }
 
-async fn read_bounded(resp: reqwest::Response, ct: &CancellationToken) -> Result<Vec<u8>, ()> {
+/// Reads the body with a hard size limit, never buffering more than `max` bytes. Cancelling
+/// `ct` stops the read.
+async fn read_capped(
+    resp: reqwest::Response,
+    max: u64,
+    ct: &CancellationToken,
+) -> Result<Vec<u8>, infinidysk_http::Error> {
     tokio::select! {
-        () = ct.cancelled() => Err(()),
-        r = resp.bytes() => r.map(|b| b.to_vec()).map_err(|_| ()),
+        () = ct.cancelled() => Err(infinidysk_http::Error::Transport),
+        r = infinidysk_http::read_bounded(resp, max) => r,
     }
 }
 
 async fn fetch_tvmaze(imdb: &str, ct: &CancellationToken) -> Vec<Episode> {
-    let client = reqwest::Client::new();
     let Some(show) = http_get_json(
-        &client,
         &format!("https://api.tvmaze.com/lookup/shows?imdb={imdb}"),
         "NzbDav-Watchtower",
         Duration::from_secs(8),
@@ -369,7 +381,6 @@ async fn fetch_tvmaze(imdb: &str, ct: &CancellationToken) -> Vec<Episode> {
         return Vec::new();
     };
     let Some(arr) = http_get_json(
-        &client,
         &format!("https://api.tvmaze.com/shows/{show_id}/episodes"),
         "NzbDav-Watchtower",
         Duration::from_secs(8),
@@ -414,21 +425,13 @@ async fn fetch_tvmaze(imdb: &str, ct: &CancellationToken) -> Vec<Episode> {
 }
 
 async fn fetch_kitsu(kitsu_id: &str, ct: &CancellationToken) -> Vec<Episode> {
-    let client = reqwest::Client::new();
     let mut result = Vec::new();
     for page in 0..6 {
         let url = format!(
             "https://kitsu.io/api/edge/anime/{kitsu_id}/episodes?sort=-number&page%5Blimit%5D=20&page%5Boffset%5D={}",
             page * 20
         );
-        let Some(doc) = http_get_json(
-            &client,
-            &url,
-            "NzbDav-Watchtower",
-            Duration::from_secs(8),
-            ct,
-        )
-        .await
+        let Some(doc) = http_get_json(&url, "NzbDav-Watchtower", Duration::from_secs(8), ct).await
         else {
             break;
         };
@@ -687,22 +690,26 @@ impl ListSourceEnumerator {
         url: &str,
         ct: &CancellationToken,
     ) -> Result<(Option<Vec<u8>>, Option<u16>), String> {
-        let client = reqwest::Client::new();
-        let resp = http_get(&client, url, "NzbDav-Watchtower", LIST_FETCH_TIMEOUT, ct)
+        let resp = http_get(url, "NzbDav-Watchtower", LIST_FETCH_TIMEOUT, ct)
             .await
             .ok_or_else(|| "List request failed.".to_owned())?;
         let status = resp.status();
         if !status.is_success() {
             return Ok((None, Some(status.as_u16())));
         }
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > self.max_response_bytes {
-            return Err(format!(
-                "Response exceeded the {} byte cap.",
-                self.max_response_bytes
-            ));
-        }
-        Ok((Some(bytes.to_vec()), Some(status.as_u16())))
+        // Bounded while streaming: a hostile list server cannot make us buffer more.
+        let bytes = read_capped(resp, self.max_response_bytes, ct)
+            .await
+            .map_err(|e| match e {
+                infinidysk_http::Error::TooLarge { .. } => {
+                    format!(
+                        "Response exceeded the {} byte cap.",
+                        self.max_response_bytes
+                    )
+                }
+                _ => "List request failed.".to_owned(),
+            })?;
+        Ok((Some(bytes), Some(status.as_u16())))
     }
 }
 
@@ -3571,6 +3578,94 @@ async fn discover_catalogs(State(state): State<Arc<Watchtower>>, req: Request) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Serves one canned HTTP response on loopback and returns its URL.
+    async fn serve_canned(head: &'static str, body: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&body).await;
+        });
+        format!("http://{addr}/list.txt")
+    }
+
+    #[tokio::test]
+    async fn list_body_within_the_cap_is_returned() {
+        let url = serve_canned(
+            "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n",
+            b"tt001".to_vec(),
+        )
+        .await;
+        let (body, status) = ListSourceEnumerator::new(100)
+            .http_get_body_with_status(&url, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(body.as_deref(), Some(&b"tt001"[..]));
+        assert_eq!(status, Some(200));
+    }
+
+    #[tokio::test]
+    async fn list_body_over_the_cap_is_refused_while_streaming() {
+        // Chunked, no Content-Length: only the running total can catch it.
+        let head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+        let mut body = format!("{:x}\r\n", 64).into_bytes();
+        body.extend(vec![b'x'; 64]);
+        body.extend(b"\r\n0\r\n\r\n");
+        let url = serve_canned(head, body).await;
+        let err = ListSourceEnumerator::new(16)
+            .http_get_body_with_status(&url, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err, "Response exceeded the 16 byte cap.");
+    }
+
+    #[tokio::test]
+    async fn list_body_with_a_declared_length_over_the_cap_is_refused() {
+        let url = serve_canned(
+            "HTTP/1.1 200 OK\r\ncontent-length: 500\r\n\r\n",
+            vec![b'x'; 500],
+        )
+        .await;
+        let err = ListSourceEnumerator::new(16)
+            .http_get_body_with_status(&url, &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err, "Response exceeded the 16 byte cap.");
+    }
+
+    /// The configured SOCKS5 proxy must carry Watchtower requests (#622). The fake proxy only
+    /// accepts the connection, which proves the route; the request itself then fails.
+    #[tokio::test]
+    async fn requests_go_through_the_configured_socks5_proxy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = tokio::spawn(async move { listener.accept().await.is_ok() });
+        infinidysk_proxy::set_global(infinidysk_proxy::OutboundProxy::new(
+            Some(&format!("socks5://127.0.0.1:{port}")),
+            None,
+        ));
+        let resp = http_get(
+            "http://lists.watchtower-test.example.com/list.txt",
+            "ua",
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+        )
+        .await;
+        infinidysk_proxy::set_global(infinidysk_proxy::OutboundProxy::default());
+        assert!(resp.is_none(), "the fake proxy never answers");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), accepted)
+                .await
+                .expect("proxy was contacted")
+                .unwrap()
+        );
+    }
 
     fn ep(season: i32, number: i32, air: Option<i64>) -> Episode {
         Episode {
