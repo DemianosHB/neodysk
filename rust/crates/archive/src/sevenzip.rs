@@ -76,8 +76,9 @@ pub struct Solid {
 pub enum Method {
     /// LZMA with its 5 property bytes.
     Lzma(Vec<u8>),
-    /// LZMA2; chunk headers carry their own properties.
-    Lzma2,
+    /// LZMA2 with the dictionary-size byte of its coder (0 to 40); chunk headers carry
+    /// the other properties.
+    Lzma2(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,10 +354,10 @@ impl Plan {
                 }
                 LZMA2 => {
                     // One dictionary-size byte; the chunks carry the model properties.
-                    if !matches!(coder.props.as_slice(), [0..=40]) {
+                    let [dict @ 0..=40] = coder.props.as_slice() else {
                         return Err(corrupt("LZMA2 properties"));
-                    }
-                    Some(Method::Lzma2)
+                    };
+                    Some(Method::Lzma2(*dict))
                 }
                 _ => return Err(corrupt("unsupported header coder")),
             },
@@ -899,7 +900,10 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
         let codec = match f.coders.as_slice() {
             [coder] if f.packed_streams == 1 => match coder.id.as_slice() {
                 LZMA => Some(Method::Lzma(coder.props.clone())),
-                LZMA2 => Some(Method::Lzma2),
+                LZMA2 => match coder.props.as_slice() {
+                    &[dict @ 0..=40] => Some(Method::Lzma2(dict)),
+                    _ => None,
+                },
                 _ => None,
             },
             _ => None,
@@ -916,7 +920,7 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
         let packed = range
             .clone()
             .zip(codec.clone())
-            .filter(|(_, method)| *method == Method::Lzma2)
+            .filter(|(_, method)| matches!(method, Method::Lzma2(_)))
             .filter(|_| subs.len() == 1)
             .map(|(range, method)| Packed { range, method });
         let solid = match (range, codec) {

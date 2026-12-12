@@ -11,6 +11,8 @@ use std::io::Read;
 
 use lzma_rust2::{Lzma2Reader, LzmaReader};
 
+use infinidysk_core::lzma2_dictionary;
+
 use crate::sevenzip::Method;
 
 /// LZMA property bytes: one `lc`/`lp`/`pb` byte, then the dictionary size as `u32` LE.
@@ -54,10 +56,9 @@ pub fn peak_bytes(method: &Method, size: u64) -> Option<u64> {
             let dict = u64::from(dictionary(declared_dictionary(props)?, size));
             Some(size.saturating_add(dict).saturating_add(model))
         }
-        // The chunks carry the model properties (`lc + lp` is at most 4), and the dictionary
-        // is the folder's size.
-        Method::Lzma2 => Some(
-            size.saturating_add(u64::from(dictionary(size, size)))
+        // The chunks carry the model properties (`lc + lp` is at most 4).
+        Method::Lzma2(prop) => Some(
+            size.saturating_add(u64::from(dictionary(lzma2_dictionary(*prop), size)))
                 .saturating_add((0x300 * 2) << LZMA2_MAX_LITERAL_BITS),
         ),
     }
@@ -79,7 +80,11 @@ pub fn decode(method: &Method, packed: &[u8], size: u64) -> Result<Vec<u8>, Deco
                 LzmaReader::new_with_props(packed, size, props[0], dict, None).map_err(stream)?,
             )
         }
-        Method::Lzma2 => Box::new(Lzma2Reader::new(packed, dictionary(size, size), None)),
+        Method::Lzma2(prop) => Box::new(Lzma2Reader::new(
+            packed,
+            dictionary(lzma2_dictionary(*prop), size),
+            None,
+        )),
     };
     // Reserved once: the output never grows, so there is no copy of it on the way.
     let mut out = Vec::new();
@@ -114,11 +119,15 @@ pub fn lzma_model_bytes(props: &[u8]) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// A real compressed LZMA2 stream of `plain`.
     fn lzma2(plain: &[u8]) -> Vec<u8> {
-        let mut packed = Vec::new();
-        lzma_rs::lzma2_compress(&mut &plain[..], &mut packed)
-            .expect("compressing into a Vec cannot fail");
-        packed
+        use std::io::Write as _;
+        let mut writer =
+            lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+        writer
+            .write_all(plain)
+            .expect("writing into a Vec cannot fail");
+        writer.finish().expect("finishing into a Vec cannot fail")
     }
 
     #[test]
@@ -153,26 +162,47 @@ mod tests {
             peak_bytes(&Method::Lzma(vec![225, 0, 0, 0, 0]), 1 << 20),
             None
         );
-        assert!(peak_bytes(&Method::Lzma2, 1 << 20) >= Some(2 << 20));
+        // LZMA2's dictionary comes from its property byte, and is cut to the output.
+        let model = (0x300 * 2) << LZMA2_MAX_LITERAL_BITS;
+        assert_eq!(
+            peak_bytes(&Method::Lzma2(40), 1 << 20),
+            Some((2 << 20) + model)
+        );
+        // Property 0 is a 4 KiB dictionary; property 18 is 2 MiB.
+        assert_eq!(lzma2_dictionary(0), 4096);
+        assert_eq!(lzma2_dictionary(1), 6144);
+        assert_eq!(lzma2_dictionary(18), 2 << 20);
+        assert_eq!(
+            peak_bytes(&Method::Lzma2(0), 1 << 20),
+            Some((1 << 20) + 4096 + model)
+        );
     }
 
     #[test]
     fn decode_stops_at_the_declared_size() {
         let packed = lzma2(b"hello hello hello");
         assert_eq!(
-            decode(&Method::Lzma2, &packed, 17).as_deref(),
+            decode(&Method::Lzma2(0), &packed, 17).as_deref(),
             Ok(&b"hello hello hello"[..])
         );
         assert_eq!(
-            decode(&Method::Lzma2, &packed, 16),
+            decode(&Method::Lzma2(0), &packed, 16),
             Err(DecodeError::TooLarge)
         );
         // Raw LZMA with an end marker but no size in its header, as 7z stores it.
-        let mut lzma = Vec::new();
-        lzma_rs::lzma_compress(&mut &b"abcabcabc"[..], &mut lzma)
-            .expect("compressing into a Vec cannot fail");
-        let (props, rest) = lzma.split_at(LZMA_PROPS);
-        let body = &rest[8..];
+        let options = lzma_rust2::LzmaOptions::with_preset(1);
+        let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, true)
+            .expect("a preset is valid");
+        {
+            use std::io::Write as _;
+            writer
+                .write_all(b"abcabcabc")
+                .expect("writing into a Vec cannot fail");
+        }
+        let mut props = vec![writer.props()];
+        props.extend_from_slice(&options.dict_size.to_le_bytes());
+        let body = writer.finish().expect("finishing into a Vec cannot fail");
+        let body = &body[..];
         assert_eq!(
             decode(&Method::Lzma(props.to_vec()), body, 9).as_deref(),
             Ok(&b"abcabcabc"[..])
@@ -192,30 +222,19 @@ mod tests {
         ));
     }
 
-    /// A real compressed LZMA2 stream; `lzma_rs` only stores.
-    fn compressed(plain: &[u8]) -> Vec<u8> {
-        use std::io::Write as _;
-        let mut writer =
-            lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
-        writer
-            .write_all(plain)
-            .expect("writing into a Vec cannot fail");
-        writer.finish().expect("finishing into a Vec cannot fail")
-    }
-
     #[test]
     fn a_stream_that_outgrows_its_declared_size_never_grows_the_output() {
         // 1 MiB of zeros packs into a few hundred bytes.
-        let packed = compressed(&vec![0u8; 1 << 20]);
+        let packed = lzma2(&vec![0u8; 1 << 20]);
         assert!(packed.len() < 4096);
         assert_eq!(
-            decode(&Method::Lzma2, &packed, 1 << 20).map(|out| out.len()),
+            decode(&Method::Lzma2(0), &packed, 1 << 20).map(|out| out.len()),
             Ok(1 << 20)
         );
         // Declared as 1 KiB it fails after 1 KiB; the output was reserved once at the
         // declared size and is never grown to take the rest.
         assert_eq!(
-            decode(&Method::Lzma2, &packed, 1024),
+            decode(&Method::Lzma2(0), &packed, 1024),
             Err(DecodeError::TooLarge)
         );
     }
@@ -226,10 +245,10 @@ mod tests {
         // Cut inside a chunk: the decoder reports it, and nothing is returned.
         let cut = &packed[..packed.len() / 2];
         assert!(matches!(
-            decode(&Method::Lzma2, cut, 35),
+            decode(&Method::Lzma2(0), cut, 35),
             Err(DecodeError::Stream(_))
         ));
         // The caller rejects a short output (it compares the length with the folder's).
-        assert!(decode(&Method::Lzma2, &[0], 35).is_ok_and(|out| out.is_empty()));
+        assert!(decode(&Method::Lzma2(0), &[0], 35).is_ok_and(|out| out.is_empty()));
     }
 }

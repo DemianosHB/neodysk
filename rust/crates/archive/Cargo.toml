@@ -18,8 +18,7 @@ sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-lzma-rs.workspace = true
-# The encoder makes real LZMA2 test streams; lzma-rs only stores.
+# The encoder makes the LZMA and LZMA2 streams the tests decode.
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 
 [lints]

@@ -343,7 +343,7 @@ fn with_limit_bounds_header_sizes_and_lzma_memory() {
     assert!(corrupt("header memory limit")(&read(&huger)));
 }
 
-/// A real LZMA2 stream of `plain`; `lzma_rs` only stores, so it cannot make a bomb.
+/// A real LZMA2 stream of `plain`, so a few bytes can decode to many.
 fn lzma2_stream(plain: &[u8]) -> Vec<u8> {
     use std::io::Write as _;
     let mut writer =
@@ -362,7 +362,7 @@ fn with_limit_bounds_the_peak_of_a_crafted_lzma2_header() {
 
     // Declared as 1 KiB, the decoder stops at the 1025th byte: the output is never grown
     // past what the header declared, however much the stream would expand to.
-    let lying = encoded_header_archive(&[(LZMA2, &[0])], &[1024], None, &bomb);
+    let lying = encoded_header_archive(&[(LZMA2, &[40])], &[1024], None, &bomb);
     assert!(corrupt("decoded header mismatch")(&read_with(
         Reader::with_limit(1 << 20),
         &lying
@@ -370,13 +370,13 @@ fn with_limit_bounds_the_peak_of_a_crafted_lzma2_header() {
 
     // Declared as the whole 8 MiB it is refused before any byte is decoded: the output, a
     // dictionary of its size and the model do not fit a 4 MiB limit plus the slack.
-    let honest = encoded_header_archive(&[(LZMA2, &[0])], &[8 << 20], None, &bomb);
+    let honest = encoded_header_archive(&[(LZMA2, &[40])], &[8 << 20], None, &bomb);
     assert!(corrupt("header size")(&read_with(
         Reader::with_limit(4 << 20),
         &honest
     )));
     // At 3 MiB the size passes a 3 MiB limit but twice the size does not.
-    let heavy = encoded_header_archive(&[(LZMA2, &[0])], &[3 << 20], None, &bomb);
+    let heavy = encoded_header_archive(&[(LZMA2, &[40])], &[3 << 20], None, &bomb);
     assert!(corrupt("header memory limit")(&read_with(
         Reader::with_limit(3 << 20),
         &heavy
@@ -437,7 +437,7 @@ fn encrypted_header_limits_are_not_reported_as_a_wrong_password() {
 
     // The decoder holds the output and a dictionary of its size: 1.8 MiB passes the 2 MiB
     // size limit but its 3.6 MiB peak does not fit the limit plus 1 MiB of slack.
-    let peak = encoded_header_archive(&[(LZMA2, &[0])], &[1_800_000], None, &[0; 8]);
+    let peak = encoded_header_archive(&[(LZMA2, &[40])], &[1_800_000], None, &[0; 8]);
     assert!(corrupt("header memory limit")(&read_with(
         Reader::with_limit(2 << 20),
         &peak
