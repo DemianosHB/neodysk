@@ -25,10 +25,26 @@ const LOG_EVERY: Duration = Duration::from_secs(60);
 /// provider quorum measuring the posted geometry heals the layout before that (see
 /// [`Gaps::adopt`]), so this stays the fallback when no quorum forms.
 const PAUSE_AFTER: usize = 3;
+/// The longest a read of an untrusted layout waits for another read's provider sweep to
+/// settle where the file's copies are posted, before it sweeps on its own.
+const SWEEP_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Default)]
 pub struct Gaps {
     state: Mutex<State>,
+    /// Woken when a provider sweep of the untrusted layout ends.
+    swept: tokio::sync::Notify,
+}
+
+/// The one read of a file allowed to check its untrusted layout against the providers
+/// at a time; dropping it lets the waiting reads go on.
+pub(crate) struct Sweep<'a>(&'a Gaps);
+
+impl Drop for Sweep<'_> {
+    fn drop(&mut self) {
+        self.0.lock().sweeping = false;
+        self.0.swept.notify_waiters();
+    }
 }
 
 #[derive(Debug, Default)]
@@ -54,6 +70,14 @@ struct State {
     /// How many times a provider quorum adopted posted geometry; readers switch their
     /// coordinates when this changes.
     generation: u64,
+    /// A read is checking the untrusted layout against the providers right now.
+    sweeping: bool,
+    /// A read that carried an untrusted expectation was served: the layout is right (or
+    /// close enough), so reads no longer queue behind each other.
+    confirmed: bool,
+    /// When the file's first read of an untrusted layout began, until its adoption is
+    /// reported.
+    first_untrusted: Option<Instant>,
     /// Damage is capped as health caps a `degraded` file.
     budget: bool,
     in_a_row: Vec<Instant>,
@@ -109,6 +133,70 @@ impl Gaps {
         state.known.remove(&index);
         state.found.remove(&index);
         state.filled.remove(&index);
+    }
+
+    /// Lets one read at a time check segment `index`'s untrusted layout against the
+    /// providers (#634): while no quorum has measured where the file is posted, every
+    /// concurrent read would walk all providers and fail with a placement error. A read
+    /// that finds a sweep in flight waits for it, at most [`SWEEP_WAIT`], and returns
+    /// `None` once the layout was adopted, was confirmed right, or the wait ran out; the
+    /// caller then reads as before. `Some` is the lead: hold it for the read.
+    pub(crate) async fn sweep(&self, index: usize) -> Option<Sweep<'_>> {
+        let started = Instant::now();
+        loop {
+            let notified = self.swept.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let lead = {
+                let mut state = self.lock();
+                state.first_untrusted.get_or_insert(started);
+                let settled = state.confirmed
+                    || state.uniform.is_some()
+                    || !state.posted.is_empty()
+                    || state.unresolved.len() >= PAUSE_AFTER
+                    || state.unresolved.contains(&index);
+                if settled {
+                    return None;
+                }
+                let lead = !state.sweeping;
+                state.sweeping = true;
+                lead
+            };
+            if lead {
+                return Some(Sweep(self));
+            }
+            let left = SWEEP_WAIT.saturating_sub(started.elapsed());
+            if left.is_zero() || tokio::time::timeout(left, notified).await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    /// A read with an untrusted expectation was served by a provider.
+    pub(crate) fn confirm(&self) {
+        let mut state = self.lock();
+        if !state.confirmed {
+            state.confirmed = true;
+            state.first_untrusted = None;
+        }
+        drop(state);
+        self.swept.notify_waiters();
+    }
+
+    /// The time from this file's first untrusted read to its adoption, once.
+    pub(crate) fn take_adoption(&self) -> Option<Duration> {
+        let (took, cache) = {
+            let mut state = self.lock();
+            let took = state.first_untrusted.take()?.elapsed();
+            (
+                took,
+                state.shared.as_ref().map(|(cache, _)| Arc::clone(cache)),
+            )
+        };
+        if let Some(cache) = cache {
+            cache.stats().record_adoption(took);
+        }
+        Some(took)
     }
 
     /// Whether a read of segment `index` still checks where its copy is posted against

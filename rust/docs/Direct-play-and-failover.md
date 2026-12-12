@@ -21,6 +21,27 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 - An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate-negative-cache-ttl-minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
 - A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it from the start, under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them.
 
+## The first play of a new release starts healed
+
+An NZB only claims segment sizes; where an article's bytes really sit in the file is known once a
+provider quorum has measured the posted layout. Until then every prefetched segment would walk all
+providers and fail with a placement error, and a player that gives up on the starving first
+connection works on the retry only because the first attempt left the measurement behind (#634).
+Two things avoid that:
+
+- **Measured before the first byte.** When the release's geometry is not cached, direct play reads
+  the first segment once, which measures the whole run, and stores the result in the geometry cache.
+  It waits for this at most 4 s (and never past the click's budget); a slower measurement keeps
+  running and still lands in the cache. One measurement is shared by every request for the same
+  file, and a release whose copies fit the NZB's layout is not measured again for 10 minutes.
+  Stored archive members are not pre-measured; they heal as before.
+- **One sweep at a time.** While the layout is unchecked, one read asks the providers where the
+  file is posted and the other reads wait for its answer (at most 3 s) instead of each walking every
+  provider. A hit at a non-zero offset, an adopted layout or three unresolved segments end the
+  waiting.
+
+`infinidysk_layout_adoption_seconds` records how long files take to adopt the posted layout.
+
 ## A stalled segment is raced, not repeated
 
 A provider that stops answering holds the read up even while other providers are idle, so

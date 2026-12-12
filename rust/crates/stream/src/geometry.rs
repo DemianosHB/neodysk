@@ -61,9 +61,29 @@ pub struct GeometryStats {
     hits: AtomicU64,
     misses: AtomicU64,
     stores: AtomicU64,
+    /// Files whose layout a provider quorum adopted, and the microseconds each took from
+    /// its first untrusted read to the adoption.
+    adoptions: AtomicU64,
+    adoption_micros: AtomicU64,
 }
 
 impl GeometryStats {
+    /// `(files, seconds)`: how many files adopted a posted layout since process start
+    /// and the time they took from their first untrusted read, summed.
+    #[must_use]
+    pub fn adoptions(&self) -> (u64, f64) {
+        let micros = self.adoption_micros.load(Ordering::Relaxed);
+        #[allow(clippy::cast_precision_loss, reason = "a metric sum")]
+        let seconds = micros as f64 / 1_000_000.0;
+        (self.adoptions.load(Ordering::Relaxed), seconds)
+    }
+
+    pub(crate) fn record_adoption(&self, took: Duration) {
+        self.adoptions.fetch_add(1, Ordering::Relaxed);
+        let micros = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+        self.adoption_micros.fetch_add(micros, Ordering::Relaxed);
+    }
+
     /// `(hits, misses, stores)` since process start.
     #[must_use]
     pub fn counts(&self) -> (u64, u64, u64) {

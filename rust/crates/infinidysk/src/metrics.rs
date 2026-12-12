@@ -2227,6 +2227,8 @@ impl Metrics {
             &mut out,
             &[("hit", hits), ("miss", misses), ("store", stores)],
         );
+        let (adopted, adoption_seconds) = self.sources.vfs.geometry().stats().adoptions();
+        layout_adoption(&mut out, adopted, adoption_seconds);
         let q = self.sources.queue.stats();
         let h = self.sources.health.stats();
         for (name, help, value) in [
@@ -2517,6 +2519,20 @@ fn geometry_cache(out: &mut String, counts: &[(&str, u64)]) {
             "infinidysk_geometry_cache_total{{result=\"{result}\"}} {n}"
         );
     }
+}
+
+/// `infinidysk_layout_adoption_seconds`: how long files took from their first read of an
+/// untrusted layout until a provider quorum's posted layout was adopted (#634).
+fn layout_adoption(out: &mut String, count: u64, seconds: f64) {
+    family(
+        out,
+        "layout_adoption_seconds",
+        "summary",
+        "Time from a file's first read of an untrusted layout until a provider quorum's \
+         posted layout was adopted, summed over files.",
+    );
+    let _ = writeln!(out, "infinidysk_layout_adoption_seconds_sum {seconds}");
+    let _ = writeln!(out, "infinidysk_layout_adoption_seconds_count {count}");
 }
 
 /// `infinidysk_play_direct_total`: direct-play responses by outcome.
@@ -4603,6 +4619,7 @@ mod tests {
         let mut out = String::new();
         direct_play(&mut out, &[("streamed", 3), ("head", 1), ("unservable", 0)]);
         geometry_cache(&mut out, &[("hit", 4), ("miss", 1), ("store", 2)]);
+        layout_adoption(&mut out, 2, 1.5);
         for line in out.lines() {
             assert!(valid_exposition_line(line), "bad exposition line: {line:?}");
         }
@@ -4612,6 +4629,11 @@ mod tests {
         );
         assert!(
             out.contains("infinidysk_geometry_cache_total{result=\"miss\"} 1"),
+            "{out}"
+        );
+        assert!(
+            out.contains("infinidysk_layout_adoption_seconds_sum 1.5")
+                && out.contains("infinidysk_layout_adoption_seconds_count 2"),
             "{out}"
         );
     }
