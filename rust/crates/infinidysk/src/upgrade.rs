@@ -1481,7 +1481,8 @@ async fn upgrade_altmount_strm(db: &Db) -> Option<AltmountStrm> {
             let mut verifiers: Vec<String> = Vec::with_capacity(stored.key_hashes.len());
             for hash in &stored.key_hashes {
                 let hash = hash.trim();
-                if hash.is_empty() {
+                // The hash of an empty key (a whitespace-only key) is public: no verifier.
+                if hash.is_empty() || hash == sha256_hex("") {
                     continue;
                 }
                 let verifier = sha256_hex(hash);
@@ -2871,7 +2872,8 @@ mod tests {
         let verifier = sha256_hex(&download_key);
         let v0 = serde_json::json!({
             "origin": "http://altmount:8080",
-            "key_hashes": [download_key, download_key, " "],
+            // A repeat, a blank, and the hash of an empty key (public, so never a verifier).
+            "key_hashes": [download_key, download_key, " ", sha256_hex("")],
             "uses": 7,
             "last_used_ms": 123_456,
         })

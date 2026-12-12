@@ -1509,6 +1509,13 @@ async fn altmount_stream_resolves_literal_plus_ampersand_and_embedded_key_collis
             format!("/api/files/stream?path=/tv/a&b.mkv&download_key={download_key}"),
             &bytes_amp,
         ),
+        // An extra parameter after a name that holds `&`: the cut at the second `&` wins
+        // over the shorter `a`.
+        (
+            "ampersand with an extra parameter",
+            format!("/api/files/stream?path=/tv/a&b.mkv&foo=bar&download_key={download_key}"),
+            &bytes_amp,
+        ),
         // A `&download_key=` inside the name does not shadow the terminal key.
         (
             "embedded key",

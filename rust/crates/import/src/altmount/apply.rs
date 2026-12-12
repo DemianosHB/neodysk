@@ -234,21 +234,30 @@ pub async fn read_settings(dir: &Path, seen_as: &Path) -> Result<InstallSettings
     let provider_quota_used = resolve_provider_quota_used(&config, &quota_stats, now_ms());
     let override_key = non_empty(&config.api.key_override).map(str::to_owned);
     let sab_api_key = override_key.clone().or_else(|| admin_keys.first().cloned());
-    let mut strm_key_hashes = Vec::new();
-    for key in override_key.into_iter().chain(admin_keys) {
-        // altmount's STRM URLs carry `download_key = sha256(api_key)`.
-        let download_key = sha256_hex(key.trim());
-        let verifier = sha256_hex(&download_key);
-        if !strm_key_hashes.contains(&verifier) {
-            strm_key_hashes.push(verifier);
-        }
-    }
+    let strm_key_hashes = strm_verifiers(override_key.into_iter().chain(admin_keys));
     Ok(InstallSettings {
         config,
         sab_api_key,
         strm_key_hashes,
         provider_quota_used,
     })
+}
+
+/// The STRM verifier of each distinct API key: `sha256(download_key)` where altmount's STRM
+/// URLs carry `download_key = sha256(api_key)`. A key of only whitespace is skipped: its
+/// `download_key` is public, so a verifier for it would let anyone stream.
+fn strm_verifiers(keys: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut verifiers = Vec::new();
+    for key in keys {
+        if key.trim().is_empty() {
+            continue;
+        }
+        let verifier = sha256_hex(&sha256_hex(key.trim()));
+        if !verifiers.contains(&verifier) {
+            verifiers.push(verifier);
+        }
+    }
+    verifiers
 }
 
 /// Resolves altmount's `quota_used:<name>` and `quota_reset_at:<name>` rows from
@@ -1428,5 +1437,25 @@ providers:
             split_content_path("tv/1/1.mkv", Some("complete")),
             Some((vec!["tv".to_owned(), "1".to_owned()], "1.mkv".to_owned()))
         );
+    }
+
+    #[test]
+    fn strm_verifiers_skip_blank_keys_and_repeats() {
+        let verifiers = strm_verifiers([
+            " ".to_owned(),
+            String::new(),
+            " secret ".to_owned(),
+            "secret".to_owned(),
+            "other".to_owned(),
+        ]);
+        assert_eq!(
+            verifiers,
+            [
+                sha256_hex(&sha256_hex("secret")),
+                sha256_hex(&sha256_hex("other"))
+            ]
+        );
+        assert!(!verifiers.contains(&sha256_hex(&sha256_hex(""))));
+        assert_eq!(strm_verifiers(["\t\n".to_owned()]), Vec::<String>::new());
     }
 }

@@ -458,7 +458,8 @@ struct AltmountStreamQuery {
     download_key: Option<String>,
     /// Candidate values of `path`, best first: the whole percent-decoded text, which keeps a
     /// `+` or `&` as altmount wrote it (it only escapes spaces); then the form-decoded one
-    /// (`+` is a space); then the same two cut at the first `&`, for extra parameters after it.
+    /// (`+` is a space); then the same two cut at each `&`, longest first, for extra
+    /// parameters after the name.
     paths: Vec<String>,
 }
 
@@ -487,8 +488,10 @@ fn parse_altmount_stream_query(query: &str) -> AltmountStreamQuery {
             }
             _ => after,
         };
-        let first = raw.split_once('&').map(|(first, _)| first);
-        for text in std::iter::once(raw).chain(first) {
+        // The whole text first, then cut at each `&` from the right: a name may hold `&`,
+        // and extra parameters may follow the name, so the longest literal name wins.
+        let cuts = raw.match_indices('&').rev().map(|(at, _)| &raw[..at]);
+        for text in std::iter::once(raw).chain(cuts) {
             for candidate in [decode(text), decode_form(text)].into_iter().flatten() {
                 if !candidate.trim_matches('/').is_empty() && !paths.contains(&candidate) {
                     paths.push(candidate);
