@@ -44,7 +44,13 @@ pub(crate) struct AdhocSwap {
     pub meta: Arc<FileMeta>,
     pub name: String,
     pub geometry: Option<(Arc<GeometryCache>, String)>,
+    /// When it was registered: a target no reader took within [`SWAP_TARGET_TTL`] is dropped.
+    pub registered: std::time::Instant,
 }
+
+/// How long an unclaimed swap target is kept: a reader that closed right after the swap was
+/// announced never takes it.
+pub(crate) const SWAP_TARGET_TTL: std::time::Duration = std::time::Duration::from_mins(10);
 
 /// The adhoc swap targets registered by [`crate::Vfs::adhoc_swap_target`], by their id.
 pub(crate) type AdhocSwaps = Arc<Mutex<std::collections::HashMap<ItemId, AdhocSwap>>>;

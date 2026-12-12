@@ -1793,17 +1793,21 @@ impl Vfs {
         geometry_key: Option<&str>,
     ) -> ItemId {
         let id = ItemId::new();
-        self.swap_targets
+        let mut targets = self
+            .swap_targets
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                id,
-                live::AdhocSwap {
-                    meta,
-                    name: name.to_owned(),
-                    geometry: geometry_key.map(|key| (Arc::clone(&self.geometry), key.to_owned())),
-                },
-            );
+            .unwrap_or_else(PoisonError::into_inner);
+        targets.retain(|_, target| target.registered.elapsed() < live::SWAP_TARGET_TTL);
+        targets.insert(
+            id,
+            live::AdhocSwap {
+                registered: std::time::Instant::now(),
+                meta,
+                name: name.to_owned(),
+                geometry: geometry_key.map(|key| (Arc::clone(&self.geometry), key.to_owned())),
+            },
+        );
+        drop(targets);
         id
     }
 

@@ -3463,6 +3463,11 @@ async fn serve_pinned(
 ) -> Option<Response> {
     let pinned = state.pins.get(token, nzb_token)?;
     let settings = state.view().await;
+    // Switching `play.stream-mode` away from `direct` takes effect on a pinned token too.
+    if settings.play.stream_mode() != "direct" {
+        state.pins.remove(token, nzb_token);
+        return None;
+    }
     let response = serve_resolved(state, &pinned, req, &settings, None).await;
     match response {
         Some(response) if response.status() != StatusCode::SERVICE_UNAVAILABLE => Some(response),

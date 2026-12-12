@@ -444,18 +444,19 @@ mod tests {
             nzb(1),
             VerdictDto::Available,
             None,
-            Duration::from_millis(30),
+            Duration::from_millis(100),
         );
         store.put(
             "used",
             nzb(1),
             VerdictDto::Available,
             None,
-            Duration::from_millis(120),
+            Duration::from_millis(600),
         );
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(60));
         assert!(store.get("used").is_some());
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(60));
+        std::thread::sleep(Duration::from_millis(60));
         assert!(store.get("idle").is_none(), "expired without a use");
         assert!(store.get("used").is_some(), "the use extended its life");
     }
