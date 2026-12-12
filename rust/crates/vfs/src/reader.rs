@@ -818,10 +818,6 @@ pub struct DecodeReader {
     /// Seek target waiting to be reached by decoding; set by `start_seek`.
     seek_to: Option<u64>,
     scratch: Vec<u8>,
-    /// Decoded plaintext not yet handed to the caller, consumed up to `stage_pos`.
-    /// Chunked codecs decode whole chunks, which can exceed the caller's buffer.
-    stage: Vec<u8>,
-    stage_pos: usize,
     /// RAR members decode on a bridge thread over the whole volume set; `None` until
     /// the first read spawns it.
     rar: Option<rar::RarState>,
@@ -834,24 +830,72 @@ pub struct DecodeReader {
 /// Stateful member decoder; recreated on a backward seek.
 enum Decoder {
     Deflate(flate2::Decompress),
-    Lzma2(lzma_rs::decompress::raw::Lzma2Decoder),
-    Lzma(Option<lzma_rs::decompress::raw::LzmaDecoder>),
+    Lzma2(Box<lzma_rust2::Lzma2Stream>),
+    Lzma(Box<lzma_rust2::LzmaStream>),
     Failed(String),
 }
 
-/// Appends everything the decoder writes to a staging buffer.
-struct StageWriter<'a> {
-    buf: &'a mut Vec<u8>,
+impl Decoder {
+    /// Whether the decoder holds output it has not been able to hand over yet, so it must
+    /// be asked again even when all compressed bytes are consumed.
+    fn has_output(&self) -> bool {
+        match self {
+            Self::Lzma2(stream) => stream.has_output(),
+            Self::Lzma(stream) => stream.has_output(),
+            Self::Deflate(_) | Self::Failed(_) => false,
+        }
+    }
 }
 
-impl io::Write for StageWriter<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.buf.extend_from_slice(data);
-        Ok(data.len())
-    }
+/// The window for members whose LZMA2 dictionary was not recorded. The decoder's window
+/// grows with the output, so a small member never takes this much.
+const LEGACY_LZMA2_WINDOW: u64 = 1 << 30;
 
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+/// The decoder window for a member of `plain` bytes whose stream declares `dictionary`:
+/// nothing can be matched beyond the bytes decoded so far.
+fn window(dictionary: u64, plain: u64) -> u32 {
+    u32::try_from(dictionary.min(plain)).unwrap_or(u32::MAX)
+}
+
+/// One push of compressed bytes through an LZMA decoder: decodes from `comp[*comp_pos..]`
+/// into `out` until `out` is full or the decoder can do no more, and returns how many
+/// bytes it wrote.
+fn lzma_step(
+    what: &str,
+    mut process: impl FnMut(
+        &[u8],
+        &mut [u8],
+        lzma_rust2::Action,
+    ) -> lzma_rust2::Result<lzma_rust2::StreamResult>,
+    comp: &[u8],
+    comp_pos: &mut usize,
+    out: &mut [u8],
+    action: lzma_rust2::Action,
+) -> io::Result<usize> {
+    let mut written = 0;
+    loop {
+        let result = process(&comp[*comp_pos..], &mut out[written..], action).map_err(|e| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("{what} stream: {e}"))
+        })?;
+        *comp_pos += result.bytes_consumed;
+        written += result.bytes_produced;
+        let stalled = result.bytes_consumed == 0 && result.bytes_produced == 0;
+        // With all input handed over and room to write, a decoder that neither reads nor
+        // writes would be asked again forever.
+        if stalled
+            && action == lzma_rust2::Action::Finish
+            && *comp_pos < comp.len()
+            && written < out.len()
+            && result.status != lzma_rust2::Status::StreamEnd
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{what} stream made no progress"),
+            ));
+        }
+        if written == out.len() || stalled || result.status == lzma_rust2::Status::StreamEnd {
+            return Ok(written);
+        }
     }
 }
 
@@ -870,8 +914,6 @@ impl DecodeReader {
             inner_eof: false,
             seek_to: None,
             scratch: Vec::new(),
-            stage: Vec::new(),
-            stage_pos: 0,
             rar: None,
             rar_vol_at: Vec::new(),
             rar_vols: Vec::new(),
@@ -892,31 +934,37 @@ impl DecodeReader {
     }
 
     fn new_decoder(codec: &Codec, plain: u64) -> Decoder {
-        use lzma_rs::decompress::raw::{LzmaDecoder, LzmaParams, LzmaProperties};
         match codec {
             Codec::Deflate => Decoder::Deflate(flate2::Decompress::new(false)),
             Codec::Lzma(props) => {
                 // The 7z coder props are the 5 LZMA property bytes: one lclppb byte,
-                // then the dictionary size as u32 LE.
-                let params = props.first().and_then(|&p| {
-                    let lc = u32::from(p % 9);
-                    let lp = u32::from((p / 9) % 5);
-                    let pb = u32::from(p / 45);
-                    let dict_size = u32::from_le_bytes(
-                        props.get(1..5).and_then(|b| <[u8; 4]>::try_from(b).ok())?,
-                    );
-                    Some(LzmaParams::new(
-                        LzmaProperties { lc, lp, pb },
-                        dict_size,
-                        Some(plain),
-                    ))
+                // then the dictionary size as u32 LE. Nothing reaches back further than
+                // the member's own size.
+                let stream = props.split_first().and_then(|(&lclppb, rest)| {
+                    let dict = u32::from_le_bytes(<[u8; 4]>::try_from(rest).ok()?);
+                    lzma_rust2::LzmaStream::new_with_props(
+                        plain,
+                        lclppb,
+                        window(u64::from(dict), plain),
+                        None,
+                    )
+                    .ok()
                 });
-                match params.and_then(|p| LzmaDecoder::new(p, None).ok()) {
-                    Some(decoder) => Decoder::Lzma(Some(decoder)),
-                    None => Decoder::Failed("LZMA properties are not 5 bytes".to_owned()),
+                match stream {
+                    Some(stream) => Decoder::Lzma(Box::new(stream)),
+                    None => Decoder::Failed("LZMA properties are not valid".to_owned()),
                 }
             }
-            Codec::Lzma2 => Decoder::Lzma2(lzma_rs::decompress::raw::Lzma2Decoder::new()),
+            // Members stored before the dictionary was recorded: the window grows with
+            // the output up to this size, which covers every dictionary 7-Zip's presets
+            // write.
+            Codec::Lzma2 => Decoder::Lzma2(Box::new(lzma_rust2::Lzma2Stream::new(window(
+                LEGACY_LZMA2_WINDOW,
+                plain,
+            )))),
+            Codec::Lzma2Dict(prop) => Decoder::Lzma2(Box::new(lzma_rust2::Lzma2Stream::new(
+                window(infinidysk_core::lzma2_dictionary(*prop), plain),
+            ))),
             // RAR members never go through this decoder; they pump on the bridge.
             Codec::Rar { .. } => {
                 Decoder::Failed("RAR members decode on the volume bridge".to_owned())
@@ -928,8 +976,8 @@ impl DecodeReader {
         self.end = end.min(self.plain);
     }
 
-    /// Restarts decoding from the member's first compressed byte. When the whole
-    /// member is already decoded and staged, a backward seek just rewinds the stage.
+    /// Restarts decoding from the member's first compressed byte: a backward seek decodes
+    /// the member again from its start.
     fn reset(&mut self) -> io::Result<()> {
         if matches!(self.codec, Codec::Rar { .. }) {
             if let Some(rar) = &mut self.rar {
@@ -947,19 +995,12 @@ impl DecodeReader {
             self.pos = 0;
             return Ok(());
         }
-        if !self.stage.is_empty() && self.stage.len() as u64 == self.plain {
-            self.stage_pos = 0;
-            self.pos = 0;
-            return Ok(());
-        }
         Pin::new(&mut self.inner).start_seek(SeekFrom::Start(0))?;
         self.comp.clear();
         self.comp_pos = 0;
         self.decoder = Self::new_decoder(&self.codec, self.plain);
         self.pos = 0;
         self.inner_eof = false;
-        self.stage.clear();
-        self.stage_pos = 0;
         Ok(())
     }
 
@@ -989,26 +1030,9 @@ impl DecodeReader {
         Poll::Ready(Ok(()))
     }
 
-    /// Hands staged plaintext to `out`; returns how many bytes were copied.
-    fn drain_stage(&mut self, out: &mut [u8]) -> usize {
-        if self.stage_pos >= self.stage.len() {
-            return 0;
-        }
-        let n = (self.stage.len() - self.stage_pos).min(out.len());
-        out[..n].copy_from_slice(&self.stage[self.stage_pos..self.stage_pos + n]);
-        self.stage_pos += n;
-        // Keep a fully decoded member staged so a backward seek can rewind it.
-        if self.stage_pos == self.stage.len() && self.stage.len() as u64 != self.plain {
-            self.stage.clear();
-            self.stage_pos = 0;
-        }
-        n
-    }
-
     /// Decodes into `out` until it holds at least one byte, the stream ends, or the
     /// member's plaintext size is reached. `Ok(0)` means the caller must refill or the
-    /// plaintext ended. Chunked codecs decode into `stage` first so a chunk that is
-    /// larger than `out` is not lost.
+    /// plaintext ended.
     fn decode_into(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let produced = self.decode_some(out)?;
         self.pos += produced as u64;
@@ -1019,16 +1043,13 @@ impl DecodeReader {
         if self.pos >= self.plain {
             return Ok(0);
         }
-        let mut written = self.drain_stage(out);
-        if written == out.len() || self.pos + written as u64 >= self.plain {
-            return Ok(written);
-        }
-        if self.comp_pos >= self.comp.len() {
-            if written > 0 {
-                // Staged bytes were delivered; a short member is only an error once
-                // nothing at all can be produced any more.
-                return Ok(written);
-            }
+        // Never decode past the member's plaintext size.
+        let room = usize::try_from(self.plain - self.pos).unwrap_or(usize::MAX);
+        let cap = out.len().min(room);
+        let out = &mut out[..cap];
+        let mut written = 0;
+        // A decoder that still holds output is asked again even with no input left.
+        if self.comp_pos >= self.comp.len() && !self.decoder.has_output() {
             if self.inner_eof {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -1061,52 +1082,35 @@ impl DecodeReader {
                 }
                 written += produced;
             }
-            Decoder::Lzma2(decoder) => {
-                // lzma-rs buffers a whole decompress call and only flushes when the
-                // end marker is reached, so the member is decoded in one pass once
-                // all its compressed bytes have been read.
-                if !self.inner_eof {
-                    return Ok(written); // caller refills
-                }
-                let avail = &self.comp[self.comp_pos..];
-                let mut cursor = io::Cursor::new(avail);
-                let mut sink = StageWriter {
-                    buf: &mut self.stage,
+            Decoder::Lzma2(stream) => {
+                let action = if self.inner_eof {
+                    lzma_rust2::Action::Finish
+                } else {
+                    lzma_rust2::Action::Run
                 };
-                let result = decoder.decompress(&mut cursor, &mut sink);
-                self.comp_pos += usize::try_from(cursor.position()).unwrap_or(avail.len());
-                if let Err(e) = result {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("LZMA2 stream: {e}"),
-                    ));
-                }
-                written += self.drain_stage(&mut out[written..]);
+                written += lzma_step(
+                    "LZMA2",
+                    |input, buf, action| stream.process(input, buf, action),
+                    &self.comp,
+                    &mut self.comp_pos,
+                    out,
+                    action,
+                )?;
             }
-            Decoder::Lzma(slot) => {
-                let Some(decoder) = slot else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "LZMA decoder missing",
-                    ));
+            Decoder::Lzma(stream) => {
+                let action = if self.inner_eof {
+                    lzma_rust2::Action::Finish
+                } else {
+                    lzma_rust2::Action::Run
                 };
-                if !self.inner_eof {
-                    return Ok(written); // caller refills
-                }
-                let avail = &self.comp[self.comp_pos..];
-                let mut cursor = io::Cursor::new(avail);
-                let mut sink = StageWriter {
-                    buf: &mut self.stage,
-                };
-                let result = decoder.decompress(&mut cursor, &mut sink);
-                self.comp_pos += usize::try_from(cursor.position()).unwrap_or(avail.len());
-                if let Err(e) = result {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("LZMA stream: {e}"),
-                    ));
-                }
-                written += self.drain_stage(&mut out[written..]);
+                written += lzma_step(
+                    "LZMA",
+                    |input, buf, action| stream.process(input, buf, action),
+                    &self.comp,
+                    &mut self.comp_pos,
+                    out,
+                    action,
+                )?;
             }
             Decoder::Failed(reason) => {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, reason.clone()));
@@ -1218,7 +1222,7 @@ impl DecodeReader {
                 self.scratch.resize(64 * 1024, 0);
             }
             // Never hand past the target to the caller: `pos` must not count bytes
-            // beyond it (they stay staged for the following read).
+            // beyond it (they stay in the decoder for the following read).
             let want = usize::try_from(target - self.pos).unwrap_or(usize::MAX);
             let mut scratch = std::mem::take(&mut self.scratch);
             let cap = want.min(scratch.len());
@@ -2114,13 +2118,127 @@ mod tests {
         assert_eq!(rest, plain[at + 1_000..]);
     }
 
+    /// Pushes `packed` through `decoder` the way `decode_some` does: in `feed`-byte pieces
+    /// of compressed input, into `out_len`-byte output buffers.
+    fn push_through(
+        mut decoder: Decoder,
+        packed: &[u8],
+        plain: u64,
+        feed: usize,
+        out_len: usize,
+    ) -> Vec<u8> {
+        let (mut comp, mut comp_pos, mut eof) = (Vec::new(), 0, false);
+        let (mut fed, mut out, mut decoded) = (0, vec![0; out_len], Vec::new());
+        while (decoded.len() as u64) < plain {
+            if comp_pos >= comp.len() && !decoder.has_output() {
+                assert!(!eof, "the member ended before its plaintext size");
+                comp.drain(..comp_pos);
+                comp_pos = 0;
+                let end = (fed + feed).min(packed.len());
+                comp.extend_from_slice(&packed[fed..end]);
+                eof = end == packed.len();
+                fed = end;
+            }
+            let room = out
+                .len()
+                .min(usize::try_from(plain - decoded.len() as u64).unwrap());
+            let action = if eof {
+                lzma_rust2::Action::Finish
+            } else {
+                lzma_rust2::Action::Run
+            };
+            let n = match &mut decoder {
+                Decoder::Lzma2(stream) => lzma_step(
+                    "LZMA2",
+                    |input, buf, action| stream.process(input, buf, action),
+                    &comp,
+                    &mut comp_pos,
+                    &mut out[..room],
+                    action,
+                ),
+                Decoder::Lzma(stream) => lzma_step(
+                    "LZMA",
+                    |input, buf, action| stream.process(input, buf, action),
+                    &comp,
+                    &mut comp_pos,
+                    &mut out[..room],
+                    action,
+                ),
+                _ => panic!("not an LZMA decoder"),
+            }
+            .unwrap();
+            decoded.extend_from_slice(&out[..n]);
+        }
+        decoded
+    }
+
+    #[test]
+    fn a_corrupt_lzma2_member_fails_instead_of_stalling() {
+        use infinidysk_core::Codec;
+        // A control byte no LZMA2 chunk starts with.
+        let packed = [0x7f_u8; 64];
+        let Decoder::Lzma2(mut stream) = DecodeReader::new_decoder(&Codec::Lzma2Dict(20), 1000)
+        else {
+            panic!("an LZMA2 decoder");
+        };
+        let (mut at, mut out) = (0, [0; 100]);
+        let result = lzma_step(
+            "LZMA2",
+            |input, buf, action| stream.process(input, buf, action),
+            &packed,
+            &mut at,
+            &mut out,
+            lzma_rust2::Action::Finish,
+        );
+        assert_eq!(
+            result.map_err(|e| e.kind()),
+            Err(io::ErrorKind::InvalidData)
+        );
+    }
+
+    #[test]
+    fn lzma_decoders_stream_in_small_pieces_and_never_need_the_whole_member() {
+        use infinidysk_core::Codec;
+        use std::io::Write as _;
+        let plain: Vec<u8> = (0..300_000u32)
+            .map(|i| (i.wrapping_mul(i) / 7 % 251) as u8)
+            .collect();
+        let mut writer =
+            lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+        writer.write_all(&plain).unwrap();
+        let packed = writer.finish().unwrap();
+        let size = plain.len() as u64;
+        // Legacy members (no recorded dictionary) and members with the 4 MiB property.
+        for codec in [Codec::Lzma2, Codec::Lzma2Dict(20)] {
+            let decoder = DecodeReader::new_decoder(&codec, size);
+            let out = push_through(decoder, &packed, size, 997, 4093);
+            assert_eq!(out, plain, "{codec:?}");
+        }
+
+        // Raw LZMA with the 7z coder's five property bytes, no end marker needed.
+        let options = lzma_rust2::LzmaOptions::with_preset(1);
+        let mut writer =
+            lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+        writer.write_all(&plain).unwrap();
+        let mut props = vec![writer.props()];
+        props.extend_from_slice(&options.dict_size.to_le_bytes());
+        let packed = writer.finish().unwrap();
+        let decoder = DecodeReader::new_decoder(&Codec::Lzma(props), size);
+        assert_eq!(push_through(decoder, &packed, size, 1013, 3001), plain);
+    }
+
     #[tokio::test]
     async fn an_lzma2_member_decodes_on_read_and_seeks_by_decoding_from_the_start() {
         use infinidysk_core::{ArchiveFile, Codec};
         const ARTICLE: usize = 4096;
         let plain: Vec<u8> = (0..100_000u32).map(|i| (i % 253) as u8).collect();
-        let mut compressed = Vec::new();
-        lzma_rs::lzma2_compress(&mut &plain[..], &mut compressed).unwrap();
+        let compressed = {
+            use std::io::Write as _;
+            let mut writer =
+                lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+            writer.write_all(&plain).unwrap();
+            writer.finish().unwrap()
+        };
         let articles = post("vol", "a.7z", &compressed, ARTICLE);
         let server = LoopbackServer::start(articles.clone()).await.unwrap();
         let endpoint = Endpoint::new(

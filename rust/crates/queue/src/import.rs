@@ -2353,7 +2353,9 @@ async fn sevenzip_set(
                 sevenzip::Method::Lzma(props) if job.stream_compressed => {
                     Some(Codec::Lzma(props.clone()))
                 }
-                sevenzip::Method::Lzma2 if job.stream_compressed => Some(Codec::Lzma2),
+                sevenzip::Method::Lzma2(dict) if job.stream_compressed => {
+                    Some(Codec::Lzma2Dict(*dict))
+                }
                 _ => None,
             },
             _ => None,
@@ -2929,42 +2931,36 @@ async fn ready(job: &Arc<Job>, outputs: &[Output]) -> Result<(), Error> {
     checks.into_iter().collect()
 }
 
-/// Length of the complete LZMA2 chunks at the front of `buf` (status 0 ends the stream,
-/// 1/2 are uncompressed chunks with a u16 BE size, >= 0x80 are LZMA chunks with an
-/// optional props byte and two u16 BE sizes, packed last).
-fn lzma2_chunks_prefix(buf: &[u8]) -> usize {
-    let mut at = 0;
-    while at < buf.len() {
-        let status = buf[at];
-        if status == 0 {
-            return at + 1;
-        }
-        let (head, data) = if status == 1 || status == 2 {
-            if at + 3 > buf.len() {
-                break;
-            }
-            (
-                3,
-                usize::from(u16::from_be_bytes([buf[at + 1], buf[at + 2]])) + 1,
-            )
-        } else if status >= 0x80 {
-            let props = usize::from((status >> 5) & 0x3 >= 2);
-            let head = 5 + props;
-            if at + head > buf.len() {
-                break;
-            }
-            let packed =
-                usize::from(u16::from_be_bytes([buf[at + head - 2], buf[at + head - 1]])) + 1;
-            (head, packed)
-        } else {
-            break; // invalid status; the decoder reports it
+/// Runs `compressed` through an LZMA decoder into `out` until `out` is full, the stream ends
+/// or the decoder can do no more (a truncated tail, or an error: the head is only a
+/// signature check, so what was decoded is all that counts). Returns the bytes decoded.
+fn lzma_head(
+    compressed: &[u8],
+    out: &mut [u8],
+    mut process: impl FnMut(
+        &[u8],
+        &mut [u8],
+        lzma_rust2::Action,
+    ) -> lzma_rust2::Result<lzma_rust2::StreamResult>,
+) -> usize {
+    let (mut read, mut written) = (0, 0);
+    while written < out.len() {
+        let Ok(step) = process(
+            &compressed[read..],
+            &mut out[written..],
+            lzma_rust2::Action::Run,
+        ) else {
+            break;
         };
-        if at + head + data > buf.len() {
+        read += step.bytes_consumed;
+        written += step.bytes_produced;
+        if (step.bytes_consumed == 0 && step.bytes_produced == 0)
+            || step.status == lzma_rust2::Status::StreamEnd
+        {
             break;
         }
-        at += head + data;
     }
-    at
+    written
 }
 
 /// The first `need` plaintext bytes of a compressed member, for the signature check.
@@ -2977,45 +2973,37 @@ fn decode_head(codec: &Codec, compressed: &[u8], need: usize) -> Result<Vec<u8>,
                 .decompress(compressed, &mut out, flate2::FlushDecompress::None)
                 .map_err(|e| e.to_string())?;
         }
-        Codec::Lzma2 => {
-            use lzma_rs::decompress::raw::Lzma2Decoder;
-            // Feed only whole chunks and terminate them with a synthetic end marker:
-            // the decoder buffers its output and only flushes when the end marker is
-            // reached, so a truncated tail would silently drop the decoded head.
-            let prefix = lzma2_chunks_prefix(compressed);
-            let mut fed = compressed[..prefix].to_vec();
-            fed.push(0);
-            let mut decoder = Lzma2Decoder::new();
-            let mut cursor = std::io::Cursor::new(&fed);
-            // Decode into a fresh sink: a Vec writer appends, it would not fill `out`.
-            let mut decoded = Vec::new();
-            let _ = decoder.decompress(&mut cursor, &mut decoded);
-            let n = need.min(decoded.len());
-            out[..n].copy_from_slice(&decoded[..n]);
+        Codec::Lzma2 | Codec::Lzma2Dict(_) => {
+            // A window of the head's own size is enough: nothing in the first `need` bytes
+            // reaches back further. A truncated tail just ends the head early.
+            let dictionary = match codec {
+                Codec::Lzma2Dict(prop) => infinidysk_core::lzma2_dictionary(*prop),
+                _ => u64::MAX,
+            };
+            let window = u32::try_from(dictionary.min(need as u64)).unwrap_or(u32::MAX);
+            let mut stream = lzma_rust2::Lzma2Stream::new(window);
+            lzma_head(compressed, &mut out, |input, buf, action| {
+                stream.process(input, buf, action)
+            });
         }
         Codec::Lzma(props) => {
-            use lzma_rs::decompress::raw::{LzmaDecoder, LzmaParams, LzmaProperties};
-            let params = props.first().and_then(|&p| {
-                let lc = u32::from(p % 9);
-                let lp = u32::from((p / 9) % 5);
-                let pb = u32::from(p / 45);
-                let dict_size =
-                    u32::from_le_bytes(props.get(1..5).and_then(|b| <[u8; 4]>::try_from(b).ok())?);
-                Some(LzmaParams::new(
-                    LzmaProperties { lc, lp, pb },
-                    dict_size,
-                    Some(u64::try_from(need).unwrap_or(u64::MAX)),
-                ))
-            });
-            let Some(params) = params else {
+            let Some((&lclppb, rest)) = props.split_first() else {
                 return Err("LZMA properties are not 5 bytes".to_owned());
             };
-            let mut decoder = LzmaDecoder::new(params, None).map_err(|e| e.to_string())?;
-            let mut cursor = std::io::Cursor::new(compressed);
-            let mut decoded = Vec::new();
-            let _ = decoder.decompress(&mut cursor, &mut decoded);
-            let n = need.min(decoded.len());
-            out[..n].copy_from_slice(&decoded[..n]);
+            let dict = <[u8; 4]>::try_from(rest)
+                .map(u32::from_le_bytes)
+                .map_err(|_| "LZMA properties are not 5 bytes".to_owned())?;
+            let window = u32::try_from(u64::from(dict).min(need as u64)).unwrap_or(u32::MAX);
+            let mut stream = lzma_rust2::LzmaStream::new_with_props(
+                u64::try_from(need).unwrap_or(u64::MAX),
+                lclppb,
+                window,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            lzma_head(compressed, &mut out, |input, buf, action| {
+                stream.process(input, buf, action)
+            });
         }
         // RAR members are checked through the volume reader in `check_ready`.
         Codec::Rar { .. } => return Err("RAR members decode over the whole volume set".to_owned()),

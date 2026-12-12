@@ -1,28 +1,28 @@
 //! Bounded LZMA and LZMA2 decoding of a 7z folder.
 //!
 //! A 7z folder declares its decoded size, and a stream that lies about it must fail instead of
-//! taking more memory than that. LZMA gets a dictionary memory limit of the declared size.
-//! The LZMA2 decoder buffers its whole output internally, so its chunk headers are walked
-//! first and must not declare more than the folder. The writer refuses any byte past the
-//! declared size either way.
+//! taking more memory than that. Both decoders stream: they hold a dictionary of at most the
+//! folder's size (a match can never reach back further than the bytes decoded so far) and a
+//! fixed set of buffers, and write into an output that is reserved once at the declared size
+//! and never grows. A byte past the declared size is an error, so the peak is known before
+//! the first byte is decoded: see [`peak_bytes`].
 
-use std::io::{Read as _, Write};
+use std::io::Read;
 
-use lzma_rs::decompress::{Options, UnpackedSize};
+use lzma_rust2::{Lzma2Reader, LzmaReader};
+
+use infinidysk_core::lzma2_dictionary;
 
 use crate::sevenzip::Method;
 
-/// One LZMA match can overshoot a chunk's declared size by at most this much.
-const CHUNK_SLACK: u64 = 273 + 1;
-/// Total overshoot the chunk walk allows across all LZMA chunks, so the decoder's internal
-/// buffer stays within the folder's declared size plus this. An uncompressed chunk copies its
-/// declared size exactly and adds nothing.
-const SLACK_CAP: u64 = 16 << 20;
-/// Output capacity reserved up front. A declared size is only a claim, so the output grows
-/// with bytes that were actually decoded beyond this.
-const INITIAL_CAPACITY: usize = 1 << 20;
 /// LZMA property bytes: one `lc`/`lp`/`pb` byte, then the dictionary size as `u32` LE.
 const LZMA_PROPS: usize = 5;
+/// The most `lc + lp` an LZMA2 chunk may declare.
+const LZMA2_MAX_LITERAL_BITS: u32 = 4;
+/// The smallest dictionary the decoders allocate.
+const MIN_DICT: u64 = 4096;
+/// Bytes a decode reads from the decoder at a time.
+const READ_CHUNK: usize = 64 << 10;
 
 /// Why a folder did not decode.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -31,46 +31,76 @@ pub enum DecodeError {
     TooLarge,
     #[error("invalid LZMA properties")]
     Properties,
-    #[error("the LZMA2 stream ends before its end marker")]
-    Unterminated,
-    #[error("the LZMA2 header is truncated")]
-    TruncatedHeader,
-    #[error("the LZMA2 chunk runs past the folder")]
-    ChunkOverrun,
-    #[error("invalid LZMA2 chunk control {0:#04x}")]
-    Control(u8),
     #[error("{0}")]
     Stream(String),
+}
+
+/// The dictionary a decode of `size` bytes needs: the declared one, but never more than the
+/// output, as nothing can be matched beyond the bytes decoded so far.
+fn dictionary(declared: u64, size: u64) -> u32 {
+    u32::try_from(declared.min(size).max(MIN_DICT)).unwrap_or(u32::MAX)
+}
+
+fn declared_dictionary(props: &[u8]) -> Option<u64> {
+    let bytes: [u8; 4] = props.get(1..LZMA_PROPS)?.try_into().ok()?;
+    Some(u64::from(u32::from_le_bytes(bytes)))
+}
+
+/// The most memory decoding `size` bytes with `method` takes at once: the output, the
+/// decoder's dictionary and its probability model. The few fixed buffers (under 1 MiB)
+/// are left to the caller's slack. `None` when the properties are invalid.
+pub fn peak_bytes(method: &Method, size: u64) -> Option<u64> {
+    match method {
+        Method::Lzma(props) => {
+            let model = lzma_model_bytes(props)?;
+            let dict = u64::from(dictionary(declared_dictionary(props)?, size));
+            Some(size.saturating_add(dict).saturating_add(model))
+        }
+        // The chunks carry the model properties (`lc + lp` is at most 4).
+        Method::Lzma2(prop) => Some(
+            size.saturating_add(u64::from(dictionary(lzma2_dictionary(*prop), size)))
+                .saturating_add((0x300 * 2) << LZMA2_MAX_LITERAL_BITS),
+        ),
+    }
 }
 
 /// Decodes `packed` with `method` into at most `size` bytes. The caller compares the length
 /// (and CRC, when there is one) with what the folder declares.
 pub fn decode(method: &Method, packed: &[u8], size: u64) -> Result<Vec<u8>, DecodeError> {
-    let memlimit = usize::try_from(size).map_err(|_| DecodeError::TooLarge)?;
-    let mut out = Vec::with_capacity(memlimit.min(INITIAL_CAPACITY));
-    let mut writer = Limited::new(&mut out, size);
-    let decoded = match method {
+    let length = usize::try_from(size).map_err(|_| DecodeError::TooLarge)?;
+    let stream = |error: std::io::Error| DecodeError::Stream(error.to_string());
+    let mut reader: Box<dyn Read + '_> = match method {
         Method::Lzma(props) => {
             lzma_model_bytes(props).ok_or(DecodeError::Properties)?;
-            // The dictionary buffer grows with decoded bytes, which stop at `size`.
-            let options = Options {
-                unpacked_size: UnpackedSize::UseProvided(Some(size)),
-                memlimit: Some(memlimit),
-                ..Options::default()
-            };
-            lzma_rs::lzma_decompress_with_options(
-                &mut props.as_slice().chain(packed),
-                &mut writer,
-                &options,
+            let dict = dictionary(
+                declared_dictionary(props).ok_or(DecodeError::Properties)?,
+                size,
+            );
+            Box::new(
+                LzmaReader::new_with_props(packed, size, props[0], dict, None).map_err(stream)?,
             )
         }
-        Method::Lzma2 => {
-            lzma2_declared_size(packed, size)?;
-            lzma_rs::lzma2_decompress(&mut &packed[..], &mut writer)
-        }
+        Method::Lzma2(prop) => Box::new(Lzma2Reader::new(
+            packed,
+            dictionary(lzma2_dictionary(*prop), size),
+            None,
+        )),
     };
-    decoded.map_err(|error| DecodeError::Stream(error.to_string()))?;
-    Ok(out)
+    // Reserved once: the output never grows, so there is no copy of it on the way.
+    let mut out = Vec::new();
+    out.try_reserve_exact(length)
+        .map_err(|_| DecodeError::TooLarge)?;
+    let mut chunk = vec![0; READ_CHUNK.min(length.saturating_add(1))];
+    loop {
+        let read = reader.read(&mut chunk).map_err(stream)?;
+        if read == 0 {
+            return Ok(out);
+        }
+        if out.len() + read > length {
+            return Err(DecodeError::TooLarge);
+        }
+        out.extend_from_slice(&chunk[..read]);
+    }
 }
 
 /// Bytes the LZMA probability model takes for these 7z coder properties, or `None` when they
@@ -85,150 +115,19 @@ pub fn lzma_model_bytes(props: &[u8]) -> Option<u64> {
     Some((0x300 * 2) << (lc + lp))
 }
 
-/// Walks an LZMA2 stream's chunk headers and refuses a stream that is truncated, invalid,
-/// or declares more unpacked bytes than `limit` allows. The decoder stops at each chunk's
-/// declared size, so this caps what its internal buffer can hold before the writer sees
-/// anything.
-pub fn lzma2_declared_size(packed: &[u8], limit: u64) -> Result<(), DecodeError> {
-    let mut at = 0usize;
-    let mut declared = 0u64;
-    let mut slack = 0u64;
-    loop {
-        let &control = packed.get(at).ok_or(DecodeError::Unterminated)?;
-        at += 1;
-        if control == 0 {
-            return Ok(());
-        }
-        let unpacked = if control == 1 || control == 2 {
-            // Uncompressed chunk: a two-byte size, then that many bytes.
-            let size = u64::from(read_u16(packed, at)?) + 1;
-            at = at
-                .checked_add(2 + usize::try_from(size).map_err(|_| DecodeError::ChunkOverrun)?)
-                .ok_or(DecodeError::ChunkOverrun)?;
-            size
-        } else if control >= 0x80 {
-            // LZMA chunk: two-byte unpacked size, two-byte packed size, maybe one props byte.
-            let unpacked = (u64::from(control & 0x1f) << 16) + u64::from(read_u16(packed, at)?) + 1;
-            let packed_size = usize::from(read_u16(packed, at + 2)?) + 1;
-            let props = usize::from((control >> 5) & 0x3 >= 2);
-            at = at
-                .checked_add(4 + props + packed_size)
-                .ok_or(DecodeError::ChunkOverrun)?;
-            // Only a match can land past the chunk's declared size.
-            slack = slack.saturating_add(CHUNK_SLACK);
-            unpacked
-        } else {
-            return Err(DecodeError::Control(control));
-        };
-        declared = declared
-            .checked_add(unpacked)
-            .ok_or(DecodeError::TooLarge)?;
-        // The decoder buffers its whole output internally, so the declared sizes plus the
-        // matches' overshoot are the memory it can take.
-        if declared > limit || declared.saturating_add(slack) > limit.saturating_add(SLACK_CAP) {
-            return Err(DecodeError::TooLarge);
-        }
-        if at > packed.len() {
-            return Err(DecodeError::ChunkOverrun);
-        }
-    }
-}
-
-fn read_u16(data: &[u8], at: usize) -> Result<u16, DecodeError> {
-    let bytes = data
-        .get(at..at.saturating_add(2))
-        .ok_or(DecodeError::TruncatedHeader)?;
-    Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
-}
-
-/// A writer that refuses any byte past `limit`, so a decoder that overruns the folder's
-/// declared size stops instead of allocating the overrun.
-pub struct Limited<'a> {
-    out: &'a mut Vec<u8>,
-    limit: u64,
-}
-
-impl<'a> Limited<'a> {
-    pub const fn new(out: &'a mut Vec<u8>, limit: u64) -> Self {
-        Self { out, limit }
-    }
-}
-
-impl Write for Limited<'_> {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let total = u64::try_from(self.out.len() + data.len()).unwrap_or(u64::MAX);
-        if total > self.limit {
-            return Err(std::io::Error::other(
-                "the folder decodes past its declared size",
-            ));
-        }
-        self.out.extend_from_slice(data);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_limited_writer_refuses_bytes_past_its_limit() {
-        let mut out = Vec::new();
-        let mut limited = Limited::new(&mut out, 3);
-        assert_eq!(limited.write(b"abc").ok(), Some(3));
-        assert!(limited.write(b"x").is_err());
-        assert!(limited.flush().is_ok());
-        assert_eq!(out, b"abc");
-    }
-
-    #[test]
-    fn lzma2_chunk_headers_are_walked_and_capped() {
-        // The end marker alone is an empty stream.
-        assert_eq!(lzma2_declared_size(&[0], 0), Ok(()));
-        // An uncompressed chunk of two bytes, then the end marker.
-        let plain = [1, 0, 1, b'a', b'b', 0];
-        assert_eq!(lzma2_declared_size(&plain, 2), Ok(()));
-        assert_eq!(lzma2_declared_size(&plain, 1), Err(DecodeError::TooLarge));
-        // An LZMA chunk (control 0xE0: reset dict, state and props) declaring two bytes,
-        // packing three, carrying one props byte, then the end marker.
-        let lzma = [0xE0, 0x00, 0x01, 0x00, 0x02, 0x40, b'p', b'a', b'c', 0];
-        assert_eq!(lzma2_declared_size(&lzma, 2), Ok(()));
-        assert_eq!(lzma2_declared_size(&lzma, 1), Err(DecodeError::TooLarge));
-        // A truncated header, an invalid control byte, a chunk past the end and a missing
-        // end marker all fail.
-        assert_eq!(
-            lzma2_declared_size(&[1, 0], 100),
-            Err(DecodeError::TruncatedHeader)
-        );
-        assert_eq!(
-            lzma2_declared_size(&[0x7f, 0, 0, 0], 100),
-            Err(DecodeError::Control(0x7f))
-        );
-        assert_eq!(
-            lzma2_declared_size(&[1, 0, 9, b'a'], 100),
-            Err(DecodeError::ChunkOverrun)
-        );
-        assert_eq!(
-            lzma2_declared_size(&[1, 0, 0, b'a'], 100),
-            Err(DecodeError::Unterminated)
-        );
-    }
-
-    #[test]
-    fn uncompressed_chunks_are_not_charged_a_match_slack() {
-        // 62,000 one-byte uncompressed chunks copy their declared size exactly, so a stream
-        // that decodes to exactly its limit is accepted; a match slack per chunk would have
-        // refused it.
-        let mut stream = Vec::with_capacity(62_000 * 4 + 1);
-        for _ in 0..62_000 {
-            stream.extend_from_slice(&[1, 0, 0, b'a']);
-        }
-        stream.push(0);
-        assert_eq!(lzma2_declared_size(&stream, 62_000), Ok(()));
+    /// A real compressed LZMA2 stream of `plain`.
+    fn lzma2(plain: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut writer =
+            lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+        writer
+            .write_all(plain)
+            .expect("writing into a Vec cannot fail");
+        writer.finish().expect("finishing into a Vec cannot fail")
     }
 
     #[test]
@@ -246,31 +145,71 @@ mod tests {
     }
 
     #[test]
-    fn decode_stops_at_the_declared_size() {
-        let mut packed = Vec::new();
-        lzma_rs::lzma2_compress(&mut &b"hello hello hello"[..], &mut packed)
-            .expect("compressing into a Vec cannot fail");
+    fn the_dictionary_never_exceeds_the_output() {
+        assert_eq!(dictionary(1 << 30, 10_000), 10_000);
+        // The decoder's own minimum.
+        assert_eq!(dictionary(1 << 30, 10), 4096);
+        assert_eq!(dictionary(1 << 12, 1 << 20), 1 << 12);
+    }
+
+    #[test]
+    fn the_peak_is_output_plus_dictionary_plus_model() {
+        // A 4 GiB dictionary on a 1 MiB folder costs the folder's size, not 4 GiB.
+        let big_dictionary = [93, 0, 0, 0, 0xff];
+        let peak = peak_bytes(&Method::Lzma(big_dictionary.to_vec()), 1 << 20);
+        assert_eq!(peak, Some((1 << 20) + (1 << 20) + 0x300 * 2 * 8));
         assert_eq!(
-            decode(&Method::Lzma2, &packed, 17).as_deref(),
+            peak_bytes(&Method::Lzma(vec![225, 0, 0, 0, 0]), 1 << 20),
+            None
+        );
+        // LZMA2's dictionary comes from its property byte, and is cut to the output.
+        let model = (0x300 * 2) << LZMA2_MAX_LITERAL_BITS;
+        assert_eq!(
+            peak_bytes(&Method::Lzma2(40), 1 << 20),
+            Some((2 << 20) + model)
+        );
+        // Property 0 is a 4 KiB dictionary; property 18 is 2 MiB.
+        assert_eq!(lzma2_dictionary(0), 4096);
+        assert_eq!(lzma2_dictionary(1), 6144);
+        assert_eq!(lzma2_dictionary(18), 2 << 20);
+        assert_eq!(
+            peak_bytes(&Method::Lzma2(0), 1 << 20),
+            Some((1 << 20) + 4096 + model)
+        );
+    }
+
+    #[test]
+    fn decode_stops_at_the_declared_size() {
+        let packed = lzma2(b"hello hello hello");
+        assert_eq!(
+            decode(&Method::Lzma2(0), &packed, 17).as_deref(),
             Ok(&b"hello hello hello"[..])
         );
         assert_eq!(
-            decode(&Method::Lzma2, &packed, 16),
+            decode(&Method::Lzma2(0), &packed, 16),
             Err(DecodeError::TooLarge)
         );
         // Raw LZMA with an end marker but no size in its header, as 7z stores it.
-        let mut lzma = Vec::new();
-        lzma_rs::lzma_compress(&mut &b"abcabcabc"[..], &mut lzma)
-            .expect("compressing into a Vec cannot fail");
-        let (props, rest) = lzma.split_at(LZMA_PROPS);
-        let body = &rest[8..];
+        let options = lzma_rust2::LzmaOptions::with_preset(1);
+        let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, true)
+            .expect("a preset is valid");
+        {
+            use std::io::Write as _;
+            writer
+                .write_all(b"abcabcabc")
+                .expect("writing into a Vec cannot fail");
+        }
+        let mut props = vec![writer.props()];
+        props.extend_from_slice(&options.dict_size.to_le_bytes());
+        let body = writer.finish().expect("finishing into a Vec cannot fail");
+        let body = &body[..];
         assert_eq!(
-            decode(&Method::Lzma(props.to_vec()), body, 9).as_deref(),
+            decode(&Method::Lzma(props.clone()), body, 9).as_deref(),
             Ok(&b"abcabcabc"[..])
         );
         // A shorter declared size stops the decoder there.
         assert_eq!(
-            decode(&Method::Lzma(props.to_vec()), body, 3).as_deref(),
+            decode(&Method::Lzma(props.clone()), body, 3).as_deref(),
             Ok(&b"abc"[..])
         );
         assert_eq!(
@@ -278,8 +217,38 @@ mod tests {
             Err(DecodeError::Properties)
         );
         assert!(matches!(
-            decode(&Method::Lzma(props.to_vec()), &[0xff; 8], 1 << 20),
+            decode(&Method::Lzma(props.clone()), &[0xff; 8], 1 << 20),
             Err(DecodeError::Stream(_))
         ));
+    }
+
+    #[test]
+    fn a_stream_that_outgrows_its_declared_size_never_grows_the_output() {
+        // 1 MiB of zeros packs into a few hundred bytes.
+        let packed = lzma2(&vec![0u8; 1 << 20]);
+        assert!(packed.len() < 4096);
+        assert_eq!(
+            decode(&Method::Lzma2(0), &packed, 1 << 20).map(|out| out.len()),
+            Ok(1 << 20)
+        );
+        // Declared as 1 KiB it fails after 1 KiB; the output was reserved once at the
+        // declared size and is never grown to take the rest.
+        assert_eq!(
+            decode(&Method::Lzma2(0), &packed, 1024),
+            Err(DecodeError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn an_lzma2_stream_missing_its_end_marker_or_cut_short_fails_or_stops_early() {
+        let packed = lzma2(b"some header bytes some header bytes");
+        // Cut inside a chunk: the decoder reports it, and nothing is returned.
+        let cut = &packed[..packed.len() / 2];
+        assert!(matches!(
+            decode(&Method::Lzma2(0), cut, 35),
+            Err(DecodeError::Stream(_))
+        ));
+        // The caller rejects a short output (it compares the length with the folder's).
+        assert!(decode(&Method::Lzma2(0), &[0], 35).is_ok_and(|out| out.is_empty()));
     }
 }

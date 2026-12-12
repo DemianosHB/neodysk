@@ -1625,7 +1625,7 @@ version = "0.0.0"
 dependencies = [
  "hmac 0.13.0",
  "infinidysk-core",
- "lzma-rs",
+ "lzma-rust2",
  "sha1",
  "sha2 0.11.3",
  "simd-yenc",
@@ -1688,7 +1688,7 @@ dependencies = [
  "infinidysk-stream",
  "infinidysk-testkit",
  "infinidysk-vfs",
- "lzma-rs",
+ "lzma-rust2",
  "nix",
  "serde_json",
  "simd-yenc",
@@ -1995,7 +1995,7 @@ dependencies = [
  "infinidysk-stream",
  "infinidysk-testkit",
  "infinidysk-vfs",
- "lzma-rs",
+ "lzma-rust2",
  "quick-xml",
  "regex",
  "sha2 0.11.3",
@@ -2067,7 +2067,7 @@ dependencies = [
  "infinidysk-nntp",
  "infinidysk-stream",
  "infinidysk-testkit",
- "lzma-rs",
+ "lzma-rust2",
  "quick_cache",
  "thiserror 2.0.21",
  "tokio",
@@ -2382,14 +2382,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
-name = "lzma-rs"
-version = "0.3.0"
+name = "lzma-rust2"
+version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
-dependencies = [
- "byteorder",
- "crc",
-]
+checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
 
 [[package]]
 name = "matchers"

@@ -4253,6 +4253,17 @@ async fn a_zip_release_imports_with_stored_and_deflate_members_streamable() {
     assert_eq!(stored_member.size(), stored.len() as u64);
 }
 
+/// A real LZMA2 stream of `plain`.
+fn lzma2_compress(plain: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut writer =
+        lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+    writer
+        .write_all(plain)
+        .expect("writing into a Vec cannot fail");
+    writer.finish().expect("finishing into a Vec cannot fail")
+}
+
 /// A single-file 7z archive with one LZMA2 folder (one coder, one packed stream,
 /// one substream) holding `plain` lzma2-compressed.
 fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
@@ -4261,8 +4272,7 @@ fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
         out.push((0xFF00u16 >> extra).to_le_bytes()[0] | v.to_le_bytes()[extra]);
         out.extend_from_slice(&v.to_le_bytes()[..extra]);
     }
-    let mut packed = Vec::new();
-    lzma_rs::lzma2_compress(&mut &plain[..], &mut packed).unwrap();
+    let packed = lzma2_compress(plain);
     // One pack stream, one LZMA2 folder (coder id 0x21 with a one-byte dict-size
     // attribute), one substream the size of `plain`.
     let mut h = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
@@ -4298,8 +4308,7 @@ fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
 async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
     let video = mkv(200_000, 7);
     let archive = sevenzip_lzma2("Release.Name.mkv", &video);
-    let mut packed = Vec::new();
-    lzma_rs::lzma2_compress(&mut &video[..], &mut packed).unwrap();
+    let packed = lzma2_compress(&video);
     let articles = post("z", "release.7z", &archive, 16 << 10);
     let xml = nzb(&[("release.7z", &articles, archive.len(), 16 << 10)]);
     let (server, queue) = setup(articles).await;
@@ -4324,7 +4333,8 @@ async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
     else {
         panic!("lzma2 member imports as an archive member");
     };
-    assert_eq!(member.codec, infinidysk_core::Codec::Lzma2);
+    // The coder's dictionary-size byte (0x14, 4 MiB) is kept for the decoder's window.
+    assert_eq!(member.codec, infinidysk_core::Codec::Lzma2Dict(0x14));
     assert_eq!(member.plain, video.len() as u64);
     let covered: u64 = member.parts.iter().map(|p| p.data.len()).sum();
     assert_eq!(

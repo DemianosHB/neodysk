@@ -145,8 +145,13 @@ fn sevenzip_lzma2(name: &str, plain: &[u8]) -> (Vec<u8>, std::ops::Range<u64>) {
         out.push((0xFF00u16 >> extra).to_le_bytes()[0] | v.to_le_bytes()[extra]);
         out.extend_from_slice(&v.to_le_bytes()[..extra]);
     }
-    let mut packed = Vec::new();
-    lzma_rs::lzma2_compress(&mut &plain[..], &mut packed).unwrap();
+    let packed = {
+        use std::io::Write as _;
+        let mut writer =
+            lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+        writer.write_all(plain).unwrap();
+        writer.finish().unwrap()
+    };
     let mut h = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
     num(&mut h, packed.len());
     h.extend([
@@ -212,7 +217,7 @@ fn fixture(kind: Kind, plain: &[u8]) -> (Vec<Article>, FileMeta, Vec<u8>) {
             let articles = post("7z", "bench.7z", &seven, ARTICLE);
             let meta = FileMeta::Archive(ArchiveFile {
                 parts: vec![whole(&articles, seven.len(), data)],
-                codec: Codec::Lzma2,
+                codec: Codec::Lzma2Dict(0x14),
                 plain: plain.len() as u64,
             });
             (articles, meta, plain.to_vec())

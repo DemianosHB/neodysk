@@ -18,8 +18,8 @@ const START_HEADER: u64 = 32;
 const MAX_HEADER: u64 = 256 << 20;
 /// Memory the parsed header may take; the same ceiling as the header bytes.
 const MAX_INDEX: usize = 256 << 20;
-/// Decoder memory a packed header may take on top of its decoded size: room for the LZMA
-/// probability model of any common property set.
+/// Slack on top of the decoder's output, dictionary and model (which `lzma::peak_bytes`
+/// counts): the decoders' fixed buffers, the largest being the 64 KiB read chunk.
 const DECODE_SLACK: u64 = 1 << 20;
 
 const COPY: &[u8] = &[0x00];
@@ -76,8 +76,9 @@ pub struct Solid {
 pub enum Method {
     /// LZMA with its 5 property bytes.
     Lzma(Vec<u8>),
-    /// LZMA2; chunk headers carry their own properties.
-    Lzma2,
+    /// LZMA2 with the dictionary-size byte of its coder (0 to 40); chunk headers carry
+    /// the other properties.
+    Lzma2(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +130,11 @@ impl Reader {
     }
 
     /// A reader whose header bytes, decoded header, decoder memory and parsed index each
-    /// stay within `limit` bytes (capped at the default of 256 MiB).
+    /// stay within `limit` bytes (capped at the default of 256 MiB). The decoder streams into
+    /// one output reserved at the declared size, so the decoder memory is known exactly
+    /// before decoding starts: output, dictionary (never larger than the output) and model.
+    /// A parsed index over `limit` of a header without a folder CRC is reported as
+    /// [`Error::WrongPassword`], because without a CRC a wrong key looks the same.
     pub fn with_limit(limit: usize) -> Self {
         Self {
             state: State::default(),
@@ -205,17 +210,8 @@ impl Reader {
                         }
                         decoded => decoded?,
                     };
-                    let header = match parse(&decoded, offset, self.limit) {
-                        // Without a folder CRC, a wrong key on a stored header only shows
-                        // while parsing. A matching CRC proved the key, so the parse error
-                        // stands on its own.
-                        Err(Error::Corrupt { .. } | Error::HeaderCrc(_))
-                            if key.is_some() && folder.crc.is_none() =>
-                        {
-                            return Err(Error::WrongPassword);
-                        }
-                        parsed => parsed?,
-                    };
+                    let header = parse(&decoded, offset, self.limit)
+                        .map_err(|error| keyed_parse_error(error, key.is_some(), &folder))?;
                     (header, true)
                 }
                 State::Done => unreachable!("handled above"),
@@ -347,35 +343,32 @@ impl Plan {
         if size > limit {
             return Err(corrupt("header size"));
         }
-        // The decoder keeps its output and then copies it into the result, so the peak
-        // is twice the decoded size.
-        let peak = size.saturating_mul(2);
         let method = match coders.as_slice() {
             [] => None,
             [coder] => match coder.id.as_slice() {
                 COPY => None,
                 LZMA => {
-                    let model = lzma::lzma_model_bytes(&coder.props)
+                    lzma::lzma_model_bytes(&coder.props)
                         .ok_or_else(|| corrupt("LZMA properties"))?;
-                    if model.saturating_add(peak) > limit.saturating_add(DECODE_SLACK) {
-                        return Err(corrupt("header memory limit"));
-                    }
                     Some(Method::Lzma(coder.props.clone()))
                 }
                 LZMA2 => {
                     // One dictionary-size byte; the chunks carry the model properties.
-                    if !matches!(coder.props.as_slice(), [0..=40]) {
+                    let [dict @ 0..=40] = coder.props.as_slice() else {
                         return Err(corrupt("LZMA2 properties"));
-                    }
-                    if peak > limit.saturating_add(DECODE_SLACK) {
-                        return Err(corrupt("header memory limit"));
-                    }
-                    Some(Method::Lzma2)
+                    };
+                    Some(Method::Lzma2(*dict))
                 }
                 _ => return Err(corrupt("unsupported header coder")),
             },
             _ => return Err(corrupt("unsupported header coders")),
         };
+        // The decoder streams into one output of the declared size, so this peak is exact.
+        if let Some(peak) = method.as_ref().and_then(|m| lzma::peak_bytes(m, size))
+            && peak > limit.saturating_add(DECODE_SLACK)
+        {
+            return Err(corrupt("header memory limit"));
+        }
         Ok(Self { aes, method, size })
     }
 
@@ -412,6 +405,21 @@ impl Plan {
             return Err(corrupt("decoded header mismatch"));
         }
         Ok(out)
+    }
+}
+
+/// The error for a header that did not parse. Without a folder CRC, a wrong key on a stored
+/// header only shows while parsing, and the format gives no way to tell it from a right key
+/// and a bad header: every parse failure of a keyed header without a CRC, including an index
+/// over the reader's limit (`"header too large to index"`), is [`Error::WrongPassword`], so
+/// the caller still tries its other passwords. A folder CRC that matched proved the key, so
+/// the parse error then stands on its own.
+fn keyed_parse_error(error: Error, keyed: bool, folder: &Folder) -> Error {
+    match error {
+        Error::Corrupt { .. } | Error::HeaderCrc(_) if keyed && folder.crc.is_none() => {
+            Error::WrongPassword
+        }
+        other => other,
     }
 }
 
@@ -892,7 +900,10 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
         let codec = match f.coders.as_slice() {
             [coder] if f.packed_streams == 1 => match coder.id.as_slice() {
                 LZMA => Some(Method::Lzma(coder.props.clone())),
-                LZMA2 => Some(Method::Lzma2),
+                LZMA2 => match coder.props.as_slice() {
+                    &[dict @ 0..=40] => Some(Method::Lzma2(dict)),
+                    _ => None,
+                },
                 _ => None,
             },
             _ => None,
@@ -909,7 +920,7 @@ fn entries(s: &Streams, files: Vec<FileInfo>, c: &Cur) -> Result<Vec<Entry>, Err
         let packed = range
             .clone()
             .zip(codec.clone())
-            .filter(|(_, method)| *method == Method::Lzma2)
+            .filter(|(_, method)| matches!(method, Method::Lzma2(_)))
             .filter(|_| subs.len() == 1)
             .map(|(range, method)| Packed { range, method });
         let solid = match (range, codec) {
@@ -1053,6 +1064,43 @@ impl<'a> Cur<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn folder(crc: Option<u32>) -> Folder {
+        Folder {
+            coders: Vec::new(),
+            packed_streams: 1,
+            main_out: 0,
+            unpack_sizes: vec![16],
+            crc,
+        }
+    }
+
+    fn over_the_limit() -> Error {
+        Error::Corrupt {
+            offset: 32,
+            reason: "header too large to index",
+        }
+    }
+
+    #[test]
+    fn an_index_over_the_limit_without_a_folder_crc_is_a_wrong_password() {
+        // Without a CRC a wrong key cannot be told from a right key and an oversized index,
+        // so the caller keeps trying its other passwords.
+        assert_eq!(
+            keyed_parse_error(over_the_limit(), true, &folder(None)),
+            Error::WrongPassword
+        );
+        // A matching CRC proved the key: the limit is the answer.
+        assert_eq!(
+            keyed_parse_error(over_the_limit(), true, &folder(Some(1))),
+            over_the_limit()
+        );
+        // An unkeyed header has no password to blame.
+        assert_eq!(
+            keyed_parse_error(over_the_limit(), false, &folder(None)),
+            over_the_limit()
+        );
+    }
 
     #[test]
     fn number_decodes_seven_and_eight_extra_byte_forms_without_overflow() {

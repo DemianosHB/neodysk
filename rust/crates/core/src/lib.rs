@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 pub use meta::{
     ArchiveFile, Codec, FileMeta, FilePart, MultipartFile, NzbFile, Par2Proof, Run, Segment,
-    Segments, Slice, SlicedFile,
+    Segments, Slice, SlicedFile, lzma2_dictionary,
 };
 
 // Temporary A/B switches so one image runs every benchmark arm; each is
