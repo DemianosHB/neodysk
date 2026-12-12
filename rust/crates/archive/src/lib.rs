@@ -2,6 +2,7 @@
 //! parser answers with what it found or which bytes it needs next.
 
 pub mod crypt;
+pub mod lzma;
 pub mod rar;
 pub mod sevenzip;
 pub mod zip;

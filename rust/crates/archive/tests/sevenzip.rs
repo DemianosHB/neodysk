@@ -2,11 +2,8 @@
 //! (`-v40000`, and `-mhe=on -p…`) from the `SharpCompress` MIT test files; the
 //! other 7z fixtures are `SharpCompress` test archives.
 
-use std::io::Read;
-
-use infinidysk_archive::Error;
-use infinidysk_archive::sevenzip::{Entry, Method, Reader, Solid, Step};
-use lzma_rs::decompress::{Options, UnpackedSize};
+use infinidysk_archive::sevenzip::{Entry, Reader, Solid, Step};
+use infinidysk_archive::{Error, lzma};
 use simd_yenc::crc32;
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -19,7 +16,10 @@ fn fixture(name: &str) -> Vec<u8> {
 
 /// Hands the reader exactly the windows it asks for.
 fn read(archive: &[u8]) -> Result<Vec<Entry>, Error> {
-    let mut reader = Reader::new();
+    read_with(Reader::new(), archive)
+}
+
+fn read_with(mut reader: Reader, archive: &[u8]) -> Result<Vec<Entry>, Error> {
     let (mut at, mut buf) = (0, &archive[..0]);
     loop {
         match reader.next(at, buf)? {
@@ -40,25 +40,8 @@ fn read(archive: &[u8]) -> Result<Vec<Entry>, Error> {
 fn decode_folder(archive: &[u8], solid: &Solid) -> Vec<u8> {
     let start = usize::try_from(solid.range.start).expect("fits");
     let end = usize::try_from(solid.range.end).expect("fits");
-    let packed = &archive[start..end];
-    let mut out = Vec::new();
-    match &solid.method {
-        Method::Lzma(props) => {
-            let options = Options {
-                unpacked_size: UnpackedSize::UseProvided(Some(solid.size)),
-                ..Options::default()
-            };
-            lzma_rs::lzma_decompress_with_options(
-                &mut props.as_slice().chain(packed),
-                &mut out,
-                &options,
-            )
-            .expect("the folder decodes");
-        }
-        Method::Lzma2 => {
-            lzma_rs::lzma2_decompress(&mut &packed[..], &mut out).expect("the folder decodes");
-        }
-    }
+    let out =
+        lzma::decode(&solid.method, &archive[start..end], solid.size).expect("the folder decodes");
     assert_eq!(out.len() as u64, solid.size);
     out
 }
@@ -180,4 +163,235 @@ fn rejects_nested_encoded_header() {
             ..
         })
     ));
+}
+
+/// Appends `n` as a 7z number: the first byte's leading one bits count the extra bytes,
+/// which follow little-endian; its remaining bits are the value's high bits.
+fn number(out: &mut Vec<u8>, n: u64) {
+    let bytes = n.to_le_bytes();
+    for extra in 0..8 {
+        let high = n >> (8 * extra);
+        if high < 1 << (7 - extra) {
+            let high = u8::try_from(high).expect("below 128");
+            out.push(!(0xff >> extra) | high);
+            out.extend_from_slice(&bytes[..extra]);
+            return;
+        }
+    }
+    out.push(0xff);
+    out.extend_from_slice(&bytes);
+}
+
+/// A 7z archive whose encoded header is one folder over `packed`. With two coders, coder 0
+/// consumes coder 1's output, as 7-Zip writes LZMA over AES. `unpack_sizes` has one entry
+/// per coder; the first is the decoded header's size.
+fn encoded_header_archive(
+    coders: &[(&[u8], &[u8])],
+    unpack_sizes: &[u64],
+    crc: Option<u32>,
+    packed: &[u8],
+) -> Vec<u8> {
+    let len = |n: usize| u64::try_from(n).expect("fits");
+    let mut header = vec![0x17, 0x06]; // ENCODED_HEADER, PACK_INFO
+    number(&mut header, 0); // pack position
+    number(&mut header, 1); // packed streams
+    header.push(0x09); // SIZE
+    number(&mut header, len(packed.len()));
+    header.extend_from_slice(&[0x00, 0x07, 0x0b]); // END, UNPACK_INFO, FOLDER
+    number(&mut header, 1); // folders
+    header.push(0x00); // not external
+    number(&mut header, len(coders.len()));
+    for (id, props) in coders {
+        let flags = u8::try_from(id.len()).expect("short coder id");
+        header.push(if props.is_empty() {
+            flags
+        } else {
+            flags | 0x20
+        });
+        header.extend_from_slice(id);
+        if !props.is_empty() {
+            number(&mut header, len(props.len()));
+            header.extend_from_slice(props);
+        }
+    }
+    if coders.len() == 2 {
+        number(&mut header, 0); // coder 0's input …
+        number(&mut header, 1); // … is coder 1's output
+    }
+    header.push(0x0c); // UNPACK_SIZE
+    for &size in unpack_sizes {
+        number(&mut header, size);
+    }
+    if let Some(crc) = crc {
+        header.extend_from_slice(&[0x0a, 0x01]); // CRC, all defined
+        header.extend_from_slice(&crc.to_le_bytes());
+    }
+    header.extend_from_slice(&[0x00, 0x00]); // END UNPACK_INFO, END ENCODED_HEADER
+
+    let mut tail = Vec::new();
+    tail.extend_from_slice(&len(packed.len()).to_le_bytes());
+    tail.extend_from_slice(&len(header.len()).to_le_bytes());
+    tail.extend_from_slice(&crc32(0, &header).to_le_bytes());
+    let mut archive = b"7z\xbc\xaf\x27\x1c\x00\x04".to_vec();
+    archive.extend_from_slice(&crc32(0, &tail).to_le_bytes());
+    archive.extend_from_slice(&tail);
+    archive.extend_from_slice(packed);
+    archive.extend_from_slice(&header);
+    archive
+}
+
+const LZMA: &[u8] = &[0x03, 0x01, 0x01];
+const LZMA2: &[u8] = &[0x21];
+/// AES with `cycles = 0` and no salt or IV, so a test key derives instantly.
+const AES: (&[u8], &[u8]) = (&[0x06, 0xf1, 0x07, 0x01], &[0x00]);
+
+fn corrupt(reason: &'static str) -> impl Fn(&Result<Vec<Entry>, Error>) -> bool {
+    move |result| matches!(result, Err(Error::Corrupt { reason: r, .. }) if *r == reason)
+}
+
+/// Like [`read`] on the whole archive, answering every key request with `password`.
+fn read_encrypted(archive: &[u8], limit: usize, password: &str) -> Result<Vec<Entry>, Error> {
+    let mut reader = Reader::with_limit(limit);
+    loop {
+        match reader.next(0, archive)? {
+            Step::Need { offset, len } => panic!("whole archive given: {offset}+{len}"),
+            Step::Key(kdf) => {
+                let derived = kdf.derive(password)?;
+                reader.add_key(kdf, derived);
+            }
+            Step::Done(entries) => return Ok(entries),
+        }
+    }
+}
+
+#[test]
+fn number_round_trips_through_the_header_builder() {
+    for (n, encoded) in [
+        (0x7f, &[0x7f][..]),
+        (0x80, &[0x80, 0x80][..]),
+        (0x3fff, &[0xbf, 0xff][..]),
+        (0x4000, &[0xc0, 0x00, 0x40][..]),
+        (
+            0x00ab_cdef_1234_5678,
+            &[0xfe, 0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab][..],
+        ),
+        (
+            u64::MAX,
+            &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff][..],
+        ),
+    ] {
+        let mut out = Vec::new();
+        number(&mut out, n);
+        assert_eq!(out, encoded, "{n:#x}");
+    }
+}
+
+#[test]
+fn an_lzma2_header_decodes_and_stops_at_its_declared_size() {
+    // An empty header (HEADER, END) in one uncompressed chunk, with the largest dictionary.
+    let valid = encoded_header_archive(&[(LZMA2, &[40])], &[2], None, &[1, 0, 1, 1, 0, 0]);
+    assert_eq!(read_with(Reader::with_limit(4096), &valid), Ok(Vec::new()));
+
+    let bad_props = encoded_header_archive(&[(LZMA2, &[41])], &[2], None, &[0]);
+    assert!(corrupt("LZMA2 properties")(&read(&bad_props)));
+
+    // A 32-byte chunk and then an invalid control byte, while the folder declares 16 bytes:
+    // the chunk walk refuses the stream before the decoder reaches the bad byte.
+    let mut bomb = vec![1, 0, 0x1f];
+    bomb.extend_from_slice(&[0; 32]);
+    bomb.push(0x03);
+    let archive = encoded_header_archive(&[(LZMA2, &[0])], &[16], None, &bomb);
+    assert!(corrupt("decoded header mismatch")(&read(&archive)));
+}
+
+#[test]
+fn with_limit_bounds_header_sizes_and_lzma_memory() {
+    for name in ["7Zip.LZMA.7z", "7Zip.EmptyStream.7z"] {
+        let result = read_with(Reader::with_limit(32), &fixture(name));
+        assert!(corrupt("header size")(&result), "{name}: {result:?}");
+    }
+
+    // lc=8, lp=4 needs a 6 MiB probability model: past a 4 KB limit plus the decoder slack.
+    let heavy = encoded_header_archive(&[(LZMA, &[224, 0, 0, 0, 0])], &[16], None, &[0; 8]);
+    assert!(corrupt("header memory limit")(&read_with(
+        Reader::with_limit(4096),
+        &heavy
+    )));
+    assert!(corrupt("header does not decode")(&read(&heavy)));
+
+    let bad_props = encoded_header_archive(&[(LZMA, &[225, 0, 0, 0, 0])], &[16], None, &[0; 8]);
+    assert!(corrupt("LZMA properties")(&read(&bad_props)));
+
+    // A 200 MB claim over 8 bytes of corrupt LZMA fails without reserving 200 MB.
+    let huge = encoded_header_archive(
+        &[(LZMA, &[93, 0, 0, 16, 0])],
+        &[200_000_000],
+        None,
+        &[0xff; 8],
+    );
+    assert!(corrupt("header does not decode")(&read(&huge)));
+}
+
+#[test]
+fn encrypted_header_limits_are_not_reported_as_a_wrong_password() {
+    // The packed bytes fit a 4 KB limit, the declared 8 KB header does not.
+    let too_big = encoded_header_archive(
+        &[(LZMA, &[93, 0, 0, 16, 0]), AES],
+        &[8192, 16],
+        None,
+        &[0; 16],
+    );
+    assert!(corrupt("header size")(&read_encrypted(
+        &too_big, 4096, "test"
+    )));
+
+    let too_heavy = encoded_header_archive(
+        &[(LZMA, &[224, 0, 0, 0, 0]), AES],
+        &[16, 16],
+        None,
+        &[0; 16],
+    );
+    assert!(corrupt("header memory limit")(&read_encrypted(
+        &too_heavy, 4096, "test"
+    )));
+
+    let unaligned = encoded_header_archive(
+        &[(LZMA, &[93, 0, 0, 16, 0]), AES],
+        &[16, 15],
+        None,
+        &[0; 15],
+    );
+    assert!(corrupt("encrypted header size")(&read_encrypted(
+        &unaligned, 4096, "test"
+    )));
+
+    // Garbage from a wrong key is still a wrong password, with or without a folder CRC.
+    for crc in [None, Some(0)] {
+        let garbage =
+            encoded_header_archive(&[(LZMA, &[93, 0, 0, 16, 0]), AES], &[16, 16], crc, &[0; 16]);
+        assert_eq!(
+            read_encrypted(&garbage, 4096, "test"),
+            Err(Error::WrongPassword),
+            "{crc:?}"
+        );
+    }
+    let aes_7he = fixture("aes-7he.7z");
+    assert_eq!(
+        read_encrypted(&aes_7he, 256 << 20, "nope"),
+        Err(Error::WrongPassword)
+    );
+}
+
+#[test]
+fn a_verified_encrypted_header_reports_its_own_index_limit() {
+    // At 512 bytes the outer header still parses (it needs 448). A wrong key fails as a wrong
+    // password; the right key's CRC-verified inner header is too large to index, which is not
+    // a password problem.
+    let aes_7he = fixture("aes-7he.7z");
+    assert_eq!(
+        read_encrypted(&aes_7he, 512, "nope"),
+        Err(Error::WrongPassword)
+    );
+    let result = read_encrypted(&aes_7he, 512, "test");
+    assert!(corrupt("header too large to index")(&result), "{result:?}");
 }
