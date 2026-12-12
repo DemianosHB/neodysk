@@ -16,7 +16,7 @@ mod clients;
 mod policed;
 pub mod policy;
 
-pub use body::read_bounded;
+pub use body::{read_bounded, read_complete};
 pub use clients::{Options, client};
 pub use policed::{PolicedGet, get_policed};
 
