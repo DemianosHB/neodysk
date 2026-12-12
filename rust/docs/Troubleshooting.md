@@ -64,6 +64,14 @@ A connection whose client stops reading is closed after `webdav.idle_timeout_sec
 
 A virtual subtitle file (`.de.srt` next to an MKV) is extracted from the video: subtitle packets are spread through the container, so a track is complete only after the parent has been read to the end, which takes minutes on a large episode. The extraction runs in the background with bulk priority (one article at a time, no read-ahead, and it yields to any player waiting for memory), so a cold first read answers `503` with `Retry-After: 5` when no cue arrived within 5 s, and the retry is served from the cache. The track is kept in your disk cache under `subtitles/`, so only the first read of a language is slow; the reads page shows the extraction as its own read of the subtitle path, and `subtitle extraction finished` logs its bytes, seconds and MB/s.
 
+### Play or preflight fails with "nzb fetch refused" in the log
+
+NZB links an indexer returns in search results follow the same network safety rules as `mode=addurl` (see [Configuration](Configuration) → NZB fetch allowlist). The log names the host and the reason, never the URL. A link to the indexer's own host (the host of its configured URL) is always allowed. Common causes when it is refused:
+
+- **The link points to another local address than the indexer URL.** For example the indexer is configured as `http://prowlarr:9696` but its links use `http://192.168.1.5:9696`, or an external host name resolves to a LAN address. Use the same host name in the indexer URL as in its download links, or turn on **Fetch NZBs from local addresses** (`network.fetch_allow_private`).
+- **The allowlist is on and the download host differs from the API host.** Some indexers serve NZBs from a separate host. Add that host to **Allowed NZB hosts** (`network.fetch_allow_hosts`).
+- **The link points to a link-local or cloud-metadata address.** This is always refused; the indexer is broken or malicious.
+
 ### Files reported missing or damaged
 
 The scheduled health checks fix them over time (**Repair via Arr** before PAR2). To check the whole library at once — after a 1.x import, a provider change or a long offline period — use **Scan library** on the Health page; it shows progress and can be stopped. A file that hit the replacement limit (3 automatic replacements of the same episode, movie, album or book per Arr in 14 days) is kept and moves to Needs action on the Health page (the list shows the count, pages through all files and updates live) — **Repair via Arr** there allows one more attempt past the limit.

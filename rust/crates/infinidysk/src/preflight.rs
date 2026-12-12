@@ -11,7 +11,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
+use tracing::debug;
 
 use infinidysk_core::redact;
 use infinidysk_nntp::{Client, Error as NntpError, Expect, Workload};
@@ -22,7 +22,7 @@ use infinidysk_queue::nzb;
 use infinidysk_stream::HealedGeometry;
 
 use crate::config::ConfigStore;
-use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES, NzbFetchCoalescer};
+use crate::nzb_fetch::{FetchError, FetchKey, NzbFetchCoalescer};
 use infinidysk_forkapi::warden::Warden;
 
 /// v1 `PlaybackFastVerifier.Verdict`.
@@ -864,12 +864,18 @@ impl Orchestrator {
     }
 
     async fn fetch_nzb(&self, c: &Candidate, ct: &CancellationToken) -> Option<Arc<Vec<u8>>> {
-        let skip_tls = {
+        let (skip_tls, policy, indexer_host) = {
             let store = self.config.read().await;
-            store
-                .settings()
-                .indexers
-                .should_skip_tls_verification(&c.indexer_name)
+            let settings = store.settings();
+            let fetch = (
+                settings
+                    .indexers
+                    .should_skip_tls_verification(&c.indexer_name),
+                crate::fetch::policy_from_settings(settings),
+                settings.indexers.host_of(&c.indexer_name),
+            );
+            drop(store);
+            fetch
         };
         let key = FetchKey {
             url: c.nzb_url.clone(),
@@ -881,48 +887,21 @@ impl Orchestrator {
         let proxy = c.proxy_url.clone();
         let result = self
             .coalescer
-            .get_or_fetch(key, ct, move |hard| {
-                let url = url.clone();
-                let ua = ua.clone();
-                let proxy = proxy.clone();
-                async move {
-                    let fetch_ct = CancellationToken::new();
-                    let link = hard.clone();
-                    let watcher = fetch_ct.clone();
-                    tokio::spawn(async move {
-                        link.cancelled().await;
-                        watcher.cancel();
-                    });
-                    let host = reqwest::Url::parse(&url)
-                        .ok()
-                        .and_then(|u| u.host_str().map(str::to_owned))
-                        .unwrap_or_default();
-                    let client =
-                        infinidysk_indexer::http::build_client_with_proxy(skip_tls, &host, proxy.as_deref())
-                            .map_err(|_| FetchError::Failed)?;
-                    let resp = infinidysk_indexer::http::with_timeout(
-                        PREFLIGHT_FETCH_TIMEOUT,
-                        &fetch_ct,
-                        infinidysk_indexer::http::get(&client, &url, &ua, &fetch_ct, 1),
-                    )
-                    .await
-                    .map_err(|e| match e {
-                        infinidysk_indexer::Error::Cancelled => FetchError::Cancelled,
-                        _ => FetchError::Failed,
-                    })?;
-                    if !resp.status().is_success() {
-                        return Ok(None);
-                    }
-                    match infinidysk_indexer::http::read_bounded(resp, MAX_RESPONSE_BYTES).await {
-                        Ok(bytes) => Ok(Some(bytes)),
-                        Err(infinidysk_indexer::Error::TooLarge { max_bytes, .. }) => {
-                            warn!(url = %redact::credentials(&url), limit = max_bytes, "preflight rejected oversized NZB response");
-                            Ok(None)
-                        }
-                        Err(infinidysk_indexer::Error::Cancelled) => Err(FetchError::Cancelled),
-                        Err(_) => Err(FetchError::Failed),
-                    }
-                }
+            .get_or_fetch(key, ct, move |hard| async move {
+                crate::fetch::get_indexer_nzb(
+                    &crate::fetch::IndexerNzb {
+                        url: &url,
+                        user_agent: &ua,
+                        skip_tls_verification: skip_tls,
+                        proxy: proxy.as_deref(),
+                        policy: &policy,
+                        indexer_host: indexer_host.as_deref(),
+                        timeout: PREFLIGHT_FETCH_TIMEOUT,
+                        warn_oversized: true,
+                    },
+                    &hard,
+                )
+                .await
             })
             .await;
         match result {

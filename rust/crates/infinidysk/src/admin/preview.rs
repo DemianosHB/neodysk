@@ -122,7 +122,7 @@ async fn fetched(admin: &Admin, url: &str) -> Result<crate::fetch::Fetched, Fail
         return Err(Fail::Bad("A http(s) NZB URL is required".to_owned()));
     }
     let store = admin.config.read().await;
-    let policy = crate::fetch::Policy::from_settings(store.settings());
+    let policy = crate::fetch::policy_from_settings(store.settings());
     drop(store);
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
     fetcher.fetch(url, &policy).await.map_err(Fail::Bad)

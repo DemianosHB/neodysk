@@ -31,6 +31,7 @@ pub fn build_client_with_proxy(
         host,
         skip_tls_verification,
         proxy,
+        guard: None,
     })?)
 }
 
