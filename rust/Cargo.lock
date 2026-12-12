@@ -1626,6 +1626,7 @@ dependencies = [
  "hmac 0.13.0",
  "infinidysk-core",
  "lzma-rs",
+ "lzma-rust2",
  "sha1",
  "sha2 0.11.3",
  "simd-yenc",
@@ -2392,6 +2393,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rust2"
+version = "0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+dependencies = [
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2924,6 +2934,13 @@ dependencies = [
  "primefield",
  "serdect",
  "wnaf",
+]
+
+[[package]]
+name = "probe"
+version = "0.0.0"
+dependencies = [
+ "lzma-rust2",
 ]
 
 [[package]]

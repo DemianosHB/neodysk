@@ -296,7 +296,7 @@ fn an_lzma2_header_decodes_and_stops_at_its_declared_size() {
     assert!(corrupt("LZMA2 properties")(&read(&bad_props)));
 
     // A 32-byte chunk and then an invalid control byte, while the folder declares 16 bytes:
-    // the chunk walk refuses the stream before the decoder reaches the bad byte.
+    // the decoder stops at the 17th byte, before it reaches the bad one.
     let mut bomb = vec![1, 0, 0x1f];
     bomb.extend_from_slice(&[0; 32]);
     bomb.push(0x03);
@@ -330,14 +330,57 @@ fn with_limit_bounds_header_sizes_and_lzma_memory() {
         &[0xff; 8],
     );
     assert!(corrupt("header does not decode")(&read(&huge)));
-    // At 200 MB the decoder's doubled peak passes the default 256 MiB limit: refused up front.
+    // The peak is the output plus the dictionary plus the model, and the dictionary never
+    // exceeds the output. 200 MB with a 1 MiB dictionary fits the default 256 MiB limit and
+    // fails in the decoder; with a dictionary of the same size as the output (the declared
+    // 251 MB is cut to 200 MB) it needs 400 MB and is refused up front.
     let huger = encoded_header_archive(
-        &[(LZMA, &[93, 0, 0, 16, 0])],
+        &[(LZMA, &[93, 0, 0, 0, 0x0f])],
         &[200_000_000],
         None,
         &[0xff; 8],
     );
     assert!(corrupt("header memory limit")(&read(&huger)));
+}
+
+/// A real LZMA2 stream of `plain`; `lzma_rs` only stores, so it cannot make a bomb.
+fn lzma2_stream(plain: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut writer =
+        lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+    writer
+        .write_all(plain)
+        .expect("writing into a Vec cannot fail");
+    writer.finish().expect("finishing into a Vec cannot fail")
+}
+
+#[test]
+fn with_limit_bounds_the_peak_of_a_crafted_lzma2_header() {
+    // 8 MiB of zeros pack into a few hundred bytes.
+    let bomb = lzma2_stream(&vec![0u8; 8 << 20]);
+    assert!(bomb.len() < 4096);
+
+    // Declared as 1 KiB, the decoder stops at the 1025th byte: the output is never grown
+    // past what the header declared, however much the stream would expand to.
+    let lying = encoded_header_archive(&[(LZMA2, &[0])], &[1024], None, &bomb);
+    assert!(corrupt("decoded header mismatch")(&read_with(
+        Reader::with_limit(1 << 20),
+        &lying
+    )));
+
+    // Declared as the whole 8 MiB it is refused before any byte is decoded: the output, a
+    // dictionary of its size and the model do not fit a 4 MiB limit plus the slack.
+    let honest = encoded_header_archive(&[(LZMA2, &[0])], &[8 << 20], None, &bomb);
+    assert!(corrupt("header size")(&read_with(
+        Reader::with_limit(4 << 20),
+        &honest
+    )));
+    // At 3 MiB the size passes a 3 MiB limit but twice the size does not.
+    let heavy = encoded_header_archive(&[(LZMA2, &[0])], &[3 << 20], None, &bomb);
+    assert!(corrupt("header memory limit")(&read_with(
+        Reader::with_limit(3 << 20),
+        &heavy
+    )));
 }
 
 #[test]
@@ -392,8 +435,8 @@ fn encrypted_header_limits_are_not_reported_as_a_wrong_password() {
         Err(Error::WrongPassword)
     );
 
-    // The decoder holds its output twice: 1.8 MiB passes the 2 MiB size limit but its
-    // 3.6 MiB peak does not fit the limit plus 1 MiB of slack.
+    // The decoder holds the output and a dictionary of its size: 1.8 MiB passes the 2 MiB
+    // size limit but its 3.6 MiB peak does not fit the limit plus 1 MiB of slack.
     let peak = encoded_header_archive(&[(LZMA2, &[0])], &[1_800_000], None, &[0; 8]);
     assert!(corrupt("header memory limit")(&read_with(
         Reader::with_limit(2 << 20),
