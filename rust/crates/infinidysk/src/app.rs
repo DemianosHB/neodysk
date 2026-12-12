@@ -629,11 +629,18 @@ pub async fn serve(
     };
 
     let (legacy_strm, legacy_strm_saver) = crate::upgrade::legacy_strm(&db).await.unzip();
+    let (altmount_strm, altmount_strm_saver) = crate::upgrade::altmount_strm(&db).await.unzip();
+    // Lookups read the flag per call, so installing it here still precedes the first request.
+    let (altmount_paths, altmount_paths_saver) = crate::upgrade::altmount_paths(&db).await.unzip();
+    if altmount_paths.is_some() {
+        vfs.set_legacy_paths(altmount_paths);
+    }
     let dav = Arc::new(WebDav {
         vfs: Arc::clone(&vfs),
         queue: Arc::clone(&queue),
         access: std::sync::RwLock::new(Access {
             legacy_strm,
+            altmount_strm,
             ..access(&settings)
         }),
         events: std::sync::RwLock::new(None),
@@ -1141,11 +1148,18 @@ pub async fn serve(
     if let Some(saver) = legacy_strm_saver {
         saver.finish(DRAIN).await;
     }
+    if let Some(saver) = altmount_strm_saver {
+        saver.finish(DRAIN).await;
+    }
     let _ = metrics_task.await;
     let _ = quota_task.await;
     #[cfg(target_os = "linux")]
     if let Some(mount) = mount {
         let _ = mount.await;
+    }
+    // The mount has stopped, so no lookup counts another use of the old paths.
+    if let Some(saver) = altmount_paths_saver {
+        saver.finish(DRAIN).await;
     }
     // Nothing reads files anymore: save the last read times before the database closes.
     unread_saver.finish(DRAIN, drained).await;
@@ -1340,6 +1354,7 @@ impl Live {
             *current = Access {
                 previous_strm: std::mem::take(&mut current.previous_strm),
                 legacy_strm: current.legacy_strm.take(),
+                altmount_strm: current.altmount_strm.take(),
                 ..access(settings)
             };
         }
@@ -1501,6 +1516,7 @@ pub(crate) fn access(settings: &Settings) -> Access {
         strm_key: Some(settings.imports.strm_key.0.clone()).filter(|k| !k.is_empty()),
         previous_strm: Vec::new(),
         legacy_strm: None,
+        altmount_strm: None,
         trusted_proxies: settings
             .network
             .trusted_proxies

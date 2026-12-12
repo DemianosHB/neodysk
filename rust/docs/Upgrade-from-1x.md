@@ -63,13 +63,26 @@ pre-store altmount (up to five fetches per run). Everything else imports without
 provider. Notes for what could not be carried over land on the System page with the import
 report.
 
-The import also records what a later rewrite needs: `legacy_paths` maps each altmount path to
-the imported file, and `upgrade.altmount_paths` / `upgrade.altmount_strm` hold altmount's mount
-path, STRM origin and the hashes of its admin API keys. **Nothing serves altmount's old paths
-or its `/api/files/stream` endpoint yet**, so symlinks and STRM files left over from altmount do
-not resolve until that rewrite lands; re-create those links from the imported files in the
-meantime. Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover variable is
-only logged.
+Links left over from altmount keep playing. The import records `legacy_paths` (each altmount
+path and the imported file it names) and two switches, `upgrade.altmount_paths` and
+`upgrade.altmount_strm`, which hold altmount's mount path, its STRM origin and a one-way
+verifier of each of its API keys, the admin keys and the key override if one is set (never
+the key itself). Anyone who holds one of those keys can open the STRM route; restoring an
+older backup of this server brings back the stored form from before the conversion, which
+older versions kept as the URL key itself, so retire a key in altmount before you expose a
+restored copy. While they are present:
+
+- a symlink that points into altmount's old mount path resolves through the mount and
+  `WebDAV`, read-only, by the path altmount used;
+- a STRM file with an altmount URL (`/api/files/stream?path=…&download_key=…`) plays from
+  this server when its `download_key` matches one of the recorded keys, and is refused with
+  `401` otherwise.
+
+Both forms count their uses and the time of the last one, saved at shutdown. New links are
+always written in this server's own form; nothing rewrites the old ones yet, so the two
+switches do not retire on their own. Re-create leftover links from the imported files to stop
+using them. Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
+variable is only logged.
 
 An interrupted import resumes: start again with the same variable and the same altmount folder
 (moved or remounted is fine; another installation is refused). Files already written are

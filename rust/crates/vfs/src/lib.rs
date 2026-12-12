@@ -18,7 +18,7 @@ mod scope;
 mod session;
 mod subs;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::hash::RandomState;
 use std::io::Cursor;
@@ -157,6 +157,11 @@ pub enum Node {
     /// A virtual subtitle file next to its video: `Movie.de.srt` for one embedded track
     /// of `parent`, extracted lazily at read time (#192).
     Subtitle(SubtitleFile),
+    /// A synthetic folder between the root and an imported file, resolved by `lookup` only
+    /// (never listed) from the `legacy_paths` of a migrated install.
+    LegacyDir(String),
+    /// A file resolved by `lookup` only, through a migrated install's `legacy_paths`.
+    LegacyFile(Item),
 }
 
 /// One virtual subtitle file served next to its video file.
@@ -200,11 +205,12 @@ impl Node {
         match self {
             Self::Root => String::new(),
             Self::Readme => "README".to_owned(),
-            Self::Item(item) | Self::Links(Some(item)) | Self::Link { item, .. } => {
-                item.name.clone()
-            }
+            Self::Item(item)
+            | Self::Links(Some(item))
+            | Self::Link { item, .. }
+            | Self::LegacyFile(item) => item.name.clone(),
             Self::PackDir { dirs, .. } => dirs.last().cloned().unwrap_or_default(),
-            Self::PackLink { name, .. } => name.clone(),
+            Self::LegacyDir(name) | Self::PackLink { name, .. } => name.clone(),
             Self::Shard(prefix) if prefix.is_empty() => ".ids".to_owned(),
             Self::Shard(prefix) => prefix[prefix.len() - 1..].to_owned(),
             Self::IdFile(item) => item.id.to_string(),
@@ -226,11 +232,15 @@ impl Node {
             | Self::Nzbs
             | Self::NzbCategory(_)
             | Self::Links(_)
-            | Self::PackDir { .. } => Kind::Dir,
+            | Self::PackDir { .. }
+            | Self::LegacyDir(_) => Kind::Dir,
             Self::Link { .. } | Self::PackLink { .. } => Kind::Symlink,
-            Self::Readme | Self::Item(_) | Self::IdFile(_) | Self::Nzb(_) | Self::Subtitle(_) => {
-                Kind::File
-            }
+            Self::Readme
+            | Self::Item(_)
+            | Self::IdFile(_)
+            | Self::Nzb(_)
+            | Self::Subtitle(_)
+            | Self::LegacyFile(_) => Kind::File,
         }
     }
 
@@ -245,7 +255,9 @@ impl Node {
     pub fn size_opt(&self) -> Option<u64> {
         match self {
             Self::Readme => Some(README.len() as u64),
-            Self::Item(item) | Self::IdFile(item) => Some(item.size.unwrap_or(0)),
+            Self::Item(item) | Self::IdFile(item) | Self::LegacyFile(item) => {
+                Some(item.size.unwrap_or(0))
+            }
             Self::Nzb(entry) => Some(entry.nzb_size),
             Self::Link { target, .. } | Self::PackLink { target, .. } => Some(target.len() as u64),
             Self::Subtitle(sub) => sub.size,
@@ -258,6 +270,7 @@ impl Node {
         let at = match self {
             Self::Item(item)
             | Self::IdFile(item)
+            | Self::LegacyFile(item)
             | Self::Links(Some(item))
             | Self::Link { item, .. }
             | Self::PackDir { job: item, .. }
@@ -333,6 +346,34 @@ pub struct Vfs {
     deleted: Arc<hide::Deleted>,
     /// Deletes a download for a client; set only while the `client-delete` experiment is on.
     remover: OnceLock<Remover>,
+    /// The `lookup`-only fallback for a migrated install's `legacy_paths`; `None` once retired.
+    legacy_paths: RwLock<Option<Arc<LegacyPaths>>>,
+}
+
+/// State of the fallback for a migrated install's `legacy_paths`.
+struct LegacyPaths {
+    /// Files resolved through the fallback; the retirement condition reads it.
+    uses: Arc<AtomicU64>,
+    /// Every folder on the way to a legacy file, with the [`Db::legacy_epoch`] it was built at.
+    dirs: Mutex<Option<(u64, Arc<HashSet<String>>)>>,
+    /// Serializes rebuilding `dirs`.
+    refresh: tokio::sync::Mutex<()>,
+}
+
+impl LegacyPaths {
+    /// The folders as of `epoch`, if the cache holds exactly that state.
+    fn cached_dirs(&self, epoch: u64) -> Option<Arc<HashSet<String>>> {
+        let cached = self.dirs.lock().unwrap_or_else(PoisonError::into_inner);
+        cached
+            .as_ref()
+            .filter(|(cached_epoch, _)| *cached_epoch == epoch)
+            .map(|(_, dirs)| Arc::clone(dirs))
+    }
+}
+
+/// A path part no lookup may resolve: a relative step, or a NUL byte that no file name holds.
+fn is_unsafe_part(part: &str) -> bool {
+    part == "." || part == ".." || part.contains('\0')
 }
 
 /// Deletes a download a client asked to delete, after [`Vfs::remove`]'s own checks: the
@@ -528,7 +569,33 @@ impl Vfs {
             metas: metas(META_CACHE_BYTES),
             deleted: Arc::default(),
             remover: OnceLock::new(),
+            legacy_paths: RwLock::new(None),
         }
+    }
+
+    /// Turns the `lookup`-only fallback for a migrated install's `legacy_paths` on, or off
+    /// with `None`. Each file it resolves adds one to `uses`.
+    pub fn set_legacy_paths(&self, uses: Option<Arc<AtomicU64>>) {
+        let state = uses.map(|uses| {
+            Arc::new(LegacyPaths {
+                uses,
+                dirs: Mutex::new(None),
+                refresh: tokio::sync::Mutex::new(()),
+            })
+        });
+        *self
+            .legacy_paths
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = state;
+    }
+
+    /// Whether the fallback for a migrated install's `legacy_paths` is on.
+    #[must_use]
+    pub fn legacy_paths_enabled(&self) -> bool {
+        self.legacy_paths
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
     }
 
     /// Lets clients delete downloads through [`Self::remove`]. Only the first call has an
@@ -887,14 +954,15 @@ impl Vfs {
     /// The node at `path` (`/`-separated, decoded; leading and repeated `/` ignored).
     pub async fn lookup(&self, path: &str) -> Result<Option<Node>, Error> {
         let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
-        if parts.iter().any(|p| *p == "." || *p == "..") {
+        if parts.iter().any(|p| is_unsafe_part(p)) {
             return Ok(None);
         }
         let Some((top, rest)) = parts.split_first() else {
             return Ok(Some(Node::Root));
         };
         match *top {
-            "README" if rest.is_empty() => Ok(Some(Node::Readme)),
+            // Native roots win: nothing below `README` may fall through to a legacy path.
+            "README" => Ok(rest.is_empty().then_some(Node::Readme)),
             "content" => match self.db.item_by_path(&content_path(rest)).await? {
                 Some(item) if visible(&item) => Ok(Some(Node::Item(item))),
                 _ => self.lookup_subtitle(rest).await,
@@ -902,8 +970,87 @@ impl Vfs {
             ".ids" => self.lookup_id(rest).await,
             "nzbs" => self.lookup_nzb(rest).await,
             "completed-symlinks" => self.lookup_link(rest).await,
-            _ => Ok(None),
+            _ => self.lookup_legacy(&parts).await,
         }
+    }
+
+    /// Resolves a migrated install's file for the `/api/files/stream` endpoint. It does not
+    /// need [`Self::set_legacy_paths`], and it does not count as a symlink use.
+    pub async fn lookup_legacy_stream(&self, path: &str) -> Result<Option<Node>, Error> {
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() || parts.iter().any(|p| is_unsafe_part(p)) {
+            return Ok(None);
+        }
+        Ok(self
+            .legacy_file_item(&parts.join("/"))
+            .await?
+            .map(Node::LegacyFile))
+    }
+
+    /// The flagged fallback for paths no native root owns: a file of `legacy_paths`, or a
+    /// synthetic folder on the way to one. Only `lookup` finds them; listings never show them.
+    async fn lookup_legacy(&self, parts: &[&str]) -> Result<Option<Node>, Error> {
+        let Some(legacy) = self
+            .legacy_paths
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Ok(None);
+        };
+        let Some(&name) = parts.last() else {
+            return Ok(None);
+        };
+        let vpath = parts.join("/");
+        if let Some(item) = self.legacy_file_item(&vpath).await? {
+            legacy.uses.fetch_add(1, Ordering::Relaxed);
+            return Ok(Some(Node::LegacyFile(item)));
+        }
+        if self.legacy_dir_exists(&legacy, &vpath).await? {
+            return Ok(Some(Node::LegacyDir(name.to_owned())));
+        }
+        Ok(None)
+    }
+
+    async fn legacy_file_item(&self, vpath: &str) -> Result<Option<Item>, Error> {
+        let Some(id) = self.db.legacy_path(vpath).await? else {
+            return Ok(None);
+        };
+        Ok(self
+            .db
+            .item(id)
+            .await?
+            .filter(|item| item.kind != ItemKind::Directory && visible(item)))
+    }
+
+    /// Whether `vpath` is a folder on the way to a legacy file. The folders come from every
+    /// recorded path and are rebuilt only when [`Db::legacy_epoch`] moved, so a lookup is a
+    /// set probe.
+    async fn legacy_dir_exists(&self, legacy: &LegacyPaths, vpath: &str) -> Result<bool, Error> {
+        if let Some(dirs) = legacy.cached_dirs(self.db.legacy_epoch()) {
+            return Ok(dirs.contains(vpath));
+        }
+        // One rebuild at a time; whoever waited finds it done.
+        let _refresh = legacy.refresh.lock().await;
+        let epoch = self.db.legacy_epoch();
+        if let Some(dirs) = legacy.cached_dirs(epoch) {
+            return Ok(dirs.contains(vpath));
+        }
+        let mut dirs = HashSet::new();
+        for path in self.db.legacy_paths().await? {
+            let mut current = path.as_str();
+            while let Some((parent, _)) = current.rsplit_once('/') {
+                if parent.is_empty() || !dirs.insert(parent.to_owned()) {
+                    break;
+                }
+                current = parent;
+            }
+        }
+        let found = dirs.contains(vpath);
+        // `epoch` was read before the query: a change in between leaves the entry stale
+        // for the next lookup, which then rebuilds it.
+        *legacy.dirs.lock().unwrap_or_else(PoisonError::into_inner) = Some((epoch, Arc::new(dirs)));
+        Ok(found)
     }
 
     /// Resolves a virtual subtitle name under `/content/…`: `<stem>.<lang>[.forced][.sdh].<ext>`
@@ -1375,7 +1522,10 @@ impl Vfs {
                     .ok_or(Error::Corrupt("NZB blob is missing"))?;
                 memory(blob::decode_nzb(&raw)?)
             }
-            Node::Item(item) | Node::IdFile(item) if item.kind != ItemKind::Directory => {
+            // A legacy file opens exactly like a native one: same repair fence and lease.
+            Node::Item(item) | Node::IdFile(item) | Node::LegacyFile(item)
+                if item.kind != ItemKind::Directory =>
+            {
                 let Opening {
                     item: current,
                     meta,

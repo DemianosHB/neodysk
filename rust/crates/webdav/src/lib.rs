@@ -118,6 +118,17 @@ pub struct WriteRejected {
 /// What [`WebDav::set_events`] installs.
 pub type EventHook = Arc<dyn Fn(WriteRejected) + Send + Sync>;
 
+/// Access for altmount's `/api/files/stream` STRM URLs, kept while migrated STRM files
+/// still use them. Holds the SHA-256 hex of altmount's `download_key`, which is itself
+/// `sha256(api_key)`, so the stored row cannot be replayed as a key, and counts every
+/// request served so the route can retire once nothing uses it.
+#[derive(Clone, Debug)]
+pub struct AltmountStrm {
+    /// Lowercase hex of `sha256(download_key)`, one per imported altmount API key.
+    pub key_hashes: Vec<String>,
+    pub uses: Arc<AtomicU64>,
+}
+
 pub struct Access {
     pub auth: Auth,
     /// `downloadKey` that `/view` requires; `/view` refuses everything when `None`.
@@ -130,6 +141,9 @@ pub struct Access {
     pub previous_strm: Vec<(String, Arc<AtomicU64>)>,
     /// Also accept C#'s earlier STRM key form, counting each use.
     pub legacy_strm: Option<Arc<AtomicU64>>,
+    /// Also serve altmount's `/api/files/stream` STRM URLs, counting each use; the route
+    /// answers 404 while this is `None`.
+    pub altmount_strm: Option<AltmountStrm>,
     /// Peers whose `X-Forwarded-For` names the client in read history.
     pub trusted_proxies: Vec<IpNet>,
 }
@@ -298,6 +312,10 @@ impl WebDav {
 pub fn router(state: Arc<WebDav>) -> Router {
     Router::new()
         .route("/view/{*path}", axum::routing::get(view).head(view))
+        .route(
+            "/api/files/stream",
+            axum::routing::get(altmount_stream).head(altmount_stream),
+        )
         .fallback(dav)
         .with_state(state)
 }
@@ -369,6 +387,141 @@ async fn view(
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(error) => failed(&error),
+    }
+}
+
+/// Serves altmount's `/api/files/stream?path=<path>&download_key=<sha256>` STRM URLs while
+/// `upgrade.altmount_strm` is on, and answers 404 while it is off.
+async fn altmount_stream(
+    State(dav): State<Arc<WebDav>>,
+    method: Method,
+    headers: HeaderMap,
+    extensions: Extensions,
+    uri: Uri,
+) -> Response {
+    let (strm, trusted) = {
+        let access = dav.access();
+        (access.altmount_strm.clone(), access.trusted_proxies.clone())
+    };
+    let Some(strm) = strm else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let params = parse_altmount_stream_query(uri.query().unwrap_or(""));
+    // Fold over every stored hash: the comparison time must not depend on which one matched.
+    let allowed = params.download_key.as_deref().is_some_and(|got| {
+        let hashed = hex(&Sha256::digest(got.as_bytes()));
+        strm.key_hashes.iter().fold(false, |ok, want| {
+            ok | same(want.as_bytes(), hashed.as_bytes())
+        })
+    });
+    if !allowed {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let paths = params.raw_path.map_or_default(path_candidates);
+    if paths.is_empty() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut resolved = None;
+    for candidate in &paths {
+        match dav.vfs.lookup_legacy_stream(candidate).await {
+            Ok(Some(node)) => {
+                resolved = Some(node);
+                break;
+            }
+            Ok(None) => {}
+            Err(error) => return failed(&error),
+        }
+    }
+    let Some(node) = resolved else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    strm.uses.fetch_add(1, Ordering::Relaxed);
+    let origin = Origin {
+        delivery: Delivery::WebDav,
+        client: client(&headers, peer(&extensions), &trusted),
+        player: None,
+    };
+    get(
+        &dav.vfs,
+        &node,
+        &headers,
+        method == Method::HEAD,
+        origin,
+        dav.idle_timeout(),
+        dav.subtitle_grace(),
+    )
+    .await
+}
+
+/// What `/api/files/stream` carries.
+#[derive(Debug, PartialEq, Eq)]
+struct AltmountStreamQuery<'a> {
+    download_key: Option<String>,
+    /// The undecoded text after `path=`, up to a trailing `download_key`; see
+    /// [`path_candidates`]. It is not decoded before the key is checked, so a request without
+    /// a valid key costs no more than finding the key.
+    raw_path: Option<&'a str>,
+}
+
+/// The most `&` cuts tried in a path: a name rarely holds more, and each costs a lookup.
+const MAX_PATH_CUTS: usize = 16;
+
+/// Candidate values of a raw `path`, best first: the whole percent-decoded text, which keeps a
+/// `+` or `&` as altmount wrote it (it only escapes spaces); then the form-decoded one (`+` is
+/// a space); then the same two cut at each `&` from the right, longest first, for extra
+/// parameters after the name.
+fn path_candidates(raw: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let cuts = raw
+        .match_indices('&')
+        .rev()
+        .take(MAX_PATH_CUTS)
+        .map(|(at, _)| &raw[..at]);
+    for text in std::iter::once(raw).chain(cuts) {
+        for candidate in [decode(text), decode_form(text)].into_iter().flatten() {
+            if !candidate.trim_matches('/').is_empty() && !paths.contains(&candidate) {
+                paths.push(candidate);
+            }
+        }
+    }
+    paths
+}
+
+/// Splits altmount's query. Its writer escapes only spaces in `path`, so a file name may hold
+/// a raw `&`, `=` or `+`, even the text `&download_key=`. The key is therefore taken from
+/// before `path=` when it is there, and otherwise from the last `&download_key=`.
+fn parse_altmount_stream_query(query: &str) -> AltmountStreamQuery<'_> {
+    let (before, after) = if let Some(rest) = query.strip_prefix("path=") {
+        ("", Some(rest))
+    } else if let Some((before, rest)) = query.split_once("&path=") {
+        (before, Some(rest))
+    } else {
+        (query, None)
+    };
+    let mut download_key = before
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .rfind(|(name, _)| *name == "download_key")
+        .and_then(|(_, value)| decode_form(value));
+    let raw_path = after.map(|after| match after.rsplit_once("&download_key=") {
+        Some((raw, key)) if download_key.is_none() => {
+            download_key = decode_form(key.split('&').next().unwrap_or(""));
+            raw
+        }
+        _ => after,
+    });
+    AltmountStreamQuery {
+        download_key,
+        raw_path,
+    }
+}
+
+/// Percent-decodes `value`, reading `+` as a space as a form does.
+fn decode_form(value: &str) -> Option<String> {
+    if value.contains('+') {
+        decode(&value.replace('+', " "))
+    } else {
+        decode(value)
     }
 }
 
@@ -882,7 +1035,9 @@ async fn get(
         out.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
     }
     let fence = match node {
-        Node::Item(item) | Node::IdFile(item) => vfs.coordinated_fence(item.id),
+        Node::Item(item) | Node::IdFile(item) | Node::LegacyFile(item) => {
+            vfs.coordinated_fence(item.id)
+        }
         _ => None,
     };
     let session = reader.session().cloned();
@@ -1206,6 +1361,26 @@ pub fn content_type(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stream_query_defers_decoding_and_bounds_the_candidates() {
+        // The parser finds the key and leaves the path text alone.
+        let q = parse_altmount_stream_query("path=/tv/a%20b&x=1&download_key=K");
+        assert_eq!(q.download_key.as_deref(), Some("K"));
+        assert_eq!(q.raw_path, Some("/tv/a%20b&x=1"));
+        assert_eq!(parse_altmount_stream_query("download_key=K").raw_path, None);
+
+        // Longest name first, then each cut from the right; a repeat is listed once.
+        assert_eq!(
+            path_candidates("/tv/a&b&c"),
+            ["/tv/a&b&c", "/tv/a&b", "/tv/a"]
+        );
+        assert_eq!(path_candidates("//"), Vec::<String>::new());
+
+        // A path of thousands of `&` yields a bounded list.
+        let many = format!("/tv/{}", "a&".repeat(8000));
+        assert!(path_candidates(&many).len() <= 2 * (MAX_PATH_CUTS + 1));
+    }
 
     #[test]
     fn ranges_follow_rfc_9110() {

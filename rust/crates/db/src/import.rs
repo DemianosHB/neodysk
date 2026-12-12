@@ -85,6 +85,9 @@ impl Db {
             }
             tx.commit().await?;
         });
+        if !legacy_paths.is_empty() {
+            self.legacy_paths_changed();
+        }
         self.items_changed(items.iter().map(|(item, _)| item));
         Ok(())
     }
@@ -110,6 +113,7 @@ impl Db {
             }
             tx.commit().await?;
         });
+        self.legacy_paths_changed();
         Ok(())
     }
 
@@ -127,7 +131,8 @@ impl Db {
         Ok(id.map(ItemId))
     }
 
-    /// All recorded `virtual_path` values, for resuming an interrupted import.
+    /// All recorded `virtual_path` values, for resuming an interrupted import and for
+    /// building the synthetic folders of the lookup-only fallback.
     pub async fn legacy_paths(&self) -> Result<Vec<String>, Error> {
         let sql = "SELECT virtual_path FROM legacy_paths";
         on!(self, pool => {
@@ -261,6 +266,7 @@ mod tests {
         file.nzb_blob = Some(nzb_id);
         let long_path = format!("{}/1.mkv", "a/".repeat(2048));
 
+        let initial_epoch = db.legacy_epoch();
         db.import_items_with_legacy_paths(
             &[(file.clone(), HealthStatus::default())],
             &[(nzb_id, b"nzb")],
@@ -271,10 +277,13 @@ mod tests {
         )
         .await
         .unwrap();
+        let after_import = db.legacy_epoch();
+        assert!(after_import > initial_epoch);
         assert!(db.has_legacy_paths().await.unwrap());
         db.import_legacy_paths(&[("tv/1/1.mkv".to_owned(), ItemId::new())])
             .await
             .unwrap();
+        assert!(db.legacy_epoch() > after_import);
         assert_eq!(db.legacy_path("tv/1/1.mkv").await.unwrap(), Some(file.id));
         assert_eq!(db.legacy_path(&long_path).await.unwrap(), Some(file.id));
         let items = db.legacy_path_items().await.unwrap();
@@ -284,6 +293,23 @@ mod tests {
             item_path: "/content/1.mkv".to_owned(),
             nzb_blob: Some(nzb_id),
         }));
+
+        // A health change announces a listing change but leaves `legacy_paths` alone, so it
+        // must not move the epoch: a busy install would otherwise rebuild the folder cache
+        // all the time.
+        let before_hide = db.legacy_epoch();
+        db.set_health(
+            file.id,
+            &HealthStatus {
+                state: crate::HealthState::Hidden,
+                last_check: Some(1),
+                ..HealthStatus::default()
+            },
+            crate::Recheck::None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(db.legacy_epoch(), before_hide);
 
         let job = JobId::new();
         db.import_legacy_job_ids(&[("SABnzbd_nzo_custom-42".to_owned(), job)])
@@ -304,8 +330,67 @@ mod tests {
             Some("SABnzbd_nzo_custom-42")
         );
 
+        let before_delete = db.legacy_epoch();
         db.delete_item(file.id).await.unwrap();
+        assert!(db.legacy_epoch() > before_delete);
         assert_eq!(db.legacy_path("tv/1/1.mkv").await.unwrap(), None);
         assert!(!db.has_legacy_paths().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn update_config_entry_changes_only_an_existing_row_it_accepts() {
+        // A file, not `:memory:`: the concurrent writers below need separate connections.
+        let path = std::env::temp_dir().join(format!("infinidysk-db-{}.sqlite", ItemId::new()));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .unwrap();
+        // An absent key is not inserted, and the closure is not asked.
+        assert!(
+            !db.update_config_entry("k", |_| panic!("asked about an absent key"))
+                .await
+                .unwrap()
+        );
+        assert!(db.config().await.unwrap().iter().all(|(key, _)| key != "k"));
+
+        db.write_config(&[("k", "1")], &[]).await.unwrap();
+        // Declining leaves the value alone.
+        assert!(!db.update_config_entry("k", |_| None).await.unwrap());
+        assert!(
+            db.update_config_entry("k", |old| Some(format!("{old}2")))
+                .await
+                .unwrap()
+        );
+        let value = |db: &Db| {
+            let db = db.clone();
+            async move {
+                db.config()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|(key, _)| key == "k")
+                    .map(|(_, value)| value)
+            }
+        };
+        assert_eq!(value(&db).await.as_deref(), Some("12"));
+
+        // Concurrent updates each see the other's result: none is lost.
+        let tasks: Vec<_> = (0..8)
+            .map(|_| {
+                let db = db.clone();
+                tokio::spawn(async move {
+                    db.update_config_entry("k", |old| Some(format!("{old}x")))
+                        .await
+                        .unwrap()
+                })
+            })
+            .collect();
+        for task in tasks {
+            assert!(task.await.unwrap());
+        }
+        assert_eq!(value(&db).await.as_deref(), Some("12xxxxxxxx"));
+        db.close().await;
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 }
