@@ -135,8 +135,12 @@ jobs:
           # by tag vX is readable only by that tag, so every release started cold
           # (cargo chef cook rebuilt every dependency) while ~3 GB of unreachable
           # entries crowded the repo's 10 GB cache limit.
+          # Only v2* tag pushes write the cache, so a manual dispatch (rust-dev, another
+          # branch or SHA) can read it but never leave layers that a release then
+          # imports. ignore-error: a failed cache export must not fail a release whose
+          # image is already pushed by digest.
           cache-from: type=registry,ref=${{ steps.vars.outputs.image }}-cache:${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ steps.vars.outputs.image }}-cache:${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true
+          cache-to: ${{ github.event_name == 'push' && format('type=registry,ref={0}-cache:{1},mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true', steps.vars.outputs.image, matrix.arch) || '' }}
 
       - name: Record digest
         run: echo "${{ steps.build.outputs.digest }}" > "digest-${{ strategy.job-index }}"
