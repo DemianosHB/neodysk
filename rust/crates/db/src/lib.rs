@@ -3231,6 +3231,10 @@ impl Db {
                 sqlx::query(ISOLATION).execute(&mut *tx).await?;
                 let all: bool = sqlx::query_scalar(LOCK).bind(id.0).fetch_one(&mut *tx).await?;
                 if !all {
+                    // Roll back now: a dropped transaction only rolls back when its
+                    // connection is next used, and until then its row locks make the
+                    // next call's `SKIP LOCKED` see busy rows that nobody holds.
+                    tx.rollback().await?;
                     return Ok(false);
                 }
             }
@@ -3250,6 +3254,7 @@ impl Db {
                 tx.commit().await?;
                 removed
             } else {
+                tx.rollback().await?;
                 0
             };
             removed > 0
@@ -3611,6 +3616,10 @@ impl Db {
                     .fetch_one(&mut *tx)
                     .await?;
                 if !all {
+                    // Roll back now: a dropped transaction only rolls back when its
+                    // connection is next used, and until then its row locks make the
+                    // next call's `SKIP LOCKED` see busy rows that nobody holds.
+                    tx.rollback().await?;
                     return Ok(false);
                 }
             }
@@ -3621,6 +3630,7 @@ impl Db {
                 .fetch_optional(&mut *tx)
                 .await?;
             if now.map(unread_root).as_ref() != Some(root) {
+                tx.rollback().await?;
                 return Ok(false);
             }
             let members: Vec<UnreadMemberRow> = sqlx::query_as(UNREAD_MEMBERS)
@@ -3638,6 +3648,7 @@ impl Db {
                 !m.owned && !m.other_history && m.read_ms.is_none_or(|ms| ms <= read_by)
             });
             if !same || !free || members.iter().all(|m| m.is_dir) {
+                tx.rollback().await?;
                 return Ok(false);
             }
             // Pruned history leaves no row, which is normal.
@@ -3647,6 +3658,7 @@ impl Db {
                 .fetch_optional(&mut *tx)
                 .await?;
             if delete_subtree!(self, tx, root.dir.0) == 0 {
+                tx.rollback().await?;
                 return Ok(false);
             }
             if let Some(Some(blob)) = blob {
