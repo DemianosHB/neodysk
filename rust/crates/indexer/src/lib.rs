@@ -94,6 +94,23 @@ pub enum Error {
     },
 }
 
+impl From<infinidysk_http::Error> for Error {
+    fn from(e: infinidysk_http::Error) -> Self {
+        match e {
+            infinidysk_http::Error::InvalidProxyUrl => Self::InvalidBaseUrl,
+            infinidysk_http::Error::ClientBuild => Self::HttpClient,
+            infinidysk_http::Error::TooLarge {
+                max_bytes,
+                declared_bytes,
+            } => Self::TooLarge {
+                max_bytes,
+                declared_bytes,
+            },
+            infinidysk_http::Error::Transport => Self::Transport,
+        }
+    }
+}
+
 impl Error {
     /// Builds [`Error::Format`] from safe response metadata only: never the request
     /// URL, the API key, or body content.
