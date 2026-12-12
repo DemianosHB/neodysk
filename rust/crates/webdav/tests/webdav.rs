@@ -178,6 +178,7 @@ async fn setup_published(
         events: RwLock::new(None),
         idle_timeout_secs: Arc::new(AtomicU64::new(0)),
         subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
+        login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
         access: RwLock::new(Access {
             auth: Auth::Basic(infinidysk_webdav::Basic {
                 admin: infinidysk_webdav::Credential {
@@ -1480,6 +1481,7 @@ async fn altmount_stream_resolves_literal_plus_ampersand_and_embedded_key_collis
         events: RwLock::new(None),
         idle_timeout_secs: Arc::new(AtomicU64::new(0)),
         subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
+        login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
         access: RwLock::new(Access {
             auth: Auth::Disabled,
             download_key: None,
@@ -1539,4 +1541,107 @@ async fn altmount_stream_resolves_literal_plus_ampersand_and_embedded_key_collis
         assert_eq!(r.status(), StatusCode::OK, "{what}");
         assert_eq!(&body(r).await, want, "{what}");
     }
+}
+
+/// A request that arrives from `peer`, optionally through a proxy header.
+async fn send_from(app: &Router, peer: &str, headers: &[(&str, &str)]) -> Response {
+    let mut request = Request::builder().method("PROPFIND").uri("/");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let mut request = request.body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+            peer.parse().unwrap(),
+            4000,
+        )));
+    app.clone().oneshot(request).await.unwrap()
+}
+
+const WRONG: &str = "Basic dXNlcjp4";
+
+#[tokio::test]
+async fn repeated_wrong_passwords_lock_the_client_out() {
+    let (_server, app, _, _, _, dav) = setup(b"data").await;
+    let a = "203.0.113.7";
+
+    // Without credentials is the normal challenge: it never counts as a guess.
+    for _ in 0..10 {
+        assert_eq!(
+            send_from(&app, a, &[]).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    for _ in 0..5 {
+        let r = send_from(&app, a, &[("authorization", WRONG)]).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    // Locked: 429 with Retry-After, even for the right password.
+    for auth in [WRONG, BASIC] {
+        let r = send_from(&app, a, &[("authorization", auth)]).await;
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry: u64 = r.headers()["retry-after"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=60).contains(&retry), "{retry}");
+    }
+    // Another address is not affected, and still signs in.
+    let r = send_from(&app, "203.0.113.8", &[("authorization", BASIC)]).await;
+    assert_eq!(r.status(), StatusCode::MULTI_STATUS);
+    // The throttle is WebDAV's own: it holds no state the admin login shares.
+    assert!(
+        dav.login_throttle
+            .check(|| a.parse().unwrap(), std::time::Instant::now())
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_correct_password_never_trips_the_lockout() {
+    let (_server, app, _, _, _, _) = setup(b"data").await;
+    for _ in 0..50 {
+        let r = send_from(&app, "203.0.113.9", &[("authorization", BASIC)]).await;
+        assert_eq!(r.status(), StatusCode::MULTI_STATUS);
+    }
+}
+
+#[tokio::test]
+async fn behind_a_trusted_proxy_the_forwarded_client_is_throttled() {
+    let (_server, app, _, _, _, dav) = setup(b"data").await;
+    dav.access.write().unwrap().trusted_proxies =
+        vec![infinidysk_webdav::parse_proxy("10.0.0.0/8").unwrap()];
+    let proxy = "10.0.0.2";
+    let guess = |client: &'static str| async move {
+        vec![("authorization", WRONG), ("x-forwarded-for", client)]
+    };
+    for _ in 0..5 {
+        let headers = guess("198.51.100.1").await;
+        send_from(&app, proxy, &headers).await;
+    }
+    // The forwarded client is locked out, the proxy itself and other clients are not.
+    let locked = send_from(
+        &app,
+        proxy,
+        &[
+            ("authorization", BASIC),
+            ("x-forwarded-for", "198.51.100.1"),
+        ],
+    )
+    .await;
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let other = send_from(
+        &app,
+        proxy,
+        &[
+            ("authorization", BASIC),
+            ("x-forwarded-for", "198.51.100.2"),
+        ],
+    )
+    .await;
+    assert_eq!(other.status(), StatusCode::MULTI_STATUS);
+    let direct = send_from(&app, proxy, &[("authorization", BASIC)]).await;
+    assert_ne!(direct.status(), StatusCode::TOO_MANY_REQUESTS);
 }
