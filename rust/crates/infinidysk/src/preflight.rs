@@ -19,7 +19,7 @@ use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred;
 use infinidysk_queue::nzb;
-use infinidysk_stream::HealedGeometry;
+use infinidysk_stream::{Cache, HealedGeometry};
 
 use crate::config::ConfigStore;
 use crate::nzb_fetch::{FetchError, FetchKey, NzbFetchCoalescer};
@@ -44,12 +44,25 @@ pub struct VerifyOutcome {
 /// v1 `PlaybackFastVerifier`: probes sample segments of the largest non-PAR2 file.
 pub struct FastVerifier {
     client: Arc<Client>,
+    /// Where the first segment a geometry measurement fetched goes, so the stream that
+    /// follows reads it from memory instead of fetching it again (#663).
+    cache: Option<Arc<Cache>>,
 }
 
 impl FastVerifier {
     #[must_use]
     pub fn new(client: Arc<Client>) -> Self {
-        Self { client }
+        Self {
+            client,
+            cache: None,
+        }
+    }
+
+    /// Keeps the segment a geometry measurement fetched in `cache`.
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<Cache>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// v1 `VerifyAsync`. `mode`: "stat" (STAT, fall back to BODY on indefinite-missing),
@@ -199,6 +212,14 @@ impl FastVerifier {
                 .body_with(&first.id, Workload::Health, None, None, Some(expect))
                 .await
             {
+                // The copy sits where the NZB claims: it is the stream's first segment,
+                // checked against that layout, so the reader need not fetch it again.
+                Ok(body) => {
+                    if let Some(cache) = &self.cache {
+                        cache.insert(&first.id, &body);
+                    }
+                    None
+                }
                 // A quorum posted the copy elsewhere: the walk measured the geometry.
                 Err(NntpError::Placement(placement)) => {
                     HealedGeometry::from_placement(&placement, file.segments.len())

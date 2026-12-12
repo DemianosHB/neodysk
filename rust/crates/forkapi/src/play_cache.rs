@@ -3,6 +3,8 @@
 //! - [`Coalescer`]: one leader per play content group, followers wait for its result (#659).
 //! - [`NzbStore`]: the NZBs a click fetched and verified, so followers, sidecar subtitles and
 //!   seeks need no second indexer fetch (#657).
+//! - [`Inspections`]: the stream an archive inspection found, so a seek or a swap does not
+//!   inspect the release again (#662).
 //! - [`Pins`]: the stream a play token resolved to, so a seek or reconnect on the same token
 //!   serves the same release without resolving the click again (#656).
 
@@ -13,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+
+use infinidysk_core::FileMeta;
 
 use crate::VerdictDto;
 
@@ -321,9 +325,92 @@ impl<V: Clone> Pins<V> {
     }
 }
 
+// --- Inspections ---
+
+/// Entries the inspection store holds.
+const INSPECTION_ENTRIES: usize = 32;
+/// Estimated memory of the streams the inspection store holds, in decimal bytes.
+const INSPECTION_BYTES: u64 = 64_000_000;
+/// What one segment of a stream costs to keep: its id, size and the list slot.
+const INSPECTION_SEGMENT_BYTES: u64 = 160;
+
+struct Inspected {
+    stream: Arc<(FileMeta, String)>,
+    weight: u64,
+    expires_at: Instant,
+    last_used: Instant,
+}
+
+/// The stream an archive inspection found in a release, by NZB URL: the inspection reads
+/// archive headers over NNTP, so a seek, a HEAD or a failover swap onto a release already
+/// inspected must not repeat it (#662). Bounded by entries and estimated bytes; each entry
+/// lives for the `ttl` it was stored with.
+#[derive(Default)]
+pub(crate) struct Inspections {
+    held: Mutex<HashMap<String, Inspected>>,
+}
+
+fn weight_of(meta: &FileMeta) -> u64 {
+    let segments: usize = meta.segment_lists().iter().map(|l| l.items.len()).sum();
+    (segments as u64)
+        .saturating_mul(INSPECTION_SEGMENT_BYTES)
+        .saturating_add(1_024)
+}
+
+impl Inspections {
+    /// The stream inspected for `key`, if it is still held.
+    pub(crate) fn get(&self, key: &str) -> Option<Arc<(FileMeta, String)>> {
+        let now = Instant::now();
+        let mut held = locked(&self.held);
+        held.retain(|_, e| now < e.expires_at);
+        let entry = held.get_mut(key)?;
+        entry.last_used = now;
+        let stream = Arc::clone(&entry.stream);
+        drop(held);
+        Some(stream)
+    }
+
+    /// Keeps `meta` and the member `name` for `ttl`. A stream too big for the bound is
+    /// not kept.
+    pub(crate) fn put(&self, key: &str, meta: &FileMeta, name: &str, ttl: Duration) {
+        let weight = weight_of(meta);
+        if weight > INSPECTION_BYTES {
+            return;
+        }
+        let now = Instant::now();
+        let mut held = locked(&self.held);
+        held.retain(|_, e| now < e.expires_at);
+        held.remove(key);
+        loop {
+            let total: u64 = held.values().map(|e| e.weight).sum();
+            if held.len() < INSPECTION_ENTRIES && total + weight <= INSPECTION_BYTES {
+                break;
+            }
+            let Some(oldest) = held
+                .iter()
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            held.remove(&oldest);
+        }
+        held.insert(
+            key.to_owned(),
+            Inspected {
+                stream: Arc::new((meta.clone(), name.to_owned())),
+                weight,
+                expires_at: now + ttl,
+                last_used: now,
+            },
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use infinidysk_core::{NzbFile, Segments};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -528,5 +615,33 @@ mod tests {
         assert_eq!(pins.get("p", "t0"), Some(0));
         assert_eq!(pins.get("p", "t1"), None);
         assert_eq!(pins.get("p", "new"), Some(99));
+    }
+
+    #[test]
+    fn inspections_expire_and_stay_bounded() {
+        let meta = FileMeta::Nzb(NzbFile {
+            segments: Segments {
+                items: Vec::new(),
+                sizes_trusted: false,
+                missing: Vec::new(),
+                corrupt: Vec::new(),
+            },
+            proof: None,
+        });
+        let store = Inspections::default();
+        store.put("a", &meta, "a.mkv", Duration::from_secs(60));
+        assert_eq!(
+            store.get("a").map(|s| s.1.clone()).as_deref(),
+            Some("a.mkv")
+        );
+        store.put("gone", &meta, "g.mkv", Duration::ZERO);
+        assert!(
+            store.get("gone").is_none(),
+            "an expired entry is not served"
+        );
+        for i in 0..(INSPECTION_ENTRIES + 5) {
+            store.put(&format!("k{i}"), &meta, "m.mkv", Duration::from_secs(60));
+        }
+        assert!(locked(&store.held).len() <= INSPECTION_ENTRIES);
     }
 }
