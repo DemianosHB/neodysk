@@ -1,0 +1,102 @@
+name: Rust CI cache
+
+# Rebuilds the caches the PR jobs of rust-ci.yml restore. A cache saved on `rust` is
+# readable by every PR into `rust`; one saved inside a PR is readable by that PR only,
+# which is why rust-ci.yml never saves. Each job here mirrors one rust-ci.yml job
+# (toolchain, `shared-key`, cargo command and environment): rust-cache folds CARGO_*
+# and RUST* variables into its key, so any drift makes PRs start cold.
+# Only dependencies are cached (rust-cache's default), so the entry changes when
+# Cargo.lock, the toolchain or the workspace manifests change, and stays small.
+
+on:
+  push:
+    branches: [rust]
+    paths:
+      - "rust/**"
+      - "!rust/ui/**"
+      - "!rust/docs/**"
+      - ".github/workflows/rust-ci-cache.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-cache
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rustup:
+    # The toolchain cache the PR jobs restore with actions/cache/restore.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+
+  lint:
+    # Mirrors rust-ci.yml `lint`.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          shared-key: lint
+          add-job-id-key: false
+      - name: cargo clippy
+        working-directory: rust
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    # Mirrors rust-ci.yml `test` (and serves `test-postgres`, same profile), building
+    # the test binaries without running them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup
+          key: ${{ runner.os }}-rustup-${{ hashFiles('rust/rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-rustup-
+      - name: Install the pinned toolchain (rust/rust-toolchain.toml)
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          shared-key: test
+          add-job-id-key: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest
+      - name: Build the test binaries
+        working-directory: rust
+        run: cargo nextest run --workspace --locked --no-run

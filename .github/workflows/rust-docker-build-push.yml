@@ -51,8 +51,10 @@ jobs:
       matrix:
         include:
           - platform: linux/amd64
+            arch: amd64
             runner: ubuntu-latest
           - platform: linux/arm64
+            arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -127,9 +129,14 @@ jobs:
             VERSION=${{ steps.vars.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          # Fixed scope per platform, so repeated builds reuse the warmed cache.
-          cache-from: type=gha,scope=rust-docker-${{ matrix.platform }}
-          cache-to: type=gha,mode=max,scope=rust-docker-${{ matrix.platform }}
+          # Layer cache in GHCR, one tag per architecture, in a package of its own so
+          # it never shows up next to the image tags. The Actions cache (type=gha) did
+          # not work here: this workflow runs on tag pushes, and an Actions cache saved
+          # by tag vX is readable only by that tag, so every release started cold
+          # (cargo chef cook rebuilt every dependency) while ~3 GB of unreachable
+          # entries crowded the repo's 10 GB cache limit.
+          cache-from: type=registry,ref=${{ steps.vars.outputs.image }}-cache:${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ steps.vars.outputs.image }}-cache:${{ matrix.arch }},mode=max,image-manifest=true,oci-mediatypes=true
 
       - name: Record digest
         run: echo "${{ steps.build.outputs.digest }}" > "digest-${{ strategy.job-index }}"
