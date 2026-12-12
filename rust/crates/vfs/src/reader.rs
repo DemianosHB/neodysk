@@ -2105,6 +2105,91 @@ mod tests {
         assert_eq!(rest, plain[at + 1_000..]);
     }
 
+    /// Pushes `packed` through `decoder` the way `decode_some` does: in `feed`-byte pieces
+    /// of compressed input, into `out_len`-byte output buffers.
+    fn push_through(
+        mut decoder: Decoder,
+        packed: &[u8],
+        plain: u64,
+        feed: usize,
+        out_len: usize,
+    ) -> Vec<u8> {
+        let (mut comp, mut comp_pos, mut eof) = (Vec::new(), 0, false);
+        let (mut fed, mut out, mut decoded) = (0, vec![0; out_len], Vec::new());
+        while (decoded.len() as u64) < plain {
+            if comp_pos >= comp.len() && !decoder.has_output() {
+                assert!(!eof, "the member ended before its plaintext size");
+                comp.drain(..comp_pos);
+                comp_pos = 0;
+                let end = (fed + feed).min(packed.len());
+                comp.extend_from_slice(&packed[fed..end]);
+                eof = end == packed.len();
+                fed = end;
+            }
+            let room = out
+                .len()
+                .min(usize::try_from(plain - decoded.len() as u64).unwrap());
+            let action = if eof {
+                lzma_rust2::Action::Finish
+            } else {
+                lzma_rust2::Action::Run
+            };
+            let n = match &mut decoder {
+                Decoder::Lzma2(stream) => lzma_step(
+                    "LZMA2",
+                    |input, buf, action| stream.process(input, buf, action),
+                    &comp,
+                    &mut comp_pos,
+                    &mut out[..room],
+                    action,
+                ),
+                Decoder::Lzma(stream) => lzma_step(
+                    "LZMA",
+                    |input, buf, action| stream.process(input, buf, action),
+                    &comp,
+                    &mut comp_pos,
+                    &mut out[..room],
+                    action,
+                ),
+                _ => panic!("not an LZMA decoder"),
+            }
+            .unwrap();
+            decoded.extend_from_slice(&out[..n]);
+        }
+        decoded
+    }
+
+    #[test]
+    fn lzma_decoders_stream_in_small_pieces_and_never_need_the_whole_member() {
+        use infinidysk_core::Codec;
+        use std::io::Write as _;
+        let plain: Vec<u8> = (0..300_000u32)
+            .map(|i| (i.wrapping_mul(i) / 7 % 251) as u8)
+            .collect();
+        let mut writer =
+            lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+        writer.write_all(&plain).unwrap();
+        let packed = writer.finish().unwrap();
+        let size = plain.len() as u64;
+        // Legacy members (no recorded dictionary) and members with the 4 MiB property.
+        for codec in [Codec::Lzma2, Codec::Lzma2Dict(20)] {
+            let decoder = DecodeReader::new_decoder(&codec, size);
+            let out = push_through(decoder, &packed, size, 997, 4093);
+            assert_eq!(out, plain, "{codec:?}");
+        }
+
+        // Raw LZMA with the 7z coder's five property bytes, no end marker needed.
+        let options = lzma_rust2::LzmaOptions::with_preset(1);
+        let mut writer =
+            lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+        writer.write_all(&plain).unwrap();
+        let mut props = vec![writer.props()];
+        props.extend_from_slice(&options.dict_size.to_le_bytes());
+        let packed = writer.finish().unwrap();
+        let decoder = DecodeReader::new_decoder(&Codec::Lzma(props), size);
+        assert_eq!(push_through(decoder, &packed, size, 1013, 3001), plain);
+    }
+
     #[tokio::test]
     async fn an_lzma2_member_decodes_on_read_and_seeks_by_decoding_from_the_start() {
         use infinidysk_core::{ArchiveFile, Codec};
