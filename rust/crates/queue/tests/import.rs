@@ -892,7 +892,13 @@ async fn prefix_matches_with_different_names_keep_the_first_name_without_a_proof
     check_par2_names(9).await;
 }
 
-/// `ambiguity`: 0 one index, 1 a second set, 2 a conflicting copy, 3 a copy without
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflicting_copy_hidden_by_the_rescan_budget_attaches_no_proof() {
+    check_par2_names(10).await;
+}
+
+/// `ambiguity`: 10 a conflicting copy behind 256 fake packet headers, which the rescan
+/// budget skips; 0 one index, 1 a second set, 2 a conflicting copy, 3 a copy without
 /// IFSC packets, 4 and 5 a copy without the Main packet listed after or before, 6 a copy
 /// with an extra `UniFileN` packet, 7 a second set only in a recovery volume, 8 a second
 /// set describing a different full-file hash, 9 a second set naming the file differently.
@@ -957,7 +963,7 @@ async fn check_par2_names(ambiguity: u8) {
         if matches!(ambiguity, 1 | 7 | 8 | 9) {
             packet[32..48].fill(9);
         }
-        if matches!(ambiguity, 2 | 8) && &packet[48..64] == b"PAR 2.0\0FileDesc" {
+        if matches!(ambiguity, 2 | 8 | 10) && &packet[48..64] == b"PAR 2.0\0FileDesc" {
             packet[80] ^= 1;
         }
         if ambiguity == 9
@@ -969,6 +975,21 @@ async fn check_par2_names(ambiguity: u8) {
         let hash = infinidysk_par2::hash_16k(&packet[32..]);
         packet[16..32].copy_from_slice(&hash);
         at += len;
+    }
+    if ambiguity == 10 {
+        // 256 fake Main headers that each claim 64 KiB exhaust the scanner's rescan budget
+        // before it reaches the conflicting copy behind them.
+        let mut hidden = Vec::new();
+        for _ in 0..256 {
+            let mut header = [0u8; 64];
+            header[..8].copy_from_slice(b"PAR2\0PKT");
+            header[8..16].copy_from_slice(&65_536u64.to_le_bytes());
+            header[48..64].copy_from_slice(b"PAR 2.0\0Main\0\0\0\0");
+            hidden.extend_from_slice(&header);
+        }
+        hidden.resize(84_000, 0);
+        hidden.extend_from_slice(&other);
+        other = hidden;
     }
     let q = post("q", "y.par2", &other, 32 << 10);
     assert!(ambiguity != 9 || other.windows(5).any(|w| w == b"a.mkv"));
@@ -993,7 +1014,7 @@ async fn check_par2_names(ambiguity: u8) {
     let Some(FileMeta::Nzb(f)) = meta(&db, "/content/tv/job/a.bin").await else {
         panic!("deobfuscated file imported")
     };
-    if matches!(ambiguity, 8 | 9) {
+    if matches!(ambiguity, 8..=10) {
         assert!(f.proof.is_none(), "disagreeing candidates attach no proof");
         return;
     }
