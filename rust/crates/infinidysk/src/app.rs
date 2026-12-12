@@ -637,9 +637,12 @@ pub async fn serve(
             ..access(&settings)
         }),
         events: std::sync::RwLock::new(None),
-        idle_timeout_secs: AtomicU64::new(u64::from(settings.webdav.idle_timeout_seconds)),
+        idle_timeout_secs: Arc::new(AtomicU64::new(u64::from(
+            settings.webdav.idle_timeout_seconds,
+        ))),
         subtitle_grace_secs: AtomicU64::new(infinidysk_webdav::SUBTITLE_GRACE_SECS),
     });
+    let idle_timeout = dav.idle_timeout_handle();
     let live = Live {
         client: Arc::clone(&client),
         dav: Arc::clone(&dav),
@@ -1095,7 +1098,7 @@ pub async fn serve(
     }
     drop(unread);
     info!(addr = %listener.local_addr()?, "listening");
-    let listener = crate::listener::Listener::new(listener, crate::listener::WRITE_TIMEOUT);
+    let listener = crate::listener::Listener::new(listener, idle_timeout);
     let server = axum::serve(listener, crate::listener::WithPeer(app))
         .with_graceful_shutdown(cancel.clone().cancelled_owned());
     // Whether every connection ended; one left open may still serve a read.

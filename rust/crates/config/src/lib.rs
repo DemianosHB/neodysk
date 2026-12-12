@@ -1288,8 +1288,11 @@ pub struct WebDav {
     pub read_only_password: Secret,
     /// `downloadKey` that `/view` links must carry.
     pub download_key: Secret,
-    /// Seconds a streamed response may go unconsumed before the read is closed and its
-    /// session leaves the active reads; 0 disables. v1 `usenet.streaming-write-timeout-seconds`.
+    /// Seconds an HTTP response (`WebDAV`, `/view`, play streams) may go unconsumed
+    /// before the connection closes and its read leaves the active reads; 0 disables.
+    /// Must exceed how long a player may pause reading with a full buffer (mobile and
+    /// web players buffer 60-180 s of low-bitrate video). v1
+    /// `usenet.streaming-write-timeout-seconds`.
     pub idle_timeout_seconds: u32,
 }
 
@@ -1301,7 +1304,7 @@ impl Default for WebDav {
             read_only_user: String::new(),
             read_only_password: Secret::default(),
             download_key: Secret::default(),
-            idle_timeout_seconds: 60,
+            idle_timeout_seconds: 300,
         }
     }
 }

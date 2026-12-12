@@ -102,7 +102,8 @@ pub struct WebDav {
     /// Called once per refused write, on every attempt; the receiver throttles.
     pub events: RwLock<Option<EventHook>>,
     /// Seconds a streamed response may go unconsumed before the read is closed; 0 disables.
-    pub idle_timeout_secs: AtomicU64,
+    /// Shared with the HTTP listener's write guard, so one setting drives both.
+    pub idle_timeout_secs: Arc<AtomicU64>,
     /// Seconds a subtitle read waits for its first cue before answering `503`; 0 waits
     /// for as long as the extraction runs.
     pub subtitle_grace_secs: AtomicU64,
@@ -270,6 +271,11 @@ impl WebDav {
     /// Sets the idle timeout for streamed reads, in seconds; 0 disables it.
     pub fn set_idle_timeout(&self, seconds: u64) {
         self.idle_timeout_secs.store(seconds, Ordering::Relaxed);
+    }
+
+    /// The idle timeout in seconds, shared with the HTTP listener.
+    pub fn idle_timeout_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.idle_timeout_secs)
     }
 
     /// The idle timeout for streamed reads, if enabled.

@@ -958,9 +958,10 @@ fn strm_probe_is_off_by_default_and_follows_the_strm_strategy() {
 
 #[test]
 fn webdav_idle_timeout_has_v1_default_and_range() {
-    // v1: usenet.streaming-write-timeout-seconds (default 60, range 0..=600, 0 disables).
+    // v1: usenet.streaming-write-timeout-seconds (range 0..=600, 0 disables). The default
+    // is 300 so paced players that pause on a full buffer keep their connection (#635).
     let mut settings = Settings::default();
-    assert_eq!(settings.webdav.idle_timeout_seconds, 60);
+    assert_eq!(settings.webdav.idle_timeout_seconds, 300);
     assert!(settings.validate().is_ok());
 
     settings.webdav.idle_timeout_seconds = 0;

@@ -55,9 +55,9 @@ The rest of this section is what the engine does on its own; read it to interpre
 
 The mount and WebDAV are read-only, so a media server that saves sidecar files there (subtitles, `.nfo`, `.plexmatch`, trickplay images) is refused: the app sees `Read-only file system` on the mount and `403` on WebDAV, and neodysk logs one warning per attempt. Turn that writing off in the media server, or point its metadata folder at a local path. The refusals appear as `write.rejected` notifications, at most one per path and client in 10 minutes (see [Notifications](Notifications)).
 
-### WebDAV reads time out when paused
+### Playback restarts after a pause (WebDAV idle timeout)
 
-WebDAV idle reads are cut off after the configured idle timeout — players that pause too long resume on the next request.
+A connection whose client stops reading is closed after `webdav.idle_timeout_seconds` (default 300, Settings → WebDAV). The setting governs every HTTP response — WebDAV, `/view` and play streams — both the stalled-write guard on the connection and the idle guard on the stream body, and a change applies live, also to open connections at their next stall. Players that fill a buffer and then stop reading (low-bitrate video on mobile and web players buffers 60–180 s) lose the connection when the pause exceeds the timeout and reconnect when the buffer runs dry, which looks like a spinner. Raise the value above the longest pause your players take; `0` never closes an idle connection. The log line `closing a stalled connection` carries `idle_timeout_s` (the value in force) and `rule` (`write_stall`, or `slow_drip` for a client that stays below 64 KB per timeout window in two consecutive windows).
 
 ### A virtual subtitle file is slow on first read
 
