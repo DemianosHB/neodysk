@@ -322,14 +322,22 @@ fn with_limit_bounds_header_sizes_and_lzma_memory() {
     let bad_props = encoded_header_archive(&[(LZMA, &[225, 0, 0, 0, 0])], &[16], None, &[0; 8]);
     assert!(corrupt("LZMA properties")(&read(&bad_props)));
 
-    // A 200 MB claim over 8 bytes of corrupt LZMA fails without reserving 200 MB.
+    // A 100 MB claim over 8 bytes of corrupt LZMA fails without reserving 100 MB.
     let huge = encoded_header_archive(
+        &[(LZMA, &[93, 0, 0, 16, 0])],
+        &[100_000_000],
+        None,
+        &[0xff; 8],
+    );
+    assert!(corrupt("header does not decode")(&read(&huge)));
+    // At 200 MB the decoder's doubled peak passes the default 256 MiB limit: refused up front.
+    let huger = encoded_header_archive(
         &[(LZMA, &[93, 0, 0, 16, 0])],
         &[200_000_000],
         None,
         &[0xff; 8],
     );
-    assert!(corrupt("header does not decode")(&read(&huge)));
+    assert!(corrupt("header memory limit")(&read(&huger)));
 }
 
 #[test]
@@ -363,6 +371,33 @@ fn encrypted_header_limits_are_not_reported_as_a_wrong_password() {
     );
     assert!(corrupt("encrypted header size")(&read_encrypted(
         &unaligned, 4096, "test"
+    )));
+
+    // An AES output longer than its ciphertext is refused before any key is asked for
+    // (`read_with` answers a key request with `WrongPassword`); one shorter is padding.
+    let impossible = encoded_header_archive(
+        &[(LZMA, &[93, 0, 0, 16, 0]), AES],
+        &[16, 32],
+        None,
+        &[0; 16],
+    );
+    assert!(corrupt("encrypted header size")(&read_with(
+        Reader::with_limit(4096),
+        &impossible
+    )));
+    let padded =
+        encoded_header_archive(&[(LZMA, &[93, 0, 0, 16, 0]), AES], &[16, 9], None, &[0; 16]);
+    assert_eq!(
+        read_with(Reader::with_limit(4096), &padded),
+        Err(Error::WrongPassword)
+    );
+
+    // The decoder holds its output twice: 1.8 MiB passes the 2 MiB size limit but its
+    // 3.6 MiB peak does not fit the limit plus 1 MiB of slack.
+    let peak = encoded_header_archive(&[(LZMA2, &[0])], &[1_800_000], None, &[0; 8]);
+    assert!(corrupt("header memory limit")(&read_with(
+        Reader::with_limit(2 << 20),
+        &peak
     )));
 
     // Garbage from a wrong key is still a wrong password, with or without a folder CRC.

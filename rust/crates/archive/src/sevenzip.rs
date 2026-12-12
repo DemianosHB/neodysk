@@ -329,12 +329,24 @@ impl Plan {
             if !packed_len.is_multiple_of(BLOCK) {
                 return Err(corrupt("encrypted header size"));
             }
+            // The AES output is the ciphertext minus its block padding, so it can be
+            // shorter than the packed bytes but never longer.
+            let fits = folder
+                .unpack_sizes
+                .get(i)
+                .is_some_and(|&n| n <= packed_len as u64);
+            if !fits {
+                return Err(corrupt("encrypted header size"));
+            }
             coders.remove(i);
         }
         let size = folder.unpack_size();
         if size > limit {
             return Err(corrupt("header size"));
         }
+        // The decoder keeps its output and then copies it into the result, so the peak
+        // is twice the decoded size.
+        let peak = size.saturating_mul(2);
         let method = match coders.as_slice() {
             [] => None,
             [coder] => match coder.id.as_slice() {
@@ -342,8 +354,7 @@ impl Plan {
                 LZMA => {
                     let model = lzma::lzma_model_bytes(&coder.props)
                         .ok_or_else(|| corrupt("LZMA properties"))?;
-                    // The dictionary buffer grows with decoded bytes, so `size` bounds it.
-                    if model.saturating_add(size) > limit.saturating_add(DECODE_SLACK) {
+                    if model.saturating_add(peak) > limit.saturating_add(DECODE_SLACK) {
                         return Err(corrupt("header memory limit"));
                     }
                     Some(Method::Lzma(coder.props.clone()))
@@ -352,6 +363,9 @@ impl Plan {
                     // One dictionary-size byte; the chunks carry the model properties.
                     if !matches!(coder.props.as_slice(), [0..=40]) {
                         return Err(corrupt("LZMA2 properties"));
+                    }
+                    if peak > limit.saturating_add(DECODE_SLACK) {
+                        return Err(corrupt("header memory limit"));
                     }
                     Some(Method::Lzma2)
                 }
