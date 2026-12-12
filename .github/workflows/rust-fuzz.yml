@@ -39,6 +39,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust/fuzz
+          # rust-fuzz-build.yml restores this key on PRs; keep both in step.
+          shared-key: fuzz
+          add-job-id-key: false
       - name: cargo fuzz run (10 min per target, bounded memory; fuzz/Cargo.lock is committed)
         working-directory: rust/fuzz
         run: cargo +nightly fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu -- -max_total_time=600 -rss_limit_mb=4096
