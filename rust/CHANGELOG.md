@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.7.0](https://github.com/DemianosHB/neodysk/compare/v2.6.0...v2.7.0) (2026-12-12)
+
+
+### Features
+
+* **import:** keep altmount symlinks and STRM links playing after the import ([#640](https://github.com/DemianosHB/neodysk/issues/640)) ([52e4358](https://github.com/DemianosHB/neodysk/commit/52e43580231bec695c7e61dd739eeb0f8496cdbc))
+* **play:** the next play tries another release when the player keeps giving up after the start ([#648](https://github.com/DemianosHB/neodysk/issues/648)) ([19bed84](https://github.com/DemianosHB/neodysk/commit/19bed8419a6b0065c9a10a51b1acaa87e28dec25))
+
+
+### Bug Fixes
+
+* **archive:** a malformed 7z archive can no longer make the server run out of memory ([#638](https://github.com/DemianosHB/neodysk/issues/638)) ([7c4881d](https://github.com/DemianosHB/neodysk/commit/7c4881d3e349a29d808706a86b01e271283bd56b))
+* **par2:** damaged or malicious PAR2 files no longer cause long CPU spikes ([#637](https://github.com/DemianosHB/neodysk/issues/637)) ([9abb456](https://github.com/DemianosHB/neodysk/commit/9abb45697e9996c8902bfbb5b2f75b984b9a63a8))
+* **play:** first play of a new release starts reliably, and paused players keep their connection ([#644](https://github.com/DemianosHB/neodysk/issues/644)) ([be22cc8](https://github.com/DemianosHB/neodysk/commit/be22cc8c4dc0419cce9b241d00f51f6c31a06893))
+* **queue:** cut long names before checking for reserved stems ([b5b59d3](https://github.com/DemianosHB/neodysk/commit/b5b59d34b48878933de2039248a965a092c1b9fb)), closes [#616](https://github.com/DemianosHB/neodysk/issues/616)
+* **queue:** very long file names no longer shorten to a reserved Windows name ([#636](https://github.com/DemianosHB/neodysk/issues/636)) ([b5b59d3](https://github.com/DemianosHB/neodysk/commit/b5b59d34b48878933de2039248a965a092c1b9fb))
+
 ## [2.6.0](https://github.com/DemianosHB/neodysk/compare/v2.5.0...v2.6.0) (2026-12-11)
 
 
