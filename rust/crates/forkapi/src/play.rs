@@ -1730,7 +1730,7 @@ async fn leader_body(
             .and_then(|p| p.preferred_audio_languages.as_deref()),
     );
     let quality_sort = profile.map_or_default(|p| p.quality_sort);
-    let fallback_queue = build_fallback_queue(
+    let mut fallback_queue = build_fallback_queue(
         entry,
         preferred_order.as_deref(),
         play.prefer_subtitles,
@@ -1747,11 +1747,26 @@ async fn leader_body(
     };
     // Fork (stall negative marking): advisory marks; ignored for this click when every
     // non-permanently-excluded candidate already carries a warm stall mark (fail-open).
-    let ignore_stall_marks = mark_stalled
+    let mark_abandoned = play.abandon_marking_enabled;
+    let is_marked = |c: &Candidate| {
+        (mark_stalled && state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl))
+            || (mark_abandoned && state.ctx.preflight_is_abandoned(&c.nzb_url, stall_ttl))
+    };
+    // The same exclusions the pool applies, so a candidate that can never play does not
+    // keep the marks of the others in force.
+    let mut ignore_stall_marks = (mark_stalled || mark_abandoned)
         && fallback_queue
             .iter()
-            .filter(|c| !state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl) && !is_dead(c))
-            .all(|c| state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl));
+            .filter(|c| {
+                !state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl)
+                    && !is_dead(c)
+                    && !state
+                        .ctx
+                        .preflight_is_file_name_broken(&search::to_nzb_file_name(&c.title), neg_ttl)
+            })
+            .all(&is_marked);
+    // Candidates skipped for an advisory mark: tried after all, once nothing else is left.
+    let mut deferred: Vec<Candidate> = Vec::new();
 
     let mut rank_index: HashMap<String, i32> = HashMap::new();
     let mut display_rank: i32 = 0;
@@ -1761,7 +1776,16 @@ async fn leader_body(
     let max_candidates = play.max_candidates() as usize;
     let max_attempts = play.max_attempts() as usize;
 
-    while attempts_used < max_attempts && queue_index < fallback_queue.len() {
+    loop {
+        if queue_index >= fallback_queue.len() && !ignore_stall_marks && !deferred.is_empty() {
+            // Every unmarked alternative is used up: fail open instead of ending the
+            // click with the marked candidates untried.
+            ignore_stall_marks = true;
+            fallback_queue.append(&mut deferred);
+        }
+        if attempts_used >= max_attempts || queue_index >= fallback_queue.len() {
+            break;
+        }
         if total_ct.is_cancelled() || Instant::now() >= deadline {
             break;
         }
@@ -1795,17 +1819,22 @@ async fn leader_body(
                 );
                 continue;
             }
-            if mark_stalled
-                && !ignore_stall_marks
-                && state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl)
-            {
+            if !ignore_stall_marks && is_marked(&c) {
+                deferred.push(c.clone());
                 display_rank += 1;
                 rank_index.insert(c.nzb_url.clone(), skipped_rank);
                 starts_at.insert(c.nzb_url.clone(), Timestamp::now());
                 record_attempt(
                     state, &click_id, &c, &content_type, &requested_title, skipped_rank,
                     WatchdogOutcome::PreVerifyDead,
-                    Some("Recently aborted for a serving stall — skipped while its stall mark is warm".to_owned()),
+                    Some(
+                        if state.ctx.preflight_is_abandoned(&c.nzb_url, stall_ttl) {
+                            "Recently abandoned by the player after its head — skipped while its mark is warm"
+                        } else {
+                            "Recently aborted for a serving stall — skipped while its stall mark is warm"
+                        }
+                        .to_owned(),
+                    ),
                     &starts_at, false, cgk.as_deref(), Some(providers.clone()), None,
                 );
                 continue;
@@ -1842,6 +1871,9 @@ async fn leader_body(
             pool.push(c);
         }
         if pool.is_empty() {
+            if !ignore_stall_marks && !deferred.is_empty() {
+                continue;
+            }
             break;
         }
         saw_any_batch = true;
@@ -3045,6 +3077,13 @@ async fn stream_direct(
                 requested_title: entry.primary().title.clone(),
             },
         );
+        if settings.play.abandon_marking_enabled && settings.play.watchdog_enabled {
+            failover.watch_abandonment(
+                Arc::clone(session),
+                pv.candidate.nzb_url.clone(),
+                remaining,
+            );
+        }
         if settings.stall_failover_enabled && settings.play.watchdog_enabled {
             let window = Duration::from_secs(u64::from(settings.stall_failover_window_seconds));
             // Armed per session (not per item id) and bounded by the play budget: a
@@ -3608,14 +3647,22 @@ pub(crate) async fn commit_fallback(
     );
     let neg_ttl = negative_ttl(settings);
     let stall_ttl = stall_ttl(settings);
+    let abandoned = |c: &Candidate| {
+        play.abandon_marking_enabled && state.ctx.preflight_is_abandoned(&c.nzb_url, stall_ttl)
+    };
+    let usable = |c: &Candidate| {
+        c.nzb_url != current_nzb_url
+            && !tried.contains(&c.nzb_url)
+            && !state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl)
+            && !state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl)
+            && !state
+                .ctx
+                .preflight_is_file_name_broken(&search::to_nzb_file_name(&c.title), neg_ttl)
+    };
+    // An abandonment mark only excludes a candidate while an unmarked one is left (#646).
+    let unmarked_left = fallback_queue.iter().any(|c| usable(c) && !abandoned(c));
     for c in fallback_queue {
-        let file_name = search::to_nzb_file_name(&c.title);
-        if c.nzb_url == current_nzb_url
-            || tried.contains(&c.nzb_url)
-            || state.ctx.preflight_is_failed(&c.nzb_url, neg_ttl)
-            || state.ctx.preflight_is_stalled(&c.nzb_url, stall_ttl)
-            || state.ctx.preflight_is_file_name_broken(&file_name, neg_ttl)
-        {
+        if !usable(&c) || (unmarked_left && abandoned(&c)) {
             continue;
         }
         let pv = pre_verify(

@@ -608,6 +608,22 @@ impl ForkContext for AppForkContext {
         }
     }
 
+    fn preflight_note_abandoned(&self, nzb_url: &str, sessions: u32) -> bool {
+        self.preflight_handle()
+            .is_some_and(|p| p.negative.note_abandoned(nzb_url, sessions))
+    }
+
+    fn preflight_clear_abandoned(&self, nzb_url: &str) {
+        if let Some(p) = self.preflight_handle() {
+            p.negative.clear_abandoned(nzb_url);
+        }
+    }
+
+    fn preflight_is_abandoned(&self, nzb_url: &str, ttl: Duration) -> bool {
+        self.preflight_handle()
+            .is_some_and(|p| p.negative.is_abandoned(nzb_url, ttl))
+    }
+
     fn preflight_is_file_name_broken(&self, file_name: &str, ttl: Duration) -> bool {
         self.preflight_handle()
             .is_some_and(|p| p.negative.is_file_name_broken(file_name, ttl))

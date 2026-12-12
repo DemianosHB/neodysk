@@ -387,6 +387,7 @@ export type ForkDoc = {
     watchdogEnabled: boolean;
     stallNegativeMarkingEnabled: boolean;
     stallNegativeMarkingMinutes: number;
+    abandonMarkingEnabled: boolean;
     candidateNegativeCacheMinutes: number;
     resolutionCacheTtlHours: number;
     excludePatterns: string;

@@ -323,6 +323,14 @@ export function PlaySettings({ title, description }: SectionProps) {
         disabled={locked("play.stallNegativeMarkingEnabled")}
         onChange={(on) => patch({ stallNegativeMarkingEnabled: on })}
       />
+      <Toggle
+        id="play-abandon-marking"
+        label={<>{t("settings.play.abandon_marking.label")} <Locked locked={locked("play.abandonMarkingEnabled")} /></>}
+        hint={t("settings.play.abandon_marking.hint")}
+        checked={p.abandonMarkingEnabled}
+        disabled={locked("play.abandonMarkingEnabled")}
+        onChange={(on) => patch({ abandonMarkingEnabled: on })}
+      />
       {numField(
         "play-stall-minutes",
         "play.stallNegativeMarkingMinutes",

@@ -437,17 +437,19 @@ impl SessionRegistry {
 /// v1 `CandidateNegativeCache`: failed (queue-failure), stalled (serving-stall, shorter
 /// TTL), broken-history-item and broken-file-name marks; TTLs come from `play.*`.
 #[derive(Default)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "each map holds the marked-at timestamp"
-)]
 pub struct CandidateNegativeCache {
     failed_at: Mutex<HashMap<String, Timestamp>>,
     stalled_at: Mutex<HashMap<String, Timestamp>>,
     broken_history_at: Mutex<HashMap<String, Timestamp>>,
     broken_file_at: Mutex<HashMap<String, Timestamp>>,
     inspect_failed_at: Mutex<HashMap<String, Timestamp>>,
+    /// Head-only abandonments a player made per NZB URL, within [`ABANDON_WINDOW`] (#646).
+    abandons: Mutex<HashMap<String, Vec<Timestamp>>>,
+    abandoned_at: Mutex<HashMap<String, Timestamp>>,
 }
+
+/// How long head-only abandonments of one release count towards its mark (#646).
+const ABANDON_WINDOW: Duration = Duration::from_secs(600);
 
 impl CandidateNegativeCache {
     #[must_use]
@@ -521,6 +523,45 @@ impl CandidateNegativeCache {
             let cutoff = Timestamp::now() - Duration::from_secs(3600);
             map.retain(|_, at| *at > cutoff);
         }
+    }
+
+    /// A player gave up on this NZB URL after the head, without seeking (#646). Returns
+    /// `true` and sets the mark when `sessions` such abandonments fall in the window.
+    pub fn note_abandoned(&self, nzb_url: &str, sessions: u32) -> bool {
+        let now = Timestamp::now();
+        let cutoff = now - ABANDON_WINDOW;
+        let mut map = self.abandons.lock().expect("lock");
+        let events = map.entry(nzb_url.to_owned()).or_default();
+        events.retain(|at| *at > cutoff);
+        events.push(now);
+        let marked = events.len() >= sessions as usize;
+        if marked {
+            map.remove(nzb_url);
+        } else if map.len() > 512 {
+            map.retain(|_, v| v.iter().any(|at| *at > cutoff));
+        }
+        drop(map);
+        if marked {
+            let mut marks = self.abandoned_at.lock().expect("lock");
+            marks.insert(nzb_url.to_owned(), now);
+            if marks.len() > 512 {
+                let old = now - Duration::from_secs(3600);
+                marks.retain(|_, at| *at > old);
+            }
+        }
+        marked
+    }
+
+    /// The player progressed on this NZB URL (a seek or more than the head): earlier
+    /// abandonments no longer count and an existing mark is lifted (#646).
+    pub fn clear_abandoned(&self, nzb_url: &str) {
+        self.abandons.lock().expect("lock").remove(nzb_url);
+        self.abandoned_at.lock().expect("lock").remove(nzb_url);
+    }
+
+    /// Was this NZB URL marked as abandoned by a player within `ttl` (#646)?
+    pub fn is_abandoned(&self, nzb_url: &str, ttl: Duration) -> bool {
+        warm(&self.abandoned_at, nzb_url, ttl)
     }
 
     /// v1 `IsHistoryItemBroken`; `history_item_id` is the job id as lowercase hex.
@@ -975,6 +1016,34 @@ mod tests {
         c.mark_stalled("u");
         assert!(c.is_stalled("u", Duration::from_secs(60)));
         assert!(!c.is_stalled("v", Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn abandon_mark_needs_a_second_head_only_session_and_progress_resets_it() {
+        let c = CandidateNegativeCache::new();
+        let ttl = Duration::from_secs(60);
+        assert!(
+            !c.note_abandoned("u", 2),
+            "one abandonment is not a pattern"
+        );
+        assert!(!c.is_abandoned("u", ttl));
+        c.clear_abandoned("u");
+        assert!(
+            !c.note_abandoned("u", 2),
+            "progress in between restarts the count"
+        );
+        assert!(c.note_abandoned("u", 2), "the second one in a row marks");
+        assert!(c.is_abandoned("u", ttl));
+        assert!(!c.is_abandoned("v", ttl), "marks are per release");
+        c.clear_abandoned("u");
+        assert!(!c.is_abandoned("u", ttl), "progress lifts the mark");
+        assert!(!c.note_abandoned("u", 2));
+        assert!(c.note_abandoned("u", 2));
+        assert!(
+            !c.is_abandoned("u", Duration::from_millis(0)),
+            "marks expire"
+        );
+        assert!(!c.is_stalled("u", ttl) && !c.is_failed("u", ttl));
     }
 
     #[test]

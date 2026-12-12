@@ -342,6 +342,7 @@ fn defaults_are_the_documented_v1_values() {
     assert!(play.prefer_subtitles);
     assert!(play.watchdog_enabled);
     assert!(!play.stall_negative_marking_enabled);
+    assert!(play.abandon_marking_enabled);
     assert_eq!(play.stall_negative_marking_ttl_minutes(), 15);
     assert_eq!(play.candidate_negative_cache_ttl_minutes(), 5);
     assert_eq!(play.resolution_cache_ttl_hours(), 168);
