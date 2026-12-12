@@ -1788,6 +1788,7 @@ async fn check_delivery(omitted: bool) {
         events: std::sync::RwLock::new(None),
         idle_timeout_secs: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         subtitle_grace_secs: std::sync::atomic::AtomicU64::new(0),
+        login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
         access: std::sync::RwLock::new(Access {
             auth: Auth::Disabled,
             download_key: None,

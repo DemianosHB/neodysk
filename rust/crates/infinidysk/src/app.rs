@@ -648,6 +648,7 @@ pub async fn serve(
             settings.webdav.idle_timeout_seconds,
         ))),
         subtitle_grace_secs: AtomicU64::new(infinidysk_webdav::SUBTITLE_GRACE_SECS),
+        login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
     });
     let idle_timeout = dav.idle_timeout_handle();
     let live = Live {

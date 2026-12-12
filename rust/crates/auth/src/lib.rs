@@ -12,7 +12,6 @@
 
 pub mod oidc;
 
-use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,6 +27,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use infinidysk_core::secret::same;
+use infinidysk_core::throttle::LoginThrottle;
 use infinidysk_db::Db;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -49,17 +49,6 @@ const DUMMY_HASH: &str = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$
 const SESSION_SECS: u64 = 30 * 24 * 60 * 60;
 const MIN_PASSWORD: usize = 8;
 const MAX_FIELD: usize = 1024;
-/// Failed sign-ins remembered per client address, and over all clients, within this window.
-const LOGIN_WINDOW: Duration = Duration::from_mins(10);
-/// Failures per address in the window that start a lockout, and over all clients.
-const LOGIN_MAX_FAILURES: usize = 5;
-const LOGIN_GLOBAL_MAX: usize = 50;
-/// Lockout after `LOGIN_MAX_FAILURES`, doubled per extra failure, capped at `LOCKOUT_MAX`.
-const LOCKOUT_BASE: Duration = Duration::from_secs(60);
-const LOCKOUT_MAX: Duration = Duration::from_mins(15);
-/// Cap on remembered client addresses, so a scan cannot grow the map without bound.
-const MAX_REMEMBERED_IPS: usize = 4096;
-
 /// A sign-in account: the single admin plus any number of read-only users.
 #[derive(Clone)]
 struct Account {
@@ -1132,84 +1121,6 @@ pub fn secure_cookie(settings: &Settings, headers: &HeaderMap, extensions: &Exte
         })
 }
 
-/// Failed sign-ins per client address and overall, within [`LOGIN_WINDOW`], with a
-/// progressive lockout per address and one global.
-#[derive(Debug, Default)]
-struct LoginThrottle {
-    per_ip: HashMap<IpAddr, VecDeque<Instant>>,
-    global: VecDeque<Instant>,
-    lockouts: HashMap<IpAddr, Instant>,
-    global_lockout: Option<Instant>,
-}
-
-impl LoginThrottle {
-    fn prune(queue: &mut VecDeque<Instant>, now: Instant) {
-        while queue
-            .front()
-            .is_some_and(|t| now.duration_since(*t) >= LOGIN_WINDOW)
-        {
-            queue.pop_front();
-        }
-    }
-
-    /// How long the client must wait before another sign-in, if it is locked out.
-    fn check(&mut self, ip: IpAddr, now: Instant) -> Option<Duration> {
-        Self::prune(&mut self.global, now);
-        if let Some(until) = self.global_lockout
-            && now < until
-        {
-            return Some(until - now);
-        }
-        if let Some(until) = self.lockouts.get(&ip)
-            && now < *until
-        {
-            return Some(*until - now);
-        }
-        None
-    }
-
-    /// Records a failed sign-in; enough of them within the window lock the address out,
-    /// progressively, and enough overall lock out every address.
-    fn failure(&mut self, ip: IpAddr, now: Instant) {
-        Self::prune(&mut self.global, now);
-        self.global.push_back(now);
-        let entry = self.per_ip.entry(ip).or_default();
-        Self::prune(entry, now);
-        entry.push_back(now);
-        if entry.len() >= LOGIN_MAX_FAILURES {
-            let extra = u32::try_from(entry.len() - LOGIN_MAX_FAILURES).unwrap_or(u32::MAX);
-            self.lockouts.insert(ip, now + lockout_for(extra));
-        }
-        if self.global.len() >= LOGIN_GLOBAL_MAX {
-            let extra = u32::try_from(self.global.len() - LOGIN_GLOBAL_MAX).unwrap_or(u32::MAX);
-            self.global_lockout = Some(now + lockout_for(extra));
-        }
-        if self.per_ip.len() > MAX_REMEMBERED_IPS {
-            self.per_ip.retain(|_, q| {
-                q.back()
-                    .is_some_and(|t| now.duration_since(*t) < LOGIN_WINDOW)
-            });
-            self.lockouts.retain(|ip, _| self.per_ip.contains_key(ip));
-        }
-    }
-
-    /// A successful sign-in forgets the address's failures.
-    fn success(&mut self, ip: IpAddr) {
-        self.per_ip.remove(&ip);
-        self.lockouts.remove(&ip);
-    }
-}
-
-/// The lockout for `extra` failures past the limit: [`LOCKOUT_BASE`] doubled per extra
-/// failure, capped at [`LOCKOUT_MAX`].
-fn lockout_for(extra: u32) -> Duration {
-    let mut wait = LOCKOUT_BASE;
-    for _ in 0..extra.min(8) {
-        wait = wait.saturating_mul(2);
-    }
-    wait.min(LOCKOUT_MAX)
-}
-
 const fn local(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
@@ -1226,53 +1137,6 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn ip(last: u8) -> IpAddr {
-        IpAddr::V4(Ipv4Addr::new(203, 0, 113, last))
-    }
-
-    #[test]
-    fn login_lockout_grows_progressively_and_expires() {
-        let mut t = LoginThrottle::default();
-        let start = Instant::now();
-        let a = ip(1);
-        let mut last = start;
-        for i in 0..LOGIN_MAX_FAILURES {
-            assert_eq!(t.check(a, start), None);
-            last = start + Duration::from_secs(i as u64);
-            t.failure(a, last);
-        }
-        // Locked out for LOCKOUT_BASE from the last failure; even a correct sign-in is
-        // refused while it lasts.
-        let at = start + Duration::from_secs(10);
-        assert_eq!(t.check(a, at), Some(last + LOCKOUT_BASE - at));
-        // The next failure doubles the lockout, from that failure's time.
-        t.failure(a, at);
-        let probe = start + Duration::from_secs(11);
-        assert_eq!(t.check(a, probe), Some(at + LOCKOUT_BASE * 2 - probe));
-        // Once the lockout and the window have passed, sign-in works again.
-        let later = start + LOCKOUT_MAX + LOGIN_WINDOW + Duration::from_secs(1);
-        assert_eq!(t.check(a, later), None);
-        t.success(a);
-        assert_eq!(t.check(a, start), None);
-    }
-
-    #[test]
-    fn login_global_lockout_covers_every_address() {
-        let mut t = LoginThrottle::default();
-        let start = Instant::now();
-        for i in 0..LOGIN_GLOBAL_MAX {
-            t.failure(ip(u8::try_from(i + 1).unwrap_or(u8::MAX)), start);
-        }
-        assert_eq!(
-            t.check(ip(200), start + Duration::from_secs(1)),
-            Some(LOCKOUT_BASE.saturating_sub(Duration::from_secs(1)))
-        );
-        assert_eq!(
-            t.check(ip(200), start + LOCKOUT_BASE + Duration::from_secs(1)),
-            None
-        );
-    }
 
     #[test]
     fn secure_cookie_follows_config_not_the_client_header() {

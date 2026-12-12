@@ -13,6 +13,7 @@ pub mod redact;
 pub mod repair;
 pub mod secret;
 pub mod subs;
+pub mod throttle;
 pub mod trace;
 pub mod url;
 pub mod version;
