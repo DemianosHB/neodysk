@@ -953,7 +953,9 @@ impl<'a> Cur<'a> {
         for (i, &b) in bytes.iter().enumerate() {
             value |= u64::from(b) << (8 * i);
         }
-        if extra < 8 {
+        // With 7 or 8 extra bytes the first byte carries no value bits, and the mask shift
+        // below would overflow `u8`.
+        if extra < 7 {
             let high = u64::from(first & (0xff >> (extra + 1)));
             value |= high << (8 * extra);
         }
@@ -964,6 +966,32 @@ impl<'a> Cur<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_decodes_seven_and_eight_extra_byte_forms_without_overflow() {
+        for (b, want) in [
+            (
+                &[0xfd, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06][..],
+                0x01_0605_0403_0201,
+            ),
+            (
+                &[0xfe, 0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab][..],
+                0x00ab_cdef_1234_5678,
+            ),
+            (
+                &[0xff, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08][..],
+                0x0807_0605_0403_0201,
+            ),
+        ] {
+            let mut cur = Cur {
+                b,
+                offset: 0,
+                budget: MAX_INDEX,
+            };
+            assert_eq!(cur.number().ok(), Some(want), "{b:02x?}");
+            assert!(cur.b.is_empty(), "{b:02x?} left bytes unread");
+        }
+    }
 
     fn too_large(parsed: &Result<Header, Error>) -> bool {
         matches!(
