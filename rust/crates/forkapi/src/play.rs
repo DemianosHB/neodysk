@@ -82,7 +82,7 @@ use infinidysk_stream::Report;
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 
 use crate::failover::DirectLink;
-use crate::play_cache::{Coalescer, NzbStore, Pins, StoredNzb};
+use crate::play_cache::{Coalescer, Inspections, NzbStore, Pins, StoredNzb};
 use crate::search::{self, Search};
 use crate::watchtower::Watchtower;
 use crate::{ForkContext, NzbFetchRequest, PlayView, VerdictDto as Verdict};
@@ -107,9 +107,13 @@ const GEOMETRY_REMEASURE: Duration = Duration::from_secs(600);
 pub(crate) fn budget_token(budget: Duration) -> CancellationToken {
     let ct = CancellationToken::new();
     let watcher = ct.clone();
+    // The sleeper ends with the token too, so a request that finishes early (a follower,
+    // a seek) leaves no task sleeping out the whole budget (#664).
     tokio::spawn(async move {
-        tokio::time::sleep(budget).await;
-        watcher.cancel();
+        tokio::select! {
+            () = tokio::time::sleep(budget) => watcher.cancel(),
+            () = watcher.cancelled() => {}
+        }
     });
     ct
 }
@@ -202,6 +206,7 @@ pub struct Play {
     /// The NZBs clicks fetched and verified, kept for the followers, the sidecar
     /// subtitles and the seeks of the same playback (#657).
     nzbs: NzbStore,
+    inspections: Inspections,
     /// What each play token streams, so a seek or reconnect serves the same release
     /// without resolving the click again (#656).
     pins: Pins<Resolved>,
@@ -235,6 +240,7 @@ pub fn build(
         last_seen: Mutex::new(HashMap::new()),
         coalescer: Arc::default(),
         nzbs: NzbStore::default(),
+        inspections: Inspections::default(),
         pins: Pins::new(PIN_IDLE_TTL),
         failover: OnceLock::new(),
         measuring: Mutex::new(HashMap::new()),
@@ -923,10 +929,10 @@ async fn play(
     let Some((nzb_token, sidecar)) = play_file_parts(&file) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let prefix = {
-        let settings = state.view().await;
-        public_path_prefix(&headers, configured_base_url(&settings), &uri)
-    };
+    state.search.sync_settings().await;
+    // One read of the settings for the whole request, passed down (#664).
+    let settings = state.view().await;
+    let prefix = public_path_prefix(&headers, configured_base_url(&settings), &uri);
     let req = DirectReq {
         headers: &headers,
         head: method == Method::HEAD,
@@ -934,7 +940,7 @@ async fn play(
     let nzb_token = nzb_token.to_owned();
     let mut response = match sidecar {
         Some(name) => play_sidecar(&state, &token, &nzb_token, name, &req).await,
-        None => handle(&state, &token, &nzb_token, &prefix, &req).await,
+        None => handle(&state, &token, &nzb_token, &prefix, &settings, &req).await,
     };
     response.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -1088,15 +1094,15 @@ async fn handle(
     token: &str,
     nzb_token: &str,
     prefix: &str,
+    settings: &PlayView,
     req: &DirectReq<'_>,
 ) -> Response {
-    state.search.sync_settings().await;
     if state.search.service.get_profile(token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
     // A token that streams a release already serves it again as it is: a seek must not
     // pick another release because a mark landed between two requests (#656).
-    if let Some(response) = serve_pinned(state, token, nzb_token, req).await {
+    if let Some(response) = serve_pinned(state, token, nzb_token, settings, req).await {
         return response;
     }
     let Some(entry) = state.search.service.cache().get(nzb_token) else {
@@ -1117,21 +1123,20 @@ async fn handle(
     state
         .ctx
         .preflight_cancel_session(&entry.profile_token, &entry.r#type, &entry.id);
-    let settings = state.view().await;
 
-    if let Some(redirect) = try_resolve_existing(state, &entry, &settings, prefix).await {
+    if let Some(redirect) = try_resolve_existing(state, &entry, settings, prefix).await {
         return redirect;
     }
     if let Ok(Some(id)) = state
         .db
         .in_flight_queue(&entry_file_names(&entry), &entry_content_groups(&entry))
         .await
-        && let Some(waited) = wait_for_in_flight(state, id, &entry, &settings, prefix).await
+        && let Some(waited) = wait_for_in_flight(state, id, &entry, settings, prefix).await
     {
         record_wait(state, &entry, id, &waited.file_name);
         return waited.response;
     }
-    resolve_and_commit(state, nzb_token, entry, &settings, prefix, req).await
+    resolve_and_commit(state, nzb_token, entry, settings, prefix, req).await
 }
 
 /// The play content group of the clicked content, when it has one (v1 `ContentGroupKey`).
@@ -1405,6 +1410,7 @@ async fn follower_stream(
         verdict,
         responder_host,
         has_sidecar_subs,
+        doc: None,
     };
     let total_budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
     let deadline = Instant::now() + total_budget;
@@ -1553,6 +1559,9 @@ struct PreVerifyResult {
     verdict: Verdict,
     responder_host: Option<String>,
     has_sidecar_subs: bool,
+    /// The NZB parsed once for the sidecar check, when that ran, so resolving the stream
+    /// does not parse the same bytes again (#664).
+    doc: Option<Arc<nzb::Nzb>>,
 }
 
 /// v1 `ResolveLeaderBodyAsync`.
@@ -1623,6 +1632,7 @@ async fn leader_body(
             verdict: Verdict::Available,
             responder_host: None,
             has_sidecar_subs: false,
+            doc: None,
         };
         // Fork `play.stream-mode = direct`: stream on demand instead of queueing.
         if play.stream_mode() == "direct"
@@ -1659,10 +1669,8 @@ async fn leader_body(
                 "play direct stream: head read failed (503); falling back to the queue path"
             );
         }
-        let (result, reason, new_nzo) = commit(
-            state, nzb_token, &single, entry, settings, prefix, deadline, &total_ct,
-        )
-        .await;
+        let (result, reason, new_nzo) =
+            commit(state, &single, entry, settings, prefix, deadline, &total_ct).await;
         record_attempt(
             state,
             &click_id,
@@ -1881,8 +1889,6 @@ async fn leader_body(
             cgk.as_deref(),
             play.prefer_subtitles,
             mark_stalled,
-            neg_ttl,
-            stall_ttl,
             entry,
             settings,
             prefix,
@@ -2012,24 +2018,17 @@ pub(crate) fn build_fallback_queue(
     // Fork (preferred audio languages): language tier first, then quality (v1 applies
     // resolution then source whenever qualitySort != Off), both stable over the base order.
     if !preferred_audio.is_empty() || quality_sort != QualitySortMode::Off {
-        ordered.sort_by(|a, b| {
-            let rank_of = |c: &Candidate| {
-                if preferred_audio.is_empty() {
-                    0
-                } else {
-                    audio::rank(preferred_audio, c.language.as_deref(), Some(&c.title))
-                }
+        ordered.sort_by_cached_key(|c| {
+            let rank = if preferred_audio.is_empty() {
+                0
+            } else {
+                audio::rank(preferred_audio, c.language.as_deref(), Some(&c.title))
             };
-            rank_of(a).cmp(&rank_of(b)).then_with(|| {
-                if quality_sort == QualitySortMode::Off {
-                    return std::cmp::Ordering::Equal;
-                }
-                let qa = quality::parse(Some(&a.title));
-                let qb = quality::parse(Some(&b.title));
-                qb.resolution
-                    .cmp(&qa.resolution)
-                    .then(qb.source.cmp(&qa.source))
-            })
+            if quality_sort == QualitySortMode::Off {
+                return (rank, std::cmp::Reverse(None));
+            }
+            let q = quality::parse(Some(&c.title));
+            (rank, std::cmp::Reverse(Some((q.resolution, q.source))))
         });
     }
 
@@ -2096,15 +2095,12 @@ async fn run_batch(
     cgk: Option<&str>,
     prefer_subtitles: bool,
     mark_stalled: bool,
-    neg_ttl: Duration,
-    stall_ttl: Duration,
     entry: &Entry,
     settings: &PlayView,
     prefix: &str,
     providers: &str,
     req: &DirectReq<'_>,
 ) -> BatchOutcome {
-    let _ = stall_ttl;
     for c in pool {
         starts_at.insert(c.nzb_url.clone(), Timestamp::now());
     }
@@ -2239,18 +2235,10 @@ async fn run_batch(
                         }
                         (None, reason, None)
                     }
-                    None => {
-                        commit(
-                            state, nzb_token, &best, entry, settings, prefix, deadline, total_ct,
-                        )
-                        .await
-                    }
+                    None => commit(state, &best, entry, settings, prefix, deadline, total_ct).await,
                 }
             } else {
-                commit(
-                    state, nzb_token, &best, entry, settings, prefix, deadline, total_ct,
-                )
-                .await
+                commit(state, &best, entry, settings, prefix, deadline, total_ct).await
             };
             let outcome = if streamed {
                 WatchdogOutcome::Streamed
@@ -2391,7 +2379,6 @@ async fn run_batch(
         "Batch exited without a winner; remaining verifies cancelled",
         cgk,
     );
-    let _ = neg_ttl;
     BatchOutcome::AllFailed
 }
 
@@ -2611,6 +2598,7 @@ async fn pre_verify(
         verdict,
         responder_host: None,
         has_sidecar_subs: false,
+        doc: None,
     };
     // A verdict reached moments ago stands, whatever the mode: the followers of a click,
     // a seek of the same playback and a retry see the release as it was verified, and the
@@ -2620,13 +2608,14 @@ async fn pre_verify(
         && stored.verdict == Verdict::Available
         && stored.verified_at.elapsed() < VERDICT_REUSE
     {
-        let sidecar = detect_sidecar && has_sidecar_subtitles(&stored.bytes);
+        let (sidecar, doc) = sidecar_check(detect_sidecar, &stored.bytes);
         return PreVerifyResult {
             candidate: c.clone(),
             nzb_bytes: Some(stored.bytes),
             verdict: Verdict::Available,
             responder_host: stored.responder_host,
             has_sidecar_subs: sidecar,
+            doc,
         };
     }
     if verify_mode != "body"
@@ -2634,13 +2623,14 @@ async fn pre_verify(
         && hit.verdict == Verdict::Available
         && let Some(bytes) = hit.nzb_bytes.clone()
     {
-        let sidecar = detect_sidecar && has_sidecar_subtitles(&bytes);
+        let (sidecar, doc) = sidecar_check(detect_sidecar, &bytes);
         return PreVerifyResult {
             candidate: c.clone(),
             nzb_bytes: Some(bytes),
             verdict: Verdict::Available,
             responder_host: hit.responder_host,
             has_sidecar_subs: sidecar,
+            doc,
         };
     }
     if ct.is_cancelled() {
@@ -2673,13 +2663,14 @@ async fn pre_verify(
             outcome.responder_host.clone(),
         );
     }
-    let sidecar = detect_sidecar && has_sidecar_subtitles(&bytes);
+    let (sidecar, doc) = sidecar_check(detect_sidecar, &bytes);
     PreVerifyResult {
         candidate: c.clone(),
         nzb_bytes: Some(bytes),
         verdict: outcome.verdict,
         responder_host: outcome.responder_host,
         has_sidecar_subs: sidecar,
+        doc,
     }
 }
 
@@ -2731,16 +2722,25 @@ fn verified_nzb(state: &Play, nzb_url: &str) -> Option<(Verdict, Arc<Vec<u8>>, O
 }
 
 /// v1 `HasSidecarSubtitlesAsync`: any subtitle sidecar file inside the NZB.
-fn has_sidecar_subtitles(nzb_bytes: &[u8]) -> bool {
-    let Ok(xml) = nzb::decompress(nzb_bytes) else {
-        return false;
-    };
-    let Ok(doc) = nzb::parse(&xml) else {
-        return false;
-    };
+fn has_sidecar_subtitles(doc: &nzb::Nzb) -> bool {
     doc.files
         .iter()
         .any(|f| language::is_subtitle_file(Some(f.name())))
+}
+
+/// Parses `nzb_bytes` once for a candidate's pre-verification: whether a subtitle sidecar
+/// is inside (only asked for when `detect` is set) and the parsed NZB, kept for the stream
+/// that may follow (#664).
+fn sidecar_check(detect: bool, nzb_bytes: &[u8]) -> (bool, Option<Arc<nzb::Nzb>>) {
+    if !detect {
+        return (false, None);
+    }
+    let doc = nzb::decompress(nzb_bytes)
+        .ok()
+        .and_then(|xml| nzb::parse(&xml).ok())
+        .map(Arc::new);
+    let sidecar = doc.as_deref().is_some_and(has_sidecar_subtitles);
+    (sidecar, doc)
 }
 
 /// Why the indexer could not deliver a candidate's NZB. None of them says anything about
@@ -2874,10 +2874,8 @@ async fn download_nzb(
 }
 
 /// v1 `CommitAsync`: reuse an existing queue/history item, else enqueue, then poll to completion.
-#[expect(clippy::too_many_arguments, reason = "v1 CommitAsync shape")]
 async fn commit(
     state: &Arc<Play>,
-    nzb_token: &str,
     pv: &PreVerifyResult,
     entry: &Entry,
     settings: &PlayView,
@@ -2885,7 +2883,6 @@ async fn commit(
     deadline: Instant,
     ct: &CancellationToken,
 ) -> (Option<Response>, CommitReason, Option<JobId>) {
-    let _ = nzb_token;
     let c = &pv.candidate;
     let Some(nzb_bytes) = pv.nzb_bytes.clone() else {
         return (None, CommitReason::EnqueueFailed, None);
@@ -3019,6 +3016,9 @@ async fn commit(
 /// First body chunk read before the status line, so an unservable head yields a
 /// retryable 503 instead of a cut-short body (same as the `WebDAV` GET path).
 const FIRST_CHUNK: u64 = 64 * 1024;
+/// Frame size of a play body after the head: the `WebDAV` GET path's 256 KiB, not the
+/// 4 KiB default of `ReaderStream`, so a seek-heavy read is not a syscall per 4 KiB (#661).
+const BODY_CHUNK: usize = 256 * 1024;
 /// Decimal GB in bytes; sizes are decimal per project rules.
 const GB: u64 = 1_000_000_000;
 
@@ -3164,26 +3164,30 @@ async fn resolve_stream(
         );
         return None;
     };
-    let xml = match nzb::decompress(bytes) {
-        Ok(xml) => xml,
-        Err(e) => {
-            debug!(
-                url = %redact::credentials(&pv.candidate.nzb_url),
-                error = %e,
-                "play direct stream: NZB decompress failed; falling back to queue path"
-            );
-            return None;
-        }
-    };
-    let doc = match nzb::parse(&xml) {
-        Ok(doc) => doc,
-        Err(e) => {
-            debug!(
-                url = %redact::credentials(&pv.candidate.nzb_url),
-                error = %e,
-                "play direct stream: NZB parse failed; falling back to queue path"
-            );
-            return None;
+    let doc = if let Some(doc) = &pv.doc {
+        Arc::clone(doc)
+    } else {
+        let xml = match nzb::decompress(bytes) {
+            Ok(xml) => xml,
+            Err(e) => {
+                debug!(
+                    url = %redact::credentials(&pv.candidate.nzb_url),
+                    error = %e,
+                    "play direct stream: NZB decompress failed; falling back to queue path"
+                );
+                return None;
+            }
+        };
+        match nzb::parse(&xml) {
+            Ok(doc) => Arc::new(doc),
+            Err(e) => {
+                debug!(
+                    url = %redact::credentials(&pv.candidate.nzb_url),
+                    error = %e,
+                    "play direct stream: NZB parse failed; falling back to queue path"
+                );
+                return None;
+            }
         }
     };
     let (meta, name) =
@@ -3198,7 +3202,7 @@ async fn resolve_stream(
     // segments: a small sample beside a stored archive member is picked by it, but the
     // member is what plays, and the sample's hash must not key the member's geometry.
     let plain = pick_stream_file(&doc).filter(|file| {
-        matches!(&meta, FileMeta::Nzb(nzb_file)
+        matches!(&*meta, FileMeta::Nzb(nzb_file)
             if nzb_file.segments.items.first().map(|s| s.id.as_str())
                 == file.segments.first().map(|s| s.id.as_str()))
     });
@@ -3243,7 +3247,7 @@ async fn resolve_stream(
     });
     Some(Resolved {
         nzb_url: pv.candidate.nzb_url.clone(),
-        meta: Arc::new(meta),
+        meta,
         name,
         geometry_key,
         size,
@@ -3386,7 +3390,7 @@ async fn serve_resolved(
             // mid-stream swap re-arms the watch on the release the session serves now
             // (#382), and the watch ends with the budget even when the idle reaper is
             // off and the session stays open (#305, #383).
-            failover.watch_session(Arc::clone(state.vfs.sessions()), session.id, item, window);
+            failover.watch_session(Arc::clone(session), item, window);
         }
     }
     // Early returns below serve no body, so no idle guard wraps the session: close it
@@ -3440,7 +3444,9 @@ async fn serve_resolved(
     }
     let stream =
         futures_util::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(first)) })
-            .chain(tokio_util::io::ReaderStream::new(body));
+            .chain(tokio_util::io::ReaderStream::with_capacity(
+                body, BODY_CHUNK,
+            ));
     // The same idle reaping as the `WebDAV` GET path: a player that stops consuming the
     // play stream must not keep the read in the active reads while it holds the connection.
     let idle_secs = u64::from(settings.webdav_idle_timeout_seconds);
@@ -3460,16 +3466,16 @@ async fn serve_pinned(
     state: &Arc<Play>,
     token: &str,
     nzb_token: &str,
+    settings: &PlayView,
     req: &DirectReq<'_>,
 ) -> Option<Response> {
     let pinned = state.pins.get(token, nzb_token)?;
-    let settings = state.view().await;
     // Switching `play.stream-mode` away from `direct` takes effect on a pinned token too.
     if settings.play.stream_mode() != "direct" {
         state.pins.remove(token, nzb_token);
         return None;
     }
-    let response = serve_resolved(state, &pinned, req, &settings, None).await;
+    let response = serve_resolved(state, &pinned, req, settings, None).await;
     match response {
         Some(response) if response.status() != StatusCode::SERVICE_UNAVAILABLE => Some(response),
         _ => {
@@ -3598,7 +3604,7 @@ async fn pick_stream_meta(
     settings: &PlayView,
     deadline: Instant,
     total_ct: &CancellationToken,
-) -> Option<(FileMeta, String)> {
+) -> Option<(Arc<FileMeta>, String)> {
     let plain = pick_stream_file(doc);
     // A small video next to an archive is the packed release's sample, not the release:
     // inspect the archive and let the bigger of the two play.
@@ -3613,13 +3619,22 @@ async fn pick_stream_meta(
             bytes = file.bytes(),
             "play direct stream: streaming plain video file from NZB"
         );
-        return Some((nzb_file_meta(file), name));
+        return Some((Arc::new(nzb_file_meta(file)), name));
     }
     // An inspection that timed out or failed here before found nothing direct-play
     // can stream, and repeat clicks are common (players probing the URL, followers,
     // retries): a recent verdict skips the re-inspection and falls straight back to
     // the queue path (#385). The mark never reads as a dead candidate — the queue
     // path still plays the release.
+    let inspection_key = format!("{}|{}", pv.candidate.nzb_url, settings.stream_compressed);
+    if let Some(known) = state.inspections.get(&inspection_key) {
+        debug!(
+            url = %redact::credentials(&pv.candidate.nzb_url),
+            member = %known.1,
+            "play direct stream: reusing the archive inspection of this release"
+        );
+        return Some((Arc::clone(&known.0), known.1.clone()));
+    }
     let neg_ttl = negative_ttl(settings);
     if state
         .ctx
@@ -3737,6 +3752,7 @@ async fn pick_stream_meta(
         );
         return None;
     };
+    let ttl = Duration::from_secs(u64::from(settings.play.geometry_cache_ttl_seconds()));
     // The plain file that made this inspection worth running still wins when it is the
     // bigger one: the archive held extras, not the release.
     if let Some(file) = plain.filter(|file| file.bytes() >= best.meta.size()) {
@@ -3747,7 +3763,9 @@ async fn pick_stream_meta(
             bytes = file.bytes(),
             "play direct stream: the plain video is the release; streaming it instead of the archive member"
         );
-        return Some((nzb_file_meta(file), name));
+        let meta = Arc::new(nzb_file_meta(file));
+        state.inspections.put(&inspection_key, &meta, &name, ttl);
+        return Some((meta, name));
     }
     debug!(
         url = %redact::credentials(&pv.candidate.nzb_url),
@@ -3755,7 +3773,9 @@ async fn pick_stream_meta(
         bytes = best.meta.size(),
         "play direct stream: streaming stored video member of inspected archive"
     );
-    Some((best.meta.clone(), name))
+    let meta = Arc::new(best.meta.clone());
+    state.inspections.put(&inspection_key, &meta, &name, ttl);
+    Some((meta, name))
 }
 
 /// The content hash of the segments a streamed archive member reads: the ids covering
@@ -4024,7 +4044,7 @@ pub(crate) async fn commit_fallback(
             continue;
         }
         let (_response, reason, new_nzo) =
-            commit(state, "", &pv, entry, settings, "", deadline, ct).await;
+            commit(state, &pv, entry, settings, "", deadline, ct).await;
         if reason == CommitReason::Completed
             && let Some(nzo) = new_nzo
             && let Some(item) = best_video_of_history(state, nzo, Some(entry)).await
@@ -4702,6 +4722,7 @@ mod tests {
             verdict: Verdict::Available,
             responder_host: None,
             has_sidecar_subs: true,
+            doc: None,
         };
         match published_stream(&pv) {
             Published::Stream {

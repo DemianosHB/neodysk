@@ -188,6 +188,25 @@ async fn build_app_with_verifier(
     Arc<PreflightCache>,
     Arc<CandidateNegativeCache>,
 ) {
+    build_app_with_segment_cache(indexer_url, profiles_json, extra_env, nntp, verifier, None).await
+}
+
+/// As [`build_app_with_verifier`], with `segments` as the segment cache of both the
+/// stream and the verifier's geometry measurement (the app shares one).
+async fn build_app_with_segment_cache(
+    indexer_url: &str,
+    profiles_json: &str,
+    extra_env: &[(&str, &str)],
+    nntp: Arc<Client>,
+    verifier: Arc<Client>,
+    segments: Option<Arc<infinidysk_stream::Cache>>,
+) -> (
+    Router,
+    Arc<Play>,
+    Db,
+    Arc<PreflightCache>,
+    Arc<CandidateNegativeCache>,
+) {
     let path = std::env::temp_dir().join(format!("infinidysk-play-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -250,7 +269,10 @@ async fn build_app_with_verifier(
         config: Arc::clone(&config),
         cache: Arc::clone(&preflight_cache),
         sessions: Arc::new(SessionRegistry::new()),
-        verifier: Arc::new(FastVerifier::new(verifier)),
+        verifier: Arc::new(match &segments {
+            Some(cache) => FastVerifier::new(verifier).with_cache(Arc::clone(cache)),
+            None => FastVerifier::new(verifier),
+        }),
         coalescer: Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
         warden: Arc::clone(&warden),
         negative: Arc::clone(&negative),
@@ -258,13 +280,17 @@ async fn build_app_with_verifier(
     });
     fork_ctx_impl.set_preflight(Arc::clone(&preflight));
     let queue = Arc::new(Queue::new(db.clone(), Arc::new(Client::new([]))));
-    let vfs = Arc::new(Vfs::new(
+    let mut vfs = Vfs::new(
         db.clone(),
         nntp,
         Budget::new(1 << 20),
         1 << 20,
         "/mnt/dysk/",
-    ));
+    );
+    if let Some(cache) = segments {
+        vfs = vfs.with_cache(cache);
+    }
+    let vfs = Arc::new(vfs);
     let play = play::build(
         Arc::clone(&fork_ctx),
         search_state,
@@ -1063,6 +1089,116 @@ async fn play_measures_a_fresh_releases_geometry_before_the_first_byte() {
         a.body_commands(),
         ARTICLES + 1,
         "the measurement plus one fetch per segment, no placement sweeps"
+    );
+}
+
+/// The first segment the geometry measurement fetched is the first segment the stream
+/// reads: a release whose copies fit the NZB's layout downloads segment 0 once, not once
+/// to measure and once to play (#663).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_measured_first_segment_is_not_fetched_again_by_the_stream() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    let corpus = Corpus::generate(92, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel10", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let client = loopback_client(&server);
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let segments = Arc::new(infinidysk_stream::Cache::new(true, 64 << 20));
+    let (app, play, _db, _cache, _negative) = build_app_with_segment_cache(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        Arc::clone(&client),
+        client,
+        Some(segments),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt557",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body, data, "the posted bytes play");
+    assert_eq!(
+        server.body_commands(),
+        ARTICLES,
+        "one BODY per segment: the measured first segment is read from memory"
+    );
+}
+
+/// The play body leaves in frames of the `WebDAV` path's size, not `ReaderStream`'s 4 KiB
+/// default: after the head, a frame carries what the reader had ready (#661).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_play_body_is_framed_in_large_chunks() {
+    const ARTICLE: usize = 100_000;
+    const ARTICLES: usize = 8;
+    let corpus = Corpus::generate(93, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel11", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt558",
+        Timestamp::now(),
+    );
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/search/tok/play/{}.mkv", tokens[0]))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let mut body = res.into_body();
+    let (mut total, mut largest_after_head, mut frames) = (0usize, 0usize, 0usize);
+    while let Some(frame) = body.frame().await {
+        if let Ok(data) = frame.unwrap().into_data() {
+            if frames > 0 {
+                largest_after_head = largest_after_head.max(data.len());
+            }
+            total += data.len();
+            frames += 1;
+        }
+    }
+    assert_eq!(total, data.len(), "the whole release plays");
+    assert!(
+        largest_after_head >= 64 * 1024,
+        "frames after the head were at most {largest_after_head} bytes"
     );
 }
 
@@ -2198,6 +2334,83 @@ async fn play_streams_the_packed_member_and_not_the_sample_beside_it() {
         "the release member was streamed, not the sample beside it"
     );
     assert_eq!(r.body, data, "streamed member bytes differ");
+}
+
+/// A second click on a packed release that streams reuses the archive inspection: a seek
+/// on another play token, a HEAD or a failover swap onto it reads no archive header from
+/// the provider again (#662). The loopback server counts every BODY, and a HEAD reads no
+/// bytes of its own, so the second click must issue none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_click_on_a_packed_release_does_not_inspect_it_again() {
+    const ARTICLE: usize = 700;
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(45, 4, ARTICLE).data);
+    let vols = rar5_set("release-name.mkv", &data, 2);
+    let mut articles = Vec::new();
+    let mut files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("insp{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let nzb_url = format!("http://{nzb_addr}/rel.nzb");
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let size = i64::try_from(data.len()).unwrap();
+    let mut tokens = Vec::new();
+    for id in ["tt561", "tt562"] {
+        let group = play.search.service.cache().add_group(
+            vec![candidate("<release-name>", &nzb_url, size)],
+            "movie",
+            "tok",
+            id,
+            Timestamp::now(),
+        );
+        tokens.push(group[0].clone());
+    }
+    let head = |token: &str| {
+        let uri = format!("/api/search/tok/play/{token}.mkv");
+        let app = app.clone();
+        async move { send(&app, "HEAD", &uri, &[]).await }
+    };
+    let first = head(&tokens[0]).await;
+    assert_eq!(first.code, StatusCode::OK, "{}", first.text());
+    let inspected = server.body_commands();
+    assert!(inspected > 0, "the first click inspected the archive");
+    let second = head(&tokens[1]).await;
+    assert_eq!(second.code, StatusCode::OK, "{}", second.text());
+    assert_eq!(
+        second.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &data.len().to_string(),
+        "the same member answers"
+    );
+    assert_eq!(
+        server.body_commands(),
+        inspected,
+        "the second click read no archive header"
+    );
 }
 
 /// A repeat click on an archive release whose inspection found nothing streamable skips

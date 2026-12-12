@@ -770,7 +770,9 @@ pub async fn serve(
         config: Arc::clone(&config),
         cache: Arc::new(crate::preflight::PreflightCache::new()),
         sessions: Arc::new(crate::preflight::SessionRegistry::new()),
-        verifier: Arc::new(crate::preflight::FastVerifier::new(Arc::clone(&client))),
+        verifier: Arc::new(
+            crate::preflight::FastVerifier::new(Arc::clone(&client)).with_cache(Arc::clone(&cache)),
+        ),
         coalescer: Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
         warden: Arc::clone(&warden),
         negative: Arc::new(crate::preflight::CandidateNegativeCache::new()),

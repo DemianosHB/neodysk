@@ -20,6 +20,7 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
   works with the search-time preflight off; it is not the 5-minute fetch cache that serves it.
 - Archive-packed releases get their RAR/7z headers inspected on the fly. The inspection cap is `play.archive_inspect_timeout_seconds` (default 20, clamp 5–600) plus `play.archive_inspect_timeout_seconds_per_gb` (default 2, clamp 0–60) per declared GB, never outliving `play.total_budget_seconds`.
 - An encrypted archive is opened with the same password resolution the queue import uses: the `{{password}}` in the candidate's NZB file name wins, then the NZB's own `<meta type="password">`. A password the inspection validates means the stream starts instead of falling back; with no password anywhere the members stay hidden and the click falls back.
+- A successful inspection is kept in memory per NZB (for `play.geometry-cache-ttl-seconds`, at most 32 releases), so a HEAD, a seek on another play token or a failover swap onto a release already inspected reads no archive header from the provider again.
 - An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate-negative-cache-ttl-minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
 - A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it from the start, under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them.
 
@@ -80,6 +81,7 @@ Two things avoid that:
   running and still lands in the cache. One measurement is shared by every request for the same
   file, and a release whose copies fit the NZB's layout is not measured again for 10 minutes.
   Stored archive members are not pre-measured; they heal as before.
+  The measurement runs as stream work with a blocked reader, ahead of read-ahead and background fetches. The first segment it fetched is kept in the segment cache when it fits the NZB's layout, so the stream reads it from memory and downloads it once.
 - **One sweep at a time.** While the layout is unchecked, one read asks the providers where the
   file is posted and the other reads wait for its answer (at most 3 s) instead of each walking every
   provider. A hit at a non-zero offset, an adopted layout or three unresolved segments end the
@@ -105,6 +107,8 @@ unused, and how long a won race took. A race that wins after seconds did not sav
 stall it was started for; a race that never wins means the article is missing on the other
 providers too, not that the provider was slow. The counters are explained in
 [Metrics and dashboards](Metrics-and-Dashboards) › Read sessions.
+
+The play body is written in 256 KiB frames after the 64 KiB head, the same size the WebDAV GET path uses.
 
 ## Healed geometry
 

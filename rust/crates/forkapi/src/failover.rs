@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use infinidysk_core::ItemId;
 use infinidysk_db::watchdog::WatchdogOutcome;
 use infinidysk_db::{Db, now_ms, repair::Owner};
-use infinidysk_vfs::{Session, Sessions, Vfs};
+use infinidysk_vfs::{Session, Vfs};
 
 use crate::play::{self, Play};
 
@@ -156,10 +156,16 @@ impl Failover {
     /// lifetime when entries are never claimed by [`Failover::track`].
     fn prune_closed(&self, items: &mut HashMap<ItemId, ItemState>) {
         let now = now_ms();
+        let is_stale = |state: &ItemState| {
+            now.saturating_sub(state.last_fault_at) >= CLOSED_STATE_RETENTION_MS
+        };
+        // The open sessions are listed only when an entry is old enough to go: most
+        // fault reports find none (#664).
+        if !items.values().any(is_stale) {
+            return;
+        }
         let open: HashSet<ItemId> = self.vfs.sessions().open().iter().map(|s| s.item).collect();
-        items.retain(|id, state| {
-            open.contains(id) || now.saturating_sub(state.last_fault_at) < CLOSED_STATE_RETENTION_MS
-        });
+        items.retain(|id, state| open.contains(id) || !is_stale(state));
     }
 
     pub fn observe(self: &Arc<Self>, item: ItemId, missing: &[usize], corrupt: &[usize]) {
@@ -224,8 +230,7 @@ impl Failover {
     /// costs one atomic read per poll.
     pub fn watch_session(
         self: &Arc<Self>,
-        sessions: Arc<Sessions>,
-        session_id: u64,
+        session: Arc<Session>,
         stream: ItemId,
         window: Duration,
     ) -> tokio::task::JoinHandle<()> {
@@ -233,9 +238,9 @@ impl Failover {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(POLL_INTERVAL).await;
-                let Some(session) = sessions.open().into_iter().find(|s| s.id == session_id) else {
+                if session.closed_at().is_some() {
                     return;
-                };
+                }
                 if session.waiting().is_some_and(|w| w >= window) {
                     this.stall(stream);
                 }
