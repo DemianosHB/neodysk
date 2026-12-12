@@ -2813,8 +2813,8 @@ mod tests {
     }
 
     /// One streamable file: an 8-byte video in a single article.
-    fn meta() -> FileMeta {
-        FileMeta::Nzb(NzbFile {
+    fn meta() -> Arc<FileMeta> {
+        Arc::new(FileMeta::Nzb(NzbFile {
             segments: Segments {
                 items: vec![Segment {
                     id: "adhoc@loopback".to_owned(),
@@ -2825,7 +2825,7 @@ mod tests {
                 ..Segments::default()
             },
             proof: None,
-        })
+        }))
     }
 
     fn play_origin() -> Origin {

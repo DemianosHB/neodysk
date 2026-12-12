@@ -38,6 +38,17 @@ pub(crate) struct FailoverInbox {
     pub reload: ReloadItem,
 }
 
+/// A release a direct-play failover swaps an open adhoc stream to: its metadata is held in
+/// memory, so the swap needs no item in the database (#660).
+pub(crate) struct AdhocSwap {
+    pub meta: Arc<FileMeta>,
+    pub name: String,
+    pub geometry: Option<(Arc<GeometryCache>, String)>,
+}
+
+/// The adhoc swap targets registered by [`crate::Vfs::adhoc_swap_target`], by their id.
+pub(crate) type AdhocSwaps = Arc<Mutex<std::collections::HashMap<ItemId, AdhocSwap>>>;
+
 /// The existing open options, reused when an item revision changes or the failover
 /// swaps to another release (#61).
 #[derive(Clone)]
@@ -58,6 +69,9 @@ pub(crate) struct Opened {
     pub watch: Option<Arc<Watch>>,
     pub fences: crate::fence::Fences,
     pub failover: Option<watch::Receiver<Option<ItemId>>>,
+    /// The in-memory swap targets a failover may name instead of a database item; only
+    /// adhoc opens set it (#660).
+    pub swaps: Option<AdhocSwaps>,
     /// Bulk work that must never take a permit or lane a player waits for (#473).
     pub bulk: bool,
     /// Also told every zero-filled segment of this read, next to the repair report: a
@@ -238,6 +252,32 @@ impl Opened {
                     let current = Arc::clone(&current);
                     Box::pin(async move {
                         let result = async {
+                            // A direct-play stream swaps to a release held in memory: no
+                            // item in the database, no queue import (#660).
+                            let adhoc = opened.swaps.as_ref().and_then(|swaps| {
+                                swaps
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .remove(&next)
+                            });
+                            if let Some(target) = adhoc {
+                                let item = crate::adhoc_item(next, &target.meta, &target.name);
+                                let version = opened.fences.get(next).version();
+                                let size = target.meta.size();
+                                let mut swapped = (*opened).clone();
+                                swapped.item = item.clone();
+                                swapped.failover = None;
+                                swapped.swaps = None;
+                                swapped.geometry = target.geometry;
+                                let reader = swapped.build(&target.meta, None, Some(&version))?;
+                                *current.lock().unwrap_or_else(PoisonError::into_inner) =
+                                    (next, item);
+                                return Ok(Swap {
+                                    reader,
+                                    version,
+                                    size,
+                                });
+                            }
                             let item = opened
                                 .db
                                 .item(next)

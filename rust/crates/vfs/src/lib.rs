@@ -337,6 +337,8 @@ pub struct Vfs {
     geometry: Arc<GeometryCache>,
     /// Mid-stream release failover (#61): per open item, the inbox a swap target arrives on.
     failovers: Mutex<HashMap<ItemId, watch::Sender<Option<ItemId>>>>,
+    /// Releases a direct-play failover swaps open adhoc streams to, held in memory (#660).
+    swap_targets: live::AdhocSwaps,
     /// Where the tree is mounted for the apps that follow links; link targets start here.
     mount_dir: String,
     sessions: Arc<Sessions>,
@@ -564,6 +566,7 @@ impl Vfs {
             gaps: Arc::default(),
             geometry: Arc::new(GeometryCache::new(DEFAULT_GEOMETRY_TTL)),
             failovers: Mutex::new(HashMap::new()),
+            swap_targets: Arc::default(),
             mount_dir: mount_dir.trim_end_matches('/').to_owned(),
             sessions: Arc::default(),
             metas: metas(META_CACHE_BYTES),
@@ -1558,6 +1561,7 @@ impl Vfs {
                     watch: Some(session.watch()),
                     fences: self.fences.clone(),
                     failover: Some(self.failover_inbox(item.id)),
+                    swaps: None,
                     bulk: false,
                     observer: None,
                 }
@@ -1650,6 +1654,7 @@ impl Vfs {
             watch: Some(session.watch()),
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(failover_id)),
+            swaps: None,
             bulk: true,
             observer: None,
         }
@@ -1684,6 +1689,7 @@ impl Vfs {
             watch: None,
             fences: self.fences.clone(),
             failover: None,
+            swaps: None,
             bulk: false,
             observer: None,
         }
@@ -1731,33 +1737,13 @@ impl Vfs {
     /// measurements back (#358, #360).
     pub fn open_adhoc(
         &self,
-        meta: &FileMeta,
+        meta: &Arc<FileMeta>,
         name: &str,
         origin: Origin,
         geometry_key: Option<&str>,
         observer: Option<Report>,
     ) -> Result<Handle, Error> {
-        let kind = match meta {
-            FileMeta::Nzb(_) => ItemKind::NzbFile,
-            FileMeta::Multipart(_) | FileMeta::Archive(_) | FileMeta::Sliced(_) => {
-                ItemKind::Multipart
-            }
-        };
-        let item = Item {
-            id: ItemId::new(),
-            parent: None,
-            name: name.to_owned(),
-            path: format!("/adhoc/{name}"),
-            kind,
-            size: Some(meta.size()),
-            meta_blob: None,
-            nzb_blob: None,
-            created_at: now_ms(),
-            release_date: None,
-            health_state: HealthState::Unchecked,
-            encrypted: meta.encrypted(),
-            pinned: false,
-        };
+        let item = adhoc_item(ItemId::new(), meta, name);
         let session =
             self.sessions
                 .start_adhoc(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
@@ -1787,11 +1773,69 @@ impl Vfs {
             watch: Some(session.watch()),
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(item_id)),
+            swaps: Some(Arc::clone(&self.swap_targets)),
             bulk: false,
             observer,
         }
-        .reader(&Arc::new(meta.clone()), None, Some(version))?;
+        .reader(meta, None, Some(version))?;
         Ok(Handle::new(reader, Some(session)))
+    }
+
+    /// Registers a release held in memory as the target of a direct-play failover swap and
+    /// returns the id to hand to [`Vfs::failover_to`]: the open adhoc reader swaps to it
+    /// without a database item (#660). The target is dropped when the reader takes it;
+    /// [`Vfs::drop_adhoc_swap_target`] removes one nobody took.
+    #[must_use]
+    pub fn adhoc_swap_target(
+        &self,
+        meta: Arc<FileMeta>,
+        name: &str,
+        geometry_key: Option<&str>,
+    ) -> ItemId {
+        let id = ItemId::new();
+        self.swap_targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                id,
+                live::AdhocSwap {
+                    meta,
+                    name: name.to_owned(),
+                    geometry: geometry_key.map(|key| (Arc::clone(&self.geometry), key.to_owned())),
+                },
+            );
+        id
+    }
+
+    /// Forgets a swap target no reader took.
+    pub fn drop_adhoc_swap_target(&self, id: ItemId) {
+        self.swap_targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+    }
+}
+
+/// The in-memory item an adhoc stream (or a swap target of one) reads.
+pub(crate) fn adhoc_item(id: ItemId, meta: &FileMeta, name: &str) -> Item {
+    let kind = match meta {
+        FileMeta::Nzb(_) => ItemKind::NzbFile,
+        FileMeta::Multipart(_) | FileMeta::Archive(_) | FileMeta::Sliced(_) => ItemKind::Multipart,
+    };
+    Item {
+        id,
+        parent: None,
+        name: name.to_owned(),
+        path: format!("/adhoc/{name}"),
+        kind,
+        size: Some(meta.size()),
+        meta_blob: None,
+        nzb_blob: None,
+        created_at: now_ms(),
+        release_date: None,
+        health_state: HealthState::Unchecked,
+        encrypted: meta.encrypted(),
+        pinned: false,
     }
 }
 
