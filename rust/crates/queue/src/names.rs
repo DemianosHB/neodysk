@@ -192,24 +192,34 @@ pub fn sanitize(component: &str) -> Option<String> {
             c => c,
         })
         .collect();
-    let mut clean = trim(&clean).to_owned();
-    let stem = clean.split('.').next().unwrap_or_default();
+    // Cut first: a long padded name can shorten to a reserved stem (`AUX   …   .txt` → `AUX.txt`).
+    let mut clean = fit(trim(&clean));
+    // Windows ignores trailing spaces in the stem, so `CON   .txt` is `CON` as well.
+    let stem = clean.split('.').next().unwrap_or_default().trim_end();
     if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
-        clean.insert(0, '_');
-    }
-    if clean.len() > MAX_NAME {
-        let ext = clean
-            .rfind('.')
-            .map(|at| &clean[at..])
-            .filter(|ext| ext.len() <= 16)
-            .unwrap_or_default();
-        let mut cut = MAX_NAME - ext.len();
-        while !clean.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        clean = format!("{}{ext}", trim(&clean[..cut]));
+        // The prefix can push the name past the limit again; the new stem starts with `_`
+        // and so can never be reserved.
+        clean = fit(&format!("_{clean}"));
     }
     (!clean.is_empty()).then_some(clean)
+}
+
+/// Shortens `name` to at most [`MAX_NAME`] bytes on a char boundary, keeping an extension of up
+/// to 16 bytes.
+fn fit(name: &str) -> String {
+    if name.len() <= MAX_NAME {
+        return name.to_owned();
+    }
+    let ext = name
+        .rfind('.')
+        .map(|at| &name[at..])
+        .filter(|ext| ext.len() <= 16)
+        .unwrap_or_default();
+    let mut cut = MAX_NAME - ext.len();
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{ext}", trim(&name[..cut]))
 }
 
 /// Windows drops trailing dots and spaces, so names never end in one.
@@ -411,6 +421,19 @@ mod tests {
         let long = sanitize(&format!("a{}.mkv", "é".repeat(200))).unwrap();
         assert!(long.len() <= MAX_NAME && long.ends_with("é.mkv"), "{long}");
         assert_eq!(sanitize(". ."), None);
+
+        // Cutting a long padded name must not expose a reserved stem or exceed MAX_NAME.
+        let pad = " ".repeat(300);
+        for (raw, safe) in [
+            (format!("AUX{pad}.txt"), "_AUX.txt"),
+            (format!("CON{pad}x"), "_CON"),
+            ("CON   .txt".to_owned(), "_CON   .txt"),
+        ] {
+            assert_eq!(sanitize(&raw).as_deref(), Some(safe), "{raw:?}");
+        }
+        let at_limit = sanitize(&format!("CON.{}.txt", "a".repeat(222))).unwrap();
+        assert_eq!(at_limit, format!("_CON.{}.txt", "a".repeat(221)));
+        assert_eq!(at_limit.len(), MAX_NAME);
     }
 
     #[test]
