@@ -146,6 +146,8 @@ pub(crate) struct RcClient {
 impl RcClient {
     pub(crate) fn new(rc: &RcloneRc) -> anyhow::Result<Self> {
         let url = rc.forget_url().context("reading the rclone RC URL")?;
+        #[allow(clippy::disallowed_methods)]
+        // The rclone RC client targets one configured host and refuses redirects (#630).
         let mut http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(ATTEMPT_TIMEOUT);

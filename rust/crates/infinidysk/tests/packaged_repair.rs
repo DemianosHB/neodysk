@@ -1,4 +1,5 @@
 //! Run inside a disposable release image with /dev/fuse and mount permission.
+#![allow(clippy::disallowed_methods)] // Tests talk to loopback servers directly (#630).
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)] // Test setup and behavioral assertions.
 

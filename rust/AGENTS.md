@@ -82,6 +82,7 @@ The maintainer's Rust rules are in the private [`hoivikaj/rust-skills`](https://
 - Release profile: `lto = "fat"`, `codegen-units = 1`, panic **unwind** (never `abort`; the streaming invariants need catchable callback panics).
 - Clippy: `pedantic` baseline minus noisy lints plus selected nursery lints, all set in the root `Cargo.toml`. Prefer fixing over `#[allow]`; any `#[allow]` needs a one-line reason.
 - Edition 2024, toolchain pinned in `rust-toolchain.toml`.
+- Outbound HTTP goes through `infinidysk-http` (`crates/http`): `client()` returns cached clients that follow the proxy setting, `read_bounded` / `read_complete` cap response bodies, and `get_policed` downloads a URL a third party handed us under the `policy` network safety rules (SSRF). `reqwest::Client::new` and `Client::builder` are `disallowed-methods` in `clippy.toml`; a deliberate exception carries `#[allow(clippy::disallowed_methods)]` with a one-line reason. Errors never contain the URL (it can hold an API key).
 - Product version lives in `version.txt` (owned by release-please); crate versions stay `0.0.0`.
 - Mark deliberate corner-cutting with a `ponytail:` comment naming the ceiling and the upgrade path.
   Ponytails are maintained in the collection issue
