@@ -10,12 +10,12 @@ mod body;
 
 use std::fmt::Write as _;
 use std::io::SeekFrom;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -28,6 +28,7 @@ use bytes::Bytes;
 use futures_util::{Stream, TryStreamExt as _, stream};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use infinidysk_core::secret::same;
+use infinidysk_core::throttle::SharedThrottle;
 use infinidysk_core::wait::{age, now_ns};
 use infinidysk_queue::{Queue, Submission, service};
 use infinidysk_vfs::{Delivery, Kind, Node, Origin, Removal, Session, Sessions, Vfs};
@@ -107,6 +108,9 @@ pub struct WebDav {
     /// Seconds a subtitle read waits for its first cue before answering `503`; 0 waits
     /// for as long as the extraction runs.
     pub subtitle_grace_secs: AtomicU64,
+    /// Wrong Basic-auth passwords per client address. Its own instance, so a client with a
+    /// stale password cannot lock the admin out of the web UI. Free while nothing is locked.
+    pub login_throttle: SharedThrottle,
 }
 
 /// A write the read-only share refused; the binary turns it into a notification.
@@ -532,13 +536,40 @@ fn decode_form(value: &str) -> Option<String> {
 }
 
 async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
+    let throttled = matches!(dav.access().auth, Auth::Basic(_));
+    let throttle_ip = || {
+        let peer = peer(request.extensions()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        client_ip(request.headers(), peer, &dav.access().trusted_proxies).unwrap_or(peer)
+    };
+    // A locked-out client is refused before its credentials are looked at, so the answer
+    // does not tell whether a guess was right.
+    if throttled && let Some(wait) = dav.login_throttle.check(throttle_ip, Instant::now()) {
+        tracing::warn!(
+            client = %throttle_ip(), retry_after = wait.as_secs(), surface = "webdav",
+            "webdav login throttled"
+        );
+        return too_many(wait);
+    }
     let Some(clearance) = authorized(&dav.access().auth, request.headers()) else {
+        // A request without credentials is the normal Basic challenge, not a wrong guess.
+        if throttled && request.headers().contains_key(header::AUTHORIZATION) {
+            let ip = throttle_ip();
+            if let Some(wait) = dav.login_throttle.failure(ip, Instant::now()) {
+                tracing::warn!(
+                    client = %ip, retry_after = wait.as_secs(), surface = "webdav",
+                    "webdav client locked out after repeated wrong passwords"
+                );
+            }
+        }
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Basic realm=\"infinidysk\"")],
         )
             .into_response();
     };
+    if throttled {
+        dav.login_throttle.success(throttle_ip);
+    }
     let Some(path) = decode(request.uri().path()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -694,6 +725,15 @@ fn forwarded(headers: &HeaderMap, peer: IpAddr, trusted: &[IpNet]) -> Option<IpA
         }
     }
     client
+}
+
+/// The `429` for a locked-out client; `Retry-After` is the rest of the lockout in seconds.
+fn too_many(wait: Duration) -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, wait.as_secs().max(1).to_string())],
+    )
+        .into_response()
 }
 
 /// The `403` for a mutating request, stating why it was refused.

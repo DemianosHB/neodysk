@@ -14,6 +14,7 @@ Open an issue at [DemianosHB/neodysk/issues](https://github.com/DemianosHB/neody
 ## First-run / access
 
 - **Anyone can create the admin account until one exists.** Create it immediately and only expose port `3000` to trusted networks afterwards. Until then, do not forward the port.
+- A WebDAV client (rclone, a media server) gets `429 Too Many Requests`: it sent wrong passwords repeatedly and is locked out for a while (see `Retry-After`). Fix the password in the client; the lockout ends by itself, and other clients are not affected.
 - Login rate-limited or cookies rejected: the server sets `Secure` cookies from its config — check the reverse-proxy/HTTPS setup if logins fail behind a proxy.
 
 ## Mount / playback
