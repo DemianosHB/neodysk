@@ -1974,7 +1974,13 @@ async fn fetch(
     // where the file is posted; the others wait for its answer instead of each walking
     // every provider (#634). Held until that read's first answer is in.
     let mut sweep = match &hole.gaps {
-        Some(gaps) if !segment.trusted && !strict && segment.expect.is_some() => {
+        // A hedge exists to overtake a slow fetch, which may hold the sweep itself.
+        Some(gaps)
+            if !segment.trusted
+                && !strict
+                && segment.expect.is_some()
+                && !matches!(source, Source::Hedge { .. }) =>
+        {
             gaps.sweep(hole.index).await
         }
         _ => None,

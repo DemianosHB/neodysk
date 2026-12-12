@@ -35,6 +35,10 @@ use tower::Service;
 /// player resumes with megabytes after a pause); only a second miss cuts.
 const MIN_WINDOW_BYTES: u64 = 64 * 1024;
 
+/// The shortest throughput window: a short idle timeout shortens the write-stall
+/// deadline, but a client that keeps writing must still be measured over a minute.
+const MIN_DRIP_WINDOW: Duration = Duration::from_secs(60);
+
 /// Seconds a connection's write may make no progress before it closes; 0 disables.
 /// Shared, so the setting applies without a restart.
 pub type SharedTimeout = Arc<AtomicU64>;
@@ -183,7 +187,7 @@ impl<S> Conn<S> {
             return Poll::Ready(Ok(bytes));
         };
         let now = Instant::now();
-        if now.duration_since(self.window_start) >= timeout {
+        if now.duration_since(self.window_start) >= timeout.max(MIN_DRIP_WINDOW) {
             if self.window_bytes < MIN_WINDOW_BYTES {
                 if self.probation {
                     self.armed = timeout;
@@ -405,6 +409,27 @@ mod tests {
             }
         });
         conn.write_all(&[0; 1024]).await.unwrap();
+        reader.await.unwrap();
+    }
+
+    /// A short idle timeout shortens the stall deadline only: a client that keeps
+    /// reading 8 KB every half second is slow, but never stalled, and is judged over
+    /// the minimum window.
+    #[tokio::test(start_paused = true)]
+    async fn a_short_timeout_does_not_shrink_the_throughput_window() {
+        let (near, mut far) = tokio::io::duplex(64 * 1024);
+        let mut conn = Conn::new(near, shared(1), PEER);
+        let reader = tokio::spawn(async move {
+            let mut buf = vec![0; 8192];
+            let mut read = 0;
+            while read < 8 * 8192 {
+                read += far.read(&mut buf).await.unwrap();
+            }
+        });
+        for _ in 0..8 {
+            conn.write_all(&[0; 8192]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
         reader.await.unwrap();
     }
 

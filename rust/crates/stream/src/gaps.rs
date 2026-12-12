@@ -47,6 +47,15 @@ impl Drop for Sweep<'_> {
     }
 }
 
+/// Whether a file's time to adopt the posted layout is being measured.
+#[derive(Debug, Default)]
+enum Adoption {
+    #[default]
+    Unstarted,
+    Since(Instant),
+    Done,
+}
+
 #[derive(Debug, Default)]
 struct State {
     /// Holes recorded in the file's metadata.
@@ -76,8 +85,8 @@ struct State {
     /// close enough), so reads no longer queue behind each other.
     confirmed: bool,
     /// When the file's first read of an untrusted layout began, until its adoption is
-    /// reported.
-    first_untrusted: Option<Instant>,
+    /// timed; measured once per file.
+    adoption: Adoption,
     /// Damage is capped as health caps a `degraded` file.
     budget: bool,
     in_a_row: Vec<Instant>,
@@ -149,7 +158,9 @@ impl Gaps {
             notified.as_mut().enable();
             let lead = {
                 let mut state = self.lock();
-                state.first_untrusted.get_or_insert(started);
+                if matches!(state.adoption, Adoption::Unstarted) {
+                    state.adoption = Adoption::Since(started);
+                }
                 let settled = state.confirmed
                     || state.uniform.is_some()
                     || !state.posted.is_empty()
@@ -177,7 +188,7 @@ impl Gaps {
         let mut state = self.lock();
         if !state.confirmed {
             state.confirmed = true;
-            state.first_untrusted = None;
+            state.adoption = Adoption::Done;
         }
         drop(state);
         self.swept.notify_waiters();
@@ -187,7 +198,11 @@ impl Gaps {
     pub(crate) fn take_adoption(&self) -> Option<Duration> {
         let (took, cache) = {
             let mut state = self.lock();
-            let took = state.first_untrusted.take()?.elapsed();
+            let Adoption::Since(since) = std::mem::replace(&mut state.adoption, Adoption::Done)
+            else {
+                return None;
+            };
+            let took = since.elapsed();
             (
                 took,
                 state.shared.as_ref().map(|(cache, _)| Arc::clone(cache)),
@@ -443,6 +458,20 @@ pub(crate) mod tests {
         assert!(!gaps.stale());
         gaps.refresh([5].into(), false);
         assert!(!gaps.is_hole(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_files_adoption_is_timed_once() {
+        let gaps = Gaps::default();
+        let lead = gaps.sweep(1).await;
+        assert!(lead.is_some(), "the first read leads the sweep");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        drop(lead);
+        assert_eq!(gaps.take_adoption(), Some(Duration::from_secs(2)));
+        // A later read (a seek that adopts again) neither restarts nor repeats it.
+        drop(gaps.sweep(2).await);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(gaps.take_adoption(), None);
     }
 
     #[tokio::test(start_paused = true)]

@@ -1314,6 +1314,8 @@ impl Play {
                 // token; only a shutdown-sized timeout bounds it.
                 let own = CancellationToken::new();
                 tokio::spawn(async move {
+                    // Ends the verifier's token watcher once the measurement is over.
+                    let _stop = own.clone().drop_guard();
                     if let Some((measured, healed)) = ctx
                         .preflight_measure_geometry(&bytes, SEGMENT_TIMEOUT, &own)
                         .await
@@ -2897,7 +2899,15 @@ async fn stream_direct(
     // geometry a provider quorum measured for those segments before heals this
     // ephemeral adhoc item at once, and the member's own measurement reaches every
     // later stream of the same volumes (#358, #360, #384).
-    let geometry_key = pick_stream_file(&doc)
+    // The file `pick_stream_file` names is the one streamed only when `meta` reads its
+    // segments: a small sample beside a stored archive member is picked by it, but the
+    // member is what plays, and the sample's hash must not key the member's geometry.
+    let plain = pick_stream_file(&doc).filter(|file| {
+        matches!(&meta, FileMeta::Nzb(nzb_file)
+            if nzb_file.segments.items.first().map(|s| s.id.as_str())
+                == file.segments.first().map(|s| s.id.as_str()))
+    });
+    let geometry_key = plain
         .map(nzb::File::content_hash)
         .or_else(|| Some(archive_geometry_key(&meta)));
     let size = meta.size();
@@ -2996,7 +3006,7 @@ async fn stream_direct(
             );
         })
     };
-    if let Some(file) = pick_stream_file(&doc) {
+    if let Some(file) = plain {
         state
             .measure_geometry_before_open(bytes, file.content_hash(), deadline, total_ct)
             .await;
