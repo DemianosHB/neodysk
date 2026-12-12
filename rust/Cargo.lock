@@ -1828,6 +1828,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "infinidysk-http"
+version = "0.0.0"
+dependencies = [
+ "infinidysk-proxy",
+ "reqwest",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "infinidysk-import"
 version = "0.0.0"
 dependencies = [
@@ -1863,6 +1874,7 @@ name = "infinidysk-indexer"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "infinidysk-http",
  "infinidysk-proxy",
  "infinidysk-search",
  "jiff 1.1.0",

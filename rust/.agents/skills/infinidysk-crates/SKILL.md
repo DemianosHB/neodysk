@@ -17,6 +17,7 @@ Dependencies point downward only. Parsers do no I/O. No traits just for mocking.
 | | `par2` | PAR2 parse, verify, repair |
 | L1 | `nntp` | provider pool, circuit breaker, download permits, lifecycle guards |
 | | `db` | sqlx, SQLite + PostgreSQL, per-backend migrations; one runtime SQL string per query (`$N` placeholders, portable SQL; PostgreSQL-only row locks such as `FOR UPDATE` run behind a backend check) |
+| | `http` | the one place that builds outbound HTTP clients (`infinidysk_http`): cached `reqwest::Client`s keyed by TLS mode, explicit proxy and SOCKS5 route, and `read_bounded` (#630) |
 | | `arr` | Arr HTTP client: profiles, system status, SAB download-client discovery, repair calls |
 | | `config` | settings store (`infinidysk_config`): defaults, the database layer and the `INFINIDYSK__…` environment layer, validation, secret masking, and the file/folder modes a write applies (`modes::Modes`). The binary re-exports it as `config`, so its paths did not move (#394) |
 | | `auth` | admin login and SSO (`infinidysk_auth`): password (argon2id) and OIDC sign-in, session cookies, the admin API key, the role gates and `ApiError`. Re-exported as the binary's `auth`/`oidc` (#394) |

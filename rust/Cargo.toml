@@ -91,6 +91,7 @@ infinidysk-db = { path = "crates/db" }
 infinidysk-forkapi = { path = "crates/forkapi" }
 infinidysk-health = { path = "crates/health" }
 infinidysk-import = { path = "crates/import" }
+infinidysk-http = { path = "crates/http" }
 infinidysk-indexer = { path = "crates/indexer" }
 infinidysk-mount = { path = "crates/mount" }
 infinidysk-nntp = { path = "crates/nntp" }
