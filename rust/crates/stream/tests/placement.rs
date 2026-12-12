@@ -10,7 +10,8 @@ use infinidysk_nntp::{
     Client, Downloads, Endpoint, Error, Expect, Pool, PoolConfig, Provider, TlsMode, Workload,
 };
 use infinidysk_stream::{
-    Cache, CacheConfig, DiskConfig, Fault, Gaps, Layout, Report, Segment, SegmentReader,
+    Cache, CacheConfig, DiskConfig, Fault, Gaps, GeometryCache, HealedGeometry, Layout, Report,
+    Segment, SegmentReader,
 };
 use infinidysk_testkit::{Article, LoopbackServer, placed};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -231,6 +232,69 @@ async fn a_provider_quorum_heals_an_untrusted_layout() {
         7,
         "the first provider serves every segment once the layout is healed"
     );
+}
+
+#[tokio::test]
+async fn concurrent_cold_reads_of_an_untrusted_layout_sweep_the_providers_once() {
+    // With a subscriber the adoption's log fields are built, as in production.
+    let _log =
+        tracing::subscriber::set_default(tracing_subscriber::fmt().with_test_writer().finish());
+    let (data, articles) = file(6);
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    let c = LoopbackServer::start(articles).await.unwrap();
+    // One claimed size is 4 bytes too long, so every later guessed offset is wrong.
+    let sizes = [1000, 1004, 1000, 1000, 1000, 1000];
+    let cache = Arc::new(GeometryCache::new(Duration::from_secs(60)));
+    let gaps = Arc::new(Gaps::default());
+    gaps.share_geometry(&cache, "file");
+    // A wide read-ahead window starts every segment's fetch at once.
+    let mut reader = SegmentReader::new(client(&[&a, &b, &c]), layout(&sizes, false, 0..6004), 6)
+        .with_gaps(gaps);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    drop(reader);
+    assert_eq!(bytes, data, "the posted bytes play in order");
+    assert_eq!(
+        (b.body_commands(), c.body_commands()),
+        (1, 1),
+        "one read swept the providers; the rest waited for the adopted layout"
+    );
+    assert_eq!(
+        a.body_commands(),
+        7,
+        "the first provider served every segment"
+    );
+    assert_eq!(cache.stats().adoptions().0, 1, "one adoption was measured");
+}
+
+#[tokio::test]
+async fn a_cached_geometry_needs_no_placement_sweep_at_all() {
+    let (data, articles) = file(6);
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    let c = LoopbackServer::start(articles).await.unwrap();
+    let sizes = [1000, 1004, 1000, 1000, 1000, 1000];
+    // The geometry a quorum measured for this file before, as direct play pre-measures it.
+    let cache = Arc::new(GeometryCache::new(Duration::from_secs(60)));
+    cache.store(
+        "file",
+        HealedGeometry {
+            part_len: 1000,
+            file_size: 6000,
+            segments: 6,
+        },
+    );
+    let gaps = Arc::new(Gaps::default());
+    gaps.share_geometry(&cache, "file");
+    let mut reader = SegmentReader::new(client(&[&a, &b, &c]), layout(&sizes, false, 0..6004), 6)
+        .with_gaps(gaps);
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    drop(reader);
+    assert_eq!(bytes, data);
+    assert_eq!((b.body_commands(), c.body_commands()), (0, 0));
+    assert_eq!(a.body_commands(), 6, "one request per segment, no retries");
 }
 
 #[tokio::test]

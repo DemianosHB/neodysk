@@ -163,6 +163,31 @@ async fn build_app_with_preflight(
     Arc<PreflightCache>,
     Arc<CandidateNegativeCache>,
 ) {
+    build_app_with_verifier(
+        indexer_url,
+        profiles_json,
+        extra_env,
+        nntp,
+        Arc::new(Client::new([])),
+    )
+    .await
+}
+
+/// As [`build_app_with_preflight`], with the preflight verifier reading through
+/// `verifier` (it measures posted geometry before a direct play).
+async fn build_app_with_verifier(
+    indexer_url: &str,
+    profiles_json: &str,
+    extra_env: &[(&str, &str)],
+    nntp: Arc<Client>,
+    verifier: Arc<Client>,
+) -> (
+    Router,
+    Arc<Play>,
+    Db,
+    Arc<PreflightCache>,
+    Arc<CandidateNegativeCache>,
+) {
     let path = std::env::temp_dir().join(format!("infinidysk-play-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -225,7 +250,7 @@ async fn build_app_with_preflight(
         config: Arc::clone(&config),
         cache: Arc::clone(&preflight_cache),
         sessions: Arc::new(SessionRegistry::new()),
-        verifier: Arc::new(FastVerifier::new(Arc::new(Client::new([])))),
+        verifier: Arc::new(FastVerifier::new(verifier)),
         coalescer: Arc::new(infinidysk::nzb_fetch::NzbFetchCoalescer::new()),
         warden: Arc::clone(&warden),
         negative: Arc::clone(&negative),
@@ -937,6 +962,108 @@ async fn play_streams_on_demand_by_default() {
         &format!("bytes 10-19/{}", data.len())
     );
     assert_eq!(r.body, data[10..20].to_vec());
+}
+
+/// A fresh release whose NZB claims the wrong layout is measured before the first byte:
+/// one BODY of its first segment walks the providers, a quorum's placement lands in the
+/// geometry cache, and the stream then fetches every segment once instead of paying a
+/// placement sweep per prefetched segment (#634).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_measures_a_fresh_releases_geometry_before_the_first_byte() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    let corpus = Corpus::generate(91, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel9", "release-name.mkv", &data, ARTICLE);
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    let client = {
+        let providers = [&a, &b].into_iter().zip(0..).map(|(server, priority)| {
+            let endpoint = Endpoint::new(
+                "127.0.0.1",
+                server.addr().port(),
+                TlsMode::Plain,
+                None,
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            let pool = Pool::new(
+                endpoint,
+                PoolConfig {
+                    max_connections: 4,
+                    pipeline_depth: 4,
+                    idle_timeout: Duration::from_secs(5),
+                    min_connections: 0,
+                },
+                Downloads::new(32),
+            )
+            .unwrap();
+            Provider {
+                pool,
+                key: format!("p{priority}"),
+                name: String::new(),
+                priority,
+                backbone: Some(format!("b{priority}")),
+            }
+        });
+        Arc::new(Client::new(providers))
+    };
+    // The NZB claims 4 bytes fewer for the first segment than were posted.
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len()).replacen(
+        "bytes=\"700\"",
+        "bytes=\"696\"",
+        1,
+    );
+    let key = {
+        let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+        doc.files[0].content_hash()
+    };
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db, _cache, _negative) = build_app_with_verifier(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        Arc::clone(&client),
+        client,
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt556",
+        Timestamp::now(),
+    );
+    assert!(play.vfs.geometry().get(&key).is_none());
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    // The response length is the NZB's claim, so it ends 4 bytes short of the posted file.
+    assert_eq!(r.body, data[..r.body.len()], "the posted bytes play");
+    assert!(r.body.len() >= data.len() - 4);
+    assert!(
+        play.vfs.geometry().get(&key).is_some(),
+        "the geometry was measured and cached"
+    );
+    assert_eq!(
+        b.body_commands(),
+        1,
+        "only the measurement walked the second provider"
+    );
+    assert_eq!(
+        a.body_commands(),
+        ARTICLES + 1,
+        "the measurement plus one fetch per segment, no placement sweeps"
+    );
 }
 
 /// A candidate whose lead article is gone at every provider must not open: the bytes a

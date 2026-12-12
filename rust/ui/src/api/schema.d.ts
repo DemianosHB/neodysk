@@ -6176,7 +6176,7 @@ export interface components {
             /**
              * @default {
              *       "download_key": "",
-             *       "idle_timeout_seconds": 60,
+             *       "idle_timeout_seconds": 300,
              *       "password": "",
              *       "read_only_password": "",
              *       "read_only_user": "",

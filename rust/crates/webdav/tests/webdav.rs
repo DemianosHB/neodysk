@@ -176,7 +176,7 @@ async fn setup_published(
         vfs: Arc::clone(&vfs),
         queue: Arc::new(Queue::new(db, client)),
         events: RwLock::new(None),
-        idle_timeout_secs: AtomicU64::new(0),
+        idle_timeout_secs: Arc::new(AtomicU64::new(0)),
         subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
         access: RwLock::new(Access {
             auth: Auth::Basic(infinidysk_webdav::Basic {
@@ -1478,7 +1478,7 @@ async fn altmount_stream_resolves_literal_plus_ampersand_and_embedded_key_collis
         vfs,
         queue: Arc::new(Queue::new(db, client)),
         events: RwLock::new(None),
-        idle_timeout_secs: AtomicU64::new(0),
+        idle_timeout_secs: Arc::new(AtomicU64::new(0)),
         subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
         access: RwLock::new(Access {
             auth: Auth::Disabled,

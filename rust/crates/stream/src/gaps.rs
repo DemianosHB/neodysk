@@ -25,10 +25,35 @@ const LOG_EVERY: Duration = Duration::from_secs(60);
 /// provider quorum measuring the posted geometry heals the layout before that (see
 /// [`Gaps::adopt`]), so this stays the fallback when no quorum forms.
 const PAUSE_AFTER: usize = 3;
+/// The longest a read of an untrusted layout waits for another read's provider sweep to
+/// settle where the file's copies are posted, before it sweeps on its own.
+const SWEEP_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Default)]
 pub struct Gaps {
     state: Mutex<State>,
+    /// Woken when a provider sweep of the untrusted layout ends.
+    swept: tokio::sync::Notify,
+}
+
+/// The one read of a file allowed to check its untrusted layout against the providers
+/// at a time; dropping it lets the waiting reads go on.
+pub(crate) struct Sweep<'a>(&'a Gaps);
+
+impl Drop for Sweep<'_> {
+    fn drop(&mut self) {
+        self.0.lock().sweeping = false;
+        self.0.swept.notify_waiters();
+    }
+}
+
+/// Whether a file's time to adopt the posted layout is being measured.
+#[derive(Debug, Default)]
+enum Adoption {
+    #[default]
+    Unstarted,
+    Since(Instant),
+    Done,
 }
 
 #[derive(Debug, Default)]
@@ -54,6 +79,14 @@ struct State {
     /// How many times a provider quorum adopted posted geometry; readers switch their
     /// coordinates when this changes.
     generation: u64,
+    /// A read is checking the untrusted layout against the providers right now.
+    sweeping: bool,
+    /// A read that carried an untrusted expectation was served: the layout is right (or
+    /// close enough), so reads no longer queue behind each other.
+    confirmed: bool,
+    /// When the file's first read of an untrusted layout began, until its adoption is
+    /// timed; measured once per file.
+    adoption: Adoption,
     /// Damage is capped as health caps a `degraded` file.
     budget: bool,
     in_a_row: Vec<Instant>,
@@ -111,6 +144,77 @@ impl Gaps {
         state.filled.remove(&index);
     }
 
+    /// Lets one read at a time check segment `index`'s untrusted layout against the
+    /// providers (#634): while no quorum has measured where the file is posted, every
+    /// concurrent read would walk all providers and fail with a placement error. A read
+    /// that finds a sweep in flight waits for it, at most [`SWEEP_WAIT`], and returns
+    /// `None` once the layout was adopted, was confirmed right, or the wait ran out; the
+    /// caller then reads as before. `Some` is the lead: hold it for the read.
+    pub(crate) async fn sweep(&self, index: usize) -> Option<Sweep<'_>> {
+        let started = Instant::now();
+        loop {
+            let notified = self.swept.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let lead = {
+                let mut state = self.lock();
+                if matches!(state.adoption, Adoption::Unstarted) {
+                    state.adoption = Adoption::Since(started);
+                }
+                let settled = state.confirmed
+                    || state.uniform.is_some()
+                    || !state.posted.is_empty()
+                    || state.unresolved.len() >= PAUSE_AFTER
+                    || state.unresolved.contains(&index);
+                if settled {
+                    return None;
+                }
+                let lead = !state.sweeping;
+                state.sweeping = true;
+                lead
+            };
+            if lead {
+                return Some(Sweep(self));
+            }
+            let left = SWEEP_WAIT.saturating_sub(started.elapsed());
+            if left.is_zero() || tokio::time::timeout(left, notified).await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    /// A read with an untrusted expectation was served by a provider.
+    pub(crate) fn confirm(&self) {
+        let mut state = self.lock();
+        if !state.confirmed {
+            // Only the sweep coordination ends: a correct prefix says nothing about a
+            // later segment, whose adoption is still timed.
+            state.confirmed = true;
+        }
+        drop(state);
+        self.swept.notify_waiters();
+    }
+
+    /// The time from this file's first untrusted read to its adoption, once.
+    pub(crate) fn take_adoption(&self) -> Option<Duration> {
+        let (took, cache) = {
+            let mut state = self.lock();
+            let Adoption::Since(since) = std::mem::replace(&mut state.adoption, Adoption::Done)
+            else {
+                return None;
+            };
+            let took = since.elapsed();
+            (
+                took,
+                state.shared.as_ref().map(|(cache, _)| Arc::clone(cache)),
+            )
+        };
+        if let Some(cache) = cache {
+            cache.stats().record_adoption(took);
+        }
+        Some(took)
+    }
+
     /// Whether a read of segment `index` still checks where its copy is posted against
     /// the file's untrusted layout.
     pub(crate) fn validates(&self, index: usize) -> bool {
@@ -127,7 +231,14 @@ impl Gaps {
         let before = state.unresolved.len();
         state.unresolved.insert(index);
         state.last_event = Some(Instant::now());
-        before < PAUSE_AFTER && state.unresolved.len() == PAUSE_AFTER
+        let paused = before < PAUSE_AFTER && state.unresolved.len() == PAUSE_AFTER;
+        drop(state);
+        if paused {
+            // The layout is no longer checked: reads waiting on a sweep go on, whether
+            // or not this read held it.
+            self.swept.notify_waiters();
+        }
+        paused
     }
 
     /// Seeds the run's posted geometry from `cache` under `key` and shares this file's
@@ -165,6 +276,9 @@ impl Gaps {
                 cache.store(key, uniform);
             }
         }
+        drop(state);
+        // Reads waiting on a sweep go on, whoever measured: a hedge holds no sweep.
+        self.swept.notify_waiters();
         true
     }
 
@@ -355,6 +469,85 @@ pub(crate) mod tests {
         assert!(!gaps.stale());
         gaps.refresh([5].into(), false);
         assert!(!gaps.is_hole(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_files_adoption_is_timed_once() {
+        let gaps = Gaps::default();
+        let lead = gaps.sweep(1).await;
+        assert!(lead.is_some(), "the first read leads the sweep");
+        tokio::time::advance(Duration::from_secs(2)).await;
+        drop(lead);
+        assert_eq!(gaps.take_adoption(), Some(Duration::from_secs(2)));
+        // A later read (a seek that adopts again) neither restarts nor repeats it.
+        drop(gaps.sweep(2).await);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(gaps.take_adoption(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_correct_prefix_does_not_end_the_adoption_timing() {
+        let gaps = Gaps::default();
+        drop(gaps.sweep(1).await);
+        gaps.confirm();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(gaps.take_adoption(), Some(Duration::from_secs(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_take_turns_and_a_stuck_sweep_is_not_waited_on_forever() {
+        let gaps = Arc::new(Gaps::default());
+        let lead = gaps.sweep(1).await;
+        assert!(lead.is_some());
+        let waiting = {
+            let gaps = Arc::clone(&gaps);
+            tokio::spawn(async move { gaps.sweep(2).await.is_some() })
+        };
+        tokio::task::yield_now().await;
+        drop(lead);
+        assert!(waiting.await.unwrap(), "the next read leads once it ends");
+        // The new lead is held by nobody now; hold one and let a waiter time out.
+        let held = gaps.sweep(3).await;
+        assert!(held.is_some());
+        let started = Instant::now();
+        assert!(gaps.sweep(4).await.is_none());
+        assert_eq!(started.elapsed(), SWEEP_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pausing_the_checks_wakes_the_reads_waiting_on_a_sweep() {
+        let gaps = Arc::new(Gaps::default());
+        let lead = gaps.sweep(1).await;
+        assert!(lead.is_some());
+        let waiting = {
+            let gaps = Arc::clone(&gaps);
+            tokio::spawn(async move { gaps.sweep(9).await.is_none() })
+        };
+        tokio::task::yield_now().await;
+        let started = Instant::now();
+        assert!(!gaps.unresolved(2));
+        assert!(!gaps.unresolved(3));
+        assert!(gaps.unresolved(4), "the third stops the checks");
+        assert!(waiting.await.unwrap(), "the wait ends, settled");
+        assert!(started.elapsed() < SWEEP_WAIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_adoption_wakes_the_reads_waiting_on_a_sweep() {
+        let gaps = Arc::new(Gaps::default());
+        let lead = gaps.sweep(1).await;
+        assert!(lead.is_some());
+        let waiting = {
+            let gaps = Arc::clone(&gaps);
+            tokio::spawn(async move { gaps.sweep(2).await.is_none() })
+        };
+        tokio::task::yield_now().await;
+        let started = Instant::now();
+        // Someone without the sweep (a hedge) measured the layout.
+        assert!(gaps.adopt(1, &placement(2, 6, 1000, 1000, 6000, 2, true), 6));
+        assert!(waiting.await.unwrap(), "the wait ends, settled");
+        assert!(started.elapsed() < SWEEP_WAIT);
+        assert!(gaps.take_adoption().is_some());
     }
 
     #[tokio::test(start_paused = true)]

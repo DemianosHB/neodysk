@@ -92,6 +92,13 @@ const NZB_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const SEGMENT_TIMEOUT: Duration = Duration::from_secs(15);
 /// v1 `PollInterval` while waiting for a queue item.
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// The longest a direct play waits for the posted-geometry measurement of a release
+/// before it streams anyway; the measurement keeps running and still lands in the cache
+/// for later readers (#634).
+const PLAY_GEOMETRY_WAIT: Duration = Duration::from_secs(4);
+/// A release whose measurement ended without a geometry (its copies fit the NZB's
+/// layout, or no provider quorum formed) is not measured again for this long.
+const GEOMETRY_REMEASURE: Duration = Duration::from_secs(600);
 
 /// A token that cancels when `budget` elapses: the same budget-sleeper wiring on the
 /// leader, follower and failover paths, so no watch or wait task spawned for a play
@@ -186,6 +193,10 @@ pub struct Play {
     coalescer: Mutex<HashMap<String, Arc<CoalesceSlot>>>,
     /// Mid-stream failover driver, wired after construction (it holds an `Arc<Play>`).
     failover: OnceLock<Arc<crate::failover::Failover>>,
+    /// Posted-geometry measurements started before direct play, by file content hash:
+    /// when one started, and a flag that turns `true` when it ended. A release is
+    /// measured once per [`GEOMETRY_REMEASURE`], however many requests open it.
+    measuring: Mutex<HashMap<String, (Instant, tokio::sync::watch::Receiver<bool>)>>,
 }
 
 /// Builds the play state around the shared search state.
@@ -210,6 +221,7 @@ pub fn build(
         last_seen: Mutex::new(HashMap::new()),
         coalescer: Mutex::new(HashMap::new()),
         failover: OnceLock::new(),
+        measuring: Mutex::new(HashMap::new()),
     })
 }
 
@@ -1265,6 +1277,70 @@ struct Lease {
 }
 
 impl Play {
+    /// Makes sure the posted geometry of a freshly released file is measured before its
+    /// first segment is read (#634). An untrusted layout makes every prefetched segment
+    /// walk all providers before a quorum adopts the posted layout; one BODY of the first
+    /// segment measures the whole run, so the stream opens healed. Waits at most
+    /// [`PLAY_GEOMETRY_WAIT`] and never past `deadline`; the measurement itself is not
+    /// cancelled by that, and requests for the same file share one.
+    async fn measure_geometry_before_open(
+        &self,
+        nzb_bytes: &[u8],
+        key: String,
+        deadline: Instant,
+        ct: &CancellationToken,
+    ) {
+        let cache = Arc::clone(self.vfs.geometry());
+        if cache.get(&key).is_some() {
+            return;
+        }
+        let mut done = {
+            let mut measuring = self
+                .measuring
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = Instant::now();
+            measuring.retain(|_, (at, _)| now.duration_since(*at) < GEOMETRY_REMEASURE);
+            let running = measuring.get(&key).map(|(_, done)| done.clone());
+            if let Some(done) = running {
+                done
+            } else {
+                let (finished, done) = tokio::sync::watch::channel(false);
+                measuring.insert(key.clone(), (now, done.clone()));
+                drop(measuring);
+                let ctx = Arc::clone(&self.ctx);
+                let bytes = nzb_bytes.to_vec();
+                // The wait below must not cancel the measurement, so it gets its own
+                // token; only a shutdown-sized timeout bounds it.
+                let own = CancellationToken::new();
+                tokio::spawn(async move {
+                    // Ends the verifier's token watcher once the measurement is over.
+                    let _stop = own.clone().drop_guard();
+                    if let Some((measured, healed)) = ctx
+                        .preflight_measure_geometry(&bytes, SEGMENT_TIMEOUT, &own)
+                        .await
+                    {
+                        debug!(
+                            key = measured,
+                            part_len = healed.part_len,
+                            file_size = healed.file_size,
+                            segments = healed.segments,
+                            "play: measured posted geometry before the first read"
+                        );
+                        cache.store(&measured, healed);
+                    }
+                    let _ = finished.send(true);
+                });
+                done
+            }
+        };
+        let wait = PLAY_GEOMETRY_WAIT.min(deadline.saturating_duration_since(Instant::now()));
+        tokio::select! {
+            () = ct.cancelled() => {}
+            _ = tokio::time::timeout(wait, done.wait_for(|finished| *finished)) => {}
+        }
+    }
+
     /// Current settings slice for the play routes.
     pub async fn view(&self) -> PlayView {
         self.ctx.play_view().await
@@ -2823,7 +2899,15 @@ async fn stream_direct(
     // geometry a provider quorum measured for those segments before heals this
     // ephemeral adhoc item at once, and the member's own measurement reaches every
     // later stream of the same volumes (#358, #360, #384).
-    let geometry_key = pick_stream_file(&doc)
+    // The file `pick_stream_file` names is the one streamed only when `meta` reads its
+    // segments: a small sample beside a stored archive member is picked by it, but the
+    // member is what plays, and the sample's hash must not key the member's geometry.
+    let plain = pick_stream_file(&doc).filter(|file| {
+        matches!(&meta, FileMeta::Nzb(nzb_file)
+            if nzb_file.segments.items.first().map(|s| s.id.as_str())
+                == file.segments.first().map(|s| s.id.as_str()))
+    });
+    let geometry_key = plain
         .map(nzb::File::content_hash)
         .or_else(|| Some(archive_geometry_key(&meta)));
     let size = meta.size();
@@ -2922,6 +3006,11 @@ async fn stream_direct(
             );
         })
     };
+    if let Some(file) = plain {
+        state
+            .measure_geometry_before_open(bytes, file.content_hash(), deadline, total_ct)
+            .await;
+    }
     let mut handle = match state.vfs.open_adhoc(
         &meta,
         &name,

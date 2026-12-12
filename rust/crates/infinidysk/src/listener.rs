@@ -6,13 +6,19 @@
 //! Each write therefore has a deadline. A write that makes no progress for the timeout
 //! fails, hyper closes the connection, and dropping the body ends the read. Time spent
 //! waiting on Usenet does not count: nothing is written then. 1.x had the same rule
-//! (`usenet.streaming-write-timeout-seconds`, default 60 s).
+//! (`usenet.streaming-write-timeout-seconds`).
+//!
+//! The timeout is `webdav.idle_timeout_seconds`, shared live with the body idle guard
+//! in the `WebDAV` crate: a change applies to open connections at their next stall.
+//! `0` turns both guards off.
 
 use std::convert::Infallible;
 use std::future::{Future as _, Ready, ready};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -23,22 +29,28 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, Sleep};
 use tower::Service;
 
-/// How long one write may make no progress before the connection closes.
-pub const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// Bytes that must flow per [`WRITE_TIMEOUT`] window, or the connection is cut even
-/// though every write made progress: a client draining a few bytes per minute must
-/// not keep its read.
+/// Bytes that must flow per timeout window, or the connection is cut even though every
+/// write made progress: a client draining a few bytes per minute must not keep its
+/// read. A window that misses it first puts the connection on probation (a paced
+/// player resumes with megabytes after a pause); only a second miss cuts.
 const MIN_WINDOW_BYTES: u64 = 64 * 1024;
 
-/// A TCP listener whose connections close when a write stalls for `timeout`.
+/// The shortest throughput window: a short idle timeout shortens the write-stall
+/// deadline, but a client that keeps writing must still be measured over a minute.
+const MIN_DRIP_WINDOW: Duration = Duration::from_secs(60);
+
+/// Seconds a connection's write may make no progress before it closes; 0 disables.
+/// Shared, so the setting applies without a restart.
+pub type SharedTimeout = Arc<AtomicU64>;
+
+/// A TCP listener whose connections close when a write stalls for the shared timeout.
 pub struct Listener {
     inner: TcpListener,
-    timeout: Duration,
+    timeout: SharedTimeout,
 }
 
 impl Listener {
-    pub const fn new(inner: TcpListener, timeout: Duration) -> Self {
+    pub const fn new(inner: TcpListener, timeout: SharedTimeout) -> Self {
         Self { inner, timeout }
     }
 }
@@ -49,7 +61,7 @@ impl axum::serve::Listener for Listener {
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         let (io, peer) = axum::serve::Listener::accept(&mut self.inner).await;
-        (Conn::new(io, self.timeout, peer), peer)
+        (Conn::new(io, Arc::clone(&self.timeout), peer), peer)
     }
 
     fn local_addr(&self) -> io::Result<Self::Addr> {
@@ -57,10 +69,19 @@ impl axum::serve::Listener for Listener {
     }
 }
 
-/// A connection whose writes fail after `timeout` without progress.
+/// Which rule closed a connection.
+#[derive(Clone, Copy)]
+enum Rule {
+    WriteStall,
+    SlowDrip,
+}
+
+/// A connection whose writes fail after the shared timeout without progress.
 pub struct Conn<S> {
     inner: S,
-    timeout: Duration,
+    timeout: SharedTimeout,
+    /// The timeout in force for the current stall or window, for the log line.
+    armed: Duration,
     peer: SocketAddr,
     /// Boxed on the first stall and reset after, so connections that never stall do not
     /// allocate.
@@ -72,29 +93,45 @@ pub struct Conn<S> {
     window_start: Instant,
     /// Bytes written in the current window.
     window_bytes: u64,
+    /// The previous window stayed below [`MIN_WINDOW_BYTES`]; the next miss cuts.
+    probation: bool,
 }
 
 impl<S> Conn<S> {
-    pub fn new(inner: S, timeout: Duration, peer: SocketAddr) -> Self {
+    pub fn new(inner: S, timeout: SharedTimeout, peer: SocketAddr) -> Self {
         Self {
             inner,
             timeout,
+            armed: Duration::ZERO,
             peer,
             timer: None,
             stalled: false,
             expired: false,
             window_start: Instant::now(),
             window_bytes: 0,
+            probation: false,
+        }
+    }
+
+    /// The timeout now in force; `None` when the guard is off.
+    fn current(&self) -> Option<Duration> {
+        match self.timeout.load(Ordering::Relaxed) {
+            0 => None,
+            secs => Some(Duration::from_secs(secs)),
         }
     }
 
     /// Fails the pending write, warning once per connection.
-    fn cut<T>(&mut self) -> Poll<io::Result<T>> {
+    fn cut<T>(&mut self, rule: Rule) -> Poll<io::Result<T>> {
         if !self.expired {
             self.expired = true;
             tracing::warn!(
                 peer = %self.peer,
-                timeout_s = self.timeout.as_secs(),
+                idle_timeout_s = self.armed.as_secs(),
+                rule = match rule {
+                    Rule::WriteStall => "write_stall",
+                    Rule::SlowDrip => "slow_drip",
+                },
                 reason = "the client stopped reading",
                 "closing a stalled connection"
             );
@@ -106,7 +143,8 @@ impl<S> Conn<S> {
     }
 
     /// Passes `poll` through, failing it once the write it belongs to has stalled for
-    /// `timeout`. Any progress starts a new deadline.
+    /// the timeout. Any progress starts a new deadline. The timeout is read when a stall
+    /// starts, so a changed setting applies at the next stall.
     fn deadline<T>(
         &mut self,
         cx: &mut Context<'_>,
@@ -116,30 +154,48 @@ impl<S> Conn<S> {
             self.stalled = false;
             return poll;
         }
-        let timeout = self.timeout;
-        let timer = self
-            .timer
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
         if !self.stalled {
+            let Some(timeout) = self.current() else {
+                return Poll::Pending;
+            };
             self.stalled = true;
-            timer.as_mut().reset(Instant::now() + timeout);
+            self.armed = timeout;
+            self.timer
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)))
+                .as_mut()
+                .reset(Instant::now() + timeout);
         }
+        let Some(timer) = self.timer.as_mut() else {
+            return Poll::Pending;
+        };
         if timer.as_mut().poll(cx).is_pending() {
             return Poll::Pending;
         }
-        self.cut()
+        self.cut(Rule::WriteStall)
     }
 
-    /// Counts written bytes into a sliding window: below [`MIN_WINDOW_BYTES`] per
-    /// `timeout` the connection is cut even though every write made progress.
+    /// Counts written bytes into a sliding window: a window below [`MIN_WINDOW_BYTES`]
+    /// puts the connection on probation, and a second one cuts it even though every
+    /// write made progress. The first miss is forgiven because a paced player may have
+    /// paused with a full buffer since its window began; it resumes with megabytes.
     fn throughput(&mut self, poll: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
         let Poll::Ready(Ok(bytes)) = poll else {
             return poll;
         };
+        let Some(timeout) = self.current() else {
+            self.probation = false;
+            return Poll::Ready(Ok(bytes));
+        };
         let now = Instant::now();
-        if now.duration_since(self.window_start) >= self.timeout {
+        if now.duration_since(self.window_start) >= timeout.max(MIN_DRIP_WINDOW) {
             if self.window_bytes < MIN_WINDOW_BYTES {
-                return self.cut();
+                if self.probation {
+                    self.armed = timeout;
+                    return self.cut(Rule::SlowDrip);
+                }
+                self.probation = true;
+            } else {
+                self.probation = false;
             }
             self.window_start = now;
             self.window_bytes = 0;
@@ -248,11 +304,16 @@ mod tests {
 
     const PEER: SocketAddr =
         SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 1);
+    const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+
+    fn shared(seconds: u64) -> SharedTimeout {
+        Arc::new(AtomicU64::new(seconds))
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_write_nobody_reads_fails_after_the_timeout() {
         let (near, _far) = tokio::io::duplex(64);
-        let mut conn = Conn::new(near, WRITE_TIMEOUT, PEER);
+        let mut conn = Conn::new(near, shared(60), PEER);
         let started = Instant::now();
         let error = conn.write_all(&[0; 1024]).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -263,7 +324,7 @@ mod tests {
     async fn a_reader_above_the_floor_keeps_the_connection_past_the_timeout() {
         let floor = usize::try_from(MIN_WINDOW_BYTES).unwrap_or(usize::MAX);
         let (near, mut far) = tokio::io::duplex(2 * floor);
-        let mut conn = Conn::new(near, WRITE_TIMEOUT, PEER);
+        let mut conn = Conn::new(near, shared(60), PEER);
         let reader = tokio::spawn(async move {
             let mut buf = vec![0; floor];
             let mut read = 0;
@@ -283,10 +344,10 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_trickle_reader_is_cut_at_the_window_floor() {
+    async fn a_trickle_reader_is_cut_after_two_windows_below_the_floor() {
         // Every write makes progress, but fewer than MIN_WINDOW_BYTES per window flow.
         let (near, mut far) = tokio::io::duplex(64);
-        let mut conn = Conn::new(near, WRITE_TIMEOUT, PEER);
+        let mut conn = Conn::new(near, shared(60), PEER);
         let reader = tokio::spawn(async move {
             let mut buf = [0; 64];
             let mut read = 0;
@@ -299,12 +360,98 @@ mod tests {
         let error = conn.write_all(&[0; 1024]).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(
-            started.elapsed() >= WRITE_TIMEOUT,
-            "cut at the first window boundary, not before: {:?}",
+            started.elapsed() >= WRITE_TIMEOUT * 2,
+            "cut at the second window boundary, not before: {:?}",
             started.elapsed()
         );
         drop(conn);
         reader.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stall_shorter_than_the_timeout_is_not_cut() {
+        let (near, mut far) = tokio::io::duplex(64);
+        let mut conn = Conn::new(near, shared(120), PEER);
+        let reader = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            let mut buf = vec![0; 4096];
+            let mut read = 0;
+            while read < 1024 {
+                read += far.read(&mut buf).await.unwrap();
+            }
+        });
+        conn.write_all(&[0; 1024]).await.unwrap();
+        reader.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_changed_at_runtime_applies_to_the_next_stall() {
+        let (near, _far) = tokio::io::duplex(64);
+        let timeout = shared(60);
+        let mut conn = Conn::new(near, Arc::clone(&timeout), PEER);
+        timeout.store(10, Ordering::Relaxed);
+        let started = Instant::now();
+        let error = conn.write_all(&[0; 1024]).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_disables_the_stall_deadline() {
+        let (near, mut far) = tokio::io::duplex(64);
+        let mut conn = Conn::new(near, shared(0), PEER);
+        let reader = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            let mut buf = vec![0; 4096];
+            let mut read = 0;
+            while read < 1024 {
+                read += far.read(&mut buf).await.unwrap();
+            }
+        });
+        conn.write_all(&[0; 1024]).await.unwrap();
+        reader.await.unwrap();
+    }
+
+    /// A short idle timeout shortens the stall deadline only: a client that keeps
+    /// reading 8 KB every half second is slow, but never stalled, and is judged over
+    /// the minimum window.
+    #[tokio::test(start_paused = true)]
+    async fn a_short_timeout_does_not_shrink_the_throughput_window() {
+        let (near, mut far) = tokio::io::duplex(64 * 1024);
+        let mut conn = Conn::new(near, shared(1), PEER);
+        let reader = tokio::spawn(async move {
+            let mut buf = vec![0; 8192];
+            let mut read = 0;
+            while read < 8 * 8192 {
+                read += far.read(&mut buf).await.unwrap();
+            }
+        });
+        for _ in 0..8 {
+            conn.write_all(&[0; 8192]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        reader.await.unwrap();
+    }
+
+    /// A tiny write opens a window, the player pauses just under the timeout, then reads
+    /// megabytes: the first write after the pause must not be cut.
+    #[tokio::test(start_paused = true)]
+    async fn a_paced_burst_after_a_pause_is_not_cut() {
+        let floor = usize::try_from(MIN_WINDOW_BYTES).unwrap_or(usize::MAX);
+        let (near, mut far) = tokio::io::duplex(4 * floor);
+        let mut conn = Conn::new(near, shared(60), PEER);
+        let reader = tokio::spawn(async move {
+            let mut buf = vec![0; 8 * floor];
+            let mut read = 0;
+            while read < 8 * floor + 16 {
+                read += far.read(&mut buf).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+        });
+        conn.write_all(&[0; 16]).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(61)).await;
+        conn.write_all(&vec![0; 8 * floor]).await.unwrap();
+        reader.await.unwrap();
     }
 
     /// End to end through hyper: a client that sends a GET and never reads loses the
@@ -337,7 +484,7 @@ mod tests {
         );
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = tcp.local_addr().unwrap();
-        let listener = Listener::new(tcp, Duration::from_millis(200));
+        let listener = Listener::new(tcp, shared(1));
         tokio::spawn(async move { axum::serve(listener, WithPeer(app)).await });
 
         let mut client = TcpStream::connect(addr).await.unwrap();
