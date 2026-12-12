@@ -260,6 +260,8 @@ impl Discovered {
 
 impl Sso {
     pub fn new() -> Result<Self, reqwest::Error> {
+        #[allow(clippy::disallowed_methods)]
+        // The sign-in client is built once and must not follow redirects (SSRF) (#630).
         let http = reqwest::Client::builder()
             .user_agent(format!("infinidysk/{}", infinidysk_core::version::VERSION))
             // Following redirects would let a provider send us anywhere (SSRF).

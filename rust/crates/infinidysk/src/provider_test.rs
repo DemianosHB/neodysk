@@ -195,6 +195,8 @@ impl Tests {
             .find(|(key, _)| key == SPEEDS_KEY)
             .and_then(|(_, value)| serde_json::from_str(&value).ok())
             .unwrap_or_default();
+        #[allow(clippy::disallowed_methods)]
+        // The catalog manifest client is built once with https-only and a redirect limit (#630).
         let http = reqwest::Client::builder()
             .user_agent(crate::fetch::USER_AGENT)
             .timeout(Duration::from_secs(30))

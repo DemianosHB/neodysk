@@ -230,6 +230,7 @@ pub struct Discovery {
 }
 
 impl Discovery {
+    #[allow(clippy::disallowed_methods)] // The Arr discovery client is built once, for configured Arr hosts (#630).
     pub fn new(
         config: Arc<RwLock<ConfigStore>>,
         probes: Arc<Probes>,

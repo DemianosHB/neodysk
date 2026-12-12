@@ -59,6 +59,7 @@ async fn read(mut resp: Response, max: u64, early_end_is_eof: bool) -> Result<Ve
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // Tests talk to loopback servers directly.
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
