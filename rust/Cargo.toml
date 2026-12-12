@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "scrap/642/probe"]
+members = ["crates/*"]
 # Patched third-party crates; see vendor/README.md.
 exclude = ["vendor/*"]
 
