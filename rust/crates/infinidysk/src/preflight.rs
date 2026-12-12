@@ -5,6 +5,7 @@
 //! so the play path can skip dead releases. Warden fingerprints feed in via `Warden`.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use infinidysk_core::redact;
-use infinidysk_nntp::{Client, Error as NntpError, Expect, Workload};
+use infinidysk_nntp::{Client, Demand, Error as NntpError, Expect, Progress, Workload};
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred;
@@ -206,10 +207,27 @@ impl FastVerifier {
             link.cancelled().await;
             watcher.cancel();
         });
+        // The play request waits on this fetch before its first byte, so it runs as stream
+        // work with a blocked reader: ahead of other streams' read-ahead and of background
+        // work in the download queue (#386, #487). Nothing reads the progress channel; the
+        // body is not wanted early.
+        let (tx, _unread) = tokio::sync::mpsc::unbounded_channel();
+        let progress = Progress {
+            tx,
+            wanted: Arc::new(AtomicBool::new(false)),
+            demand: Demand::blocking(),
+            watch: None,
+        };
         let work = async {
             match self
                 .client
-                .body_with(&first.id, Workload::Health, None, None, Some(expect))
+                .body_with(
+                    &first.id,
+                    Workload::Stream,
+                    None,
+                    Some(&progress),
+                    Some(expect),
+                )
                 .await
             {
                 // The copy sits where the NZB claims: it is the stream's first segment,
