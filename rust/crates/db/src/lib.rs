@@ -311,6 +311,8 @@ pub struct Db {
     blob_epoch: Arc<AtomicU64>,
     /// See [`Db::repair_epoch`].
     repair_epoch: Arc<AtomicU64>,
+    /// See [`Db::legacy_epoch`].
+    legacy_epoch: Arc<AtomicU64>,
     repair_commits: Arc<RwLock<()>>,
     repair_present: Arc<AtomicBool>,
 }
@@ -1797,6 +1799,7 @@ impl Db {
             announcing: Arc::default(),
             blob_epoch: Arc::default(),
             repair_epoch: Arc::default(),
+            legacy_epoch: Arc::default(),
             repair_commits: Arc::default(),
             repair_present: Arc::new(AtomicBool::new(repair_present)),
         })
@@ -1974,6 +1977,11 @@ impl Db {
         if self.listings_heard() {
             let _ = self.listings.send(make());
         }
+    }
+
+    /// Marks `legacy_paths` as changed after a committed import or item deletion.
+    pub(crate) fn legacy_paths_changed(&self) {
+        self.legacy_epoch.fetch_add(1, Ordering::Release);
     }
 
     /// Announces that `items` appeared, went or changed visibility.
@@ -2989,6 +2997,7 @@ impl Db {
             removed
         });
         if removed > 0 {
+            self.legacy_paths_changed();
             self.listing_changed(|| ListingChange::Tree);
         }
         // A job whose download directory is gone reports as failed.
@@ -3032,6 +3041,7 @@ impl Db {
             }
         });
         if done == Guarded::Applied {
+            self.legacy_paths_changed();
             self.listing_changed(|| ListingChange::Tree);
             // A job whose download directory is gone reports as failed, and the file left
             // the list of its health state.
@@ -3231,6 +3241,10 @@ impl Db {
                 sqlx::query(ISOLATION).execute(&mut *tx).await?;
                 let all: bool = sqlx::query_scalar(LOCK).bind(id.0).fetch_one(&mut *tx).await?;
                 if !all {
+                    // Roll back now: a dropped transaction only rolls back when its
+                    // connection is next used, and until then its row locks make the
+                    // next call's `SKIP LOCKED` see busy rows that nobody holds.
+                    tx.rollback().await?;
                     return Ok(false);
                 }
             }
@@ -3250,11 +3264,13 @@ impl Db {
                 tx.commit().await?;
                 removed
             } else {
+                tx.rollback().await?;
                 0
             };
             removed > 0
         });
         if deleted {
+            self.legacy_paths_changed();
             self.listing_changed(|| ListingChange::Tree);
             self.notify(Change::History);
         }
@@ -3285,6 +3301,7 @@ impl Db {
                 0
             };
             if removed > 0 {
+                self.legacy_paths_changed();
                 self.listing_changed(|| ListingChange::Tree);
             }
             holds.is_none()
@@ -3327,6 +3344,7 @@ impl Db {
             matches
         });
         if deleted {
+            self.legacy_paths_changed();
             self.listing_changed(|| ListingChange::Tree);
             self.notify(Change::History);
         }
@@ -3426,6 +3444,7 @@ impl Db {
             (UnownedDelete::from_code(code), forgot_history)
         });
         if outcome == UnownedDelete::Removed {
+            self.legacy_paths_changed();
             self.listing_changed(|| ListingChange::Tree);
             if forgot_history {
                 self.listing_changed(|| ListingChange::Completed);
@@ -3488,6 +3507,7 @@ impl Db {
             still.is_some()
         });
         if deleted {
+            self.legacy_paths_changed();
             self.listing_changed(|| ListingChange::Tree);
             self.listing_changed(|| ListingChange::Completed);
             self.notify(Change::History);
@@ -3520,6 +3540,7 @@ impl Db {
             removed
         });
         if removed > 0 {
+            self.legacy_paths_changed();
             self.listing_changed(|| ListingChange::Tree);
             self.notify(Change::History);
         }
@@ -3611,6 +3632,10 @@ impl Db {
                     .fetch_one(&mut *tx)
                     .await?;
                 if !all {
+                    // Roll back now: a dropped transaction only rolls back when its
+                    // connection is next used, and until then its row locks make the
+                    // next call's `SKIP LOCKED` see busy rows that nobody holds.
+                    tx.rollback().await?;
                     return Ok(false);
                 }
             }
@@ -3621,6 +3646,7 @@ impl Db {
                 .fetch_optional(&mut *tx)
                 .await?;
             if now.map(unread_root).as_ref() != Some(root) {
+                tx.rollback().await?;
                 return Ok(false);
             }
             let members: Vec<UnreadMemberRow> = sqlx::query_as(UNREAD_MEMBERS)
@@ -3638,6 +3664,7 @@ impl Db {
                 !m.owned && !m.other_history && m.read_ms.is_none_or(|ms| ms <= read_by)
             });
             if !same || !free || members.iter().all(|m| m.is_dir) {
+                tx.rollback().await?;
                 return Ok(false);
             }
             // Pruned history leaves no row, which is normal.
@@ -3647,6 +3674,7 @@ impl Db {
                 .fetch_optional(&mut *tx)
                 .await?;
             if delete_subtree!(self, tx, root.dir.0) == 0 {
+                tx.rollback().await?;
                 return Ok(false);
             }
             if let Some(Some(blob)) = blob {
@@ -3656,6 +3684,7 @@ impl Db {
             true
         });
         if deleted {
+            self.legacy_paths_changed();
             self.listing_changed(|| ListingChange::Tree);
             self.notify(Change::History);
         }
@@ -3738,6 +3767,13 @@ impl Db {
         self.repair_epoch.load(Ordering::Acquire)
     }
 
+    /// Changes after `legacy_paths` rows are imported or items are deleted in this process;
+    /// listing changes that leave `legacy_paths` alone do not move it, so a busy install
+    /// never makes a cache keyed on it start over.
+    pub fn legacy_epoch(&self) -> u64 {
+        self.legacy_epoch.load(Ordering::Acquire)
+    }
+
     /// Keep an observed repair catalog stable, or decline while a writer is pending.
     pub fn repair_observation(&self, epoch: u64) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
         let stable = self.repair_commits.try_read().ok()?;
@@ -3767,6 +3803,37 @@ impl Db {
         remove: &[&str],
     ) -> Result<(), Error> {
         self.config_write(set, remove, true).await
+    }
+
+    /// Reads and updates `key` in `config` inside one write transaction, so two writers
+    /// never overwrite each other's change. Returns `false`, without inserting, when `key`
+    /// is absent or `update` declines to change it.
+    pub async fn update_config_entry(
+        &self,
+        key: &str,
+        update: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<bool, Error> {
+        let read = match self.pool {
+            Pool::Postgres(_) => "SELECT value FROM config WHERE key = $1 FOR UPDATE",
+            Pool::Sqlite(_) => "SELECT value FROM config WHERE key = $1",
+        };
+        on!(self, pool => {
+            let mut tx = pool.begin_with(self.begin_write()).await?;
+            let current: Option<String> = sqlx::query_scalar(read)
+                .bind(key)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let Some(next) = current.as_deref().and_then(update) else {
+                return Ok(false);
+            };
+            sqlx::query("UPDATE config SET value = $2 WHERE key = $1")
+                .bind(key)
+                .bind(&next)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(true)
+        })
     }
 
     async fn config_write(

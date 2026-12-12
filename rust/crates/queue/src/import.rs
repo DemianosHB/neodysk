@@ -577,7 +577,10 @@ async fn plan(
     at.headers = Some(started.elapsed());
 
     job.progress.plan(Step::Par2, rest);
-    let par2 = read_par2(job, nzb, &firsts).await?;
+    let Par2Files {
+        files: par2,
+        limited: par2_limited,
+    } = read_par2(job, nzb, &firsts).await?;
     at.par2 = Some(started.elapsed());
     let inputs: Vec<Input> = nzb
         .files
@@ -599,9 +602,10 @@ async fn plan(
                 // Disagreeing candidates still name the file. A proof binds only when every
                 // candidate carries the same one, and
                 // prefix matching cannot choose between recovery sets.
-                let agreed = others
-                    .iter()
-                    .all(|other| (other.1, &other.2) == (first.1, &first.2));
+                let agreed = !par2_limited
+                    && others
+                        .iter()
+                        .all(|other| (other.1, &other.2) == (first.1, &first.2));
                 let set = first
                     .0
                     .filter(|_| others.iter().all(|other| *other == first));
@@ -1050,13 +1054,16 @@ async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
     found
 }
 
+/// What [`read_par2`] found: each described file with its set and slice size, and whether
+/// a rescan budget hid packets, in which case a match cannot prove it is the only one.
+struct Par2Files {
+    files: Vec<(Option<infinidysk_par2::Id>, u64, infinidysk_par2::File)>,
+    limited: bool,
+}
+
 /// Files described by every PAR2 index file of the release, with their set's slice size;
 /// the smallest recovery volume stands in when no index file describes any.
-async fn read_par2(
-    job: &Job,
-    nzb: &Nzb,
-    firsts: &[Option<Body>],
-) -> Result<Vec<(Option<infinidysk_par2::Id>, u64, infinidysk_par2::File)>, Error> {
+async fn read_par2(job: &Job, nzb: &Nzb, firsts: &[Option<Body>]) -> Result<Par2Files, Error> {
     let mut candidates: Vec<usize> = (0..firsts.len())
         .filter(|&i| {
             firsts[i]
@@ -1072,6 +1079,7 @@ async fn read_par2(
         )
     });
     let mut files: Vec<(Option<infinidysk_par2::Id>, u64, infinidysk_par2::File)> = Vec::new();
+    let mut limited = false;
     let mut seen: HashMap<_, usize> = HashMap::new();
     let (mut articles, mut bytes) = (0, 0);
     let mut skipped = Vec::new();
@@ -1110,6 +1118,9 @@ async fn read_par2(
         }
         bytes += reader.buffered();
         let index = reader.index();
+        // A skipped packet may have described a conflicting file, so what is left over
+        // cannot bind a proof.
+        limited |= index.rescan_limited;
         for f in index.files {
             let key = (index.set_id, f.id);
             if let Some(&at) = seen.get(&key) {
@@ -1150,7 +1161,7 @@ async fn read_par2(
             file.0 = None;
         }
     }
-    Ok(files)
+    Ok(Par2Files { files, limited })
 }
 
 fn proof(

@@ -16,7 +16,8 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
 - Backup/restore (SQLite), scheduled maintenance, Prometheus metrics at `/metrics` (see [Metrics and dashboards](Metrics-and-Dashboards)), read traces, support packs
 - One-time import of a 1.x config/library/history, and of an altmount install
   (metadata tree, NZBs, history, queue, providers, Arr instances and settings) after a
-  read-only survey with `import-report --from altmount <folder>`
+  read-only survey with `import-report --from altmount <folder>`; altmount's symlinks and
+  STRM links keep playing after the import (see [Upgrade from 1.x](Upgrade-from-1x))
 - Outbound notifications to Gotify, ntfy or any webhook (health, repair, watchtower, import events) — Settings → Extras → Notifications
 
 ## Ported by this fork (not planned upstream)

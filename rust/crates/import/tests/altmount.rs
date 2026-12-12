@@ -621,7 +621,11 @@ async fn apply_probes_v1_members_and_marks_patched_files_due_now() {
         .await
         .unwrap();
     assert_eq!(settings.sab_api_key.as_deref(), Some("fixture-api-key"));
-    assert_eq!(settings.strm_key_hashes, [sha256_hex("fixture-api-key")]);
+    // The stored value verifies the URL's `download_key = sha256(api_key)` and is not itself
+    // one, so the config row cannot be replayed as a credential.
+    let download_key = sha256_hex("fixture-api-key");
+    assert_eq!(settings.strm_key_hashes, [sha256_hex(&download_key)]);
+    assert_ne!(settings.strm_key_hashes[0], download_key);
 
     std::fs::remove_dir_all(dir).unwrap();
 }

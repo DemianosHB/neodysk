@@ -7,3 +7,6 @@
 
 # Gzipped assets — preserve their exact binary bytes
 *.gz binary
+
+# Fuzz seed corpora stay byte-exact (CRLF and binary fixtures survive a checkout)
+rust/fuzz/corpus/** binary

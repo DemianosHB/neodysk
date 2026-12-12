@@ -10,10 +10,25 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+arbitrary = { version = "1", features = ["derive"] }
 infinidysk-archive = { path = "../crates/archive" }
 infinidysk-indexer = { path = "../crates/indexer" }
+infinidysk-par2 = { path = "../crates/par2" }
 infinidysk-queue = { path = "../crates/queue" }
+md-5 = "0.11.0"
 simd-yenc = "0.1.0"
+
+[[bin]]
+name = "archive_headers"
+path = "fuzz_targets/archive_headers.rs"
+
+[[bin]]
+name = "par2_scan"
+path = "fuzz_targets/par2_scan.rs"
+
+[[bin]]
+name = "par2_packets"
+path = "fuzz_targets/par2_packets.rs"
 
 [[bin]]
 name = "nzb_parse"

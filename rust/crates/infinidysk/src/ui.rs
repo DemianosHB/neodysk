@@ -2,7 +2,7 @@
 //! unknown paths get `index.html` so client-side routes survive a reload.
 
 use axum::extract::Request;
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
@@ -64,6 +64,26 @@ fn addon_configure_page(path: &str) -> bool {
         .is_some_and(|token| !token.is_empty() && !token.contains('/'))
 }
 
+/// Whether the request comes from a `WebDAV` client rather than a browser: it sends Basic
+/// credentials and does not ask for HTML. Altmount's old mount paths (`/movies/x.mkv`)
+/// share the root with the UI's routes, so such a client must reach `WebDAV` and not
+/// get `index.html` for a path the UI does not own (#620).
+fn webdav_client(headers: &HeaderMap) -> bool {
+    let basic = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.get(..6)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic "))
+        });
+    let html = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.to_ascii_lowercase().contains("text/html"));
+    basic && !html
+}
+
 /// Answers UI requests; passes everything else on.
 pub async fn serve(request: Request, next: Next) -> Response {
     let method = request.method();
@@ -72,7 +92,11 @@ pub async fn serve(request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     let name = path.trim_start_matches('/');
-    let (file, cache) = match Assets::get(name).filter(|_| !name.is_empty()) {
+    let known = Assets::get(name).filter(|_| !name.is_empty());
+    if known.is_none() && path != "/" && webdav_client(request.headers()) {
+        return next.run(request).await;
+    }
+    let (file, cache) = match known {
         // Vite fingerprints everything under `assets/`.
         Some(file) if name.starts_with("assets/") => (file, "public, max-age=31536000, immutable"),
         Some(file) => (file, "no-cache"),
@@ -106,6 +130,48 @@ pub async fn serve(request: Request, next: Next) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    #[test]
+    fn webdav_client_distinguishes_dav_basic_from_browsers() {
+        let mut headers = HeaderMap::new();
+        assert!(!super::webdav_client(&headers), "no credentials: a browser");
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Basic eDp5"),
+        );
+        assert!(
+            super::webdav_client(&headers),
+            "Basic without Accept: a DAV client"
+        );
+        headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+        assert!(super::webdav_client(&headers));
+        headers.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("Text/HTML,application/xhtml+xml"),
+        );
+        assert!(!super::webdav_client(&headers), "a browser asks for HTML");
+        headers.remove(header::ACCEPT);
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("basic eDp5"),
+        );
+        assert!(
+            super::webdav_client(&headers),
+            "the scheme is case-insensitive"
+        );
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer token"),
+        );
+        assert!(!super::webdav_client(&headers));
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bas"));
+        assert!(
+            !super::webdav_client(&headers),
+            "a short value is not Basic"
+        );
+    }
+
     #[test]
     fn backend_prefixes_match_whole_segments() {
         assert!(super::backend("/api"));
