@@ -1204,7 +1204,13 @@ async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
     // guess, no quorum forms on one provider, and the segment is fetched again.
     let mut plain = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), None, None)
+        .open_adhoc(
+            &Arc::new(meta.clone()),
+            "release-name.mkv",
+            origin(),
+            None,
+            None,
+        )
         .unwrap();
     let mut buf = Vec::new();
     plain.read_to_end(&mut buf).await.unwrap();
@@ -1226,7 +1232,13 @@ async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
     );
     let mut healed = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key), None)
+        .open_adhoc(
+            &Arc::new(meta.clone()),
+            "release-name.mkv",
+            origin(),
+            Some(&key),
+            None,
+        )
         .unwrap();
     let mut buf = Vec::new();
     healed.read_to_end(&mut buf).await.unwrap();
@@ -1313,7 +1325,13 @@ async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
     // guess, no quorum forms on one provider, and the segment is fetched again.
     let mut plain = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), None, None)
+        .open_adhoc(
+            &Arc::new(meta.clone()),
+            "release-name.mkv",
+            origin(),
+            None,
+            None,
+        )
         .unwrap();
     let mut buf = Vec::new();
     plain.read_to_end(&mut buf).await.unwrap();
@@ -1338,7 +1356,13 @@ async fn adhoc_archive_member_open_is_prehealed_by_the_geometry_cache() {
     );
     let mut healed = play
         .vfs
-        .open_adhoc(&meta, "release-name.mkv", origin(), Some(&key), None)
+        .open_adhoc(
+            &Arc::new(meta.clone()),
+            "release-name.mkv",
+            origin(),
+            Some(&key),
+            None,
+        )
         .unwrap();
     let mut buf = Vec::new();
     healed.read_to_end(&mut buf).await.unwrap();
@@ -3158,4 +3182,377 @@ async fn play_click_waiting_on_a_finishing_job_records_a_watchdog_row() {
     })
     .await
     .expect("the waiting click left a watchdog row");
+}
+
+/// A loopback HTTP server that answers each path with its own body, and records the request
+/// lines. A path with no route is a 404.
+async fn routed_http_server(
+    routes: Vec<(&'static str, String)>,
+) -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let routes = Arc::new(routes);
+    let t = targets.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (t, routes) = (t.clone(), routes.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let Ok(n) = sock.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf);
+                let target = text.lines().next().unwrap_or("").to_owned();
+                t.lock().unwrap().push(target.clone());
+                let body = routes
+                    .iter()
+                    .find(|(path, _)| target.contains(path))
+                    .map(|(_, body)| body.clone());
+                let resp = match body {
+                    Some(body) => format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\ncontent-type: application/x-nzb\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    None => {
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            .to_owned()
+                    }
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (addr, targets)
+}
+
+/// Distinct clicks with a `Streamed` watchdog row.
+async fn streamed_clicks(db: &Db) -> usize {
+    let streamed = infinidysk_db::watchdog::WatchdogOutcome::Streamed.as_i16();
+    db.watchdog_list(100)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|row| row.result == streamed)
+        .map(|row| row.click_id.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+/// A player probes the head twice, the release is marked, and then it seeks: the seek must
+/// continue the release the token streamed, with its `ETag` and total, not move to the next
+/// candidate. It resolves nothing again (it works with the resolution entry gone and leaves
+/// no new click in the watchdog trail) (#656).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seek_on_a_play_token_serves_the_release_it_streamed() {
+    const ARTICLE: usize = 700;
+    let a = Corpus::generate(81, 6, ARTICLE).data;
+    let b = Corpus::generate(82, 6, ARTICLE).data;
+    let arts_a = post("pa", "release-a.mkv", &a, ARTICLE);
+    let arts_b = post("pb", "release-b.mkv", &b, ARTICLE);
+    let server = LoopbackServer::start(arts_a.iter().chain(&arts_b).cloned())
+        .await
+        .unwrap();
+    let (nzb_addr, _targets) = routed_http_server(vec![
+        (
+            "/a.nzb",
+            nzb_xml("release-a.mkv yEnc", &arts_a, ARTICLE, a.len()),
+        ),
+        (
+            "/b.nzb",
+            nzb_xml("release-b.mkv yEnc", &arts_b, ARTICLE, b.len()),
+        ),
+    ])
+    .await;
+    let (app, play, db, _cache, negative) = build_app_with_preflight(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let url_a = format!("http://{nzb_addr}/a.nzb");
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate("<release-a>", &url_a, i64::try_from(a.len()).unwrap()),
+            candidate(
+                "<release-b>",
+                &format!("http://{nzb_addr}/b.nzb"),
+                i64::try_from(b.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt581",
+        Timestamp::now(),
+    );
+    let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+
+    let first = send(&app, "GET", &uri, &[("range", "bytes=0-")]).await;
+    assert_eq!(first.code, StatusCode::PARTIAL_CONTENT, "{}", first.text());
+    let etag = first.headers.get(header::ETAG).unwrap().clone();
+    assert_eq!(first.body, a, "the first click streams the primary release");
+    assert_eq!(streamed_clicks(&db).await, 1);
+
+    // The marks a later request would read: another stream stalled on the release, and the
+    // player gave up on its head twice. The resolution entry is gone as well.
+    negative.mark_stalled(&url_a);
+    negative.note_abandoned(&url_a, 1);
+    play.search.service.cache().purge_expired(
+        jiff::Span::new().hours(1),
+        Timestamp::now() + jiff::Span::new().hours(48),
+    );
+
+    let seek = send(&app, "GET", &uri, &[("range", "bytes=700-1399")]).await;
+    assert_eq!(seek.code, StatusCode::PARTIAL_CONTENT, "{}", seek.text());
+    assert_eq!(seek.headers.get(header::ETAG).unwrap(), &etag);
+    assert_eq!(
+        seek.headers.get(header::CONTENT_RANGE).unwrap(),
+        &format!("bytes 700-1399/{}", a.len())
+    );
+    assert_eq!(seek.body, a[700..1400].to_vec(), "the seek read release A");
+
+    let head = send(&app, "HEAD", &uri, &[]).await;
+    assert_eq!(head.code, StatusCode::OK);
+    assert_eq!(head.headers.get(header::ETAG).unwrap(), &etag);
+    assert_eq!(
+        head.headers.get(header::CONTENT_LENGTH).unwrap(),
+        &a.len().to_string()
+    );
+
+    // A seek is not a click: the trail still holds the one the playback started with.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(streamed_clicks(&db).await, 1);
+}
+
+/// Two requests that open a new token together run one pre-verify and one NZB fetch: the
+/// follower is served from what the leader verified (#657, #659).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_requests_on_a_new_token_verify_and_fetch_once() {
+    const ARTICLE: usize = 700;
+    let data = Corpus::generate(84, 8, ARTICLE).data;
+    let articles = post("pd", "release-d.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-d.mkv yEnc", &articles, ARTICLE, data.len());
+    let mut stats = Vec::new();
+    for parallel in [false, true] {
+        let verifier = LoopbackServer::start(articles.clone()).await.unwrap();
+        let (nzb_addr, targets) = http_server(200, Box::leak(xml.clone().into_boxed_str())).await;
+        let (app, play, _db, _cache, _negative) = build_app_with_verifier(
+            &format!("http://{nzb_addr}/api"),
+            PROFILES,
+            &[
+                ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+                ("INFINIDYSK__PLAY__VERIFY_MODE", "stat"),
+            ],
+            loopback_client(&server),
+            loopback_client(&verifier),
+        )
+        .await;
+        let tokens = play.search.service.cache().add_group(
+            vec![candidate(
+                "<release-d>",
+                &format!("http://{nzb_addr}/d.nzb"),
+                i64::try_from(data.len()).unwrap(),
+            )],
+            "movie",
+            "tok",
+            "tt583",
+            Timestamp::now(),
+        );
+        let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+        if parallel {
+            let app2 = app.clone();
+            let (r1, r2) =
+                tokio::join!(send(&app, "GET", &uri, &[]), send(&app2, "GET", &uri, &[]));
+            assert_eq!((r1.code, r2.code), (StatusCode::OK, StatusCode::OK));
+            assert_eq!((&r1.body, &r2.body), (&data, &data));
+        } else {
+            let r = send(&app, "GET", &uri, &[]).await;
+            assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+        }
+        assert_eq!(targets.lock().unwrap().len(), 1, "one NZB fetch");
+        stats.push(verifier.stat_commands());
+    }
+    assert!(stats[0] > 0, "the verifier probed the release");
+    assert_eq!(
+        stats[0], stats[1],
+        "the follower reused the leader's verification instead of probing again"
+    );
+}
+
+/// A streamed release's sidecar subtitle is served with the search-time preflight off: the
+/// click that streamed the release kept its NZB for it (#657).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_release_s_sidecar_is_served_with_preflight_off() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(85, 4, ARTICLE);
+    let mkv_articles = post("pe", "episode.mkv", &corpus.data, ARTICLE);
+    let srt: &[u8] = b"1\n00:00:01,000 --> 00:00:02,000\nKept\n";
+    let srt_articles = post("pf", "episode.en.srt", srt, ARTICLE);
+    let server = LoopbackServer::start(mkv_articles.iter().chain(&srt_articles).cloned())
+        .await
+        .unwrap();
+    let xml = nzb_xml_multi(&[
+        (
+            "episode.mkv yEnc",
+            &mkv_articles,
+            ARTICLE,
+            corpus.data.len(),
+        ),
+        ("episode.en.srt yEnc", &srt_articles, ARTICLE, srt.len()),
+    ]);
+    let (nzb_addr, _targets) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__PREFLIGHT__MODE", "off"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-e>",
+            &format!("http://{nzb_addr}/e.nzb"),
+            i64::try_from(corpus.data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt584",
+        Timestamp::now(),
+    );
+    let played = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(played.code, StatusCode::OK, "{}", played.text());
+
+    let sidecar = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}/episode.en.srt", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(sidecar.code, StatusCode::OK, "{}", sidecar.text());
+    assert_eq!(sidecar.body, srt);
+}
+
+/// An indexer that refuses the NZB says nothing about the release: the candidate stays out of
+/// the failed cache and out of Warden (#658).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_indexer_failure_does_not_mark_the_release_dead() {
+    let (nzb_addr, _targets) = http_server(429, "").await;
+    let (app, play, _db, _cache, negative) = build_app_with_preflight(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    let mut release = candidate(
+        "<release-f>",
+        &format!("http://{nzb_addr}/f.nzb"),
+        1_000_000,
+    );
+    release.poster = Some("poster@example".to_owned());
+    release.usenet_date = Some("2026-01-02T03:04:05Z".parse().unwrap());
+    let fingerprint = infinidysk_profiles::preferred::warden_fingerprint(
+        release.size,
+        release.poster.as_deref(),
+        release.usenet_date,
+    );
+    assert!(fingerprint.is_some());
+    let url = release.nzb_url.clone();
+    let tokens = play.search.service.cache().add_group(
+        vec![release],
+        "movie",
+        "tok",
+        "tt585",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!negative.is_failed(&url, Duration::from_hours(24)));
+    let warden = infinidysk_forkapi::ForkContext::warden(play.ctx.as_ref()).unwrap();
+    assert!(!warden.is_dead_anywhere(fingerprint.as_deref()).await);
+}
+
+/// A batch cancelled while the NZB is downloading records nothing as dead (#658).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancellation_during_the_nzb_download_marks_nothing() {
+    // An indexer that accepts the request and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nzb_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = listener.accept().await {
+            held.push(sock);
+        }
+    });
+    let (app, play, _db, _cache, negative) = build_app_with_preflight(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "3"),
+        ],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    let mut release = candidate(
+        "<release-g>",
+        &format!("http://{nzb_addr}/g.nzb"),
+        2_000_000,
+    );
+    release.poster = Some("poster@example".to_owned());
+    release.usenet_date = Some("2026-01-03T03:04:05Z".parse().unwrap());
+    let fingerprint = infinidysk_profiles::preferred::warden_fingerprint(
+        release.size,
+        release.poster.as_deref(),
+        release.usenet_date,
+    );
+    let url = release.nzb_url.clone();
+    let tokens = play.search.service.cache().add_group(
+        vec![release],
+        "movie",
+        "tok",
+        "tt586",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!negative.is_failed(&url, Duration::from_hours(24)));
+    let warden = infinidysk_forkapi::ForkContext::warden(play.ctx.as_ref()).unwrap();
+    assert!(!warden.is_dead_anywhere(fingerprint.as_deref()).await);
 }

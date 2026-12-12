@@ -30,6 +30,7 @@ use infinidysk_stream::HealedGeometry;
 pub mod failover;
 pub mod healthcheck;
 pub mod play;
+mod play_cache;
 pub mod prowlarr_sync;
 pub mod sab;
 pub mod search;

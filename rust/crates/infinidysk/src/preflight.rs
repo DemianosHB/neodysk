@@ -95,10 +95,15 @@ impl FastVerifier {
                 responder_host: None,
             };
         }
-        let mut results = Vec::with_capacity(samples.len());
-        for id in &samples {
-            results.push(self.check_segment(id, mode, segment_timeout, ct).await);
-        }
+        // The samples are checked side by side: one slow or missing article no longer
+        // delays the others, and a verification takes about one probe instead of one per
+        // sample. The count is at most `play.verify-sample-count`, which is clamped to 10.
+        let results = futures_util::future::join_all(
+            samples
+                .iter()
+                .map(|id| self.check_segment(id, mode, segment_timeout, ct)),
+        )
+        .await;
         if ct.is_cancelled() {
             return VerifyOutcome {
                 verdict: Verdict::Timeout,

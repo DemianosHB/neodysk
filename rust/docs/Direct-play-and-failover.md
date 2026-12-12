@@ -8,18 +8,37 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
   (`206` with an exact `Content-Range`, and `416` past the end). The URL ends in the container the
   release's NZB names, so a player that sniffs by extension picks the right demuxer. A `HEAD` probe is
   answered from the NZB alone: no read is opened, no stall watch is armed and no segment is fetched.
-- **Stall failover:** a stalled read swaps the running stream to the next candidate of the content group mid-stream; a swapped-to release that stalls too fails over again — one hop per stall, for as long as the stream runs. `play.total_budget_seconds` (default 30) bounds the click's resolution work, not the watch: a stream that plays for an hour is watched for an hour.
+- **Stall failover:** a stalled read swaps the running stream to the next candidate of the content group mid-stream; a swapped-to release that stalls too fails over again — one hop per stall, for as long as the stream runs. The swap of a direct stream is itself direct: the next candidate is verified and its file is handed to the open reader from memory, so nothing is queued, imported or listed in the history, and the swap waits for a verification, not for an import (#660). `play.total_budget_seconds` (default 30) bounds the click's resolution work, not the watch: a stream that plays for an hour is watched for an hour.
 - The video inside a release is chosen the way the library chooses it: a sample next to the
   episode does not become the stream, and when an NZB holds both a small video and the packed
   release, the archive's member plays when it is the bigger one.
 - A head of filler is not a stream: when the release's first segment is zero-filled at every provider, the play URL answers a retryable `503` with `Retry-After` instead of handing the player a poisoned container header, and the batch fires the next verified candidate — including the ones the hedge had not reached yet.
 - A streamed release's **sidecar subtitles** are listed by the addon's `subtitles` resource: read from the
   NZB the click verified and served through the play route itself (`…/play/{nzbToken}/<name>.srt`), so a
-  release no player has downloaded yet still offers the languages it carries.
+  release no player has downloaded yet still offers the languages it carries. The click keeps that NZB
+  in memory for as long as the play token lives (`play.resolution-cache-ttl-hours`, default 168), so this
+  works with the search-time preflight off; it is not the 5-minute fetch cache that serves it.
 - Archive-packed releases get their RAR/7z headers inspected on the fly. The inspection cap is `play.archive_inspect_timeout_seconds` (default 20, clamp 5–600) plus `play.archive_inspect_timeout_seconds_per_gb` (default 2, clamp 0–60) per declared GB, never outliving `play.total_budget_seconds`.
 - An encrypted archive is opened with the same password resolution the queue import uses: the `{{password}}` in the candidate's NZB file name wins, then the NZB's own `<meta type="password">`. A password the inspection validates means the stream starts instead of falling back; with no password anywhere the members stay hidden and the click falls back.
 - An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate-negative-cache-ttl-minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
 - A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it from the start, under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them.
+
+## A play token keeps its release
+
+Every request on a play URL used to resolve the click again, so a seek could land on another release than the one that was playing: a mark set between two requests (a stall of another stream, the abandonment below, an expired NZB) moved the next `Range` request to the next candidate, with another length and another `ETag` (#656).
+
+Now the first served response pins the token to what it streams: the release, its file, its length and its validators. For the playback — until the token is unused for four hours — every later request on the token (a seek, a reconnect, a `HEAD`) is answered from that pin:
+
+- It goes straight to range parsing and the open. It resolves no candidate, reads no mark, runs no batch and parses no NZB, so a seek costs no database query and no indexer request.
+- It is not a new click. The watchdog trail keeps the one click the playback started with; a seek adds no row. `infinidysk_play_direct_total` still counts every request.
+- A mid-stream failover swap moves the pin to the release the stream swapped to, so the next seek serves what the player is reading now, under that release's `ETag`.
+- A pinned release that proves unservable (the first read fails) drops its pin, and the token resolves the click again.
+
+## A fetch that fails is not a dead release
+
+Only an answer from your providers ("the article is missing everywhere") may mark a release dead, in the failed-candidate cache and in Warden (#658). A candidate whose NZB the indexer did not deliver — the download limit is used up, the rate-limit wait or the download was cancelled, a timeout, a `5xx`, a transport error — is skipped for that click only and marked nowhere; the server logs one warning with a `reason`. A head read that failed once (a provider hanging on the first segment) is skipped for that click only as well; a first segment of filler at every provider keeps the failed mark.
+
+Several things also run once per playback instead of once per request (#657): the NZB a click fetched is kept for the token's lifetime, so a player's second connection is served from what the first one verified, a seek long after the 5-minute fetch cache needs no second indexer download, and a verification younger than 10 minutes is not repeated — in `play.verify_mode=body` too. The verification samples are checked side by side. Two requests that open a new token together run one resolution: one of them leads, the other follows its result.
 
 ## A release the player gives up on is skipped on the next click
 
@@ -105,7 +124,8 @@ A direct-play stream is not a library file. It is opened as an **adhoc** read: a
 exists only for this one stream, keyed by the segments it reads, and never imported. So:
 
 - `GET /api/v1/files`, the queue, the history and the `WebDAV` tree list imported content only.
-  Nothing from direct play appears there, and no Arr or file-manager client sees it.
+  Nothing from direct play appears there, and no Arr or file-manager client sees it — a mid-stream
+  failover swap of a direct stream included.
 - Health checks cover the library, so an adhoc stream has no health state and no repair. It is
   read once, straight from your providers.
 - What the stream did is visible instead in `GET /api/v1/health/summary`, in its `adhoc`
