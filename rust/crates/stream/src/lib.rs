@@ -2075,17 +2075,10 @@ async fn fetch(
                 Error::Placement(placement) => {
                     // A quorum measured the posted geometry: expect this segment
                     // where it is posted, so the first provider's copy fits at once.
-                    let adopted = hole
-                        .gaps
-                        .as_ref()
-                        .is_some_and(|gaps| gaps.adopt(hole.index, placement, hole.segments));
+                    let adopted = adopt(hole, placement);
                     // The sweep is over either way: the waiting reads go on.
                     drop(sweep.take());
                     if adopted {
-                        if let Some(took) = hole.gaps.as_ref().and_then(|gaps| gaps.take_adoption())
-                        {
-                            log_adoption(hole.item.as_deref(), took, placement.providers);
-                        }
                         size = usize::try_from(posted_size(hole)).unwrap_or(usize::MAX);
                         if let Some(suppressed) = hole.gaps.as_ref().and_then(|gaps| gaps.log()) {
                             tracing::warn!(
@@ -2121,43 +2114,40 @@ async fn fetch(
         // A wrong-size cache entry must not stand in for a provider's copy of a repair.
         // It is asked again as the copy was found: a copy that fit nowhere, without
         // the layout's guess.
-        let body =
-            match body {
-                Ok((data, explained)) if cached && data.len() != size => {
-                    let expect = expect.filter(|_| !explained);
-                    match client
-                        .provider_body_with(id, workload, probe, None, expect)
-                        .await
-                    {
-                        // As above: no copy fits an untrusted guess, so play one as posted.
-                        Err(Error::Placement(placement)) if !segment.trusted => {
-                            if hole.gaps.as_ref().is_some_and(|gaps| {
-                                gaps.adopt(hole.index, &placement, hole.segments)
-                            }) {
-                                size = usize::try_from(posted_size(hole)).unwrap_or(usize::MAX);
-                                let healed = hole
-                                    .gaps
-                                    .as_ref()
-                                    .and_then(|gaps| gaps.posted_expect(hole.index));
-                                client
-                                    .provider_body_with(id, workload, probe, None, healed)
-                                    .await
-                                    .map(|body| (body.data, false))
-                                    .map_err(Arc::new)
-                            } else {
-                                unresolved(segment, hole, expect, &placement);
-                                client
-                                    .provider_body_with(id, workload, probe, None, None)
-                                    .await
-                                    .map(|body| (body.data, true))
-                                    .map_err(Arc::new)
-                            }
+        let body = match body {
+            Ok((data, explained)) if cached && data.len() != size => {
+                let expect = expect.filter(|_| !explained);
+                match client
+                    .provider_body_with(id, workload, probe, None, expect)
+                    .await
+                {
+                    // As above: no copy fits an untrusted guess, so play one as posted.
+                    Err(Error::Placement(placement)) if !segment.trusted => {
+                        if adopt(hole, &placement) {
+                            size = usize::try_from(posted_size(hole)).unwrap_or(usize::MAX);
+                            let healed = hole
+                                .gaps
+                                .as_ref()
+                                .and_then(|gaps| gaps.posted_expect(hole.index));
+                            client
+                                .provider_body_with(id, workload, probe, None, healed)
+                                .await
+                                .map(|body| (body.data, false))
+                                .map_err(Arc::new)
+                        } else {
+                            unresolved(segment, hole, expect, &placement);
+                            client
+                                .provider_body_with(id, workload, probe, None, None)
+                                .await
+                                .map(|body| (body.data, true))
+                                .map_err(Arc::new)
                         }
-                        body => body.map(|body| (body.data, explained)).map_err(Arc::new),
                     }
+                    body => body.map(|body| (body.data, explained)).map_err(Arc::new),
                 }
-                body => body,
-            };
+            }
+            body => body,
+        };
         let (data, explained) = match body.map_err(io::Error::other) {
             Ok(body) => body,
             // A provider outage stays transient, so read-ahead still refetches.
@@ -2268,6 +2258,19 @@ async fn request(
 
 /// No provider has a copy of an untrusted segment posted where the layout guesses: the
 /// guess or every provider is wrong. Remembered for the file so it is asked once.
+/// Adopts the posted geometry a provider quorum measured for `hole`'s segment. The
+/// file's first adoption, from either read path, is timed and logged.
+fn adopt(hole: &Hole, placement: &Placement) -> bool {
+    let Some(gaps) = hole.gaps.as_ref() else {
+        return false;
+    };
+    let adopted = gaps.adopt(hole.index, placement, hole.segments);
+    if adopted && let Some(took) = gaps.take_adoption() {
+        log_adoption(hole.item.as_deref(), took, placement.providers);
+    }
+    adopted
+}
+
 /// Once per file and not throttled, so a report shows how long the first reads of a
 /// fresh release really waited for the posted layout.
 fn log_adoption(item: Option<&str>, took: Duration, providers: u16) {
