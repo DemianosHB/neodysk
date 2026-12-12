@@ -110,6 +110,8 @@ infinidysk-webdav = { path = "crates/webdav" }
 # a crate-level `#![allow(unsafe_code)]`.
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
+# `cfg(fuzzing)` is set by cargo-fuzz only (see `crc_ok` in the archive crate).
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }
