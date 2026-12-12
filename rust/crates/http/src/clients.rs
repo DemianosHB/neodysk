@@ -23,6 +23,10 @@ pub struct Options<'a> {
     pub skip_tls_verification: bool,
     /// An explicit http(s) proxy URL. It wins over the process-wide SOCKS5 proxy.
     pub proxy: Option<&'a str>,
+    /// For URLs we were handed: follow no redirects (the caller checks every hop) and check
+    /// every DNS answer against the address rules. `Some(allow_private)` opts loopback and
+    /// private answers in. Hosts routed through a proxy are resolved by the proxy instead.
+    pub guard: Option<bool>,
 }
 
 /// Everything that changes how a client behaves.
@@ -30,6 +34,7 @@ pub struct Options<'a> {
 struct Key {
     skip_tls_verification: bool,
     explicit_proxy: Option<String>,
+    guard: Option<bool>,
     /// The `socks5h://` URL picked for the host, or `None` for a direct connection.
     socks_route: Option<String>,
 }
@@ -71,6 +76,7 @@ fn key_for(options: &Options<'_>, proxy: &OutboundProxy) -> Key {
     Key {
         skip_tls_verification: options.skip_tls_verification,
         explicit_proxy,
+        guard: options.guard,
         socks_route,
     }
 }
@@ -113,6 +119,12 @@ fn build(key: &Key) -> Result<Client, Error> {
         // as an accepted risk in SECURITY.md.
         // codeql[rs/disabled-certificate-check]
         builder = builder.danger_accept_invalid_certs(true);
+    }
+    if let Some(allow_private) = key.guard {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+        if key.explicit_proxy.is_none() && key.socks_route.is_none() {
+            builder = builder.dns_resolver(crate::policy::Guard { allow_private });
+        }
     }
     if let Some(raw) = &key.explicit_proxy {
         let url = Url::parse(raw).map_err(|_| Error::InvalidProxyUrl)?;
@@ -184,6 +196,7 @@ mod tests {
             host,
             skip_tls_verification: false,
             proxy: None,
+            guard: None,
         }
     }
 

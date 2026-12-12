@@ -339,6 +339,7 @@ async fn http_get(
         host: &host,
         skip_tls_verification: false,
         proxy: None,
+        guard: None,
     })
     .ok()?;
     let fut = client
@@ -2450,6 +2451,7 @@ impl Watchtower {
             .nzb_fetch(
                 NzbFetchRequest {
                     url: c.nzb_url.clone(),
+                    indexer_name: c.indexer_name.clone(),
                     proxy_url: c.proxy_url.clone().unwrap_or_default(),
                     user_agent: c.indexer_user_agent.clone(),
                     skip_tls_verification: skip_tls,

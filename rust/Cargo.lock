@@ -1575,6 +1575,7 @@ dependencies = [
  "infinidysk-db",
  "infinidysk-forkapi",
  "infinidysk-health",
+ "infinidysk-http",
  "infinidysk-import",
  "infinidysk-indexer",
  "infinidysk-mount",
@@ -1837,6 +1838,7 @@ dependencies = [
  "reqwest",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

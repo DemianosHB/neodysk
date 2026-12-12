@@ -1274,6 +1274,7 @@ async fn nzb_proxy(
         .nzb_fetch(
             NzbFetchRequest {
                 url: candidate.nzb_url.clone(),
+                indexer_name: candidate.indexer_name.clone(),
                 proxy_url: candidate.proxy_url.clone().unwrap_or_default(),
                 user_agent: candidate.indexer_user_agent.clone(),
                 skip_tls_verification: state
