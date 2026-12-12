@@ -236,6 +236,9 @@ async fn a_provider_quorum_heals_an_untrusted_layout() {
 
 #[tokio::test]
 async fn concurrent_cold_reads_of_an_untrusted_layout_sweep_the_providers_once() {
+    // With a subscriber the adoption's log fields are built, as in production.
+    let _log =
+        tracing::subscriber::set_default(tracing_subscriber::fmt().with_test_writer().finish());
     let (data, articles) = file(6);
     let a = LoopbackServer::start(articles.clone()).await.unwrap();
     let b = LoopbackServer::start(articles.clone()).await.unwrap();
