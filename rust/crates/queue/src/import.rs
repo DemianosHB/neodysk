@@ -339,6 +339,9 @@ struct Input {
     ids: Vec<String>,
     first: Option<Body>,
     proof: Option<Par2Proof>,
+    /// The length an intact PAR2 packet gives the file when a rescan budget stopped it from
+    /// binding a proof. It only confirms where the posted segments end; nothing is stored.
+    length_hint: Option<u64>,
 }
 
 /// A file read through its segments: a posted file, or an archive member that is itself
@@ -609,10 +612,16 @@ async fn plan(
                 let set = first
                     .0
                     .filter(|_| others.iter().all(|other| *other == first));
-                Some((set, first.1, &first.2, agreed))
+                // A budget-limited scan cannot show that no conflicting description was
+                // skipped, so no proof binds. The length still counts as a hint: the posted
+                // segments end exactly there, and a description hidden elsewhere cannot
+                // move bytes that are already in place.
+                let hint = (par2_limited && others.iter().all(|o| o.2.length == first.2.length))
+                    .then_some(first.2.length);
+                Some((set, first.1, &first.2, agreed, hint))
             });
             let name =
-                matched.map_or_else(|| file.name().to_owned(), |(_, _, f, _)| f.name.clone());
+                matched.map_or_else(|| file.name().to_owned(), |(_, _, f, _, _)| f.name.clone());
             let (kind, format) = match (names::classify(&name), first.as_ref()) {
                 (Kind::Par2, _) => (Kind::Par2, None),
                 (kind, None) => (kind, None),
@@ -654,9 +663,10 @@ async fn plan(
                 format,
                 ids: file.segments.iter().map(|s| s.id.clone()).collect(),
                 first,
-                proof: matched.and_then(|(set_id, slice_size, f, agreed)| {
+                proof: matched.and_then(|(set_id, slice_size, f, agreed, _)| {
                     agreed.then(|| proof(set_id, slice_size, f)).flatten()
                 }),
+                length_hint: matched.and_then(|(.., hint)| hint),
             }
         })
         .collect();
@@ -685,11 +695,12 @@ async fn plan(
     let layouts = join_all(wanted.iter().map(|&i| {
         let job = Arc::clone(job);
         let input = &inputs[i];
-        let (name, ids, first, proof) = (
+        let (name, ids, first, proof, hint) = (
             input.name.clone(),
             input.ids.clone(),
             input.first.clone(),
             input.proof.clone(),
+            input.length_hint,
         );
         let gap = nzb.files[i].gap;
         // RAR headers say how much of each volume the members use, so a volume cut short
@@ -704,7 +715,7 @@ async fn plan(
                     _ => missing(&name),
                 });
             };
-            layout(&job, name, ids, first, proof, gap, archive).await
+            layout(&job, name, ids, first, (proof, hint), gap, archive).await
         }
     }))
     .await;
@@ -1192,7 +1203,7 @@ async fn layout(
     name: String,
     ids: Vec<String>,
     first: Body,
-    proof: Option<Par2Proof>,
+    (proof, hint): (Option<Par2Proof>, Option<u64>),
     gap: bool,
     archive: bool,
 ) -> Result<Volume, Error> {
@@ -1202,7 +1213,7 @@ async fn layout(
     let last = total
         .checked_sub(part * (n - 1))
         .filter(|&last| first.offset == 0 && last > 0 && last <= part);
-    let proven = proof.as_ref().map(|p| p.file_length);
+    let proven = proof.as_ref().map(|p| p.file_length).or(hint);
     let complete = |end: u64| end == total || proven == Some(end) || (archive && end > total);
     let head = ids[0].clone();
     let tail = usize::try_from(n - 1).expect("segment count came from a Vec");
