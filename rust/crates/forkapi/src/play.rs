@@ -3202,7 +3202,7 @@ async fn resolve_stream(
     // segments: a small sample beside a stored archive member is picked by it, but the
     // member is what plays, and the sample's hash must not key the member's geometry.
     let plain = pick_stream_file(&doc).filter(|file| {
-        matches!(&meta, FileMeta::Nzb(nzb_file)
+        matches!(&*meta, FileMeta::Nzb(nzb_file)
             if nzb_file.segments.items.first().map(|s| s.id.as_str())
                 == file.segments.first().map(|s| s.id.as_str()))
     });
@@ -3247,7 +3247,7 @@ async fn resolve_stream(
     });
     Some(Resolved {
         nzb_url: pv.candidate.nzb_url.clone(),
-        meta: Arc::new(meta),
+        meta,
         name,
         geometry_key,
         size,
@@ -3604,7 +3604,7 @@ async fn pick_stream_meta(
     settings: &PlayView,
     deadline: Instant,
     total_ct: &CancellationToken,
-) -> Option<(FileMeta, String)> {
+) -> Option<(Arc<FileMeta>, String)> {
     let plain = pick_stream_file(doc);
     // A small video next to an archive is the packed release's sample, not the release:
     // inspect the archive and let the bigger of the two play.
@@ -3619,7 +3619,7 @@ async fn pick_stream_meta(
             bytes = file.bytes(),
             "play direct stream: streaming plain video file from NZB"
         );
-        return Some((nzb_file_meta(file), name));
+        return Some((Arc::new(nzb_file_meta(file)), name));
     }
     // An inspection that timed out or failed here before found nothing direct-play
     // can stream, and repeat clicks are common (players probing the URL, followers,
@@ -3633,7 +3633,7 @@ async fn pick_stream_meta(
             member = %known.1,
             "play direct stream: reusing the archive inspection of this release"
         );
-        return Some((known.0.clone(), known.1.clone()));
+        return Some((Arc::clone(&known.0), known.1.clone()));
     }
     let neg_ttl = negative_ttl(settings);
     if state
@@ -3763,7 +3763,7 @@ async fn pick_stream_meta(
             bytes = file.bytes(),
             "play direct stream: the plain video is the release; streaming it instead of the archive member"
         );
-        let meta = nzb_file_meta(file);
+        let meta = Arc::new(nzb_file_meta(file));
         state.inspections.put(&inspection_key, &meta, &name, ttl);
         return Some((meta, name));
     }
@@ -3773,10 +3773,9 @@ async fn pick_stream_meta(
         bytes = best.meta.size(),
         "play direct stream: streaming stored video member of inspected archive"
     );
-    state
-        .inspections
-        .put(&inspection_key, &best.meta, &name, ttl);
-    Some((best.meta.clone(), name))
+    let meta = Arc::new(best.meta.clone());
+    state.inspections.put(&inspection_key, &meta, &name, ttl);
+    Some((meta, name))
 }
 
 /// The content hash of the segments a streamed archive member reads: the ids covering

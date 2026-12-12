@@ -335,7 +335,7 @@ const INSPECTION_BYTES: u64 = 64_000_000;
 const INSPECTION_SEGMENT_BYTES: u64 = 160;
 
 struct Inspected {
-    stream: Arc<(FileMeta, String)>,
+    stream: Arc<(Arc<FileMeta>, String)>,
     weight: u64,
     expires_at: Instant,
     last_used: Instant,
@@ -359,7 +359,7 @@ fn weight_of(meta: &FileMeta) -> u64 {
 
 impl Inspections {
     /// The stream inspected for `key`, if it is still held.
-    pub(crate) fn get(&self, key: &str) -> Option<Arc<(FileMeta, String)>> {
+    pub(crate) fn get(&self, key: &str) -> Option<Arc<(Arc<FileMeta>, String)>> {
         let now = Instant::now();
         let mut held = locked(&self.held);
         held.retain(|_, e| now < e.expires_at);
@@ -372,7 +372,7 @@ impl Inspections {
 
     /// Keeps `meta` and the member `name` for `ttl`. A stream too big for the bound is
     /// not kept.
-    pub(crate) fn put(&self, key: &str, meta: &FileMeta, name: &str, ttl: Duration) {
+    pub(crate) fn put(&self, key: &str, meta: &Arc<FileMeta>, name: &str, ttl: Duration) {
         let weight = weight_of(meta);
         if weight > INSPECTION_BYTES {
             return;
@@ -398,7 +398,7 @@ impl Inspections {
         held.insert(
             key.to_owned(),
             Inspected {
-                stream: Arc::new((meta.clone(), name.to_owned())),
+                stream: Arc::new((Arc::clone(meta), name.to_owned())),
                 weight,
                 expires_at: now + ttl,
                 last_used: now,
@@ -619,7 +619,7 @@ mod tests {
 
     #[test]
     fn inspections_expire_and_stay_bounded() {
-        let meta = FileMeta::Nzb(NzbFile {
+        let meta = Arc::new(FileMeta::Nzb(NzbFile {
             segments: Segments {
                 items: Vec::new(),
                 sizes_trusted: false,
@@ -627,7 +627,7 @@ mod tests {
                 corrupt: Vec::new(),
             },
             proof: None,
-        });
+        }));
         let store = Inspections::default();
         store.put("a", &meta, "a.mkv", Duration::from_secs(60));
         assert_eq!(
