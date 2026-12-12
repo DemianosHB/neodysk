@@ -13,7 +13,23 @@ use crate::Error;
 ///
 /// [`Error::TooLarge`] when the limit is exceeded, [`Error::Transport`] on a connection
 /// failure.
-pub async fn read_bounded(mut resp: Response, max: u64) -> Result<Vec<u8>, Error> {
+pub async fn read_bounded(resp: Response, max: u64) -> Result<Vec<u8>, Error> {
+    read(resp, max, true).await
+}
+
+/// Like [`read_bounded`], but a body that ends early or fails to decode is an error, so a
+/// truncated answer is never taken for a complete one. For documents where a missing tail
+/// changes the meaning, such as a list that is synced as the full set of entries.
+///
+/// # Errors
+///
+/// [`Error::TooLarge`] when the limit is exceeded, [`Error::Transport`] on any failure
+/// while the body is read.
+pub async fn read_complete(resp: Response, max: u64) -> Result<Vec<u8>, Error> {
+    read(resp, max, false).await
+}
+
+async fn read(mut resp: Response, max: u64, early_end_is_eof: bool) -> Result<Vec<u8>, Error> {
     let declared = resp.content_length();
     if let Some(d) = declared
         && d > max
@@ -27,7 +43,7 @@ pub async fn read_bounded(mut resp: Response, max: u64) -> Result<Vec<u8>, Error
     loop {
         let chunk = match resp.chunk().await {
             Ok(chunk) => chunk,
-            Err(e) if e.is_body() || e.is_decode() => break,
+            Err(e) if early_end_is_eof && (e.is_body() || e.is_decode()) => break,
             Err(_) => return Err(Error::Transport),
         };
         let Some(chunk) = chunk else { break };
@@ -75,6 +91,27 @@ mod tests {
         )
         .await;
         assert_eq!(read_bounded(get(&url).await, 5).await.unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn an_early_close_is_eof_for_read_bounded_and_an_error_for_read_complete() {
+        let head = "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n";
+        let url = serve(head, b"tt0000001\n".to_vec()).await;
+        assert_eq!(
+            read_bounded(get(&url).await, 1000).await.unwrap(),
+            b"tt0000001\n"
+        );
+        let url = serve(head, b"tt0000001\n".to_vec()).await;
+        assert!(matches!(
+            read_complete(get(&url).await, 1000).await,
+            Err(Error::Transport)
+        ));
+        let url = serve(
+            "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n",
+            b"hello".to_vec(),
+        )
+        .await;
+        assert_eq!(read_complete(get(&url).await, 5).await.unwrap(), b"hello");
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@
 mod body;
 mod clients;
 
-pub use body::read_bounded;
+pub use body::{read_bounded, read_complete};
 pub use clients::{Options, client};
 
 /// A failure that is safe to log and to show to a user.

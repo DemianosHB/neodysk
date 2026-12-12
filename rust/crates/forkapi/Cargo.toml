@@ -12,6 +12,7 @@ publish.workspace = true
 axum = { workspace = true, features = ["form", "json", "multipart", "query", "tokio"] }
 infinidysk-core.workspace = true
 infinidysk-db.workspace = true
+infinidysk-http.workspace = true
 infinidysk-indexer.workspace = true
 infinidysk-nntp.workspace = true
 infinidysk-profiles.workspace = true
@@ -35,6 +36,10 @@ uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 infinidysk-mount.workspace = true
+
+[dev-dependencies]
+infinidysk-proxy.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread"] }
 
 [lints]
 workspace = true
