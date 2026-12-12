@@ -3041,6 +3041,8 @@ pub(crate) struct Resolved {
     /// The content hash of a plain video file: the key of the posted-geometry measurement
     /// that runs before the first read. Archive members have none.
     measure_key: Option<String>,
+    /// The release's title, for the play history of the session that streams it (#633).
+    title: String,
 }
 
 impl Resolved {
@@ -3256,6 +3258,7 @@ async fn resolve_stream(
         disposition,
         link,
         measure_key,
+        title: pv.candidate.title.clone(),
     })
 }
 
@@ -3376,6 +3379,9 @@ async fn serve_resolved(
             }
         };
     let session = handle.session().cloned();
+    if let Some(session) = &session {
+        session.set_label(&resolved.title);
+    }
     if let Some(failover) = state.failover.get()
         && let (Some(session), Some(link)) = (&session, link)
     {

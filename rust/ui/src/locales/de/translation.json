@@ -2211,6 +2211,16 @@
       "description": "Bis du sie fortsetzt, startet kein neuer Import; laufende Importe werden abgeschlossen.",
       "title": "Die Warteschlange ist pausiert"
     },
+    "plays": {
+      "closed": "Geschlossen",
+      "description": "Releases, die ohne Import direkt von Usenet gestreamt wurden. Sie stehen nicht im Verlauf oben.",
+      "duration": "Dauer",
+      "release": "Release",
+      "seeks": "Sprünge",
+      "served": "Geliefert",
+      "stalls": "Hänger",
+      "title": "Direktwiedergaben"
+    },
     "quiet": {
       "description": "Fehlgeschlagene Importe, die älter als einen Tag sind, werden hier ausgeblendet.",
       "show_failed": "Fehlgeschlagene Importe anzeigen",

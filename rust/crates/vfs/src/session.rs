@@ -98,6 +98,9 @@ pub struct Session {
     /// Opened by [`Vfs::open_adhoc`](crate::Vfs::open_adhoc): a file streamed straight
     /// from its NZB, never imported, so no listing and no health check covers it (#519).
     adhoc: bool,
+    /// What a direct-play read streams, as its play link names it; set once by the
+    /// caller that opened it.
+    label: OnceLock<String>,
     served: AtomicU64,
     pos: AtomicU64,
     /// Nanoseconds the first read that returned bytes waited in the stream: from its
@@ -147,6 +150,16 @@ impl Session {
     /// Whether this read streams a file that is not in the tree (#519).
     pub fn is_adhoc(&self) -> bool {
         self.adhoc
+    }
+
+    /// What this read streams, as its play link named it, once the opener said so.
+    pub fn label(&self) -> Option<&str> {
+        self.label.get().map(String::as_str)
+    }
+
+    /// Names what this read streams. The first name stays; later ones are ignored.
+    pub fn set_label(&self, label: &str) {
+        let _ = self.label.set(label.to_owned());
     }
 
     /// Bytes returned to the reader.
@@ -731,6 +744,7 @@ impl Sessions {
             size,
             trace,
             adhoc,
+            label: OnceLock::new(),
             served: AtomicU64::new(0),
             pos: AtomicU64::new(0),
             first_byte_ns: AtomicU64::new(u64::MAX),

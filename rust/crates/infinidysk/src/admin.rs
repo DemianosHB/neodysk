@@ -186,6 +186,7 @@ pub struct Admin {
         export_trace,
         metrics::get_overview,
         metrics::get_file_reads,
+        metrics::get_plays,
         metrics::get_live,
         metrics::get_prometheus,
         auth::status,
@@ -324,6 +325,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             post(preview::post_nzb_preview).layer(DefaultBodyLimit::max(sab::MAX_NZB)),
         )
         .route("/api/v1/history", get(get_history))
+        .route("/api/v1/history/plays", get(metrics::get_plays))
         .route("/api/v1/history/{id}", delete(delete_history_job))
         .route("/api/v1/history/{id}/nzb", get(get_history_nzb))
         .route("/api/v1/history/{id}/retry", post(post_retry))

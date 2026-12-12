@@ -988,6 +988,14 @@ async fn play_streams_on_demand_by_default() {
         &format!("bytes 10-19/{}", data.len())
     );
     assert_eq!(r.body, data[10..20].to_vec());
+
+    // Every direct-play read names the release its play link was for, so the play history
+    // shows more than the file name inside the release (#633).
+    let reads = play.vfs.sessions().adhoc();
+    assert!(!reads.is_empty(), "the plays are adhoc reads");
+    for read in &reads {
+        assert_eq!(read.label(), Some("<release-name>"));
+    }
 }
 
 /// A fresh release whose NZB claims the wrong layout is measured before the first byte:
