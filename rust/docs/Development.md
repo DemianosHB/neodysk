@@ -38,7 +38,7 @@ cd rust/fuzz
 cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
 ```
 
-Targets: `nzb_parse`, `nzb_bz2`, `nzb_container`, `indexer_xml`, `yenc_decode`, `archive_sniff`. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (the `fuzz-build` job in `.github/workflows/rust-ci.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer as an artifact.
+Targets: `nzb_parse`, `nzb_bz2`, `nzb_container`, `indexer_xml`, `yenc_decode`, `archive_sniff`, `archive_headers`, `par2_scan`, `par2_packets`. Under `cfg(fuzzing)` the archive header CRC checks accept every checksum so mutations reach the parsers behind them. The seed corpus lives in `fuzz/corpus/`; commit new interesting inputs there. PR CI only builds the targets (the `fuzz-build` job in `.github/workflows/rust-ci.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer as an artifact.
 
 ## Security scanning
 
