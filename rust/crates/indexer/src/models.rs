@@ -67,6 +67,16 @@ impl IndexerConfig {
         raw.clamp(1, HARD_MAX_RESPONSE_BYTES)
     }
 
+    /// The host of the enabled indexer called `indexer_name`, lowercased: the one host its
+    /// result links may reach even when private addresses are off (#623).
+    pub fn host_of(&self, indexer_name: &str) -> Option<String> {
+        self.indexers
+            .iter()
+            .find(|x| x.enabled && x.name == indexer_name)
+            .and_then(|x| reqwest::Url::parse(&x.url).ok())
+            .and_then(|url| url.host_str().map(str::to_lowercase))
+    }
+
     pub fn should_skip_tls_verification(&self, indexer_name: &str) -> bool {
         self.indexers
             .iter()

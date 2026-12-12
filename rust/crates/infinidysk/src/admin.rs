@@ -1050,7 +1050,7 @@ async fn post_queue_from_url(
         let settings = store.settings();
         let out = (
             settings.sab.clone(),
-            crate::fetch::Policy::from_settings(settings),
+            crate::fetch::policy_from_settings(settings),
             settings.indexers.clone(),
         );
         drop(store);

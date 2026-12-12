@@ -7,21 +7,17 @@
 use std::sync::Arc;
 
 use axum::http::{Extensions, HeaderMap};
-use reqwest::Url;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
 
-use infinidysk_core::redact;
 use infinidysk_forkapi::NzbFetchRequest;
 use infinidysk_forkapi::sab::same;
-use infinidysk_indexer::http;
 use infinidysk_profiles::resolvers::ResolverConfig;
 use infinidysk_profiles::{Resolvers, SearchService, SearchSettings};
 
 use crate::auth::Auth;
 use crate::config::{ConfigStore, Settings};
-use crate::nzb_fetch::{FetchError, FetchKey, MAX_RESPONSE_BYTES, NzbFetchCoalescer};
+use crate::nzb_fetch::{FetchError, FetchKey, NzbFetchCoalescer};
 
 /// Builds the [`SearchSettings`] snapshot for the service from the app settings.
 pub fn search_settings(s: &Settings) -> SearchSettings {
@@ -97,68 +93,34 @@ pub(crate) async fn api_key_allowed(
 pub(crate) async fn fetch_nzb(
     coalescer: &Arc<NzbFetchCoalescer>,
     req: &NzbFetchRequest,
+    policy: crate::fetch::Policy,
+    indexer_host: Option<String>,
     ct: &CancellationToken,
     timeout: std::time::Duration,
     warn_oversized: bool,
 ) -> Result<Option<Vec<u8>>, FetchError> {
-    let skip_tls = req.skip_tls_verification;
     let key = FetchKey {
         url: req.url.clone(),
         proxy_url: req.proxy_url.clone(),
-        skip_tls_verification: skip_tls,
+        skip_tls_verification: req.skip_tls_verification,
     };
-    let url = req.url.clone();
-    let ua = req.user_agent.clone();
-    let proxy = req.proxy_url.clone();
+    let req = req.clone();
     coalescer
-        .get_or_fetch(key, ct, move |hard| {
-            let url = url.clone();
-            let ua = ua.clone();
-            let proxy = proxy.clone();
-            async move {
-                // v1: linked token with CancelAfter(FetchTimeout = 60s).
-                let fetch_ct = CancellationToken::new();
-                let link = hard.clone();
-                let watcher = fetch_ct.clone();
-                tokio::spawn(async move {
-                    link.cancelled().await;
-                    watcher.cancel();
-                });
-                let host = Url::parse(&url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(str::to_owned))
-                    .unwrap_or_default();
-                let client = http::build_client_with_proxy(skip_tls, &host, Some(proxy.as_str()))
-                    .map_err(|_| FetchError::Failed)?;
-                let resp = http::with_timeout(
+        .get_or_fetch(key, ct, move |hard| async move {
+            crate::fetch::get_indexer_nzb(
+                &crate::fetch::IndexerNzb {
+                    url: &req.url,
+                    user_agent: &req.user_agent,
+                    skip_tls_verification: req.skip_tls_verification,
+                    proxy: Some(req.proxy_url.as_str()),
+                    policy: &policy,
+                    indexer_host: indexer_host.as_deref(),
                     timeout,
-                    &fetch_ct,
-                    http::get(&client, &url, &ua, &fetch_ct, 1),
-                )
-                .await
-                .map_err(|e| match e {
-                    infinidysk_indexer::Error::Cancelled => FetchError::Cancelled,
-                    _ => FetchError::Failed,
-                })?;
-                if !resp.status().is_success() {
-                    return Ok(None);
-                }
-                match http::read_bounded(resp, MAX_RESPONSE_BYTES).await {
-                    Ok(bytes) => Ok(Some(bytes)),
-                    Err(infinidysk_indexer::Error::TooLarge { max_bytes, .. }) => {
-                        if warn_oversized {
-                            warn!(
-                                url = %redact::credentials(&url),
-                                limit = max_bytes,
-                                "NZB proxy rejected oversized response"
-                            );
-                        }
-                        Ok(None)
-                    }
-                    Err(infinidysk_indexer::Error::Cancelled) => Err(FetchError::Cancelled),
-                    Err(_) => Err(FetchError::Failed),
-                }
-            }
+                    warn_oversized,
+                },
+                &hard,
+            )
+            .await
         })
         .await
         .map(|opt| opt.map(|arc| arc.as_ref().clone()))
