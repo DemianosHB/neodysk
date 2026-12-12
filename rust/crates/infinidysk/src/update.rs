@@ -53,6 +53,7 @@ impl Updates {
                 return;
             }
         };
+        #[allow(clippy::disallowed_methods)] // The release check client is built once (#630).
         let http = match reqwest::Client::builder()
             .user_agent(format!("infinidysk/{VERSION}"))
             .timeout(Duration::from_secs(10))

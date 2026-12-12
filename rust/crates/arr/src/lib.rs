@@ -547,6 +547,7 @@ fn reason(body: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // Tests talk to loopback servers directly (#630).
 mod tests {
     use serde_json::json;
 
