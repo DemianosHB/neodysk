@@ -40,6 +40,7 @@ A read never downloads the release to disk first: the VFS serves segments on dem
 | `settings` | Pure settings section structs shared by the binary's config and the forkapi modules (watchtower, preflight, play) |
 | `indexer` | Newznab HTTP client, Prowlarr pull-sync, result filter |
 | `profiles` | Search profiles: matching, exclude patterns, rate limits, hit tracking, resolvers |
+| `http` | Shared outbound HTTP: cached clients that follow the proxy setting, bounded body reads |
 | `proxy` | SOCKS5 outbound proxy + bypass matcher |
 | `import` | One-time 1.x (C#) config/library/history importer |
 | `bench`, `testkit` | Benchmarks and loopback test NNTP server |
