@@ -227,6 +227,8 @@ impl Health {
         arr: watch::Receiver<Vec<Arr>>,
         settings: watch::Receiver<Settings>,
     ) -> Result<Self, Error> {
+        #[allow(clippy::disallowed_methods)]
+        // The Arr API client is built once, for configured Arr hosts that are usually on the LAN (#630).
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()?;

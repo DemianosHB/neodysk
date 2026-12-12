@@ -1,3 +1,8 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 doc-valid-idents = ["SABnzbd", "PostgreSQL", "SQLite", ".."]
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "Outbound HTTP goes through infinidysk-http (cached clients that follow the proxy setting); see AGENTS.md" },
+    { path = "reqwest::Client::builder", reason = "Outbound HTTP goes through infinidysk-http (cached clients that follow the proxy setting); see AGENTS.md" },
+    { path = "reqwest::ClientBuilder::new", reason = "Outbound HTTP goes through infinidysk-http (cached clients that follow the proxy setting); see AGENTS.md" },
+]

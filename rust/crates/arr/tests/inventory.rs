@@ -1,5 +1,6 @@
 //! `inventory::files`: an Arr's whole library, batched per profile, and refused when any
 //! answer is incomplete.
+#![allow(clippy::disallowed_methods)] // Tests talk to loopback servers directly (#630).
 #![allow(clippy::unwrap_used)] // Test helpers outside `#[test]` fns; panics are the assertions.
 
 use std::sync::{Arc, Mutex};

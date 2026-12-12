@@ -1,4 +1,5 @@
 //! Which API we talk to a Sonarr through, and the calls that differ between v3 and v5.
+#![allow(clippy::disallowed_methods)] // Tests talk to loopback servers directly (#630).
 #![allow(clippy::unwrap_used)] // Test helpers outside `#[test]` fns; panics are the assertions.
 
 use std::sync::atomic::{AtomicBool, Ordering};

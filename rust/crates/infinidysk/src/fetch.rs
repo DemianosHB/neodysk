@@ -91,27 +91,18 @@ pub struct Fetched {
     pub body: Vec<u8>,
 }
 
-pub struct Fetcher {
-    /// Refuses non-public addresses; the default.
-    strict: Client,
-    /// Also allows loopback and private addresses; still refuses link-local and metadata.
-    relaxed: Client,
-    /// Destinations the process-wide SOCKS5 proxy claims: tunneled as `socks5h://` (remote
-    /// DNS) without the local [`Guard`] resolver, which must not refuse the proxy host itself.
-    proxied: Client,
-}
+/// Downloads NZBs for `mode=addurl`. The HTTP clients come from `infinidysk-http`, which
+/// caches them per route: strict (refuses non-public addresses; the default), relaxed
+/// (allows loopback and private; still refuses link-local and metadata) and, for hosts the
+/// process-wide SOCKS5 proxy claims, tunneled as `socks5h://` (remote DNS) without the
+/// local [`Guard`] resolver, which must not refuse the proxy host itself.
+pub struct Fetcher;
 
 impl Fetcher {
-    pub fn new() -> Result<Self, reqwest::Error> {
-        Ok(Self {
-            strict: client(Guard {
-                allow_private: false,
-            })?,
-            relaxed: client(Guard {
-                allow_private: true,
-            })?,
-            proxied: proxied_client()?,
-        })
+    /// Builds the strict client now, so a broken TLS setup fails at boot.
+    pub fn new() -> Result<Self, infinidysk_http::Error> {
+        http_client("", false)?;
+        Ok(Self)
     }
 
     /// Downloads `url`. The error is a reason fit for history: it never contains the URL,
@@ -123,19 +114,6 @@ impl Fetcher {
             .unwrap_or_else(|_| Err("Fetching the NZB timed out after 60 seconds.".to_owned()))
     }
 
-    /// The client for one hop: through the process-wide SOCKS5 proxy when it claims the
-    /// host, otherwise strict direct under the policy.
-    fn client_for(&self, url: &Url, policy: &Policy) -> &Client {
-        let host = url.host_str().unwrap_or_default();
-        if infinidysk_proxy::global().proxy_for(host).is_some() {
-            &self.proxied
-        } else if policy.allow_private {
-            &self.relaxed
-        } else {
-            &self.strict
-        }
-    }
-
     async fn follow(&self, policy: &Policy, mut url: Url) -> Result<Fetched, String> {
         for _ in 0..=MAX_REDIRECTS {
             if let Err(reason) = allowed(&url, policy) {
@@ -143,9 +121,11 @@ impl Fetcher {
                 return Err(reason);
             }
             audit(&url, true, "allowed");
-            let http = self.client_for(&url, policy);
+            let http = http_client(url.host_str().unwrap_or_default(), policy.allow_private)
+                .map_err(|e| e.to_string())?;
             let mut response = http
                 .get(url.clone())
+                .header(reqwest::header::USER_AGENT, USER_AGENT)
                 .send()
                 .await
                 .map_err(|e| refusal_reason(&e).unwrap_or_else(|| reason(&e)))?;
@@ -191,55 +171,33 @@ fn audit(url: &Url, allowed: bool, reason: &str) {
     }
 }
 
-fn client(guard: Guard) -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .user_agent(USER_AGENT)
-        .redirect(redirect::Policy::none())
-        .no_proxy()
-        .dns_resolver(guard)
-        .build()
+/// The client for one hop, from the shared cache: through the process-wide SOCKS5 proxy when
+/// it claims `host`, otherwise strict direct under the address rules. No redirects: the
+/// caller checks every hop.
+fn http_client(host: &str, allow_private: bool) -> Result<Client, infinidysk_http::Error> {
+    infinidysk_http::client(&infinidysk_http::Options {
+        host,
+        skip_tls_verification: false,
+        proxy: None,
+        guard: Some(allow_private),
+    })
 }
 
 /// A POST client for outbound webhooks under the same address rules as NZB fetches:
 /// no redirects, no proxy environment, and every resolved address passes [`Guard`]. The
 /// NZB-fetch allowlist does not apply: webhook hosts are separate destinations.
 pub(crate) fn webhook_client(policy: &Policy) -> Result<Client, reqwest::Error> {
-    Client::builder()
+    // Webhooks never use the outbound proxy (`no_proxy`) and carry their own user agent, so
+    // they keep a dedicated client instead of the shared cache.
+    #[allow(clippy::disallowed_methods)]
+    let builder = Client::builder();
+    builder
         .user_agent(concat!("neodysk/", env!("CARGO_PKG_VERSION")))
         .redirect(redirect::Policy::none())
         .no_proxy()
         .dns_resolver(Guard {
             allow_private: policy.allow_private,
         })
-        .build()
-}
-
-/// The `socks5h://` proxy URL for `socks` (remote DNS at the proxy), or `None` if the
-/// authority cannot be expressed as a URL.
-fn socks5h(socks: &infinidysk_proxy::Socks5Url) -> Option<Url> {
-    let authority = if socks.host().contains(':') {
-        format!("[{}]", socks.host())
-    } else {
-        socks.host().to_owned()
-    };
-    format!("socks5h://{authority}:{}", socks.port())
-        .parse()
-        .ok()
-}
-
-/// Tunneled client: the process-wide SOCKS5 proxy is consulted per request, so config
-/// changes apply to new connections without rebuilding the client. No [`Guard`] resolver:
-/// the destination is resolved by the proxy (socks5h), and the proxy host itself (e.g. a
-/// LAN name like `gluetun`) must not be refused by the fetch guard.
-fn proxied_client() -> Result<Client, reqwest::Error> {
-    Client::builder()
-        .user_agent(USER_AGENT)
-        .redirect(redirect::Policy::none())
-        .no_proxy()
-        .proxy(reqwest::Proxy::custom(|url| {
-            let host = url.host_str()?;
-            infinidysk_proxy::global().proxy_for(host).and_then(socks5h)
-        }))
         .build()
 }
 
