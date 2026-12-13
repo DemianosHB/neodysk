@@ -8,6 +8,8 @@ mod client;
 mod connection;
 mod connections;
 mod downloads;
+#[doc(hidden)] // Public for the `nntp_body` fuzz target; not a supported API.
+pub mod framing;
 mod missing;
 pub mod patch;
 mod pool;
