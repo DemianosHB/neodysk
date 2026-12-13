@@ -26,6 +26,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 **Using neodysk**
 - [Connect Arr apps](Connect-Arr-Apps) — Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks
 - [Media servers](Media-Servers) — Plex, Jellyfin, Emby, Kodi: symlink or STRM mode, subtitles, credentials
+- [Streaming only](Streaming-Only) — click to playback without Arr apps: the shortest path from install to first stream
 - [Stremio addons](Stremio-Addons) — Nuvio, Streamio, AiOstreams via the search-profile addon manifest
 - [Search and profiles](Search-and-Profiles) — indexers, search profiles and manual search
 - [Everyday usage](Everyday-Usage) — watching, requesting, searching, library health

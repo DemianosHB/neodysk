@@ -62,7 +62,7 @@ Open `http://<host>:3000`, create the admin account and follow the setup wizard 
 | **Image** | `ghcr.io/demianoshb/neodysk-rust`, for Linux x64 and arm64 |
 | **Tags** | `v2.x.y` stable, `v2.x.y-beta.N` pre-release; every published tag also moves `latest`. `rust-dev` comes from manual workflow runs. Details: [What's new → Versioning](https://github.com/DemianosHB/neodysk/wiki/Whats-New#versioning) |
 
-Step-by-step install and first-run guide: [wiki: Quick start](https://github.com/DemianosHB/neodysk/wiki/Quick-Start). Then: [Connect Arr apps](https://github.com/DemianosHB/neodysk/wiki/Connect-Arr-Apps) · [Media servers](https://github.com/DemianosHB/neodysk/wiki/Media-Servers) · [Search and profiles](https://github.com/DemianosHB/neodysk/wiki/Search-and-Profiles) · [Stremio addons](https://github.com/DemianosHB/neodysk/wiki/Stremio-Addons).
+Step-by-step install and first-run guide: [wiki: Quick start](https://github.com/DemianosHB/neodysk/wiki/Quick-Start). No Arr apps? [Streaming only](https://github.com/DemianosHB/neodysk/wiki/Streaming-Only) takes you from install to first stream. Then: [Connect Arr apps](https://github.com/DemianosHB/neodysk/wiki/Connect-Arr-Apps) · [Media servers](https://github.com/DemianosHB/neodysk/wiki/Media-Servers) · [Search and profiles](https://github.com/DemianosHB/neodysk/wiki/Search-and-Profiles) · [Stremio addons](https://github.com/DemianosHB/neodysk/wiki/Stremio-Addons).
 
 ## What this fork adds
 
