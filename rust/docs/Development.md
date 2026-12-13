@@ -74,6 +74,12 @@ Besides the compile and test checks, these run on their own workflows, so a scan
 
 `cargo audit` covers the crates. Trivy covers what the image adds on top — the `ubuntu:26.04` base, `ffmpeg`, `fuse3` and `postgresql-client` — which no cargo check can see. The scan after a release reports only, because a newly published advisory must not block a release that is already promoted; the weekly rescan of the newest `v2*` image is where a finding turns the run red. Both use `--ignore-unfixed`, so only advisories that have a fix are reported.
 
+## AI code review
+
+PR-Agent ([`the-pr-agent/pr-agent`](https://github.com/the-pr-agent/pr-agent)) reviews every non-draft PR against `rust` from `.github/workflows/pr-agent.yml`, using Mistral models with the maintainer's API key (`MISTRAL_API_KEY` secret). It posts a review and code suggestions on open, reopen, ready-for-review and every new push; it does not rewrite the PR description. The review rules (which paths to skip, the `rust/AGENTS.md` rules to check) live in `.pr_agent.toml` at the repository root.
+
+Maintainers and collaborators can ask for more in a PR comment: `/review`, `/improve`, `/describe` or `/ask <question>`. Comments from anyone else are ignored, so outside contributors cannot spend the API budget. The workflow runs on `pull_request_target` so that fork PRs are reviewed too; it never checks out or runs PR code.
+
 ## UI development
 
 Run the backend and the Vite dev server side by side. Vite proxies API calls to `http://127.0.0.1:3000`; set `BACKEND_URL` to point it elsewhere.
