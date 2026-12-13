@@ -55,6 +55,9 @@ jobs:
           # not in PR-Agent's token table. It accepts 1M tokens; the cap
           # keeps a single review of a huge diff from getting expensive.
           config.custom_model_max_tokens: "128000"
+          # DeepSeek V4.1 Flash rejects PR-Agent's default "medium" (it takes none, low,
+          # high, xhigh, max); "low" keeps reasoning on and the output tokens cheap.
+          config.reasoning_effort: "low"
           github_action_config.pr_actions: '["opened","reopened","ready_for_review","synchronize"]'
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "false"
