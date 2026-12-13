@@ -116,6 +116,12 @@ Indexers (Newznab, or Prowlarr via pull-sync) are managed in **Settings → Extr
 
 Experimental features are toggled in **Settings → System → Experiments** and usually need a restart. Currently: **PAR2 repair** (repair-first with provider failover second; see the upstream 2.x docs for the health/PAR2 behavior and [Features](Features) for the fork's read-ahead variant). Saved repair articles live in `repairs/` inside the config folder, capped at 4 GB. Limits are fixed: one repair runs at a time, with 256 MB working memory, 100 GB decoded source reads and one hour per attempt, and release sets up to 16 GB. A failed attempt retries after six hours, up to three attempts. A file found damaged beyond repair is not retried, and unsupported compression and missing passwords fail directly. Every reconstructed source passes full checksum verification before neodysk publishes it, and all sets of one job publish together.
 
+How PAR2 repair fits in once it is on: replacement through the Arr comes first, and PAR2 repair is the fallback when no replacement is found; files that health checks find degraded are repaired before they fail. **Health** lists pending jobs (cancel them there) and the latest 20 results. **Explorer → file details** offers **Check availability** and **Repair with PAR2**, separately from **Repair via Arr**, and the Health page's **Scan library** runs one availability pass over every file, with progress and a stop button.
+
+Availability checks use small NNTP `STAT` requests plus first, middle and last article body spot checks: they need no PAR2 proof and never download a whole file to hash it, so an "available" result does not prove every byte is intact. Availability and repair have separate workers, so a reconstruction does not block cheap checks; availability leaves provider connections free, yields when playback starts and resumes without spending an attempt. Playback always keeps priority over repair.
+
+When a new repair needs room in `repairs/`, the least recently read repairs are removed and their files go back to health checks. Repairs for articles an NZB omits need a saved PAR2 recovery-set identity and trusted byte ranges; repair recovers missing proofs from the original NZB when it can. Backups cover the repair data together with the database (see [Database](#database)); how saved 1.x repair data migrates is in [Upgrade from 1.x](Upgrade-from-1x).
+
 **Delete downloads from file managers** (`client-delete`, off by default, applies after a restart) lets a client delete a finished download under `/content/<category>/<job>` or a file in it, over WebDAV and on the `mount.fuse` mount, for example from Windows Explorer or the macOS Finder. The tree is read-only otherwise. With the experiment on:
 
 - `/content` itself and the category folders stay read-only, and so does everything outside `/content`. On the FUSE mount this shows as `0o555` for `/content` and `0o775` for the categories and download folders below it, owned by `PUID`/`PGID`, so the kernel forwards `unlink` and `rmdir` only there.
@@ -146,5 +152,6 @@ Missing repair bytes after a restore keep the existing health-recheck semantics:
 
 ## Reference
 
+- Every setting with its default and environment variable: [Settings reference](Settings-Reference)
 - Upstream settings reference: [infinidysk.com/v2/reference/settings](https://www.infinidysk.com/v2/reference/settings/)
 - Provider docs: [infinidysk.com/v2/install/providers](https://www.infinidysk.com/v2/install/providers/)

@@ -22,7 +22,7 @@ A **search profile** is your rule set for search: which indexers to ask, what qu
 - **hit limits and rate limits** per indexer
 - **adapters**: `enabledAdapters` empty/null enables both the Stremio `addon` and the `newznab` adapter; restrict to one with `["addon"]` or `["newznab"]`
 
-The same profile serves the **Search page**, the **Stremio addon** ([Stremio addons](Stremio‐Addons)), the **Newznab adapter** for Prowlarr, and **Watchtower** ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
+The same profile serves the **Search page**, the **Stremio addon** ([Stremio addons](Stremio-Addons)), the **Newznab adapter** for Prowlarr, and **Watchtower** ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
 
 ## Searching without an Arr app
 

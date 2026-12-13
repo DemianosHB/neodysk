@@ -24,14 +24,28 @@ Your library, history and settings carry over automatically — the config direc
 
 ## Choosing a version
 
-- `latest` — the newest published stable `v2*` release. Recommended for most users.
-- `v2.x.y` — a specific version, useful to pin or to roll back.
+- `latest` — the newest published `v2*` tag. Every release moves it, **pre-releases included**, so it can point at a beta for a while.
+- `v2.x.y` — recommended when you want stable releases only: pin the version and move it yourself after reading the release notes.
+- Any older `v2.x.y` also works to roll back (see below).
 - `v2.x.y-beta.N` — pre-releases with newer features; expect rough edges.
 - `rust-dev` — development builds straight from the `rust` branch; for testing only.
 
 **Going back to an older version:** versions before this change read a stored WebDAV password hash as the password text, so WebDAV logins fail until you enter the passwords again in Settings → Platform → WebDAV. Nothing else is affected.
 
 See [What's new](Whats-New) for the plain-language highlights of each release.
+
+## Manual PostgreSQL backups
+
+With PostgreSQL, copying `/config` does not copy the database. When the built-in PostgreSQL backup is off (`maintenance.backup.postgres = off`, for example because your own image has no `pg_dump`), back up both halves yourself, and keep them together:
+
+```sh
+# 1. The database (custom format; the same database neodysk connects to)
+pg_dump --format=custom --file=neodysk.dump "postgres://<user>@<host>:5432/<database>"
+# 2. The repair data that belongs to it
+cp -a ./config/repairs ./neodysk.repairs
+```
+
+To restore, stop neodysk, load the dump into an empty database with `pg_restore --clean --if-exists --dbname="postgres://…" neodysk.dump`, put the matching `repairs/` folder back into `/config`, and start neodysk again. A dump restored without its `repairs/` folder is safe: the files whose repair bytes are missing go back to health checks.
 
 ## Restoring
 

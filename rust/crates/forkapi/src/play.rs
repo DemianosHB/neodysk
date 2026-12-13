@@ -21,7 +21,7 @@
 //! API key stays in the settings; `play.nzb-url-source = indexer` passes the candidate's
 //! indexer URL through instead. `servers` is not emitted: a real connection string would
 //! expose the provider credentials in the adapter response, and a scoped token can only be
-//! resolved by an NNTP relay this app does not run (see `docs/Stremio‐Addons.md`).
+//! resolved by an NNTP relay this app does not run (see `docs/Stremio-Addons.md`).
 //!
 //! A click resolves a completed or running job by its play content group (`{type}:{id}`) as
 //! well as by file name, so a release re-imported under another name still redirects (#388),

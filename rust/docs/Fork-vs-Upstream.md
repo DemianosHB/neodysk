@@ -7,18 +7,30 @@ New feat/fix/perf commits, dependency bumps (chore(deps), build(deps)) and chore
 | Area | Upstream infinidysk 2.x | This fork (`rust` branch) |
 |---|---|---|
 | Indexer search (Newznab), Prowlarr pull-sync, search profiles | Not planned | **Ported** — `crates/indexer`, `crates/search`, `crates/profiles` |
-| Stremio addon + Newznab adapter routes, play routes | Not planned | **Ported** — `/adapters/…`, `/api/search/…` in `crates/infinidysk` |
-| Watchtower, Preflight, Warden (+ the Watchdog log behind them) | Not planned | **Ported** — `crates/db` + routes in `crates/infinidysk` |
+| Stremio addon + Newznab adapter routes, play routes | Not planned | **Ported** — `/adapters/…`, `/api/search/…` in `crates/forkapi` |
+| Watchtower, Preflight, Warden (+ the Watchdog log behind them) | Not planned | **Ported** — `crates/db` + routes in `crates/forkapi` |
 | Web UI pages for all of the above | — | **Ported** — `rust/ui/src/pages/` |
-| SOCKS5 outbound proxy with bypass list, for NNTP and indexer HTTP | — | **Ported** — `crates/proxy`, `proxy.socks5` / `proxy.socks5_bypass` |
+| Archived NZB uploads: a ZIP, RAR or 7z holding NZBs is unpacked and every NZB becomes its own queue job, named after the member | — | **New** — SAB `addfile` and `POST /api/v1/queue`, `crates/queue/src/nzb/container.rs` |
+| SOCKS5 outbound proxy with bypass list, for NNTP, indexer, Watchtower and NZB-fetch traffic | — | **Ported** — `crates/proxy`, `proxy.socks5` / `proxy.socks5_bypass` |
 | Read-ahead PAR2 repair (repair first, failover second) | PAR2 repair experiment only | **Ported** — `crates/stream/src/readahead.rs` |
+| Pin to disk: keep selected files in the disk cache permanently (prefetched whole, exempt from eviction) | — | **New** — Explorer → Pin to disk, `performance.pin_cache_gb` |
+| Subtitles: embedded MKV/WebM tracks and sidecar sub files served as separate files over WebDAV/FUSE (`Movie.de.srt` next to `Movie.mkv`), an embedded track streaming its cues as they are demuxed and then served from a cache, plus a Stremio `subtitles` addon resource — installation stays a custom addon | — | **New** — `library.subtitles` (default on), `crates/core` (`matroska.rs`), `crates/vfs`, `crates/forkapi` |
+| Searchable catalog in the Stremio addon: search the profile's indexers from inside Stremio/Nuvio, play the hits through the ordinary stream route — still the same custom addon | — | **New** — `catalog` resource with `search`/`skip` extras, `crates/forkapi` (`search.rs`, `play.rs`), `crates/profiles` |
+| Season packs: a release holding several episodes is handed off episode by episode, as `<series>/Season NN/<series> SxxEyy` in the STRM folder and in the `/completed-symlinks` mirror, so Sonarr imports every episode | — | **New** — `imports.season_pack_split` (default on), `crates/core/src/episode.rs`, `crates/vfs/src/pack.rs`, `crates/infinidysk/src/handoff.rs` |
 | STRM handoff file permissions | `0644`/`0755` regression ([infinidysk#1969](https://github.com/infinidysk/infinidysk/issues/1969)), no way to give a media group write access | Fixed: `0666`/`0777` with `imports.umask` for the group bits and optional `imports.handoff_permissions` for one exact mode |
 | Smaller v1 parity items | — | WebDAV idle timeout on streamed reads, play URLs built from the request host, unread-download tracking |
+| NZB preview: what an import would publish, without importing | — | **New** — `POST /api/v1/nzb/preview`, `crates/infinidysk` (`admin/preview.rs`) |
+| STRM media info on import (ffprobe, Kodi `.nfo` beside the STRM) | — | **New** — `imports.strm_probe` (default off) |
+| Remove Arr queue entries that can never be imported | — | **New** — `arr.remove_unimportable` (default off), `crates/arr` |
+| Dead library links: resolved against the database, **Search again** instead of removal | — | **New** — the **Remove dead links** maintenance job, `crates/infinidysk` (`maintenance.rs`) |
+| Refused writes on the read-only mount/WebDAV are logged and notified | — | **New** — `write.rejected` notification, `crates/mount`, `crates/webdav` |
 | Manual library-wide availability scan from the Health page | Not planned | **Added** — `crates/health/src/scan.rs`, `GET/POST/DELETE /api/v1/health/scan`, UI `health.tsx` |
+
+This is the one full comparison table; the repository README keeps a short summary of it. Every row in detail: [Features](Features).
 
 ## Images and tags
 
-This fork publishes **`ghcr.io/demianoshb/neodysk-rust`**: pre-releases `v2-beta.NN` (each published tag also moves `latest`), and `rust-dev` from manual workflow runs on `rust`. Upstream keeps `ghcr.io/infinidysk/infinidysk-next`; the fork's v1 image is `ghcr.io/demianoshb/neodysk`.
+This fork publishes **`ghcr.io/demianoshb/neodysk-rust`**: stable `v2.x.y` and pre-release `v2.x.y-beta.N` tags cut by release-please (each published tag also moves `latest`), and `rust-dev` from manual workflow runs on `rust` — see [Versioning](Whats-New#versioning). Upstream keeps `ghcr.io/infinidysk/infinidysk-next`; the fork's v1 image is `ghcr.io/demianoshb/neodysk`.
 
 ## Branches
 

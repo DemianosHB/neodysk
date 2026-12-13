@@ -1,1 +1,1 @@
-neodysk — the DemianosHB fork of [infinidysk](https://github.com/infinidysk/infinidysk) · [Repository](https://github.com/DemianosHB/neodysk) · MIT License
+neodysk · MIT license · [Repository](https://github.com/DemianosHB/neodysk) · [Issues](https://github.com/DemianosHB/neodysk/issues) · [Releases](https://github.com/DemianosHB/neodysk/releases) · Edit these pages in [`rust/docs/`](https://github.com/DemianosHB/neodysk/tree/rust/rust/docs) via a pull request, never in the wiki UI.

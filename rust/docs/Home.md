@@ -9,7 +9,7 @@ This repository has one active line; the 1.x line is archived:
 | [`rust`](https://github.com/DemianosHB/neodysk/tree/rust) | Rust 2.x — the active development line, target for PRs | active |
 | [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) (tag) | C# 1.x | archived |
 
-The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust` (semver tags (v2.X.X stable, v2.X.X-beta.0 pre-releases via prerelease-type: beta)), the archived 1.x line published `ghcr.io/demianoshb/neodysk`.
+The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust` (stable `v2.x.y` and pre-release `v2.x.y-beta.N` tags, see [Versioning](Whats-New#versioning)), the archived 1.x line published `ghcr.io/demianoshb/neodysk`.
 
 > [!IMPORTANT]
 > **This fork is vibe-coded.** It is developed with AI coding agents (Mistral Vibe), not hand-written commit by commit. Expect the code, commits and review depth to differ from upstream — use it at your own risk and please report issues you find.
@@ -24,13 +24,15 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Upgrade from 1.x](Upgrade-from-1x) — migration and the one-time importer
 
 **Using neodysk**
-- [Connect Arr apps](Connect‐Arr‐Apps) — Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks
-- [Stremio addons](Stremio‐Addons) — Nuvio, Streamio, AiOstreams via the search-profile addon manifest
+- [Connect Arr apps](Connect-Arr-Apps) — Sonarr, Radarr & Co. as a SABnzbd download client, Arr instances, webhooks
+- [Media servers](Media-Servers) — Plex, Jellyfin, Emby, Kodi: symlink or STRM mode, subtitles, credentials
+- [Stremio addons](Stremio-Addons) — Nuvio, Streamio, AiOstreams via the search-profile addon manifest
 - [Search and profiles](Search-and-Profiles) — indexers, search profiles and manual search
 - [Everyday usage](Everyday-Usage) — watching, requesting, searching, library health
 - [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight) — automatic grabs, the dead-release list and background verification
 - [Direct play and failover](Direct-play-and-failover) — how a play click streams a release, and what happens when it stalls
 - [Configuration](Configuration) — config directory, environment variables, proxy, experiments
+- [Settings reference](Settings-Reference) — every setting with its default and environment variable
 - [Accounts and access](Accounts-and-Access) — users, roles, API keys, read-only WebDAV credential
 - [Remote access](Remote-Access) — VPN and HTTPS reverse proxy for safe access from anywhere
 - [Notifications](Notifications) — Gotify, ntfy and webhook alerts for health/repair/grab events
@@ -50,7 +52,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Fork vs upstream](Fork-vs-Upstream) — feature comparison table
 - [Porting status](Porting-Status) — v1 → Rust port status per feature
 - [Architecture](Architecture) — workspace crates and how a read flows through the system
-- [Performance](performance) — measured figures vs the 1.x (C#) baselines, refreshed per release
+- [Performance](Performance) — measured figures vs the 1.x (C#) baselines, refreshed per release
 - [Security and responsible use](Security-and-Responsible-Use) — legal notes
 
 **Developers**
@@ -64,4 +66,4 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - Issues: [DemianosHB/neodysk/issues](https://github.com/DemianosHB/neodysk/issues)
 - Releases and images: [releases](https://github.com/DemianosHB/neodysk/releases) · [ghcr.io/demianoshb/neodysk-rust](https://github.com/DemianosHB/neodysk/pkgs/container/neodysk-rust)
 - Upstream docs: [infinidysk.com](https://www.infinidysk.com/) · [upstream repo](https://github.com/infinidysk/infinidysk)
-- Product README: [README.md](https://github.com/DemianosHB/neodysk/blob/rust/README.md) · porting plan: [rust/PORTING.md](https://github.com/DemianosHB/neodysk/blob/rust/rust/PORTING.md)
+- Repository README: [README.md](https://github.com/DemianosHB/neodysk/blob/rust/README.md) · porting plan: [rust/PORTING.md](https://github.com/DemianosHB/neodysk/blob/rust/rust/PORTING.md)

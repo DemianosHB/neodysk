@@ -13,9 +13,9 @@ curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deplo
 docker compose up -d
 ```
 
-The ready-to-run template [`rust/deploy/docker-compose.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.yml) carries every volume, device and permission neodysk needs, with a comment per variable. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=v2.5.0 docker compose up -d` (the current version is in [`rust/version.txt`](https://github.com/DemianosHB/neodysk/blob/rust/rust/version.txt)).
+The ready-to-run template [`rust/deploy/docker-compose.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.yml) carries every volume, device and permission neodysk needs, with a comment per variable. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=v2.7.0 docker compose up -d` (the current version is in [`rust/version.txt`](https://github.com/DemianosHB/neodysk/blob/rust/rust/version.txt)).
 
-Available tags: `latest` (the newest stable `v2.x.y` release), `v2.x.y` (pin a specific version), `v2.x.y-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64.
+Available tags: `latest` (the newest published tag — pre-releases move it too), `v2.x.y` (pin a specific version; the way to stay on stable releases), `v2.x.y-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64. How versions are cut: [What's new → Versioning](Whats-New#versioning).
 
 ### What each part of the template does
 
@@ -45,20 +45,21 @@ Open `http://<host>:3000` and create the admin account. A fresh install then ope
 
 ## 3. Connect your Arr apps
 
-Add neodysk in Sonarr/Radarr/… as a **SABnzbd** download client pointing at `http://<host>:3000` with the API key from the neodysk UI. The category and import path are configured there as usual; neodysk imports the releases as symlinks (Plex and apps on the mount host) or STRM files (Emby, Jellyfin, Kodi). Step-by-step: [Connect Arr apps](Connect‐Arr‐Apps).
+Add neodysk in Sonarr/Radarr/… as a **SABnzbd** download client pointing at `http://<host>:3000` with the API key from the neodysk UI. The category and import path are configured there as usual; neodysk imports the releases as symlinks (Plex and apps on the mount host) or STRM files (Emby, Jellyfin, Kodi). Step-by-step: [Connect Arr apps](Connect-Arr-Apps).
 
 ## 4. Point your media server at the library
 
 - **FUSE mount:** `/mnt/infinidysk` on the host (requires `/dev/fuse`, `SYS_ADMIN`, the `rshared` mount propagation shown above).
 - **WebDAV:** `http://<host>:3000` as a WebDAV share for players on other machines.
 
-Files are streamed from your providers on first read; playback starts without waiting for a full download.
+Files are streamed from your providers on first read; playback starts without waiting for a full download. Which mode fits your media server, and what to set for it: [Media servers](Media-Servers).
 
 ## Next steps
 
 - Day-to-day use (watching, requesting, searching): [Everyday usage](Everyday-Usage)
 - Providers and priorities: [Configuration](Configuration) and the upstream [provider docs](https://www.infinidysk.com/v2/install/providers/)
-- Connect Arr apps: [Connect Arr apps](Connect‐Arr‐Apps) and the upstream [connect-arr docs](https://www.infinidysk.com/v2/install/connect-arr/)
-- Play via Stremio-based addons (Nuvio, Streamio, AiOstreams): [Stremio addons](Stremio‐Addons)
+- Set up Plex, Jellyfin, Emby or Kodi: [Media servers](Media-Servers)
+- Connect Arr apps: [Connect Arr apps](Connect-Arr-Apps) and the upstream [connect-arr docs](https://www.infinidysk.com/v2/install/connect-arr/)
+- Play via Stremio-based addons (Nuvio, Streamio, AiOstreams): [Stremio addons](Stremio-Addons)
 - All settings: upstream [settings reference](https://www.infinidysk.com/v2/reference/settings/) and [Configuration](Configuration)
 - Docker details: upstream [docker install docs](https://www.infinidysk.com/v2/install/docker/)

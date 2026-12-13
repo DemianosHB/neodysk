@@ -6,7 +6,7 @@
 No. Media files are streamed from your Usenet providers on demand and never stored. Only small bookkeeping data lives in `/config` (see [System requirements](System-Requirements)).
 
 **Do I need Sonarr or Radarr?**
-No. They are the convenient way to request content automatically ([Connect Arr apps](Connect‐Arr‐Apps)), but you can also search and queue releases directly on neodysk's Search page — that needs an indexer ([Prerequisites](Prerequisites)).
+No. They are the convenient way to request content automatically ([Connect Arr apps](Connect-Arr-Apps)), but you can also search and queue releases directly on neodysk's Search page — that needs an indexer ([Prerequisites](Prerequisites)).
 
 **Which media servers work?**
 Plex, Jellyfin, Emby, Kodi and anything else that can read a FUSE mount or WebDAV share. Plex and apps on the mount host use symlinks; Emby/Jellyfin/Kodi typically use STRM files.

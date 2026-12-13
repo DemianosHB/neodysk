@@ -584,7 +584,7 @@ pub enum PostgresBackupMode {
     /// copy of the `repairs/` folder as a matched pair.
     #[default]
     PgDump,
-    /// Off: the README's manual `pg_dump` instructions apply.
+    /// Off: the manual `pg_dump` steps in the wiki's Updates and backups page apply.
     Off,
 }
 

@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag (e.g. v2.0.2, see rust/README.md#release-versioning); empty = rust-dev"
+        description: "Image tag (e.g. v2.0.2, see the wiki page Whats-New#versioning); empty = rust-dev"
         required: false
         default: ""
       ref:
