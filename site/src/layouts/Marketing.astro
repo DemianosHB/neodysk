@@ -18,6 +18,7 @@ const { title, description, path, jsonLd } = Astro.props;
     <meta name="theme-color" content="#070e1c" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <Seo title={title} description={description} path={path} jsonLd={jsonLd} />
+    <script is:inline data-goatcounter="https://demianoshb.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
   </head>
   <body>
     <header class="site">
@@ -38,7 +39,8 @@ const { title, description, path, jsonLd } = Astro.props;
       <div class="wrap">
         <div>
           <strong style="color:var(--white)">neodysk</strong><br />
-          A fork of <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>, MIT licensed.
+          A fork of <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>, MIT licensed.<br />
+          Visits are counted with <a href="https://www.goatcounter.com/">GoatCounter</a>: no cookies, no personal data.
         </div>
         <ul>
           <li><a href="/docs/">Documentation</a></li>
