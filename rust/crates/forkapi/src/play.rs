@@ -102,6 +102,17 @@ fn nzb_fetch_budget(play: &PlaySettings) -> Duration {
     Duration::from_secs(secs)
 }
 
+/// The setting that lifts [`nzb_fetch_budget`]: `play.total_budget_seconds` while the
+/// total budget caps the fetch (the default: 30 s capped to 25 s), else
+/// `play.nzb_fetch_timeout_seconds`. Named in the fetch failure warning.
+fn nzb_fetch_budget_setting(play: &PlaySettings) -> &'static str {
+    if u64::from(play.nzb_fetch_timeout_seconds()) > nzb_fetch_budget(play).as_secs() {
+        "play.total_budget_seconds"
+    } else {
+        "play.nzb_fetch_timeout_seconds"
+    }
+}
+
 /// v1 `DefaultSegmentTimeout` for play pre-verify probes.
 const SEGMENT_TIMEOUT: Duration = Duration::from_secs(15);
 /// v1 `PollInterval` while waiting for a queue item.
@@ -2813,9 +2824,10 @@ async fn fetch_nzb_bytes(
                 reason = failure.reason(),
                 elapsed_ms,
                 budget_seconds,
+                raise_setting = nzb_fetch_budget_setting(&settings.play),
                 "play: the NZB could not be fetched from the indexer; skipping this candidate \
                  for now, it is not marked (if elapsed_ms is near budget_seconds, raise \
-                 play.nzb_fetch_timeout_seconds)"
+                 raise_setting)"
             );
         } else {
             warn!(
@@ -4891,6 +4903,24 @@ mod tests {
         // A tiny total budget still gets a 1 s fetch, never zero.
         play.total_budget_seconds = 3;
         assert_eq!(nzb_fetch_budget(&play), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_fetch_failure_names_the_setting_that_lifts_the_budget() {
+        let mut play = PlaySettings::default();
+        // Defaults: the total budget caps the 30 s fetch at 25 s, so it is the knob.
+        assert_eq!(nzb_fetch_budget_setting(&play), "play.total_budget_seconds");
+        play.total_budget_seconds = 60;
+        assert_eq!(
+            nzb_fetch_budget_setting(&play),
+            "play.nzb_fetch_timeout_seconds"
+        );
+        play.total_budget_seconds = 35;
+        assert_eq!(
+            nzb_fetch_budget_setting(&play),
+            "play.nzb_fetch_timeout_seconds",
+            "exactly at the cap the fetch setting still decides"
+        );
     }
 
     fn candidate(title: &str, size: i64, nzb_url: &str) -> Candidate {
