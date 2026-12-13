@@ -28,6 +28,10 @@ use crate::{Bandwidth, Credentials, Error, Usage, Workload, resolve, tls};
 const READ_BUFFER_LEN: usize = 128 * 1024;
 /// Longest header/status line accepted.
 const MAX_LINE_LEN: u64 = 64 * 1024;
+/// Longest rest of a `=y…` line after the decoder consumed its `=y`. Together they stay
+/// within [`MAX_LINE_LEN`], so a line split across reads is held to the same limit as one
+/// read whole.
+const CONTROL_LINE_MAX: u64 = MAX_LINE_LEN - 2;
 /// RFC 3977 caps message-ids at 250 octets.
 const MAX_MESSAGE_ID_LEN: usize = 250;
 const OTHER_PART: Error = Error::Yenc("article is another part of the file");
@@ -921,7 +925,15 @@ impl Connection {
                 return Err(Error::TooLarge);
             }
             if data.capacity() == data.len() {
-                data.reserve(READ_BUFFER_LEN);
+                // Grow geometrically, so a mis-announced body costs few reallocations,
+                // but never past the limit: `reserve` alone could take a body near
+                // `MAX_DECODED_LEN` to twice that before `TooLarge`.
+                let len = data.len();
+                let room = len
+                    .saturating_mul(2)
+                    .max(len + READ_BUFFER_LEN)
+                    .min(MAX_DECODED_LEN + DECODE_SLACK);
+                data.reserve_exact(room - len);
             }
             let buf = self.fill_timed(&mut window_wait).await?;
             let decoded = data.len();
@@ -996,7 +1008,7 @@ impl Connection {
                 }
                 DecodeEnd::Control => {
                     // Rest of a `=y…` line; data resumes at a line start.
-                    self.read_line_timeout(reply_limit).await?;
+                    self.read_control_line(reply_limit).await?;
                     state = DecoderState::default();
                     if wrong {
                         if self.line.starts_with(b"end") {
@@ -1220,6 +1232,19 @@ impl Connection {
     /// Reads one full line while debiting active socket wait from `remaining` (strictly
     /// excluding local bandwidth pacing in [`pay`](Self::pay)).
     async fn read_line_budget(&mut self, remaining: &mut Duration) -> Result<(), Error> {
+        self.read_line_capped(remaining, MAX_LINE_LEN).await
+    }
+
+    /// Reads the rest of a `=y…` line whose `=y` the decoder already consumed, ending by
+    /// `limit`. Capped at [`CONTROL_LINE_MAX`] so the whole line obeys [`MAX_LINE_LEN`].
+    async fn read_control_line(&mut self, limit: Duration) -> Result<(), Error> {
+        let mut remaining = limit;
+        self.read_line_capped(&mut remaining, CONTROL_LINE_MAX)
+            .await
+    }
+
+    /// [`read_line_budget`](Self::read_line_budget) with the longest accepted line `max`.
+    async fn read_line_capped(&mut self, remaining: &mut Duration, max: u64) -> Result<(), Error> {
         self.pay().await;
         if remaining.is_zero() {
             return Err(Error::Timeout);
@@ -1228,7 +1253,7 @@ impl Connection {
         let started = Instant::now();
         self.line.clear();
         let link = Arc::clone(self.link());
-        let mut limited = (&mut self.stream).take(MAX_LINE_LEN);
+        let mut limited = (&mut self.stream).take(max);
         let n = bounded(&link, budget, limited.read_until(b'\n', &mut self.line)).await?;
         *remaining = remaining.saturating_sub(started.elapsed());
         if n == 0 {
