@@ -11,6 +11,7 @@
 **Using neodysk**
 - [Connect Arr apps](Connect-Arr-Apps)
 - [Media servers](Media-Servers)
+- [Streaming only](Streaming-Only)
 - [Stremio addons](Stremio-Addons)
 - [Search and profiles](Search-and-Profiles)
 - [Everyday usage](Everyday-Usage)

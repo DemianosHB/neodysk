@@ -67,7 +67,7 @@ const STEP_DOCS: Record<(typeof SLUGS)[number], string> = {
   provider: "https://github.com/DemianosHB/neodysk/wiki/Configuration",
   indexer: "https://github.com/DemianosHB/neodysk/wiki/Search-and-Profiles",
   performance: "https://github.com/DemianosHB/neodysk/wiki/Settings-Reference#performance",
-  addon: "https://github.com/DemianosHB/neodysk/wiki/Stremio-Addons",
+  addon: "https://github.com/DemianosHB/neodysk/wiki/Streaming-Only",
 };
 type Checked = "idle" | "running" | "ok" | "failed";
 

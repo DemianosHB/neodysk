@@ -2,6 +2,8 @@
 
 A new install of the Rust 2.x line (branch `rust`). Coming from 1.x? See [Upgrade from 1.x](Upgrade-from-1x) instead.
 
+Only want to press play in a Stremio-based app, without Sonarr, Radarr or a media server? Follow [Streaming only](Streaming-Only) instead of steps 3 and 4 below.
+
 Not sure what you need first (accounts, hardware, costs)? See [Prerequisites](Prerequisites) and [System requirements](System-Requirements). New to the terms? The [Glossary](Glossary) explains them.
 
 ## 1. Run the container
@@ -60,6 +62,7 @@ Files are streamed from your providers on first read; playback starts without wa
 - Providers and priorities: [Configuration](Configuration) and the upstream [provider docs](https://www.infinidysk.com/v2/install/providers/)
 - Set up Plex, Jellyfin, Emby or Kodi: [Media servers](Media-Servers)
 - Connect Arr apps: [Connect Arr apps](Connect-Arr-Apps) and the upstream [connect-arr docs](https://www.infinidysk.com/v2/install/connect-arr/)
+- Stream without Arr apps (click to playback): [Streaming only](Streaming-Only)
 - Play via Stremio-based addons (Nuvio, Streamio, AiOstreams): [Stremio addons](Stremio-Addons)
 - All settings: upstream [settings reference](https://www.infinidysk.com/v2/reference/settings/) and [Configuration](Configuration)
 - Docker details: upstream [docker install docs](https://www.infinidysk.com/v2/install/docker/)
