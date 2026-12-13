@@ -30,6 +30,16 @@ export default defineConfig({
         "@fontsource-variable/geist-mono",
         "./src/styles/theme.css",
       ],
+      head: [
+        {
+          tag: "script",
+          attrs: {
+            "data-goatcounter": "https://demianoshb.goatcounter.com/count",
+            async: true,
+            src: "//gc.zgo.at/count.js",
+          },
+        },
+      ],
       sidebar,
     }),
   ],
