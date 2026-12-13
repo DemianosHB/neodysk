@@ -3,7 +3,7 @@
 //! writes config itself. The UI renders the recommendations and applies one only through
 //! the revision-checked `PATCH /api/v1/settings`, so enabling is always a deliberate click.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -67,6 +67,24 @@ pub struct Recommendation {
     pub section: Option<&'static str>,
     pub params: Map<String, Value>,
     pub changes: Map<String, Value>,
+    /// What `changes` does to the saved settings, as before and after values.
+    pub preview: Vec<Change>,
+    /// `changes` that put the current values back, for an undo.
+    pub undo: Map<String, Value>,
+    /// Applying it restores a default or switches on a recommended toggle, so it is part
+    /// of "apply all safe ones". A change that needs the user's judgment is not.
+    pub safe: bool,
+    /// The user chose to ignore it; it stays listed but does not count as open.
+    pub ignored: bool,
+}
+
+/// One setting a recommendation would change.
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct Change {
+    /// Dotted path; a provider's setting reads `providers[<name>].<field>`.
+    pub path: String,
+    pub before: Value,
+    pub after: Value,
 }
 
 impl Recommendation {
@@ -81,6 +99,10 @@ impl Recommendation {
             section: None,
             params: Map::new(),
             changes: Map::new(),
+            preview: Vec::new(),
+            undo: Map::new(),
+            safe: false,
+            ignored: false,
         }
     }
 
@@ -101,8 +123,15 @@ impl Recommendation {
 
     /// Makes the button apply `changes`.
     fn apply(mut self, action: Action, changes: Map<String, Value>) -> Self {
+        self.safe = matches!(action, Action::Enable | Action::Reset);
         self.action = action;
         self.changes = changes;
+        self
+    }
+
+    /// A change that needs the user's judgment, so "apply all safe ones" skips it.
+    fn unsafe_(mut self) -> Self {
+        self.safe = false;
         self
     }
 
@@ -111,6 +140,7 @@ impl Recommendation {
         self.severity = Severity::Info;
         self.action = Action::Open;
         self.changes = Map::new();
+        self.safe = false;
         self
     }
 }
@@ -135,6 +165,10 @@ pub struct Probes {
     pub cache: Option<CacheProbe>,
     /// Set when the performance settings need more memory than the host or container has.
     pub memory: Option<MemoryBudgetWarning>,
+    /// Bytes used and the cap in bytes, for each provider that has a quota.
+    pub usage: HashMap<Uuid, (u64, u64)>,
+    /// Keys of the findings the user chose to ignore, and whose snooze has not ended.
+    pub ignored: HashSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,8 +177,6 @@ pub struct CacheProbe {
     pub writable: bool,
 }
 
-/// A numeric setting at least this many times its default is a memory/throughput risk.
-const TOO_HIGH_FACTOR: f64 = 5.0;
 /// Per-provider connections more than this many times the default hold too much article
 /// memory at once (connections x pipeline depth articles in flight).
 const PROVIDER_CONNECTIONS_FACTOR: u16 = 2;
@@ -155,6 +187,9 @@ const NETWORK_CAP_TOTAL: u32 = 20;
 /// The plain-text NNTP port; the TLS one is [`NNTP_TLS_PORT`].
 const NNTP_PLAIN_PORT: u16 = 119;
 const NNTP_TLS_PORT: u16 = 563;
+/// A provider quota used up to this percent is worth a note: once it is gone, requests
+/// go to the other providers until it resets.
+const QUOTA_WARN_PERCENT: u64 = 90;
 
 /// Runs every rule over `settings` (pass the masked settings, so `changes` never carry
 /// secrets) and the live `probes`, and returns the recommendations: warnings first, then
@@ -166,13 +201,76 @@ pub fn analyze(settings: &Settings, probes: &Probes) -> Vec<Recommendation> {
     security(settings, &mut out);
     memory_budget(probes, &mut out);
     provider_connections(settings, &mut out);
-    provider_health(settings, &mut out);
+    provider_health(settings, probes, &mut out);
     network_cap(settings, &mut out);
     recommended_toggles(settings, &mut out);
     numeric_thresholds(settings, &mut out);
+    let current = serde_json::to_value(settings).expect("settings serialize");
+    for rec in &mut out {
+        rec.ignored = !rec.satisfied && probes.ignored.contains(&rec.key);
+        rec.preview = preview(&current, &rec.changes);
+        rec.undo = undo(&current, &rec.changes);
+    }
     // Stable sort: the rule order above stays inside each group.
-    out.sort_by_key(|r| (r.satisfied, r.severity == Severity::Info));
+    out.sort_by_key(|r| (r.ignored, r.satisfied, r.severity == Severity::Info));
     out
+}
+
+/// The settings `changes` would alter, with their saved and new values. A list of objects
+/// with ids (the providers) is compared entry by entry.
+fn preview(current: &Value, changes: &Map<String, Value>) -> Vec<Change> {
+    fn walk(now: &Value, change: &Value, path: &str, out: &mut Vec<Change>) {
+        match (now, change) {
+            (Value::Object(now), Value::Object(change)) => {
+                for (key, value) in change {
+                    let path = if path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    walk(now.get(key).unwrap_or(&Value::Null), value, &path, out);
+                }
+            }
+            (Value::Array(now), Value::Array(change)) => {
+                for entry in change {
+                    let Some(saved) = now.iter().find(|e| e.get("id") == entry.get("id")) else {
+                        continue;
+                    };
+                    let name = [saved["name"].as_str(), saved["hostname"].as_str()]
+                        .into_iter()
+                        .flatten()
+                        .find(|n| !n.is_empty())
+                        .unwrap_or_default();
+                    walk(saved, entry, &format!("{path}[{name}]"), out);
+                }
+            }
+            (before, after) if before != after => out.push(Change {
+                path: path.to_owned(),
+                before: before.clone(),
+                after: after.clone(),
+            }),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(current, &Value::Object(changes.clone()), "", &mut out);
+    out
+}
+
+/// `changes` with every value the saved settings already hold: applying it puts back what
+/// the recommendation replaced.
+fn undo(current: &Value, changes: &Map<String, Value>) -> Map<String, Value> {
+    changes
+        .iter()
+        .map(|(key, value)| {
+            let now = current.get(key).cloned().unwrap_or(Value::Null);
+            let back = match (value, &now) {
+                (Value::Object(inner), Value::Object(_)) => Value::Object(undo(&now, inner)),
+                _ => now,
+            };
+            (key.clone(), back)
+        })
+        .collect()
 }
 
 fn enabled(settings: &Settings) -> impl Iterator<Item = &Provider> {
@@ -364,7 +462,7 @@ fn provider_connections(settings: &Settings, out: &mut Vec<Recommendation>) {
 
 /// Provider settings the generic numeric walk cannot reach (it skips lists): TLS off,
 /// a very deep pipeline, and how the providers back each other up.
-fn provider_health(settings: &Settings, out: &mut Vec<Recommendation>) {
+fn provider_health(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>) {
     let default_depth = Provider::default().pipeline_depth;
     for p in enabled(settings) {
         if !p.tls {
@@ -382,6 +480,8 @@ fn provider_health(settings: &Settings, out: &mut Vec<Recommendation>) {
                     .keyed(p.id)
                     .section("providers")
                     .apply(Action::Enable, changes)
+                    // A server that speaks no TLS on 563 would stop connecting.
+                    .unsafe_()
                     .param("name", json!(display_name(p))),
             );
         }
@@ -401,6 +501,23 @@ fn provider_health(settings: &Settings, out: &mut Vec<Recommendation>) {
                 .param("name", json!(display_name(p)))
                 .param("depth", json!(p.pipeline_depth))
                 .param("recommended", json!(default_depth)),
+            );
+        }
+    }
+
+    for p in enabled(settings) {
+        let Some(&(used, cap)) = probes.usage.get(&p.id) else {
+            continue;
+        };
+        if cap > 0 && used.saturating_mul(100) >= cap.saturating_mul(QUOTA_WARN_PERCENT) {
+            out.push(
+                Recommendation::new("provider.quota.low", Severity::Warning, Area::Providers)
+                    .keyed(p.id)
+                    .section("providers")
+                    .param("name", json!(display_name(p)))
+                    .param("percent", json!(used.saturating_mul(100) / cap))
+                    .param("used_gb", json!(used / 1_000_000_000))
+                    .param("cap_gb", json!(cap / 1_000_000_000)),
             );
         }
     }
@@ -505,58 +622,70 @@ fn recommended_toggles(settings: &Settings, out: &mut Vec<Recommendation>) {
     }
 }
 
-/// Generic pass: every numeric setting with a numeric default that is far above it
-/// (more than [`TOO_HIGH_FACTOR`]x) warns, and one below it is a tip. Both offer the
-/// default back. Auto values (`None`), lists and non-numeric fields are not flagged.
+/// A numeric setting with a range that makes sense. Anything outside it gets a finding
+/// that offers the default back; a setting that is not listed gets none.
+struct Limit {
+    /// Dotted path in the settings JSON.
+    path: &'static str,
+    min: Option<f64>,
+    max: Option<f64>,
+}
+
+const fn limit(path: &'static str, min: Option<f64>, max: Option<f64>) -> Limit {
+    Limit { path, min, max }
+}
+
+/// The curated numeric table. Each default lies inside its range (a test checks it).
+const LIMITS: &[Limit] = &[
+    // Work running at once: more than this starves playback or hammers the providers.
+    limit("queue.concurrency", None, Some(10.0)),
+    limit("play.maxAttempts", None, Some(30.0)),
+    limit("play.maxCandidates", None, Some(10.0)),
+    limit("play.totalBudgetSeconds", None, Some(300.0)),
+    limit("play.verifySampleCount", None, Some(20.0)),
+    limit("preflight.maxAttempts", None, Some(100.0)),
+    limit("watchtower.resolveConcurrency", None, Some(10.0)),
+    limit("watchtower.dailyResolveBudget", None, Some(600.0)),
+    limit("watchtower.activeSetCap", None, Some(1000.0)),
+    limit("health.check_percent", None, Some(50.0)),
+    limit("health.import_check_percent", None, Some(50.0)),
+    limit("repair.readahead_window_seconds", None, Some(300.0)),
+    // Too low: players that pause with a full buffer get cut off, one source marks a
+    // release dead, a sync loop runs hot, or no backup is kept.
+    limit("webdav.idle_timeout_seconds", Some(60.0), None),
+    limit("warden.quorum", Some(2.0), None),
+    limit("watchtower.syncIntervalSeconds", Some(300.0), None),
+    limit("maintenance.backup.keep", Some(1.0), None),
+];
+
 fn numeric_thresholds(settings: &Settings, out: &mut Vec<Recommendation>) {
     let current = serde_json::to_value(settings).expect("settings serialize");
     let default = serde_json::to_value(Settings::default()).expect("defaults serialize");
-    walk(&current, &default, &mut Vec::new(), out);
-}
-
-fn walk(current: &Value, default: &Value, path: &mut Vec<String>, out: &mut Vec<Recommendation>) {
-    match (current, default) {
-        (Value::Object(now), Value::Object(was)) => {
-            for (key, value) in now {
-                // Provider lists are arrays; the curated rules cover them.
-                if path.is_empty() && key == "providers" {
-                    continue;
-                }
-                path.push(key.clone());
-                walk(value, was.get(key).unwrap_or(&Value::Null), path, out);
-                path.pop();
-            }
-        }
-        (Value::Number(_), Value::Number(_)) => {
-            if current == default {
-                return;
-            }
-            let (Some(now), Some(was)) = (current.as_f64(), default.as_f64()) else {
-                return;
-            };
-            if was <= 0.0 {
-                return;
-            }
-            // A value below the default is often deliberate (a small host), so it is a tip
-            // and never raises the warning count.
-            let (id, severity) = if now > was * TOO_HIGH_FACTOR {
-                ("numeric.value_too_high", Severity::Warning)
-            } else if now < was {
-                ("numeric.value_below_default", Severity::Info)
-            } else {
-                return;
-            };
-            let dotted = path.join(".");
-            let mut rec = Recommendation::new(id, severity, Area::Other)
-                .keyed(&dotted)
-                .apply(Action::Reset, nested_change(path, default.clone()))
-                .param("path", json!(dotted))
-                .param("value", current.clone())
-                .param("default", default.clone());
-            rec.section = path.first().and_then(|first| section_of(first));
-            out.push(rec);
-        }
-        _ => {}
+    for limit in LIMITS {
+        let pointer = format!("/{}", limit.path.replace('.', "/"));
+        let (Some(value), Some(was)) = (current.pointer(&pointer), default.pointer(&pointer))
+        else {
+            continue;
+        };
+        let Some(now) = value.as_f64() else {
+            continue;
+        };
+        let id = if limit.max.is_some_and(|max| now > max) {
+            "numeric.value_too_high"
+        } else if limit.min.is_some_and(|min| now < min) {
+            "numeric.value_too_low"
+        } else {
+            continue;
+        };
+        let path: Vec<String> = limit.path.split('.').map(str::to_owned).collect();
+        let mut rec = Recommendation::new(id, Severity::Warning, Area::Other)
+            .keyed(limit.path)
+            .apply(Action::Reset, nested_change(&path, was.clone()))
+            .param("path", json!(limit.path))
+            .param("value", value.clone())
+            .param("default", was.clone());
+        rec.section = section_of(&path[0]);
+        out.push(rec);
     }
 }
 
@@ -617,7 +746,6 @@ fn display_name(p: &Provider) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Maintenance, Network, Queue};
     use infinidysk_indexer::models::ConnectionDetails;
 
     fn ids(recs: &[Recommendation]) -> Vec<&'static str> {
@@ -708,7 +836,7 @@ mod tests {
                 dir: "/config/cache".to_owned(),
                 writable: true,
             }),
-            memory: None,
+            ..Probes::default()
         };
         let recs = analyze(&s, &probes);
         assert!(open(&recs).is_empty(), "{:?}", open(&recs));
@@ -1057,51 +1185,154 @@ mod tests {
     }
 
     #[test]
-    fn numeric_values_far_above_default_warn_and_below_default_are_tips() {
-        let settings = Settings {
-            queue: Queue {
-                concurrency: 1,
-                ..Queue::default()
-            },
-            network: Network {
-                download_limit_mb_per_s: Some(600),
-                ..Network::default()
-            },
-            ..complete()
-        };
-        let recs = analyze(&settings, &Probes::default());
-        let below = find(&recs, "numeric.value_below_default");
-        // A lowered value is deliberate often enough that it never counts as a warning.
-        assert_eq!(below.severity, Severity::Info);
-        assert_eq!(below.action, Action::Reset);
-        assert_eq!(below.key, "numeric.value_below_default:queue.concurrency");
-        assert_eq!(below.section, Some("imports"));
-        assert_eq!(below.params["path"], json!("queue.concurrency"));
-        assert_eq!(below.params["value"], json!(1));
-        assert_eq!(below.params["default"], json!(2));
-        assert_eq!(
-            below.changes,
-            Map::from_iter([("queue".to_owned(), json!({ "concurrency": 2 }))])
-        );
-        // `download_limit_mb_per_s` is auto (`None`) by default, so a set value is not flagged.
-        assert!(!has(&recs, "numeric.value_too_high"));
-
-        let settings = Settings {
-            maintenance: Maintenance {
-                unread_days: 1000,
-                ..Maintenance::default()
-            },
-            ..complete()
-        };
-        let recs = analyze(&settings, &Probes::default());
+    fn the_numeric_table_flags_only_listed_settings_outside_their_range() {
+        let mut s = complete();
+        s.queue.concurrency = 40;
+        s.webdav.idle_timeout_seconds = 10;
+        // Not in the table: far from its default but no finding.
+        s.maintenance.unread_days = 1000;
+        s.watchtower.shortlist_depth = 99;
+        let recs = analyze(&s, &Probes::default());
         let high = find(&recs, "numeric.value_too_high");
         assert_eq!(high.severity, Severity::Warning);
-        assert_eq!(high.params["path"], json!("maintenance.unread_days"));
-        assert_eq!(high.params["value"], json!(1000));
-        assert_eq!(high.params["default"], json!(30));
+        assert_eq!(high.key, "numeric.value_too_high:queue.concurrency");
+        assert_eq!(high.section, Some("imports"));
+        assert_eq!(high.params["value"], json!(40));
+        assert_eq!(high.params["default"], json!(2));
         assert_eq!(
             high.changes,
-            Map::from_iter([("maintenance".to_owned(), json!({ "unread_days": 30 }))])
+            Map::from_iter([("queue".to_owned(), json!({ "concurrency": 2 }))])
+        );
+        let low = find(&recs, "numeric.value_too_low");
+        assert_eq!(low.params["path"], json!("webdav.idle_timeout_seconds"));
+        assert_eq!(low.changes["webdav"]["idle_timeout_seconds"], json!(300));
+        assert_eq!(
+            recs.iter().filter(|r| r.id.starts_with("numeric.")).count(),
+            2
+        );
+        // A lowered value inside the range, like one on a small host, is left alone.
+        let mut s = complete();
+        s.queue.concurrency = 1;
+        assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn every_table_entry_names_a_number_whose_default_is_inside_its_range() {
+        let default = serde_json::to_value(Settings::default()).expect("defaults serialize");
+        for limit in LIMITS {
+            let pointer = format!("/{}", limit.path.replace('.', "/"));
+            let value = default
+                .pointer(&pointer)
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| panic!("{} is a number setting", limit.path));
+            assert!(limit.min.is_none_or(|min| value >= min), "{}", limit.path);
+            assert!(limit.max.is_none_or(|max| value <= max), "{}", limit.path);
+        }
+    }
+
+    #[test]
+    fn a_nearly_used_up_quota_warns_per_provider() {
+        let mut s = complete();
+        let id = s.providers[0].id;
+        let probes = |used: u64| Probes {
+            usage: HashMap::from([(id, (used, 1_000_000_000_000))]),
+            ..Probes::default()
+        };
+        assert!(!has(
+            &analyze(&s, &probes(899_000_000_000)),
+            "provider.quota.low"
+        ));
+        let recs = analyze(&s, &probes(900_000_000_000));
+        let rec = find(&recs, "provider.quota.low");
+        assert_eq!(rec.severity, Severity::Warning);
+        assert_eq!(rec.params["percent"], json!(90));
+        assert_eq!(rec.params["cap_gb"], json!(1000));
+        assert_eq!(rec.key, format!("provider.quota.low:{id}"));
+        // A disabled provider is not reported.
+        s.providers[0].enabled = false;
+        assert!(!has(
+            &analyze(&s, &probes(900_000_000_000)),
+            "provider.quota.low"
+        ));
+    }
+
+    #[test]
+    fn an_ignored_finding_stays_listed_after_the_open_ones_and_is_not_open() {
+        let s = Settings {
+            arr: crate::config::ArrOptions {
+                remove_unimportable: false,
+                ..complete().arr
+            },
+            ..complete()
+        };
+        let probes = Probes {
+            ignored: HashSet::from(["arr.remove_unimportable.off".to_owned()]),
+            ..Probes::default()
+        };
+        let recs = analyze(&s, &probes);
+        let rec = find(&recs, "arr.remove_unimportable.off");
+        assert!(rec.ignored);
+        assert_eq!(recs.last().expect("a finding").id, rec.id);
+        // A passing check cannot be ignored.
+        let probes = Probes {
+            ignored: HashSet::from(["setup.profile_chosen".to_owned()]),
+            ..Probes::default()
+        };
+        assert!(!find(&analyze(&complete(), &probes), "setup.profile_chosen").ignored);
+    }
+
+    #[test]
+    fn a_finding_carries_a_before_after_preview_and_an_undo() {
+        let mut s = complete();
+        s.providers[0].max_connections = 50;
+        s.providers[0].name = "fast".to_owned();
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "provider.max_connections.high");
+        assert_eq!(
+            rec.preview,
+            [Change {
+                path: "providers[fast].max_connections".to_owned(),
+                before: json!(50),
+                after: json!(10),
+            }]
+        );
+        // The undo is the same change shape holding the saved values.
+        assert_eq!(rec.undo["providers"][0]["max_connections"], json!(50));
+
+        let mut s = complete();
+        s.queue.concurrency = 40;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "numeric.value_too_high");
+        assert_eq!(rec.preview[0].path, "queue.concurrency");
+        assert_eq!(rec.preview[0].before, json!(40));
+        assert_eq!(
+            rec.undo,
+            Map::from_iter([("queue".to_owned(), json!({ "concurrency": 40 }))])
+        );
+    }
+
+    #[test]
+    fn only_restoring_defaults_and_toggles_are_safe_to_apply_together() {
+        let mut s = complete();
+        s.providers[0].tls = false;
+        s.providers[0].max_connections = 50;
+        s.arr.remove_unimportable = false;
+        s.network.max_connections = Some(500);
+        let recs = analyze(&s, &Probes::default());
+        assert!(find(&recs, "provider.max_connections.high").safe);
+        assert!(find(&recs, "arr.remove_unimportable.off").safe);
+        assert!(!find(&recs, "provider.tls.off").safe);
+        assert!(
+            recs.iter()
+                .filter(|r| r.safe)
+                .all(|r| !r.changes.is_empty())
+        );
+        assert!(
+            !find(
+                &analyze(&complete(), &Probes::default()),
+                "setup.profile_chosen"
+            )
+            .safe
         );
     }
 
@@ -1160,7 +1391,7 @@ mod tests {
         }
         for id in [
             "numeric.value_too_high",
-            "numeric.value_below_default",
+            "numeric.value_too_low",
             "network.max_connections.unset",
             "network.max_connections.high",
             "security.sab_api_key.empty",

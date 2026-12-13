@@ -35,7 +35,26 @@ export function useRecommendations() {
 
 /** The findings that still ask for something: passing first-run checks are not counted. */
 export function openFindings(recs: Schemas["Recommendation"][]) {
-  return recs.filter((rec) => !rec.satisfied);
+  return recs.filter((rec) => !rec.satisfied && !rec.ignored);
+}
+
+/** Ignores a finding for `days` days, or until it is brought back when `days` is absent. */
+export function useIgnoreFinding() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (arg: { key: string; days?: number }) =>
+      body(api.POST("/api/v1/settings/recommendations/ignore", { body: arg })),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["settings", "recommendations"] }),
+  });
+}
+
+/** Brings an ignored finding back among the open ones. */
+export function useUnignoreFinding() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (key: string) => body(api.POST("/api/v1/settings/recommendations/unignore", { body: { key } })),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["settings", "recommendations"] }),
+  });
 }
 
 /** Saves the whole settings document; masked secrets sent back unchanged are kept. */

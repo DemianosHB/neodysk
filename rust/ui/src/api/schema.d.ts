@@ -1830,6 +1830,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/recommendations/ignore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ignores a recommendation, for some days or until it is brought back. It stays listed
+         *     but no longer counts as open.
+         */
+        post: operations["post_ignore_recommendation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/recommendations/unignore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Brings an ignored recommendation back among the open ones. */
+        post: operations["post_unignore_recommendation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/status": {
         parameters: {
             query?: never;
@@ -2657,6 +2694,13 @@ export interface components {
             /** @description A download in this category must contain one of these. */
             media: components["schemas"]["MediaKind"][];
         };
+        /** @description One setting a recommendation would change. */
+        Change: {
+            after: unknown;
+            before: unknown;
+            /** @description Dotted path; a provider's setting reads `providers[<name>].<field>`. */
+            path: string;
+        };
         /** @enum {string} */
         CheckRepair: "none" | "replacement_requested" | "replaced" | "action_needed" | "deleted";
         /** @enum {string} */
@@ -3173,6 +3217,15 @@ export interface components {
         };
         /** @enum {string} */
         HistoryStatus: "completed" | "failed";
+        IgnoreFinding: {
+            /**
+             * Format: int32
+             * @description Snooze for this many days; absent ignores it until it is brought back.
+             */
+            days?: number | null;
+            /** @description The `key` of the recommendation. */
+            key: string;
+        };
         ImportReport: {
             /** @description What the import from C# carried over and left behind; absent on other installs. */
             report?: string | null;
@@ -5100,7 +5153,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27094-5416-7477-a904-264aae1a2e13
+             * @default 01a270bc-870a-739d-b420-98b8625ee77f
              */
             id: string;
             /**
@@ -5551,6 +5604,8 @@ export interface components {
                 [key: string]: unknown;
             };
             id: string;
+            /** @description The user chose to ignore it; it stays listed but does not count as open. */
+            ignored: boolean;
             /**
              * @description Unique and stable across refetches: the rule id, plus the provider or setting it is
              *     about when one rule reports several findings.
@@ -5559,6 +5614,13 @@ export interface components {
             params: {
                 [key: string]: unknown;
             };
+            /** @description What `changes` does to the saved settings, as before and after values. */
+            preview: components["schemas"]["Change"][];
+            /**
+             * @description Applying it restores a default or switches on a recommended toggle, so it is part
+             *     of "apply all safe ones". A change that needs the user's judgment is not.
+             */
+            safe: boolean;
             /**
              * @description A first-run check that passes. It stays on the page as a done item, has no
              *     `changes`, and does not count as an open finding.
@@ -5567,6 +5629,10 @@ export interface components {
             /** @description The settings category (`/settings/<section>`) the finding is about, when there is one. */
             section?: string | null;
             severity: components["schemas"]["Severity"];
+            /** @description `changes` that put the current values back, for an undo. */
+            undo: {
+                [key: string]: unknown;
+            };
         };
         /** @description The winning port/security/connections combo of a tune run. */
         Recommended: {
@@ -6606,6 +6672,9 @@ export interface components {
         UndoView: {
             /** Format: int64 */
             size_bytes: number;
+        };
+        UnignoreFinding: {
+            key: string;
         };
         /** @enum {string} */
         UnownedAction: "delete" | "action_needed";
@@ -10446,6 +10515,56 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Recommendation"][];
                 };
+            };
+        };
+    };
+    post_ignore_recommendation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IgnoreFinding"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_unignore_recommendation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnignoreFinding"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

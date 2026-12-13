@@ -1,12 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, ExternalLink, Loader2, RefreshCw } from "lucide-react";
+import { Check, ExternalLink, Loader2, RefreshCw, Undo2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { HttpError, type Schemas } from "../api/client";
 import type { MessageKey } from "../i18n";
-import { usePatchSettings, useRecommendations, useSettings } from "../settings";
+import { mergeChanges } from "../recommendations";
+import { openFindings, useIgnoreFinding, usePatchSettings, useRecommendations, useSettings, useUnignoreFinding } from "../settings";
 import { Button } from "@/components/ui/button";
 import { Empty, Failure, Loading, PageHeader, SettingsPanel, Status } from "../ui";
 
@@ -18,11 +19,12 @@ const rules: Record<string, MessageKey> = {
   "imports.strm_probe.off": "recommendations.rules.imports.strm_probe.off",
   "network.max_connections.high": "recommendations.rules.network.max_connections.high",
   "network.max_connections.unset": "recommendations.rules.network.max_connections.unset",
-  "numeric.value_below_default": "recommendations.rules.numeric.value_below_default",
   "numeric.value_too_high": "recommendations.rules.numeric.value_too_high",
+  "numeric.value_too_low": "recommendations.rules.numeric.value_too_low",
   "performance.memory_budget": "recommendations.rules.performance.memory_budget",
   "provider.max_connections.high": "recommendations.rules.provider.max_connections.high",
   "provider.pipeline_depth.high": "recommendations.rules.provider.pipeline_depth.high",
+  "provider.quota.low": "recommendations.rules.provider.quota.low",
   "provider.tls.off": "recommendations.rules.provider.tls.off",
   "providers.no_backup": "recommendations.rules.providers.no_backup",
   "providers.same_backbone": "recommendations.rules.providers.same_backbone",
@@ -73,6 +75,8 @@ export function Recommendations() {
   const recs = useRecommendations();
   const settings = useSettings();
   const patch = usePatchSettings();
+  const ignore = useIgnoreFinding();
+  const unignore = useUnignoreFinding();
   const [applying, setApplying] = useState<string>();
 
   if (recs.isPending) return <Loading />;
@@ -80,14 +84,31 @@ export function Recommendations() {
 
   const refresh = () => client.invalidateQueries({ queryKey: ["settings", "recommendations"] });
 
-  const apply = (rec: Finding) => {
+  /** Saves `changes` at the current revision; `undo` puts the old values back from the toast. */
+  const save = (key: string, changes: Finding["changes"], undo?: Finding["undo"]) => {
     if (!settings.data) return;
-    setApplying(rec.key);
+    setApplying(key);
     patch.mutate(
-      { revision: settings.data.revision, changes: rec.changes },
+      { revision: settings.data.revision, changes },
       {
-        onSuccess: () => {
-          toast.success(t("recommendations.applied"));
+        onSuccess: (view) => {
+          if (undo) {
+            toast.success(t("recommendations.applied"), {
+              action: {
+                label: (
+                  <span className="inline-flex items-center gap-1">
+                    <Undo2 className="size-3.5" aria-hidden />
+                    {t("recommendations.undo")}
+                  </span>
+                ),
+                onClick: () => save(`undo:${key}`, undo),
+              },
+            });
+          } else {
+            toast.success(t("recommendations.undone"));
+          }
+          // The view just saved carries the revision the undo needs.
+          client.setQueryData(["settings"], view);
           void refresh();
         },
         onError: (error) => {
@@ -103,12 +124,20 @@ export function Recommendations() {
       },
     );
   };
+  const apply = (rec: Finding) => save(rec.key, rec.changes, rec.undo);
 
   const text = (rec: Finding) => {
     const params = { ...rec.params, path: readablePath(rec.params.path) };
     return t(rules[rec.id] ?? "recommendations.rules.unknown", params);
   };
 
+  const safe = openFindings(recs.data).filter((rec) => rec.safe && rec.action !== "open");
+  const applySafe = () =>
+    save(
+      "safe",
+      mergeChanges(safe.map((rec) => rec.changes)),
+      mergeChanges(safe.map((rec) => rec.undo).reverse()),
+    );
   const checked = new Date(recs.dataUpdatedAt).toLocaleTimeString(i18n.language, { timeStyle: "short" });
   const checkAgain = (
     <div className="flex items-center gap-3">
@@ -125,6 +154,15 @@ export function Recommendations() {
       <PageHeader title={t("recommendations.title")} description={t("recommendations.description")}>
         {checkAgain}
       </PageHeader>
+      {safe.length > 1 && (
+        <div className="mb-4 flex max-w-3xl items-center justify-between gap-3 rounded-lg border px-4 py-3">
+          <p className="text-sm">{t("recommendations.safe.hint", { count: safe.length })}</p>
+          <Button type="button" size="sm" disabled={patch.isPending || !settings.data} onClick={applySafe}>
+            {applying === "safe" && <Loader2 className="animate-spin" />}
+            {t("recommendations.safe.apply", { count: safe.length })}
+          </Button>
+        </div>
+      )}
       {recs.data.length === 0 && (
         <Empty
           title={t("recommendations.empty.title")}
@@ -163,6 +201,15 @@ export function Recommendations() {
                           </Status>
                         )}
                         <p className="text-sm">{finding}</p>
+                        {rec.preview.length > 0 && (
+                          <ul className="space-y-0.5 text-xs text-muted-foreground">
+                            {rec.preview.map((change) => (
+                              <li key={change.path} className="font-mono">
+                                {change.path}: {String(change.before)} → {String(change.after)}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
                       <div className="flex shrink-0 flex-wrap gap-2">
                         {rec.section && (
@@ -173,7 +220,43 @@ export function Recommendations() {
                             </Link>
                           </Button>
                         )}
-                        {!rec.satisfied && rec.action !== "open" && (
+                        {rec.ignored && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={unignore.isPending}
+                            aria-label={t("recommendations.unignore_aria", { finding })}
+                            onClick={() => unignore.mutate(rec.key)}
+                          >
+                            {t("recommendations.unignore")}
+                          </Button>
+                        )}
+                        {!rec.satisfied && !rec.ignored && (
+                          <>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={ignore.isPending}
+                              aria-label={t("recommendations.snooze_aria", { finding })}
+                              onClick={() => ignore.mutate({ key: rec.key, days: 7 })}
+                            >
+                              {t("recommendations.snooze")}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={ignore.isPending}
+                              aria-label={t("recommendations.ignore_aria", { finding })}
+                              onClick={() => ignore.mutate({ key: rec.key })}
+                            >
+                              {t("recommendations.ignore")}
+                            </Button>
+                          </>
+                        )}
+                        {!rec.satisfied && !rec.ignored && rec.action !== "open" && (
                           <Button
                             type="button"
                             variant="outline"

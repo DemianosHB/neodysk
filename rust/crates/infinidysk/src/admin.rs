@@ -106,6 +106,8 @@ pub struct Admin {
         put_settings,
         patch_settings,
         get_recommendations,
+        post_ignore_recommendation,
+        post_unignore_recommendation,
         get_key,
         get_catalog,
         provider_status::post_provider_check,
@@ -269,6 +271,14 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             get(get_settings).put(put_settings).patch(patch_settings),
         )
         .route("/api/v1/settings/recommendations", get(get_recommendations))
+        .route(
+            "/api/v1/settings/recommendations/ignore",
+            post(post_ignore_recommendation),
+        )
+        .route(
+            "/api/v1/settings/recommendations/unignore",
+            post(post_unignore_recommendation),
+        )
         .route("/api/v1/settings/keys/{name}", get(get_key))
         .route("/api/v1/catalog", get(get_catalog))
         .route(
@@ -822,11 +832,107 @@ async fn recommendations_probes(
     let memory = crate::metrics::cgroup_memory_limit().and_then(|(limit, container)| {
         crate::metrics::check_memory_budget(&settings.performance, limit, container)
     });
+    let usage = admin
+        .live
+        .quotas()
+        .view()
+        .into_iter()
+        .filter_map(|(id, u)| Some((id, (u.used, u.cap?))))
+        .collect();
+    let ignored = ignored_keys(admin).await.into_keys().collect();
     Probes {
         providers,
         cache,
         memory,
+        usage,
+        ignored,
     }
+}
+
+/// Config key of the findings the user ignored: finding key to the Unix ms the snooze ends
+/// (0 = until un-ignored). Not part of [`config::Settings`], so changing it never
+/// rebuilds anything.
+const IGNORED_KEY: &str = "recommendation_ignored";
+
+/// The ignored findings whose snooze has not ended.
+async fn ignored_keys(admin: &Admin) -> std::collections::HashMap<String, i64> {
+    let now = crate::metrics::unix_ms(std::time::SystemTime::now());
+    let stored = admin
+        .queue
+        .db()
+        .config()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(key, _)| key == IGNORED_KEY)
+        .and_then(|(_, value)| {
+            serde_json::from_str::<std::collections::HashMap<String, i64>>(&value).ok()
+        })
+        .unwrap_or_default();
+    stored
+        .into_iter()
+        .filter(|&(_, until)| until == 0 || until > now)
+        .collect()
+}
+
+#[derive(Deserialize, ToSchema)]
+struct IgnoreFinding {
+    /// The `key` of the recommendation.
+    key: String,
+    /// Snooze for this many days; absent ignores it until it is brought back.
+    days: Option<u32>,
+}
+
+/// Ignores a recommendation, for some days or until it is brought back. It stays listed
+/// but no longer counts as open.
+#[utoipa::path(post, path = "/api/v1/settings/recommendations/ignore", tag = "settings",
+    request_body = IgnoreFinding,
+    responses((status = 204), (status = 400, body = ApiError)))]
+async fn post_ignore_recommendation(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<IgnoreFinding>,
+) -> Result<StatusCode, Fail> {
+    if body.key.is_empty() || body.key.len() > 200 {
+        return Err(Fail::Bad("invalid recommendation key".to_owned()));
+    }
+    let now = crate::metrics::unix_ms(std::time::SystemTime::now());
+    let until = body
+        .days
+        .map_or(0, |days| now + i64::from(days.clamp(1, 365)) * 86_400_000);
+    let mut ignored = ignored_keys(&admin).await;
+    ignored.insert(body.key, until);
+    store_ignored(&admin, &ignored).await
+}
+
+#[derive(Deserialize, ToSchema)]
+struct UnignoreFinding {
+    key: String,
+}
+
+/// Brings an ignored recommendation back among the open ones.
+#[utoipa::path(post, path = "/api/v1/settings/recommendations/unignore", tag = "settings",
+    request_body = UnignoreFinding, responses((status = 204)))]
+async fn post_unignore_recommendation(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<UnignoreFinding>,
+) -> Result<StatusCode, Fail> {
+    let mut ignored = ignored_keys(&admin).await;
+    ignored.remove(&body.key);
+    store_ignored(&admin, &ignored).await
+}
+
+async fn store_ignored(
+    admin: &Admin,
+    ignored: &std::collections::HashMap<String, i64>,
+) -> Result<StatusCode, Fail> {
+    let json = serde_json::to_string(ignored).map_err(|e| Fail::Bad(e.to_string()))?;
+    admin
+        .queue
+        .db()
+        .write_config(&[(IGNORED_KEY, &json)], &[])
+        .await
+        .map_err(|e| Fail::Bad(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Whether a file can be created in `dir`: the test file is removed again at once.

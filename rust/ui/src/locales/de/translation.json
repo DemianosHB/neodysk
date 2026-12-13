@@ -2301,6 +2301,8 @@
       "title": "Keine Empfehlungen"
     },
     "failed": "Die Empfehlung konnte nicht übernommen werden: {{message}}",
+    "ignore": "Ignorieren",
+    "ignore_aria": "Ignorieren: {{finding}}",
     "open_aria": "Einstellung öffnen: {{finding}}",
     "rules": {
       "arr": {
@@ -2320,8 +2322,8 @@
         }
       },
       "numeric": {
-        "value_below_default": "{{path}} ist {{value, number}} und liegt unter dem Standard von {{default, number}}. Das ist in Ordnung, wenn du es bewusst gesenkt hast, z. B. auf einem kleinen Host; setze es nur zurück, wenn es nicht beabsichtigt war.",
-        "value_too_high": "{{path}} ist {{value, number}} und liegt weit über dem Standard von {{default, number}}. Sehr hohe Werte können den Speicher erschöpfen oder Anbieter überlasten."
+        "value_too_high": "{{path}} ist {{value, number}} und liegt weit über dem Standard von {{default, number}}. Sehr hohe Werte können den Speicher erschöpfen oder Anbieter überlasten.",
+        "value_too_low": "{{path}} ist {{value, number}} und liegt unter dem sicheren Minimum. Setze es auf den Standard von {{default, number}} zurück, sofern du es nicht bewusst gesenkt hast."
       },
       "performance": {
         "memory_budget": "Die Leistungseinstellungen brauchen etwa {{estimated_mb, number}} MB und damit mehr als den sicheren Anteil der {{limit_mb, number}} MB, die dieser Server nutzen darf. Der Prozess kann beendet werden, wenn der Speicher ausgeht. Wechsle die Voreinstellung zu {{preset}}."
@@ -2332,6 +2334,9 @@
         },
         "pipeline_depth": {
           "high": "{{name}} fordert auf jeder Verbindung {{depth, number}} Artikel gleichzeitig an, was viele Artikel im Speicher hält. Standard sind {{recommended, number}}."
+        },
+        "quota": {
+          "low": "{{name}} hat {{percent, number}} % des Kontingents verbraucht ({{used_gb, number}} von {{cap_gb, number}} GB). Ist es aufgebraucht, gehen Anfragen an deine anderen Anbieter, bis es zurückgesetzt wird."
         },
         "tls": {
           "off": "{{name}} verbindet ohne TLS, daher laufen Benutzername und Passwort im Klartext durchs Netz."
@@ -2369,13 +2374,25 @@
       },
       "unknown": "Der Server hat eine Empfehlung gemeldet, die diese Oberfläche noch nicht kennt."
     },
+    "safe": {
+      "apply_one": "{{count}} sichere Änderung übernehmen",
+      "apply_other": "{{count}} sichere Änderungen übernehmen",
+      "hint_one": "{{count}} Empfehlung stellt einen Standard wieder her oder schaltet eine empfohlene Option ein.",
+      "hint_other": "{{count}} Empfehlungen stellen Standards wieder her oder schalten empfohlene Optionen ein."
+    },
     "severity": {
       "done": "Erledigt",
       "info": "Tipp",
       "warning": "Warnung"
     },
+    "snooze": "7 Tage ausblenden",
+    "snooze_aria": "7 Tage ausblenden: {{finding}}",
     "stale": "Die Einstellungen wurden inzwischen geändert; sie wurden neu geladen",
-    "title": "Empfehlungen"
+    "title": "Empfehlungen",
+    "undo": "Rückgängig",
+    "undone": "Änderung rückgängig gemacht",
+    "unignore": "Wieder anzeigen",
+    "unignore_aria": "Wieder anzeigen: {{finding}}"
   },
   "search": {
     "aria": "Indexer durchsuchen",

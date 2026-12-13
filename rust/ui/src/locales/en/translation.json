@@ -2202,6 +2202,8 @@
       "title": "No recommendations"
     },
     "failed": "The recommendation could not be applied: {{message}}",
+    "ignore": "Ignore",
+    "ignore_aria": "Ignore: {{finding}}",
     "open_aria": "Open the setting: {{finding}}",
     "rules": {
       "arr": {
@@ -2221,8 +2223,8 @@
         }
       },
       "numeric": {
-        "value_below_default": "{{path}} is {{value, number}}, below the default of {{default, number}}. That is fine when you lowered it on purpose, for example on a small host; reset it only if it was not deliberate.",
-        "value_too_high": "{{path}} is {{value, number}}, far above the default of {{default, number}}. Very high values can exhaust memory or hammer providers."
+        "value_too_high": "{{path}} is {{value, number}}, far above the default of {{default, number}}. Very high values can exhaust memory or hammer providers.",
+        "value_too_low": "{{path}} is {{value, number}}, below the safe minimum. Reset it to the default of {{default, number}} unless you lowered it on purpose."
       },
       "performance": {
         "memory_budget": "The performance settings need about {{estimated_mb, number}} MB, more than the safe share of the {{limit_mb, number}} MB this server may use. The process can be killed when memory runs out. Switch the preset to {{preset}}."
@@ -2233,6 +2235,9 @@
         },
         "pipeline_depth": {
           "high": "{{name}} requests {{depth, number}} articles at once on every connection, which holds many articles in memory. The default is {{recommended, number}}."
+        },
+        "quota": {
+          "low": "{{name}} has used {{percent, number}} % of its quota ({{used_gb, number}} of {{cap_gb, number}} GB). When it runs out, requests go to your other providers until it resets."
         },
         "tls": {
           "off": "{{name}} connects without TLS, so your username and password cross the network in plain text."
@@ -2270,13 +2275,25 @@
       },
       "unknown": "The server reported a recommendation this UI does not know yet."
     },
+    "safe": {
+      "apply_one": "Apply {{count}} safe change",
+      "apply_other": "Apply {{count}} safe changes",
+      "hint_one": "{{count}} finding restores a default or switches on a recommended option.",
+      "hint_other": "{{count}} findings restore a default or switch on a recommended option."
+    },
     "severity": {
       "done": "Done",
       "info": "Tip",
       "warning": "Warning"
     },
+    "snooze": "Snooze 7 days",
+    "snooze_aria": "Snooze for 7 days: {{finding}}",
     "stale": "The settings changed meanwhile; they were reloaded",
-    "title": "Recommendations"
+    "title": "Recommendations",
+    "undo": "Undo",
+    "undone": "Change undone",
+    "unignore": "Bring back",
+    "unignore_aria": "Bring back: {{finding}}"
   },
   "search": {
     "aria": "Search your indexers",

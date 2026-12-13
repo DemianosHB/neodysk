@@ -1288,10 +1288,46 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
     assert_eq!(code, "HTTP/1.1 409 Conflict");
     assert_eq!(get_view().await["revision"], patched["revision"]);
 
-    // The spec lists the endpoint.
+    // Ignoring a finding is stored; it stays listed, flagged, until it is brought back.
+    let ignored_flag = |recs: &Value| -> bool {
+        recs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "setup.profile_chosen")
+            .unwrap()["ignored"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(!ignored_flag(&get_recs().await));
+    let key = "setup.profile_chosen";
+    let (code, body) = send(
+        addr,
+        &admin_request(
+            "POST",
+            "/api/v1/settings/recommendations/ignore",
+            &json!({ "key": key, "days": 7 }).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 204 No Content", "{body}");
+    assert!(ignored_flag(&get_recs().await));
+    let (code, _) = send(
+        addr,
+        &admin_request(
+            "POST",
+            "/api/v1/settings/recommendations/unignore",
+            &json!({ "key": key }).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 204 No Content");
+    assert!(!ignored_flag(&get_recs().await));
+
+    // The spec lists the endpoints.
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/openapi.json", "")).await;
     let spec: Value = serde_json::from_str(&body).unwrap();
     assert!(spec["paths"]["/api/v1/settings/recommendations"]["get"].is_object());
+    assert!(spec["paths"]["/api/v1/settings/recommendations/ignore"]["post"].is_object());
 
     cancel.cancel();
     server.await.unwrap().unwrap();
