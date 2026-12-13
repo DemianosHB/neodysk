@@ -864,7 +864,10 @@ async fn recommendations_probes(
         let probe_dir = dir.clone();
         let writable = tokio::task::spawn_blocking(move || folder_is_writable(&probe_dir))
             .await
-            .unwrap_or(false);
+            .unwrap_or_else(|error| {
+                tracing::warn!(reason = %error, "the disk cache folder check did not finish");
+                false
+            });
         Some(CacheProbe { dir, writable })
     } else {
         None
@@ -897,12 +900,15 @@ const IGNORED_KEY: &str = "recommendation_ignored";
 /// The ignored findings whose snooze has not ended.
 async fn ignored_keys(admin: &Admin) -> std::collections::HashMap<String, i64> {
     let now = crate::metrics::unix_ms(std::time::SystemTime::now());
-    let stored = admin
-        .queue
-        .db()
-        .config()
-        .await
-        .unwrap_or_default()
+    let rows = match admin.queue.db().config().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            // Ignored findings show as open until the database answers again.
+            tracing::warn!(reason = %error, "could not read the ignored recommendations");
+            Vec::new()
+        }
+    };
+    let stored = rows
         .into_iter()
         .find(|(key, _)| key == IGNORED_KEY)
         .and_then(|(_, value)| {
