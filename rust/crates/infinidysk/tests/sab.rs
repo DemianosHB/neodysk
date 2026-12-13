@@ -315,7 +315,7 @@ async fn deleting_a_forwarded_queue_job_through_the_api_owes_the_external_delete
     )
     .await;
     assert_eq!(code, StatusCode::OK);
-    assert!(db.queue().await.unwrap().is_empty());
+    assert_eq!(db.queue().await.unwrap().len(), 0);
     let owed = db.forward_deletes().await.unwrap();
     assert_eq!(
         (

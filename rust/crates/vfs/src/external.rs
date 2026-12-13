@@ -1,5 +1,5 @@
-//! The read-only `/forwarded` tree (#571): the files an external SABnzbd downloaded for
-//! jobs NeoDysk forwarded to it, served straight from that SABnzbd's completed folder.
+//! The read-only `/forwarded` tree (#571): the files an external `SABnzbd` downloaded for
+//! jobs `NeoDysk` forwarded to it, served straight from that `SABnzbd`'s completed folder.
 //!
 //! Layout: `/forwarded/<category>/<job>/<files as they are on disk>`. The first two
 //! levels come from the history; below the job folder it is the real file system. Nothing

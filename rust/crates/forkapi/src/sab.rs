@@ -1005,22 +1005,19 @@ async fn list_queue(state: &Sab, view: &SabView, p: &Params) -> Result<Value, Fa
         .enumerate()
         .map(|(i, j)| {
             let p = progress.get(&j.id);
-            let (percent, left) = match forwards.get(&j.id) {
-                Some(f) => {
-                    let permille =
-                        u64::try_from(f.progress_permille.unwrap_or(0).clamp(0, 1000)).unwrap_or(0);
-                    (
-                        (permille / 10).to_string(),
-                        j.total_bytes / 1000 * (1000 - permille),
-                    )
-                }
-                None => {
-                    let percent = p.map_or(0, |p| p.percent);
-                    (
-                        percent.to_string(),
-                        j.total_bytes / 100 * u64::from(100 - percent),
-                    )
-                }
+            let (percent, left) = if let Some(f) = forwards.get(&j.id) {
+                let permille =
+                    u64::try_from(f.progress_permille.unwrap_or(0).clamp(0, 1000)).unwrap_or(0);
+                (
+                    (permille / 10).to_string(),
+                    j.total_bytes / 1000 * (1000 - permille),
+                )
+            } else {
+                let percent = p.map_or(0, |p| p.percent);
+                (
+                    percent.to_string(),
+                    j.total_bytes / 100 * u64::from(100 - percent),
+                )
             };
             let nzo_id = external
                 .get(&j.id)

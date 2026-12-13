@@ -392,7 +392,7 @@ impl Forwarder {
         }
     }
 
-    /// Deletes one id at the external SABnzbd. Only ids stored by NeoDysk reach this point.
+    /// Deletes one id at the external SABnzbd. Only ids stored by `NeoDysk` reach this point.
     async fn delete(&self, remote: &Remote, owed: &ForwardDelete) -> Result<(), Problem> {
         let files = if owed.del_files { "1" } else { "0" };
         let call = |mode: &'static str, files: &'static str| {

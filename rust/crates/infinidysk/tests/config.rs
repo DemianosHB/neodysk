@@ -1206,7 +1206,7 @@ fn the_sab_fallback_is_off_by_default_and_trims_what_it_keeps() {
     let mut off = Settings::default();
     assert!(off.validate().is_ok());
     assert!(!off.sab_fallback.enabled());
-    assert!(off.sab_fallback.categories.is_empty());
+    assert_eq!(off.sab_fallback.categories, Vec::<String>::new());
     assert_eq!(off.sab_fallback.poll_interval_s, 30);
 
     let mut s = forwarding();
@@ -1227,7 +1227,7 @@ fn the_sab_fallback_needs_its_connection_while_categories_are_selected() {
             (|s: &mut Settings| s.sab_fallback.url.clear()) as fn(&mut Settings),
         ),
         ("sab_fallback.api_key", |s| {
-            s.sab_fallback.api_key = Secret::default()
+            s.sab_fallback.api_key = Secret::default();
         }),
         ("sab_fallback.completed_dir_remote", |s| {
             s.sab_fallback.completed_dir_remote.clear();
