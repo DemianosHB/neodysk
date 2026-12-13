@@ -88,8 +88,10 @@ stay as they are, and nothing outside the library folders is followed. The sweep
 the mount or a library folder is not available. Each switch retires itself once a sweep found
 nothing left to rewrite and its route saw no use for 7 days; a retired route answers `404`.
 When both are retired the recorded paths are removed. The sweep runs again after a restart
-before anything retires. The admin API reports each sweep's progress and can retire a switch
-early (`/api/v1/library/altmount/paths/stop`, `/api/v1/library/altmount/strm/stop`). Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
+before anything retires. The library page shows each switch with its uses, the number of
+rewritten links and the day it stops, with a button to stop accepting it at once
+(`/api/v1/library/altmount/paths/stop` and `/api/v1/library/altmount/strm/stop` in the API).
+Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
 variable is only logged.
 
 To go back to altmount after the sweep rewrote your links, stop infinidysk and run:
