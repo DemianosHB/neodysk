@@ -105,6 +105,8 @@ async fn api(
                 s.queue.push(json!({
                     "nzo_id": id,
                     "filename": query["nzbname"],
+                    // Real SABnzbd also lists the uploaded file's name.
+                    "nzb_name": format!("{}.nzb", query["nzbname"]),
                     "cat": query["cat"],
                     "status": "Queued",
                     "mb": "100.0",
