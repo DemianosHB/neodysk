@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { HttpError, type Schemas } from "../api/client";
 import type { MessageKey } from "../i18n";
 import { combineFindings, mergeChanges } from "../recommendations";
-import { openFindings, useIgnoreFinding, usePatchSettings, useRecommendations, useSettings, useUnignoreFinding } from "../settings";
+import { openFindings, type SettingsView, useIgnoreFinding, usePatchSettings, useRecommendations, useSettings, useUnignoreFinding } from "../settings";
 import { Button } from "@/components/ui/button";
 import { Empty, Failure, Loading, PageHeader, SettingsPanel, Status } from "../ui";
 
@@ -86,10 +86,12 @@ export function Recommendations() {
 
   /** Saves `changes` at the current revision; `undo` puts the old values back from the toast. */
   const save = (key: string, changes: Finding["changes"], undo?: Finding["undo"]) => {
-    if (!settings.data) return;
+    // Read at click time: an undo runs after the apply it undoes saved a new revision.
+    const latest = client.getQueryData<SettingsView>(["settings"]) ?? settings.data;
+    if (!latest) return;
     setApplying(key);
     patch.mutate(
-      { revision: settings.data.revision, changes },
+      { revision: latest.revision, changes },
       {
         onSuccess: (view) => {
           if (undo) {
