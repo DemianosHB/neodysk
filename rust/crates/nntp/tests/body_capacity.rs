@@ -43,20 +43,8 @@ async fn raw_server(reply: Vec<u8>) -> u16 {
     port
 }
 
-/// A body that announces far less than it holds, so the buffer has to grow: a decoded
-/// article of exactly `MAX_DECODED_LEN` bytes, whose capacity never passes the limit
-/// plus its slack (a doubling `reserve` would take it to about twice the limit).
-#[tokio::test]
-async fn a_body_at_the_decode_limit_never_holds_more_than_the_limit_plus_slack() {
-    let data: Vec<u8> = (0..MAX_DECODED_LEN)
-        .map(|i| u8::try_from(i % 251).unwrap())
-        .collect();
-    let reply = [
-        &b"222 0 <a@test> body follows\r\n=ybegin line=128 size=1000 name=x\r\n"[..],
-        &simd_yenc::encode(&data, 128),
-        b"\r\n.\r\n",
-    ]
-    .concat();
+/// The peak decode buffer while `reply` is fetched, and the body's length.
+async fn peak_of(reply: Vec<u8>) -> (u64, usize) {
     let port = raw_server(reply).await;
     let downloads = Downloads::new(16);
     let endpoint = Endpoint::new(
@@ -99,10 +87,41 @@ async fn a_body_at_the_decode_limit_never_holds_more_than_the_limit_plus_slack()
     done.store(true, Ordering::Relaxed);
     sampler.await.unwrap();
 
-    assert_eq!(body.data.len(), MAX_DECODED_LEN);
-    let peak = peak.load(Ordering::Relaxed);
+    (peak.load(Ordering::Relaxed), body.data.len())
+}
+
+/// A decoded article of exactly `MAX_DECODED_LEN` bytes under a header that announces far
+/// less, so the buffer has to grow. Its capacity never passes the limit plus its slack
+/// (a doubling `reserve` would take it to about twice the limit), and the slack leaves room
+/// for the closing line.
+fn at_the_limit() -> Vec<u8> {
+    (0..MAX_DECODED_LEN)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect()
+}
+
+fn assert_bounded((peak, len): (u64, usize)) {
+    assert_eq!(len, MAX_DECODED_LEN);
     assert!(
         peak <= MAX_DECODED_LEN as u64 + DECODE_SLACK,
         "peak decode buffer {peak} bytes"
     );
+}
+
+const HEAD: &[u8] = b"222 0 <a@test> body follows\r\n=ybegin line=128 size=1000 name=x\r\n";
+
+/// One test, not two: the counter is process-wide, so tests running side by side would
+/// count each other's buffers.
+#[tokio::test]
+async fn a_body_at_the_decode_limit_never_holds_more_than_the_limit_plus_slack() {
+    let encoded = simd_yenc::encode(&at_the_limit(), 128);
+    // Closed by the NNTP terminator alone, then by a `=yend` trailer, which needs its own
+    // room after the last data byte.
+    let trailers = [
+        b"\r\n.\r\n".to_vec(),
+        format!("\r\n=yend size={MAX_DECODED_LEN}\r\n.\r\n").into_bytes(),
+    ];
+    for trailer in trailers {
+        assert_bounded(peak_of([HEAD, &encoded, &trailer].concat()).await);
+    }
 }

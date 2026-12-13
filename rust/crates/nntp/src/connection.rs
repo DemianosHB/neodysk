@@ -925,10 +925,15 @@ impl Connection {
                 return Err(Error::TooLarge);
             }
             if data.capacity() == data.len() {
-                // `reserve` may double the allocation; an exact, capped one keeps a body
-                // near the limit from reaching twice `MAX_DECODED_LEN` before `TooLarge`.
-                let room = (data.len() + READ_BUFFER_LEN).min(MAX_DECODED_LEN + DECODE_SLACK);
-                data.reserve_exact(room - data.len());
+                // Grow geometrically, so a mis-announced body costs few reallocations,
+                // but never past the limit: `reserve` alone could take a body near
+                // `MAX_DECODED_LEN` to twice that before `TooLarge`.
+                let len = data.len();
+                let room = len
+                    .saturating_mul(2)
+                    .max(len + READ_BUFFER_LEN)
+                    .min(MAX_DECODED_LEN + DECODE_SLACK);
+                data.reserve_exact(room - len);
             }
             let buf = self.fill_timed(&mut window_wait).await?;
             let decoded = data.len();

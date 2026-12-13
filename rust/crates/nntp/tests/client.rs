@@ -729,14 +729,14 @@ fn ypart_line(total: usize) -> Vec<u8> {
 }
 
 /// Fetches the four-byte part behind a `=ypart` line of `total` bytes, whole or split
-/// right after its `=y`, on a fresh connection.
-async fn ypart_of(total: usize, split: bool) -> Result<infinidysk_nntp::Body, Error> {
+/// after its first `split` bytes, on a fresh connection.
+async fn ypart_of(total: usize, split: Option<usize>) -> Result<infinidysk_nntp::Body, Error> {
     let head = [REPLY, b"=ybegin part=1 line=128 size=100 name=x\r\n"].concat();
     let line = ypart_line(total);
-    let chunks = if split {
+    let chunks = if let Some(at) = split {
         vec![
-            [&head[..], &line[..2]].concat(),
-            trailerless(&line[2..], b"abcd"),
+            [&head[..], &line[..at]].concat(),
+            trailerless(&line[at..], b"abcd"),
         ]
     } else {
         vec![trailerless(&[&head[..], &line].concat(), b"abcd")]
@@ -747,18 +747,19 @@ async fn ypart_of(total: usize, split: bool) -> Result<infinidysk_nntp::Body, Er
     body(&client, "a@test").await
 }
 
-/// The longest accepted header line is the same whether one read holds it or the decoder
-/// already took its `=y`: a split line is not given two extra bytes.
+/// The longest accepted header line is the same wherever the reads split it: right after
+/// `=y` (the decoder took those two bytes), inside `=ypart`, and after `=ypart ` (the
+/// whole-line path). A split line is not given extra bytes.
 #[tokio::test]
 async fn a_part_header_has_one_length_limit_whole_or_split() {
     const LIMIT: usize = 64 * 1024;
-    for split in [false, true] {
+    for split in [None, Some(2), Some(5), Some(7), Some(1000)] {
         let kept = ypart_of(LIMIT, split).await.unwrap();
-        assert_eq!(&*kept.data, b"abcd", "split: {split}");
+        assert_eq!(&*kept.data, b"abcd", "split: {split:?}");
         let too_long = ypart_of(LIMIT + 1, split).await;
         assert!(
             matches!(too_long, Err(Error::Protocol)),
-            "split: {split}, got {too_long:?}"
+            "split: {split:?}, got {too_long:?}"
         );
     }
 }
