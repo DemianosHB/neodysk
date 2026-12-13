@@ -1,0 +1,58 @@
+name: PR Agent
+
+# AI code review with PR-Agent (https://github.com/the-pr-agent/pr-agent), self-hosted
+# on GitHub Actions with the maintainer's Mistral key (secret MISTRAL_API_KEY).
+# Replaces CodeRabbit. Review rules live in .pr_agent.toml at the repository root.
+#
+# pull_request_target, so PRs from forks get the secret too. That is safe here only
+# because the job never checks out or runs PR code: PR-Agent reads the diff through
+# the GitHub API. Never add a checkout, build or test step to this job.
+# Comment commands (/review, /describe, /improve, /ask) are accepted only from the
+# owner, members and collaborators, so outsiders cannot spend the API budget.
+# The action is pinned to a commit SHA (see #98).
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] -- no checkout, PR code never runs (see above)
+    branches: [rust]
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment: # zizmor: ignore[dangerous-triggers] -- limited to OWNER/MEMBER/COLLABORATOR, no checkout
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  pr_agent:
+    name: PR-Agent
+    if: >-
+      github.event.sender.type != 'Bot' &&
+      (
+        (github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+         startsWith(github.event.comment.body, '/') &&
+         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Run PR-Agent
+        uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0 # v0.51.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MISTRAL.KEY: ${{ secrets.MISTRAL_API_KEY }}
+          config.model: "mistral/mistral-large-4-0"
+          config.fallback_models: '["mistral/deepseek-v4-1-flash-1017"]'
+          # Neither model is in PR-Agent's token table. Both accept 1M tokens; the cap
+          # keeps a single review of a huge diff from getting expensive.
+          config.custom_model_max_tokens: "128000"
+          github_action_config.pr_actions: '["opened","reopened","ready_for_review","synchronize"]'
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "false"
+          github_action_config.auto_improve: "true"
