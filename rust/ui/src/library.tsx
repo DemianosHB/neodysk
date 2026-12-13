@@ -381,7 +381,6 @@ export function LibraryPanel({ onPreview }: { onPreview: (req: PreviewRequest) =
   const check = useAction(() => body(api.POST("/api/v1/library/check")), t("library.toast.checking"));
   const revoke = useAction(() => body(api.POST("/api/v1/library/keys/revoke")), t("library.toast.revoked"));
   const stop = useAction(() => body(api.POST("/api/v1/library/legacy/stop")), t("library.toast.legacy_stopped"));
-  if (!v) return null;
   const stopAltmountPaths = useAction(
     () => body(api.POST("/api/v1/library/altmount/paths/stop")),
     t("library.toast.altmount_paths_stopped"),
@@ -390,6 +389,7 @@ export function LibraryPanel({ onPreview }: { onPreview: (req: PreviewRequest) =
     () => body(api.POST("/api/v1/library/altmount/strm/stop")),
     t("library.toast.altmount_strm_stopped"),
   );
+  if (!v) return null;
   // The newest failure shows, so an earlier failed action does not hide a later one.
   const failed = [cancel, check, revoke, stop, stopAltmountPaths, stopAltmountStrm]
     .filter((a) => a.isError)
