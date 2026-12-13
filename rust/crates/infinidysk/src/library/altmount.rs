@@ -2,7 +2,7 @@
 //! rewrites them to native pointers, and the retirement of the compatibility flags once the
 //! sweep is clean and nothing uses them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,13 +10,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use infinidysk_core::ItemId;
 use infinidysk_db::{Db, now_ms};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use super::gate::{Gated, Gates, folder_of};
 use super::{
     GRACE_MS, HOUR_MS, LegacyView, Library, Pointer, SWEEP_PACE, Sweep, Target, dir_exists,
-    folders, holds, mount_dirs, mount_up, normalize, pointer_modes, put, try_stored,
+    folders, holds, link_item, mount_dirs, mount_up, normalize, parse_strm, pointer_modes, put,
+    stored, try_stored,
 };
 use crate::config::Settings;
 use crate::confined::Root;
@@ -43,6 +46,14 @@ enum SweepSave {
     Partial,
     Completed,
 }
+
+/// Characters kept literal in an altmount STRM `path=` query value on rollback.
+const ALTMOUNT_QUERY_PATH: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~')
+    .remove(b'/');
 
 /// Matcher for altmount path-based symlinks and `/api/files/stream` STRM files against
 /// persisted `legacy_paths`.
@@ -1453,6 +1464,509 @@ fn read_strm(path: &Path) -> io::Result<String> {
     Ok(text)
 }
 
+/// Options for reversing swept pointers back to altmount's format (`import-rollback`).
+#[derive(Clone, Debug, Default)]
+pub struct RollbackOptions {
+    pub dry_run: bool,
+    /// Optional raw altmount API key or pre-hashed `download_key` (`sha256(api_key)`).
+    pub altmount_key: Option<String>,
+    /// Optional path to the untouched altmount config folder (used to read `download_key`).
+    pub altmount_dir: Option<PathBuf>,
+    /// What altmount called its config folder (default `/config`).
+    pub seen_as: Option<PathBuf>,
+    /// Explicit library directories to scan instead of the saved `imports.library_dirs`.
+    pub library_dirs: Vec<PathBuf>,
+    /// File owner `(uid, gid)` applied to rewritten files/symlinks.
+    pub owner: (u32, u32),
+}
+
+/// Summary of a reverse-rewrite rollback run (contains no secrets or media titles).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RollbackReport {
+    pub dry_run: bool,
+    pub symlinks_restored: u64,
+    pub strms_restored: u64,
+    pub skipped_ambiguous: u64,
+    pub skipped_unmapped: u64,
+    /// Planned pointers that changed or went away after the scan; left untouched.
+    pub skipped_changed: u64,
+    pub errors: u64,
+    /// `<path>: <reason>` for each pointer that could not be restored, so the CLI can name
+    /// them even when `RUST_LOG` hides the warnings. Not part of [`Display`](std::fmt::Display).
+    pub failures: Vec<String>,
+}
+
+impl std::fmt::Display for RollbackReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let verb = if self.dry_run {
+            "would restore"
+        } else {
+            "restored"
+        };
+        writeln!(
+            f,
+            "altmount rollback ({}):",
+            if self.dry_run { "dry run" } else { "applied" }
+        )?;
+        writeln!(f, "  symlinks {verb}: {}", self.symlinks_restored)?;
+        writeln!(f, "  STRM files {verb}: {}", self.strms_restored)?;
+        if self.skipped_ambiguous > 0 {
+            writeln!(
+                f,
+                "  skipped (ambiguous legacy path): {}",
+                self.skipped_ambiguous
+            )?;
+        }
+        if self.skipped_unmapped > 0 {
+            writeln!(
+                f,
+                "  skipped (not imported from altmount): {}",
+                self.skipped_unmapped
+            )?;
+        }
+        if self.skipped_changed > 0 {
+            writeln!(
+                f,
+                "  skipped (changed or removed since the scan): {}",
+                self.skipped_changed
+            )?;
+        }
+        if self.errors > 0 {
+            writeln!(f, "  errors: {}", self.errors)?;
+        }
+        if !self.dry_run && self.strms_restored > 0 {
+            writeln!(
+                f,
+                "Note: restored .strm files overwrite any manual edits made after the sweep."
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Rebuilds `<old mount dir>/<virtual_path>` symlinks and old altmount `/api/files/stream`
+/// `.strm` files from `legacy_paths` and the saved altmount compatibility flags.
+pub async fn rollback_altmount(
+    db: &Db,
+    settings: &Settings,
+    opts: &RollbackOptions,
+) -> anyhow::Result<RollbackReport> {
+    let entries = db.legacy_path_entries().await?;
+    anyhow::ensure!(
+        !entries.is_empty(),
+        "no altmount legacy_paths remain in the database; rollback is only available before both altmount compatibility flags retire"
+    );
+    let mut by_item: HashMap<ItemId, Vec<String>> = HashMap::new();
+    for (vpath, item) in entries {
+        by_item.entry(item).or_default().push(vpath);
+    }
+    for paths in by_item.values_mut() {
+        paths.sort();
+        paths.dedup();
+    }
+
+    let paths_cfg: Option<AltmountPaths> = stored(db, ALTMOUNT_PATHS_KEY).await;
+    let strm_cfg: Option<AltmountStrm> = stored(db, ALTMOUNT_STRM_KEY).await;
+
+    let old_mount_dir: Option<String> = paths_cfg
+        .as_ref()
+        .map(|p| p.mount_dir.trim_end_matches('/').to_owned())
+        .filter(|m| !m.is_empty());
+
+    let mut known_mounts = mount_dirs(db, settings).await;
+    if let Some(m) = &old_mount_dir {
+        known_mounts.push(m.clone());
+    }
+    known_mounts.retain(|d| !d.is_empty());
+    known_mounts.sort();
+    known_mounts.dedup();
+
+    let mut roots: Vec<PathBuf> = if opts.library_dirs.is_empty() {
+        settings
+            .imports
+            .library_dirs
+            .iter()
+            .map(|d| PathBuf::from(&d.path))
+            .collect()
+    } else {
+        opts.library_dirs.clone()
+    };
+
+    // Resolve and validate the altmount STRM download_key if provided up front.
+    let download_key = resolve_rollback_download_key(strm_cfg.as_ref(), opts).await?;
+
+    let mut skip: HashSet<PathBuf> = known_mounts
+        .iter()
+        .chain(std::iter::once(&settings.imports.strm_dir))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    for raw in skip.clone() {
+        if let Ok(resolved) = fs::canonicalize(&raw) {
+            skip.insert(resolved);
+        }
+    }
+
+    let known = super::Known {
+        mount_dirs: known_mounts,
+        keys: Vec::new(),
+        legacy: false,
+        skip: skip.into_iter().collect(),
+    };
+
+    // Pass 1: discover every native pointer under the library roots (confined, no dir symlinks).
+    let mut plan: Vec<RollbackOp> = Vec::new();
+    let mut report = RollbackReport {
+        dry_run: opts.dry_run,
+        ..RollbackReport::default()
+    };
+    let mut needs_old_mount = false;
+    let mut needs_strm_key = false;
+
+    for root in &roots {
+        match fs::metadata(root) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => anyhow::bail!("library folder {} is not a directory", root.display()),
+            Err(e) => anyhow::bail!("library folder {}: {e}", root.display()),
+        }
+    }
+    // The forward sweep rewrote STRM files in the completed STRM directory too. It is a
+    // walk root of its own; a nested one is skipped by the library walk, so it is read once.
+    let mut walks: Vec<(PathBuf, bool)> = roots.iter().map(|r| (r.clone(), false)).collect();
+    if opts.library_dirs.is_empty() && !settings.imports.strm_dir.is_empty() {
+        let strm_dir = PathBuf::from(&settings.imports.strm_dir);
+        match fs::metadata(&strm_dir) {
+            Ok(meta) if meta.is_dir() => {
+                roots.push(strm_dir.clone());
+                walks.push((strm_dir, true));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                anyhow::bail!("completed STRM directory {}: {e}", strm_dir.display());
+            }
+        }
+    }
+    anyhow::ensure!(
+        !walks.is_empty(),
+        "no library folders or completed STRM directory are configured; pass --library-dir <folder>"
+    );
+
+    for (root, strm_only) in &walks {
+        let mut files = Vec::new();
+        collect_native_pointers(root, &known, *strm_only, &mut files)?;
+        for (path, pointer, item) in files {
+            let Some(vpaths) = by_item.get(&item) else {
+                report.skipped_unmapped += 1;
+                continue;
+            };
+            let Some(vpath) = pick_virtual_path(vpaths, &path) else {
+                report.skipped_ambiguous += 1;
+                warn!(
+                    path = %path.display(),
+                    reason = "multiple legacy_paths entries map to the same item",
+                    "skipping ambiguous pointer during altmount rollback"
+                );
+                continue;
+            };
+            match pointer {
+                Pointer::Link(old_text) => {
+                    needs_old_mount = true;
+                    let Some(old_mount) = &old_mount_dir else {
+                        continue;
+                    };
+                    let target = format!("{old_mount}/{vpath}");
+                    if old_text == target {
+                        continue;
+                    }
+                    plan.push(RollbackOp {
+                        path,
+                        from: Pointer::Link(old_text),
+                        to: Pointer::Link(target),
+                    });
+                }
+                Pointer::Strm(old_text) => {
+                    needs_strm_key = true;
+                    let Some(strm) = &strm_cfg else {
+                        continue;
+                    };
+                    let origin = strm.origin.trim_end_matches('/');
+                    if origin.is_empty() {
+                        continue;
+                    }
+                    if let Some(dk) = &download_key {
+                        let url = format_altmount_strm_url(origin, vpath, dk);
+                        if old_text.trim() == url {
+                            continue;
+                        }
+                        plan.push(RollbackOp {
+                            path,
+                            from: Pointer::Strm(old_text),
+                            to: Pointer::Strm(url),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if needs_old_mount {
+        anyhow::ensure!(
+            old_mount_dir.is_some(),
+            "library contains symlinks to restore, but upgrade.altmount_paths is already retired (original altmount mount directory is unknown)"
+        );
+    }
+    if needs_strm_key {
+        let Some(strm) = &strm_cfg else {
+            anyhow::bail!(
+                "library contains STRM files to restore, but upgrade.altmount_strm is already retired"
+            );
+        };
+        anyhow::ensure!(
+            !strm.origin.trim_end_matches('/').is_empty(),
+            "cannot restore STRM files: altmount STRM origin is empty"
+        );
+        anyhow::ensure!(
+            download_key.is_some(),
+            "library contains STRM files to restore; pass --altmount-key <api-key-or-download-key> or --altmount-dir <folder>"
+        );
+    }
+
+    for op in plan {
+        let is_link = op.to.is_link();
+        if opts.dry_run {
+            if is_link {
+                report.symlinks_restored += 1;
+            } else {
+                report.strms_restored += 1;
+            }
+            continue;
+        }
+        let applied = (|| -> io::Result<bool> {
+            let root = Root::below(&roots, &op.path)?;
+            let old_mtime = if is_link {
+                None
+            } else {
+                fs::symlink_metadata(&op.path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+            };
+            if holds(&root, &op.path, &op.from)? != Some(true) {
+                return Ok(false);
+            }
+            match &op.to {
+                Pointer::Link(target) => root.link(&op.path, target, opts.owner)?,
+                Pointer::Strm(url) => {
+                    let modes = pointer_modes(settings, &op.path);
+                    root.write_fresher(&op.path, url.as_bytes(), opts.owner, modes, old_mtime)?;
+                }
+            }
+            Ok(true)
+        })();
+        match applied {
+            Ok(true) => {
+                if is_link {
+                    report.symlinks_restored += 1;
+                } else {
+                    report.strms_restored += 1;
+                }
+            }
+            Ok(false) => {
+                report.skipped_changed += 1;
+                warn!(
+                    path = %op.path.display(),
+                    reason = "the pointer changed or was removed after the scan",
+                    "leaving pointer untouched during altmount rollback"
+                );
+            }
+            Err(error) => {
+                report.errors += 1;
+                warn!(path = %op.path.display(), reason = %error, "could not restore pointer during altmount rollback");
+                report
+                    .failures
+                    .push(format!("{}: {error}", op.path.display()));
+            }
+        }
+    }
+    Ok(report)
+}
+
+struct RollbackOp {
+    path: PathBuf,
+    from: Pointer,
+    to: Pointer,
+}
+
+/// Validates `--altmount-key` or reads a matching `download_key` from `--altmount-dir`.
+async fn resolve_rollback_download_key(
+    strm_cfg: Option<&AltmountStrm>,
+    opts: &RollbackOptions,
+) -> anyhow::Result<Option<String>> {
+    let hashes = rollback_key_verifiers(strm_cfg);
+    let hashes = hashes.as_slice();
+    if let Some(raw) = opts
+        .altmount_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        anyhow::ensure!(
+            !hashes.is_empty(),
+            "no altmount STRM key hashes are stored in the database"
+        );
+        if infinidysk_webdav::verify_altmount_download_key(hashes, raw) {
+            return Ok(Some(raw.to_owned()));
+        }
+        let hashed_api = sha256_hex(raw);
+        if infinidysk_webdav::verify_altmount_download_key(hashes, &hashed_api) {
+            return Ok(Some(hashed_api));
+        }
+        anyhow::bail!("the supplied --altmount-key does not match any stored altmount STRM key");
+    }
+    if let Some(dir) = &opts.altmount_dir {
+        let seen_as = opts
+            .seen_as
+            .as_deref()
+            .unwrap_or_else(|| Path::new(infinidysk_import::altmount::DEFAULT_SEEN_AS));
+        let found =
+            infinidysk_import::altmount::read_matching_strm_download_key(dir, seen_as, |dk| {
+                hashes.is_empty() || infinidysk_webdav::verify_altmount_download_key(hashes, dk)
+            })
+            .await?;
+        if let Some(found) = found {
+            return Ok(Some(found));
+        }
+        anyhow::bail!(
+            "no admin API key in {} matches the stored altmount STRM key hashes",
+            dir.display()
+        );
+    }
+    Ok(None)
+}
+
+/// The saved STRM key verifiers in the current form. Startup upgrades a versionless record,
+/// which holds `sha256(api_key)` instead of its verifier, but the offline rollback reads it
+/// directly, so it converts it in memory the same way.
+fn rollback_key_verifiers(strm_cfg: Option<&AltmountStrm>) -> Vec<String> {
+    let Some(cfg) = strm_cfg else {
+        return Vec::new();
+    };
+    if cfg.version >= crate::upgrade::ALTMOUNT_STRM_VERSION {
+        return cfg.key_hashes.clone();
+    }
+    let mut verifiers = Vec::with_capacity(cfg.key_hashes.len());
+    for verifier in cfg
+        .key_hashes
+        .iter()
+        .map(|h| h.trim())
+        .filter(|h| !h.is_empty())
+        .map(infinidysk_webdav::altmount_download_key_verifier)
+    {
+        if !verifiers.contains(&verifier) {
+            verifiers.push(verifier);
+        }
+    }
+    verifiers
+}
+
+/// Formats an altmount `/api/files/stream` URL for `virtual_path` (no leading slash).
+pub(crate) fn format_altmount_strm_url(
+    origin: &str,
+    virtual_path: &str,
+    download_key: &str,
+) -> String {
+    let origin = origin.trim_end_matches('/');
+    let prefixed = format!("/{}", virtual_path.trim_start_matches('/'));
+    let encoded = utf8_percent_encode(&prefixed, ALTMOUNT_QUERY_PATH);
+    format!("{origin}/api/files/stream?path={encoded}&download_key={download_key}")
+}
+
+fn pick_virtual_path<'a>(vpaths: &'a [String], pointer_path: &Path) -> Option<&'a str> {
+    if let [single] = vpaths {
+        return Some(single.as_str());
+    }
+    let name = pointer_path.file_name()?.to_str()?;
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, e)| e.eq_ignore_ascii_case("strm"))
+        .map_or(name, |(b, _)| b);
+    let mut matching = vpaths.iter().filter(|v| {
+        let base = v.rsplit('/').next().unwrap_or(v);
+        base == name || base == stem || base.rsplit_once('.').is_some_and(|(s, _)| s == stem)
+    });
+    let first = matching.next()?;
+    matching.next().is_none().then_some(first.as_str())
+}
+
+/// Collects native pointers below `dir`; STRM files only when `strm_only` (the completed
+/// STRM directory, whose symlinks the forward sweep never rewrote). A STRM that cannot be
+/// read fails the walk, so a plan never silently leaves it out.
+fn collect_native_pointers(
+    dir: &Path,
+    known: &super::Known,
+    strm_only: bool,
+    out: &mut Vec<(PathBuf, Pointer, ItemId)>,
+) -> io::Result<()> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        paths.push(entry?.path());
+    }
+    paths.sort();
+    for path in paths {
+        if known.skip.contains(&path) {
+            continue;
+        }
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if meta.is_dir() {
+            collect_native_pointers(&path, known, strm_only, out)?;
+        } else if meta.file_type().is_symlink() {
+            if strm_only {
+                continue;
+            }
+            let text = fs::read_link(&path)?.to_string_lossy().into_owned();
+            if let Some(item) = link_item(&path, &text, known) {
+                out.push((path, Pointer::Link(text), item));
+            }
+        } else if meta.is_file()
+            && meta.len() <= MAX_STRM_BYTES
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("strm"))
+        {
+            let text = match read_strm(&path) {
+                Ok(text) => text,
+                // Too long or not UTF-8: not one of our pointers.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("could not read {}: {e}", path.display()),
+                    ));
+                }
+            };
+            if let Some((item, _, _)) = parse_strm(&text) {
+                out.push((path, Pointer::Strm(text), item));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sha256_hex(s: &str) -> String {
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(s.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
@@ -1474,9 +1988,9 @@ mod tests {
     use crate::library::Parts;
     use crate::upgrade::ALTMOUNT_STRM_VERSION;
 
-    /// What altmount stores and puts in a STRM URL for an API key.
+    /// What altmount puts in a STRM URL for an API key.
     fn download_key(api_key: &str) -> String {
-        infinidysk_webdav::altmount_download_key_verifier(api_key)
+        sha256_hex(api_key)
     }
 
     /// What this install stores for a `download_key`.
@@ -1604,6 +2118,7 @@ mod tests {
     struct Harness {
         tmp: TempDir,
         db: Db,
+        config: Arc<RwLock<ConfigStore>>,
         vfs: Arc<Vfs>,
         library: Library,
         lib_dir: PathBuf,
@@ -1691,7 +2206,7 @@ mod tests {
                 vfs: Arc::clone(&vfs),
                 handoff,
                 dav,
-                config,
+                config: Arc::clone(&config),
                 discovery,
                 mount_dir: mount_text,
                 busy: Box::new(|| false),
@@ -1700,6 +2215,7 @@ mod tests {
             Self {
                 tmp,
                 db,
+                config,
                 vfs,
                 library,
                 lib_dir,
@@ -1756,7 +2272,8 @@ mod tests {
 
     #[tokio::test]
     async fn sweep_rewrites_symlinks_and_strms_and_leaves_the_rest_alone() {
-        let key = download_key("test-altmount-api-key");
+        let api_key = "test-altmount-api-key";
+        let key = download_key(api_key);
         let stored = verifier(&key);
         let h = Harness::new(
             "http://infinidysk.local:3000",
@@ -1900,6 +2417,79 @@ mod tests {
                 .clean_ms
                 .is_some()
         );
+
+        // Rollback: the swept pointers go back to altmount's form.
+        let settings = h.config.read().await.settings().clone();
+        // A native link that altmount never knew stays as it is.
+        let native_only = ItemId::new();
+        let native_link = dir_a.join("native_new.mkv");
+        let native_target = format!("{}/{}", h.mount_dir.display(), native_only.ids_path());
+        symlink(&native_target, &native_link).unwrap();
+
+        // A wrong key fails before anything changes.
+        let bad = rollback_altmount(
+            &h.db,
+            &settings,
+            &RollbackOptions {
+                altmount_key: Some("wrong-key".to_owned()),
+                ..RollbackOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(bad.to_string().contains("does not match"), "{bad}");
+
+        // A dry run counts and changes nothing.
+        let dry = rollback_altmount(
+            &h.db,
+            &settings,
+            &RollbackOptions {
+                dry_run: true,
+                altmount_key: Some(api_key.to_owned()),
+                ..RollbackOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry.symlinks_restored, 2);
+        assert_eq!(dry.strms_restored, 1);
+        assert_eq!(dry.skipped_unmapped, 1);
+        assert_eq!(
+            fs::read_link(&link1).unwrap().to_string_lossy(),
+            expected_link,
+            "a dry run leaves symlinks alone"
+        );
+        assert_eq!(
+            fs::read_to_string(&valid_strm).unwrap(),
+            expected_strm,
+            "a dry run leaves .strm files alone"
+        );
+
+        let applied = rollback_altmount(
+            &h.db,
+            &settings,
+            &RollbackOptions {
+                altmount_key: Some(api_key.to_owned()),
+                ..RollbackOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(applied.symlinks_restored, 2);
+        assert_eq!(applied.strms_restored, 1);
+        assert_eq!(applied.errors, 0);
+        for link in [&link1, &link2] {
+            assert_eq!(fs::read_link(link).unwrap().to_string_lossy(), old_target);
+        }
+        assert_eq!(
+            fs::read_to_string(&valid_strm).unwrap(),
+            strm_url(origin, "complete/tv/1002/1002.mkv", &key)
+        );
+        assert_eq!(
+            fs::read_link(&native_link).unwrap().to_string_lossy(),
+            native_target,
+            "a native link altmount never knew stays"
+        );
     }
 
     #[tokio::test]
@@ -1975,6 +2565,16 @@ mod tests {
         assert!(!h.db.has_legacy_paths().await.unwrap());
         assert!(h.library.altmount_paths_view().await.is_none());
         assert!(h.library.altmount_strm_view().await.is_none());
+
+        // With the rows gone, a rollback refuses cleanly.
+        let settings = h.config.read().await.settings().clone();
+        let err = rollback_altmount(&h.db, &settings, &RollbackOptions::default())
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("no altmount legacy_paths"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
@@ -2014,6 +2614,213 @@ mod tests {
         assert_eq!(
             fs::read_link(&link).unwrap().to_string_lossy(),
             format!("{}/{}", h.mount_dir.display(), item.id.ids_path())
+        );
+    }
+
+    #[test]
+    fn rollback_accepts_the_key_of_a_versionless_strm_record() {
+        let download_key = sha256_hex("api-key");
+        let v0 = AltmountStrm {
+            version: 0,
+            origin: "http://h".to_owned(),
+            key_hashes: vec![download_key.clone()],
+            uses: 0,
+            last_used_ms: None,
+        };
+        let verifiers = rollback_key_verifiers(Some(&v0));
+        assert!(infinidysk_webdav::verify_altmount_download_key(
+            &verifiers,
+            &download_key
+        ));
+        let current = AltmountStrm {
+            version: ALTMOUNT_STRM_VERSION,
+            key_hashes: verifiers.clone(),
+            ..v0
+        };
+        assert_eq!(rollback_key_verifiers(Some(&current)), verifiers);
+    }
+
+    #[tokio::test]
+    async fn an_empty_public_url_defers_strm_rewrites_but_a_library_without_strms_is_clean() {
+        let key = download_key("key-2");
+        let stored = verifier(&key);
+        let h = Harness::new(
+            "",
+            None,
+            Some(infinidysk_webdav::AltmountStrm {
+                key_hashes: vec![stored.clone()],
+                uses: Arc::new(AtomicU64::new(0)),
+            }),
+        )
+        .await;
+        h.flag(None, &stored, None).await;
+        h.add_item("3002.mkv", "complete/movies/3002/3002.mkv")
+            .await;
+
+        // With an altmount STRM file and no public URL the file stays as it is and the
+        // pass is not clean.
+        let strm_path = h.lib_dir.join("3002.strm");
+        let url = strm_url(
+            "http://altmount.local:8080",
+            "complete/movies/3002/3002.mkv",
+            &key,
+        );
+        fs::write(&strm_path, &url).unwrap();
+        let cancel = CancellationToken::new();
+        h.library.sweep_altmount(&cancel).await;
+        assert_eq!(fs::read_to_string(&strm_path).unwrap(), url);
+        assert_eq!(h.library.altmount_strm_view().await.unwrap().clean_ms, None);
+
+        // Without the STRM file the pass is clean even with no public URL.
+        fs::remove_file(&strm_path).unwrap();
+        h.library.wake_altmount_sweeps().await;
+        h.library.sweep_altmount(&cancel).await;
+        assert!(
+            h.library
+                .altmount_strm_view()
+                .await
+                .unwrap()
+                .clean_ms
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn rollback_skips_a_missing_strm_dir_and_fails_on_an_unreadable_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let h = Harness::new("http://infinidysk.local:3000", None, None).await;
+        h.flag(None, "unused", None).await;
+        h.add_item("4001.mkv", "complete/movies/4001/4001.mkv")
+            .await;
+
+        let mut settings = h.config.read().await.settings().clone();
+        // A completed STRM directory that does not exist has nothing to roll back.
+        settings.imports.strm_dir = h.tmp.path().join("absent-strm").display().to_string();
+        let report = rollback_altmount(
+            &h.db,
+            &settings,
+            &RollbackOptions {
+                dry_run: true,
+                ..RollbackOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.errors, 0);
+
+        // An unreadable ancestor fails the rollback instead of silently leaving it out.
+        let locked = h.tmp.path().join("locked");
+        let nested_strm = locked.join("strm");
+        fs::create_dir_all(&nested_strm).unwrap();
+        let _restore = RestoreMode(locked.clone());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root bypasses mode 000: assert only when the system really denies the access.
+        if fs::metadata(&nested_strm).is_err() {
+            settings.imports.strm_dir = nested_strm.display().to_string();
+            let err = rollback_altmount(
+                &h.db,
+                &settings,
+                &RollbackOptions {
+                    dry_run: true,
+                    ..RollbackOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("completed STRM directory"),
+                "{err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rollback_refuses_symlinks_once_their_flag_retired_but_restores_the_strm_dir() {
+        let api_key = "override-only-key";
+        let key = download_key(api_key);
+        let h = Harness::new("http://infinidysk.local:3000", None, None).await;
+        let item = h
+            .add_item("5001.mkv", "complete/movies/5001/5001.mkv")
+            .await;
+
+        // Only the STRM record is left; the symlink one has retired.
+        let strm = serde_json::to_string(&AltmountStrm {
+            version: ALTMOUNT_STRM_VERSION,
+            origin: "http://altmount.local:8080".to_owned(),
+            key_hashes: vec![verifier(&key)],
+            uses: 0,
+            last_used_ms: None,
+        })
+        .unwrap();
+        h.db.write_config(&[(ALTMOUNT_STRM_KEY, &strm)], &[])
+            .await
+            .unwrap();
+
+        let mut settings = h.config.read().await.settings().clone();
+        let link = h.lib_dir.join("5001.mkv");
+        symlink(
+            format!("{}/{}", h.mount_dir.display(), item.id.ids_path()),
+            &link,
+        )
+        .unwrap();
+        let err = rollback_altmount(
+            &h.db,
+            &settings,
+            &RollbackOptions {
+                dry_run: true,
+                altmount_key: Some(api_key.to_owned()),
+                ..RollbackOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("upgrade.altmount_paths is already retired"),
+            "{err}"
+        );
+
+        // With no library folder and a native STRM in the completed STRM directory, the
+        // rollback restores that file.
+        settings.imports.library_dirs.clear();
+        let strm_file = PathBuf::from(&settings.imports.strm_dir).join("5001.strm");
+        fs::write(
+            &strm_file,
+            crate::handoff::strm_url(
+                "http://infinidysk.local:3000",
+                "native-strm-secret",
+                item.id,
+                "mkv",
+            ),
+        )
+        .unwrap();
+        let applied = rollback_altmount(
+            &h.db,
+            &settings,
+            &RollbackOptions {
+                altmount_key: Some(api_key.to_owned()),
+                ..RollbackOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(applied.strms_restored, 1);
+        assert_eq!(applied.symlinks_restored, 0);
+        assert_eq!(
+            fs::read_to_string(&strm_file).unwrap(),
+            strm_url(
+                "http://altmount.local:8080",
+                "complete/movies/5001/5001.mkv",
+                &key
+            )
         );
     }
 }

@@ -43,6 +43,7 @@ mod gate;
 mod stall;
 
 pub(crate) use altmount::PointerResolver;
+pub use altmount::{RollbackOptions, rollback_altmount};
 
 /// Config key: the [`Confirmed`] form.
 const FORM_KEY: &str = "library.form";
