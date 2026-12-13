@@ -7,7 +7,7 @@
     "sync": "node scripts/sync-docs.mjs",
     "build": "node scripts/sync-docs.mjs && astro build",
     "dev": "node scripts/sync-docs.mjs && astro dev",
-    "test": "node --test scripts/"
+    "test": "node --test \"scripts/*.test.mjs\""
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.3",
