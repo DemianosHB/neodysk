@@ -823,7 +823,7 @@ async fn item_at(db: &Db, path: &str) -> Result<Option<Item>, infinidysk_db::Err
 /// Warning shown when a Lidarr writes tags into audio files.
 const AUDIO_TAGS_WARNING: &str = "It writes metadata into audio files, which cannot change here. Set Write Metadata to Audio Files to Never in its metadata settings.";
 /// Warning shown when an Arr still holds an enabled altmount webhook.
-const ALTMOUNT_WEBHOOK_WARNING: &str = "An enabled altmount webhook (/api/arrs/webhook) is still configured. Remove or disable it in this Arr's Connect settings so it stops logging webhook errors.";
+const ALTMOUNT_WEBHOOK_WARNING: &str = "An enabled altmount webhook (/api/arrs/webhook) is still configured. Remove or disable it in this Arr's Connect settings so it stops logging webhook errors. If altmount still runs next to infinidysk on purpose, ignore this.";
 
 /// The warnings to show after one check: a check that read its setting decides its
 /// warning, and a check whose read failed keeps what `previous` showed for it.
