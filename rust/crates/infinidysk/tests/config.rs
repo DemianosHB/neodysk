@@ -1370,3 +1370,74 @@ async fn an_env_set_webdav_password_stays_as_given_and_locked() {
         &store.settings().webdav.read_only_password.0
     ));
 }
+
+#[tokio::test]
+async fn the_webdav_hash_key_cannot_be_replaced_through_a_save() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    let mut store = ConfigStore::load(db, []).await.expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+    let mut settings = store.settings().clone();
+    settings.webdav.password = Secret("dav-plain-pass".into());
+    store.save(settings).await.expect("save");
+    let before = store.settings().webdav.clone();
+
+    // A client that sends another key, or none, must not invalidate the stored hashes.
+    for key in ["attacker-key", ""] {
+        let mut settings = store.settings().masked();
+        settings.webdav.hash_key = Secret(key.into());
+        store.save(settings).await.expect("save");
+        assert_eq!(store.settings().webdav, before, "key {key:?} was taken");
+    }
+}
+
+#[tokio::test]
+async fn a_plain_password_stored_before_an_env_override_is_hashed_in_the_database() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    db.write_config(
+        &[(
+            "webdav",
+            r#"{"user":"admin","password":"stale-plain-pass"}"#,
+        )],
+        &[],
+    )
+    .await
+    .expect("older settings");
+    let env = [(
+        "INFINIDYSK__WEBDAV__PASSWORD".to_owned(),
+        "env-dav-pass".to_owned(),
+    )];
+    let mut store = ConfigStore::load(db.clone(), env.clone())
+        .await
+        .expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+    assert_eq!(store.settings().webdav.password.0, "env-dav-pass");
+    assert!(!stored_text(&db).await.contains("stale-plain-pass"));
+
+    // Without the env variable the old password still works, now as a hash.
+    let mut store = ConfigStore::load(db.clone(), []).await.expect("reload");
+    store.generate_missing_secrets().await.expect("secrets");
+    let dav = &store.settings().webdav;
+    assert_eq!(
+        dav.password.0,
+        infinidysk_webdav::hash_password(&dav.hash_key.0, "stale-plain-pass")
+    );
+}
+
+#[tokio::test]
+async fn the_prowlarr_key_is_masked_and_survives_a_masked_save() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    let mut store = ConfigStore::load(db, []).await.expect("load");
+    let mut settings = store.settings().clone();
+    settings.prowlarr.api_key = Secret("prowlarr-key-123".into());
+    store.save(settings).await.expect("save");
+
+    let mut masked = store.settings().masked();
+    assert_eq!(masked.prowlarr.api_key.0, MASK);
+    masked.prowlarr.url = "http://prowlarr:9696".into();
+    store.save(masked).await.expect("masked save");
+    assert_eq!(store.settings().prowlarr.api_key.0, "prowlarr-key-123");
+    assert_eq!(store.settings().prowlarr.url, "http://prowlarr:9696");
+}

@@ -1926,7 +1926,10 @@ impl Settings {
         self.webdav
             .read_only_password
             .restore(&current.webdav.read_only_password);
-        self.webdav.hash_key.restore(&current.webdav.hash_key);
+        // The key belongs to the server: another value would invalidate every stored hash.
+        if !current.webdav.hash_key.0.is_empty() {
+            self.webdav.hash_key.clone_from(&current.webdav.hash_key);
+        }
         self.webdav
             .download_key
             .restore(&current.webdav.download_key);
@@ -2691,6 +2694,8 @@ impl ConfigStore {
         }
         // Passwords stored plain by an older version are hashed now.
         changed |= next.hash_webdav_passwords(self.webdav_env());
+        self.hash_stored_env_passwords(&next.webdav.hash_key.0)
+            .await?;
         if changed {
             // An unchanged RC password is not entered, so it binds no env URL.
             if !next.rclone_rc.password.0.is_empty() {
@@ -2708,6 +2713,42 @@ impl ConfigStore {
 
     fn env_sets(&self, path: [&str; 2]) -> bool {
         env_sets(&self.env, path)
+    }
+
+    /// Hashes a plain password that an older version saved for a path an env variable now
+    /// overrides: it is unused while the variable is set, but it would sit in the database
+    /// and come back into use when the variable goes. Returns whether it wrote anything.
+    async fn hash_stored_env_passwords(&mut self, key: &str) -> Result<bool, Error> {
+        let Some(Value::Object(section)) = self.stored.get("webdav") else {
+            return Ok(false);
+        };
+        let mut section = section.clone();
+        let mut changed = false;
+        for (field, env) in ["password", "read_only_password"]
+            .into_iter()
+            .zip(self.webdav_env())
+        {
+            let plain = section
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|v| env && !v.is_empty() && *v != MASK && !infinidysk_webdav::is_hashed(v));
+            if let Some(plain) = plain {
+                let hashed = infinidysk_webdav::hash_password(key, plain);
+                section.insert(field.to_owned(), Value::String(hashed));
+                changed = true;
+            }
+        }
+        // Without an own stored key the hashes could not be checked again after a restart.
+        if !changed || key.is_empty() || self.env_sets(["webdav", "hash_key"]) {
+            return Ok(false);
+        }
+        section.insert("hash_key".to_owned(), Value::String(key.to_owned()));
+        let value = Value::Object(section);
+        self.db
+            .write_config(&[("webdav", value.to_string().as_str())], &[])
+            .await?;
+        self.stored.insert("webdav".to_owned(), value);
+        Ok(true)
     }
 
     /// Whether env variables set the `WebDAV` password and the read-only one.

@@ -29,6 +29,8 @@ Your library, history and settings carry over automatically — the config direc
 - `v2.x.y-beta.N` — pre-releases with newer features; expect rough edges.
 - `rust-dev` — development builds straight from the `rust` branch; for testing only.
 
+**Going back to an older version:** versions before this change read a stored WebDAV password hash as the password text, so WebDAV logins fail until you enter the passwords again in Settings → Platform → WebDAV. Nothing else is affected.
+
 See [What's new](Whats-New) for the plain-language highlights of each release.
 
 ## Restoring

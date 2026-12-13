@@ -88,9 +88,15 @@ pub struct Credential {
 /// which a slow password hash would not.
 #[must_use]
 pub fn hash_password(key: &str, plain: &str) -> String {
+    hash_bytes(key, plain.as_bytes())
+}
+
+/// [`hash_password`] for the bytes a client sent, which need not be UTF-8: decoding them
+/// lossily would let different byte strings share one hash.
+fn hash_bytes(key: &str, plain: &[u8]) -> String {
     let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key.as_bytes())
         .unwrap_or_else(|_| unreachable!("HMAC accepts keys of any length"));
-    mac.update(plain.as_bytes());
+    mac.update(plain);
     format!("{HASH_PREFIX}{}", hex(&mac.finalize().into_bytes()))
 }
 
@@ -866,8 +872,7 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(Vec<u8>, Vec<u8>)> {
 /// which one was wrong.
 fn matches(credential: &Credential, user: &[u8], password: &[u8]) -> bool {
     let password_ok = if is_hashed(&credential.password) {
-        let given = String::from_utf8_lossy(password);
-        let given = hash_password(&credential.hash_key, &given);
+        let given = hash_bytes(&credential.hash_key, password);
         same(given.as_bytes(), credential.password.as_bytes())
     } else {
         same(password, credential.password.as_bytes())
@@ -1547,6 +1552,23 @@ mod tests {
         // A hash made with another key never matches.
         let wrong_key = auth(hash_password("key-b", "s3cret-pass"), "key-a");
         assert_eq!(authorized(&wrong_key, &basic("user", "s3cret-pass")), None);
+    }
+
+    #[test]
+    fn invalid_utf8_is_not_folded_into_a_replacement_character() {
+        // Lossy decoding would turn the byte 0xff into U+FFFD and let it match this password.
+        let hashed = auth(hash_password("key-a", "ab\u{fffd}"), "key-a");
+        let token = STANDARD.encode(b"user:ab\xff");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {token}")).unwrap(),
+        );
+        assert_eq!(authorized(&hashed, &headers), None);
+        assert_eq!(
+            authorized(&hashed, &basic("user", "ab\u{fffd}")),
+            Some(Clearance::Admin)
+        );
     }
 
     #[test]
