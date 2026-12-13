@@ -49,9 +49,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MISTRAL.KEY: ${{ secrets.MISTRAL_API_KEY }}
-          config.model: "mistral/mistral-large-4-0"
-          config.fallback_models: '["mistral/deepseek-v4-1-flash-1017"]'
-          # Neither model is in PR-Agent's token table. Both accept 1M tokens; the cap
+          config.model: "mistral/deepseek-v4-1-flash-1017"
+          config.fallback_models: '["mistral/mistral-small-latest"]'
+          # DeepSeek V4.1 Flash (via Mistral) is about half the price of Mistral Large 4 and is
+          # not in PR-Agent's token table. It accepts 1M tokens; the cap
           # keeps a single review of a huge diff from getting expensive.
           config.custom_model_max_tokens: "128000"
           github_action_config.pr_actions: '["opened","reopened","ready_for_review","synchronize"]'
