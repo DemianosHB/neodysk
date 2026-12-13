@@ -2818,16 +2818,17 @@ async fn fetch_nzb_bytes(
             budget_seconds,
         } = failure
         {
+            let raise_setting = nzb_fetch_budget_setting(&settings.play);
             warn!(
                 indexer = %c.indexer_name,
                 url = %redact::credentials(&c.nzb_url),
                 reason = failure.reason(),
                 elapsed_ms,
                 budget_seconds,
-                raise_setting = nzb_fetch_budget_setting(&settings.play),
+                raise_setting,
                 "play: the NZB could not be fetched from the indexer; skipping this candidate \
                  for now, it is not marked (if elapsed_ms is near budget_seconds, raise \
-                 raise_setting)"
+                 {raise_setting})"
             );
         } else {
             warn!(
