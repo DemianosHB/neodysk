@@ -1,0 +1,40 @@
+/* Colors from rust/ui/public/logo.svg. Dark first. */
+:root {
+  --sl-font: "Geist Variable", system-ui, sans-serif;
+  --sl-font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --nd-navy: #070e1c;
+  --nd-blue: #0194f7;
+  --nd-green: #23a336;
+  --nd-teal: #139c8f;
+  --nd-gradient: linear-gradient(90deg, var(--nd-blue), var(--nd-green));
+}
+
+:root,
+:root[data-theme="dark"] {
+  --sl-color-accent-low: #0b2a3a;
+  --sl-color-accent: var(--nd-teal);
+  --sl-color-accent-high: #5bb8fa;
+  --sl-color-white: #f2f6fb;
+  --sl-color-gray-1: #dbe3ee;
+  --sl-color-gray-2: #b3bfcf;
+  --sl-color-gray-3: #7d8aa0;
+  --sl-color-gray-4: #3a465c;
+  --sl-color-gray-5: #1b2638;
+  --sl-color-gray-6: #101a2c;
+  --sl-color-black: var(--nd-navy);
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #d3f0ec;
+  --sl-color-accent: #0f7a70;
+  --sl-color-accent-high: #04507f;
+  --sl-color-white: #070e1c;
+  --sl-color-gray-1: #1b2638;
+  --sl-color-gray-2: #3a465c;
+  --sl-color-gray-3: #66738a;
+  --sl-color-gray-4: #a9b4c4;
+  --sl-color-gray-5: #dbe3ee;
+  --sl-color-gray-6: #eef2f7;
+  --sl-color-gray-7: #f7f9fc;
+  --sl-color-black: #ffffff;
+}

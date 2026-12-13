@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://neodysk.stream/sitemap-index.xml
