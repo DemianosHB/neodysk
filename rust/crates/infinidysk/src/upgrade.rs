@@ -1264,17 +1264,33 @@ const SOURCE_USAGE: &str = "usage: import-report --from altmount <folder> [--see
     --seen-as is what altmount called that folder (default /config).";
 
 const ROLLBACK_USAGE: &str = "usage: import-rollback --to altmount [--dry-run] \
-    [--altmount-key <key> | --altmount-dir <folder> [--seen-as <path>]] \
+    [--altmount-key <key|-> | --altmount-dir <folder> [--seen-as <path>]] \
     [--library-dir <folder>]...\n\
+    The key may also come from INFINIDYSK_ALTMOUNT_KEY, or from stdin with `--altmount-key -`, \
+    so it stays out of the process list.\n\
     Rebuilds altmount path-based symlinks and /api/files/stream .strm files from legacy_paths.\n\
     Stop infinidysk first unless using --dry-run.";
 
 /// `import-rollback --to <target> …`: reverses swept native pointers back into another
 /// app's format using persisted `legacy_paths`.
 pub async fn source_rollback(args: &[String]) -> anyhow::Result<String> {
-    let opts = parse_rollback_args(args)?;
+    let mut opts = parse_rollback_args(args)?;
+    opts.altmount_key = rollback_key_source(
+        opts.altmount_key.take(),
+        opts.altmount_dir.is_some(),
+        std::env::var("INFINIDYSK_ALTMOUNT_KEY").ok(),
+        &mut std::io::stdin().lock(),
+    )?;
     let setting = crate::app::config_dir_from_env()?;
     let boot = crate::app::Boot::from_env(setting.as_deref())?;
+    let sqlite = crate::app::sqlite_path(&boot.database_url);
+    if let Some(path) = &sqlite {
+        anyhow::ensure!(
+            path.is_file(),
+            "no infinidysk database at {}; check INFINIDYSK_CONFIG_DIR",
+            path.display()
+        );
+    }
     let _lock = if opts.dry_run {
         None
     } else {
@@ -1286,8 +1302,10 @@ pub async fn source_rollback(args: &[String]) -> anyhow::Result<String> {
                     boot.home.display()
                 );
             }
+            // A remote database has no config folder to lock; a SQLite one always has it,
+            // so a missing folder there is an error, not a reason to go on unlocked.
             Err(crate::instance::Error::Open { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
+                if sqlite.is_none() && source.kind() == std::io::ErrorKind::NotFound =>
             {
                 None
             }
@@ -1299,13 +1317,6 @@ pub async fn source_rollback(args: &[String]) -> anyhow::Result<String> {
             }
         }
     };
-    if let Some(path) = crate::app::sqlite_path(&boot.database_url) {
-        anyhow::ensure!(
-            path.is_file(),
-            "no infinidysk database at {}; check INFINIDYSK_CONFIG_DIR",
-            path.display()
-        );
-    }
     let db = Db::connect(&boot.database_url).await?;
     let default_cache_dir = boot.home.join("cache").display().to_string();
     let store = ConfigStore::load_in(db.clone(), std::env::vars(), default_cache_dir).await?;
@@ -1321,6 +1332,30 @@ pub async fn source_rollback(args: &[String]) -> anyhow::Result<String> {
         report.failures.join("\n  ")
     );
     Ok(report.to_string())
+}
+
+/// Where the altmount key comes from: `--altmount-key <key>`, `--altmount-key -` (one line of
+/// stdin) or, with neither that nor `--altmount-dir`, `INFINIDYSK_ALTMOUNT_KEY`. The last two
+/// keep it out of the process list and the shell history.
+fn rollback_key_source(
+    flag: Option<String>,
+    has_dir: bool,
+    env: Option<String>,
+    stdin: &mut impl std::io::BufRead,
+) -> anyhow::Result<Option<String>> {
+    let key = match flag.as_deref() {
+        Some("-") => {
+            let mut line = String::new();
+            stdin.read_line(&mut line)?;
+            let line = line.trim();
+            anyhow::ensure!(!line.is_empty(), "--altmount-key - found no key on stdin");
+            Some(line.to_owned())
+        }
+        Some(_) => flag,
+        None if has_dir => None,
+        None => env.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()),
+    };
+    Ok(key)
 }
 
 fn parse_rollback_args(args: &[String]) -> anyhow::Result<crate::library::RollbackOptions> {
@@ -1392,6 +1427,36 @@ fn parse_rollback_args(args: &[String]) -> anyhow::Result<crate::library::Rollba
 #[cfg(test)]
 mod rollback_arg_tests {
     use super::*;
+
+    #[test]
+    fn the_key_comes_from_the_flag_stdin_or_the_environment() {
+        let key = |flag: Option<&str>, dir: bool, env: Option<&str>, input: &str| {
+            rollback_key_source(
+                flag.map(str::to_owned),
+                dir,
+                env.map(str::to_owned),
+                &mut input.as_bytes(),
+            )
+        };
+        assert_eq!(
+            key(Some("k1"), false, Some("e"), "").unwrap().as_deref(),
+            Some("k1")
+        );
+        assert_eq!(
+            key(Some("-"), false, None, " k2 \nrest")
+                .unwrap()
+                .as_deref(),
+            Some("k2")
+        );
+        assert!(key(Some("-"), false, None, "\n").is_err());
+        assert_eq!(
+            key(None, false, Some(" k3 "), "").unwrap().as_deref(),
+            Some("k3")
+        );
+        // A folder is the other source: the environment does not override it.
+        assert_eq!(key(None, true, Some("e"), "").unwrap(), None);
+        assert_eq!(key(None, false, Some("  "), "").unwrap(), None);
+    }
 
     #[test]
     fn parses_rollback_flags_and_rejects_conflicts() {
