@@ -7,12 +7,12 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use infinidysk_core::redact;
 use infinidysk_nntp::{Client, Demand, Error as NntpError, Expect, Progress, Workload};
@@ -724,8 +724,9 @@ impl Orchestrator {
     }
 }
 
-/// v1 `FetchTimeout` for the preflight NZB fetch (8 s).
-const PREFLIGHT_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+/// Budget for the preflight NZB fetch. v1 used 8 s, which a large NZB from a public indexer
+/// exceeds (#693); preflight runs in the background, so it matches the server NZB route.
+const PREFLIGHT_FETCH_TIMEOUT: Duration = Duration::from_mins(1);
 /// v1 `DefaultSegmentTimeout`.
 const DEFAULT_SEGMENT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -929,6 +930,7 @@ impl Orchestrator {
         let ua = c.indexer_user_agent.clone();
         let url = c.nzb_url.clone();
         let proxy = c.proxy_url.clone();
+        let started = Instant::now();
         let result = self
             .coalescer
             .get_or_fetch(key, ct, move |hard| async move {
@@ -952,7 +954,7 @@ impl Orchestrator {
             Ok(Some(bytes)) => Some(bytes),
             Ok(None) | Err(FetchError::Cancelled) => None,
             Err(FetchError::Failed) => {
-                debug!(url = %redact::credentials(&c.nzb_url), "preflight NZB fetch failed");
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started);
                 None
             }
         }
@@ -985,6 +987,19 @@ impl Orchestrator {
         };
         *self.snapshot.write().expect("lock") = snap;
     }
+}
+
+/// One warning for a preflight NZB fetch that ended without an NZB (#693): `elapsed_ms`
+/// next to `budget_seconds` shows whether the indexer was slow or refused.
+fn warn_nzb_fetch_failed(indexer: &str, nzb_url: &str, started: Instant) {
+    warn!(
+        indexer,
+        url = %redact::credentials(nzb_url),
+        reason = "indexer_did_not_deliver_the_nzb",
+        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        budget_seconds = PREFLIGHT_FETCH_TIMEOUT.as_secs(),
+        "preflight: the NZB could not be fetched from the indexer"
+    );
 }
 
 #[cfg(test)]
@@ -1251,5 +1266,38 @@ mod tests {
             Some(doc.files[0].content_hash().as_str())
         );
         assert_eq!(geometry_key(b"not an nzb"), None);
+    }
+
+    #[test]
+    fn a_failed_nzb_fetch_warns_once_and_the_budget_outlasts_a_slow_indexer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct Warnings(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        // #693: a large NZB from a public indexer took 15.5 s, more than v1's 8 s.
+        assert!(PREFLIGHT_FETCH_TIMEOUT >= Duration::from_secs(30));
+        let warnings = Warnings::default();
+        let subscriber = tracing_subscriber::registry().with(warnings.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            warn_nzb_fetch_failed(
+                "idx",
+                "https://indexer.invalid/get?apikey=k",
+                Instant::now(),
+            );
+        });
+        assert_eq!(warnings.0.load(Ordering::Relaxed), 1);
     }
 }

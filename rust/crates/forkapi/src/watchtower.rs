@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Form, FromRequest as _, Query, Request, State};
 use axum::http::StatusCode;
@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use infinidysk_core::episode::episode_code;
 use infinidysk_core::gate::BenchmarkGate;
+use infinidysk_core::redact;
 use infinidysk_db::Db;
 use infinidysk_db::watchtower::{
     self, KIND_MANUAL, KIND_STREMIO_CATALOG, KIND_URL_LIST, ListSourceRow, STATE_EXPANDER,
@@ -51,7 +52,7 @@ use infinidysk_stream::GeometryCache;
 
 use crate::search::Search;
 use crate::warden::Warden;
-use crate::{ForkContext, NotifyKind, NzbFetchRequest, VerdictDto, WatchtowerView};
+use crate::{ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest, VerdictDto, WatchtowerView};
 
 /// v1 `WatchtowerService.CycleInterval`.
 const CYCLE_INTERVAL: Duration = Duration::from_secs(20);
@@ -61,8 +62,9 @@ const ADMISSION_POLL: Duration = Duration::from_secs(10);
 const CYCLE_WATCHDOG: Duration = Duration::from_mins(15);
 /// How often a paused watchtower loop rechecks the benchmark gate.
 const GATE_POLL: Duration = Duration::from_millis(500);
-/// v1 `WatchtowerService.NzbFetchTimeout`.
-const NZB_FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+/// Budget for the watchtower's NZB fetch. v1 used 15 s, which a large NZB from a public
+/// indexer exceeds (#693); no user waits on this path, so it matches the server NZB route.
+const NZB_FETCH_TIMEOUT: Duration = Duration::from_mins(1);
 /// v1 `ListSourceEnumerator.FetchTimeout`.
 const LIST_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// v1 `ListSourceEnumerator.MaxCatalogPages`.
@@ -2446,6 +2448,7 @@ impl Watchtower {
                 return None;
             }
         }
+        let started = Instant::now();
         let result = self
             .ctx
             .nzb_fetch(
@@ -2470,7 +2473,11 @@ impl Watchtower {
                     .await;
                 Some(Arc::new(bytes))
             }
-            _ => None,
+            Err(NzbFetchError::Cancelled) => None,
+            Ok(None) | Err(NzbFetchError::Failed) => {
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started);
+                None
+            }
         }
     }
 
@@ -3578,6 +3585,19 @@ async fn discover_catalogs(State(state): State<Arc<Watchtower>>, req: Request) -
     }
 }
 
+/// One warning for a watchtower NZB fetch that ended without an NZB (#693): `elapsed_ms`
+/// next to `budget_seconds` shows whether the indexer was slow or refused.
+fn warn_nzb_fetch_failed(indexer: &str, nzb_url: &str, started: Instant) {
+    warn!(
+        indexer,
+        url = %redact::credentials(nzb_url),
+        reason = "indexer_did_not_deliver_the_nzb",
+        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        budget_seconds = NZB_FETCH_TIMEOUT.as_secs(),
+        "watchtower: the NZB could not be fetched from the indexer"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4204,5 +4224,38 @@ mod tests {
             request.contains("P4835"),
             "SPARQL should query P4835: {request}"
         );
+    }
+
+    #[test]
+    fn a_failed_nzb_fetch_warns_once_and_the_budget_outlasts_a_slow_indexer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct Warnings(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if *event.metadata().level() == tracing::Level::WARN {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        // #693: a large NZB from a public indexer took 15.5 s, more than v1's 15 s.
+        assert!(NZB_FETCH_TIMEOUT >= Duration::from_secs(30));
+        let warnings = Warnings::default();
+        let subscriber = tracing_subscriber::registry().with(warnings.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            warn_nzb_fetch_failed(
+                "idx",
+                "https://indexer.invalid/get?apikey=k",
+                Instant::now(),
+            );
+        });
+        assert_eq!(warnings.0.load(Ordering::Relaxed), 1);
     }
 }
