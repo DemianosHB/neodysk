@@ -532,11 +532,15 @@ impl Forwarder {
             text(slot, name).eq_ignore_ascii_case(&job.job_name)
                 && text(slot, category).eq_ignore_ascii_case(&job.category)
         };
-        // A queue slot's `filename` is the job name; `nzb_name` is the uploaded file name.
+        // SABnzbd versions differ in which of these hold the job name and which the
+        // uploaded file name, so any of them may match either; the category must too.
         let queued = |slot: &Value| {
-            same(slot, "filename", "cat")
-                || (text(slot, "nzb_name").eq_ignore_ascii_case(&job.file_name)
-                    && text(slot, "cat").eq_ignore_ascii_case(&job.category))
+            text(slot, "cat").eq_ignore_ascii_case(&job.category)
+                && ["filename", "nzb_name", "nzbname"].iter().any(|field| {
+                    let value = text(slot, field);
+                    value.eq_ignore_ascii_case(&job.job_name)
+                        || value.eq_ignore_ascii_case(&job.file_name)
+                })
         };
         let queue = remote.get("queue", &[("search", &job.job_name)]).await?;
         if let Some(slot) = slots(&queue, "queue").iter().find(|slot| queued(slot)) {
