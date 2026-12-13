@@ -19,7 +19,13 @@ mkdirSync(outDir, { recursive: true });
 
 for (const name of names) {
   const source = readFileSync(`${docsDir}${name}.md`, "utf8");
-  const { title, description, body } = frontMatter(source, name);
+  const parsed = frontMatter(source, name);
+  const { title, body } = parsed;
+  // The plain fallback is too short for a search snippet; extend it.
+  const description =
+    parsed.description.length < 50
+      ? `${parsed.description}, part of the docs for the self-hosted Usenet streaming server`
+      : parsed.description;
   const head = [
     "---",
     `title: ${JSON.stringify(title)}`,

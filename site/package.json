@@ -7,6 +7,7 @@
     "sync": "node scripts/sync-docs.mjs",
     "build": "node scripts/sync-docs.mjs && astro build",
     "dev": "node scripts/sync-docs.mjs && astro dev",
+    "check": "node scripts/check-dist.mjs dist",
     "test": "node --test \"scripts/*.test.mjs\""
   },
   "dependencies": {
