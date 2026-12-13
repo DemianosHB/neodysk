@@ -93,3 +93,5 @@ footer.site a { color: var(--text); }
   .install pre { padding-top: 2.8rem; }
   section { padding: 3rem 0; }
 }
+
+.note.legal { max-width: 46rem; margin-top: 1.4rem; }

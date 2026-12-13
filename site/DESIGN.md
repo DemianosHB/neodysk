@@ -47,4 +47,4 @@ A public website at `neodysk.stream` that convinces people who already run Usene
 
 - Exact copy and section order on the landing page, within the intent above.
 - Screenshots: taken later from a test instance with made-up data; the first version uses an illustration instead.
-- Impressum: the owner decides; the site has a footer slot for it.
+- Impressum: the owner decided against one, so the footer has no slot for it.
