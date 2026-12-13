@@ -44,6 +44,11 @@ const jsonLd = {
         <a class="btn" href="https://github.com/DemianosHB/neodysk">GitHub</a>
         <a class="btn" href="/switching/">Switching from another setup</a>
       </div>
+      <p class="note legal">
+        neodysk is not meant for streaming illegal content. Only use it with content you have
+        the legal right to access.{" "}
+        <a href="/docs/security-and-responsible-use/">Read the notes on responsible use</a>.
+      </p>
 
       <div class="flowwrap"><svg class="flow" viewBox="0 0 960 220" role="img" aria-label="Sonarr and Radarr request a file. neodysk makes it appear in a folder. Plex, Jellyfin or Emby read the folder. Data streams from the Usenet provider on demand.">
         <defs>
@@ -125,6 +130,21 @@ const jsonLd = {
     </div>
   </section>
 
+  <section id="fork">
+    <div class="wrap prose">
+      <h2>A fork, with thanks</h2>
+      <p>
+        neodysk is a fork of <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>.
+        The streaming core, the SABnzbd-compatible API and the Rust 2.x base come from the
+        infinidysk team. Thank you for building it and for releasing it as open source.
+        This fork adds indexer search, search profiles, a Stremio-compatible addon and a
+        wanted list on top. See <a href="/docs/fork-vs-upstream/">Fork vs upstream</a> for
+        what differs, and visit the <a href="https://www.infinidysk.com/">infinidysk website</a>
+        for the original project.
+      </p>
+    </div>
+  </section>
+
   <section id="responsible">
     <div class="wrap">
       <div class="responsible">
@@ -132,7 +152,8 @@ const jsonLd = {
           neodysk is a general-purpose, self-hosted tool. It works with your own Usenet
           accounts and hosts no content. You are responsible for what you access: only use it
           with content you have the legal right to download and stream in your jurisdiction.
-          <a href="https://github.com/DemianosHB/neodysk#legal-and-responsible-use">Read the legal notice</a>.
+          <a href="/docs/security-and-responsible-use/">Read the notes on responsible use</a>{" "}
+          and the <a href="https://github.com/DemianosHB/neodysk#legal-and-responsible-use">legal notice</a>.
         </p>
       </div>
     </div>
