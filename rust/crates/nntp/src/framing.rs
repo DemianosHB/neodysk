@@ -366,6 +366,9 @@ impl BodyFramer {
 
     /// The rest of a `=y…` line; data resumes at a line start.
     fn control(&mut self, rest: &[u8], pos: &mut usize) -> Option<Step> {
+        if self.data.len() > MAX_DECODED_LEN {
+            return Some(self.fail(Error::TooLarge));
+        }
         match take_line(&mut self.line, rest, CONTROL_LINE_MAX) {
             Err(error) => return Some(self.fail(error)),
             Ok(None) => {
@@ -758,6 +761,34 @@ mod tests {
             same_however_cut(&too_long, None),
             Outcome::Failed(error) if error.contains("Protocol")
         ));
+    }
+
+    #[test]
+    fn a_body_over_the_limit_fails_the_same_whole_or_cut() {
+        let big = vec![7u8; MAX_DECODED_LEN + 10];
+        let encoded = simd_yenc::encode(&big, 128);
+        // The end of the body in the same read as the data, with a `=yend` line, with a
+        // late `=ypart` line, and with only the terminator.
+        let trailers: [&[u8]; 3] = [
+            b"\r\n=yend size=1\r\n.\r\n",
+            b"\r\n=ypart begin=1 end=5\r\nabc\r\n.\r\n",
+            b"\r\n.\r\n",
+        ];
+        for trailer in trailers {
+            let input = [
+                b"=ybegin line=128 size=1 name=x\r\n".as_slice(),
+                &encoded,
+                trailer,
+            ]
+            .concat();
+            let whole = run(&input, &[usize::MAX], None);
+            assert!(
+                matches!(&whole, Outcome::Failed(error) if error.contains("TooLarge")),
+                "{whole:?}"
+            );
+            assert_eq!(run(&input, &[1 << 20], None), whole, "in 1 MiB pieces");
+            assert_eq!(run(&input, &[4099], None), whole, "in odd pieces");
+        }
     }
 
     #[test]
