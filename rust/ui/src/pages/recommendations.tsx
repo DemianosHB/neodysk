@@ -126,7 +126,7 @@ export function Recommendations() {
       <PageHeader title={t("recommendations.title")} description={t("recommendations.description")}>
         {checkAgain}
       </PageHeader>
-      {open.length === 0 && (
+      {recs.data.length === 0 && (
         <Empty
           title={t("recommendations.empty.title")}
           action={

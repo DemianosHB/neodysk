@@ -831,8 +831,14 @@ async fn recommendations_probes(
 
 /// Whether a file can be created in `dir`: the test file is removed again at once.
 fn folder_is_writable(dir: &str) -> bool {
-    let probe =
-        std::path::Path::new(dir).join(format!(".infinidysk-write-check-{}", std::process::id()));
+    // Unique per call: two requests at once must not collide on one probe file.
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let probe = std::path::Path::new(dir).join(format!(
+        ".infinidysk-write-check-{}-{unique}",
+        std::process::id()
+    ));
     let made = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

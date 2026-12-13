@@ -571,8 +571,7 @@ fn section_of(key: &str) -> Option<&'static str> {
         "providers" => "providers",
         "arr" | "arr_instances" => "arr",
         "health" => "health",
-        "queue" => "imports",
-        "imports" => "imports",
+        "queue" | "imports" => "imports",
         "library" => "library",
         "network" => "network",
         "repair" => "repair",
@@ -900,7 +899,17 @@ mod tests {
     fn default_settings_with_a_complete_setup_flag_nothing() {
         let mut s = complete();
         s.arr.remove_unimportable = true;
-        assert!(open(&analyze(&s, &Probes::default())).is_empty());
+        assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn masking_keeps_an_empty_secret_empty_so_the_security_rules_still_fire() {
+        // `get_recommendations` analyzes the masked settings.
+        let mut s = complete();
+        s.sab.api_key.0.clear();
+        let recs = analyze(&s.masked(), &Probes::default());
+        assert!(has(&recs, "security.sab_api_key.empty"));
+        assert!(!has(&recs, "security.auth_api_key.empty"));
     }
 
     #[test]
@@ -1149,7 +1158,15 @@ mod tests {
                 missing.push(id.to_owned());
             }
         }
-        for id in ["numeric.value_too_high", "numeric.value_below_default"] {
+        for id in [
+            "numeric.value_too_high",
+            "numeric.value_below_default",
+            "network.max_connections.unset",
+            "network.max_connections.high",
+            "security.sab_api_key.empty",
+            "security.auth_api_key.empty",
+            "security.webdav_password.empty",
+        ] {
             assert!(page.contains(&format!("\"{id}\"")), "{id}");
         }
         assert!(missing.is_empty(), "no UI message for {missing:?}");
