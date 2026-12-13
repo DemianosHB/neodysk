@@ -4666,6 +4666,14 @@ export interface components {
              */
             maxCandidates: number;
             /**
+             * Format: int32
+             * @description Fork (#687): how long the play path waits for a candidate's NZB from the indexer
+             *     (proxy hop, redirect and download together), default 30, clamp 3..=120. The play path
+             *     caps it at `total_budget_seconds` minus 5 s.
+             * @default 30
+             */
+            nzbFetchTimeoutSeconds: number;
+            /**
              * @description Fork (#315): where the `nzbUrl` variant points. `server` (default) serves the NZB
              *     from this app (`/api/search/{token}/nzb/{playToken}.nzb`), so the indexer API key
              *     stays here; `indexer` passes the candidate's indexer URL through unchanged and
@@ -6158,6 +6166,7 @@ export interface components {
              *       "hedgeDelaySeconds": 3,
              *       "maxAttempts": 10,
              *       "maxCandidates": 3,
+             *       "nzbFetchTimeoutSeconds": 30,
              *       "nzbUrlSource": "server",
              *       "preferSubtitles": true,
              *       "resolutionCacheTtlHours": 168,

@@ -197,7 +197,7 @@ export function PlaySettings({ title, description }: SectionProps) {
   const patch = (next: Partial<typeof p>) =>
     save.mutate({ ...view.settings, play: { ...p, ...next } }, { onError: (e) => toast.error((e as Error).message) });
   const num =
-    (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "hedgeDelaySeconds" | "maxCandidates" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours", min: number, max: number) =>
+    (key: "verifySampleCount" | "totalBudgetSeconds" | "archiveInspectTimeoutSeconds" | "archiveInspectTimeoutSecondsPerGb" | "nzbFetchTimeoutSeconds" | "hedgeDelaySeconds" | "maxCandidates" | "maxAttempts" | "stallNegativeMarkingMinutes" | "candidateNegativeCacheMinutes" | "resolutionCacheTtlHours", min: number, max: number) =>
     (e: React.ChangeEvent<HTMLInputElement>) =>
       patch({ [key]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } as Partial<typeof p>);
   const numField = (
@@ -282,6 +282,16 @@ export function PlaySettings({ title, description }: SectionProps) {
         0,
         60,
         p.archiveInspectTimeoutSecondsPerGb,
+      )}
+      {numField(
+        "play-nzb-fetch",
+        "play.nzbFetchTimeoutSeconds",
+        t("settings.play.nzb_fetch.label"),
+        t("settings.play.nzb_fetch.hint"),
+        "nzbFetchTimeoutSeconds",
+        3,
+        120,
+        p.nzbFetchTimeoutSeconds,
       )}
       {numField(
         "play-hedge",
