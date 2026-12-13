@@ -4354,6 +4354,66 @@ async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
     assert_eq!(mapped, packed, "member parts hold the lzma2 payload");
 }
 
+/// A 7z release with a multi-MiB LZMA2 member plays end to end: the posted articles are
+/// imported, the member is opened through the VFS like a player would and read back
+/// sequentially, backward (decoded again from the member's start), forward and at
+/// scattered offsets, each byte-for-byte against the plain video.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_7z_lzma2_member_plays_through_the_vfs_with_seeks() {
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+    // Noise followed by a repeat of its head: the stream mixes literals and matches.
+    let mut video = noisy_mkv(41, 3 << 20);
+    let head = video[4..200_000].to_vec();
+    video.extend_from_slice(&head);
+    let archive = sevenzip_lzma2("Release.Name.mkv", &video);
+    let articles = post("p", "release.7z", &archive, 16 << 10);
+    let xml = nzb(&[("release.7z", &articles, archive.len(), 16 << 10)]);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    let paths = published(&db).await;
+    let Some((path, size)) = paths
+        .iter()
+        .find(|(p, _)| p.to_ascii_lowercase().ends_with(".mkv"))
+    else {
+        panic!("video member published: {paths:?}");
+    };
+    assert_eq!(*size, video.len() as u64);
+    let vfs = vfs_on(&server, &db);
+    let full = format!("/content/tv/job/{path}");
+    let (size, mut reader) = open(&vfs, &full).await;
+    assert_eq!(size, video.len() as u64);
+
+    let mut all = Vec::new();
+    reader.read_to_end(&mut all).await.unwrap();
+    assert!(all == video, "the whole video reads back");
+
+    // Backward to the start, then forward past a decode window, then back again.
+    for at in [0usize, 1_234_567, 17, video.len() - 1_000, 500_000, 3 << 20] {
+        reader
+            .seek(std::io::SeekFrom::Start(at as u64))
+            .await
+            .unwrap();
+        let mut buf = vec![0; 4096.min(video.len() - at)];
+        reader.read_exact(&mut buf).await.unwrap();
+        assert!(buf == video[at..at + buf.len()], "read at {at}");
+    }
+    // A read that ends exactly at the member's end, and nothing past it.
+    reader.seek(std::io::SeekFrom::End(-10)).await.unwrap();
+    let mut tail = Vec::new();
+    reader.read_to_end(&mut tail).await.unwrap();
+    assert!(
+        tail == video[video.len() - 10..],
+        "the last bytes read back"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rar_release_imports_with_a_packed_member_streamable() {
     let archive = fixture("archive/tests/fixtures/Rar4.packed.rar");
