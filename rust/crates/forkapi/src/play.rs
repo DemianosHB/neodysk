@@ -102,11 +102,13 @@ fn nzb_fetch_budget(play: &PlaySettings) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// The setting that lifts [`nzb_fetch_budget`]: `play.total_budget_seconds` while the
-/// total budget caps the fetch (the default: 30 s capped to 25 s), else
-/// `play.nzb_fetch_timeout_seconds`. Named in the fetch failure warning.
+/// The setting that lifts [`nzb_fetch_budget`]: `play.total_budget_seconds` while the fetch
+/// setting reaches the cap (the default: 30 s capped to 25 s), because raising the fetch
+/// setting alone then changes nothing; else `play.nzb_fetch_timeout_seconds`. Named in the
+/// fetch failure warning.
 fn nzb_fetch_budget_setting(play: &PlaySettings) -> &'static str {
-    if u64::from(play.nzb_fetch_timeout_seconds()) > nzb_fetch_budget(play).as_secs() {
+    let cap = u64::from(play.total_budget_seconds()).saturating_sub(NZB_FETCH_RESERVE_SECS);
+    if u64::from(play.nzb_fetch_timeout_seconds()) >= cap {
         "play.total_budget_seconds"
     } else {
         "play.nzb_fetch_timeout_seconds"
@@ -4919,9 +4921,17 @@ mod tests {
         play.total_budget_seconds = 35;
         assert_eq!(
             nzb_fetch_budget_setting(&play),
-            "play.nzb_fetch_timeout_seconds",
-            "exactly at the cap the fetch setting still decides"
+            "play.total_budget_seconds",
+            "exactly at the cap, a longer fetch needs a longer total budget"
         );
+        play.total_budget_seconds = 36;
+        assert_eq!(
+            nzb_fetch_budget_setting(&play),
+            "play.nzb_fetch_timeout_seconds"
+        );
+        // A total budget below the reserve: only the total budget lifts the 1 s floor.
+        play.total_budget_seconds = 3;
+        assert_eq!(nzb_fetch_budget_setting(&play), "play.total_budget_seconds");
     }
 
     fn candidate(title: &str, size: i64, nzb_url: &str) -> Candidate {
