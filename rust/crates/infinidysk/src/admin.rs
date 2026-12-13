@@ -765,17 +765,83 @@ async fn patch_settings(
     Ok(Json(view))
 }
 
-/// Best-practice recommendations computed read-only from the current settings; applying
-/// one is a deliberate `PATCH /api/v1/settings` with its `changes`, never automatic.
+/// Best-practice recommendations computed read-only from the current settings and the live
+/// provider connections; applying one is a deliberate `PATCH /api/v1/settings` with its
+/// `changes`, never automatic.
 #[utoipa::path(get, path = "/api/v1/settings/recommendations", tag = "settings",
     responses((status = 200, body = Vec<recommendations::Recommendation>)))]
 async fn get_recommendations(
     State(admin): State<Arc<Admin>>,
 ) -> Json<Vec<recommendations::Recommendation>> {
-    let store = admin.config.read().await;
     // Masked settings, so a recommendation's `changes` never carry secrets; a `PATCH`
     // sent back with the mask keeps them.
-    Json(recommendations::analyze(&store.settings().masked()))
+    let settings = admin.config.read().await.settings().masked();
+    let default_cache_dir = admin.live.default_cache_dir().to_owned();
+    let probes = recommendations_probes(&admin, &settings, &default_cache_dir).await;
+    Json(recommendations::analyze(&settings, &probes))
+}
+
+/// The live state the analyzer needs: each provider's connection (already tracked by the
+/// pools, so no new login), whether the disk cache folder takes a file, and the memory budget.
+async fn recommendations_probes(
+    admin: &Admin,
+    settings: &config::Settings,
+    default_cache_dir: &str,
+) -> recommendations::Probes {
+    use recommendations::{CacheProbe, Probes, Reach};
+    let providers = admin
+        .client
+        .stats()
+        .into_iter()
+        .filter_map(|p| {
+            let id = p.key.parse().ok()?;
+            let reach = match provider_status::connection_state(
+                p.paused.as_ref(),
+                p.connect_error.as_deref(),
+                p.open_for.is_some(),
+                p.connected,
+            ) {
+                (provider_status::ConnectionState::Connected, _) => Reach::Connected,
+                (provider_status::ConnectionState::Waiting, _) => Reach::Unchecked,
+                (_, error) => Reach::Failing(error.unwrap_or_default()),
+            };
+            Some((id, reach))
+        })
+        .collect();
+    let tuning = crate::app::effective_tuning(&settings.performance, default_cache_dir);
+    let cache = if tuning.disk_cache_enabled {
+        let dir = tuning.disk_cache_dir;
+        let probe_dir = dir.clone();
+        let writable = tokio::task::spawn_blocking(move || folder_is_writable(&probe_dir))
+            .await
+            .unwrap_or(false);
+        Some(CacheProbe { dir, writable })
+    } else {
+        None
+    };
+    let memory = crate::metrics::cgroup_memory_limit().and_then(|(limit, container)| {
+        crate::metrics::check_memory_budget(&settings.performance, limit, container)
+    });
+    Probes {
+        providers,
+        cache,
+        memory,
+    }
+}
+
+/// Whether a file can be created in `dir`: the test file is removed again at once.
+fn folder_is_writable(dir: &str) -> bool {
+    let probe =
+        std::path::Path::new(dir).join(format!(".infinidysk-write-check-{}", std::process::id()));
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    if made {
+        let _ = std::fs::remove_file(&probe);
+    }
+    made
 }
 
 #[derive(Serialize, ToSchema)]

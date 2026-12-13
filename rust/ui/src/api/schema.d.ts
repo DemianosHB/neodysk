@@ -1817,8 +1817,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Best-practice recommendations computed read-only from the current settings; applying
-         *     one is a deliberate `PATCH /api/v1/settings` with its `changes`, never automatic.
+         * Best-practice recommendations computed read-only from the current settings and the live
+         *     provider connections; applying one is a deliberate `PATCH /api/v1/settings` with its
+         *     `changes`, never automatic.
          */
         get: operations["get_recommendations"];
         put?: never;
@@ -2084,6 +2085,11 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * @description What the button of a recommendation does, so the UI can name it truthfully.
+         * @enum {string}
+         */
+        Action: "enable" | "reset" | "set" | "open";
+        /**
          * @description What to do with files that need action.
          * @enum {string}
          */
@@ -2260,6 +2266,11 @@ export interface components {
              */
             streamCompressed: boolean;
         };
+        /**
+         * @description The part of the product a recommendation belongs to; the page groups by it.
+         * @enum {string}
+         */
+        Area: "setup" | "security" | "providers" | "performance" | "other";
         /**
          * @description Whether a download client is this installation.
          * @enum {string}
@@ -5089,7 +5100,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a26eac-9df6-76fa-9609-abd5c930a141
+             * @default 01a27094-5416-7477-a904-264aae1a2e13
              */
             id: string;
             /**
@@ -5534,13 +5545,27 @@ export interface components {
          *     that text interpolates, and the exact `changes` a `PATCH /api/v1/settings` applies.
          */
         Recommendation: {
+            action: components["schemas"]["Action"];
+            area: components["schemas"]["Area"];
             changes: {
                 [key: string]: unknown;
             };
             id: string;
+            /**
+             * @description Unique and stable across refetches: the rule id, plus the provider or setting it is
+             *     about when one rule reports several findings.
+             */
+            key: string;
             params: {
                 [key: string]: unknown;
             };
+            /**
+             * @description A first-run check that passes. It stays on the page as a done item, has no
+             *     `changes`, and does not count as an open finding.
+             */
+            satisfied: boolean;
+            /** @description The settings category (`/settings/<section>`) the finding is about, when there is one. */
+            section?: string | null;
             severity: components["schemas"]["Severity"];
         };
         /** @description The winning port/security/connections combo of a tune run. */

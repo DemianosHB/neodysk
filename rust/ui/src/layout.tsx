@@ -51,7 +51,7 @@ import { browserLanguage, languages, type MessageKey, setLanguage, storedLanguag
 import { LibraryBanner } from "./library";
 import { liveRefresh } from "./live";
 import { MaintenanceNow } from "./maintenance";
-import { useRecommendations } from "./settings";
+import { openFindings, useRecommendations } from "./settings";
 import { setTheme, type Theme, useTheme } from "./theme";
 import { Loading } from "./ui";
 
@@ -328,7 +328,7 @@ function useNavCounts(): Record<string, NavCount[]> {
     queryFn: () => body(api.GET("/api/v1/arr/status")),
     refetchInterval: 30_000,
   }).data;
-  const recommendations = useRecommendations().data ?? [];
+  const recommendations = openFindings(useRecommendations().data ?? []);
   const actionNeeded = summary?.states.find((s) => s.state === "action_needed")?.files ?? 0;
   const arrIssues = arr?.instances.reduce((n, i) => n + i.queue_issues.filter((issue) => issue.kind === "download").length, 0) ?? 0;
   const queueCounts: NavCount[] = [];

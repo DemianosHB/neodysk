@@ -33,6 +33,11 @@ export function useRecommendations() {
   });
 }
 
+/** The findings that still ask for something: passing first-run checks are not counted. */
+export function openFindings(recs: Schemas["Recommendation"][]) {
+  return recs.filter((rec) => !rec.satisfied);
+}
+
 /** Saves the whole settings document; masked secrets sent back unchanged are kept. */
 export function useSaveSettings() {
   const client = useQueryClient();

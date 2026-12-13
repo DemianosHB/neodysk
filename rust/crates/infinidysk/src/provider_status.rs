@@ -112,7 +112,7 @@ fn millis(duration: Duration) -> u64 {
 }
 
 /// A refused login outranks any other failure, then a failed connect, then the circuit.
-fn connection_state(
+pub(crate) fn connection_state(
     paused: Option<&Paused>,
     connect_error: Option<&str>,
     open: bool,

@@ -2176,17 +2176,33 @@
     }
   },
   "recommendations": {
+    "action": {
+      "enable": "Enable",
+      "open": "Open setting",
+      "reset": "Reset to default",
+      "set": "Apply"
+    },
     "applied": "Recommendation applied",
+    "apply_aria": "Apply: {{finding}}",
+    "area": {
+      "other": "Other settings",
+      "performance": "Performance",
+      "providers": "Providers",
+      "security": "Security",
+      "setup": "Setup"
+    },
+    "check_again": "Check again",
+    "checked": "Checked {{time}}",
     "count_one": "{{count, number}} recommendation",
     "count_other": "{{count, number}} recommendations",
     "description": "Checked against best practice every time you open this page. Applying one saves exactly the change it names and leaves the rest of your settings alone.",
     "empty": {
       "action": "Open settings",
-      "hint": "Every setting the analyzer checks matches the best practice.",
+      "hint": "Every setting the analyzer checks matches the best practice. Last checked {{time}}.",
       "title": "No recommendations"
     },
-    "enable": "Enable",
-    "failed": "The recommendation could not be applied",
+    "failed": "The recommendation could not be applied: {{message}}",
+    "open_aria": "Open the setting: {{finding}}",
     "rules": {
       "arr": {
         "remove_unimportable": {
@@ -2200,22 +2216,62 @@
       },
       "network": {
         "max_connections": {
-          "high": "The total connection cap ({{cap, number}}) is above what your providers open together ({{total, number}}); lower it to {{total, number}}.",
-          "unset": "No total connection cap is set while your providers open {{total, number}} connections together; cap them at {{total, number}}."
+          "high": "The total connection cap ({{cap, number}}) is above what your providers open together ({{total, number}}), so it limits nothing. Lower it to {{total, number}}.",
+          "unset": "No total connection cap is set while your providers open {{total, number}} connections together. A cap keeps a busy moment from exhausting your router or memory; cap them at {{total, number}}."
         }
       },
       "numeric": {
-        "value_below_default": "{{path}} is {{value, number}}, below the default of {{default, number}}.",
-        "value_too_high": "{{path}} is {{value, number}}, far above the default of {{default, number}}."
+        "value_below_default": "{{path}} is {{value, number}}, below the default of {{default, number}}. That is fine when you lowered it on purpose, for example on a small host; reset it only if it was not deliberate.",
+        "value_too_high": "{{path}} is {{value, number}}, far above the default of {{default, number}}. Very high values can exhaust memory or hammer providers."
+      },
+      "performance": {
+        "memory_budget": "The performance settings need about {{estimated_mb, number}} MB, more than the safe share of the {{limit_mb, number}} MB this server may use. The process can be killed when memory runs out. Switch the preset to {{preset}}."
       },
       "provider": {
         "max_connections": {
           "high": "{{name}} opens {{connections, number}} connections with {{depth, number}} articles in flight each, so many articles sit in memory at once; {{recommended, number}} connections are the default."
+        },
+        "pipeline_depth": {
+          "high": "{{name}} requests {{depth, number}} articles at once on every connection, which holds many articles in memory. The default is {{recommended, number}}."
+        },
+        "tls": {
+          "off": "{{name}} connects without TLS, so your username and password cross the network in plain text."
         }
+      },
+      "providers": {
+        "no_backup": "Only one provider is enabled. When it misses an article there is no backup to try; add a second provider on another backbone.",
+        "same_backbone": "All enabled providers share one backbone, so they carry the same articles and back each other up for nothing. Add a provider on another backbone.",
+        "same_priority": "All enabled providers have the same priority, so they form one pool and none acts as a backup. Give the backup a higher priority number."
+      },
+      "security": {
+        "auth_api_key": {
+          "empty": "The admin API key is empty. Scripts then cannot sign in safely; generate a key before you use the admin API."
+        },
+        "auth_mode": {
+          "open": "Sign-in is off, so anyone who reaches this server controls it. Require sign-in."
+        },
+        "local_login": {
+          "off": "Password sign-in is turned off, but no SSO is set up, so it stays on anyway. Turn it on, or set up SSO first."
+        },
+        "sab_api_key": {
+          "empty": "The download client API key is empty, so anything that reaches this server can add downloads. Generate a key."
+        },
+        "webdav_password": {
+          "empty": "The WebDAV password is empty, so anyone who reaches the server can read your library. Set a password."
+        }
+      },
+      "setup": {
+        "addon_url_set": "Set the public URL of this server. Addon stream links are built from it, and players outside this machine cannot open links without it.",
+        "cache_writable": "The disk cache folder {{dir}} is not writable, so the cache cannot store anything. Fix the folder permissions or pick another folder.",
+        "indexer_configured": "Add and enable an indexer. Search and the addon find releases through indexers.",
+        "profile_chosen": "Create a search profile. Addons and search clients reach your indexers through a profile.",
+        "provider_configured": "Add and enable a Usenet provider. Without one nothing can be downloaded or streamed.",
+        "provider_reachable": "{{name}} cannot connect: {{error}}. Articles are not fetched from it until this works."
       },
       "unknown": "The server reported a recommendation this UI does not know yet."
     },
     "severity": {
+      "done": "Done",
       "info": "Tip",
       "warning": "Warning"
     },

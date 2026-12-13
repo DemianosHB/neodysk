@@ -82,13 +82,18 @@ Above 85 % one warning is logged (at most one per start and per save) naming the
 
 **Recommendations** is a page of its own in the sidebar, between **System** and **Settings**. A server-side analyzer (`GET /api/v1/settings/recommendations`) checks the saved settings against best practices and reports each finding with a stable rule id and the exact change that would apply it:
 
+- **Setup** (first-run checks): a provider is configured, every provider can connect (read from the live connection state, no new login), an indexer is configured, the disk cache folder is writable (only while the disk cache is on), the addon URL is set (once a profile exists) and a search profile exists. A passing check stays on the page as **Done**; a missing one is a warning.
+- **Security**: an empty SAB API key, admin API key or WebDAV password, sign-in turned off, and password sign-in turned off while no SSO is set up.
+- **Providers**: TLS off (the fix also moves port 119 to 563), a very deep pipeline, a single provider, and all providers on one backbone or one priority.
+- **Performance**: the estimated memory use is above the host or container limit (the fix switches the preset), per-provider connection counts far above the default, and a missing or oversized total connection cap. While a provider is itself over the limit the cap waits, so applying one row never leaves another stale.
 - recommended-but-off toggles (for example clearing Arr queue entries that can never be imported, or probing STRM imports with ffprobe),
-- per-provider connection counts far above the default, with the memory multiplier (connections × articles in flight per connection), and a missing or oversized total connection cap,
-- numeric settings far above their default (more than 5×) or below it.
+- numeric settings far above their default (more than 5×, a warning) or below it (a tip: a lowered value is often deliberate).
 
-The analyzer only reports; it never changes config by itself. **Enable** on a recommendation sends that change through the same revision-checked settings save as the settings page (`PATCH /api/v1/settings`), so applying is always a deliberate click and a stale page is refused instead of overwriting newer changes. A default or automatic value never produces a recommendation.
+Findings are grouped by area, warnings first. Each one carries a reason, a link to the setting it concerns and a button that names its action (**Enable**, **Reset to default** or **Apply**); when the server refuses a change, its message is shown. **Check again** reruns the analysis and the page shows when it last ran. Every finding has a stable `key` (the rule id plus the provider or setting it is about).
 
-The findings stay off the settings themselves: the **Settings** page keeps only its own sections and carries a small **Recommendations** button in its header with the number of open findings, and the sidebar entry carries the same count, toned as a warning while at least one finding is a warning. An empty page says that every checked setting matches the best practice.
+The analyzer only reports; it never changes config by itself. The button sends the change through the same revision-checked settings save as the settings page (`PATCH /api/v1/settings`), so applying is always a deliberate click and a stale page is refused instead of overwriting newer changes. A default or automatic value never produces a recommendation.
+
+The findings stay off the settings themselves: the **Settings** page keeps only its own sections and carries a small **Recommendations** button in its header with the number of open findings, and the sidebar entry carries the same count, toned as a warning while at least one finding is a warning. Passing checks are not counted. An empty page says that every checked setting matches the best practice.
 
 ## Notifications
 

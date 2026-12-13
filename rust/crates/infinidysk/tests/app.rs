@@ -1189,9 +1189,25 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
             .collect()
     };
 
-    // A fresh install flags only the recommended-but-off toggle; nothing auto-flips.
+    // A fresh install reports the recommended-but-off toggle and the missing first-run
+    // pieces, each with a stable key; nothing auto-flips.
     let recs = get_recs().await;
-    assert_eq!(rule_ids(&recs), ["arr.remove_unimportable.off"]);
+    let ids = rule_ids(&recs);
+    for id in [
+        "arr.remove_unimportable.off",
+        "setup.provider_configured",
+        "setup.indexer_configured",
+        "setup.profile_chosen",
+    ] {
+        assert!(ids.contains(&id.to_owned()), "{id} in {ids:?}");
+    }
+    let keys: std::collections::HashSet<_> = recs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["key"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(keys.len(), ids.len());
 
     // Seed a provider far above the default connection count.
     let mut view = get_view().await;
@@ -1221,8 +1237,9 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
         ids.contains(&"provider.max_connections.high".to_owned()),
         "{ids:?}"
     );
+    // The cap waits until the provider itself is fixed.
     assert!(
-        ids.contains(&"network.max_connections.unset".to_owned()),
+        !ids.contains(&"network.max_connections.unset".to_owned()),
         "{ids:?}"
     );
     let rec = recs
