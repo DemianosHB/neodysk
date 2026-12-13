@@ -197,6 +197,7 @@ async fn download_in(
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &items, &[]).await.unwrap();
     (job, items.split_off(1))
@@ -603,6 +604,7 @@ async fn removes_unread_downloads_in_unowned_categories() {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[fdir.clone(), ffile.clone()],
         &[],
@@ -1573,6 +1575,7 @@ async fn consented(db: &Db, folder: &str) -> Vec<Item> {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     items.extend([dir, file.clone()]);
     assert!(

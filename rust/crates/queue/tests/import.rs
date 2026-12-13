@@ -4506,3 +4506,137 @@ async fn reaching_history_wakes_every_watcher() {
     assert!(*history.borrow() > seen);
     assert!(db.history_entry(failed).await.unwrap().is_some());
 }
+
+/// An NZB with `files` (archive fixtures by posted name) and the queue that serves it.
+async fn fixture_release(files: &[(&str, &str)]) -> (Vec<u8>, LoopbackServer, Queue) {
+    let posted: Vec<_> = files
+        .iter()
+        .enumerate()
+        .map(|(i, (name, file))| {
+            let data = fixture(&format!("archive/tests/fixtures/{file}"));
+            (
+                *name,
+                post(&format!("v{i}"), name, &data, 16 << 10),
+                data.len(),
+            )
+        })
+        .collect();
+    let xml = nzb(&posted
+        .iter()
+        .map(|(n, a, len)| (*n, a.as_slice(), *len, 16 << 10))
+        .collect::<Vec<_>>());
+    let articles = posted.into_iter().flat_map(|(_, a, _)| a).collect();
+    let (server, queue) = setup(articles).await;
+    (xml, server, queue)
+}
+
+async fn process(queue: &Queue, category: &str, xml: &[u8]) -> infinidysk_core::JobId {
+    let job = Submission {
+        file_name: "job.nzb",
+        category,
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    let id = queue.enqueue(&job, xml).await.unwrap();
+    assert!(queue.process_next().await);
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unstreamable_nzb_of_an_opted_in_category_is_forwarded_not_failed() {
+    let (xml, _server, queue) = fixture_release(&[("p.7z", "7Zip.LZMA.7z")]).await;
+    let db = queue.db().clone();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let events = Arc::clone(&events);
+        queue.set_events(Arc::new(move |event| events.lock().unwrap().push(event)));
+    }
+    queue.set_forward_categories(["TV".to_owned()]);
+
+    let id = process(&queue, "tv", &xml).await;
+    assert!(db.history_entry(id).await.unwrap().is_none(), "no history");
+    assert!(db.queued(id).await.unwrap(), "the job stays queued");
+    let forward = db.forward(id).await.unwrap().expect("forwarded");
+    assert!(
+        forward
+            .reason
+            .contains("compressed 7z archives cannot be streamed"),
+        "{}",
+        forward.reason
+    );
+    assert_eq!(forward.state, infinidysk_db::ForwardState::Sending);
+    assert_eq!(
+        db.next_jobs(i64::MAX, 10).await.unwrap(),
+        [],
+        "the importer never claims it again"
+    );
+    assert!(!queue.process_next().await, "nothing left to import");
+    assert!(matches!(
+        events.lock().unwrap().as_slice(),
+        [infinidysk_queue::QueueEvent::Forwarded { job, .. }] if *job == id
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_opt_in_an_unstreamable_nzb_fails_as_before() {
+    let (xml, _server, queue) = fixture_release(&[("p.7z", "7Zip.LZMA.7z")]).await;
+    let db = queue.db().clone();
+    // Another category opted in; a different one, and none at all, behave as today.
+    queue.set_forward_categories(["movies".to_owned()]);
+    let id = process(&queue, "tv", &xml).await;
+    let history = db.history_entry(id).await.unwrap().expect("failed");
+    assert_eq!(history.status, JobStatus::Failed);
+    assert!(
+        history
+            .fail_message
+            .as_deref()
+            .is_some_and(|m| m.contains("compressed 7z archives cannot be streamed")),
+        "{:?}",
+        history.fail_message
+    );
+    assert_eq!(db.forwards().await.unwrap(), []);
+
+    queue.set_forward_categories([]);
+    let id = process(&queue, "tv", &xml).await;
+    assert_eq!(
+        db.history_entry(id).await.unwrap().unwrap().status,
+        JobStatus::Failed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_articles_and_wrong_passwords_are_never_forwarded() {
+    // Articles gone on the only provider.
+    let c = post("c", "Clip.mkv", &mkv(4000, 1), 1000);
+    let xml = nzb(&[("Clip.mkv", &c, 4000, 1000)]);
+    let (_server, queue) = setup([c[..1].to_vec(), c[2..].to_vec()].concat()).await;
+    let db = queue.db().clone();
+    queue.set_forward_categories(["tv".to_owned()]);
+    let id = process(&queue, "tv", &xml).await;
+    let history = db.history_entry(id).await.unwrap().expect("failed");
+    assert_eq!(history.status, JobStatus::Failed);
+    assert!(
+        history
+            .fail_message
+            .unwrap()
+            .starts_with("Missing articles")
+    );
+    assert_eq!(db.forwards().await.unwrap(), []);
+
+    // An encrypted archive without its password.
+    let volumes = [
+        ("p.part1.rar", "aes-5v.part1.rar"),
+        ("p.part2.rar", "aes-5v.part2.rar"),
+        ("p.part3.rar", "aes-5v.part3.rar"),
+    ];
+    let (xml, _server, queue) = fixture_release(&volumes).await;
+    let db = queue.db().clone();
+    queue.set_forward_categories(["tv".to_owned()]);
+    let id = process(&queue, "tv", &xml).await;
+    assert_eq!(
+        db.history_entry(id).await.unwrap().expect("failed").status,
+        JobStatus::Failed
+    );
+    assert_eq!(db.forwards().await.unwrap(), []);
+}

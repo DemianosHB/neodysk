@@ -3129,13 +3129,13 @@ fn require(outputs: &[Output], kinds: &[media::Kind], dropped: Option<Error>) ->
         })
     };
     if kinds.contains(&media::Kind::Video) && outputs.iter().any(disc) {
-        return Err(Error::Unrepairable(
+        return Err(Error::Unsupported(
             "Full disc releases are not supported.".to_owned(),
         ));
     }
     if outputs.is_empty() {
         return Err(
-            dropped.unwrap_or_else(|| Error::Unrepairable("No importable files found.".to_owned()))
+            dropped.unwrap_or_else(|| Error::Unsupported("No importable files found.".to_owned()))
         );
     }
     if kinds.is_empty()
@@ -3651,7 +3651,7 @@ mod tests {
         }];
         assert!(matches!(
             require(&disc, &[media::Kind::Video], dropped()),
-            Err(Error::Unrepairable(_))
+            Err(Error::Unsupported(_))
         ));
         let sidecar = [Output {
             path: ["Release", "Release.srt"].map(str::to_owned).to_vec(),

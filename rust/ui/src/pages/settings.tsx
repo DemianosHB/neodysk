@@ -1021,6 +1021,93 @@ export function Settings() {
                     </Select>
                   </Field>
                 </SettingsPanel>
+                <SettingsPanel title={t("settings.sab_fallback.title")}>
+                  <p className="text-muted-foreground text-sm">{t("settings.sab_fallback.intro")}</p>
+                  <Field
+                    id="fallback-url"
+                    label={label(t("settings.sab_fallback.url"), "sab_fallback.url")}
+                    hint={t("settings.sab_fallback.url_hint")}
+                    error={fieldError("sab_fallback.url")}
+                  >
+                    <Input
+                      id="fallback-url"
+                      placeholder="http://sabnzbd:8080"
+                      disabled={locked("sab_fallback.url")}
+                      value={draft.sab_fallback.url}
+                      onChange={(e) => patch("sab_fallback", { url: e.target.value })}
+                    />
+                  </Field>
+                  <SecretField
+                    id="fallback-api-key"
+                    label={t("settings.sab_fallback.api_key")}
+                    copyLabel={t("settings.sab_fallback.api_key_copy")}
+                    value={draft.sab_fallback.api_key}
+                    locked={locked("sab_fallback.api_key")}
+                    noAutofill
+                    error={fieldError("sab_fallback.api_key")}
+                    onChange={(api_key) => patch("sab_fallback", { api_key })}
+                  />
+                  <Field
+                    id="fallback-categories"
+                    label={label(t("settings.sab_fallback.categories"), "sab_fallback.categories")}
+                    hint={t("settings.sab_fallback.categories_hint")}
+                    error={fieldError("sab_fallback.categories")}
+                  >
+                    <TagInput
+                      id="fallback-categories"
+                      disabled={locked("sab_fallback.categories")}
+                      value={draft.sab_fallback.categories}
+                      onChange={(categories) => patch("sab_fallback", { categories })}
+                    />
+                  </Field>
+                  <Field
+                    id="fallback-remote-dir"
+                    label={label(t("settings.sab_fallback.remote_dir"), "sab_fallback.completed_dir_remote")}
+                    hint={t("settings.sab_fallback.remote_dir_hint")}
+                    error={fieldError("sab_fallback.completed_dir_remote")}
+                  >
+                    <Input
+                      id="fallback-remote-dir"
+                      className="font-mono"
+                      disabled={locked("sab_fallback.completed_dir_remote")}
+                      value={draft.sab_fallback.completed_dir_remote}
+                      onChange={(e) => patch("sab_fallback", { completed_dir_remote: e.target.value })}
+                    />
+                  </Field>
+                  <Field
+                    id="fallback-local-dir"
+                    label={label(t("settings.sab_fallback.local_dir"), "sab_fallback.completed_dir_local")}
+                    hint={t("settings.sab_fallback.local_dir_hint")}
+                    error={fieldError("sab_fallback.completed_dir_local")}
+                  >
+                    <Input
+                      id="fallback-local-dir"
+                      className="font-mono"
+                      disabled={locked("sab_fallback.completed_dir_local")}
+                      value={draft.sab_fallback.completed_dir_local}
+                      onChange={(e) => patch("sab_fallback", { completed_dir_local: e.target.value })}
+                    />
+                  </Field>
+                  <Field
+                    id="fallback-poll"
+                    layout="row"
+                    label={label(t("settings.sab_fallback.poll"), "sab_fallback.poll_interval_s")}
+                    hint={t("settings.sab_fallback.poll_hint")}
+                    error={fieldError("sab_fallback.poll_interval_s")}
+                  >
+                    <Input
+                      id="fallback-poll"
+                      type="number"
+                      className="w-28 tabular-nums"
+                      min={10}
+                      max={300}
+                      required
+                      disabled={locked("sab_fallback.poll_interval_s")}
+                      value={draft.sab_fallback.poll_interval_s}
+                      onChange={(e) => patch("sab_fallback", { poll_interval_s: Number(e.target.value) })}
+                    />
+                  </Field>
+                </SettingsPanel>
               </Section>
             )}
 

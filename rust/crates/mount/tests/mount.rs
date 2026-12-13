@@ -137,6 +137,7 @@ async fn reads_the_tree_through_the_kernel() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &[job, file.clone()], &[(blob_id, &encoded)])
         .await

@@ -186,6 +186,8 @@ pub struct Queue {
     stall: Duration,
     counters: [AtomicU64; 5],
     rules: Mutex<Arc<import::Rules>>,
+    /// Lowercased categories whose unstreamable jobs move to the external SABnzbd.
+    forward_categories: Mutex<Arc<HashSet<String>>>,
     handoff: OnceLock<Arc<dyn HandoffWriter>>,
     verifier: OnceLock<Arc<dyn Verifier>>,
     /// Outbound event callback (user notifications); set once, before [`Queue::run`].
@@ -281,6 +283,11 @@ const IMPORT_MS: usize = 4;
 pub enum QueueEvent {
     /// The job moved to failed history with `reason`.
     ImportFailed { job: JobId, reason: String },
+    /// The job cannot be streamed and moved to the external SABnzbd (#571).
+    Forwarded { job: JobId, reason: String },
+    /// The external SABnzbd finished a forwarded job: `ok` when it completed, `false`
+    /// when it failed or removed the job.
+    ForwardFinished { job: JobId, ok: bool },
 }
 
 enum Outcome {
@@ -294,6 +301,10 @@ enum Outcome {
         inner: Option<Inner>,
     },
     Failed(String),
+    /// The content cannot be streamed (solid or compressed archives, discs, nothing
+    /// importable). A job of an opted-in category moves to the external SABnzbd; every
+    /// other job fails with the reason.
+    Unstreamable(String),
     /// Failed after the attempt replaced the queued NZB; history names the replacement.
     FailedAs(Box<QueueEntry>, String),
     Retry(String),
@@ -368,6 +379,7 @@ impl Queue {
             stall: STALL,
             counters: Default::default(),
             rules: Mutex::default(),
+            forward_categories: Mutex::default(),
             handoff: OnceLock::new(),
             verifier: OnceLock::new(),
             events: OnceLock::new(),
@@ -428,12 +440,35 @@ impl Queue {
         let _ = self.events.set(on_event);
     }
 
+    /// Sets the categories whose unstreamable jobs move to the external SABnzbd instead of
+    /// failing (compared without case). Empty turns forwarding off.
+    pub fn set_forward_categories(&self, categories: impl IntoIterator<Item = String>) {
+        let set = categories.into_iter().map(|c| c.to_lowercase()).collect();
+        *self
+            .forward_categories
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(set);
+    }
+
+    /// Reports `event` to the callback set with [`Queue::set_events`].
+    pub fn emit(&self, event: QueueEvent) {
+        if let Some(on_event) = self.events.get() {
+            on_event(event);
+        }
+    }
+
     /// A receiver that resolves whenever a job reaches history, completed or failed. The
     /// value only ever grows and a receiver that fell behind sees the change at once, so a
     /// waiter that reads the database before waiting cannot miss the row it waits for
     /// (#388).
     pub fn history_watch(&self) -> watch::Receiver<u64> {
         self.history.subscribe()
+    }
+
+    /// Tells [`Queue::history_watch`] waiters that a job reached history without an
+    /// import, like a forwarded job the external SABnzbd finished.
+    pub fn history_changed(&self) {
+        self.history_bumped();
     }
 
     /// Marks one more job as reached history, waking every [`Queue::history_watch`] waiter.
@@ -787,6 +822,7 @@ impl Queue {
             nzb_blob: None,
             storage: None,
             indexer_name: job.indexer_name.map(str::to_owned),
+            external_id: None,
         };
         self.db.add_history(&history, &[], &[]).await?;
         self.count(FAILED, 1);
@@ -952,6 +988,7 @@ impl Queue {
                     .map_err(Error::from)
             }
             Outcome::Failed(reason) => self.fail(job, started, reason).await,
+            Outcome::Unstreamable(reason) => self.unstreamable(job, started, reason).await,
             Outcome::FailedAs(failed, reason) => self.fail(&failed, started, reason).await,
             Outcome::Stuck if job.stuck_count.saturating_add(1) >= STUCK_LIMIT => {
                 let reason = "Import stalled three times.".to_owned();
@@ -1003,6 +1040,32 @@ impl Queue {
         };
         drop(serial);
         recorded
+    }
+
+    /// Hands a job that cannot be streamed to the external SABnzbd when its category opted
+    /// in, otherwise fails it as before; the caller holds `serial`.
+    async fn unstreamable(
+        &self,
+        job: &QueueEntry,
+        started: Instant,
+        reason: String,
+    ) -> Result<(), Error> {
+        let forward = self
+            .forward_categories
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&job.category.to_lowercase());
+        if !forward {
+            return self.fail(job, started, reason).await;
+        }
+        tracing::warn!(job = %job.id, %reason, "import cannot be streamed; forwarding it to the external SABnzbd");
+        if self.db.start_forward(job.id, &reason, now_ms()).await? {
+            self.emit(QueueEvent::Forwarded {
+                job: job.id,
+                reason,
+            });
+        }
+        Ok(())
     }
 
     /// Moves `job` to failed history; the caller holds `serial`.
@@ -1239,6 +1302,10 @@ impl Queue {
                 }
                 Ok(Imported::Nzb(raw)) => raw,
                 Err(import::Error::Retry(error)) => return Ok(Outcome::Retry(error.to_string())),
+                // After an inner NZB was followed, the stored NZB is the wrapper: not forwardable.
+                Err(import::Error::Unsupported(reason)) if inner.is_none() => {
+                    return Ok(Outcome::Unstreamable(reason));
+                }
                 Err(
                     import::Error::Unrepairable(reason)
                     | import::Error::Password(reason)
@@ -1574,6 +1641,7 @@ fn history(
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: job.indexer_name.clone(),
+        external_id: None,
     }
 }
 

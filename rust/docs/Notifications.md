@@ -19,11 +19,13 @@ Get a message on your phone when something happens in neodysk — a damaged file
 
 ## Events you can subscribe to
 
-`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `provider.unreachable`, `takedown`, `write.rejected`, `recommendation.warning`
+`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `queue.forwarded`, `provider.unreachable`, `takedown`, `write.rejected`, `recommendation.warning`
 
 The newest 32 events also answer the SABnzbd API's `mode=warnings` (newest first, a failure as
 `ERROR` and everything else as `WARNING`), so a SAB client such as a mobile app shows them without
 a webhook. `mode=warnings&name=clear` empties that list; webhooks are unaffected.
+
+`queue.forwarded` fires when a job that cannot be streamed is handed to the external SABnzbd ([SABnzbd fallback](Everyday-Usage#forward-unstreamable-nzbs-to-another-sabnzbd)); a forwarded job that later fails is reported as `queue.import.failed`.
 
 ## New recommendation warnings
 

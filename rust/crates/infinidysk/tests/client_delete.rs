@@ -131,6 +131,7 @@ async fn download_as(
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     let items: Vec<Item> = std::iter::once(dir.clone()).chain(files.clone()).collect();
     db.add_history(&history, &items, &[]).await.unwrap();

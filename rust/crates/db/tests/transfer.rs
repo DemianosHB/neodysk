@@ -252,6 +252,7 @@ async fn seed(s: &Sqlite) -> Seeded {
                 nzb_blob: None,
                 storage: Some("/mnt/job".into()),
                 indexer_name: None,
+                external_id: None,
             },
             &[],
             &[],

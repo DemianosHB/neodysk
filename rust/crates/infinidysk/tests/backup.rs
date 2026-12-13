@@ -221,6 +221,7 @@ async fn add(db: &Db, folder: &str) {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &[dir, file], &[]).await.unwrap();
 }

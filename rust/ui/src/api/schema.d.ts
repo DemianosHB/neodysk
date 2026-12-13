@@ -1595,6 +1595,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/queue/forward-deletes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Deletes that the external SABnzbd has not confirmed. They are retried until it does. */
+        get: operations["get_forward_deletes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/queue/from-url": {
         parameters: {
             query?: never;
@@ -2996,7 +3013,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -3078,6 +3095,34 @@ export interface components {
             /** Format: int64 */
             rewrite: number;
         };
+        /** @description A delete the external SABnzbd has not confirmed yet. */
+        ForwardDelete: {
+            /** Format: int32 */
+            attempts: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            /** @description Whether the external SABnzbd also deletes the files. */
+            del_files: boolean;
+            /** @description The job's id at the external SABnzbd. */
+            external_id: string;
+            last_error?: string | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds the next attempt waits for after a failure.
+             */
+            next_attempt_at?: number | null;
+            target: components["schemas"]["ForwardDeleteTarget"];
+        };
+        /** @enum {string} */
+        ForwardDeleteTarget: "queue" | "history";
+        /**
+         * @description Where a job forwarded to the external SABnzbd stands.
+         * @enum {string}
+         */
+        ForwardPhase: "sending" | "sent" | "importing";
         FromUrl: {
             /** @description One of the configured categories; the manual category when absent. */
             category?: string | null;
@@ -3206,12 +3251,16 @@ export interface components {
             download_seconds: number;
             fail_message?: string | null;
             file_name: string;
+            /** @description The external SABnzbd downloaded it (#571); its files are in `storage`. */
+            forwarded: boolean;
             /** Format: uuid */
             id: string;
             name: string;
             /** @description The job's directory under `/content`, while it exists. */
             path?: string | null;
             status: components["schemas"]["HistoryStatus"];
+            /** @description The folder with the files of a forwarded job, as this host sees it. */
+            storage?: string | null;
             /** Format: int64 */
             total_bytes: number;
         };
@@ -5153,7 +5202,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a270c7-da83-7104-8109-36aac8c29172
+             * @default 01a2712d-975f-7514-bbe0-3605ba1dfaa8
              */
             id: string;
             /**
@@ -5429,6 +5478,29 @@ export interface components {
              */
             nzb_retention_days: number;
         };
+        QueueForward: {
+            /**
+             * Format: int32
+             * @description Failed attempts to reach the external SABnzbd since the last answer.
+             */
+            attempts: number;
+            /** @description The last status the external SABnzbd reported, like `Queued` or `Downloading`. */
+            external_status?: string | null;
+            last_error?: string | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds the next attempt waits for after a failure.
+             */
+            next_attempt_at?: number | null;
+            phase: components["schemas"]["ForwardPhase"];
+            /**
+             * Format: int32
+             * @description Download progress `0..=1000`.
+             */
+            progress_permille?: number | null;
+            /** @description Why the import could not stream the job. */
+            reason: string;
+        };
         QueueJob: {
             /**
              * Format: int32
@@ -5442,6 +5514,7 @@ export interface components {
              */
             created_at: number;
             file_name: string;
+            forward?: components["schemas"]["QueueForward"] | null;
             /** Format: uuid */
             id: string;
             last_error?: string | null;
@@ -5463,7 +5536,7 @@ export interface components {
             total_bytes: number;
         };
         /** @enum {string} */
-        QueueStatus: "importing" | "queued" | "paused" | "waiting";
+        QueueStatus: "importing" | "queued" | "paused" | "waiting" | "forwarded";
         Queued: {
             /** @description Why the upload stopped before it was done, when it did: the ids above still queued. */
             error?: string | null;
@@ -5938,6 +6011,40 @@ export interface components {
              */
             unread_api_key: components["schemas"]["Secret"];
         };
+        /**
+         * @description Fork `sab_fallback.*`: forwards unstreamable NZBs of opted-in categories to an external
+         *     SABnzbd and imports the result from its completed folder.
+         */
+        SabFallback: {
+            /** @default  */
+            api_key: components["schemas"]["Secret"];
+            /**
+             * @description Categories whose unstreamable jobs are forwarded. Empty by default.
+             * @default []
+             */
+            categories: string[];
+            /**
+             * @description The same folder as this host sees it.
+             * @default
+             */
+            completed_dir_local: string;
+            /**
+             * @description The external SABnzbd's completed folder as it reports it (the prefix of `storage`).
+             * @default
+             */
+            completed_dir_remote: string;
+            /**
+             * Format: int32
+             * @description Seconds between polls of the external SABnzbd; [`SAB_FALLBACK_POLL_INTERVAL_S`].
+             * @default 30
+             */
+            poll_interval_s: number;
+            /**
+             * @description Base URL of the external SABnzbd, e.g. `http://sabnzbd:8080`. Empty turns the feature off.
+             * @default
+             */
+            url: string;
+        };
         /** @description NNTP data received in a timed run: a warm-up, then the measured window. */
         Sample: {
             articles: number;
@@ -6348,6 +6455,18 @@ export interface components {
              *     }
              */
             sab: components["schemas"]["Sab"];
+            /**
+             * @description Fork `sab_fallback.*` — unstreamable NZBs forwarded to an external SABnzbd.
+             * @default {
+             *       "api_key": "",
+             *       "categories": [],
+             *       "completed_dir_local": "",
+             *       "completed_dir_remote": "",
+             *       "poll_interval_s": 30,
+             *       "url": ""
+             *     }
+             */
+            sab_fallback: components["schemas"]["SabFallback"];
             /**
              * @description v1-fork search settings: exclude patterns and user agents (`search.*`, `api.*-user-agent`).
              * @default {
@@ -10104,6 +10223,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_forward_deletes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForwardDelete"][];
                 };
             };
         };

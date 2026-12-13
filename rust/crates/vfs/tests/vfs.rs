@@ -208,6 +208,7 @@ async fn serves_content_links_ids_and_queued_nzbs() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(
         &history,
@@ -545,6 +546,7 @@ fn completed(job: &Item) -> HistoryEntry {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     }
 }
 
@@ -1123,4 +1125,97 @@ async fn legacy_paths_resolve_lookup_only_with_usage_counting_and_native_precede
     // Turning the flag off disables the fallback live.
     vfs.set_legacy_paths(None);
     assert!(!vfs.legacy_paths_enabled());
+}
+
+#[tokio::test]
+async fn forwarded_results_are_served_read_only_from_the_external_folder() {
+    let base = std::env::temp_dir().join(format!("infinidysk-fwd-{}", ItemId::new()));
+    let root = base.join("done");
+    let job_dir = root.join("tv").join("Show.S01");
+    std::fs::create_dir_all(job_dir.join("Sub")).unwrap();
+    std::fs::write(job_dir.join("a.mkv"), b"0123456789").unwrap();
+    std::fs::write(job_dir.join("Sub").join("b.srt"), b"sub").unwrap();
+    std::fs::write(base.join("secret.txt"), b"secret").unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(base.join("secret.txt"), job_dir.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(&base, job_dir.join("up")).unwrap();
+    }
+
+    let db = Db::connect("sqlite::memory:").await.unwrap();
+    let mut history = HistoryEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "Show.S01.nzb".into(),
+        job_name: "Show.S01".into(),
+        category: "tv".into(),
+        status: JobStatus::Completed,
+        total_bytes: 0,
+        download_seconds: 0,
+        fail_message: None,
+        download_dir: None,
+        nzb_blob: None,
+        storage: Some(job_dir.display().to_string()),
+        indexer_name: None,
+        external_id: Some("ext1".into()),
+    };
+    db.add_history(&history, &[], &[]).await.unwrap();
+    // A job outside the folder is never served.
+    history.id = JobId::new();
+    history.job_name = "Escape".into();
+    history.storage = Some(base.display().to_string());
+    db.add_history(&history, &[], &[]).await.unwrap();
+
+    let vfs = Vfs::new(
+        db.clone(),
+        Arc::new(Client::new([])),
+        Budget::new(1),
+        0,
+        "/mnt",
+    );
+    assert!(
+        vfs.lookup("/forwarded").await.unwrap().is_none(),
+        "off by default"
+    );
+    assert!(!names(&vfs, "/").await.contains(&"forwarded".to_owned()));
+
+    vfs.set_external_root(Some(root.clone()));
+    assert!(names(&vfs, "/").await.contains(&"forwarded".to_owned()));
+    assert_eq!(names(&vfs, "/forwarded").await, ["tv"]);
+    assert_eq!(names(&vfs, "/forwarded/tv").await, ["Show.S01"]);
+    assert_eq!(
+        names(&vfs, "/forwarded/tv/Show.S01").await,
+        ["Sub", "a.mkv"],
+        "symlinks are not listed"
+    );
+    let file = vfs
+        .lookup("/forwarded/tv/Show.S01/a.mkv")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((file.kind(), file.size()), (Kind::File, 10));
+    assert_eq!(read_all(&vfs, &file).await, b"0123456789");
+    read_odd(&vfs, &file, 3, b"0123456789").await;
+    let nested = vfs
+        .lookup("/forwarded/tv/Show.S01/Sub/b.srt")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read_all(&vfs, &nested).await, b"sub");
+
+    for path in [
+        "/forwarded/tv/Escape",
+        "/forwarded/tv/Escape/secret.txt",
+        "/forwarded/tv/Show.S01/link.txt",
+        "/forwarded/tv/Show.S01/up/secret.txt",
+        "/forwarded/tv/Show.S01/../../../secret.txt",
+        "/forwarded/other",
+        "/forwarded/tv/Missing",
+    ] {
+        assert!(vfs.lookup(path).await.unwrap().is_none(), "{path}");
+    }
+
+    vfs.set_external_root(None);
+    assert!(vfs.lookup("/forwarded/tv").await.unwrap().is_none());
+    std::fs::remove_dir_all(&base).unwrap();
 }

@@ -506,6 +506,7 @@ async fn exercise(db: &Db) {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     let handoff = Handoff {
         path: "/strm/tv/job/a.strm".into(),
@@ -910,6 +911,7 @@ async fn exercise(db: &Db) {
         nzb_blob: Some(job_nzb),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(
         &client_history,
@@ -1169,6 +1171,7 @@ async fn listing_changes_follow_committed_writes(db: &Db) {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     assert!(
         db.finish_job(
@@ -2772,6 +2775,7 @@ async fn first_checks(db: &Db) {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     let checks = [(good.id, healthy.clone()), (broken.id, suspect.clone())];
     let items = [dir, good.clone(), broken.clone()];
@@ -3289,6 +3293,7 @@ fn unread_entry(id: JobId, dir: ItemId, status: JobStatus, created_at: i64) -> H
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     }
 }
 
@@ -3545,6 +3550,7 @@ async fn unlinked(db: &Db) {
         nzb_blob: Some(kept_nzb),
         storage: None,
         indexer_name: None,
+        external_id: None,
     }])
     .await
     .expect("history");
@@ -3866,6 +3872,7 @@ async fn unicode_names(db: &Db) -> UnicodeNames {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[],
         &[],
@@ -3943,7 +3950,9 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
     db.close().await;
     let pool = sqlx::SqlitePool::connect(&url).await.expect("open");
     sqlx::raw_sql(
-        "DROP TABLE legacy_job_ids; DROP TABLE legacy_paths; \
+        "DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
+         ALTER TABLE history DROP COLUMN external_id; \
+         DROP TABLE legacy_job_ids; DROP TABLE legacy_paths; \
          DROP TABLE replacement_reports; DROP TABLE replacement_deleted; \
          DROP TABLE replacement_imports; \
          DROP TABLE replacement_results; DROP TABLE replacement_media; \
@@ -3984,6 +3993,7 @@ async fn sqlite_storage_round_trips() {
     let url = format!("sqlite:{}", path.display());
     let db = Db::connect(&url).await.expect("connect");
     exercise(&db).await;
+    sab_forwards(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
@@ -4069,6 +4079,7 @@ async fn postgres_storage_round_trips() {
     let url = format!("{base}/{name}");
     let db = Db::connect(&url).await.expect("connect");
     exercise(&db).await;
+    sab_forwards(&db).await;
     adoption_during_cleanup_keeps_the_item(&db, &url).await;
     let names = unicode_names(&db).await;
     unicode_names_match(&db, &names).await;
@@ -4730,6 +4741,7 @@ async fn indexer_scores_aggregates_history_by_indexer_since_a_cutoff() {
                 nzb_blob: None,
                 storage: None,
                 indexer_name: indexer.map(str::to_owned),
+                external_id: None,
             }
         };
     db.add_history(
@@ -4854,6 +4866,7 @@ async fn queue_play_link_roundtrips_the_content_group_and_item_job() {
         nzb_blob: Some(job.nzb_blob),
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.finish_job(&history, &[dir, file.clone()], &[(meta, b"meta")], &[], &[])
         .await
@@ -4977,6 +4990,7 @@ async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[],
         &[],
@@ -5050,6 +5064,7 @@ async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     let stale = entry(31);
     let fresh = entry(29);
@@ -5084,4 +5099,264 @@ async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
         db.history_entry(fresh.id).await.expect("query").is_none(),
         "a one-week window takes the 29-day entry too"
     );
+}
+
+fn forwardable(name: &str) -> QueueEntry {
+    QueueEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: format!("{name}.nzb"),
+        job_name: name.into(),
+        category: "tv".into(),
+        priority: 0,
+        post_processing: 3,
+        nzb_blob: BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 100,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    }
+}
+
+/// Forwarded jobs (#571): the importer leaves them alone, deletes owe the external
+/// SABnzbd a delete in the same transaction, retention cleanup does not.
+async fn sab_forwards(db: &Db) {
+    use infinidysk_db::{DeleteTarget, ForwardState};
+
+    db.set_nzb_retention_days(0);
+    let job = forwardable("forwarded");
+    let plain = forwardable("plain");
+    db.enqueue(&job, b"nzb").await.expect("enqueue");
+    db.enqueue(&plain, b"nzb").await.expect("enqueue");
+    db.retry_job(job.id, 5, "needs a real downloader")
+        .await
+        .expect("retry");
+
+    assert!(
+        db.start_forward(job.id, "compressed", 7)
+            .await
+            .expect("start")
+    );
+    assert!(
+        !db.start_forward(job.id, "again", 8).await.expect("start"),
+        "one forward per job"
+    );
+    assert!(
+        !db.start_forward(JobId::new(), "gone", 8)
+            .await
+            .expect("start"),
+        "a job that is not queued is not forwarded"
+    );
+    let forward = db.forward(job.id).await.expect("forward").expect("row");
+    assert_eq!(
+        (forward.state, forward.reason.as_str(), forward.created_at),
+        (ForwardState::Sending, "compressed", 7)
+    );
+    assert_eq!(forward.external_id, None);
+    let queued = db.queue().await.expect("queue");
+    let entry = queued
+        .iter()
+        .find(|j| j.id == job.id)
+        .expect("still queued");
+    assert_eq!((entry.retry_at, entry.last_error.as_deref()), (None, None));
+    let next: Vec<_> = db
+        .next_jobs(i64::MAX, 10)
+        .await
+        .expect("next")
+        .into_iter()
+        .map(|j| j.id)
+        .collect();
+    assert_eq!(
+        next,
+        [plain.id],
+        "the importer never claims a forwarded job"
+    );
+
+    assert_eq!(db.due_forwards(0).await.expect("due").len(), 1);
+    db.forward_backoff(job.id, "SABnzbd is down", 100)
+        .await
+        .expect("backoff");
+    assert_eq!(db.due_forwards(99).await.expect("due"), []);
+    let held = db.forward(job.id).await.expect("forward").expect("row");
+    assert_eq!(
+        (
+            held.attempts,
+            held.next_attempt_at,
+            held.last_error.as_deref()
+        ),
+        (1, Some(100), Some("SABnzbd is down"))
+    );
+    assert_eq!(db.due_forwards(100).await.expect("due").len(), 1);
+
+    assert!(db.forward_sent(job.id, "nzo_1", 101).await.expect("sent"));
+    db.forward_progress(job.id, "Downloading", Some(250))
+        .await
+        .expect("progress");
+    let sent = db.forward(job.id).await.expect("forward").expect("row");
+    assert_eq!(
+        (
+            sent.state,
+            sent.external_id.as_deref(),
+            sent.external_status.as_deref(),
+            sent.progress_permille,
+            sent.attempts,
+            sent.last_error.as_deref(),
+        ),
+        (
+            ForwardState::Sent,
+            Some("nzo_1"),
+            Some("Downloading"),
+            Some(250),
+            0,
+            None
+        )
+    );
+
+    // Removing the queued job owes the external SABnzbd a delete, with files, in the
+    // same transaction.
+    assert!(db.remove_job(job.id).await.expect("remove"));
+    assert_eq!(db.forward(job.id).await.expect("forward"), None, "cascaded");
+    let owed = db.forward_deletes().await.expect("deletes");
+    assert_eq!(owed.len(), 1);
+    assert_eq!(
+        (
+            owed[0].external_id.as_str(),
+            owed[0].target,
+            owed[0].del_files
+        ),
+        ("nzo_1", DeleteTarget::Queue, true)
+    );
+    db.forward_delete_backoff("nzo_1", "SABnzbd is down", 50)
+        .await
+        .expect("backoff");
+    assert_eq!(db.due_forward_deletes(49).await.expect("due"), []);
+    assert_eq!(db.due_forward_deletes(50).await.expect("due").len(), 1);
+    db.forward_delete_done("nzo_1").await.expect("done");
+    assert_eq!(db.forward_deletes_pending().await.expect("count"), 0);
+
+    // Removing a job that has no nzo_id yet, or that was never forwarded, owes nothing.
+    let unsent = forwardable("unsent");
+    db.enqueue(&unsent, b"nzb").await.expect("enqueue");
+    assert!(
+        db.start_forward(unsent.id, "solid", 9)
+            .await
+            .expect("start")
+    );
+    assert!(db.remove_job(unsent.id).await.expect("remove"));
+    assert!(db.remove_job(plain.id).await.expect("remove"));
+    assert_eq!(db.forward_deletes().await.expect("deletes"), []);
+
+    // A send that finishes after its job was deleted queues the new id for deletion.
+    let late = forwardable("late");
+    db.enqueue(&late, b"nzb").await.expect("enqueue");
+    assert!(db.start_forward(late.id, "solid", 9).await.expect("start"));
+    assert!(db.remove_job(late.id).await.expect("remove"));
+    assert!(
+        !db.forward_sent(late.id, "nzo_late", 11)
+            .await
+            .expect("sent")
+    );
+    let owed = db.forward_deletes().await.expect("deletes");
+    assert_eq!(
+        (
+            owed[0].external_id.as_str(),
+            owed[0].target,
+            owed[0].del_files
+        ),
+        ("nzo_late", DeleteTarget::Queue, true)
+    );
+    db.forward_delete_done("nzo_late").await.expect("done");
+
+    // Finishing a forwarded job moves its nzo_id to history, where deleting the entry owes
+    // a delete with the caller's `del_files`; the retention cleanup owes none.
+    let mut history = Vec::new();
+    for (name, id) in [("kept", "nzo_a"), ("files", "nzo_b"), ("pruned", "nzo_c")] {
+        let job = forwardable(name);
+        db.enqueue(&job, b"nzb").await.expect("enqueue");
+        assert!(db.start_forward(job.id, "solid", 9).await.expect("start"));
+        assert!(db.forward_sent(job.id, id, 10).await.expect("sent"));
+        let entry = HistoryEntry {
+            id: job.id,
+            created_at: 3,
+            file_name: job.file_name.clone(),
+            job_name: job.job_name.clone(),
+            category: job.category.clone(),
+            status: JobStatus::Completed,
+            total_bytes: 100,
+            download_seconds: 0,
+            fail_message: None,
+            download_dir: None,
+            nzb_blob: Some(job.nzb_blob),
+            storage: Some(format!("/done/{name}")),
+            indexer_name: None,
+            external_id: Some(id.into()),
+        };
+        assert!(
+            db.finish_job(&entry, &[], &[], &[], &[])
+                .await
+                .expect("finish"),
+            "the job was queued"
+        );
+        history.push(entry);
+    }
+    assert_eq!(db.forward(history[0].id).await.expect("forward"), None);
+    let stored = db
+        .history_entry(history[0].id)
+        .await
+        .expect("entry")
+        .expect("row");
+    assert_eq!(stored.external_id.as_deref(), Some("nzo_a"));
+    assert_eq!(stored.storage.as_deref(), Some("/done/kept"));
+
+    assert_eq!(
+        db.delete_history(&[history[0].id]).await.expect("delete"),
+        1
+    );
+    assert_eq!(
+        db.delete_history_with(&[history[1].id], Some(true))
+            .await
+            .expect("delete"),
+        1
+    );
+    assert!(db.prune_history(i64::MAX).await.expect("prune") >= 1);
+    assert_eq!(db.history_entry(history[2].id).await.expect("entry"), None);
+    let owed: Vec<_> = db
+        .forward_deletes()
+        .await
+        .expect("deletes")
+        .into_iter()
+        .map(|d| (d.external_id, d.target, d.del_files))
+        .collect();
+    assert_eq!(
+        owed,
+        [
+            ("nzo_a".to_owned(), DeleteTarget::History, false),
+            ("nzo_b".to_owned(), DeleteTarget::History, true),
+        ],
+        "retention cleanup owes nothing"
+    );
+    // A second delete for the same id keeps the stronger `del_files`.
+    db.owe_forward_delete("nzo_a", DeleteTarget::History, true, 20)
+        .await
+        .expect("owe");
+    db.owe_forward_delete("nzo_a", DeleteTarget::History, false, 21)
+        .await
+        .expect("owe");
+    let again = db.forward_deletes().await.expect("deletes");
+    assert!(
+        again
+            .iter()
+            .find(|d| d.external_id == "nzo_a")
+            .expect("row")
+            .del_files
+    );
+    for d in again {
+        db.forward_delete_done(&d.external_id).await.expect("done");
+    }
 }

@@ -9,6 +9,7 @@ export type NotificationEventKind =
   | "watchtower.found"
   | "watchtower.grab.failed"
   | "queue.import.failed"
+  | "queue.forwarded"
   | "provider.unreachable"
   | "takedown"
   | "write.rejected"
@@ -22,6 +23,7 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "watchtower.found",
   "watchtower.grab.failed",
   "queue.import.failed",
+  "queue.forwarded",
   "provider.unreachable",
   "takedown",
   "write.rejected",

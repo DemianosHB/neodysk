@@ -2014,6 +2014,7 @@ async fn queue_management(addr: SocketAddr, database_url: &str) {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         };
         db.add_history(&history, &[], &[]).await.unwrap();
     }
@@ -2118,6 +2119,7 @@ async fn queue_management(addr: SocketAddr, database_url: &str) {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[],
         &[],
@@ -2178,6 +2180,7 @@ async fn queue_management(addr: SocketAddr, database_url: &str) {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[],
         &[],
@@ -2295,6 +2298,7 @@ async fn webhooks(addr: SocketAddr, found: &Value, database_url: &str) {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &[dir, file.clone()], &[])
         .await
@@ -2604,6 +2608,100 @@ async fn an_nzb_inspection_reports_files_stores_nothing_and_runs_one_at_a_time()
         let (_, body) = send(addr, &admin_request("GET", path, "")).await;
         assert_eq!(body, "[]", "{path}");
     }
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_admin_api_shows_forwarded_jobs_and_the_deletes_sabnzbd_still_owes() {
+    let (addr, cancel, server, database_url) = start().await;
+    // The server migrates the database in the background: wait until it answers.
+    send(addr, &admin_request("GET", "/api/v1/queue", "")).await;
+    let db = infinidysk_db::Db::connect(&database_url).await.unwrap();
+    let job = infinidysk_db::QueueEntry {
+        id: JobId::new(),
+        created_at: 1,
+        file_name: "job.nzb".to_owned(),
+        job_name: "job".to_owned(),
+        category: "tv".to_owned(),
+        priority: 0,
+        post_processing: 3,
+        nzb_blob: infinidysk_core::BlobId::new(),
+        nzb_size: 3,
+        total_bytes: 1000,
+        paused: false,
+        retry_at: None,
+        attempts: 0,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        indexer_name: None,
+        content_group_key: None,
+    };
+    db.enqueue(&job, b"nzb").await.unwrap();
+    assert!(db.start_forward(job.id, "solid archive", 7).await.unwrap());
+    assert!(db.forward_sent(job.id, "nzo_ext", 8).await.unwrap());
+    db.forward_progress(job.id, "Downloading", Some(400))
+        .await
+        .unwrap();
+    db.owe_forward_delete("nzo_old", infinidysk_db::DeleteTarget::History, false, 9)
+        .await
+        .unwrap();
+
+    let (code, body) = send(addr, &admin_request("GET", "/api/v1/queue", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let queue: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(queue[0]["status"], "forwarded");
+    assert_eq!(queue[0]["forward"]["phase"], "sent");
+    assert_eq!(queue[0]["forward"]["reason"], "solid archive");
+    assert_eq!(queue[0]["forward"]["external_status"], "Downloading");
+    assert_eq!(queue[0]["forward"]["progress_permille"], 400);
+
+    let (code, body) = send(
+        addr,
+        &admin_request("GET", "/api/v1/queue/forward-deletes", ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let owed: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(owed[0]["external_id"], "nzo_old");
+    assert_eq!(owed[0]["target"], "history");
+    assert_eq!(owed[0]["del_files"], false);
+
+    // History marks what the external SABnzbd downloaded, with its folder.
+    let entry = HistoryEntry {
+        id: job.id,
+        created_at: 10,
+        file_name: job.file_name.clone(),
+        job_name: job.job_name.clone(),
+        category: job.category.clone(),
+        status: JobStatus::Completed,
+        total_bytes: 1000,
+        download_seconds: 1,
+        fail_message: None,
+        download_dir: None,
+        nzb_blob: Some(job.nzb_blob),
+        storage: Some("/mnt/sab/job".to_owned()),
+        indexer_name: None,
+        external_id: Some("nzo_ext".to_owned()),
+    };
+    assert!(db.finish_job(&entry, &[], &[], &[], &[]).await.unwrap());
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/history", "")).await;
+    let history: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(history[0]["forwarded"], true);
+    assert_eq!(history[0]["storage"], "/mnt/sab/job");
+
+    // Forgetting the entry in the admin API owes a delete without files.
+    let (code, _) = send(
+        addr,
+        &admin_request("DELETE", &format!("/api/v1/history/{}", job.id), ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 204 No Content");
+    let owed = db.forward_deletes().await.unwrap();
+    let ext = owed.iter().find(|d| d.external_id == "nzo_ext").unwrap();
+    assert!(!ext.del_files);
+
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
@@ -3112,6 +3210,7 @@ async fn overview_reports_indexer_scoreboard_and_api_usage() {
             nzb_blob: None,
             storage: None,
             indexer_name: Some("test-indexer".into()),
+            external_id: None,
         },
         &[],
         &[],

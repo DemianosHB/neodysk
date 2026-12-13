@@ -56,6 +56,9 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     ("repair_patches", Key::One("id")),
     ("items", Key::One("id")),
     ("queue", Key::One("id")),
+    // #571 (migration 0037): jobs forwarded to an external SABnzbd, and deletes still owed to it.
+    ("sab_forwards", Key::One("job_id")),
+    ("sab_forward_deletes", Key::One("external_id")),
     ("repair_jobs", Key::One("id")),
     ("repair_coverage", Key::Two("job_id", "item_id")),
     ("legacy_repair_articles", Key::One("hash")),

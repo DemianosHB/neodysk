@@ -441,6 +441,7 @@ pub async fn serve(
 
     let (arr_tx, arr_rx) = watch::channel(arr_instances(&settings.arr_instances));
     let (health_tx, health_rx) = watch::channel(health_settings(&settings.health));
+    let (sab_fallback_tx, sab_fallback_rx) = watch::channel(settings.sab_fallback.clone());
     let (fault_tx, mut fault_rx) =
         mpsc::unbounded_channel::<(ItemId, Option<ReadVersion>, usize, Fault)>();
     let vfs = Vfs::new(
@@ -468,6 +469,7 @@ pub async fn serve(
     });
     vfs.set_gap_tolerance(settings.health.degraded_tolerance);
     vfs.set_subtitles(settings.library.subtitles);
+    vfs.set_external_root(external_root(&settings.sab_fallback));
     vfs.set_season_pack_split(settings.imports.season_pack_split);
     vfs.set_geometry_ttl(Duration::from_secs(u64::from(
         settings.play.geometry_cache_ttl_seconds(),
@@ -513,6 +515,16 @@ pub async fn serve(
         let queue = Arc::clone(&queue);
         tokio::spawn(async move { queue.run().await })
     };
+    let forwarder = Arc::new(crate::sab_forward::Forwarder::new(
+        db.clone(),
+        Arc::clone(&queue),
+        sab_fallback_rx,
+    ));
+    let forwarder_task = tokio::spawn({
+        let forwarder = Arc::clone(&forwarder);
+        let cancel = cancel.clone();
+        async move { forwarder.run(cancel).await }
+    });
     let importing = {
         let queue = Arc::clone(&queue);
         move || !queue.active().is_empty()
@@ -660,6 +672,7 @@ pub async fn serve(
         cache: Arc::clone(&cache),
         arr: arr_tx.clone(),
         health: health_tx,
+        sab_fallback: sab_fallback_tx,
         providers: Mutex::new(settings.providers.clone()),
         quotas,
         bandwidth,
@@ -682,12 +695,27 @@ pub async fn serve(
     repairs.set_notifier(Arc::clone(&notifier));
     queue.set_events({
         let notifier = Arc::clone(&notifier);
+        let forwarder = Arc::clone(&forwarder);
         Arc::new(move |event| match event {
             QueueEvent::ImportFailed { job, reason } => notifier.emit(
                 crate::notifications::EventKind::QueueImportFailed,
                 format!("Import failed: {reason}"),
                 Some(job.to_string()),
             ),
+            QueueEvent::Forwarded { job, reason } => {
+                forwarder.wake();
+                notifier.emit(
+                    crate::notifications::EventKind::QueueForwarded,
+                    format!("Forwarded to SABnzbd: {reason}"),
+                    Some(job.to_string()),
+                );
+            }
+            QueueEvent::ForwardFinished { job, ok: false } => notifier.emit(
+                crate::notifications::EventKind::QueueImportFailed,
+                "SABnzbd did not complete the forwarded download.".to_owned(),
+                Some(job.to_string()),
+            ),
+            QueueEvent::ForwardFinished { ok: true, .. } => {}
         })
     });
     health.set_events({
@@ -1142,6 +1170,7 @@ pub async fn serve(
         );
     }
     worker.abort();
+    forwarder_task.abort();
     health_task.abort();
     discovery_task.abort();
     cleanup_task.abort();
@@ -1201,11 +1230,24 @@ async fn probe_path(mut req: Request) -> Request {
     req
 }
 
+/// The external SABnzbd's completed folder the `/forwarded` tree serves, when forwarding is on.
+fn external_root(fallback: &config::SabFallback) -> Option<std::path::PathBuf> {
+    fallback
+        .enabled()
+        .then(|| std::path::PathBuf::from(&fallback.completed_dir_local))
+}
+
 fn set_rules(queue: &Queue, settings: &Settings) {
     queue.update_rules(|r| {
         r.check_percent = settings.health.import_check_percent;
         r.blocklist.clone_from(&settings.queue.extra_blocklist);
         r.stream_compressed = settings.archives.stream_compressed();
+    });
+    // Without a URL nothing can be forwarded, so no category opts in.
+    queue.set_forward_categories(if settings.sab_fallback.enabled() {
+        settings.sab_fallback.categories.clone()
+    } else {
+        Vec::new()
     });
 }
 
@@ -1298,6 +1340,8 @@ pub struct Live {
     cache: Arc<Cache>,
     arr: watch::Sender<Vec<Arr>>,
     health: watch::Sender<HealthSettings>,
+    /// The external SABnzbd that unstreamable NZBs are forwarded to.
+    sab_fallback: watch::Sender<config::SabFallback>,
     /// Last applied, so saves that leave providers alone keep warm connections.
     providers: Mutex<Vec<config::Provider>>,
     quotas: Arc<Quotas>,
@@ -1374,6 +1418,13 @@ impl Live {
         self.arr
             .send_replace(arr_instances(&settings.arr_instances));
         self.health.send_replace(health_settings(&settings.health));
+        self.sab_fallback.send_if_modified(|current| {
+            let changed = *current != settings.sab_fallback;
+            if changed {
+                current.clone_from(&settings.sab_fallback);
+            }
+            changed
+        });
         self.dav
             .queue
             .set_concurrency(settings.queue.concurrency.into());
@@ -1407,6 +1458,9 @@ impl Live {
             .vfs
             .set_gap_tolerance(settings.health.degraded_tolerance);
         self.dav.vfs.set_subtitles(settings.library.subtitles);
+        self.dav
+            .vfs
+            .set_external_root(external_root(&settings.sab_fallback));
         self.dav
             .vfs
             .set_season_pack_split(settings.imports.season_pack_split);
