@@ -1263,6 +1263,242 @@ const SOURCE_USAGE: &str = "usage: import-report --from altmount <folder> [--see
     <folder> is altmount's config folder as mounted here, holding its config.yaml; \
     --seen-as is what altmount called that folder (default /config).";
 
+const ROLLBACK_USAGE: &str = "usage: import-rollback --to altmount [--dry-run] \
+    [--altmount-key <key|-> | --altmount-dir <folder> [--seen-as <path>]] \
+    [--library-dir <folder>]...\n\
+    The key may also come from INFINIDYSK_ALTMOUNT_KEY, or from stdin with `--altmount-key -`, \
+    so it stays out of the process list.\n\
+    Rebuilds altmount path-based symlinks and /api/files/stream .strm files from legacy_paths.\n\
+    Stop infinidysk first unless using --dry-run.";
+
+/// `import-rollback --to <target> …`: reverses swept native pointers back into another
+/// app's format using persisted `legacy_paths`.
+pub async fn source_rollback(args: &[String]) -> anyhow::Result<String> {
+    let mut opts = parse_rollback_args(args)?;
+    opts.altmount_key = rollback_key_source(
+        opts.altmount_key.take(),
+        opts.altmount_dir.is_some(),
+        std::env::var("INFINIDYSK_ALTMOUNT_KEY").ok(),
+        &mut std::io::stdin().lock(),
+    )?;
+    let setting = crate::app::config_dir_from_env()?;
+    let boot = crate::app::Boot::from_env(setting.as_deref())?;
+    let sqlite = crate::app::sqlite_path(&boot.database_url);
+    if let Some(path) = &sqlite {
+        anyhow::ensure!(
+            path.is_file(),
+            "no infinidysk database at {}; check INFINIDYSK_CONFIG_DIR",
+            path.display()
+        );
+    }
+    let _lock = if opts.dry_run {
+        None
+    } else {
+        match crate::instance::InstanceLock::try_acquire(&boot.home) {
+            Ok(crate::instance::Attempt::Acquired(lock)) => Some(lock),
+            Ok(crate::instance::Attempt::Busy(_)) => {
+                anyhow::bail!(
+                    "another infinidysk is running on {}; stop infinidysk before running import-rollback",
+                    boot.home.display()
+                );
+            }
+            // A remote database has no config folder to lock; a SQLite one always has it,
+            // so a missing folder there is an error, not a reason to go on unlocked.
+            Err(crate::instance::Error::Open { source, .. })
+                if sqlite.is_none() && source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                None
+            }
+            Err(error) => {
+                anyhow::bail!(
+                    "cannot lock {} before rollback: {error}",
+                    boot.home.display()
+                );
+            }
+        }
+    };
+    let db = Db::connect(&boot.database_url).await?;
+    let default_cache_dir = boot.home.join("cache").display().to_string();
+    let store = ConfigStore::load_in(db.clone(), std::env::vars(), default_cache_dir).await?;
+    opts.owner = (boot.uid, boot.gid);
+    let report = crate::library::rollback_altmount(&db, store.settings(), &opts).await?;
+    db.close().await;
+    // A partial rollback fails the command, so a script sees it; the report still prints.
+    anyhow::ensure!(
+        report.errors == 0,
+        "{report}could not restore {} pointers:\n  {}",
+        report.errors,
+        report.failures.join("\n  ")
+    );
+    Ok(report.to_string())
+}
+
+/// Where the altmount key comes from: `--altmount-key <key>`, `--altmount-key -` (one line of
+/// stdin) or, with neither that nor `--altmount-dir`, `INFINIDYSK_ALTMOUNT_KEY`. The last two
+/// keep it out of the process list and the shell history.
+fn rollback_key_source(
+    flag: Option<String>,
+    has_dir: bool,
+    env: Option<String>,
+    stdin: &mut impl std::io::BufRead,
+) -> anyhow::Result<Option<String>> {
+    let key = match flag.as_deref() {
+        Some("-") => {
+            let mut line = String::new();
+            stdin.read_line(&mut line)?;
+            let line = line.trim();
+            anyhow::ensure!(!line.is_empty(), "--altmount-key - found no key on stdin");
+            Some(line.to_owned())
+        }
+        Some(_) => flag,
+        None if has_dir => None,
+        None => env.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()),
+    };
+    Ok(key)
+}
+
+fn parse_rollback_args(args: &[String]) -> anyhow::Result<crate::library::RollbackOptions> {
+    let mut target: Option<&str> = None;
+    let mut opts = crate::library::RollbackOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--to" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                target = Some(val.as_str());
+            }
+            "--dry-run" => {
+                opts.dry_run = true;
+            }
+            "--altmount-key" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                opts.altmount_key = Some(val.clone());
+            }
+            "--altmount-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                opts.altmount_dir = Some(PathBuf::from(val));
+            }
+            "--seen-as" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                opts.seen_as = Some(PathBuf::from(val));
+            }
+            "--library-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                opts.library_dirs.push(PathBuf::from(val));
+            }
+            _ => anyhow::bail!(ROLLBACK_USAGE),
+        }
+        i += 1;
+    }
+    let Some(target) = target else {
+        anyhow::bail!(ROLLBACK_USAGE);
+    };
+    anyhow::ensure!(
+        target.eq_ignore_ascii_case("altmount"),
+        "unknown target {target:?}; the only supported target is altmount"
+    );
+    anyhow::ensure!(
+        !(opts.altmount_key.is_some() && opts.altmount_dir.is_some()),
+        "pass either --altmount-key or --altmount-dir, not both"
+    );
+    anyhow::ensure!(
+        opts.seen_as.is_none() || opts.altmount_dir.is_some(),
+        "--seen-as is only valid with --altmount-dir"
+    );
+    Ok(opts)
+}
+
+#[cfg(test)]
+mod rollback_arg_tests {
+    use super::*;
+
+    #[test]
+    fn the_key_comes_from_the_flag_stdin_or_the_environment() {
+        let key = |flag: Option<&str>, dir: bool, env: Option<&str>, input: &str| {
+            rollback_key_source(
+                flag.map(str::to_owned),
+                dir,
+                env.map(str::to_owned),
+                &mut input.as_bytes(),
+            )
+        };
+        assert_eq!(
+            key(Some("k1"), false, Some("e"), "").unwrap().as_deref(),
+            Some("k1")
+        );
+        assert_eq!(
+            key(Some("-"), false, None, " k2 \nrest")
+                .unwrap()
+                .as_deref(),
+            Some("k2")
+        );
+        assert!(key(Some("-"), false, None, "\n").is_err());
+        assert_eq!(
+            key(None, false, Some(" k3 "), "").unwrap().as_deref(),
+            Some("k3")
+        );
+        // A folder is the other source: the environment does not override it.
+        assert_eq!(key(None, true, Some("e"), "").unwrap(), None);
+        assert_eq!(key(None, false, Some("  "), "").unwrap(), None);
+    }
+
+    #[test]
+    fn parses_rollback_flags_and_rejects_conflicts() {
+        let s = |list: &[&str]| list.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let opts = parse_rollback_args(&s(&[
+            "--to",
+            "altmount",
+            "--dry-run",
+            "--altmount-dir",
+            "/mnt/am",
+            "--seen-as",
+            "/cfg",
+            "--library-dir",
+            "/lib/tv",
+            "--library-dir",
+            "/lib/movies",
+        ]))
+        .unwrap();
+        assert!(opts.dry_run);
+        assert_eq!(opts.altmount_dir.as_deref(), Some(Path::new("/mnt/am")));
+        assert_eq!(opts.seen_as.as_deref(), Some(Path::new("/cfg")));
+        assert_eq!(
+            opts.library_dirs,
+            vec![PathBuf::from("/lib/tv"), PathBuf::from("/lib/movies")]
+        );
+
+        assert!(parse_rollback_args(&s(&[])).is_err());
+        assert!(parse_rollback_args(&s(&["--to", "other"])).is_err());
+        assert!(
+            parse_rollback_args(&s(&[
+                "--to",
+                "altmount",
+                "--altmount-key",
+                "k",
+                "--altmount-dir",
+                "/d",
+            ]))
+            .is_err()
+        );
+        assert!(parse_rollback_args(&s(&["--to", "altmount", "--seen-as", "/cfg"])).is_err());
+    }
+}
+
 /// `import-report --from <source> …`: the survey of another app's install, as text without
 /// secrets or names. `args` follow `--from`.
 pub async fn source_report(

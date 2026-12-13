@@ -95,6 +95,29 @@ The admin API reports each sweep's progress and can retire a switch
 early (`/api/v1/library/altmount/paths/stop`, `/api/v1/library/altmount/strm/stop`). Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
 variable is only logged.
 
+To go back to altmount after the sweep rewrote your links, stop infinidysk and run:
+
+```
+infinidysk import-rollback --to altmount [--dry-run] \
+  [--altmount-key <api key|-> | --altmount-dir <altmount config folder> [--seen-as /config]] \
+  [--library-dir <folder>]...
+```
+
+It rebuilds altmount's symlinks and STRM files from the recorded `legacy_paths`, in your
+library folders (or the `--library-dir` ones) and in the completed STRM directory. Links
+that altmount never knew are left alone. STRM files need altmount's API key (or the folder
+of its stopped install, which holds the admin keys) so the URL carries a `download_key` that
+matches the recorded ones; a key that does not match stops the run before anything changes.
+A key on the command line shows in the process list and shell history: pass `--altmount-key -` and
+type it on stdin, or set `INFINIDYSK_ALTMOUNT_KEY`.
+`--dry-run` counts what would change and needs no stopped server. It is only possible while
+the recorded paths exist, that is until both switches have retired; restored STRM files
+overwrite later edits. A pointer that could not be restored fails the command and is listed.
+The run is not atomic: a failure part-way leaves a mix of both forms, so run `--dry-run` first and
+rerun after fixing the listed paths. The recorded paths and both switches stay as they were, so
+starting infinidysk again lets its sweep rewrite the restored pointers once more; keep it stopped
+while you move back to altmount, or finish the move first.
+
 An interrupted import resumes: start again with the same variable and the same altmount folder
 (moved or remounted is fine; another installation is refused). Files already written are
 skipped. A provider or folder that is unreachable pauses the import and names what to fix
