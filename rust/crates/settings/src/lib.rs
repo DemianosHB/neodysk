@@ -32,10 +32,13 @@ pub enum EventKind {
     Takedown,
     #[serde(rename = "write.rejected")]
     WriteRejected,
+    /// A recommendation warning that was not open before (see the recommendations page).
+    #[serde(rename = "recommendation.warning")]
+    RecommendationWarning,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -46,6 +49,7 @@ impl EventKind {
         Self::ProviderUnreachable,
         Self::Takedown,
         Self::WriteRejected,
+        Self::RecommendationWarning,
     ];
 
     #[must_use]
@@ -61,6 +65,7 @@ impl EventKind {
             Self::ProviderUnreachable => "provider.unreachable",
             Self::Takedown => "takedown",
             Self::WriteRejected => "write.rejected",
+            Self::RecommendationWarning => "recommendation.warning",
         }
     }
 
@@ -78,7 +83,8 @@ impl EventKind {
             Self::HealthRepaired
             | Self::Par2RepairSucceeded
             | Self::WatchtowerFound
-            | Self::WriteRejected => "WARNING",
+            | Self::WriteRejected
+            | Self::RecommendationWarning => "WARNING",
         }
     }
 
@@ -96,6 +102,7 @@ impl EventKind {
             Self::ProviderUnreachable => "Provider unreachable",
             Self::Takedown => "Takedown detected",
             Self::WriteRejected => "Write rejected (read-only)",
+            Self::RecommendationWarning => "New recommendation warning",
         }
     }
 }

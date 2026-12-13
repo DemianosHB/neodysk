@@ -11,7 +11,8 @@ export type NotificationEventKind =
   | "queue.import.failed"
   | "provider.unreachable"
   | "takedown"
-  | "write.rejected";
+  | "write.rejected"
+  | "recommendation.warning";
 
 export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "health.failed",
@@ -24,6 +25,7 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "provider.unreachable",
   "takedown",
   "write.rejected",
+  "recommendation.warning",
 ];
 
 export type WebhookFormat = "generic" | "gotify" | "ntfy";

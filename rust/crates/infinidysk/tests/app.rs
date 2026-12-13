@@ -1189,9 +1189,25 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
             .collect()
     };
 
-    // A fresh install flags only the recommended-but-off toggle; nothing auto-flips.
+    // A fresh install reports the recommended-but-off toggle and the missing first-run
+    // pieces, each with a stable key; nothing auto-flips.
     let recs = get_recs().await;
-    assert_eq!(rule_ids(&recs), ["arr.remove_unimportable.off"]);
+    let ids = rule_ids(&recs);
+    for id in [
+        "arr.remove_unimportable.off",
+        "setup.provider_configured",
+        "setup.indexer_configured",
+        "setup.profile_chosen",
+    ] {
+        assert!(ids.contains(&id.to_owned()), "{id} in {ids:?}");
+    }
+    let keys: std::collections::HashSet<_> = recs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["key"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(keys.len(), ids.len());
 
     // Seed a provider far above the default connection count.
     let mut view = get_view().await;
@@ -1221,8 +1237,9 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
         ids.contains(&"provider.max_connections.high".to_owned()),
         "{ids:?}"
     );
+    // The cap waits until the provider itself is fixed.
     assert!(
-        ids.contains(&"network.max_connections.unset".to_owned()),
+        !ids.contains(&"network.max_connections.unset".to_owned()),
         "{ids:?}"
     );
     let rec = recs
@@ -1271,10 +1288,69 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
     assert_eq!(code, "HTTP/1.1 409 Conflict");
     assert_eq!(get_view().await["revision"], patched["revision"]);
 
-    // The spec lists the endpoint.
+    // Ignoring a finding is stored; it stays listed, flagged, until it is brought back.
+    let ignored_flag = |recs: &Value| -> bool {
+        recs.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "setup.profile_chosen")
+            .unwrap()["ignored"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(!ignored_flag(&get_recs().await));
+    let key = "setup.profile_chosen";
+    let (code, body) = send(
+        addr,
+        &admin_request(
+            "POST",
+            "/api/v1/settings/recommendations/ignore",
+            &json!({ "key": key, "days": 7 }).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 204 No Content", "{body}");
+    assert!(ignored_flag(&get_recs().await));
+    let (code, _) = send(
+        addr,
+        &admin_request(
+            "POST",
+            "/api/v1/settings/recommendations/unignore",
+            &json!({ "key": key }).to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 204 No Content");
+    assert!(!ignored_flag(&get_recs().await));
+
+    // The severity filter keeps one kind; an unknown value is refused.
+    let (code, body) = send(
+        addr,
+        &admin_request("GET", "/api/v1/settings/recommendations?severity=info", ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let infos: Value = serde_json::from_str(&body).unwrap();
+    assert_ne!(infos.as_array().unwrap().len(), 0);
+    assert!(
+        infos
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["severity"] == "info")
+    );
+    let (code, _) = send(
+        addr,
+        &admin_request("GET", "/api/v1/settings/recommendations?severity=nope", ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request");
+
+    // The spec lists the endpoints.
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/openapi.json", "")).await;
     let spec: Value = serde_json::from_str(&body).unwrap();
     assert!(spec["paths"]["/api/v1/settings/recommendations"]["get"].is_object());
+    assert!(spec["paths"]["/api/v1/settings/recommendations/ignore"]["post"].is_object());
 
     cancel.cancel();
     server.await.unwrap().unwrap();

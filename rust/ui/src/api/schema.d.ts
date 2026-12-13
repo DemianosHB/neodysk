@@ -1817,12 +1817,50 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Best-practice recommendations computed read-only from the current settings; applying
-         *     one is a deliberate `PATCH /api/v1/settings` with its `changes`, never automatic.
+         * Best-practice recommendations computed read-only from the current settings and the live
+         *     provider connections; applying one is a deliberate `PATCH /api/v1/settings` with its
+         *     `changes`, never automatic.
          */
         get: operations["get_recommendations"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/recommendations/ignore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ignores a recommendation, for some days or until it is brought back. It stays listed
+         *     but no longer counts as open.
+         */
+        post: operations["post_ignore_recommendation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/recommendations/unignore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Brings an ignored recommendation back among the open ones. */
+        post: operations["post_unignore_recommendation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2084,6 +2122,11 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * @description What the button of a recommendation does, so the UI can name it truthfully.
+         * @enum {string}
+         */
+        Action: "enable" | "reset" | "set" | "open";
+        /**
          * @description What to do with files that need action.
          * @enum {string}
          */
@@ -2260,6 +2303,11 @@ export interface components {
              */
             streamCompressed: boolean;
         };
+        /**
+         * @description The part of the product a recommendation belongs to; the page groups by it.
+         * @enum {string}
+         */
+        Area: "setup" | "security" | "providers" | "performance" | "other";
         /**
          * @description Whether a download client is this installation.
          * @enum {string}
@@ -2646,6 +2694,13 @@ export interface components {
             /** @description A download in this category must contain one of these. */
             media: components["schemas"]["MediaKind"][];
         };
+        /** @description One setting a recommendation would change. */
+        Change: {
+            after: unknown;
+            before: unknown;
+            /** @description Dotted path; a provider's setting reads `providers[<name>].<field>`. */
+            path: string;
+        };
         /** @enum {string} */
         CheckRepair: "none" | "replacement_requested" | "replaced" | "action_needed" | "deleted";
         /** @enum {string} */
@@ -2941,7 +2996,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "provider.unreachable" | "takedown" | "write.rejected";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -3162,6 +3217,15 @@ export interface components {
         };
         /** @enum {string} */
         HistoryStatus: "completed" | "failed";
+        IgnoreFinding: {
+            /**
+             * Format: int32
+             * @description Snooze for this many days; absent ignores it until it is brought back.
+             */
+            days?: number | null;
+            /** @description The `key` of the recommendation. */
+            key: string;
+        };
         ImportReport: {
             /** @description What the import from C# carried over and left behind; absent on other installs. */
             report?: string | null;
@@ -5089,7 +5153,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a26eac-9df6-76fa-9609-abd5c930a141
+             * @default 01a270c7-da83-7104-8109-36aac8c29172
              */
             id: string;
             /**
@@ -5534,14 +5598,41 @@ export interface components {
          *     that text interpolates, and the exact `changes` a `PATCH /api/v1/settings` applies.
          */
         Recommendation: {
+            action: components["schemas"]["Action"];
+            area: components["schemas"]["Area"];
             changes: {
                 [key: string]: unknown;
             };
             id: string;
+            /** @description The user chose to ignore it; it stays listed but does not count as open. */
+            ignored: boolean;
+            /**
+             * @description Unique and stable across refetches: the rule id, plus the provider or setting it is
+             *     about when one rule reports several findings.
+             */
+            key: string;
             params: {
                 [key: string]: unknown;
             };
+            /** @description What `changes` does to the saved settings, as before and after values. */
+            preview: components["schemas"]["Change"][];
+            /**
+             * @description Applying it restores a default or switches on a recommended toggle, so it is part
+             *     of "apply all safe ones". A change that needs the user's judgment is not.
+             */
+            safe: boolean;
+            /**
+             * @description A first-run check that passes. It stays on the page as a done item, has no
+             *     `changes`, and does not count as an open finding.
+             */
+            satisfied: boolean;
+            /** @description The settings category (`/settings/<section>`) the finding is about, when there is one. */
+            section?: string | null;
             severity: components["schemas"]["Severity"];
+            /** @description `changes` that put the current values back, for an undo. */
+            undo: {
+                [key: string]: unknown;
+            };
         };
         /** @description The winning port/security/connections combo of a tune run. */
         Recommended: {
@@ -6581,6 +6672,9 @@ export interface components {
         UndoView: {
             /** Format: int64 */
             size_bytes: number;
+        };
+        UnignoreFinding: {
+            key: string;
         };
         /** @enum {string} */
         UnownedAction: "delete" | "action_needed";
@@ -10407,7 +10501,10 @@ export interface operations {
     };
     get_recommendations: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only recommendations of this severity: `warning` or `info`. */
+                severity?: components["schemas"]["Severity"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -10421,6 +10518,56 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Recommendation"][];
                 };
+            };
+        };
+    };
+    post_ignore_recommendation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IgnoreFinding"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_unignore_recommendation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnignoreFinding"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

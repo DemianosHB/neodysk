@@ -106,6 +106,8 @@ pub struct Admin {
         put_settings,
         patch_settings,
         get_recommendations,
+        post_ignore_recommendation,
+        post_unignore_recommendation,
         get_key,
         get_catalog,
         provider_status::post_provider_check,
@@ -269,6 +271,14 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             get(get_settings).put(put_settings).patch(patch_settings),
         )
         .route("/api/v1/settings/recommendations", get(get_recommendations))
+        .route(
+            "/api/v1/settings/recommendations/ignore",
+            post(post_ignore_recommendation),
+        )
+        .route(
+            "/api/v1/settings/recommendations/unignore",
+            post(post_unignore_recommendation),
+        )
         .route("/api/v1/settings/keys/{name}", get(get_key))
         .route("/api/v1/catalog", get(get_catalog))
         .route(
@@ -765,17 +775,236 @@ async fn patch_settings(
     Ok(Json(view))
 }
 
-/// Best-practice recommendations computed read-only from the current settings; applying
-/// one is a deliberate `PATCH /api/v1/settings` with its `changes`, never automatic.
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct RecommendationsQuery {
+    /// Only recommendations of this severity: `warning` or `info`.
+    severity: Option<recommendations::Severity>,
+}
+
+/// Best-practice recommendations computed read-only from the current settings and the live
+/// provider connections; applying one is a deliberate `PATCH /api/v1/settings` with its
+/// `changes`, never automatic.
 #[utoipa::path(get, path = "/api/v1/settings/recommendations", tag = "settings",
+    params(RecommendationsQuery),
     responses((status = 200, body = Vec<recommendations::Recommendation>)))]
 async fn get_recommendations(
     State(admin): State<Arc<Admin>>,
+    Query(query): Query<RecommendationsQuery>,
 ) -> Json<Vec<recommendations::Recommendation>> {
-    let store = admin.config.read().await;
+    let mut recs = analyze_now(&admin).await;
+    if let Some(severity) = query.severity {
+        recs.retain(|r| r.severity == severity);
+    }
+    Json(recs)
+}
+
+/// The recommendations for the settings saved now.
+async fn analyze_now(admin: &Admin) -> Vec<recommendations::Recommendation> {
     // Masked settings, so a recommendation's `changes` never carry secrets; a `PATCH`
     // sent back with the mask keeps them.
-    Json(recommendations::analyze(&store.settings().masked()))
+    let settings = admin.config.read().await.settings().masked();
+    let default_cache_dir = admin.live.default_cache_dir().to_owned();
+    let probes = recommendations_probes(admin, &settings, &default_cache_dir).await;
+    recommendations::analyze(&settings, &probes)
+}
+
+/// How often the recommendations are checked for a warning that was not open before.
+const WARNING_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Sends a `recommendation.warning` event for each warning that turns up between checks.
+/// Runs until `admin.cancel` fires.
+pub async fn watch_recommendation_warnings(admin: Arc<Admin>) {
+    let mut seen = None;
+    loop {
+        for rec in recommendations::new_warnings(&mut seen, &analyze_now(&admin).await) {
+            admin.notifier.emit(
+                crate::notifications::EventKind::RecommendationWarning,
+                format!("New recommendation warning: {}", rec.id),
+                Some(rec.key.clone()),
+            );
+        }
+        tokio::select! {
+            () = admin.cancel.cancelled() => return,
+            () = tokio::time::sleep(WARNING_WATCH_INTERVAL) => {}
+        }
+    }
+}
+
+/// The live state the analyzer needs: each provider's connection (already tracked by the
+/// pools, so no new login), whether the disk cache folder takes a file, and the memory budget.
+async fn recommendations_probes(
+    admin: &Admin,
+    settings: &config::Settings,
+    default_cache_dir: &str,
+) -> recommendations::Probes {
+    use recommendations::{CacheProbe, Probes, Reach};
+    let providers = admin
+        .client
+        .stats()
+        .into_iter()
+        .filter_map(|p| {
+            let id = p.key.parse().ok()?;
+            let reach = match provider_status::connection_state(
+                p.paused.as_ref(),
+                p.connect_error.as_deref(),
+                p.open_for.is_some(),
+                p.connected,
+            ) {
+                (provider_status::ConnectionState::Connected, _) => Reach::Connected,
+                (provider_status::ConnectionState::Waiting, _) => Reach::Unchecked,
+                (_, error) => Reach::Failing(error.unwrap_or_default()),
+            };
+            Some((id, reach))
+        })
+        .collect();
+    let tuning = crate::app::effective_tuning(&settings.performance, default_cache_dir);
+    let cache = if tuning.disk_cache_enabled {
+        let dir = tuning.disk_cache_dir;
+        let probe_dir = dir.clone();
+        let writable = tokio::task::spawn_blocking(move || folder_is_writable(&probe_dir))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(reason = %error, "the disk cache folder check did not finish");
+                false
+            });
+        Some(CacheProbe { dir, writable })
+    } else {
+        None
+    };
+    let memory = crate::metrics::cgroup_memory_limit().and_then(|(limit, container)| {
+        crate::metrics::check_memory_budget(&settings.performance, limit, container)
+    });
+    let usage = admin
+        .live
+        .quotas()
+        .view()
+        .into_iter()
+        .filter_map(|(id, u)| Some((id, (u.used, u.cap?))))
+        .collect();
+    let ignored = ignored_keys(admin).await.into_keys().collect();
+    Probes {
+        providers,
+        cache,
+        memory,
+        usage,
+        ignored,
+    }
+}
+
+/// Config key of the findings the user ignored: finding key to the Unix ms the snooze ends
+/// (0 = until un-ignored). Not part of [`config::Settings`], so changing it never
+/// rebuilds anything.
+const IGNORED_KEY: &str = "recommendation_ignored";
+
+/// The ignored findings whose snooze has not ended.
+async fn ignored_keys(admin: &Admin) -> std::collections::HashMap<String, i64> {
+    let now = crate::metrics::unix_ms(std::time::SystemTime::now());
+    let rows = match admin.queue.db().config().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            // Ignored findings show as open until the database answers again.
+            tracing::warn!(reason = %error, "could not read the ignored recommendations");
+            Vec::new()
+        }
+    };
+    let stored = rows
+        .into_iter()
+        .find(|(key, _)| key == IGNORED_KEY)
+        .and_then(|(_, value)| {
+            serde_json::from_str::<std::collections::HashMap<String, i64>>(&value).ok()
+        })
+        .unwrap_or_default();
+    stored
+        .into_iter()
+        .filter(|&(_, until)| until == 0 || until > now)
+        .collect()
+}
+
+#[derive(Deserialize, ToSchema)]
+struct IgnoreFinding {
+    /// The `key` of the recommendation.
+    key: String,
+    /// Snooze for this many days; absent ignores it until it is brought back.
+    days: Option<u32>,
+}
+
+/// Ignores a recommendation, for some days or until it is brought back. It stays listed
+/// but no longer counts as open.
+#[utoipa::path(post, path = "/api/v1/settings/recommendations/ignore", tag = "settings",
+    request_body = IgnoreFinding,
+    responses((status = 204), (status = 400, body = ApiError)))]
+async fn post_ignore_recommendation(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<IgnoreFinding>,
+) -> Result<StatusCode, Fail> {
+    if body.key.is_empty() || body.key.len() > 200 {
+        return Err(Fail::Bad("invalid recommendation key".to_owned()));
+    }
+    let now = crate::metrics::unix_ms(std::time::SystemTime::now());
+    let until = body
+        .days
+        .map_or(0, |days| now + i64::from(days.clamp(1, 365)) * 86_400_000);
+    let mut ignored = ignored_keys(&admin).await;
+    ignored.insert(body.key, until);
+    store_ignored(&admin, &ignored).await
+}
+
+#[derive(Deserialize, ToSchema)]
+struct UnignoreFinding {
+    key: String,
+}
+
+/// Brings an ignored recommendation back among the open ones.
+#[utoipa::path(post, path = "/api/v1/settings/recommendations/unignore", tag = "settings",
+    request_body = UnignoreFinding, responses((status = 204)))]
+async fn post_unignore_recommendation(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<UnignoreFinding>,
+) -> Result<StatusCode, Fail> {
+    let mut ignored = ignored_keys(&admin).await;
+    ignored.remove(&body.key);
+    store_ignored(&admin, &ignored).await
+}
+
+async fn store_ignored(
+    admin: &Admin,
+    ignored: &std::collections::HashMap<String, i64>,
+) -> Result<StatusCode, Fail> {
+    let json = serde_json::to_string(ignored).map_err(|e| Fail::Bad(e.to_string()))?;
+    admin
+        .queue
+        .db()
+        .write_config(&[(IGNORED_KEY, &json)], &[])
+        .await
+        .map_err(|e| Fail::Bad(e.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether a file can be created in `dir`: the test file is removed again at once.
+fn folder_is_writable(dir: &str) -> bool {
+    // Unique per call: two requests at once must not collide on one probe file.
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let probe = std::path::Path::new(dir).join(format!(
+        ".infinidysk-write-check-{}-{unique}",
+        std::process::id()
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(error) => {
+            tracing::warn!(dir, reason = %error, "the disk cache folder is not writable");
+            false
+        }
+    }
 }
 
 #[derive(Serialize, ToSchema)]

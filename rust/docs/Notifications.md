@@ -19,11 +19,20 @@ Get a message on your phone when something happens in neodysk — a damaged file
 
 ## Events you can subscribe to
 
-`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `provider.unreachable`, `takedown`, `write.rejected`
+`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `provider.unreachable`, `takedown`, `write.rejected`, `recommendation.warning`
 
 The newest 32 events also answer the SABnzbd API's `mode=warnings` (newest first, a failure as
 `ERROR` and everything else as `WARNING`), so a SAB client such as a mobile app shows them without
 a webhook. `mode=warnings&name=clear` empties that list; webhooks are unaffected.
+
+## New recommendation warnings
+
+`recommendation.warning` fires when the [recommendations](Configuration#settings-recommendations)
+analysis finds a warning that was not open at the previous check, with the finding's `key` as the
+item. The server checks every 10 minutes. The first check after a start only records what is open,
+so a restart does not announce old findings again. A warning you ignored or that is already open
+stays quiet; one that is fixed and comes back fires again. The message is a rule id, and the
+recommendations page has the text and the fix.
 
 ## Writes that were refused
 

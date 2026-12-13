@@ -1081,6 +1081,7 @@ pub async fn serve(
         cancel: cancel.clone(),
         restart: Arc::clone(&restart),
     });
+    tokio::spawn(admin::watch_recommendation_warnings(Arc::clone(&admin)));
     let hooks = crate::arr::router(Arc::clone(&admin.arr));
     let adoption = Arc::new(crate::upgrade::WebDavAdoption::load(Arc::clone(&admin)).await);
     let app = sab::router(Arc::new(sab))

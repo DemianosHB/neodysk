@@ -27,6 +27,7 @@ import {
   MASK,
   notAPassword,
   type Settings as Doc,
+  openFindings,
   useRecommendations,
   useRestart,
   useSaveSettings,
@@ -667,7 +668,7 @@ function RestartBanner({ required }: { required: boolean }) {
  */
 function RecommendationsLink() {
   const { t } = useTranslation();
-  const recs = useRecommendations().data ?? [];
+  const recs = openFindings(useRecommendations().data ?? []);
   const count = recs.length;
   return (
     <Button variant="outline" size="sm" asChild>

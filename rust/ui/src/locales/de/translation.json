@@ -1324,6 +1324,7 @@
       "par2_failed": "PAR2-Reparatur fehlgeschlagen",
       "par2_succeeded": "PAR2-Reparatur erfolgreich",
       "provider_unreachable": "Anbieter nicht erreichbar",
+      "recommendation_warning": "Neue Warnung in den Empfehlungen",
       "takedown": "Takedown erkannt",
       "watchtower_found": "Watchtower hat ein Release gefunden",
       "watchtower_grab_failed": "Watchtower konnte kein Release holen",
@@ -2275,17 +2276,35 @@
     }
   },
   "recommendations": {
+    "action": {
+      "enable": "Aktivieren",
+      "open": "Einstellung öffnen",
+      "reset": "Auf Standard zurücksetzen",
+      "set": "Übernehmen"
+    },
     "applied": "Empfehlung übernommen",
+    "apply_aria": "Übernehmen: {{finding}}",
+    "area": {
+      "other": "Weitere Einstellungen",
+      "performance": "Leistung",
+      "providers": "Anbieter",
+      "security": "Sicherheit",
+      "setup": "Einrichtung"
+    },
+    "check_again": "Erneut prüfen",
+    "checked": "Geprüft um {{time}}",
     "count_one": "{{count, number}} Empfehlung",
     "count_other": "{{count, number}} Empfehlungen",
     "description": "Bei jedem Aufruf dieser Seite gegen Best Practices geprüft. Übernimmst du eine Empfehlung, wird genau die genannte Änderung gespeichert, und der Rest deiner Einstellungen bleibt unverändert.",
     "empty": {
       "action": "Einstellungen öffnen",
-      "hint": "Jede Einstellung, die die Analyse prüft, entspricht den Best Practices.",
+      "hint": "Jede Einstellung, die die Analyse prüft, entspricht den Best Practices. Zuletzt geprüft um {{time}}.",
       "title": "Keine Empfehlungen"
     },
-    "enable": "Aktivieren",
-    "failed": "Die Empfehlung konnte nicht übernommen werden",
+    "failed": "Die Empfehlung konnte nicht übernommen werden: {{message}}",
+    "ignore": "Ignorieren",
+    "ignore_aria": "Ignorieren: {{finding}}",
+    "open_aria": "Einstellung öffnen: {{finding}}",
     "rules": {
       "arr": {
         "remove_unimportable": {
@@ -2299,27 +2318,82 @@
       },
       "network": {
         "max_connections": {
-          "high": "Das Gesamt-Verbindungslimit ({{cap, number}}) liegt über dem, was deine Anbieter zusammen öffnen ({{total, number}}); senke es auf {{total, number}}.",
-          "unset": "Es ist kein Gesamt-Verbindungslimit gesetzt, während deine Anbieter zusammen {{total, number}} Verbindungen öffnen; begrenze sie auf {{total, number}}."
+          "high": "Das Gesamt-Verbindungslimit ({{cap, number}}) liegt über dem, was deine Anbieter zusammen öffnen ({{total, number}}), und begrenzt daher nichts. Senke es auf {{total, number}}.",
+          "unset": "Es ist kein Gesamt-Verbindungslimit gesetzt, während deine Anbieter zusammen {{total, number}} Verbindungen öffnen. Ein Limit verhindert, dass Lastspitzen Router oder Speicher erschöpfen; begrenze sie auf {{total, number}}."
         }
       },
       "numeric": {
-        "value_below_default": "{{path}} ist {{value, number}} und liegt unter dem Standard von {{default, number}}.",
-        "value_too_high": "{{path}} ist {{value, number}} und liegt weit über dem Standard von {{default, number}}."
+        "value_too_high": "{{path}} ist {{value, number}} und liegt weit über dem Standard von {{default, number}}. Sehr hohe Werte können den Speicher erschöpfen oder Anbieter überlasten.",
+        "value_too_low": "{{path}} ist {{value, number}} und liegt unter dem sicheren Minimum. Setze es auf den Standard von {{default, number}} zurück, sofern du es nicht bewusst gesenkt hast."
+      },
+      "performance": {
+        "memory_budget": "Die Leistungseinstellungen brauchen etwa {{estimated_mb, number}} MB und damit mehr als den sicheren Anteil der {{limit_mb, number}} MB, die dieser Server nutzen darf. Der Prozess kann beendet werden, wenn der Speicher ausgeht. Wechsle die Voreinstellung zu {{preset}}."
       },
       "provider": {
         "max_connections": {
           "high": "{{name}} öffnet {{connections, number}} Verbindungen mit je {{depth, number}} Artikeln in Arbeit, sodass viele Artikel gleichzeitig im Speicher liegen; {{recommended, number}} Verbindungen sind der Standard."
+        },
+        "pipeline_depth": {
+          "high": "{{name}} fordert auf jeder Verbindung {{depth, number}} Artikel gleichzeitig an, was viele Artikel im Speicher hält. Standard sind {{recommended, number}}."
+        },
+        "quota": {
+          "low": "{{name}} hat {{percent, number}} % des Kontingents verbraucht ({{used_gb, number}} von {{cap_gb, number}} GB). Ist es aufgebraucht, gehen Anfragen an deine anderen Anbieter, bis es zurückgesetzt wird."
+        },
+        "tls": {
+          "off": "{{name}} verbindet ohne TLS, daher laufen Benutzername und Passwort im Klartext durchs Netz."
         }
+      },
+      "providers": {
+        "no_backup": "Nur ein Anbieter ist aktiv. Fehlt ihm ein Artikel, gibt es keinen Ersatz; füge einen zweiten Anbieter auf einem anderen Backbone hinzu.",
+        "same_backbone": "Alle aktiven Anbieter teilen einen Backbone, sie haben also dieselben Artikel und sichern sich umsonst gegenseitig ab. Füge einen Anbieter auf einem anderen Backbone hinzu.",
+        "same_priority": "Alle aktiven Anbieter haben dieselbe Priorität, bilden also einen Pool, und keiner dient als Ersatz. Gib dem Ersatzanbieter eine höhere Prioritätsnummer."
+      },
+      "security": {
+        "auth_api_key": {
+          "empty": "Der Admin-API-Schlüssel ist leer. Skripte können sich dann nicht sicher anmelden; erzeuge einen Schlüssel, bevor du die Admin-API nutzt."
+        },
+        "auth_mode": {
+          "open": "Die Anmeldung ist aus, daher steuert jeder, der diesen Server erreicht, ihn. Verlange eine Anmeldung."
+        },
+        "local_login": {
+          "off": "Die Anmeldung mit Passwort ist ausgeschaltet, aber es ist kein SSO eingerichtet, sie bleibt also trotzdem an. Schalte sie ein oder richte zuerst SSO ein."
+        },
+        "sab_api_key": {
+          "empty": "Der API-Schlüssel des Download-Clients ist leer, daher kann jeder, der diesen Server erreicht, Downloads hinzufügen. Erzeuge einen Schlüssel."
+        },
+        "webdav_password": {
+          "empty": "Das WebDAV-Passwort ist leer, daher kann jeder, der den Server erreicht, deine Bibliothek lesen. Lege ein Passwort fest."
+        }
+      },
+      "setup": {
+        "addon_url_set": "Lege die öffentliche URL dieses Servers fest. Addon-Stream-Links werden daraus gebaut, und Player außerhalb dieses Rechners können sie sonst nicht öffnen.",
+        "cache_writable": "Der Ordner des Festplatten-Caches {{dir}} ist nicht beschreibbar, daher kann der Cache nichts speichern. Korrigiere die Rechte oder wähle einen anderen Ordner.",
+        "indexer_configured": "Füge einen Indexer hinzu und aktiviere ihn. Suche und Addon finden Releases über Indexer.",
+        "profile_chosen": "Lege ein Suchprofil an. Addons und Such-Clients erreichen deine Indexer über ein Profil.",
+        "provider_configured": "Füge einen Usenet-Anbieter hinzu und aktiviere ihn. Ohne ihn kann nichts geladen oder gestreamt werden.",
+        "provider_reachable": "{{name}} kann keine Verbindung aufbauen: {{error}}. Von ihm werden keine Artikel geholt, bis das funktioniert."
       },
       "unknown": "Der Server hat eine Empfehlung gemeldet, die diese Oberfläche noch nicht kennt."
     },
+    "safe": {
+      "apply_one": "{{count}} sichere Änderung übernehmen",
+      "apply_other": "{{count}} sichere Änderungen übernehmen",
+      "hint_one": "{{count}} Empfehlung stellt einen Standard wieder her oder schaltet eine empfohlene Option ein.",
+      "hint_other": "{{count}} Empfehlungen stellen Standards wieder her oder schalten empfohlene Optionen ein."
+    },
     "severity": {
+      "done": "Erledigt",
       "info": "Tipp",
       "warning": "Warnung"
     },
+    "snooze": "7 Tage ausblenden",
+    "snooze_aria": "7 Tage ausblenden: {{finding}}",
     "stale": "Die Einstellungen wurden inzwischen geändert; sie wurden neu geladen",
-    "title": "Empfehlungen"
+    "title": "Empfehlungen",
+    "undo": "Rückgängig",
+    "undone": "Änderung rückgängig gemacht",
+    "unignore": "Wieder anzeigen",
+    "unignore_aria": "Wieder anzeigen: {{finding}}"
   },
   "search": {
     "aria": "Indexer durchsuchen",
