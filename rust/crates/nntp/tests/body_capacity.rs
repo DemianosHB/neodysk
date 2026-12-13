@@ -48,7 +48,9 @@ async fn raw_server(reply: Vec<u8>) -> u16 {
 /// plus its slack (a doubling `reserve` would take it to about twice the limit).
 #[tokio::test]
 async fn a_body_at_the_decode_limit_never_holds_more_than_the_limit_plus_slack() {
-    let data: Vec<u8> = (0..MAX_DECODED_LEN).map(|i| (i % 251) as u8).collect();
+    let data: Vec<u8> = (0..MAX_DECODED_LEN)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
     let reply = [
         &b"222 0 <a@test> body follows\r\n=ybegin line=128 size=1000 name=x\r\n"[..],
         &simd_yenc::encode(&data, 128),
