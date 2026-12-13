@@ -1,0 +1,46 @@
+# PR-Agent settings (https://docs.pr-agent.ai). The model, key and triggers are set in
+# .github/workflows/pr-agent.yml; this file holds what to review and how.
+
+[ignore]
+glob = [
+  "rust/vendor/**",
+  "rust/Cargo.lock",
+  "rust/docs/**",
+  "rust/licenses/**",
+  "**/*.d.ts",
+]
+
+[pr_reviewer]
+extra_instructions = """
+This is NeoDysk, a Rust workspace under rust/ (crates, providers, fuzz targets) with a
+React + Vite UI under rust/ui. Follow rust/AGENTS.md.
+
+Rust (rust/crates/**, rust/providers/**, rust/fuzz/**):
+- No unwrap()/expect() outside tests and provably infallible cases; for the latter, the
+  proof belongs in the expect() message.
+- No panics on the streaming path: playback invariants are encoded as types and Drop
+  guards, not conventions.
+- Place every ponytail marker with its (#353) link.
+- A new database migration takes the fork's next free number.
+- Known failures log one human-friendly warning with a reason field, never a backtrace.
+- Watch for unsafe blocks without a SAFETY comment, needless clone()s, blocking calls in
+  async code, and errors that are swallowed instead of propagated with ?.
+- Skip formatting and anything rustfmt or clippy already reports.
+
+UI (rust/ui/src/**):
+- No user-visible string may be written in a component: every string is a message ID in
+  ui/src/locales/en/translation.json, added in the same PR.
+- The UI follows rust/DESIGN.md, and every page stays usable on mobile.
+
+Everywhere:
+- Commit types and scopes follow Conventional Commits; non-behaviour work is chore(<scope>).
+- Never introduce media or release titles anywhere, and never add secrets.
+- GitHub Actions are pinned to commit SHAs and checkouts do not persist credentials.
+"""
+
+[pr_code_suggestions]
+extra_instructions = """
+Rust workspace under rust/ that follows rust/AGENTS.md. Prefer suggestions that remove
+unwrap()/expect() outside tests, avoid panics on the streaming path, and propagate errors
+with ?. Do not suggest pure formatting changes.
+"""
