@@ -1,5 +1,42 @@
 # Changelog
 
+## [2.7.0](https://github.com/DemianosHB/neodysk/compare/v2.6.0...v2.7.0) (2026-12-13)
+
+
+### Features
+
+* **history:** list finished direct plays on the Queue page ([#668](https://github.com/DemianosHB/neodysk/issues/668)) ([f963bf4](https://github.com/DemianosHB/neodysk/commit/f963bf4d1913c78f7c679a959adea5b53a932941))
+* **import:** add import-rollback to restore altmount links after the sweep ([#679](https://github.com/DemianosHB/neodysk/issues/679)) ([b470d8b](https://github.com/DemianosHB/neodysk/commit/b470d8beb43242ed453a5b3d7ccb78abf410263f))
+* **import:** keep altmount symlinks and STRM links playing after the import ([#640](https://github.com/DemianosHB/neodysk/issues/640)) ([52e4358](https://github.com/DemianosHB/neodysk/commit/52e43580231bec695c7e61dd739eeb0f8496cdbc))
+* **import:** rewrite leftover altmount links and retire the compatibility ([#678](https://github.com/DemianosHB/neodysk/issues/678)) ([97c89dc](https://github.com/DemianosHB/neodysk/commit/97c89dce015855d85dca76f97a9865eafbc861cc))
+* **import:** warn about old altmount Arr webhooks and show the altmount sweep in the library page ([#681](https://github.com/DemianosHB/neodysk/issues/681)) ([32761d5](https://github.com/DemianosHB/neodysk/commit/32761d51a15671bddf73a66faa2216f734ce63f0))
+* **play:** the next play tries another release when the player keeps giving up after the start ([#648](https://github.com/DemianosHB/neodysk/issues/648)) ([19bed84](https://github.com/DemianosHB/neodysk/commit/19bed8419a6b0065c9a10a51b1acaa87e28dec25))
+
+
+### Bug Fixes
+
+* **archive:** a malformed 7z archive can no longer make the server run out of memory ([#638](https://github.com/DemianosHB/neodysk/issues/638)) ([7c4881d](https://github.com/DemianosHB/neodysk/commit/7c4881d3e349a29d808706a86b01e271283bd56b))
+* **nntp:** oversized articles use less memory and split headers obey the same length limit ([#677](https://github.com/DemianosHB/neodysk/issues/677)) ([1836696](https://github.com/DemianosHB/neodysk/commit/1836696aed5be56070981c4f706395a483256f69))
+* **par2:** damaged or malicious PAR2 files no longer cause long CPU spikes ([#637](https://github.com/DemianosHB/neodysk/issues/637)) ([9abb456](https://github.com/DemianosHB/neodysk/commit/9abb45697e9996c8902bfbb5b2f75b984b9a63a8))
+* **play:** first play of a new release starts reliably, and paused players keep their connection ([#644](https://github.com/DemianosHB/neodysk/issues/644)) ([be22cc8](https://github.com/DemianosHB/neodysk/commit/be22cc8c4dc0419cce9b241d00f51f6c31a06893))
+* **play:** seeks keep the playing release and indexer hiccups no longer mark releases dead ([#665](https://github.com/DemianosHB/neodysk/issues/665)) ([5d4e413](https://github.com/DemianosHB/neodysk/commit/5d4e413ae3574acfafe5f67b5f472cf6163d2811))
+* **queue:** a release with a damaged PAR2 index no longer fails to import media posted with a wrong size ([#655](https://github.com/DemianosHB/neodysk/issues/655)) ([443871d](https://github.com/DemianosHB/neodysk/commit/443871d6a87c2aa549d8d842acad752951ff3527))
+* **queue:** cut long names before checking for reserved stems ([b5b59d3](https://github.com/DemianosHB/neodysk/commit/b5b59d34b48878933de2039248a965a092c1b9fb)), closes [#616](https://github.com/DemianosHB/neodysk/issues/616)
+* **queue:** keep a corrected file length when an unrelated PAR2 index hit the rescan budget ([443871d](https://github.com/DemianosHB/neodysk/commit/443871d6a87c2aa549d8d842acad752951ff3527)), closes [#645](https://github.com/DemianosHB/neodysk/issues/645)
+* **queue:** very long file names no longer shorten to a reserved Windows name ([#636](https://github.com/DemianosHB/neodysk/issues/636)) ([b5b59d3](https://github.com/DemianosHB/neodysk/commit/b5b59d34b48878933de2039248a965a092c1b9fb))
+* **search:** NZB links returned by indexers now follow the same network safety rules as added URLs ([#652](https://github.com/DemianosHB/neodysk/issues/652)) ([9b4ff05](https://github.com/DemianosHB/neodysk/commit/9b4ff05fca28b1bceb2a3c98621929187664617d))
+* **watchtower:** Watchtower now uses the configured proxy and refuses oversized list responses ([#650](https://github.com/DemianosHB/neodysk/issues/650)) ([6103e00](https://github.com/DemianosHB/neodysk/commit/6103e000968fdf7a0d4e907542cf13a53f2095af))
+* **webdav:** repeated wrong WebDAV passwords now lock the client out for a while, like the web login ([#654](https://github.com/DemianosHB/neodysk/issues/654)) ([d94801c](https://github.com/DemianosHB/neodysk/commit/d94801cde8135ee55c3545ccede33e60ad2ed095))
+* **webdav:** WebDAV passwords are no longer stored in plain text ([#684](https://github.com/DemianosHB/neodysk/issues/684)) ([7e668c9](https://github.com/DemianosHB/neodysk/commit/7e668c96be441dc980c93196585013ca54b31331))
+
+
+### Performance Improvements
+
+* **archive:** decode all LZMA streams with lzma-rust2 and bound the 7z header decoder ([#671](https://github.com/DemianosHB/neodysk/issues/671)) ([5cbf74b](https://github.com/DemianosHB/neodysk/commit/5cbf74b07366a5e764c7f0a681cefff71eff830d))
+* **indexer:** reuse HTTP clients through a new shared infinidysk-http crate ([d37a356](https://github.com/DemianosHB/neodysk/commit/d37a356e8e8d730034c6ef6d12eb48b737af2478)), closes [#630](https://github.com/DemianosHB/neodysk/issues/630) [#625](https://github.com/DemianosHB/neodysk/issues/625)
+* **indexer:** searches and playback start faster because connections to indexers are reused ([#649](https://github.com/DemianosHB/neodysk/issues/649)) ([d37a356](https://github.com/DemianosHB/neodysk/commit/d37a356e8e8d730034c6ef6d12eb48b737af2478))
+* **play:** faster repeat plays of packed releases, larger body chunks ([#666](https://github.com/DemianosHB/neodysk/issues/666)) ([7aefb39](https://github.com/DemianosHB/neodysk/commit/7aefb39c2ef00e8d861c539e82d2b9af79364cdf))
+
 ## [2.6.0](https://github.com/DemianosHB/neodysk/compare/v2.5.0...v2.6.0) (2026-12-11)
 
 
