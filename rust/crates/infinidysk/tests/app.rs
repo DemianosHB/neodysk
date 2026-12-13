@@ -1331,7 +1331,7 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
     .await;
     assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
     let infos: Value = serde_json::from_str(&body).unwrap();
-    assert!(!infos.as_array().unwrap().is_empty());
+    assert_ne!(infos.as_array().unwrap().len(), 0);
     assert!(
         infos
             .as_array()
