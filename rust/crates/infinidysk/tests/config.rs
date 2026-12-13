@@ -1252,3 +1252,121 @@ fn the_nzb_fetch_allowlist_takes_manual_entries_and_enabled_indexer_hosts() {
         })
     ));
 }
+
+async fn temp_db() -> Db {
+    let path =
+        std::env::temp_dir().join(format!("infinidysk-config-{}.sqlite", uuid::Uuid::now_v7()));
+    Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect")
+}
+
+/// Everything the settings table holds, as one string to scan.
+async fn stored_text(db: &Db) -> String {
+    db.config()
+        .await
+        .expect("config")
+        .into_iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn webdav_passwords_are_stored_as_hmac_and_survive_masked_saves() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    let mut store = ConfigStore::load(db.clone(), []).await.expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+
+    let mut settings = store.settings().clone();
+    settings.webdav.password = Secret("dav-plain-pass".into());
+    settings.webdav.read_only_user = "reader".into();
+    settings.webdav.read_only_password = Secret("ro-plain-pass".into());
+    store.save(settings).await.expect("save");
+
+    let dav = &store.settings().webdav;
+    let key = dav.hash_key.0.clone();
+    assert!(!key.is_empty(), "the install key is generated");
+    assert_eq!(
+        dav.password.0,
+        infinidysk_webdav::hash_password(&key, "dav-plain-pass")
+    );
+    assert_eq!(
+        dav.read_only_password.0,
+        infinidysk_webdav::hash_password(&key, "ro-plain-pass")
+    );
+    let text = stored_text(&db).await;
+    assert!(!text.contains("dav-plain-pass"), "plain password stored");
+    assert!(!text.contains("ro-plain-pass"), "plain password stored");
+
+    // The UI sends the mask back for an unchanged password; the hash stays as it was.
+    let before = store.settings().webdav.clone();
+    let mut again = store.settings().masked();
+    assert_eq!(again.webdav.password.0, MASK);
+    assert_eq!(again.webdav.hash_key.0, MASK, "the key is not shown either");
+    again.webdav.read_only_user = "reader2".into();
+    store.save(again).await.expect("masked save");
+    let dav = &store.settings().webdav;
+    assert_eq!(dav.password, before.password);
+    assert_eq!(dav.read_only_password, before.read_only_password);
+    assert_eq!(dav.hash_key, before.hash_key);
+}
+
+#[tokio::test]
+async fn plain_webdav_passwords_stored_by_older_versions_are_hashed_at_startup() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    db.write_config(
+        &[(
+            "webdav",
+            r#"{"user":"admin","password":"old-plain-pass","read_only_user":"r","read_only_password":"old-ro-pass"}"#,
+        )],
+        &[],
+    )
+    .await
+    .expect("older settings");
+    let mut store = ConfigStore::load(db.clone(), []).await.expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+
+    let dav = &store.settings().webdav;
+    assert_eq!(
+        dav.password.0,
+        infinidysk_webdav::hash_password(&dav.hash_key.0, "old-plain-pass")
+    );
+    assert_eq!(
+        dav.read_only_password.0,
+        infinidysk_webdav::hash_password(&dav.hash_key.0, "old-ro-pass")
+    );
+    let text = stored_text(&db).await;
+    assert!(!text.contains("old-plain-pass") && !text.contains("old-ro-pass"));
+
+    // A second start changes nothing.
+    let first = store.settings().webdav.clone();
+    let mut again = ConfigStore::load(db.clone(), []).await.expect("reload");
+    again.generate_missing_secrets().await.expect("secrets");
+    assert_eq!(again.settings().webdav, first);
+}
+
+#[tokio::test]
+async fn an_env_set_webdav_password_stays_as_given_and_locked() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let db = temp_db().await;
+    let env = [(
+        "INFINIDYSK__WEBDAV__PASSWORD".to_owned(),
+        "env-dav-pass".to_owned(),
+    )];
+    let mut store = ConfigStore::load(db.clone(), env).await.expect("load");
+    store.generate_missing_secrets().await.expect("secrets");
+    assert_eq!(store.settings().webdav.password.0, "env-dav-pass");
+    assert!(!stored_text(&db).await.contains("env-dav-pass"));
+
+    let mut settings = store.settings().masked();
+    settings.webdav.read_only_user = "reader".into();
+    settings.webdav.read_only_password = Secret("ro-pass-1".into());
+    store.save(settings).await.expect("save");
+    assert_eq!(store.settings().webdav.password.0, "env-dav-pass");
+    assert!(infinidysk_webdav::is_hashed(
+        &store.settings().webdav.read_only_password.0
+    ));
+}

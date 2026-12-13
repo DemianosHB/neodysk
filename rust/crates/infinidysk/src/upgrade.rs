@@ -2231,7 +2231,7 @@ async fn import_with_progress(
             "settings not carried over ({error}); set them up again"
         ));
     }
-    store.generate_missing_secrets().await?;
+    Box::pin(store.generate_missing_secrets()).await?;
     if let Some((user, hash)) = &cs.admin {
         db.create_admin(user, hash).await?;
     }
@@ -2416,7 +2416,7 @@ async fn import_altmount_with_progress(
              and restart to finish the import"
         );
     }
-    store.generate_missing_secrets().await?;
+    Box::pin(store.generate_missing_secrets()).await?;
 
     let mut text = survey.to_string();
     if !upgrade.notes.is_empty() {

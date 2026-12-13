@@ -123,7 +123,7 @@ Experimental features are toggled in **Settings → System → Experiments** and
 - Categories an Arr downloads into are refused with `403`, including the category a download's history row names, so a renamed category cannot be used as a loophole. While an Arr has not answered its download-client check yet, a delete answers `503` with `Retry-After: 60` instead of guessing.
 - A download an Arr imported is refused with `403`, and so is a file that is being streamed right now (`423 Locked`) until the reader lets go.
 - Deletes are permanent. Deleting a job folder also removes its history entry; deleting its files one by one keeps the folder and the history entry until the folder itself goes.
-- WebDAV must have a login (`webdav.password`): without one anyone who reaches the port could delete, so deletes are refused there. The FUSE mount is protected by the mount's own permissions (`PUID`/`PGID`).
+- WebDAV must have a login (`webdav.password`): without one anyone who reaches the port could delete, so deletes are refused there. Saved WebDAV passwords are stored as an HMAC, not as text (see [Security](Security-and-Responsible-Use)): the settings page never shows them again, so a lost password is replaced by entering a new one. The FUSE mount is protected by the mount's own permissions (`PUID`/`PGID`).
 
 **Releasing unused memory when idle** is no longer an experiment: on Linux the process returns unused heap pages to the OS once it has been idle for two minutes and the allocator overhead above its live allocations exceeds 64 MB, at most once every ten minutes. It keeps the segment cache and the metadata cache and logs the observed drop in MB; the history is in the support pack (see [Troubleshooting](Troubleshooting#memory)).
 

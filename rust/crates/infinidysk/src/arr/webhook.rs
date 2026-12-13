@@ -62,6 +62,7 @@ async fn receive(
         admin: infinidysk_webdav::Credential {
             user: USER.to_owned(),
             password: key,
+            hash_key: String::new(),
         },
         read_only: None,
     });

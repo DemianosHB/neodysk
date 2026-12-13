@@ -184,10 +184,12 @@ async fn setup_published(
                 admin: infinidysk_webdav::Credential {
                     user: "user".into(),
                     password: "pass".into(),
+                    hash_key: String::new(),
                 },
                 read_only: Some(infinidysk_webdav::Credential {
                     user: "reader".into(),
                     password: "read".into(),
+                    hash_key: String::new(),
                 }),
             }),
             download_key: Some("key".into()),

@@ -5081,7 +5081,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a26e38-ce3e-70bf-89fd-2ea5acc6c4c9
+             * @default 01a26eac-9df6-76fa-9609-abd5c930a141
              */
             id: string;
             /**
@@ -6306,6 +6306,7 @@ export interface components {
             /**
              * @default {
              *       "download_key": "",
+             *       "hash_key": "",
              *       "idle_timeout_seconds": 300,
              *       "password": "",
              *       "read_only_password": "",
@@ -6828,6 +6829,11 @@ export interface components {
              * @default
              */
             download_key: components["schemas"]["Secret"];
+            /**
+             * @description Key of the HMAC the two passwords are stored as; made on first start.
+             * @default
+             */
+            hash_key: components["schemas"]["Secret"];
             /**
              * Format: int32
              * @description Seconds an HTTP response (`WebDAV`, `/view`, play streams) may go unconsumed
