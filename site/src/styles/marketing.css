@@ -78,7 +78,7 @@ td.no { color: var(--muted); }
 .wrap.prose > * { max-width: 46rem; }
 .prose p { margin: 0 0 1rem; }
 .alt { background: #0a1426; border-block: 1px solid var(--line); }
-.responsible { margin-top: 2rem; border: 1px solid #e5484d; border-left-width: 4px; background: rgba(229,72,77,.08); border-radius: 10px; padding: 1rem 1.3rem; max-width: 46rem; }
+.responsible { margin-top: 2rem; border: 1px solid #e5484d; border-left-width: 4px; background: rgba(229,72,77,.08); border-radius: 10px; padding: 1rem 1.3rem; }
 .responsible p { margin: 0; font-size: .98rem; }
 
 footer.site { border-top: 1px solid var(--line); padding: 2.5rem 0 3rem; color: var(--muted); font-size: .95rem; }
