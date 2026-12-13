@@ -1,0 +1,45 @@
+---
+import Marketing from "../layouts/Marketing.astro";
+---
+<Marketing
+  title="neodysk compared: streaming vs SABnzbd downloads vs rclone mounts"
+  description="A factual comparison of neodysk with a download-first SABnzbd setup and a Usenet mount with an rclone sidecar: disk use, playback, repair, search and moving over."
+  path="/compare/"
+>
+  <section>
+    <div class="wrap">
+      <h1>neodysk compared</h1>
+      <p class="lead">
+        Three common ways to get Usenet media into Plex, Jellyfin or Emby. The table compares
+        the approaches, not product versions. Check each project's own documentation for what
+        it offers today.
+      </p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th></th><th>neodysk</th><th>Download-first SABnzbd</th><th>Streaming mount with an rclone sidecar</th></tr></thead>
+          <tbody>
+            <tr><td>Disk space for the library</td><td class="yes">None. Only small bookkeeping data is stored</td><td class="no">Every file is stored in full</td><td class="yes">None for the media itself</td></tr>
+            <tr><td>Playback can start before the whole file exists</td><td class="yes">Yes, parts stream on demand</td><td class="no">No, the download finishes first</td><td class="yes">Yes</td></tr>
+            <tr><td>Sonarr and Radarr connection</td><td class="yes">As a SABnzbd download client</td><td class="yes">As a SABnzbd download client</td><td>Depends on the tool behind the mount</td></tr>
+            <tr><td>Extra container for the mount</td><td class="yes">No. FUSE mount and WebDAV are built in</td><td class="yes">Not applicable</td><td class="no">Yes, the rclone sidecar</td></tr>
+            <tr><td>Repairing damaged files</td><td class="yes">Health checks plus PAR2 repair, also read-ahead while streaming</td><td>PAR2 repair while downloading</td><td>Depends on the tool behind the mount</td></tr>
+            <tr><td>Built-in indexer search and profiles</td><td class="yes">Newznab indexers, Prowlarr sync, search profiles</td><td class="no">No, the Arr apps search</td><td>Depends on the tool behind the mount</td></tr>
+            <tr><td>Stremio-compatible addon</td><td class="yes">Every profile is an addon</td><td class="no">No</td><td>Depends on the tool behind the mount</td></tr>
+            <tr><td>Wanted list with automatic grabs</td><td class="yes">Watchtower, Preflight and Warden</td><td class="no">No</td><td>Depends on the tool behind the mount</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">The neodysk column comes from the <a href="/docs/features/">feature list</a> and <a href="/docs/fork-vs-upstream/">Fork vs upstream</a>. The other columns describe the approach in general terms.</p>
+
+      <h2 style="margin-top:3rem">Other streaming tools</h2>
+      <div class="prose">
+        <p>altmount and nzbdav work in the same space. neodysk is a fork of <a href="https://github.com/infinidysk/infinidysk">infinidysk</a> and can read a stopped altmount install, so moving over does not start from zero. See <a href="/switching/#altmount">switching from altmount or nzbdav</a>.</p>
+        <p>This fork adds what upstream infinidysk 2.x does not plan: indexer search, search profiles, the Stremio addon, the wanted list and more. The full table with each feature is in <a href="/docs/fork-vs-upstream/">Fork vs upstream</a>.</p>
+      </div>
+      <div class="actions">
+        <a class="btn primary" href="/switching/">Switch to neodysk</a>
+        <a class="btn" href="/docs/quick-start/">Quick start</a>
+      </div>
+    </div>
+  </section>
+</Marketing>
