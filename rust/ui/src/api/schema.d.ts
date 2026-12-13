@@ -909,9 +909,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Finished direct-play reads, newest first (up to 200, kept as long as the metrics
-         *     history): what each streamed, how much it served, stalls and seeks. A direct play is
-         *     no import, so it is not in `/api/v1/history`.
+         * Finished direct-play reads, newest first (up to 200, kept 90 days): what each streamed,
+         *     how much it served, stalls and seeks. A direct play is no import, so it is not in
+         *     `/api/v1/history`.
          */
         get: operations["get_plays"];
         put?: never;
@@ -983,6 +983,40 @@ export interface paths {
         get: operations["get_library"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/altmount/paths/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting altmount's path-based symlinks at once. */
+        post: operations["post_library_altmount_paths_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/altmount/strm/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting altmount's `/api/files/stream` STRM URLs at once. */
+        post: operations["post_library_altmount_strm_stop"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3522,6 +3556,8 @@ export interface components {
             path: string;
         };
         LibraryView: {
+            altmount_paths?: components["schemas"]["LegacyView"] | null;
+            altmount_strm?: components["schemas"]["LegacyView"] | null;
             /** @description The saved settings are the confirmed form; otherwise a preview applies them. */
             form_current: boolean;
             legacy?: components["schemas"]["LegacyView"] | null;
@@ -5045,7 +5081,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a26bae-9212-74b6-b0c7-01834d2ec97a
+             * @default 01a26e38-ce3e-70bf-89fd-2ea5acc6c4c9
              */
             id: string;
             /**
@@ -8915,6 +8951,44 @@ export interface operations {
         };
     };
     get_library: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
+                };
+            };
+        };
+    };
+    post_library_altmount_paths_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
+                };
+            };
+        };
+    };
+    post_library_altmount_strm_stop: {
         parameters: {
             query?: never;
             header?: never;

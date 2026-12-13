@@ -23,8 +23,8 @@ use infinidysk_testkit::{
 };
 use infinidysk_vfs::{Delivery, Node, Origin, Removal, Vfs};
 use infinidysk_webdav::{
-    Access, AltmountStrm, Auth, SUBTITLE_GRACE_SECS, WebDav, WriteRejected, router, sign_view,
-    strm_key,
+    ALTMOUNT_RETIRED_BIT, Access, AltmountStrm, Auth, SUBTITLE_GRACE_SECS, WebDav, WriteRejected,
+    router, sign_view, strm_key,
 };
 use sha2::{Digest as _, Sha256};
 use tower::ServiceExt;
@@ -1375,6 +1375,42 @@ async fn altmount_stream_and_legacy_paths_enforce_flags_keys_and_counters() {
     )
     .await;
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
+}
+
+/// Once a retirement set the retired bit, a use is refused and not counted, whichever route
+/// it came by, so no hit can slip past the retirement check.
+async fn get(app: &Router, uri: &str) -> Response {
+    send(app, "GET", uri, &[("authorization", BASIC)], Vec::new()).await
+}
+
+#[tokio::test]
+async fn a_retiring_altmount_route_refuses_and_never_counts_a_use() {
+    let data: Vec<u8> = (0..1_000).map(|i| u8::try_from(i % 251).unwrap()).collect();
+    let (_server, app, file, _, vfs, dav) = setup(&data).await;
+    vfs.db()
+        .import_legacy_paths(&[("tv/1.mkv".to_owned(), file.id)])
+        .await
+        .unwrap();
+    let download_key = sha256_hex("altmount-admin-key");
+    let strm_uses = Arc::new(AtomicU64::new(0));
+    let path_uses = Arc::new(AtomicU64::new(0));
+    dav.access.write().unwrap().altmount_strm = Some(AltmountStrm {
+        key_hashes: vec![sha256_hex(&download_key)],
+        uses: Arc::clone(&strm_uses),
+    });
+    vfs.set_legacy_paths(Some(Arc::clone(&path_uses)));
+    let strm_uri = format!("/api/files/stream?path=/tv/1.mkv&download_key={download_key}");
+    assert_eq!(get(&app, &strm_uri).await.status(), StatusCode::OK);
+    assert_eq!(get(&app, "/tv/1.mkv").await.status(), StatusCode::OK);
+    assert_eq!(strm_uses.load(Ordering::Relaxed), 1);
+    assert_eq!(path_uses.load(Ordering::Relaxed), 1);
+
+    strm_uses.fetch_or(ALTMOUNT_RETIRED_BIT, Ordering::AcqRel);
+    path_uses.fetch_or(ALTMOUNT_RETIRED_BIT, Ordering::AcqRel);
+    assert_eq!(get(&app, &strm_uri).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, "/tv/1.mkv").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(strm_uses.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT | 1);
+    assert_eq!(path_uses.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT | 1);
 }
 
 #[tokio::test]

@@ -1602,11 +1602,42 @@ fn stored_altmount_strm(config: Vec<(String, String)>) -> Option<AltmountStrm> {
         .ok()
 }
 
+/// Held while an altmount use counter is flushed and by every reader that judges those uses
+/// (retirement, the library view). A flush takes the hits out of its counter before it
+/// commits them, so without this lock a reader could see them in neither place. Take it
+/// after `db.write_permit()`, never before.
+pub(crate) static ALTMOUNT_USES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The count of uses in `counter`, without the retired bit.
+const fn uses_of(bits: u64) -> u64 {
+    bits & !infinidysk_webdav::ALTMOUNT_RETIRED_BIT
+}
+
+/// Takes the pending uses out of `counter` and leaves the retired bit as it is.
+fn take_uses(counter: &AtomicU64) -> u64 {
+    let mut taken = 0;
+    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+        taken = uses_of(bits);
+        (taken != 0).then_some(bits & infinidysk_webdav::ALTMOUNT_RETIRED_BIT)
+    });
+    taken
+}
+
+/// Puts `n` uses back into `counter` after a failed save, keeping the retired bit and never
+/// letting the count reach it.
+fn restore_uses(counter: &AtomicU64, n: u64) {
+    let retired = infinidysk_webdav::ALTMOUNT_RETIRED_BIT;
+    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+        let count = uses_of(bits).saturating_add(n).min(retired - 1);
+        Some((bits & retired) | count)
+    });
+}
+
 /// Adds the uses in `counter` to the JSON state under `key` in one write transaction and
 /// stamps `last_used_ms`. A key retired in the meantime is not written again, and the uses stay
 /// in `counter` when the database fails. An unreadable row starts over from the default when
-/// `lenient`, and is left alone otherwise.
-async fn save_uses<T>(
+/// `lenient`, and is left alone otherwise. The caller holds `db.write_permit()`.
+async fn flush_uses<T>(
     db: &Db,
     counter: &AtomicU64,
     (key, what, lenient): (&str, &str, bool),
@@ -1614,11 +1645,10 @@ async fn save_uses<T>(
 ) where
     T: Default + Serialize + for<'de> Deserialize<'de>,
 {
-    let n = counter.swap(0, Ordering::Relaxed);
+    let n = take_uses(counter);
     if n == 0 {
         return;
     }
-    let writing = db.write_permit().await;
     let saved = db
         .update_config_entry(key, |current| {
             let mut state = match serde_json::from_str::<T>(current) {
@@ -1634,9 +1664,25 @@ async fn save_uses<T>(
         })
         .await;
     if let Err(error) = saved {
-        counter.fetch_add(n, Ordering::Relaxed);
+        restore_uses(counter, n);
         tracing::warn!(reason = %error, what, "could not save legacy compatibility uses");
     }
+}
+
+/// [`flush_uses`] under a write permit, when `counter` holds any uses.
+async fn save_uses<T>(
+    db: &Db,
+    counter: &AtomicU64,
+    spec: (&str, &str, bool),
+    add: impl FnOnce(&mut T, u64, i64),
+) where
+    T: Default + Serialize + for<'de> Deserialize<'de>,
+{
+    if uses_of(counter.load(Ordering::Acquire)) == 0 {
+        return;
+    }
+    let writing = db.write_permit().await;
+    flush_uses(db, counter, spec, add).await;
     drop(writing);
 }
 
@@ -1656,7 +1702,20 @@ async fn save_legacy_strm(db: &Db, counter: &AtomicU64) {
 
 /// Adds the uses in `counter` to [`ALTMOUNT_PATHS_KEY`].
 async fn save_altmount_paths(db: &Db, counter: &AtomicU64) {
-    save_uses(
+    if uses_of(counter.load(Ordering::Acquire)) == 0 {
+        return;
+    }
+    let writing = db.write_permit().await;
+    let uses = ALTMOUNT_USES.lock().await;
+    flush_altmount_paths(db, counter).await;
+    drop(uses);
+    drop(writing);
+}
+
+/// [`save_altmount_paths`] for a caller that already holds `db.write_permit()` and
+/// [`ALTMOUNT_USES`].
+pub(crate) async fn flush_altmount_paths(db: &Db, counter: &AtomicU64) {
+    flush_uses(
         db,
         counter,
         (ALTMOUNT_PATHS_KEY, "altmount legacy path", false),
@@ -1670,7 +1729,20 @@ async fn save_altmount_paths(db: &Db, counter: &AtomicU64) {
 
 /// Adds the uses in `counter` to [`ALTMOUNT_STRM_KEY`].
 async fn save_altmount_strm(db: &Db, counter: &AtomicU64) {
-    save_uses(
+    if uses_of(counter.load(Ordering::Acquire)) == 0 {
+        return;
+    }
+    let writing = db.write_permit().await;
+    let uses = ALTMOUNT_USES.lock().await;
+    flush_altmount_strm(db, counter).await;
+    drop(uses);
+    drop(writing);
+}
+
+/// [`save_altmount_strm`] for a caller that already holds `db.write_permit()` and
+/// [`ALTMOUNT_USES`].
+pub(crate) async fn flush_altmount_strm(db: &Db, counter: &AtomicU64) {
+    flush_uses(
         db,
         counter,
         (ALTMOUNT_STRM_KEY, "altmount STRM", false),
@@ -2127,9 +2199,10 @@ async fn import_altmount_with_progress(
     // These two keys switch the compatibility on: the VFS resolves an altmount symlink path
     // through `legacy_paths`, and `/api/files/stream` serves an altmount STRM URL, each
     // counting its uses.
-    // ponytail: nothing rewrites leftover altmount links to native targets yet (#353);
-    // neither flag retires on its own. A rewrite pass plus a quiet period on the use
-    // counters retires them (`rust/AGENTS.md`, "Old pointer formats retire").
+    // Neither flag stays for good: the library sweep rewrites the leftover links to native
+    // pointers, and a flag retires once a clean sweep and a quiet period on its use counter
+    // show nothing uses it any more (`library/altmount.rs`; `rust/AGENTS.md`, "Old pointer
+    // formats retire").
     if !mount_dir.is_empty() || db.has_legacy_paths().await? {
         set.push((
             ALTMOUNT_PATHS_KEY,
