@@ -1320,7 +1320,6 @@ pub async fn source_rollback(args: &[String]) -> anyhow::Result<String> {
     let db = Db::connect(&boot.database_url).await?;
     let default_cache_dir = boot.home.join("cache").display().to_string();
     let store = ConfigStore::load_in(db.clone(), std::env::vars(), default_cache_dir).await?;
-    let mut opts = opts;
     opts.owner = (boot.uid, boot.gid);
     let report = crate::library::rollback_altmount(&db, store.settings(), &opts).await?;
     db.close().await;
