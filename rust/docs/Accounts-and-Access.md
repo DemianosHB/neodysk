@@ -18,7 +18,7 @@ Deleting an account or changing its password immediately ends all of its session
 
 ## Read-only WebDAV credential for your media server
 
-If your media server should only read (recommended), create a dedicated credential under **Settings → Platform → WebDAV** (`webdav.read_only_user` / `webdav.read_only_password`). It can browse and stream but cannot upload, create folders or delete. Point Plex/Jellyfin/Emby's WebDAV mount at `http://<host>:3000` with these credentials.
+If your media server should only read (recommended), create a dedicated credential under **Settings → Platform → WebDAV** (`webdav.read_only_user` / `webdav.read_only_password`). It can browse and stream but cannot upload, create folders or delete. Point Plex/Jellyfin/Emby's WebDAV mount at `http://<host>:3000` with these credentials. neodysk keeps only a keyed hash of the WebDAV passwords and never shows them again, so write the password down when you set it; if you lose it, enter a new one in the same place.
 
 ## Single sign-on (optional)
 

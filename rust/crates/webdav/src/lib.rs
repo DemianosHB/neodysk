@@ -71,10 +71,44 @@ const PATH: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
+/// Marks a stored password that is an HMAC instead of the password itself.
+pub const HASH_PREFIX: &str = "hmac-sha256:";
+
 /// One Basic credential.
 pub struct Credential {
     pub user: String,
+    /// The password, or [`hash_password`]'s output for it (env-set passwords stay plain).
     pub password: String,
+    /// The install key of a hashed `password`; unused for a plain one.
+    pub hash_key: String,
+}
+
+/// The HMAC-SHA-256 of `plain` under the install's `key`, as [`HASH_PREFIX`] plus hex.
+/// A keyed hash keeps Basic auth cheap for clients that send the password on every request,
+/// which a slow password hash would not.
+#[must_use]
+pub fn hash_password(key: &str, plain: &str) -> String {
+    hash_bytes(key, plain.as_bytes())
+}
+
+/// [`hash_password`] for the bytes a client sent, which need not be UTF-8: decoding them
+/// lossily would let different byte strings share one hash.
+fn hash_bytes(key: &str, plain: &[u8]) -> String {
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key.as_bytes())
+        .unwrap_or_else(|_| unreachable!("HMAC accepts keys of any length"));
+    mac.update(plain);
+    format!("{HASH_PREFIX}{}", hex(&mac.finalize().into_bytes()))
+}
+
+/// Whether `stored` is a [`hash_password`] value.
+#[must_use]
+pub fn is_hashed(stored: &str) -> bool {
+    stored.strip_prefix(HASH_PREFIX).is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 /// The credentials accepted on the router.
@@ -837,7 +871,13 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(Vec<u8>, Vec<u8>)> {
 /// Whether `credential` matches, both parts compared in full so timing does not reveal
 /// which one was wrong.
 fn matches(credential: &Credential, user: &[u8], password: &[u8]) -> bool {
-    same(user, credential.user.as_bytes()) & same(password, credential.password.as_bytes())
+    let password_ok = if is_hashed(&credential.password) {
+        let given = hash_bytes(&credential.hash_key, password);
+        same(given.as_bytes(), credential.password.as_bytes())
+    } else {
+        same(password, credential.password.as_bytes())
+    };
+    same(user, credential.user.as_bytes()) & password_ok
 }
 
 fn decode(path: &str) -> Option<String> {
@@ -1460,6 +1500,86 @@ pub fn content_type(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn basic(user: &str, password: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        let token = STANDARD.encode(format!("{user}:{password}"));
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {token}")).unwrap(),
+        );
+        headers
+    }
+
+    fn auth(password: String, hash_key: &str) -> Auth {
+        Auth::Basic(Basic {
+            admin: Credential {
+                user: "user".to_owned(),
+                password,
+                hash_key: hash_key.to_owned(),
+            },
+            read_only: None,
+        })
+    }
+
+    #[test]
+    fn a_hashed_password_hides_the_password_and_depends_on_the_key() {
+        let stored = hash_password("key-a", "s3cret-pass");
+        assert!(is_hashed(&stored));
+        assert!(!stored.contains("s3cret-pass"));
+        assert_eq!(stored, hash_password("key-a", "s3cret-pass"));
+        assert_ne!(stored, hash_password("key-b", "s3cret-pass"));
+        assert_ne!(stored, hash_password("key-a", "s3cret-pasS"));
+        assert!(!is_hashed("s3cret-pass"));
+        assert!(
+            !is_hashed("hmac-sha256:abc"),
+            "a prefix alone is a password"
+        );
+    }
+
+    #[test]
+    fn a_hashed_credential_accepts_only_the_original_password() {
+        let hashed = auth(hash_password("key-a", "s3cret-pass"), "key-a");
+        assert_eq!(
+            authorized(&hashed, &basic("user", "s3cret-pass")),
+            Some(Clearance::Admin)
+        );
+        assert_eq!(authorized(&hashed, &basic("user", "wrong")), None);
+        assert_eq!(authorized(&hashed, &basic("other", "s3cret-pass")), None);
+        // Sending the stored hash itself is not a way in.
+        let stored = hash_password("key-a", "s3cret-pass");
+        assert_eq!(authorized(&hashed, &basic("user", &stored)), None);
+        // A hash made with another key never matches.
+        let wrong_key = auth(hash_password("key-b", "s3cret-pass"), "key-a");
+        assert_eq!(authorized(&wrong_key, &basic("user", "s3cret-pass")), None);
+    }
+
+    #[test]
+    fn invalid_utf8_is_not_folded_into_a_replacement_character() {
+        // Lossy decoding would turn the byte 0xff into U+FFFD and let it match this password.
+        let hashed = auth(hash_password("key-a", "ab\u{fffd}"), "key-a");
+        let token = STANDARD.encode(b"user:ab\xff");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {token}")).unwrap(),
+        );
+        assert_eq!(authorized(&hashed, &headers), None);
+        assert_eq!(
+            authorized(&hashed, &basic("user", "ab\u{fffd}")),
+            Some(Clearance::Admin)
+        );
+    }
+
+    #[test]
+    fn a_plain_credential_still_matches_for_env_set_passwords() {
+        let auth = auth("from-env".to_owned(), "");
+        assert_eq!(
+            authorized(&auth, &basic("user", "from-env")),
+            Some(Clearance::Admin)
+        );
+        assert_eq!(authorized(&auth, &basic("user", "nope")), None);
+    }
 
     #[test]
     fn throttle_keys_group_ipv6_by_64_and_keep_ipv4() {
