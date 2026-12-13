@@ -441,9 +441,8 @@ impl Library {
                 try_stored::<AltmountPaths>(&self.parts.db, ALTMOUNT_PATHS_KEY).await
             && let Ok(Some(sweep)) =
                 try_stored::<Sweep>(&self.parts.db, ALTMOUNT_PATHS_SWEEP_KEY).await
-            && sweep
-                .clean_ms
-                .is_some_and(|clean| clean.max(state.last_used_ms.unwrap_or(0)) + GRACE_MS <= now)
+            && retirement_ms(sweep.clean_ms, state.last_used_ms, SWEEP_VERIFIED)
+                .is_some_and(|retires| retires <= now)
             && let Some(counter) = self.parts.vfs.legacy_paths_uses()
         {
             if counter
@@ -474,9 +473,8 @@ impl Library {
                 try_stored::<AltmountStrm>(&self.parts.db, ALTMOUNT_STRM_KEY).await
             && let Ok(Some(sweep)) =
                 try_stored::<Sweep>(&self.parts.db, ALTMOUNT_STRM_SWEEP_KEY).await
-            && sweep
-                .clean_ms
-                .is_some_and(|clean| clean.max(state.last_used_ms.unwrap_or(0)) + GRACE_MS <= now)
+            && retirement_ms(sweep.clean_ms, state.last_used_ms, SWEEP_VERIFIED)
+                .is_some_and(|retires| retires <= now)
             && let Some(counter) = self.altmount_strm_uses()
         {
             if counter
@@ -666,25 +664,12 @@ impl Library {
         });
         drop(guard);
         drop(uses_lock);
-        let clean_ms = (guard_state != SWEEP_UNCLEAN)
-            .then_some(sweep.clean_ms)
-            .flatten();
-        let uses = state.uses.saturating_add(pending);
-        let last_used_ms = if pending > 0 {
-            Some(now_ms())
-        } else {
-            state.last_used_ms
-        };
-        Some(LegacyView {
-            uses,
-            last_used_ms,
-            rewritten: sweep.rewritten,
-            clean_ms,
-            // Like `tick_altmount`, no date before this process has verified a clean sweep.
-            retires_ms: clean_ms
-                .filter(|_| guard_state == SWEEP_VERIFIED)
-                .map(|clean| clean.max(last_used_ms.unwrap_or(0)) + GRACE_MS),
-        })
+        Some(legacy_view(
+            (state.uses, state.last_used_ms),
+            pending,
+            &sweep,
+            guard_state,
+        ))
     }
 
     pub(super) async fn altmount_strm_view(&self) -> Option<LegacyView> {
@@ -706,25 +691,12 @@ impl Library {
         });
         drop(guard);
         drop(uses_lock);
-        let clean_ms = (guard_state != SWEEP_UNCLEAN)
-            .then_some(sweep.clean_ms)
-            .flatten();
-        let uses = state.uses.saturating_add(pending);
-        let last_used_ms = if pending > 0 {
-            Some(now_ms())
-        } else {
-            state.last_used_ms
-        };
-        Some(LegacyView {
-            uses,
-            last_used_ms,
-            rewritten: sweep.rewritten,
-            clean_ms,
-            // Like `tick_altmount`, no date before this process has verified a clean sweep.
-            retires_ms: clean_ms
-                .filter(|_| guard_state == SWEEP_VERIFIED)
-                .map(|clean| clean.max(last_used_ms.unwrap_or(0)) + GRACE_MS),
-        })
+        Some(legacy_view(
+            (state.uses, state.last_used_ms),
+            pending,
+            &sweep,
+            guard_state,
+        ))
     }
 
     /// Resets `next_ms` on active altmount sweeps so a manual library check runs them right
@@ -962,6 +934,8 @@ impl Library {
         let mut warned_mount_pending = false;
 
         let (mut unread, mut unread_reason) = (0usize, None::<String>);
+        // Pointers found and left as they are, per sweep: they keep it from being clean.
+        let (mut paths_left, mut strm_left) = (0usize, 0usize);
         let allowed_folders = folders(&settings);
         let owner = self.parts.handoff.owner();
 
@@ -1015,6 +989,7 @@ impl Library {
                         }
                         paths_state.found += 1;
                         if !can_rewrite_links {
+                            paths_left += 1;
                             if !warned_mount_pending {
                                 warn!(
                                     reason = "destination mount is not ready",
@@ -1039,9 +1014,13 @@ impl Library {
                         }
                         match self.parts.db.item(item).await {
                             Ok(Some(_)) => {}
-                            Ok(None) => continue,
+                            Ok(None) => {
+                                paths_left += 1;
+                                continue;
+                            }
                             Err(error) => {
                                 warn!(reason = %error, "could not read item during altmount symlink sweep");
+                                paths_left += 1;
                                 continue;
                             }
                         }
@@ -1063,7 +1042,7 @@ impl Library {
                             .await;
                         match done {
                             Ok(true) => paths_state.rewritten += 1,
-                            Ok(false) => {}
+                            Ok(false) => paths_left += 1,
                             Err(Gated::Stalled(_)) => {
                                 self.defer_altmount_sweeps(
                                     paths_due,
@@ -1078,6 +1057,7 @@ impl Library {
                             }
                             Err(Gated::Failed(reason)) => {
                                 warn!(path = %path.display(), %reason, "could not rewrite altmount symlink");
+                                paths_left += 1;
                             }
                         }
                         if checked {
@@ -1090,6 +1070,7 @@ impl Library {
                             continue;
                         }
                         strm_state.found += 1;
+                        strm_left += 1;
                         warn!(
                             path = %path.display(),
                             reason = "ambiguous altmount STRM path matches multiple items",
@@ -1115,6 +1096,7 @@ impl Library {
                         }
                         strm_state.found += 1;
                         if !can_rewrite_strms {
+                            strm_left += 1;
                             if !warned_missing_public_url {
                                 warn!(
                                     reason = "Settings -> Network -> Public URL is empty",
@@ -1135,9 +1117,13 @@ impl Library {
                         }
                         let db_item = match self.parts.db.item(item).await {
                             Ok(Some(it)) => it,
-                            Ok(None) => continue,
+                            Ok(None) => {
+                                strm_left += 1;
+                                continue;
+                            }
                             Err(error) => {
                                 warn!(reason = %error, "could not read item during altmount STRM sweep");
+                                strm_left += 1;
                                 continue;
                             }
                         };
@@ -1168,7 +1154,7 @@ impl Library {
                             .await;
                         match done {
                             Ok(true) => strm_state.rewritten += 1,
-                            Ok(false) => {}
+                            Ok(false) => strm_left += 1,
                             Err(Gated::Stalled(_)) => {
                                 self.defer_altmount_sweeps(
                                     paths_due,
@@ -1183,6 +1169,7 @@ impl Library {
                             }
                             Err(Gated::Failed(reason)) => {
                                 warn!(path = %path.display(), %reason, "could not rewrite altmount STRM file");
+                                strm_left += 1;
                             }
                         }
                         if checked {
@@ -1217,6 +1204,7 @@ impl Library {
                     no_library_dirs,
                     unread,
                     unread_reason: unread_reason.as_deref(),
+                    left: paths_left,
                     resumed: paths_resumed,
                     now,
                 },
@@ -1231,6 +1219,7 @@ impl Library {
                     no_library_dirs,
                     unread,
                     unread_reason: unread_reason.as_deref(),
+                    left: strm_left,
                     resumed: strm_resumed,
                     now,
                 },
@@ -1382,6 +1371,40 @@ impl Library {
     }
 }
 
+/// What the library page shows for one altmount switch: its stored uses `(count, last)`, the
+/// uses still pending in the live counter, its sweep and this process's sweep guard.
+fn legacy_view(
+    (stored_uses, stored_last_ms): (u64, Option<i64>),
+    pending: u64,
+    sweep: &Sweep,
+    guard_state: u8,
+) -> LegacyView {
+    let clean_ms = (guard_state != SWEEP_UNCLEAN)
+        .then_some(sweep.clean_ms)
+        .flatten();
+    let last_used_ms = if pending > 0 {
+        Some(now_ms())
+    } else {
+        stored_last_ms
+    };
+    LegacyView {
+        uses: stored_uses.saturating_add(pending),
+        last_used_ms,
+        rewritten: sweep.rewritten,
+        clean_ms,
+        // Like `tick_altmount`, no date before this process has verified a clean sweep.
+        retires_ms: retirement_ms(clean_ms, last_used_ms, guard_state),
+    }
+}
+
+/// When a switch retires: [`GRACE_MS`] after the later of its clean sweep and its last use,
+/// and only once this process has verified a clean sweep.
+fn retirement_ms(clean_ms: Option<i64>, last_used_ms: Option<i64>, guard_state: u8) -> Option<i64> {
+    clean_ms
+        .filter(|_| guard_state == SWEEP_VERIFIED)
+        .map(|clean| clean.max(last_used_ms.unwrap_or(0)) + GRACE_MS)
+}
+
 #[derive(Clone, Copy)]
 struct SweepOutcome<'a> {
     label: &'a str,
@@ -1389,6 +1412,9 @@ struct SweepOutcome<'a> {
     no_library_dirs: bool,
     unread: usize,
     unread_reason: Option<&'a str>,
+    /// Pointers found and left as they are: ambiguous, item gone, destination not ready,
+    /// changed since the scan or not rewritable.
+    left: usize,
     resumed: bool,
     now: i64,
 }
@@ -1399,6 +1425,14 @@ fn finish_altmount_sweep(state: &mut Sweep, outcome: SweepOutcome<'_>) {
             files = state.found,
             what = outcome.label,
             "swept altmount library pointers"
+        );
+    }
+    if outcome.left > 0 {
+        warn!(
+            files = outcome.left,
+            what = outcome.label,
+            reason = "ambiguous, item gone, destination not ready or changed since the scan",
+            "left some altmount library pointers as they are, so altmount compatibility stays active; stop it on the library page once nothing needs it"
         );
     }
     if outcome.absent {
@@ -1983,6 +2017,44 @@ mod tests {
     use tokio::sync::RwLock;
 
     use super::*;
+
+    #[test]
+    fn retirement_waits_for_a_verified_clean_sweep_and_a_quiet_week() {
+        assert_eq!(
+            retirement_ms(Some(10), Some(5), SWEEP_VERIFIED),
+            Some(10 + GRACE_MS)
+        );
+        // A later use pushes the date out.
+        assert_eq!(
+            retirement_ms(Some(10), Some(50), SWEEP_VERIFIED),
+            Some(50 + GRACE_MS)
+        );
+        // Not verified in this process, unclean, or never clean: no date.
+        assert_eq!(retirement_ms(Some(10), None, SWEEP_UNVERIFIED), None);
+        assert_eq!(retirement_ms(Some(10), None, SWEEP_UNCLEAN), None);
+        assert_eq!(retirement_ms(None, None, SWEEP_VERIFIED), None);
+    }
+
+    #[test]
+    fn the_view_adds_pending_uses_and_hides_a_clean_date_that_failed_to_save() {
+        let sweep = Sweep {
+            clean_ms: Some(1_000),
+            rewritten: 7,
+            ..Sweep::default()
+        };
+        let quiet = legacy_view((3, Some(500)), 0, &sweep, SWEEP_VERIFIED);
+        assert_eq!(
+            (quiet.uses, quiet.last_used_ms, quiet.rewritten),
+            (3, Some(500), 7)
+        );
+        assert_eq!(quiet.clean_ms, Some(1_000));
+        assert_eq!(quiet.retires_ms, Some(1_000 + GRACE_MS));
+        let busy = legacy_view((3, Some(500)), 2, &sweep, SWEEP_VERIFIED);
+        assert_eq!(busy.uses, 5);
+        assert!(busy.last_used_ms.is_some_and(|last| last > 500));
+        let unclean = legacy_view((3, None), 0, &sweep, SWEEP_UNCLEAN);
+        assert_eq!((unclean.clean_ms, unclean.retires_ms), (None, None));
+    }
     use crate::arr::{Discovery, Probes};
     use crate::config::{ConfigStore, LibraryDir, Secret};
     use crate::library::Parts;
