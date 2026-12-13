@@ -31,6 +31,8 @@ PRs that only change `rust/ui/` or `rust/docs/` skip the Rust jobs. PRs do not r
 
 `rust/.config/nextest.toml` configures the `test` job (and a local `cargo nextest run`): the slowest tests carry a higher `priority`, so they start first and the run does not end on one that began late; and `slow-timeout` (30 s period, terminated after four) kills a hung test instead of holding the job. A test that waits on the Arr tasks starts the app with a shortened `arr::Timing` (`Boot::arr_timing`) instead of waiting in real time; production always runs `Timing::default()`. The backup crash tests (`crash_every_step`) run the children of several crash points side by side, each on its own fixture, and check them in step order; no crash point is skipped. When you add a test that takes more than about 20 seconds, shorten it first and add it to the priority list only if it cannot get shorter.
 
+Documentation has its own check: `rust-docs-links.yml` runs `python3 .github/scripts/check-doc-links.py` on every PR that touches a Markdown file and fails on a broken wiki page name, heading anchor or repository path. It is offline, so external sites cannot make it flaky.
+
 PR jobs only restore their caches. `.github/workflows/rust-ci-cache.yml` rebuilds them on every push to `rust`, where every PR can read them; a cache saved inside a PR would be visible to that PR alone.
 
 With `/dev/fuse` and mount permission:
@@ -47,7 +49,7 @@ cargo run --release --locked -p infinidysk-bench -- --scenario par2-
 
 ## Fuzzing
 
-The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, NNTP article bodies, archive headers) have [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets in [`rust/fuzz/`](../fuzz), a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
+The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, NNTP article bodies, archive headers) have [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets in [`rust/fuzz/`](https://github.com/DemianosHB/neodysk/tree/rust/rust/fuzz), a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
 
 ```sh
 cd rust/fuzz

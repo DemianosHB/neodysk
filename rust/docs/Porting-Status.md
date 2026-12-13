@@ -8,12 +8,12 @@ The full, up-to-date per-feature table with v1 source references and documented 
 
 | Fork feature | Status in the Rust port |
 |---|---|
-| SOCKS5 outbound proxy + bypass (NNTP + indexer HTTP) | Ported — `crates/proxy`, wired into `crates/nntp` and `crates/indexer` |
+| SOCKS5 outbound proxy + bypass (NNTP, indexer HTTP, Watchtower, NZB fetches) | Ported — `crates/proxy`, wired into `crates/nntp` and `crates/indexer` |
 | Read-ahead PAR2 repair | Ported — `crates/stream/src/readahead.rs`; streaming-triggered repairs jump the repair queue |
 | Search domain logic (language, quality, sorting) | Ported — `crates/search` |
 | Newznab indexer client + Prowlarr pull-sync | Ported — `crates/indexer` |
 | Search execution (profiles, paging, rate limits, hit tracking, resolvers, exclude patterns, persistence) | Ported — `crates/profiles`, `crates/db` |
-| Search/adapter/play routes (`/api/search-…`, `/adapters/…`, play `.mkv`) | Ported — `crates/infinidysk` (`search.rs`, `play.rs`) |
+| Search/adapter/play routes (`/api/search-…`, `/adapters/…`, play `.mkv`) | Ported — `crates/forkapi` (`search.rs`, `play.rs`) |
 | On-demand play streaming (`play.stream_mode=direct`, stall failover) | New in the Rust fork |
 | Watchtower, Preflight, Warden, Watchdog | Ported — `crates/db` + routes + UI pages |
 

@@ -23,7 +23,7 @@ from the metrics history, and `mode=warnings` the newest health, repair, import 
 (see [Notifications](Notifications)). Set `INFINIDYSK_API_DOCS=true` and open `/api/v1/docs` for
 the field-by-field reference of every mode.
 
-See [Connect Arr apps](Connect‐Arr‐Apps).
+See [Connect Arr apps](Connect-Arr-Apps).
 
 ## Admin JSON API (`/api/v1/…`)
 
@@ -75,7 +75,7 @@ their own ([Direct play and failover](Direct-play-and-failover) → Health and v
 | `/adapters/addon/{token}/failover_order` | The failover order of the installation |
 | `/adapters/newznab/{token}/api` | Newznab adapter for Prowlarr |
 
-See [Stremio addons](Stremio‐Addons) for the behavior behind them.
+See [Stremio addons](Stremio-Addons) for the behavior behind them.
 
 ## Metrics
 

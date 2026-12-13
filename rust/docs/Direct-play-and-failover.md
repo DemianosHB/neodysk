@@ -1,6 +1,6 @@
 # Direct play and failover
 
-How a play click becomes a stream: `play.stream_mode=direct` (the default) serves the verified winner straight from Usenet — range-capable, with stall failover — instead of queueing a download first. This page is the detail behind the [Features](Features) row; the addon-facing view is [Stremio addons](Stremio‐Addons).
+How a play click becomes a stream: `play.stream_mode=direct` (the default) serves the verified winner straight from Usenet — range-capable, with stall failover — instead of queueing a download first. This page is the detail behind the [Features](Features) row; the addon-facing view is [Stremio addons](Stremio-Addons).
 
 ## The stream
 
@@ -16,12 +16,12 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 - A streamed release's **sidecar subtitles** are listed by the addon's `subtitles` resource: read from the
   NZB the click verified and served through the play route itself (`…/play/{nzbToken}/<name>.srt`), so a
   release no player has downloaded yet still offers the languages it carries. The click keeps that NZB
-  in memory for as long as the play token lives (`play.resolution-cache-ttl-hours`, default 168), so this
+  in memory for as long as the play token lives (`play.resolution_cache_ttl_hours`, default 168), so this
   works with the search-time preflight off; it is not the 5-minute fetch cache that serves it.
 - Archive-packed releases get their RAR/7z headers inspected on the fly. The inspection cap is `play.archive_inspect_timeout_seconds` (default 20, clamp 5–600) plus `play.archive_inspect_timeout_seconds_per_gb` (default 2, clamp 0–60) per declared GB, never outliving `play.total_budget_seconds`.
 - An encrypted archive is opened with the same password resolution the queue import uses: the `{{password}}` in the candidate's NZB file name wins, then the NZB's own `<meta type="password">`. A password the inspection validates means the stream starts instead of falling back; with no password anywhere the members stay hidden and the click falls back.
-- A successful inspection is kept in memory per NZB (for `play.geometry-cache-ttl-seconds`, at most 32 releases), so a HEAD, a seek on another play token or a failover swap onto a release already inspected reads no archive header from the provider again.
-- An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate-negative-cache-ttl-minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
+- A successful inspection is kept in memory per NZB (for `play.geometry_cache_ttl_seconds`, at most 32 releases), so a HEAD, a seek on another play token or a failover swap onto a release already inspected reads no archive header from the provider again.
+- An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate_negative_cache_minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
 - A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it from the start, under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them.
 
 ## A play token keeps its release
@@ -55,7 +55,7 @@ same release never helps, so the server remembers it:
   count and lifts an existing mark the moment it happens, so players that probe the head first and then read the tail are not affected.
 - The next click on the same content skips the marked release and serves the next candidate
   of the group, exactly as it skips a stall-marked one. The mark lasts as long as a stall
-  mark (`play.stall-negative-marking-minutes`, default 15) and is advisory: when every
+  mark (`play.stall_negative_marking_minutes`, default 15) and is advisory: when every
   candidate is marked, or the unmarked ones turn out unplayable, the marked ones are tried
   after all instead of failing.
 - The server logs one warning with `reason = player_abandoned_head_only` when it sets a mark,
@@ -112,7 +112,7 @@ The play body is written in 256 KiB frames after the 64 KiB head, the same size 
 
 ## Healed geometry
 
-Releases whose NZB segment sizes are wrong ("untrusted layout") are healed once per file: a provider quorum measures the posted geometry (parallel probe, no sequential provider sweep) and caches it per content hash — a plain video file by its own segment ids, a stored archive member by the ids covering its volumes, so members of the same volumes share the measurement (`play.geometry-cache-ttl-seconds`, default 3600, clamp 60–86400, env `INFINIDYSK__PLAY__GEOMETRY_CACHE_TTL_SECONDS`). Every later direct play of the same file starts with the first byte immediately; Watchtower pre-measures it in the background when it warms a verified release.
+Releases whose NZB segment sizes are wrong ("untrusted layout") are healed once per file: a provider quorum measures the posted geometry (parallel probe, no sequential provider sweep) and caches it per content hash — a plain video file by its own segment ids, a stored archive member by the ids covering its volumes, so members of the same volumes share the measurement (`play.geometry_cache_ttl_seconds`, default 3600, clamp 60–86400, env `INFINIDYSK__PLAY__GEOMETRY_CACHE_TTL_SECONDS`). Every later direct play of the same file starts with the first byte immediately; Watchtower pre-measures it in the background when it warms a verified release.
 
 ## Validators and resume
 

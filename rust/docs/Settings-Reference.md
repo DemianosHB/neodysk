@@ -1,0 +1,302 @@
+# Settings reference
+
+Every setting of the settings document (`GET /api/v1/settings`), with its default and the environment variable that sets it. The **Settings** page edits all of them; this page is for scripts, compose files and looking a key up. How the layers work (UI, stored value, environment): [Configuration → Environment variables](Configuration#environment-variables).
+
+How to read the tables:
+
+- **Key** is the name in the settings document. Some sections (`play`, `watchtower`, `preflight`, `indexers`, `archives`, `grab`, `warden`, `search`, `profiles`) use camelCase there; the other sections use snake_case.
+- **Environment variable** always uses snake_case in upper case: `INFINIDYSK__<SECTION>__<KEY>`. A variable wins over the stored value for the key it sets. Lists and objects take a JSON value, for example `INFINIDYSK__SAB__CATEGORIES='["tv","movies"]'`.
+- **Default** *Unset* means the value is derived: the `performance.*` values follow `performance.preset`, the others fall back to the built-in limit named in *What it does*.
+- Providers, Arr instances and experiments are lists edited on their own pages and are not repeated here: [Configuration → Providers](Configuration#providers), [Connect Arr apps](Connect-Arr-Apps), [Configuration → Experiments](Configuration#experiments).
+- Secret values (API keys, passwords) are masked in the settings document and in support packs ([Security and responsible use](Security-and-Responsible-Use)).
+
+This page is generated from the settings code (`crates/config`, `crates/settings`) and its defaults; when a setting is added or changes its default, update the row in the same PR.
+
+## `sab`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `sab.api_key` | Empty | `INFINIDYSK__SAB__API_KEY` | The SABnzbd API key the Arr apps and other SAB clients use. | [Stremio Addons](Stremio-Addons) |
+| `sab.unread_api_key` | Empty | `INFINIDYSK__SAB__UNREAD_API_KEY` | Optional, distinct key for clients that opt their URL submissions into unread cleanup. |  |
+| `sab.categories` | `["audio", "software", "tv", "movies"]` | `INFINIDYSK__SAB__CATEGORIES` | The download categories the SAB API offers. |  |
+| `sab.manual_category` | `uncategorized` | `INFINIDYSK__SAB__MANUAL_CATEGORY` | Category for NZBs submitted without one, or with `*`. |  |
+
+## `auth`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `auth.api_key` | Empty | `INFINIDYSK__AUTH__API_KEY` | `X-Api-Key` for scripts calling the admin API; separate from the SAB key. | [Stremio Addons](Stremio-Addons) |
+| `auth.session_key` | Empty | `INFINIDYSK__AUTH__SESSION_KEY` | Signs UI session cookies; changing it logs everyone out. |  |
+| `auth.mode` | `required` | `INFINIDYSK__AUTH__MODE` | Who must sign in to the web UI and admin API. |  |
+| `auth.local_login` | On | `INFINIDYSK__AUTH__LOCAL_LOGIN` | Sign in with the admin username and password. Turning it off takes effect only while SSO is set up. |  |
+| `auth.oidc` | Object (see UI) | `INFINIDYSK__AUTH__OIDC` | Single sign-on through one OIDC provider. | [Configuration](Configuration) |
+
+## `webdav`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `webdav.user` | `admin` | `INFINIDYSK__WEBDAV__USER` | WebDAV login user name. |  |
+| `webdav.password` | Empty | `INFINIDYSK__WEBDAV__PASSWORD` | WebDAV login password; stored as a keyed hash, never shown again. | [Configuration](Configuration) |
+| `webdav.read_only_user` | Empty | `INFINIDYSK__WEBDAV__READ_ONLY_USER` | Second, read-only login accepted only on the `WebDAV` router: it may browse and stream but never `PUT`/`DELETE`. Empty user turns it off. | [Configuration](Configuration) |
+| `webdav.read_only_password` | Empty | `INFINIDYSK__WEBDAV__READ_ONLY_PASSWORD` | Password of the read-only WebDAV login (stored as a keyed hash). | [Configuration](Configuration) |
+| `webdav.hash_key` | Empty | `INFINIDYSK__WEBDAV__HASH_KEY` | Key of the HMAC the two passwords are stored as; made on first start. |  |
+| `webdav.download_key` | Empty | `INFINIDYSK__WEBDAV__DOWNLOAD_KEY` | `downloadKey` that `/view` links must carry. |  |
+| `webdav.idle_timeout_seconds` | `300` | `INFINIDYSK__WEBDAV__IDLE_TIMEOUT_SECONDS` | Seconds an HTTP response (`WebDAV`, `/view`, play streams) may go unconsumed before the connection closes and its read leaves the active reads; 0 disables. Must exceed how long a player may pause reading with a full buffer (mobile and web players buffer 60-180 s of low-bitrate video). v1 `usenet.streaming-write-timeout-seconds`. | [Troubleshooting](Troubleshooting) |
+
+## `rclone_rc`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `rclone_rc.enabled` | Off | `INFINIDYSK__RCLONE_RC__ENABLED` | Tell an external rclone mount to forget changed directory listings. | [Configuration](Configuration) |
+| `rclone_rc.url` | Empty | `INFINIDYSK__RCLONE_RC__URL` | Base URL of the RC server: `https://`, or `http://` on loopback. | [Configuration](Configuration) |
+| `rclone_rc.fs` | Empty | `INFINIDYSK__RCLONE_RC__FS` | The mounted VFS as rclone names it (e.g. `library:`); empty when it serves one. | [Configuration](Configuration) |
+| `rclone_rc.user` | Empty | `INFINIDYSK__RCLONE_RC__USER` | Rclone RC user. | [Configuration](Configuration) |
+| `rclone_rc.password` | Empty | `INFINIDYSK__RCLONE_RC__PASSWORD` | Rclone RC password. | [Configuration](Configuration) |
+
+## `mount`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `mount.dir` | `/mnt/infinidysk` | `INFINIDYSK__MOUNT__DIR` | Where the tree is mounted, as Sonarr/Radarr see it; completed downloads are reported under `<dir>/completed-symlinks`. |  |
+| `mount.fuse` | On | `INFINIDYSK__MOUNT__FUSE` | Serve the built-in FUSE mount at `dir`. Off leaves `dir` to an external mount. | [Configuration](Configuration) |
+| `mount.epoch_times` | Off | `INFINIDYSK__MOUNT__EPOCH_TIMES` | Media files on the mount report 1970 dates, matching an rclone mount that used `--no-modtime`, so media servers that stored those dates do not rescan. |  |
+
+## `performance`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `performance.preset` | `balanced` | `INFINIDYSK__PERFORMANCE__PRESET` | `balanced`, `max_playback` or `low_resources`; every performance value left unset follows it. |  |
+| `performance.read_ahead_mb` | Unset | `INFINIDYSK__PERFORMANCE__READ_AHEAD_MB` | Bytes each open file fetches ahead of the reader. |  |
+| `performance.memory_cache_enabled` | Unset | `INFINIDYSK__PERFORMANCE__MEMORY_CACHE_ENABLED` | Keep recently fetched segments in memory. |  |
+| `performance.memory_cache_mb` | Unset | `INFINIDYSK__PERFORMANCE__MEMORY_CACHE_MB` | Size of the memory segment cache. |  |
+| `performance.meta_cache_mb` | Unset | `INFINIDYSK__PERFORMANCE__META_CACHE_MB` | Decoded metadata of recently opened files, so reopening skips the refetch. |  |
+| `performance.disk_cache_enabled` | Unset | `INFINIDYSK__PERFORMANCE__DISK_CACHE_ENABLED` | Keep fetched segments on disk. |  |
+| `performance.disk_cache_dir` | Unset | `INFINIDYSK__PERFORMANCE__DISK_CACHE_DIR` | Folder of the disk segment cache. | [Configuration](Configuration) |
+| `performance.disk_cache_gb` | Unset | `INFINIDYSK__PERFORMANCE__DISK_CACHE_GB` | Size limit of the disk segment cache. |  |
+| `performance.disk_cache_max_age_hours` | Unset | `INFINIDYSK__PERFORMANCE__DISK_CACHE_MAX_AGE_HOURS` | Segments older than this are evicted from the disk cache. |  |
+| `performance.pin_cache_gb` | Unset | `INFINIDYSK__PERFORMANCE__PIN_CACHE_GB` | Bytes pinned files may hold in the disk cache; 0 for no separate limit. | [Features](Features) |
+| `performance.read_ahead_memory_mb` | Unset | `INFINIDYSK__PERFORMANCE__READ_AHEAD_MEMORY_MB` | Decoded bytes all open files together may hold in flight. | [Configuration](Configuration) |
+| `performance.read_ahead_hedges` | Unset | `INFINIDYSK__PERFORMANCE__READ_AHEAD_HEDGES` | Segments ahead of the reader whose stalled provider reply is raced by a second request; 0 turns the races off. |  |
+| `performance.fuse_max_readahead_kb` | Unset | `INFINIDYSK__PERFORMANCE__FUSE_MAX_READAHEAD_KB` | Kernel read-ahead the FUSE mount asks for. |  |
+| `performance.fuse_max_background` | Unset | `INFINIDYSK__PERFORMANCE__FUSE_MAX_BACKGROUND` | Background requests the kernel may queue on the FUSE mount. |  |
+
+## `arr`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `arr.queue_management` | On | `INFINIDYSK__ARR__QUEUE_MANAGEMENT` | Clear downloads whose import is stuck for a known reason from the Arr queues. |  |
+| `arr.remove_unimportable` | Off | `INFINIDYSK__ARR__REMOVE_UNIMPORTABLE` | Also clear downloads of an Arr queue the Arr will never import by itself, such as a release it cannot match to an item; these are removed without a blocklist. | [Features](Features) |
+
+## `health`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `health.enabled` | On | `INFINIDYSK__HEALTH__ENABLED` | Run routine checks. Rechecks, playback reports and repairs run regardless. |  |
+| `health.check_percent` | `5` | `INFINIDYSK__HEALTH__CHECK_PERCENT` | Share of segments each health check probes, 5 to 100; at least 5 segments. |  |
+| `health.import_check_percent` | `5` | `INFINIDYSK__HEALTH__IMPORT_CHECK_PERCENT` | Share of segments an import probes, 5 to 100; at least 5 segments. |  |
+| `health.auto_repair` | On | `INFINIDYSK__HEALTH__AUTO_REPAIR` | Ask the Arr that imported a broken file for a replacement. |  |
+| `health.degraded_tolerance` | On | `INFINIDYSK__HEALTH__DEGRADED_TOLERANCE` | Keep serving files with a few small gaps instead of replacing them. |  |
+| `health.unowned_action` | `delete` | `INFINIDYSK__HEALTH__UNOWNED_ACTION` | What happens to a broken file not imported by an Arr. |  |
+| `health.media_probe` | On | `INFINIDYSK__HEALTH__MEDIA_PROBE` | Analyze each good media file with ffprobe, when it is installed, and again as it ages. |  |
+
+## `queue`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `queue.concurrency` | `2` | `INFINIDYSK__QUEUE__CONCURRENCY` | Jobs importing at once, 1 to 10. |  |
+| `queue.extra_blocklist` | Empty list | `INFINIDYSK__QUEUE__EXTRA_BLOCKLIST` | Filename globs (`*`, `?`) dropped from imports on top of the built-in list. |  |
+| `queue.nzb_retention_days` | `30` | `INFINIDYSK__QUEUE__NZB_RETENTION_DAYS` | Days an NZB is kept after nothing uses it anymore; 0 deletes it at once. | [Configuration](Configuration) |
+| `queue.history_retention_days` | `30` | `INFINIDYSK__QUEUE__HISTORY_RETENTION_DAYS` | Days a finished history entry is kept; `None` keeps the history forever. | [Configuration](Configuration) |
+
+## `imports`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `imports.strategy` | `symlinks` | `INFINIDYSK__IMPORTS__STRATEGY` | `symlinks` (Plex and apps on the mount host) or `strm` (Emby, Jellyfin, Kodi without the mount; needs `network.public_url`). |  |
+| `imports.strm_dir` | `/data/completed-downloads` | `INFINIDYSK__IMPORTS__STRM_DIR` | STRM mode: where each job's STRM files are written for the Arrs to import. | [Connect Arr Apps](Connect-Arr-Apps) |
+| `imports.strm_key` | Empty | `INFINIDYSK__IMPORTS__STRM_KEY` | Signs STRM playback URLs, one key per item. |  |
+| `imports.strm_probe` | Off | `INFINIDYSK__IMPORTS__STRM_PROBE` | Analyze each STRM import with ffprobe once it completes, and write the media server's `.nfo` beside the STRM (`imports.strm_probe`). | [Features](Features) |
+| `imports.season_pack_split` | On | `INFINIDYSK__IMPORTS__SEASON_PACK_SPLIT` | Name each file of a season pack after its `SxxExx` tag, in Sonarr's `<series>/Season NN` folders (`imports.season_pack_split`). | [Features](Features) |
+| `imports.library_dirs` | Empty list | `INFINIDYSK__IMPORTS__LIBRARY_DIRS` | Folders holding the Arrs' libraries, walked when pointers change form. |  |
+| `imports.handoff_permissions` | Unset | `INFINIDYSK__IMPORTS__HANDOFF_PERMISSIONS` | Exact chmod for handoff files and the folders made for them, as 3-4 octal digits (e.g. `"664"`, `"2775"`). | [Features](Features) |
+| `imports.umask` | Unset | `INFINIDYSK__IMPORTS__UMASK` | Permission bits neodysk's own writes leave out, as 3-4 octal digits (e.g. `"022"`), applied to handoff files, the folders made for them and cached segments. | [Features](Features) |
+
+## `library`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `library.subtitles` | On | `INFINIDYSK__LIBRARY__SUBTITLES` | Expose embedded subtitle tracks (MKV/WebM) and sidecar subs as separate files next to the video on the WebDAV/FUSE mount (`library.subtitles`). | [Configuration](Configuration) |
+
+## `metrics`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `metrics.prometheus` | Off | `INFINIDYSK__METRICS__PROMETHEUS` | Serve Prometheus metrics at `/metrics`, behind the admin API key (`Authorization: Bearer <key>`). | [Metrics and Dashboards](Metrics-and-Dashboards) |
+
+## `network`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `network.trusted_proxies` | List (see UI) | `INFINIDYSK__NETWORK__TRUSTED_PROXIES` | Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For` names the client; every local range by default. |  |
+| `network.public_url` | Empty | `INFINIDYSK__NETWORK__PUBLIC_URL` | URL Arrs and browsers use to reach this app, such as the reverse-proxy address; empty when not set. | [Stremio Addons](Stremio-Addons) |
+| `network.download_limit_mb_per_s` | Unset | `INFINIDYSK__NETWORK__DOWNLOAD_LIMIT_MB_PER_S` | Cap on the total download speed from all providers together; `None` for no limit. Serving files to players is not limited. | [Configuration](Configuration) |
+| `network.max_connections` | Unset | `INFINIDYSK__NETWORK__MAX_CONNECTIONS` | Cap on the total provider connections across all providers together; `None` for no global cap. Each provider's own `max_connections` still applies on top. | [Configuration](Configuration) |
+| `network.fetch_allow_private` | Off | `INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE` | Server-side NZB fetches (`addurl`, queue-from-URL) refuse loopback, private and other non-public addresses unless this is on — the opt-in for indexer proxies on the LAN. Link-local and cloud-metadata addresses are always refused. | [Configuration](Configuration) |
+| `network.fetch_allowlist_enabled` | Off | `INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED` | Server-side NZB fetches (`addurl`, queue-from-URL) only go to hosts on the fetch allowlist while this is on: the manual `fetch_allow_hosts` entries plus the hosts of every enabled indexer. Off by default, so a submitted address reaches any host the address rules allow. | [Configuration](Configuration) |
+| `network.fetch_allow_hosts` | Empty list | `INFINIDYSK__NETWORK__FETCH_ALLOW_HOSTS` | Bare host names the fetch allowlist accepts, such as `indexer.example.com`; a pasted URL is reduced to its host. Hosts of enabled indexers are added on top and are not stored here. | [Configuration](Configuration) |
+
+## `proxy`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `proxy.socks5` | Empty | `INFINIDYSK__PROXY__SOCKS5` | `socks5://host:port` (`socks5h://` is accepted and normalized); empty disables the proxy. | [Configuration](Configuration) |
+| `proxy.socks5_bypass` | Empty | `INFINIDYSK__PROXY__SOCKS5_BYPASS` | Comma/whitespace-separated exceptions that connect directly: `*`, a host name (also covering its subdomains), a domain suffix (`.lan` or `*.lan`), an IP address, or a CIDR range. | [Configuration](Configuration) |
+
+## `repair`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `repair.readahead_enabled` | Off | `INFINIDYSK__REPAIR__READAHEAD_ENABLED` | Widen the prefetch window of active streams for ahead-of-playback repair. |  |
+| `repair.readahead_window_seconds` | `45` | `INFINIDYSK__REPAIR__READAHEAD_WINDOW_SECONDS` | Read-ahead window in seconds. |  |
+
+## `maintenance`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `maintenance.window` | Object (see UI) | `INFINIDYSK__MAINTENANCE__WINDOW` | Daily window (`start`, `end`, local time per `TZ`) the scheduled maintenance jobs run in. |  |
+| `maintenance.scheduled` | `["remove-dead-links"]` | `INFINIDYSK__MAINTENANCE__SCHEDULED` | Jobs that run in the window, once each per window. |  |
+| `maintenance.backup` | Object (see UI) | `INFINIDYSK__MAINTENANCE__BACKUP` | Built-in backups: `dir`, `keep` (1–100) and `postgres` (`pg_dump` or `off`). | [Configuration](Configuration) |
+| `maintenance.unread_days` | `30` | `INFINIDYSK__MAINTENANCE__UNREAD_DAYS` | Remove unread downloads: a download goes once none of its files was read through FUSE or `WebDAV` for this many days. |  |
+| `maintenance.unread_categories` | Empty list | `INFINIDYSK__MAINTENANCE__UNREAD_CATEGORIES` | Remove unread downloads: the category folders under `/content` it may remove from, matched case-insensitively as literal folder names; empty means every eligible folder. |  |
+
+## `search`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `search.exclude_patterns` | Empty | `INFINIDYSK__SEARCH__EXCLUDE_PATTERNS` | One exclude regex per line (bare .NET body or `/body/flags`); matching titles drop. |  |
+| `search.user_agent` | `SABnzbd/5.1.0` | `INFINIDYSK__SEARCH__USER_AGENT` | User-Agent for NZB retrieval ; default `SABnzbd/5.1.0`. |  |
+| `search.search_user_agent` | `nzbdav/0.0.0` | `INFINIDYSK__SEARCH__SEARCH_USER_AGENT` | User-Agent for indexer search requests . |  |
+| `search.resolvers_enabled` | On | `INFINIDYSK__SEARCH__RESOLVERS_ENABLED` | Master switch for the external-ID resolvers (TVmaze/Wikidata/Kitsu/anime-lists). |  |
+
+## `indexers`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `indexers.proxyUrl` | Unset | `INFINIDYSK__INDEXERS__PROXY_URL` | Global HTTP(S) proxy URL applied to indexers without their own. `None` = the process-wide SOCKS5 proxy policy applies (see `http::build_client`). |  |
+| `indexers.timeoutSeconds` | Unset | `INFINIDYSK__INDEXERS__TIMEOUT_SECONDS` | Default request timeout for indexers without their own. |  |
+| `indexers.searchResultLimit` | Unset | `INFINIDYSK__INDEXERS__SEARCH_RESULT_LIMIT` | Default cap on results per indexer search. |  |
+| `indexers.maxResponseBytes` | Unset | `INFINIDYSK__INDEXERS__MAX_RESPONSE_BYTES` | Largest indexer response body read. |  |
+| `indexers.indexers` | Empty list | `INFINIDYSK__INDEXERS__INDEXERS` | The Newznab indexers (managed by hand or by Prowlarr sync). | [Configuration](Configuration) |
+
+## `profiles`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `profiles.profiles` | Empty list | `INFINIDYSK__PROFILES__PROFILES` | The search profiles; each is also a Stremio addon. |  |
+
+## `prowlarr`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `prowlarr.url` | Empty | `INFINIDYSK__PROWLARR__URL` | Prowlarr base URL for the pull-sync. |  |
+| `prowlarr.api_key` | Empty | `INFINIDYSK__PROWLARR__API_KEY` | Prowlarr API key. |  |
+| `prowlarr.sync_enabled` | Off | `INFINIDYSK__PROWLARR__SYNC_ENABLED` | Pull indexers and profiles from Prowlarr on a schedule. |  |
+| `prowlarr.sync_interval_minutes` | `60` | `INFINIDYSK__PROWLARR__SYNC_INTERVAL_MINUTES` | Minutes between automatic syncs; clamped to [`PROWLARR_SYNC_INTERVAL_MINUTES`]. |  |
+
+## `preflight`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `preflight.mode` | `off` | `INFINIDYSK__PREFLIGHT__MODE` | `off` \| `light` \| `standard` \| `full` (default off). | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `preflight.maxAttempts` | `20` | `INFINIDYSK__PREFLIGHT__MAX_ATTEMPTS` | Default 20, clamp 1..=50. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `preflight.ttlSeconds` | `120` | `INFINIDYSK__PREFLIGHT__TTL_SECONDS` | Default 120, clamp 10..=1800. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `preflight.indexerMaxWaitSeconds` | `5` | `INFINIDYSK__PREFLIGHT__INDEXER_MAX_WAIT_SECONDS` | Default 5, clamp 0..=120. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+
+## `play`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `play.streamMode` | `direct` | `INFINIDYSK__PLAY__STREAM_MODE` | `direct` \| `queue` — `direct` streams the winning candidate on demand from the play URL without queueing a download first (default); `queue` downloads the release completely and redirects to the library file (v1 behavior). | [Features](Features) |
+| `play.verifyMode` | `none` | `INFINIDYSK__PLAY__VERIFY_MODE` | How a candidate is checked before it plays: `none`, `stat` (NNTP `STAT` samples) or `body` (article body samples). | [Direct play and failover](Direct-play-and-failover) |
+| `play.verifySampleCount` | `3` | `INFINIDYSK__PLAY__VERIFY_SAMPLE_COUNT` | Articles sampled per candidate when `play.verifyMode` is not `none`; clamp 1–10. |  |
+| `play.totalBudgetSeconds` | `30` | `INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS` | Time one play click may spend finding a playable release; clamp 3–180. | [Direct play and failover](Direct-play-and-failover) |
+| `play.archiveInspectTimeoutSeconds` | `20` | `INFINIDYSK__PLAY__ARCHIVE_INSPECT_TIMEOUT_SECONDS` | Cap for the on-the-fly archive header inspection in `direct` mode, default 20, clamp 5..=600. Scales up with `archive_inspect_timeout_seconds_per_gb` and never outlives `total_budget_seconds`. | [Direct play and failover](Direct-play-and-failover) |
+| `play.archiveInspectTimeoutSecondsPerGb` | `2` | `INFINIDYSK__PLAY__ARCHIVE_INSPECT_TIMEOUT_SECONDS_PER_GB` | Extra archive inspect time per declared GB of the NZB, default 2, clamp 0..=60. | [Direct play and failover](Direct-play-and-failover) |
+| `play.hedgeDelaySeconds` | `3` | `INFINIDYSK__PLAY__HEDGE_DELAY_SECONDS` | Wait before the next candidate is tried alongside a slow one; clamp 1–30. |  |
+| `play.maxCandidates` | `3` | `INFINIDYSK__PLAY__MAX_CANDIDATES` | Candidates tried side by side in one batch; clamp 1–10. |  |
+| `play.maxAttempts` | `10` | `INFINIDYSK__PLAY__MAX_ATTEMPTS` | Candidates one click may try in total; clamp 1–200. |  |
+| `play.preferSubtitles` | On | `INFINIDYSK__PLAY__PREFER_SUBTITLES` | Rank releases with subtitles first. |  |
+| `play.watchdogEnabled` | On | `INFINIDYSK__PLAY__WATCHDOG_ENABLED` | Fallback across candidates, pre-verification and the negative cache; off plays only the first candidate. Stall failover needs it. | [Direct play and failover](Direct-play-and-failover) |
+| `play.stallNegativeMarkingEnabled` | Off | `INFINIDYSK__PLAY__STALL_NEGATIVE_MARKING_ENABLED` | Mark a release that stalled, so the next click skips it for `play.stallNegativeMarkingMinutes`. |  |
+| `play.stallNegativeMarkingMinutes` | `15` | `INFINIDYSK__PLAY__STALL_NEGATIVE_MARKING_MINUTES` | How long a stall or abandon mark lasts; clamp 1–1440 minutes. | [Direct play and failover](Direct-play-and-failover) |
+| `play.abandonMarkingEnabled` | On | `INFINIDYSK__PLAY__ABANDON_MARKING_ENABLED` | A player that reads only the head of a direct stream and gives up, twice in a row, marks the release for `stall_negative_marking_minutes`, so the next click serves the next candidate. Default true; the mark is advisory and fails open. | [Direct play and failover](Direct-play-and-failover) |
+| `play.candidateNegativeCacheMinutes` | `5` | `INFINIDYSK__PLAY__CANDIDATE_NEGATIVE_CACHE_MINUTES` | Default 5 min, clamp 1..=1440. | [Direct play and failover](Direct-play-and-failover) |
+| `play.resolutionCacheTtlHours` | `168` | `INFINIDYSK__PLAY__RESOLUTION_CACHE_TTL_HOURS` | Default 168 h, clamp 1..=720. | [Direct play and failover](Direct-play-and-failover) |
+| `play.geometryCacheTtlSeconds` | `3600` | `INFINIDYSK__PLAY__GEOMETRY_CACHE_TTL_SECONDS` | How long a posted geometry a provider quorum measured stays cached per file for direct play, default 3600 s, clamp 60..=86400. | [Direct play and failover](Direct-play-and-failover) |
+| `play.excludePatterns` | Empty | `INFINIDYSK__PLAY__EXCLUDE_PATTERNS` | V1 `play.exclude-patterns`, fallback `search.exclude-patterns`. |  |
+| `play.baseUrl` | Empty | `INFINIDYSK__PLAY__BASE_URL` | External base URL for addon stream/play URLs, used only when `network.public_url` is empty. Empty by default. | [Features](Features) |
+| `play.emitNzbUrl` | Off | `INFINIDYSK__PLAY__EMIT_NZB_URL` | Also list an `nzbUrl` stream variant per candidate, for clients with a native NNTP engine. Off by default, because such clients need their own provider access and every existing client must keep working unchanged. | [Features](Features) |
+| `play.nzbUrlSource` | `server` | `INFINIDYSK__PLAY__NZB_URL_SOURCE` | Where the `nzbUrl` variant points. `server` (default) serves the NZB from this app (`/api/search/{token}/nzb/{playToken}.nzb`), so the indexer API key stays here; `indexer` passes the candidate's indexer URL through unchanged and saves the one request, at the cost of handing the client the indexer key. | [Stremio Addons](Stremio-Addons) |
+
+## `archives`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `archives.streamCompressed` | On | `INFINIDYSK__ARCHIVES__STREAM_COMPRESSED` | Whether compressed archive members (ZIP deflate today) may stream on demand. When off, they fail the import with the stored-only reason. | [Features](Features) |
+
+## `grab`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `grab.stallFailoverEnabled` | On | `INFINIDYSK__GRAB__STALL_FAILOVER_ENABLED` | Default true. |  |
+| `grab.stallFailoverWindowSeconds` | `2` | `INFINIDYSK__GRAB__STALL_FAILOVER_WINDOW_SECONDS` | Default 2, clamp 2..=60. |  |
+| `grab.stallFailoverCeilingSeconds` | `5` | `INFINIDYSK__GRAB__STALL_FAILOVER_CEILING_SECONDS` | Default 5, clamp 5..=120. |  |
+
+## `warden`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `warden.quorum` | `2` | `INFINIDYSK__WARDEN__QUORUM` | Default 2 (>= 1). |  |
+| `warden.hideDead` | On | `INFINIDYSK__WARDEN__HIDE_DEAD` | Default true. |  |
+| `warden.backboneScope` | On | `INFINIDYSK__WARDEN__BACKBONE_SCOPE` | Default true. |  |
+| `warden.maxSourceEntries` | `2000000` | `INFINIDYSK__WARDEN__MAX_SOURCE_ENTRIES` | Default 2,000,000 (> 0). |  |
+
+## `watchtower`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `watchtower.enabled` | Off | `INFINIDYSK__WATCHTOWER__ENABLED` | Run Watchtower's wanted list and automatic grabs. |  |
+| `watchtower.profileToken` | Empty | `INFINIDYSK__WATCHTOWER__PROFILE_TOKEN` | The search profile Watchtower resolves with. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `watchtower.ranking` | `watchdog` | `INFINIDYSK__WATCHTOWER__RANKING` | `watchdog` (default) \| `largest`. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `watchtower.sizeFloorBytes` | `524288000` | `INFINIDYSK__WATCHTOWER__SIZE_FLOOR_BYTES` | Default 524288000 (500 MiB). | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `watchtower.sizeCeilingBytes` | `0` | `INFINIDYSK__WATCHTOWER__SIZE_CEILING_BYTES` | Default 0 = no ceiling. |  |
+| `watchtower.minGrabs` | `0` | `INFINIDYSK__WATCHTOWER__MIN_GRABS` | Minimum indexer grab count a candidate needs; 0 = no minimum. |  |
+| `watchtower.shortlistDepth` | `2` | `INFINIDYSK__WATCHTOWER__SHORTLIST_DEPTH` | Default 2, clamp 1..=5. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `watchtower.grabCapPerResolve` | `3` | `INFINIDYSK__WATCHTOWER__GRAB_CAP_PER_RESOLVE` | Default 3, clamp 1..=10. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `watchtower.verifySampleCount` | `3` | `INFINIDYSK__WATCHTOWER__VERIFY_SAMPLE_COUNT` | Default 3, clamp 1..=20. |  |
+| `watchtower.verifyTimeoutSeconds` | `10` | `INFINIDYSK__WATCHTOWER__VERIFY_TIMEOUT_SECONDS` | Default 10, clamp 2..=120. |  |
+| `watchtower.activeSetCap` | `100` | `INFINIDYSK__WATCHTOWER__ACTIVE_SET_CAP` | Default 100, clamp 1..=100000. |  |
+| `watchtower.resolveConcurrency` | `3` | `INFINIDYSK__WATCHTOWER__RESOLVE_CONCURRENCY` | Default 3, clamp 1..=16. |  |
+| `watchtower.dailyResolveBudget` | `60` | `INFINIDYSK__WATCHTOWER__DAILY_RESOLVE_BUDGET` | Default 60. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `watchtower.syncIntervalSeconds` | `3600` | `INFINIDYSK__WATCHTOWER__SYNC_INTERVAL_SECONDS` | Default 3600, clamp 60..=86400. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `watchtower.listSourceMaxResponseBytes` | `16777216` | `INFINIDYSK__WATCHTOWER__LIST_SOURCE_MAX_RESPONSE_BYTES` | Default: watchtower list source byte cap. |  |
+| `watchtower.keepfreshBaseSeconds` | `3600` | `INFINIDYSK__WATCHTOWER__KEEPFRESH_BASE_SECONDS` | V1 keep-fresh bounds. |  |
+| `watchtower.keepfreshMaxSeconds` | `86400` | `INFINIDYSK__WATCHTOWER__KEEPFRESH_MAX_SECONDS` | Longest wait before a resolved item is resolved again; the wait grows from `watchtower.keepfreshBaseSeconds` up to this. |  |
+| `watchtower.seriesRecentCount` | `3` | `INFINIDYSK__WATCHTOWER__SERIES_RECENT_COUNT` | Default 3, clamp 1..=100. |  |
+| `watchtower.seriesMaxEpisodes` | `50` | `INFINIDYSK__WATCHTOWER__SERIES_MAX_EPISODES` | Default 50, clamp 0..=1000. |  |
+| `watchtower.seriesCapKeep` | `newest` | `INFINIDYSK__WATCHTOWER__SERIES_CAP_KEEP` | `newest` (default) \| `oldest`. |  |
+| `watchtower.seasonBundles` | On | `INFINIDYSK__WATCHTOWER__SEASON_BUNDLES` | Prefer season bundles. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `watchtower.seasonBundleFallback` | Off | `INFINIDYSK__WATCHTOWER__SEASON_BUNDLE_FALLBACK` | Allow a season-bundle fallback for seasons whose single episodes are parked. |  |
+| `watchtower.seasonBundleFallbackScope` | `recent` | `INFINIDYSK__WATCHTOWER__SEASON_BUNDLE_FALLBACK_SCOPE` | Which seasons the bundle fallback covers. |  |
+| `watchtower.seasonBundleFallbackRecentCount` | `2` | `INFINIDYSK__WATCHTOWER__SEASON_BUNDLE_FALLBACK_RECENT_COUNT` | How many recent seasons the `recent` fallback scope covers. |  |
+| `watchtower.seasonBundleFallbackMaxEpisodes` | `50` | `INFINIDYSK__WATCHTOWER__SEASON_BUNDLE_FALLBACK_MAX_EPISODES` | Largest season (in episodes) the bundle fallback grabs. |  |
+| `watchtower.autoThroughput` | Off | `INFINIDYSK__WATCHTOWER__AUTO_THROUGHPUT` | Size resolve batches automatically and ignore `watchtower.dailyResolveBudget`. |  |
+| `watchtower.verboseLogging` | Off | `INFINIDYSK__WATCHTOWER__VERBOSE_LOGGING` | Carried over from a 1.x import; 2.x does not use it yet. |  |
+| `watchtower.seriesScope` | `latest-season` | `INFINIDYSK__WATCHTOWER__SERIES_SCOPE` | Global series scope: `latest-season` (default) \| `all-aired` \| `first-season` \| `recent` \| `off`. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `watchtower.unavailableRetrySeconds` | `21600` | `INFINIDYSK__WATCHTOWER__UNAVAILABLE_RETRY_SECONDS` | Default 21600 (6 h), clamp 600..=604800. |  |
+
+## `notifications`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `notifications.webhooks` | Empty list | `INFINIDYSK__NOTIFICATIONS__WEBHOOKS` | The notification webhooks (JSON list as the env value). | [Configuration](Configuration) |

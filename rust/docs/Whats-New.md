@@ -11,15 +11,19 @@ Every release on the [`rust` branch](https://github.com/DemianosHB/neodysk/tree/
 ## Inside the app
 
 - The **System page** in the neodysk UI shows the running version (image tag) and serves the release notes via `/api/v1/release-notes`.
-- The **Performance** page is refreshed once per release with measured figures vs the 1.x baselines: [Performance](performance).
+- The **Performance** page is refreshed once per release with measured figures vs the 1.x baselines: [Performance](Performance).
 
-## Versioning in short
+## Versioning
 
-- Stable releases are tagged `v2.x.y` and published as image tag `latest`.
-- Pre-releases are `v2.x.y-beta.N` and are marked as pre-release on GitHub.
-- `rust-dev` is a development build from the `rust` branch — not for daily use.
+[release-please](https://github.com/googleapis/release-please) cuts the releases on the `rust` branch (`.release-please-config.json`, `.release-please-manifest.json` and `.github/workflows/rust-release-please.yml`). On every push to `rust` it opens or updates a release PR that bumps `rust/version.txt` and prepends `rust/CHANGELOG.md` from the merged Conventional-Commit PR titles; merging that PR creates the tag and the GitHub release. Crate versions stay `0.0.0` — release-please owns only the product version.
 
-Details: [Updates and backups](Updates-and-Backups) → Choosing a version, and [Fork vs upstream](Fork-vs-Upstream) → Images and tags.
+- **Bump rules are standard SemVer:** `feat` bumps minor (`v2.8.0`), `fix`/`perf` bump patch (`v2.7.1`), a breaking change (`!` or `BREAKING CHANGE:`) bumps major.
+- **Tags:** stable `v2.x.y`, pre-releases `v2.x.y-beta.N` (marked as pre-release on GitHub). The older short `v2-beta.NN` and `v2.0.0-beta.11-DemianosN` tags predate release-please and stay as they are.
+- **Images:** every `v2*` tag builds and pushes `ghcr.io/demianoshb/neodysk-rust:<tag>` (amd64 and arm64) **and moves `latest`** — a published pre-release moves `latest` too. Pin a `v2.x.y` tag when you want to stay on stable releases only.
+- **`rust-dev`** is a development build from a manual workflow run on `rust` — not for daily use.
+- The tag build stamps the version into the binary (shown on the System page and in `/api/v1/status`) and embeds the release notes of every `v2*` tag ahead of the upstream changelog in `/api/v1/release-notes`; `rust/version.txt` is the fallback for local builds.
+
+Choosing a tag for your install: [Updates and backups](Updates-and-Backups#choosing-a-version).
 
 ## Roadmap
 

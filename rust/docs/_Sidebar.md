@@ -9,13 +9,15 @@
 - [Upgrade from 1.x](Upgrade-from-1x)
 
 **Using neodysk**
-- [Connect Arr apps](Connect‐Arr‐Apps)
-- [Stremio addons](Stremio‐Addons)
+- [Connect Arr apps](Connect-Arr-Apps)
+- [Media servers](Media-Servers)
+- [Stremio addons](Stremio-Addons)
 - [Search and profiles](Search-and-Profiles)
 - [Everyday usage](Everyday-Usage)
 - [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)
 - [Direct play and failover](Direct-play-and-failover)
 - [Configuration](Configuration)
+- [Settings reference](Settings-Reference)
 - [Accounts and access](Accounts-and-Access)
 - [Remote access](Remote-Access)
 - [Notifications](Notifications)
@@ -35,7 +37,7 @@
 - [Fork vs upstream](Fork-vs-Upstream)
 - [Porting status](Porting-Status)
 - [Architecture](Architecture)
-- [Performance](performance)
+- [Performance](Performance)
 - [Security and responsible use](Security-and-Responsible-Use)
 
 **Developers**
