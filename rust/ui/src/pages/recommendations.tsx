@@ -6,7 +6,7 @@ import { Link } from "react-router";
 import { toast } from "sonner";
 import { HttpError, type Schemas } from "../api/client";
 import type { MessageKey } from "../i18n";
-import { openFindings, usePatchSettings, useRecommendations, useSettings } from "../settings";
+import { usePatchSettings, useRecommendations, useSettings } from "../settings";
 import { Button } from "@/components/ui/button";
 import { Empty, Failure, Loading, PageHeader, SettingsPanel, Status } from "../ui";
 
@@ -109,7 +109,6 @@ export function Recommendations() {
     return t(rules[rec.id] ?? "recommendations.rules.unknown", params);
   };
 
-  const open = openFindings(recs.data);
   const checked = new Date(recs.dataUpdatedAt).toLocaleTimeString(i18n.language, { timeStyle: "short" });
   const checkAgain = (
     <div className="flex items-center gap-3">
