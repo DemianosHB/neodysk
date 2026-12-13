@@ -908,6 +908,35 @@
     }
   },
   "library": {
+    "altmount_paths": {
+      "plain_one": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "plain_other": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "stop_confirm": "Nicht mehr akzeptieren",
+      "stop_label": "Jetzt nicht mehr akzeptieren",
+      "stop_message": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene Symlinks aus altmount lassen sich sofort nicht mehr abspielen, und `import-rollback` ist nicht mehr möglich, sobald beide altmount-Optionen beendet sind.",
+      "stop_title": "Symlinks aus altmount nicht mehr akzeptieren?",
+      "stops_on_one": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "stops_on_other": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "used_one": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "used_other": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "used_stops_on_one": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "used_stops_on_other": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
+    },
+    "altmount_reminder": "Prüfe die Wiedergabe migrierter Elemente, bevor du die altmount-Kompatibilität beendest oder deine altmount-Konfigurationssicherung entfernst.",
+    "altmount_strm": {
+      "plain_one": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "plain_other": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "stop_confirm": "Nicht mehr akzeptieren",
+      "stop_label": "Jetzt nicht mehr akzeptieren",
+      "stop_message": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene STRM-Dateien aus altmount lassen sich sofort nicht mehr abspielen, und `import-rollback` ist nicht mehr möglich, sobald beide altmount-Optionen beendet sind.",
+      "stop_title": "STRM-Links aus altmount nicht mehr akzeptieren?",
+      "stops_on_one": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "stops_on_other": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "used_one": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "used_other": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "used_stops_on_one": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "used_stops_on_other": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
+    },
     "banner": {
       "converting": {
         "strm": "Bibliothek wird in STRM-Dateien umgewandelt",
@@ -1030,6 +1059,8 @@
       "waiting_retry": "Wartet: neuer Versuch in Kürze"
     },
     "toast": {
+      "altmount_paths_stopped": "Symlinks aus altmount funktionieren nicht mehr",
+      "altmount_strm_stopped": "STRM-Links aus altmount funktionieren nicht mehr",
       "checking": "Bibliothek wird geprüft",
       "legacy_stopped": "Frühere Links funktionieren nicht mehr",
       "revoked": "Vorherige Schlüssel widerrufen",

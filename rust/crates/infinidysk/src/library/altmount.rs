@@ -287,6 +287,7 @@ fn normalize_virtual_path(path: &str) -> Option<String> {
 /// an altmount symlink or STRM file still plays, so unlinked cleanup keeps it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PointerResolver {
+    mount_dirs: Vec<String>,
     altmount: Option<AltmountMatcher>,
 }
 
@@ -314,7 +315,7 @@ impl PointerResolver {
                 .into_iter()
                 .collect();
             Some(AltmountMatcher::new(
-                dirs,
+                dirs.clone(),
                 strm_state.map_or_else(Vec::new, |s| s.key_hashes),
                 legacy_paths,
                 paths_enabled,
@@ -323,7 +324,26 @@ impl PointerResolver {
         } else {
             None
         };
-        Ok(Self { altmount })
+        Ok(Self {
+            mount_dirs: dirs,
+            altmount,
+        })
+    }
+
+    /// The item pointed to by `path`, checking native pointers first and then active
+    /// altmount symlinks and STRM files.
+    pub(crate) fn pointed(&self, path: &Path) -> Option<ItemId> {
+        if let Some(item) = super::pointed(path, &self.mount_dirs) {
+            return Some(item);
+        }
+        let matcher = self.altmount.as_ref()?;
+        let meta = fs::symlink_metadata(path).ok()?;
+        match matcher.classify_entry(path, &meta).ok()? {
+            Some(AltmountMatch::Symlink { item, .. } | AltmountMatch::Strm { item, .. }) => {
+                Some(item)
+            }
+            Some(AltmountMatch::AmbiguousStrm) | None => None,
+        }
     }
 
     /// Resolves an altmount symlink target (for a walk that already called `read_link`).

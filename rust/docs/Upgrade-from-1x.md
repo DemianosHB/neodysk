@@ -91,8 +91,10 @@ When both are retired the recorded paths are removed. The sweep runs again after
 before anything retires. A pointer the sweep cannot rewrite (an ambiguous STRM file, a file whose
 imported item is gone, a destination that is not ready) keeps its switch from retiring; the log
 names how many were left, and you can retire the switch yourself once you know nothing needs it.
-The admin API reports each sweep's progress and can retire a switch
-early (`/api/v1/library/altmount/paths/stop`, `/api/v1/library/altmount/strm/stop`). Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
+The library page shows each switch with its uses, the number of
+rewritten links and the day it stops, with a button to stop accepting it at once
+(`/api/v1/library/altmount/paths/stop` and `/api/v1/library/altmount/strm/stop` in the API).
+Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
 variable is only logged.
 
 To go back to altmount after the sweep rewrote your links, stop infinidysk and run:
