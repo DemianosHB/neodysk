@@ -380,6 +380,7 @@ export type ForkDoc = {
     totalBudgetSeconds: number;
     archiveInspectTimeoutSeconds: number;
     archiveInspectTimeoutSecondsPerGb: number;
+    nzbFetchTimeoutSeconds: number;
     hedgeDelaySeconds: number;
     maxCandidates: number;
     maxAttempts: number;

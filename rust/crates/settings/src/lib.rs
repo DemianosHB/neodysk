@@ -175,6 +175,10 @@ pub struct Play {
     pub archive_inspect_timeout_seconds: u32,
     /// Extra archive inspect time per declared GB of the NZB, default 2, clamp 0..=60.
     pub archive_inspect_timeout_seconds_per_gb: u32,
+    /// Fork (#687): how long the play path waits for a candidate's NZB from the indexer
+    /// (proxy hop, redirect and download together), default 30, clamp 3..=120. The play path
+    /// caps it at `total_budget_seconds` minus 5 s.
+    pub nzb_fetch_timeout_seconds: u32,
     /// v1 default 3, clamp 1..=30.
     pub hedge_delay_seconds: u32,
     /// v1 default 3, clamp 1..=10.
@@ -225,6 +229,7 @@ impl Default for Play {
             total_budget_seconds: 30,
             archive_inspect_timeout_seconds: 20,
             archive_inspect_timeout_seconds_per_gb: 2,
+            nzb_fetch_timeout_seconds: 30,
             hedge_delay_seconds: 3,
             max_candidates: 3,
             max_attempts: 10,
@@ -274,6 +279,10 @@ impl Play {
     #[must_use]
     pub fn archive_inspect_timeout_seconds_per_gb(&self) -> u32 {
         self.archive_inspect_timeout_seconds_per_gb.clamp(0, 60)
+    }
+    #[must_use]
+    pub fn nzb_fetch_timeout_seconds(&self) -> u32 {
+        self.nzb_fetch_timeout_seconds.clamp(3, 120)
     }
     #[must_use]
     pub fn hedge_delay_seconds(&self) -> u32 {

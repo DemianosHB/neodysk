@@ -4499,6 +4499,13 @@ export interface components {
              */
             archiveInspectTimeoutSecondsPerGb: number;
             /**
+             * Format: int32
+             * @description Fork (#687): how long the play path waits for a candidate's NZB from the indexer
+             *     (proxy hop, redirect and download together), default 30, clamp 3..=120.
+             * @default 30
+             */
+            nzbFetchTimeoutSeconds: number;
+            /**
              * @description Fork (#193): external base URL for addon stream/play URLs, used only when
              *     `network.public_url` is empty. Empty by default.
              * @default
@@ -6034,6 +6041,7 @@ export interface components {
              *       "hedgeDelaySeconds": 3,
              *       "maxAttempts": 10,
              *       "maxCandidates": 3,
+             *       "nzbFetchTimeoutSeconds": 30,
              *       "nzbUrlSource": "server",
              *       "preferSubtitles": true,
              *       "resolutionCacheTtlHours": 168,

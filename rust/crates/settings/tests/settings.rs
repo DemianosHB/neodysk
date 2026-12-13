@@ -150,6 +150,14 @@ fn play_accessors_clamp_to_the_documented_bounds() {
             "resolution_cache_ttl_hours {raw}"
         );
     }
+    for (raw, want) in [(0, 3), (3, 3), (30, 30), (120, 120), (121, 120)] {
+        play.nzb_fetch_timeout_seconds = raw;
+        assert_eq!(
+            play.nzb_fetch_timeout_seconds(),
+            want,
+            "nzb_fetch_timeout_seconds {raw}"
+        );
+    }
     for (raw, want) in [
         (0, 60),
         (60, 60),
@@ -347,6 +355,7 @@ fn defaults_are_the_documented_v1_values() {
     assert_eq!(play.candidate_negative_cache_ttl_minutes(), 5);
     assert_eq!(play.resolution_cache_ttl_hours(), 168);
     assert_eq!(play.geometry_cache_ttl_seconds(), 3600);
+    assert_eq!(play.nzb_fetch_timeout_seconds(), 30);
     assert_eq!(play.exclude_patterns, "");
     assert_eq!(play.base_url, "");
     assert!(!play.emit_nzb_url);

@@ -2694,6 +2694,10 @@
         "hint": "1–1440, default 5.",
         "label": "Candidate negative cache (minutes)"
       },
+      "nzb_fetch": {
+        "hint": "How long a play click waits for a release's NZB from the indexer. Large releases can take well over 10 seconds to download: 3–120, default 30. Capped at the total play budget minus 5 seconds.",
+        "label": "NZB download timeout (seconds)"
+      },
       "nzb_url_source": {
         "hint": "Neodysk serves the NZB itself, so the indexer API key stays here; the indexer URL passes the candidate's URL through unchanged, which saves one request but gives the player the indexer key.",
         "indexer": "Pass the indexer URL through",

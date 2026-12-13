@@ -2805,6 +2805,10 @@
         "hint": "1–1440, Standard 5.",
         "label": "Negativ-Cache für Kandidaten (Minuten)"
       },
+      "nzb_fetch": {
+        "hint": "Wie lange ein Play-Klick auf die NZB eines Releases vom Indexer wartet. Große Releases brauchen oft deutlich über 10 Sekunden: 3–120, Standard 30. Begrenzt auf das gesamte Play-Budget minus 5 Sekunden.",
+        "label": "Zeitlimit für den NZB-Download (Sekunden)"
+      },
       "nzb_url_source": {
         "hint": "Neodysk liefert die NZB selbst, dann bleibt der Indexer-API-Key hier; die Indexer-URL reicht die Kandidaten-URL unverändert durch, das spart eine Anfrage, gibt dem Player aber den Indexer-Key.",
         "indexer": "Indexer-URL durchreichen",

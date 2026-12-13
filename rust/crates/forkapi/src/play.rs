@@ -84,10 +84,23 @@ use infinidysk_vfs::{Delivery, Origin, Vfs};
 use crate::failover::DirectLink;
 use crate::search::{self, Search};
 use crate::watchtower::Watchtower;
-use crate::{ForkContext, NzbFetchRequest, PlayView, VerdictDto as Verdict};
+use crate::{ForkContext, NzbFetchError, NzbFetchRequest, PlayView, VerdictDto as Verdict};
 
-/// v1 `NzbFetchTimeout` for the play path (8 s).
-const NZB_FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+/// Time of the play's total budget kept back for verify and opening the stream.
+const NZB_FETCH_RESERVE_SECS: u64 = 5;
+
+/// The NZB fetch budget (#687): `play.nzb_fetch_timeout_seconds`, but never so long that it
+/// eats the whole `play.total_budget_seconds`, so a slow fetch still leaves time to verify
+/// and open the stream. At least 1 s. The play's budget token ends the fetch at the real
+/// deadline either way.
+fn nzb_fetch_budget(play: &infinidysk_settings::Play) -> Duration {
+    let total = u64::from(play.total_budget_seconds());
+    let secs = u64::from(play.nzb_fetch_timeout_seconds())
+        .min(total.saturating_sub(NZB_FETCH_RESERVE_SECS))
+        .max(1);
+    Duration::from_secs(secs)
+}
+
 /// v1 `DefaultSegmentTimeout` for play pre-verify probes.
 const SEGMENT_TIMEOUT: Duration = Duration::from_secs(15);
 /// v1 `PollInterval` while waiting for a queue item.
@@ -2708,11 +2721,10 @@ async fn fetch_nzb_bytes(
         user_agent: c.indexer_user_agent.clone(),
         skip_tls_verification: skip_tls,
     };
-    match state
-        .ctx
-        .nzb_fetch(req, NZB_FETCH_TIMEOUT, false, ct.clone())
-        .await
-    {
+    let budget = nzb_fetch_budget(&settings.play);
+    let started = Instant::now();
+    let fetched = state.ctx.nzb_fetch(req, budget, false, ct.clone()).await;
+    match fetched {
         Ok(Some(bytes)) => {
             state
                 .search
@@ -2722,7 +2734,17 @@ async fn fetch_nzb_bytes(
                 .await;
             Some(Arc::new(bytes))
         }
-        _ => None,
+        Err(NzbFetchError::Cancelled) => None,
+        _ => {
+            warn!(
+                indexer = %c.indexer_name,
+                reason = "indexer_did_not_deliver_the_nzb",
+                elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                budget_seconds = budget.as_secs(),
+                "play: the NZB fetch from the indexer failed; if elapsed_ms is near budget_seconds, raise play.nzb_fetch_timeout_seconds"
+            );
+            None
+        }
     }
 }
 
@@ -4400,6 +4422,20 @@ mod tests {
         assert!(!ct.is_cancelled());
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(ct.is_cancelled());
+    }
+
+    #[test]
+    fn nzb_fetch_budget_leaves_room_in_the_total_budget() {
+        let mut play = infinidysk_settings::Play::default();
+        // Defaults: 30 s fetch inside a 30 s total budget leaves the 5 s reserve.
+        assert_eq!(nzb_fetch_budget(&play), Duration::from_secs(25));
+        play.total_budget_seconds = 60;
+        assert_eq!(nzb_fetch_budget(&play), Duration::from_secs(30));
+        play.nzb_fetch_timeout_seconds = 10;
+        assert_eq!(nzb_fetch_budget(&play), Duration::from_secs(10));
+        // A tiny total budget still gets a 1 s fetch, never zero.
+        play.total_budget_seconds = 3;
+        assert_eq!(nzb_fetch_budget(&play), Duration::from_secs(1));
     }
 
     fn candidate(title: &str, size: i64, nzb_url: &str) -> Candidate {
