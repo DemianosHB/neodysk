@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.7.1](https://github.com/DemianosHB/neodysk/compare/v2.7.0...v2.7.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **play:** the first play of a large, uncached release no longer fails after 8 seconds ([#692](https://github.com/DemianosHB/neodysk/issues/692)) ([86f1bf6](https://github.com/DemianosHB/neodysk/commit/86f1bf6213ab885b7791a7ff67384095a5693066))
+* **watchtower:** large NZBs are now prefetched by the watchtower and preflight instead of timing out ([#697](https://github.com/DemianosHB/neodysk/issues/697)) ([de0dd62](https://github.com/DemianosHB/neodysk/commit/de0dd62ebfaa89a8bd065d3bb1dfd3a9cd178deb)), closes [#693](https://github.com/DemianosHB/neodysk/issues/693)
+
 ## [2.7.0](https://github.com/DemianosHB/neodysk/compare/v2.6.0...v2.7.0) (2026-12-13)
 
 
