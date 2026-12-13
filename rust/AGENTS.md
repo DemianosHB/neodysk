@@ -82,6 +82,7 @@ The maintainer's Rust rules are in the private [`hoivikaj/rust-skills`](https://
 - Release profile: `lto = "fat"`, `codegen-units = 1`, panic **unwind** (never `abort`; the streaming invariants need catchable callback panics).
 - Clippy: `pedantic` baseline minus noisy lints plus selected nursery lints, all set in the root `Cargo.toml`. Prefer fixing over `#[allow]`; any `#[allow]` needs a one-line reason.
 - Edition 2024, toolchain pinned in `rust-toolchain.toml`.
+- Outbound HTTP goes through `infinidysk-http` (`crates/http`): `client()` returns cached clients that follow the proxy setting, `read_bounded` / `read_complete` cap response bodies, and `get_policed` downloads a URL a third party handed us under the `policy` network safety rules (SSRF). `reqwest::Client::new` and `Client::builder` are `disallowed-methods` in `clippy.toml`; a deliberate exception carries `#[allow(clippy::disallowed_methods)]` with a one-line reason. Errors never contain the URL (it can hold an API key).
 - Product version lives in `version.txt` (owned by release-please); crate versions stay `0.0.0`.
 - Mark deliberate corner-cutting with a `ponytail:` comment naming the ceiling and the upgrade path.
   Ponytails are maintained in the collection issue
@@ -112,7 +113,7 @@ Known failures (provider errors, missing articles, timeouts, auth failures, miss
 - [Conventional Commits](https://www.conventionalcommits.org/) for commits and PR titles: `<type>(<scope>): <short imperative description>`. release-please reads them.
 - PR titles describe the change for **end users**; commit messages carry the technical detail.
 - Non-behavior work (CI, tests, docs, `AGENTS.md`, skills, tooling) is `chore(<scope>)`; never bare `docs` / `ci` / `test`. Breaking changes use `!`. Never edit `CHANGELOG.md` by hand.
-- Every PR updates the documentation it affects **in the same PR**: `README.md` (plus `rust/README.md` for changes under `rust/`) and the wiki pages at https://github.com/DemianosHB/neodysk/wiki that the change touches. This is mandatory for every PR, including code-only PRs that change user-facing behavior; the checklist in `.github/PULL_REQUEST_TEMPLATE.md` enforces it. All wiki pages live in `rust/docs/` in this branch and are published to the wiki by `.github/workflows/rust-wiki-sync.yml` on merge to `rust` — update them by editing the file under `rust/docs/` in the PR, never directly in the wiki UI.
+- Every PR updates the documentation it affects **in the same PR**: the root `README.md` (the only product README; `rust/README.md` is a pointer to it) and the wiki pages at https://github.com/DemianosHB/neodysk/wiki that the change touches. This is mandatory for every PR, including code-only PRs that change user-facing behavior; the checklist in `.github/PULL_REQUEST_TEMPLATE.md` enforces it. All wiki pages live in `rust/docs/` in this branch and are published to the wiki by `.github/workflows/rust-wiki-sync.yml` on merge to `rust` — update them by editing the file under `rust/docs/` in the PR, never directly in the wiki UI.
 - When a task makes several commits, push once, after the last commit. Every push starts a CI run, so do not push between commits.
 - Types, scopes and examples: `infinidysk-commits` (see Load on demand).
 
@@ -132,14 +133,14 @@ Local checks verify the change. PR CI verifies the workspace.
 
 ### Fuzzing
 
-The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, indexer XML, yEnc, archive headers) have cargo-fuzz targets in `fuzz/`, a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
+The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, NNTP article bodies, archive headers) have cargo-fuzz targets in `fuzz/`, a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:
 
 ```sh
 cd rust/fuzz
 cargo +nightly fuzz run nzb_parse -- -max_total_time=60   # any target works
 ```
 
-Targets: `nzb_parse`, `nzb_bz2`, `indexer_xml`, `yenc_decode`, `archive_sniff`, `archive_headers` (RAR4/RAR5/7z, whole input vs. windowed reads must agree), `par2_scan` and `par2_packets` (PAR2 packet scanning, chunked vs. whole reads, repair setup). Under `cfg(fuzzing)` the archive crate's `crc_ok` accepts every checksum, so mutations reach the parser logic behind header CRCs; it is compiled out of normal builds. The seed corpus lives in `fuzz/corpus/` (kept byte-exact by `.gitattributes`, each seed under 16 KB); commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer.
+Targets: `nzb_parse`, `nzb_bz2`, `nzb_container` (archived NZB uploads), `indexer_xml`, `yenc_decode`, `nntp_body` (the NNTP body framer, whole input vs. every chunking must give the same outcome), `archive_sniff`, `archive_headers` (RAR4/RAR5/7z, whole input vs. windowed reads must agree), `par2_scan` and `par2_packets` (PAR2 packet scanning, chunked vs. whole reads, repair setup). Under `cfg(fuzzing)` the archive crate's `crc_ok` accepts every checksum, so mutations reach the parser logic behind header CRCs; it is compiled out of normal builds. The seed corpus lives in `fuzz/corpus/` (kept byte-exact by `.gitattributes`, each seed under 16 KB); commit new interesting inputs there. PR CI only builds the targets (`.github/workflows/rust-fuzz-build.yml`); nightly 10-minute runs per target live in `.github/workflows/rust-fuzz.yml` and fail on crashes, uploading the reproducer.
 
 ## Never write media titles
 

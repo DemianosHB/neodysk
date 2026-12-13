@@ -21,7 +21,8 @@
 //! whose segments may have an empty id (an article the NZB never listed), so older readers
 //! refuse it instead of asking providers for ""; 4 = (v2 metadata, recovery-set IDs), with
 //! one optional ID per source file/volume; 5 = adds [`FileMeta::Archive`] (compressed
-//! archive members), 6 = adds [`Codec::Rar`], 7 = adds [`FileMeta::Sliced`], same
+//! archive members), 6 = adds [`Codec::Rar`], 7 = adds [`FileMeta::Sliced`], 8 = adds
+//! [`Codec::Lzma2Dict`], same
 //! (metadata, recovery-set IDs) layout. Versions 2 to 4 decode through a frozen copy of
 //! the enum, so a newer variant never passes under an older version. Writers emit the
 //! lowest version that holds the data, so files without newer features stay readable by
@@ -36,7 +37,7 @@ use crate::{Codec, FileMeta, FilePart, MultipartFile, NzbFile, SlicedFile};
 const MAGIC: &[u8; 3] = b"IDB";
 const HEADER_LEN: usize = 6;
 /// Current metadata layout.
-pub const META_VERSION: u16 = 7;
+pub const META_VERSION: u16 = 8;
 /// Current NZB layout.
 pub const NZB_VERSION: u16 = 1;
 const ZSTD_LEVEL: i32 = 3;
@@ -150,9 +151,14 @@ pub fn encode_meta(meta: &FileMeta) -> Result<Vec<u8>, Error> {
         check_slices(f)?;
         return encode(Kind::Meta, 7, &postcard::to_stdvec(&(meta, sets))?);
     }
-    // v6 adds Codec::Rar, v5 the Archive variant; v4 stays for metas an older reader
-    // can decode.
+    // v8 adds Codec::Lzma2Dict, v6 Codec::Rar, v5 the Archive variant; v4 stays for metas
+    // an older reader can decode.
     let version = if matches!(
+        meta,
+        FileMeta::Archive(file) if matches!(file.codec, Codec::Lzma2Dict(_))
+    ) {
+        8
+    } else if matches!(
         meta,
         FileMeta::Archive(file) if matches!(file.codec, Codec::Rar { .. })
     ) {
@@ -210,7 +216,7 @@ pub fn decode_meta_limited(bytes: &[u8], limit: usize) -> Result<FileMeta, Error
             let (meta, sets): (OwnedV2, Vec<Option<[u8; 16]>>) = postcard::from_bytes(&payload)?;
             with_sets(meta.into(), sets)
         }
-        5..=7 => {
+        5..=8 => {
             let (meta, sets): (FileMeta, Vec<Option<[u8; 16]>>) = postcard::from_bytes(&payload)?;
             if let FileMeta::Sliced(f) = &meta {
                 check_slices(f)?;
@@ -608,6 +614,26 @@ mod tests {
                 "case {i}"
             );
         }
+    }
+
+    #[test]
+    fn an_lzma2_member_with_its_dictionary_takes_blob_version_8() {
+        let member = |codec| {
+            FileMeta::Archive(crate::ArchiveFile {
+                parts: Vec::new(),
+                codec,
+                plain: 1 << 20,
+            })
+        };
+        // Members without the dictionary stay readable by older readers.
+        let old = encode_meta(&member(Codec::Lzma2)).expect("encodes");
+        assert_eq!(Blob::parse(&old).expect("header").version, 5);
+        assert_eq!(decode_meta(&old).expect("decodes"), member(Codec::Lzma2));
+
+        let new = member(Codec::Lzma2Dict(24));
+        let bytes = encode_meta(&new).expect("encodes");
+        assert_eq!(Blob::parse(&bytes).expect("header").version, 8);
+        assert_eq!(decode_meta(&bytes).expect("decodes"), new);
     }
 
     #[test]

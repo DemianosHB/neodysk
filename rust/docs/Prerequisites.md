@@ -27,8 +27,8 @@ Many indexers are free; some are paid or invite-only.
 
 ## 4. Media apps (optional but typical)
 
-- One or more **Arr apps** (Sonarr for series, Radarr for movies, Lidarr, …) to find and request releases — see [Connect Arr apps](Connect‐Arr‐Apps).
-- A **media server** (Plex, Jellyfin, Emby, Kodi, …) to play the library, or Stremio-based apps via the addon — see [Stremio addons](Stremio‐Addons).
+- One or more **Arr apps** (Sonarr for series, Radarr for movies, Lidarr, …) to find and request releases — see [Connect Arr apps](Connect-Arr-Apps).
+- A **media server** (Plex, Jellyfin, Emby, Kodi, …) to play the library, or Stremio-based apps via the addon — see [Stremio addons](Stremio-Addons).
 
 neodysk also works standalone: you can search and queue releases directly on its Search page (needs an indexer, see above).
 

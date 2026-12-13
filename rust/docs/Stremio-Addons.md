@@ -51,7 +51,7 @@ Add the manifest URL as a **custom addon** in the respective addon:
 - **Nuvio** / **Streamio**: in the addon's settings, add the manifest URL as a custom addon / custom source.
 - **Plain Stremio**: add the manifest URL directly as an addon URL.
 
-Once added, searching a movie or series in the addon returns neodysk streams — either from another addon's metadata id or from neodysk's own catalog search ([searchable catalog](#searchable-catalog-search-from-inside-the-player)); clicking one starts playback immediately via the play URL (`play.stream-mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first).
+Once added, searching a movie or series in the addon returns neodysk streams — either from another addon's metadata id or from neodysk's own catalog search ([searchable catalog](#searchable-catalog-search-from-inside-the-player)); clicking one starts playback immediately via the play URL (`play.stream_mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first).
 
 ## Stream entries and labels (AIOStreams / Nuvio)
 
@@ -59,7 +59,7 @@ Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV
 
 - `name` (`[NZB] <indexer>`), `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer, and `Ready`/`Verified` markers plus language flags
 - `url`: the absolute play URL, ending in the release's own container (`…/adapters/addon/<token>/play/<nzbToken>.mkv`, `.mp4`, `.ts`, …) so a player that sniffs by extension picks the right demuxer; a release whose video only shows up inside an archive keeps `.mkv`
-- `nzbUrl` instead of `url`: the native variant ([native NZB streams](#native-nzb-streams-nzburl)) that a player with its own Usenet engine plays, only listed when `play.emit-nzb-url` is on
+- `nzbUrl` instead of `url`: the native variant ([native NZB streams](#native-nzb-streams-nzburl)) that a player with its own Usenet engine plays, only listed when `play.emit_nzb_url` is on
 - `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
 - `behaviorHints`: `filename`, `videoSize`, `bingeGroup` (`nzbdav|<indexer>|<type>`), `notWebReady`
 - `meta`: `indexer`, `inLibrary`, `availability` (`available` when preflight-verified), `par2` (whether the NZB carries PAR2 recovery blocks), `languages`, `subtitleLanguages`
@@ -79,8 +79,8 @@ The installation stays a **custom addon**: nothing about how AIOStreams, Nuvio o
 
 Some players bring their own Usenet engine and read a release straight from the providers instead of through a play URL — Nuvio's built-in Usenet streaming and Stremio's own NZB support are the two examples. For those, the stream listing can carry Stremio's `nzbUrl` source:
 
-- `play.emit-nzb-url` (default **off**, env `INFINIDYSK__PLAY__EMIT_NZB_URL`) adds a **second entry per candidate** next to the play-URL entry. It is off by default, so nothing changes for existing clients.
-- `play.nzb-url-source` picks where `nzbUrl` points. `server` (default) serves the NZB from neodysk itself (`/api/search/<token>/nzb/<nzbToken>.nzb`) — one small request that the app answers from the indexer, and the indexer API key stays in the settings. `indexer` passes the candidate's indexer URL through unchanged: it saves that request, but the player then receives your indexer URL, API key included.
+- `play.emit_nzb_url` (default **off**, env `INFINIDYSK__PLAY__EMIT_NZB_URL`) adds a **second entry per candidate** next to the play-URL entry. It is off by default, so nothing changes for existing clients.
+- `play.nzb_url_source` picks where `nzbUrl` points. `server` (default) serves the NZB from neodysk itself (`/api/search/<token>/nzb/<nzbToken>.nzb`) — one small request that the app answers from the indexer, and the indexer API key stays in the settings. `indexer` passes the candidate's indexer URL through unchanged: it saves that request, but the player then receives your indexer URL, API key included.
 
 The extra entry carries:
 
@@ -96,7 +96,7 @@ The play-URL entry stays first and unchanged, so a client that ignores `nzbUrl` 
 
 ## Stable play URLs behind a reverse proxy
 
-Play and stream URLs are built from `network.public_url` when set; when it is empty, the play-scoped `play.base-url` is used instead (env `INFINIDYSK__PLAY__BASE_URL`); when both are empty, the request's own host (or `X-Forwarded-Host`/`X-Forwarded-Proto` behind a proxy) is used. Set one of the two so players keep working play URLs across restarts and proxy changes.
+Play and stream URLs are built from `network.public_url` when set; when it is empty, the play-scoped `play.base_url` is used instead (env `INFINIDYSK__PLAY__BASE_URL`); when both are empty, the request's own host (or `X-Forwarded-Host`/`X-Forwarded-Proto` behind a proxy) is used. Set one of the two so players keep working play URLs across restarts and proxy changes.
 
 ## Playback hardening and session diagnostics
 

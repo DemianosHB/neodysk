@@ -1630,9 +1630,16 @@ impl Maintenance {
             skip.push((PathBuf::from(&settings.imports.strm_dir), "the STRM folder"));
             PathBuf::new()
         };
+        // An active altmount symlink or STRM file protects its item like a native one, so the
+        // unlinked cleanup never removes a file the library still plays.
+        let resolver = library::PointerResolver::load(&self.parts.db, settings)
+            .await
+            .map_err(Stop::Reason)?;
         let (cancel, live) = (cancel.clone(), Arc::clone(&self.parts.live));
         tokio::task::spawn_blocking(move || {
-            read_folders(&roots, &strm_dir, &skip, &cancel, &|n| live.done(n))
+            read_folders(&roots, &strm_dir, &skip, &resolver, &cancel, &|n| {
+                live.done(n);
+            })
         })
         .await
         .map_err(|e| Stop::Reason(format!("reading the library folders failed: {e}")))?
@@ -1948,54 +1955,128 @@ fn hold(new: u64, checked: u64, last_kept: Option<u64>, changed: Option<&str>) -
 /// What the library's symlinks and STRM files lead to.
 #[derive(Default)]
 pub struct Pointers {
-    ids: HashSet<ItemId>,
-    /// `/content` paths; a file under one is kept.
-    paths: HashSet<String>,
+    /// Ids a pointer names; `true` when one pointer file named only this entry.
+    ids: HashMap<ItemId, bool>,
+    /// `/content` paths; a file under one is kept. `true` as for `ids`.
+    paths: HashMap<String, bool>,
+    /// The entries of each pointer file that named several (an ambiguous altmount STRM, or
+    /// an altmount symlink whose target is also under `/content/`). Every entry is
+    /// protected, but each file counts at most once toward [`Self::len`].
+    groups: HashSet<Vec<Named>>,
+}
+
+/// One thing a pointer file names.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Named {
+    Id(ItemId),
+    Path(String),
 }
 
 impl Pointers {
-    /// Records what a STRM URL names. Its query and fragment are cut off before the path
-    /// is decoded, so an encoded `#` stays part of a name.
+    /// Records one STRM URL. Its query and fragment are cut off before the path is
+    /// decoded, so an encoded `#` stays part of a name.
+    #[cfg(test)]
     fn add_url(&mut self, url: &str) {
-        let path = url.split(['?', '#']).next().unwrap_or_default();
-        self.add_path(&percent_decode_str(path).decode_utf8_lossy());
+        self.add_strm(Vec::new(), url);
     }
 
-    /// Records what a symlink target names, as it is: `#` and `?` are part of a name. An
-    /// id under `/.ids/`, and paths under `/content/` or `/completed-symlinks/`.
+    /// Records one symlink target, as it is: `#` and `?` are part of a name.
+    #[cfg(test)]
     fn add_path(&mut self, target: &str) {
-        if let Some((_, rest)) = target.rsplit_once("/.ids/")
-            && let Some(name) = Path::new(rest).file_stem().and_then(|name| name.to_str())
-            && let Ok(id) = name.parse()
-        {
-            self.ids.insert(id);
+        self.add_link(None, target);
+    }
+
+    /// Records one symlink: the item its altmount target maps to, if any, and what the
+    /// target names.
+    fn add_link(&mut self, altmount_id: Option<ItemId>, target: &str) {
+        let mut found: Vec<Named> = altmount_id.into_iter().map(Named::Id).collect();
+        path_entries(target, &mut found);
+        self.add(found);
+    }
+
+    /// Records one STRM file: its altmount candidate ids and what its URL names.
+    fn add_strm(&mut self, altmount_ids: Vec<ItemId>, url: &str) {
+        let mut found: Vec<Named> = altmount_ids.into_iter().map(Named::Id).collect();
+        let path = url.split(['?', '#']).next().unwrap_or_default();
+        path_entries(&percent_decode_str(path).decode_utf8_lossy(), &mut found);
+        self.add(found);
+    }
+
+    /// Protects every entry one pointer file names. A file naming one entry is evidence for
+    /// that entry; a file naming several is kept as a group, so the count does not depend
+    /// on the order the walk meets the files in.
+    fn add(&mut self, mut found: Vec<Named>) {
+        found.sort();
+        found.dedup();
+        if let [only] = found.as_slice() {
+            match only.clone() {
+                Named::Id(id) => *self.ids.entry(id).or_default() = true,
+                Named::Path(path) => *self.paths.entry(path).or_default() = true,
+            }
+            return;
         }
-        for root in ["/content/", "/completed-symlinks/"] {
-            for (at, _) in target.match_indices(root) {
-                let rest = target[at + root.len()..].trim_end_matches('/');
-                if !rest.is_empty() {
-                    self.paths.insert(format!("/content/{rest}"));
+        for entry in &found {
+            match entry {
+                Named::Id(id) => {
+                    self.ids.entry(*id).or_default();
+                }
+                Named::Path(path) => {
+                    self.paths.entry(path.clone()).or_default();
                 }
             }
         }
+        if found.len() > 1 {
+            self.groups.insert(found);
+        }
     }
 
+    /// How many distinct pointers the walk saw: each entry a file named alone, plus each
+    /// group of entries none of which another file named alone.
     fn len(&self) -> usize {
-        self.ids.len() + self.paths.len()
+        let alone = |entry: &Named| match entry {
+            Named::Id(id) => self.ids.get(id).copied().unwrap_or(false),
+            Named::Path(path) => self.paths.get(path).copied().unwrap_or(false),
+        };
+        self.ids.values().filter(|alone| **alone).count()
+            + self.paths.values().filter(|alone| **alone).count()
+            + self
+                .groups
+                .iter()
+                .filter(|group| !group.iter().any(alone))
+                .count()
     }
 
     pub fn keep(&self, id: ItemId, path: &str) -> bool {
-        if self.ids.contains(&id) {
+        if self.ids.contains_key(&id) {
             return true;
         }
         let mut path = path;
         loop {
-            if self.paths.contains(path) {
+            if self.paths.contains_key(path) {
                 return true;
             }
             match path.rfind('/') {
                 Some(at) if at > 0 => path = &path[..at],
                 _ => return false,
+            }
+        }
+    }
+}
+
+/// What a symlink target or decoded STRM path names: an id under `/.ids/`, and paths under
+/// `/content/` or `/completed-symlinks/`.
+fn path_entries(target: &str, out: &mut Vec<Named>) {
+    if let Some((_, rest)) = target.rsplit_once("/.ids/")
+        && let Some(name) = Path::new(rest).file_stem().and_then(|name| name.to_str())
+        && let Ok(id) = name.parse()
+    {
+        out.push(Named::Id(id));
+    }
+    for root in ["/content/", "/completed-symlinks/"] {
+        for (at, _) in target.match_indices(root) {
+            let rest = target[at + root.len()..].trim_end_matches('/');
+            if !rest.is_empty() {
+                out.push(Named::Path(format!("/content/{rest}")));
             }
         }
     }
@@ -2022,6 +2103,7 @@ fn read_folders(
     roots: &[PathBuf],
     strm_dir: &Path,
     skip: &[(PathBuf, &str)],
+    resolver: &library::PointerResolver,
     cancel: &CancellationToken,
     tick: &dyn Fn(u64),
 ) -> Result<Pointers, Stop> {
@@ -2042,6 +2124,7 @@ fn read_folders(
             .map(|m| (m.dev(), m.ino()))
             .collect(),
         pointers: Pointers::default(),
+        resolver,
         seen: 0,
         cancel,
         tick,
@@ -2074,6 +2157,7 @@ struct Walk<'a> {
     /// `(device, inode)` of folders not to enter.
     skip: Vec<(u64, u64)>,
     pointers: Pointers,
+    resolver: &'a library::PointerResolver,
     seen: u64,
     cancel: &'a CancellationToken,
     tick: &'a dyn Fn(u64),
@@ -2096,8 +2180,12 @@ impl Walk<'_> {
             }
             if meta.is_symlink() {
                 let target = fs::read_link(&path).map_err(|e| failed(e, &path))?;
-                self.pointers
-                    .add_path(&library::normalize(&dir.join(target)).to_string_lossy());
+                let target_text = target.to_string_lossy();
+                let altmount = self.resolver.altmount_link(&path, &target_text);
+                self.pointers.add_link(
+                    altmount,
+                    &library::normalize(&dir.join(target)).to_string_lossy(),
+                );
             } else if meta.is_dir() {
                 if !self.skip.contains(&(meta.dev(), meta.ino())) {
                     self.dir(&path)?;
@@ -2110,7 +2198,8 @@ impl Walk<'_> {
             {
                 let bytes = fs::read(&path).map_err(|e| failed(e, &path))?;
                 let url = String::from_utf8_lossy(&bytes);
-                self.pointers.add_url(url.trim());
+                self.pointers
+                    .add_strm(self.resolver.altmount_strm(&url), url.trim());
             }
         }
         Ok(())
@@ -2791,12 +2880,14 @@ mod tests {
         fs::write(handoff.join("a.strm"), &strm).unwrap();
         let path = "/content/movies/job/a.mkv";
         let cancel = CancellationToken::new();
+        let resolver = library::PointerResolver::default();
         // As remove unread downloads reads: the handoff folder is skipped, even nested.
         let unread = || {
             read_folders(
                 std::slice::from_ref(&library),
                 Path::new(""),
                 &[(handoff.clone(), "the STRM folder")],
+                &resolver,
                 &cancel,
                 &|_| {},
             )
@@ -2810,6 +2901,7 @@ mod tests {
             std::slice::from_ref(&library),
             &handoff,
             &[],
+            &resolver,
             &cancel,
             &|_| {},
         ) else {
@@ -2829,6 +2921,7 @@ mod tests {
             &[into],
             Path::new(""),
             &[(handoff.clone(), "the STRM folder")],
+            &resolver,
             &cancel,
             &|_| {},
         );
@@ -2891,11 +2984,13 @@ mod tests {
         symlink(format!("/mnt/x/.ids/{}", inside.0), mount.join("f")).unwrap();
 
         let cancel = CancellationToken::new();
+        let resolver = library::PointerResolver::default();
         let read = |roots: &[PathBuf]| {
             read_folders(
                 roots,
                 Path::new(""),
                 &[(mount.clone(), "the mount")],
+                &resolver,
                 &cancel,
                 &|_| {},
             )
@@ -2920,5 +3015,139 @@ mod tests {
             matches!(read(std::slice::from_ref(&mount)), Err(Stop::Reason(r)) if r.contains("mount"))
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_altmount_pointers_protect_items_from_unlinked_cleanup() {
+        use infinidysk_core::ItemKind;
+        use infinidysk_db::{Db, HealthStatus, Item};
+
+        let root =
+            std::env::temp_dir().join(format!("infinidysk-altmount-maint-{}", Uuid::new_v4()));
+        let library = root.join("library");
+        fs::create_dir_all(library.join("100")).unwrap();
+        let db = Db::connect("sqlite::memory:").await.unwrap();
+        let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+        let link_item = Item::child(&content, "1.mkv", ItemKind::NzbFile).unwrap();
+        let strm_item = Item::child(&content, "2.mkv", ItemKind::NzbFile).unwrap();
+        db.import_items_with_legacy_paths(
+            &[
+                (link_item.clone(), HealthStatus::default()),
+                (strm_item.clone(), HealthStatus::default()),
+            ],
+            &[],
+            &[
+                ("complete/movies/100/1.mkv".to_owned(), link_item.id),
+                ("complete/movies/100/2.mkv".to_owned(), strm_item.id),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let download_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let verifier = infinidysk_webdav::altmount_download_key_verifier(download_key);
+        let paths_json = serde_json::to_string(&crate::upgrade::AltmountPaths {
+            mount_dir: "/mnt/altmount".to_owned(),
+            uses: 0,
+            last_used_ms: None,
+        })
+        .unwrap();
+        let strm_json = serde_json::to_string(&crate::upgrade::AltmountStrm {
+            version: crate::upgrade::ALTMOUNT_STRM_VERSION,
+            origin: "http://altmount:8080".to_owned(),
+            key_hashes: vec![verifier],
+            uses: 0,
+            last_used_ms: None,
+        })
+        .unwrap();
+        db.write_config(
+            &[
+                (crate::upgrade::ALTMOUNT_PATHS_KEY, &paths_json),
+                (crate::upgrade::ALTMOUNT_STRM_KEY, &strm_json),
+            ],
+            &[],
+        )
+        .await
+        .unwrap();
+
+        symlink(
+            "/mnt/altmount/complete/movies/100/1.mkv",
+            library.join("100/1.mkv"),
+        )
+        .unwrap();
+        fs::write(
+            library.join("100/2.strm"),
+            format!("http://altmount:8080/api/files/stream?path=/complete/movies/100/2.mkv&download_key={download_key}"),
+        )
+        .unwrap();
+
+        let resolver = library::PointerResolver::load(&db, &Settings::default())
+            .await
+            .unwrap();
+        let cancel = CancellationToken::new();
+        let walk = |resolver: &library::PointerResolver| {
+            read_folders(
+                std::slice::from_ref(&library),
+                Path::new(""),
+                &[],
+                resolver,
+                &cancel,
+                &|_| {},
+            )
+        };
+        let Ok(found) = walk(&resolver) else {
+            panic!("walk stopped");
+        };
+        assert!(found.keep(link_item.id, &link_item.path));
+        assert!(found.keep(strm_item.id, &strm_item.path));
+        assert!(!found.keep(ItemId::new(), "/content/other/3.mkv"));
+
+        // Without the resolver the same files protect nothing: it is what keeps them.
+        let Ok(bare) = walk(&library::PointerResolver::default()) else {
+            panic!("walk stopped");
+        };
+        assert!(!bare.keep(link_item.id, &link_item.path));
+        assert!(!bare.keep(strm_item.id, &strm_item.path));
+
+        // An ambiguous altmount STRM (even under a `/content/` proxy prefix) protects every
+        // candidate but counts as one pointer.
+        let mut p = Pointers::default();
+        let (a, b) = (ItemId::new(), ItemId::new());
+        p.add_strm(
+            vec![a, b],
+            "http://altmount:8080/content/proxy/api/files/stream?path=complete/movies/a+b.mkv&download_key=k",
+        );
+        assert!(p.keep(a, "/content/a.mkv"));
+        assert!(p.keep(b, "/content/b.mkv"));
+        assert_eq!(p.len(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_pointer_count_does_not_depend_on_walk_order() {
+        let ids: Vec<ItemId> = (0..5).map(|_| ItemId::new()).collect();
+        let links = |p: &mut Pointers| {
+            for id in &ids {
+                p.add_path(&format!("/mnt/x/.ids/a/b/c/d/e/{}.mkv", id.0));
+            }
+        };
+        let ambiguous = "http://h/api/files/stream?path=a&download_key=k";
+        let mut strm_first = Pointers::default();
+        strm_first.add_strm(vec![ids[0], ids[1]], ambiguous);
+        links(&mut strm_first);
+        let mut links_first = Pointers::default();
+        links(&mut links_first);
+        links_first.add_strm(vec![ids[0], ids[1]], ambiguous);
+        assert_eq!(strm_first.len(), 5);
+        assert_eq!(links_first.len(), 5);
+
+        // An altmount symlink that maps to an id and also names a `/content/` path is one
+        // pointer, and both entries stay protected.
+        let mut p = Pointers::default();
+        let item = ItemId::new();
+        p.add_link(Some(item), "/old/mount/content/movies/a.mkv");
+        assert_eq!(p.len(), 1);
+        assert!(p.keep(item, "/content/other.mkv"));
+        assert!(p.keep(ItemId::new(), "/content/movies/a.mkv"));
     }
 }

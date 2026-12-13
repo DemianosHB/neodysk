@@ -23,7 +23,7 @@ from the metrics history, and `mode=warnings` the newest health, repair, import 
 (see [Notifications](Notifications)). Set `INFINIDYSK_API_DOCS=true` and open `/api/v1/docs` for
 the field-by-field reference of every mode.
 
-See [Connect Arr apps](Connect‐Arr‐Apps).
+See [Connect Arr apps](Connect-Arr-Apps).
 
 ## Admin JSON API (`/api/v1/…`)
 
@@ -33,9 +33,9 @@ See [Connect Arr apps](Connect‐Arr‐Apps).
 | Auth & users | `/auth`, `/auth/login`, `/auth/logout`, `/auth/password`, `/auth/setup`, `/auth/users`, `/auth/users/{username}` |
 | Settings | `/settings` (GET/PATCH), `/settings/recommendations`, `/settings/keys/{name}` |
 | Files & pinning | `/files`, `/files/{id}`, `/files/{id}/pin` (POST/DELETE), `/files/{id}/analyze`, `/files/{id}/check`, `/files/{id}/verify`, `/files/{id}/repair`, `/files/{id}/par2`, `/files/{id}/removal`, `/files/{id}/reads`, `/files/{id}/nzb` |
-| Queue & history | `/queue`, `/queue/{id}`, `/queue/from-url`, `/queue/paused`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |
+| Queue & history | `/queue`, `/queue/{id}`, `/queue/from-url`, `/queue/paused`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/plays`, `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |
 | Health | `/health`, `/health/summary`, `/health/action-needed`, `/health/action-needed/ids`, `/health/rejected`, `/health/par2`, `/health/par2-jobs/{id}`, `/health/schedule`, `/health/scan` (GET/POST/DELETE) |
-| Library & links | `/library`, `/library/preview`, `/library/check`, `/library/confirm`, `/library/cancel`, `/library/keys/revoke`, `/library/legacy/stop`, `/links` |
+| Library & links | `/library`, `/library/preview`, `/library/check`, `/library/confirm`, `/library/cancel`, `/library/keys/revoke`, `/library/legacy/stop`, `/library/altmount/paths/stop`, `/library/altmount/strm/stop`, `/links` |
 | Arr | `/arr/status`, `/arr/test`, `/arr/discover`, `/arr/reconcile`, `/arr/reconcile/{instance}/{at}`, `/arr/reconcile/{instance}/{at}/confirm`, `/arr/queue/remove-unimportable` |
 | Providers | `/providers/status`, `/providers/check`, `/providers/{id}/speed-test`, `/providers/{id}/tune-connections`, `/providers/{id}/retry`, `/providers/{id}/usage/reset`, `/providers/tune-pipeline`, `/provider-tests`, `/provider-usage` |
 | Backups & database | `/backups`, `/backups/{name}`, `/backups/{name}/file`, `/backups/{name}/restore`, `/backups/{name}/verify`, `/backups/upload`, `/backups/undo`, `/backups/last-restore`, `/backups/legacy`, `/database`, `/database/check`, `/database/cutover`, `/database/migration` |
@@ -75,7 +75,7 @@ their own ([Direct play and failover](Direct-play-and-failover) → Health and v
 | `/adapters/addon/{token}/failover_order` | The failover order of the installation |
 | `/adapters/newznab/{token}/api` | Newznab adapter for Prowlarr |
 
-See [Stremio addons](Stremio‐Addons) for the behavior behind them.
+See [Stremio addons](Stremio-Addons) for the behavior behind them.
 
 ## Metrics
 

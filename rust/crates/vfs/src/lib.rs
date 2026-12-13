@@ -193,6 +193,22 @@ impl SubtitleFile {
     }
 }
 
+/// High bit of an altmount compatibility use counter while its retirement is committing or
+/// done. [`admit_altmount_use`] refuses while it is set, so no use can slip past a retirement.
+pub const ALTMOUNT_RETIRED_BIT: u64 = 1 << 63;
+
+/// Counts one use of an altmount compatibility route, unless that route is retiring or
+/// retired. Returns whether the use was admitted; the caller then answers as if the route
+/// did not exist.
+#[must_use]
+pub fn admit_altmount_use(counter: &AtomicU64) -> bool {
+    counter
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+            (v & ALTMOUNT_RETIRED_BIT == 0 && v < ALTMOUNT_RETIRED_BIT - 1).then_some(v + 1)
+        })
+        .is_ok()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Dir,
@@ -337,6 +353,8 @@ pub struct Vfs {
     geometry: Arc<GeometryCache>,
     /// Mid-stream release failover (#61): per open item, the inbox a swap target arrives on.
     failovers: Mutex<HashMap<ItemId, watch::Sender<Option<ItemId>>>>,
+    /// Releases a direct-play failover swaps open adhoc streams to, held in memory (#660).
+    swap_targets: live::AdhocSwaps,
     /// Where the tree is mounted for the apps that follow links; link targets start here.
     mount_dir: String,
     sessions: Arc<Sessions>,
@@ -564,6 +582,7 @@ impl Vfs {
             gaps: Arc::default(),
             geometry: Arc::new(GeometryCache::new(DEFAULT_GEOMETRY_TTL)),
             failovers: Mutex::new(HashMap::new()),
+            swap_targets: Arc::default(),
             mount_dir: mount_dir.trim_end_matches('/').to_owned(),
             sessions: Arc::default(),
             metas: metas(META_CACHE_BYTES),
@@ -596,6 +615,16 @@ impl Vfs {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    }
+
+    /// The use counter of the `legacy_paths` fallback, while it is on.
+    #[must_use]
+    pub fn legacy_paths_uses(&self) -> Option<Arc<AtomicU64>> {
+        self.legacy_paths
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|legacy| Arc::clone(&legacy.uses))
     }
 
     /// Lets clients delete downloads through [`Self::remove`]. Only the first call has an
@@ -1003,10 +1032,15 @@ impl Vfs {
         };
         let vpath = parts.join("/");
         if let Some(item) = self.legacy_file_item(&vpath).await? {
-            legacy.uses.fetch_add(1, Ordering::Relaxed);
+            if !admit_altmount_use(&legacy.uses) {
+                return Ok(None);
+            }
             return Ok(Some(Node::LegacyFile(item)));
         }
         if self.legacy_dir_exists(&legacy, &vpath).await? {
+            if legacy.uses.load(Ordering::Acquire) & ALTMOUNT_RETIRED_BIT != 0 {
+                return Ok(None);
+            }
             return Ok(Some(Node::LegacyDir(name.to_owned())));
         }
         Ok(None)
@@ -1558,6 +1592,7 @@ impl Vfs {
                     watch: Some(session.watch()),
                     fences: self.fences.clone(),
                     failover: Some(self.failover_inbox(item.id)),
+                    swaps: None,
                     bulk: false,
                     observer: None,
                 }
@@ -1650,6 +1685,7 @@ impl Vfs {
             watch: Some(session.watch()),
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(failover_id)),
+            swaps: None,
             bulk: true,
             observer: None,
         }
@@ -1684,6 +1720,7 @@ impl Vfs {
             watch: None,
             fences: self.fences.clone(),
             failover: None,
+            swaps: None,
             bulk: false,
             observer: None,
         }
@@ -1731,33 +1768,13 @@ impl Vfs {
     /// measurements back (#358, #360).
     pub fn open_adhoc(
         &self,
-        meta: &FileMeta,
+        meta: &Arc<FileMeta>,
         name: &str,
         origin: Origin,
         geometry_key: Option<&str>,
         observer: Option<Report>,
     ) -> Result<Handle, Error> {
-        let kind = match meta {
-            FileMeta::Nzb(_) => ItemKind::NzbFile,
-            FileMeta::Multipart(_) | FileMeta::Archive(_) | FileMeta::Sliced(_) => {
-                ItemKind::Multipart
-            }
-        };
-        let item = Item {
-            id: ItemId::new(),
-            parent: None,
-            name: name.to_owned(),
-            path: format!("/adhoc/{name}"),
-            kind,
-            size: Some(meta.size()),
-            meta_blob: None,
-            nzb_blob: None,
-            created_at: now_ms(),
-            release_date: None,
-            health_state: HealthState::Unchecked,
-            encrypted: meta.encrypted(),
-            pinned: false,
-        };
+        let item = adhoc_item(ItemId::new(), meta, name);
         let session =
             self.sessions
                 .start_adhoc(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
@@ -1787,11 +1804,73 @@ impl Vfs {
             watch: Some(session.watch()),
             fences: self.fences.clone(),
             failover: Some(self.failover_inbox(item_id)),
+            swaps: Some(Arc::clone(&self.swap_targets)),
             bulk: false,
             observer,
         }
-        .reader(&Arc::new(meta.clone()), None, Some(version))?;
+        .reader(meta, None, Some(version))?;
         Ok(Handle::new(reader, Some(session)))
+    }
+
+    /// Registers a release held in memory as the target of a direct-play failover swap and
+    /// returns the id to hand to [`Vfs::failover_to`]: the open adhoc reader swaps to it
+    /// without a database item (#660). The target is dropped when the reader takes it;
+    /// [`Vfs::drop_adhoc_swap_target`] removes one nobody took.
+    #[must_use]
+    pub fn adhoc_swap_target(
+        &self,
+        meta: Arc<FileMeta>,
+        name: &str,
+        geometry_key: Option<&str>,
+    ) -> ItemId {
+        let id = ItemId::new();
+        let mut targets = self
+            .swap_targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        targets.retain(|_, target| target.registered.elapsed() < live::SWAP_TARGET_TTL);
+        targets.insert(
+            id,
+            live::AdhocSwap {
+                registered: std::time::Instant::now(),
+                meta,
+                name: name.to_owned(),
+                geometry: geometry_key.map(|key| (Arc::clone(&self.geometry), key.to_owned())),
+            },
+        );
+        drop(targets);
+        id
+    }
+
+    /// Forgets a swap target no reader took.
+    pub fn drop_adhoc_swap_target(&self, id: ItemId) {
+        self.swap_targets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+    }
+}
+
+/// The in-memory item an adhoc stream (or a swap target of one) reads.
+pub(crate) fn adhoc_item(id: ItemId, meta: &FileMeta, name: &str) -> Item {
+    let kind = match meta {
+        FileMeta::Nzb(_) => ItemKind::NzbFile,
+        FileMeta::Multipart(_) | FileMeta::Archive(_) | FileMeta::Sliced(_) => ItemKind::Multipart,
+    };
+    Item {
+        id,
+        parent: None,
+        name: name.to_owned(),
+        path: format!("/adhoc/{name}"),
+        kind,
+        size: Some(meta.size()),
+        meta_blob: None,
+        nzb_blob: None,
+        created_at: now_ms(),
+        release_date: None,
+        health_state: HealthState::Unchecked,
+        encrypted: meta.encrypted(),
+        pinned: false,
     }
 }
 
@@ -1959,6 +2038,23 @@ fn is_at_or_below(path: &str, dir: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_altmount_use_is_admitted_until_its_route_retires_or_saturates() {
+        let counter = AtomicU64::new(0);
+        assert!(admit_altmount_use(&counter));
+        assert!(admit_altmount_use(&counter));
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
+
+        counter.fetch_or(ALTMOUNT_RETIRED_BIT, Ordering::AcqRel);
+        assert!(!admit_altmount_use(&counter));
+        assert_eq!(counter.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT | 2);
+
+        // The count never reaches the retired bit, however many uses pile up.
+        let full = AtomicU64::new(ALTMOUNT_RETIRED_BIT - 1);
+        assert!(!admit_altmount_use(&full));
+        assert_eq!(full.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT - 1);
+    }
+
     use super::*;
 
     #[test]

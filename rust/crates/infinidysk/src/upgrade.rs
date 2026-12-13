@@ -1263,6 +1263,242 @@ const SOURCE_USAGE: &str = "usage: import-report --from altmount <folder> [--see
     <folder> is altmount's config folder as mounted here, holding its config.yaml; \
     --seen-as is what altmount called that folder (default /config).";
 
+const ROLLBACK_USAGE: &str = "usage: import-rollback --to altmount [--dry-run] \
+    [--altmount-key <key|-> | --altmount-dir <folder> [--seen-as <path>]] \
+    [--library-dir <folder>]...\n\
+    The key may also come from INFINIDYSK_ALTMOUNT_KEY, or from stdin with `--altmount-key -`, \
+    so it stays out of the process list.\n\
+    Rebuilds altmount path-based symlinks and /api/files/stream .strm files from legacy_paths.\n\
+    Stop infinidysk first unless using --dry-run.";
+
+/// `import-rollback --to <target> …`: reverses swept native pointers back into another
+/// app's format using persisted `legacy_paths`.
+pub async fn source_rollback(args: &[String]) -> anyhow::Result<String> {
+    let mut opts = parse_rollback_args(args)?;
+    opts.altmount_key = rollback_key_source(
+        opts.altmount_key.take(),
+        opts.altmount_dir.is_some(),
+        std::env::var("INFINIDYSK_ALTMOUNT_KEY").ok(),
+        &mut std::io::stdin().lock(),
+    )?;
+    let setting = crate::app::config_dir_from_env()?;
+    let boot = crate::app::Boot::from_env(setting.as_deref())?;
+    let sqlite = crate::app::sqlite_path(&boot.database_url);
+    if let Some(path) = &sqlite {
+        anyhow::ensure!(
+            path.is_file(),
+            "no infinidysk database at {}; check INFINIDYSK_CONFIG_DIR",
+            path.display()
+        );
+    }
+    let _lock = if opts.dry_run {
+        None
+    } else {
+        match crate::instance::InstanceLock::try_acquire(&boot.home) {
+            Ok(crate::instance::Attempt::Acquired(lock)) => Some(lock),
+            Ok(crate::instance::Attempt::Busy(_)) => {
+                anyhow::bail!(
+                    "another infinidysk is running on {}; stop infinidysk before running import-rollback",
+                    boot.home.display()
+                );
+            }
+            // A remote database has no config folder to lock; a SQLite one always has it,
+            // so a missing folder there is an error, not a reason to go on unlocked.
+            Err(crate::instance::Error::Open { source, .. })
+                if sqlite.is_none() && source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                None
+            }
+            Err(error) => {
+                anyhow::bail!(
+                    "cannot lock {} before rollback: {error}",
+                    boot.home.display()
+                );
+            }
+        }
+    };
+    let db = Db::connect(&boot.database_url).await?;
+    let default_cache_dir = boot.home.join("cache").display().to_string();
+    let store = ConfigStore::load_in(db.clone(), std::env::vars(), default_cache_dir).await?;
+    opts.owner = (boot.uid, boot.gid);
+    let report = crate::library::rollback_altmount(&db, store.settings(), &opts).await?;
+    db.close().await;
+    // A partial rollback fails the command, so a script sees it; the report still prints.
+    anyhow::ensure!(
+        report.errors == 0,
+        "{report}could not restore {} pointers:\n  {}",
+        report.errors,
+        report.failures.join("\n  ")
+    );
+    Ok(report.to_string())
+}
+
+/// Where the altmount key comes from: `--altmount-key <key>`, `--altmount-key -` (one line of
+/// stdin) or, with neither that nor `--altmount-dir`, `INFINIDYSK_ALTMOUNT_KEY`. The last two
+/// keep it out of the process list and the shell history.
+fn rollback_key_source(
+    flag: Option<String>,
+    has_dir: bool,
+    env: Option<String>,
+    stdin: &mut impl std::io::BufRead,
+) -> anyhow::Result<Option<String>> {
+    let key = match flag.as_deref() {
+        Some("-") => {
+            let mut line = String::new();
+            stdin.read_line(&mut line)?;
+            let line = line.trim();
+            anyhow::ensure!(!line.is_empty(), "--altmount-key - found no key on stdin");
+            Some(line.to_owned())
+        }
+        Some(_) => flag,
+        None if has_dir => None,
+        None => env.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()),
+    };
+    Ok(key)
+}
+
+fn parse_rollback_args(args: &[String]) -> anyhow::Result<crate::library::RollbackOptions> {
+    let mut target: Option<&str> = None;
+    let mut opts = crate::library::RollbackOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--to" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                target = Some(val.as_str());
+            }
+            "--dry-run" => {
+                opts.dry_run = true;
+            }
+            "--altmount-key" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                opts.altmount_key = Some(val.clone());
+            }
+            "--altmount-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                opts.altmount_dir = Some(PathBuf::from(val));
+            }
+            "--seen-as" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                opts.seen_as = Some(PathBuf::from(val));
+            }
+            "--library-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE);
+                };
+                opts.library_dirs.push(PathBuf::from(val));
+            }
+            _ => anyhow::bail!(ROLLBACK_USAGE),
+        }
+        i += 1;
+    }
+    let Some(target) = target else {
+        anyhow::bail!(ROLLBACK_USAGE);
+    };
+    anyhow::ensure!(
+        target.eq_ignore_ascii_case("altmount"),
+        "unknown target {target:?}; the only supported target is altmount"
+    );
+    anyhow::ensure!(
+        !(opts.altmount_key.is_some() && opts.altmount_dir.is_some()),
+        "pass either --altmount-key or --altmount-dir, not both"
+    );
+    anyhow::ensure!(
+        opts.seen_as.is_none() || opts.altmount_dir.is_some(),
+        "--seen-as is only valid with --altmount-dir"
+    );
+    Ok(opts)
+}
+
+#[cfg(test)]
+mod rollback_arg_tests {
+    use super::*;
+
+    #[test]
+    fn the_key_comes_from_the_flag_stdin_or_the_environment() {
+        let key = |flag: Option<&str>, dir: bool, env: Option<&str>, input: &str| {
+            rollback_key_source(
+                flag.map(str::to_owned),
+                dir,
+                env.map(str::to_owned),
+                &mut input.as_bytes(),
+            )
+        };
+        assert_eq!(
+            key(Some("k1"), false, Some("e"), "").unwrap().as_deref(),
+            Some("k1")
+        );
+        assert_eq!(
+            key(Some("-"), false, None, " k2 \nrest")
+                .unwrap()
+                .as_deref(),
+            Some("k2")
+        );
+        assert!(key(Some("-"), false, None, "\n").is_err());
+        assert_eq!(
+            key(None, false, Some(" k3 "), "").unwrap().as_deref(),
+            Some("k3")
+        );
+        // A folder is the other source: the environment does not override it.
+        assert_eq!(key(None, true, Some("e"), "").unwrap(), None);
+        assert_eq!(key(None, false, Some("  "), "").unwrap(), None);
+    }
+
+    #[test]
+    fn parses_rollback_flags_and_rejects_conflicts() {
+        let s = |list: &[&str]| list.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let opts = parse_rollback_args(&s(&[
+            "--to",
+            "altmount",
+            "--dry-run",
+            "--altmount-dir",
+            "/mnt/am",
+            "--seen-as",
+            "/cfg",
+            "--library-dir",
+            "/lib/tv",
+            "--library-dir",
+            "/lib/movies",
+        ]))
+        .unwrap();
+        assert!(opts.dry_run);
+        assert_eq!(opts.altmount_dir.as_deref(), Some(Path::new("/mnt/am")));
+        assert_eq!(opts.seen_as.as_deref(), Some(Path::new("/cfg")));
+        assert_eq!(
+            opts.library_dirs,
+            vec![PathBuf::from("/lib/tv"), PathBuf::from("/lib/movies")]
+        );
+
+        assert!(parse_rollback_args(&s(&[])).is_err());
+        assert!(parse_rollback_args(&s(&["--to", "other"])).is_err());
+        assert!(
+            parse_rollback_args(&s(&[
+                "--to",
+                "altmount",
+                "--altmount-key",
+                "k",
+                "--altmount-dir",
+                "/d",
+            ]))
+            .is_err()
+        );
+        assert!(parse_rollback_args(&s(&["--to", "altmount", "--seen-as", "/cfg"])).is_err());
+    }
+}
+
 /// `import-report --from <source> …`: the survey of another app's install, as text without
 /// secrets or names. `args` follow `--from`.
 pub async fn source_report(
@@ -1602,11 +1838,42 @@ fn stored_altmount_strm(config: Vec<(String, String)>) -> Option<AltmountStrm> {
         .ok()
 }
 
+/// Held while an altmount use counter is flushed and by every reader that judges those uses
+/// (retirement, the library view). A flush takes the hits out of its counter before it
+/// commits them, so without this lock a reader could see them in neither place. Take it
+/// after `db.write_permit()`, never before.
+pub(crate) static ALTMOUNT_USES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The count of uses in `counter`, without the retired bit.
+const fn uses_of(bits: u64) -> u64 {
+    bits & !infinidysk_webdav::ALTMOUNT_RETIRED_BIT
+}
+
+/// Takes the pending uses out of `counter` and leaves the retired bit as it is.
+fn take_uses(counter: &AtomicU64) -> u64 {
+    let mut taken = 0;
+    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+        taken = uses_of(bits);
+        (taken != 0).then_some(bits & infinidysk_webdav::ALTMOUNT_RETIRED_BIT)
+    });
+    taken
+}
+
+/// Puts `n` uses back into `counter` after a failed save, keeping the retired bit and never
+/// letting the count reach it.
+fn restore_uses(counter: &AtomicU64, n: u64) {
+    let retired = infinidysk_webdav::ALTMOUNT_RETIRED_BIT;
+    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+        let count = uses_of(bits).saturating_add(n).min(retired - 1);
+        Some((bits & retired) | count)
+    });
+}
+
 /// Adds the uses in `counter` to the JSON state under `key` in one write transaction and
 /// stamps `last_used_ms`. A key retired in the meantime is not written again, and the uses stay
 /// in `counter` when the database fails. An unreadable row starts over from the default when
-/// `lenient`, and is left alone otherwise.
-async fn save_uses<T>(
+/// `lenient`, and is left alone otherwise. The caller holds `db.write_permit()`.
+async fn flush_uses<T>(
     db: &Db,
     counter: &AtomicU64,
     (key, what, lenient): (&str, &str, bool),
@@ -1614,11 +1881,10 @@ async fn save_uses<T>(
 ) where
     T: Default + Serialize + for<'de> Deserialize<'de>,
 {
-    let n = counter.swap(0, Ordering::Relaxed);
+    let n = take_uses(counter);
     if n == 0 {
         return;
     }
-    let writing = db.write_permit().await;
     let saved = db
         .update_config_entry(key, |current| {
             let mut state = match serde_json::from_str::<T>(current) {
@@ -1634,9 +1900,25 @@ async fn save_uses<T>(
         })
         .await;
     if let Err(error) = saved {
-        counter.fetch_add(n, Ordering::Relaxed);
+        restore_uses(counter, n);
         tracing::warn!(reason = %error, what, "could not save legacy compatibility uses");
     }
+}
+
+/// [`flush_uses`] under a write permit, when `counter` holds any uses.
+async fn save_uses<T>(
+    db: &Db,
+    counter: &AtomicU64,
+    spec: (&str, &str, bool),
+    add: impl FnOnce(&mut T, u64, i64),
+) where
+    T: Default + Serialize + for<'de> Deserialize<'de>,
+{
+    if uses_of(counter.load(Ordering::Acquire)) == 0 {
+        return;
+    }
+    let writing = db.write_permit().await;
+    flush_uses(db, counter, spec, add).await;
     drop(writing);
 }
 
@@ -1656,7 +1938,20 @@ async fn save_legacy_strm(db: &Db, counter: &AtomicU64) {
 
 /// Adds the uses in `counter` to [`ALTMOUNT_PATHS_KEY`].
 async fn save_altmount_paths(db: &Db, counter: &AtomicU64) {
-    save_uses(
+    if uses_of(counter.load(Ordering::Acquire)) == 0 {
+        return;
+    }
+    let writing = db.write_permit().await;
+    let uses = ALTMOUNT_USES.lock().await;
+    flush_altmount_paths(db, counter).await;
+    drop(uses);
+    drop(writing);
+}
+
+/// [`save_altmount_paths`] for a caller that already holds `db.write_permit()` and
+/// [`ALTMOUNT_USES`].
+pub(crate) async fn flush_altmount_paths(db: &Db, counter: &AtomicU64) {
+    flush_uses(
         db,
         counter,
         (ALTMOUNT_PATHS_KEY, "altmount legacy path", false),
@@ -1670,7 +1965,20 @@ async fn save_altmount_paths(db: &Db, counter: &AtomicU64) {
 
 /// Adds the uses in `counter` to [`ALTMOUNT_STRM_KEY`].
 async fn save_altmount_strm(db: &Db, counter: &AtomicU64) {
-    save_uses(
+    if uses_of(counter.load(Ordering::Acquire)) == 0 {
+        return;
+    }
+    let writing = db.write_permit().await;
+    let uses = ALTMOUNT_USES.lock().await;
+    flush_altmount_strm(db, counter).await;
+    drop(uses);
+    drop(writing);
+}
+
+/// [`save_altmount_strm`] for a caller that already holds `db.write_permit()` and
+/// [`ALTMOUNT_USES`].
+pub(crate) async fn flush_altmount_strm(db: &Db, counter: &AtomicU64) {
+    flush_uses(
         db,
         counter,
         (ALTMOUNT_STRM_KEY, "altmount STRM", false),
@@ -1923,7 +2231,7 @@ async fn import_with_progress(
             "settings not carried over ({error}); set them up again"
         ));
     }
-    store.generate_missing_secrets().await?;
+    Box::pin(store.generate_missing_secrets()).await?;
     if let Some((user, hash)) = &cs.admin {
         db.create_admin(user, hash).await?;
     }
@@ -2108,7 +2416,7 @@ async fn import_altmount_with_progress(
              and restart to finish the import"
         );
     }
-    store.generate_missing_secrets().await?;
+    Box::pin(store.generate_missing_secrets()).await?;
 
     let mut text = survey.to_string();
     if !upgrade.notes.is_empty() {
@@ -2127,9 +2435,10 @@ async fn import_altmount_with_progress(
     // These two keys switch the compatibility on: the VFS resolves an altmount symlink path
     // through `legacy_paths`, and `/api/files/stream` serves an altmount STRM URL, each
     // counting its uses.
-    // ponytail: nothing rewrites leftover altmount links to native targets yet (#353);
-    // neither flag retires on its own. A rewrite pass plus a quiet period on the use
-    // counters retires them (`rust/AGENTS.md`, "Old pointer formats retire").
+    // Neither flag stays for good: the library sweep rewrites the leftover links to native
+    // pointers, and a flag retires once a clean sweep and a quiet period on its use counter
+    // show nothing uses it any more (`library/altmount.rs`; `rust/AGENTS.md`, "Old pointer
+    // formats retire").
     if !mount_dir.is_empty() || db.has_legacy_paths().await? {
         set.push((
             ALTMOUNT_PATHS_KEY,

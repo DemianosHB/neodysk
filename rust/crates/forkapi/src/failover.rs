@@ -12,7 +12,9 @@
 //! `stream_direct` registers their content-group link in memory ([`Failover::track`]), and
 //! `grab.stall-failover-*` calls [`Failover::stall`] when the session's read waits past the
 //! stall window. No PAR2 job can run for an adhoc item (no repair owner), so the gate above
-//! always falls through to the swap there.
+//! always falls through to the swap there. The swap of a direct stream is itself direct: it
+//! verifies the next candidate and hands the open reader its file meta from memory, without
+//! a queue or history row (#660). Library streams swap through the queue.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,7 +23,7 @@ use std::time::{Duration, Instant};
 use infinidysk_core::ItemId;
 use infinidysk_db::watchdog::WatchdogOutcome;
 use infinidysk_db::{Db, now_ms, repair::Owner};
-use infinidysk_vfs::{Session, Sessions, Vfs};
+use infinidysk_vfs::{Session, Vfs};
 
 use crate::play::{self, Play};
 
@@ -85,6 +87,13 @@ pub struct DirectLink {
     pub click_id: String,
     pub content_type: String,
     pub requested_title: String,
+    /// The profile token and play token the stream was opened on: a swap re-pins the play
+    /// token to the release the stream reads after it (#656).
+    pub profile_token: String,
+    pub nzb_token: String,
+    /// The stream reads an adhoc release held in memory, so a swap needs no queue import
+    /// (#660). `false` for a library item a swap installed through the queue.
+    pub direct: bool,
 }
 
 struct ItemState {
@@ -147,10 +156,16 @@ impl Failover {
     /// lifetime when entries are never claimed by [`Failover::track`].
     fn prune_closed(&self, items: &mut HashMap<ItemId, ItemState>) {
         let now = now_ms();
+        let is_stale = |state: &ItemState| {
+            now.saturating_sub(state.last_fault_at) >= CLOSED_STATE_RETENTION_MS
+        };
+        // The open sessions are listed only when an entry is old enough to go: most
+        // fault reports find none (#664).
+        if !items.values().any(is_stale) {
+            return;
+        }
         let open: HashSet<ItemId> = self.vfs.sessions().open().iter().map(|s| s.item).collect();
-        items.retain(|id, state| {
-            open.contains(id) || now.saturating_sub(state.last_fault_at) < CLOSED_STATE_RETENTION_MS
-        });
+        items.retain(|id, state| open.contains(id) || !is_stale(state));
     }
 
     pub fn observe(self: &Arc<Self>, item: ItemId, missing: &[usize], corrupt: &[usize]) {
@@ -215,8 +230,7 @@ impl Failover {
     /// costs one atomic read per poll.
     pub fn watch_session(
         self: &Arc<Self>,
-        sessions: Arc<Sessions>,
-        session_id: u64,
+        session: Arc<Session>,
         stream: ItemId,
         window: Duration,
     ) -> tokio::task::JoinHandle<()> {
@@ -224,9 +238,9 @@ impl Failover {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(POLL_INTERVAL).await;
-                let Some(session) = sessions.open().into_iter().find(|s| s.id == session_id) else {
+                if session.closed_at().is_some() {
                     return;
-                };
+                }
                 if session.waiting().is_some_and(|w| w >= window) {
                     this.stall(stream);
                 }
@@ -371,6 +385,7 @@ impl Failover {
             Some((link, root)) => (link, root.unwrap_or(current)),
             None => (None, current),
         };
+        let direct_link = link.clone().filter(|link| link.direct);
         // A direct stream is not in the tree; its play link is tracked in memory. Tree
         // items resolve theirs through the queue job.
         let (content_group_key, file_name, tracked_url, click) = if let Some(link) = link {
@@ -418,17 +433,35 @@ impl Failover {
         // The swap's own work is bounded by the same budget-sleeper wiring as the leader,
         // so its token is always cancelled in the end (#383).
         let ct = play::budget_token(budget);
-        let Some((_nzo, next, next_candidate)) = play::commit_fallback(
-            &self.play,
-            &entry,
-            &current_url,
-            &tried,
-            &settings,
-            deadline,
-            &ct,
-        )
-        .await
-        else {
+        // A direct stream swaps to an adhoc release held in memory: nothing is queued, so
+        // the swap waits for a verification and no import (#660). A library stream
+        // commits the next release to the queue.
+        let direct = direct_link.as_ref();
+        let swapped = if let Some(direct) = direct {
+            play::resolve_fallback(&self.play, &entry, direct, &tried, &settings, deadline, &ct)
+                .await
+                .map(|(resolved, candidate)| {
+                    let id = self.vfs.adhoc_swap_target(
+                        Arc::clone(resolved.meta()),
+                        resolved.name(),
+                        resolved.geometry_key(),
+                    );
+                    (id, candidate, Some(resolved))
+                })
+        } else {
+            play::commit_fallback(
+                &self.play,
+                &entry,
+                &current_url,
+                &tried,
+                &settings,
+                deadline,
+                &ct,
+            )
+            .await
+            .map(|(_nzo, item, candidate)| (item.id, candidate, None))
+        };
+        let Some((next_id, next_candidate, resolved)) = swapped else {
             tracing::warn!(stream = %stream, item = %current, reason = "no fallback candidate could be committed", "mid-stream release failover gave up");
             return;
         };
@@ -443,7 +476,7 @@ impl Failover {
             state.root = Some(root);
             let mut tried = state.tried.clone();
             tried.insert(next_candidate.nzb_url.clone());
-            let next_state = items.entry(next.id).or_insert_with(|| ItemState::new(now));
+            let next_state = items.entry(next_id).or_insert_with(|| ItemState::new(now));
             next_state.tried = tried;
             next_state.root = Some(root);
             next_state.link = Some(DirectLink {
@@ -459,6 +492,13 @@ impl Failover {
                 requested_title: click
                     .as_ref()
                     .map_or_else(String::new, |(_, _, title)| title.clone()),
+                profile_token: direct_link
+                    .as_ref()
+                    .map_or_else(String::new, |link| link.profile_token.clone()),
+                nzb_token: direct_link
+                    .as_ref()
+                    .map_or_else(String::new, |link| link.nzb_token.clone()),
+                direct: resolved.is_some(),
             });
             drop(items);
         }
@@ -468,13 +508,19 @@ impl Failover {
         {
             let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(state) = items.get_mut(&current) {
-                state.swapped_to = Some(next.id);
+                state.swapped_to = Some(next_id);
             }
             drop(items);
         }
         // The open reader subscribed the root's inbox when the stream was opened; every
         // swap of the chain delivers there.
-        if self.vfs.failover_to(root, next.id) {
+        if self.vfs.failover_to(root, next_id) {
+            // The play token now streams the release the reader swapped to, so the next
+            // seek serves what the player reads (#656).
+            if let (Some(direct), Some(resolved)) = (&direct_link, resolved) {
+                let swapped_link = resolved.link().cloned().unwrap_or_else(|| direct.clone());
+                play::follow_swap(&self.play, &swapped_link, resolved);
+            }
             // The swap served this click from another release: the watchdog trail of the
             // click that opened the stream keeps that attempt (#388).
             if let Some((click_id, content_type, requested_title)) = click {
@@ -499,13 +545,14 @@ impl Failover {
                     None,
                 );
             }
-            tracing::info!(stream = %stream, item = %current, next = %next.id, "switched the running stream to another release");
+            tracing::info!(stream = %stream, item = %current, next = %next_id, "switched the running stream to another release");
         } else {
+            self.vfs.drop_adhoc_swap_target(next_id);
             // Nobody is reading the root's inbox: roll the chain back so a later
             // stall of this stream retries the same hop instead of skipping it.
             let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(state) = items.get_mut(&current)
-                && state.swapped_to == Some(next.id)
+                && state.swapped_to == Some(next_id)
             {
                 state.swapped_to = None;
             }

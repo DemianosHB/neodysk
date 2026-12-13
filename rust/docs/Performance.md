@@ -1,6 +1,6 @@
 # Performance figures
 
-This page publishes the measured performance of infinidysk 2.x (this branch) against the
+This page publishes the measured performance of neodysk 2.x (this branch, built on the infinidysk 2.x base) against the
 published 1.x (C#) baselines. It is refreshed once per release; each refresh is a pull
 request whose title lands in the release notes, so every release carries a line pointing
 here.

@@ -686,36 +686,24 @@ struct Redactor {
 
 impl Redactor {
     fn new(settings: &Settings) -> Self {
-        let mut secrets: Vec<String> = [
-            &settings.sab.api_key,
-            &settings.sab.unread_api_key,
-            &settings.auth.api_key,
-            &settings.auth.session_key,
-            &settings.auth.oidc.client_secret,
-            &settings.webdav.password,
-            &settings.webdav.download_key,
-            &settings.rclone_rc.password,
-            &settings.imports.strm_key,
-        ]
-        .into_iter()
-        .chain(settings.providers.iter().map(|p| &p.password))
-        .chain(settings.arr_instances.iter().map(|a| &a.api_key))
-        .map(|s| s.0.clone())
-        .chain(settings.providers.iter().map(|p| p.username.clone()))
-        .chain([settings.rclone_rc.user.clone()])
-        .filter(|s| s.chars().count() >= 4)
-        .flat_map(|s| {
-            // As it appears inside JSON strings too.
-            let escaped = serde_json::to_string(&s).unwrap_or_default();
-            let escaped = escaped
-                .strip_prefix('"')
-                .and_then(|e| e.strip_suffix('"'))
-                .unwrap_or_default()
-                .to_owned();
-            [s, escaped]
-        })
-        .filter(|s| !s.is_empty())
-        .collect();
+        let mut secrets: Vec<String> = settings
+            .secrets()
+            .into_iter()
+            .chain(settings.providers.iter().map(|p| p.username.clone()))
+            .chain([settings.rclone_rc.user.clone()])
+            .filter(|s| s.chars().count() >= 4)
+            .flat_map(|s| {
+                // As it appears inside JSON strings too.
+                let escaped = serde_json::to_string(&s).unwrap_or_default();
+                let escaped = escaped
+                    .strip_prefix('"')
+                    .and_then(|e| e.strip_suffix('"'))
+                    .unwrap_or_default()
+                    .to_owned();
+                [s, escaped]
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
         secrets.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         secrets.dedup();
         Self {
@@ -816,6 +804,115 @@ mod tests {
     use super::*;
     use crate::config::{MASK, Provider, RcloneRc, Secret};
     use std::io::Cursor;
+
+    /// Every `Secret` field of the settings, set to a marker that appears in nothing else.
+    fn seeded_settings() -> (Settings, Vec<String>) {
+        use crate::config::{ArrInstance, Webhook};
+        let mut next = 0;
+        let mut seed = || {
+            next += 1;
+            Secret(format!("SEEDMARK-{next:02}-q7Zk4mW9"))
+        };
+        let mut s = Settings::default();
+        s.sab.api_key = seed();
+        s.sab.unread_api_key = seed();
+        s.auth.api_key = seed();
+        s.auth.session_key = seed();
+        s.auth.oidc.client_secret = seed();
+        s.webdav.password = seed();
+        s.webdav.read_only_password = seed();
+        s.webdav.hash_key = seed();
+        s.webdav.download_key = seed();
+        s.rclone_rc.password = seed();
+        s.imports.strm_key = seed();
+        s.prowlarr.api_key = seed();
+        s.providers.push(Provider {
+            password: seed(),
+            ..Provider::default()
+        });
+        s.arr_instances.push(ArrInstance {
+            id: uuid::Uuid::now_v7(),
+            name: "tv".to_owned(),
+            profile: crate::config::ArrProfile::Sonarr,
+            url: "http://sonarr:8989".to_owned(),
+            api_key: seed(),
+            enabled: true,
+        });
+        s.notifications.webhooks.push(Webhook {
+            secret: Some(seed()),
+            ..Webhook::default()
+        });
+        (
+            s,
+            (1..=next)
+                .map(|n| format!("SEEDMARK-{n:02}-q7Zk4mW9"))
+                .collect(),
+        )
+    }
+
+    /// The pack and its logs hold no value of any `Secret` field, wherever it shows up:
+    /// in the settings copy, in a log message or in a JSON body.
+    #[test]
+    fn the_pack_and_logs_hold_no_secret_field_value() {
+        let (settings, seeds) = seeded_settings();
+        // A new `Secret` field has to be seeded above, or this guard fails.
+        let declared = include_str!("../../../config/src/lib.rs")
+            .lines()
+            .map(str::trim)
+            .filter(|l| {
+                l.starts_with("pub ")
+                    && (l.ends_with(": Secret,") || l.ends_with(": Option<Secret>,"))
+            })
+            .count();
+        assert_eq!(
+            declared,
+            seeds.len(),
+            "a Secret field was added or removed: seed it in seeded_settings()"
+        );
+
+        let all = seeds.join(" ");
+        let entry = |message: String| logs::Entry {
+            time: 1,
+            level: Level::Warn,
+            target: "infinidysk::admin".to_owned(),
+            message,
+            fields: format!("value={all}"),
+            task: None,
+            run: None,
+        };
+        let mut pack = Pack::default();
+        pack.json("settings.json", Ok(masked_copy(&settings)));
+        pack.add(
+            "logs/recent.jsonl",
+            lines(&[entry(format!("saved {all}")), entry(format!("\"{all}\""))]),
+        );
+        pack.json(
+            "status/other.json",
+            Ok(json!({ "note": all, "list": seeds })),
+        );
+        pack.add("status/plain.txt", format!("secrets: {all}"));
+        let mut buf = Vec::new();
+        write(
+            &mut buf,
+            pack,
+            Redactor::new(&settings),
+            false,
+            Stamp::of(0, 0),
+        )
+        .expect("an in-memory ZIP cannot fail to write");
+        let mut zip = zip::ZipArchive::new(Cursor::new(buf)).expect("the ZIP was just written");
+        for index in 0..zip.len() {
+            let mut file = zip.by_index(index).expect("the entry exists");
+            let mut body = String::new();
+            std::io::Read::read_to_string(&mut file, &mut body).expect("the entry is UTF-8");
+            for seed in &seeds {
+                assert!(
+                    !body.contains(seed.as_str()),
+                    "{seed} leaked into entry {index}: {body}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn redacts_secrets_credentials_and_public_addresses() {

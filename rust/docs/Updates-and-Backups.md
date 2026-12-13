@@ -8,6 +8,10 @@ Everything neodysk stores lives in the **config directory** (`/config` in the co
 
 You can also let neodysk back itself up: scheduled backups are configured under Settings → System → Maintenance and cover the database (SQLite file copy or `pg_dump` for PostgreSQL, each paired with the `repairs/` folder). Restores run from the UI and verify the backup before touching the current data. See [Configuration](Configuration) → Database.
 
+## What a backup contains
+
+A backup holds your settings as neodysk stores them, so **treat every backup and every copy of `/config` as a secret**. It contains your Usenet provider logins, the Arr and Prowlarr API keys, the SAB and admin API keys, the single sign-on client secret and notification webhook secrets, all in a form that can be read back. These values have to be usable by neodysk, so they cannot be hashed. The two WebDAV passwords are the exception: they are stored as a keyed hash (HMAC-SHA-256), so a backup does not reveal them. Keep backups on storage only you can read, and do not post them in issues. A [support pack](Troubleshooting) never contains these values.
+
 ## Updating the container
 
 1. Back up `/config` (copy it, or use a built-in backup).
@@ -20,12 +24,28 @@ Your library, history and settings carry over automatically — the config direc
 
 ## Choosing a version
 
-- `latest` — the newest published stable `v2*` release. Recommended for most users.
-- `v2.x.y` — a specific version, useful to pin or to roll back.
+- `latest` — the newest published `v2*` tag. Every release moves it, **pre-releases included**, so it can point at a beta for a while.
+- `v2.x.y` — recommended when you want stable releases only: pin the version and move it yourself after reading the release notes.
+- Any older `v2.x.y` also works to roll back (see below).
 - `v2.x.y-beta.N` — pre-releases with newer features; expect rough edges.
 - `rust-dev` — development builds straight from the `rust` branch; for testing only.
 
+**Going back to an older version:** versions before this change read a stored WebDAV password hash as the password text, so WebDAV logins fail until you enter the passwords again in Settings → Platform → WebDAV. Nothing else is affected.
+
 See [What's new](Whats-New) for the plain-language highlights of each release.
+
+## Manual PostgreSQL backups
+
+With PostgreSQL, copying `/config` does not copy the database. When the built-in PostgreSQL backup is off (`maintenance.backup.postgres = off`, for example because your own image has no `pg_dump`), back up both halves yourself, and keep them together:
+
+```sh
+# 1. The database (custom format; the same database neodysk connects to)
+pg_dump --format=custom --file=neodysk.dump "postgres://<user>@<host>:5432/<database>"
+# 2. The repair data that belongs to it
+cp -a ./config/repairs ./neodysk.repairs
+```
+
+To restore, stop neodysk, load the dump into an empty database with `pg_restore --clean --if-exists --dbname="postgres://…" neodysk.dump`, put the matching `repairs/` folder back into `/config`, and start neodysk again. A dump restored without its `repairs/` folder is safe: the files whose repair bytes are missing go back to health checks.
 
 ## Restoring
 

@@ -65,6 +65,7 @@ async fn boot(root: &Path, port: u16) -> (SocketAddr, CancellationToken, Server)
         config_dir: root.join("config"),
         ffprobe: "ffprobe".to_owned(),
         api_docs: false,
+        arr_timing: infinidysk::arr::Timing::default(),
     };
     let providers = json!([{
         "name": "Local",

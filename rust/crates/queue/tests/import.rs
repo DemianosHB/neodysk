@@ -4253,6 +4253,17 @@ async fn a_zip_release_imports_with_stored_and_deflate_members_streamable() {
     assert_eq!(stored_member.size(), stored.len() as u64);
 }
 
+/// A real LZMA2 stream of `plain`.
+fn lzma2_compress(plain: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut writer =
+        lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(1));
+    writer
+        .write_all(plain)
+        .expect("writing into a Vec cannot fail");
+    writer.finish().expect("finishing into a Vec cannot fail")
+}
+
 /// A single-file 7z archive with one LZMA2 folder (one coder, one packed stream,
 /// one substream) holding `plain` lzma2-compressed.
 fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
@@ -4261,8 +4272,7 @@ fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
         out.push((0xFF00u16 >> extra).to_le_bytes()[0] | v.to_le_bytes()[extra]);
         out.extend_from_slice(&v.to_le_bytes()[..extra]);
     }
-    let mut packed = Vec::new();
-    lzma_rs::lzma2_compress(&mut &plain[..], &mut packed).unwrap();
+    let packed = lzma2_compress(plain);
     // One pack stream, one LZMA2 folder (coder id 0x21 with a one-byte dict-size
     // attribute), one substream the size of `plain`.
     let mut h = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
@@ -4298,8 +4308,7 @@ fn sevenzip_lzma2(name: &str, plain: &[u8]) -> Vec<u8> {
 async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
     let video = mkv(200_000, 7);
     let archive = sevenzip_lzma2("Release.Name.mkv", &video);
-    let mut packed = Vec::new();
-    lzma_rs::lzma2_compress(&mut &video[..], &mut packed).unwrap();
+    let packed = lzma2_compress(&video);
     let articles = post("z", "release.7z", &archive, 16 << 10);
     let xml = nzb(&[("release.7z", &articles, archive.len(), 16 << 10)]);
     let (server, queue) = setup(articles).await;
@@ -4324,7 +4333,8 @@ async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
     else {
         panic!("lzma2 member imports as an archive member");
     };
-    assert_eq!(member.codec, infinidysk_core::Codec::Lzma2);
+    // The coder's dictionary-size byte (0x14, 4 MiB) is kept for the decoder's window.
+    assert_eq!(member.codec, infinidysk_core::Codec::Lzma2Dict(0x14));
     assert_eq!(member.plain, video.len() as u64);
     let covered: u64 = member.parts.iter().map(|p| p.data.len()).sum();
     assert_eq!(
@@ -4342,6 +4352,66 @@ async fn a_7z_release_imports_with_an_lzma2_member_streamable() {
         })
         .collect();
     assert_eq!(mapped, packed, "member parts hold the lzma2 payload");
+}
+
+/// A 7z release with a multi-MiB LZMA2 member plays end to end: the posted articles are
+/// imported, the member is opened through the VFS like a player would and read back
+/// sequentially, backward (decoded again from the member's start), forward and at
+/// scattered offsets, each byte-for-byte against the plain video.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_7z_lzma2_member_plays_through_the_vfs_with_seeks() {
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+    // Noise followed by a repeat of its head: the stream mixes literals and matches.
+    let mut video = noisy_mkv(41, 3 << 20);
+    let head = video[4..200_000].to_vec();
+    video.extend_from_slice(&head);
+    let archive = sevenzip_lzma2("Release.Name.mkv", &video);
+    let articles = post("p", "release.7z", &archive, 16 << 10);
+    let xml = nzb(&[("release.7z", &articles, archive.len(), 16 << 10)]);
+    let (server, queue) = setup(articles).await;
+    let db = queue.db().clone();
+    let history = run(&queue, &db, &xml).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    let paths = published(&db).await;
+    let Some((path, size)) = paths
+        .iter()
+        .find(|(p, _)| p.to_ascii_lowercase().ends_with(".mkv"))
+    else {
+        panic!("video member published: {paths:?}");
+    };
+    assert_eq!(*size, video.len() as u64);
+    let vfs = vfs_on(&server, &db);
+    let full = format!("/content/tv/job/{path}");
+    let (size, mut reader) = open(&vfs, &full).await;
+    assert_eq!(size, video.len() as u64);
+
+    let mut all = Vec::new();
+    reader.read_to_end(&mut all).await.unwrap();
+    assert!(all == video, "the whole video reads back");
+
+    // Backward to the start, then forward past a decode window, then back again.
+    for at in [0usize, 1_234_567, 17, video.len() - 1_000, 500_000, 3 << 20] {
+        reader
+            .seek(std::io::SeekFrom::Start(at as u64))
+            .await
+            .unwrap();
+        let mut buf = vec![0; 4096.min(video.len() - at)];
+        reader.read_exact(&mut buf).await.unwrap();
+        assert!(buf == video[at..at + buf.len()], "read at {at}");
+    }
+    // A read that ends exactly at the member's end, and nothing past it.
+    reader.seek(std::io::SeekFrom::End(-10)).await.unwrap();
+    let mut tail = Vec::new();
+    reader.read_to_end(&mut tail).await.unwrap();
+    assert!(
+        tail == video[video.len() - 10..],
+        "the last bytes read back"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

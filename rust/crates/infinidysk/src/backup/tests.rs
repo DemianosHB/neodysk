@@ -483,27 +483,49 @@ fn crash_child(scenario: fn(&Paths, &mut Steps)) -> bool {
 }
 
 /// Crashes a child after each step in turn, on a fresh fixture, then runs `next_boot`.
+///
+/// The children of a batch of steps run side by side (each on its own fixture, so none sees
+/// another); the checks then run in step order. The first step whose child finishes ends
+/// the loop, as every later one would finish too. No step is skipped.
 fn crash_every_step(test: &str, fixture: fn(&Paths), next_boot: fn(&Paths)) {
     use std::os::unix::process::ExitStatusExt as _;
-    for n in 0.. {
-        let dir = scratch();
-        let p = paths(&dir);
-        fixture(&p);
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("backup::tests::{test}"), "--nocapture"])
-            .env(CRASH, format!("{n}:{}", dir.display()))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        let finished = status.success();
-        assert!(finished || status.signal() == Some(6), "step {n}: {status}");
-        next_boot(&p);
-        fs::remove_dir_all(dir).unwrap();
-        if finished {
-            assert!(n > 0);
+    let batch = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 8));
+    let mut first = 0;
+    loop {
+        let mut running = Vec::new();
+        for n in first..first + batch {
+            let dir = scratch();
+            fixture(&paths(&dir));
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("backup::tests::{test}"), "--nocapture"])
+                .env(CRASH, format!("{n}:{}", dir.display()))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            running.push((n, dir, child));
+        }
+        let mut done = false;
+        for (n, dir, mut child) in running {
+            let status = child.wait().unwrap();
+            if done {
+                // A step past the end: its child ran to completion, with nothing to check.
+                fs::remove_dir_all(dir).unwrap();
+                continue;
+            }
+            let finished = status.success();
+            assert!(finished || status.signal() == Some(6), "step {n}: {status}");
+            next_boot(&paths(&dir));
+            fs::remove_dir_all(dir).unwrap();
+            if finished {
+                assert!(n > 0);
+                done = true;
+            }
+        }
+        if done {
             break;
         }
+        first += batch;
     }
 }
 

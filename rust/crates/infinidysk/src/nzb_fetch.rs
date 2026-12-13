@@ -125,8 +125,10 @@ impl NzbFetchCoalescer {
                             *task_shared.result.lock().expect("lock") = InFlightResult::Done(None);
                         }
                     }
-                    task_shared.done.notify_waiters();
+                    // Leave the map first, so a late caller starts (or reads the cache)
+                    // instead of joining a fetch that has already finished.
                     this.in_flight.lock().expect("lock").remove(&task_key);
+                    task_shared.done.notify_waiters();
                 });
                 shared
             }))
@@ -135,6 +137,11 @@ impl NzbFetchCoalescer {
             () = ct.cancelled() => Err(FetchError::Cancelled),
             waited = async {
                 loop {
+                    // Register for the wake-up before the result is read: a
+                    // `notify_waiters` between the read and the await would be lost.
+                    let notified = shared.done.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
                     let done = {
                         let result = shared.result.lock().expect("lock");
                         match &*result {
@@ -145,7 +152,7 @@ impl NzbFetchCoalescer {
                     if let Some(r) = done {
                         return Ok(r);
                     }
-                    shared.done.notified().await;
+                    notified.await;
                 }
             } => waited,
         }
@@ -283,6 +290,48 @@ mod tests {
             .expect("body");
         assert_eq!(again.as_ref(), &[1u8, 2, 3]);
         assert_eq!(*calls.lock().expect("lock"), 1);
+    }
+
+    /// Callers that join while the fetch finishes must all get its body: a wake-up between a
+    /// caller's check of the result and its wait must not be lost (#659).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn callers_joining_as_the_fetch_finishes_all_get_the_body() {
+        for round in 0..100 {
+            let coalescer = Arc::new(NzbFetchCoalescer::new());
+            let key = FetchKey {
+                url: format!("http://indexer/race-{round}"),
+                proxy_url: String::new(),
+                skip_tls_verification: false,
+            };
+            let ct = CancellationToken::new();
+            let barrier = Arc::new(tokio::sync::Barrier::new(8));
+            let mut callers = Vec::new();
+            for _ in 0..8 {
+                let (coalescer, key, ct, barrier) = (
+                    Arc::clone(&coalescer),
+                    key.clone(),
+                    ct.clone(),
+                    Arc::clone(&barrier),
+                );
+                callers.push(tokio::spawn(async move {
+                    barrier.wait().await;
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        coalescer.get_or_fetch(key, &ct, |_| async { Ok(Some(vec![7u8])) }),
+                    )
+                    .await
+                }));
+            }
+            for caller in callers {
+                let body = caller
+                    .await
+                    .expect("join")
+                    .expect("a caller must not wait for a fetch that already finished")
+                    .expect("ok")
+                    .expect("body");
+                assert_eq!(body.as_ref(), &[7u8], "round {round}");
+            }
+        }
     }
 
     #[tokio::test]

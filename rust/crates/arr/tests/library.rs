@@ -1,4 +1,5 @@
 //! Searching a library file's media again without dropping the Arr's record of it.
+#![allow(clippy::disallowed_methods)] // Tests talk to loopback servers directly (#630).
 #![allow(clippy::unwrap_used)] // Test helpers outside `#[test]` fns; panics are the assertions.
 
 use std::sync::{Arc, Mutex};

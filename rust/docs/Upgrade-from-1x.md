@@ -79,10 +79,46 @@ restored copy. While they are present:
   `401` otherwise.
 
 Both forms count their uses and the time of the last one, saved at shutdown. New links are
-always written in this server's own form; nothing rewrites the old ones yet, so the two
-switches do not retire on their own. Re-create leftover links from the imported files to stop
-using them. Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
+always written in this server's own form. A background sweep over your library folders
+rewrites the old ones: symlinks into altmount's old mount path become links into this
+server's mount, and altmount STRM files become this server's STRM URLs (with a fresh
+modification time, so media servers read them again). Only files that match exactly one
+imported file are touched; foreign STRM files, files with another key and ambiguous paths
+stay as they are, and nothing outside the library folders is followed. The sweep waits while
+the mount or a library folder is not available. Each switch retires itself once a sweep found
+nothing left to rewrite and its route saw no use for 7 days; a retired route answers `404`.
+When both are retired the recorded paths are removed. The sweep runs again after a restart
+before anything retires. A pointer the sweep cannot rewrite (an ambiguous STRM file, a file whose
+imported item is gone, a destination that is not ready) keeps its switch from retiring; the log
+names how many were left, and you can retire the switch yourself once you know nothing needs it.
+The library page shows each switch with its uses, the number of
+rewritten links and the day it stops, with a button to stop accepting it at once
+(`/api/v1/library/altmount/paths/stop` and `/api/v1/library/altmount/strm/stop` in the API).
+Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
 variable is only logged.
+
+To go back to altmount after the sweep rewrote your links, stop infinidysk and run:
+
+```
+infinidysk import-rollback --to altmount [--dry-run] \
+  [--altmount-key <api key|-> | --altmount-dir <altmount config folder> [--seen-as /config]] \
+  [--library-dir <folder>]...
+```
+
+It rebuilds altmount's symlinks and STRM files from the recorded `legacy_paths`, in your
+library folders (or the `--library-dir` ones) and in the completed STRM directory. Links
+that altmount never knew are left alone. STRM files need altmount's API key (or the folder
+of its stopped install, which holds the admin keys) so the URL carries a `download_key` that
+matches the recorded ones; a key that does not match stops the run before anything changes.
+A key on the command line shows in the process list and shell history: pass `--altmount-key -` and
+type it on stdin, or set `INFINIDYSK_ALTMOUNT_KEY`.
+`--dry-run` counts what would change and needs no stopped server. It is only possible while
+the recorded paths exist, that is until both switches have retired; restored STRM files
+overwrite later edits. A pointer that could not be restored fails the command and is listed.
+The run is not atomic: a failure part-way leaves a mix of both forms, so run `--dry-run` first and
+rerun after fixing the listed paths. The recorded paths and both switches stay as they were, so
+starting infinidysk again lets its sweep rewrite the restored pointers once more; keep it stopped
+while you move back to altmount, or finish the move first.
 
 An interrupted import resumes: start again with the same variable and the same altmount folder
 (moved or remounted is fine; another installation is refused). Files already written are

@@ -22,7 +22,7 @@ infinidysk-testkit.workspace = true
 infinidysk-vfs.workspace = true
 simd-yenc.workspace = true
 flate2.workspace = true
-lzma-rs.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 unrar-rs.workspace = true
 nix = { workspace = true, features = ["resource"] }
 serde_json.workspace = true

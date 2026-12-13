@@ -13,6 +13,7 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 infinidysk-archive = { path = "../crates/archive" }
 infinidysk-indexer = { path = "../crates/indexer" }
+infinidysk-nntp = { path = "../crates/nntp" }
 infinidysk-par2 = { path = "../crates/par2" }
 infinidysk-queue = { path = "../crates/queue" }
 md-5 = "0.11.0"
@@ -45,6 +46,10 @@ path = "fuzz_targets/indexer_xml.rs"
 [[bin]]
 name = "yenc_decode"
 path = "fuzz_targets/yenc_decode.rs"
+
+[[bin]]
+name = "nntp_body"
+path = "fuzz_targets/nntp_body.rs"
 
 [[bin]]
 name = "archive_sniff"

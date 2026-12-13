@@ -584,7 +584,7 @@ pub enum PostgresBackupMode {
     /// copy of the `repairs/` folder as a matched pair.
     #[default]
     PgDump,
-    /// Off: the README's manual `pg_dump` instructions apply.
+    /// Off: the manual `pg_dump` steps in the wiki's Updates and backups page apply.
     Off,
 }
 
@@ -1286,6 +1286,8 @@ pub struct WebDav {
     /// stream but never `PUT`/`DELETE`. Empty user turns it off.
     pub read_only_user: String,
     pub read_only_password: Secret,
+    /// Key of the HMAC the two passwords are stored as; made on first start.
+    pub hash_key: Secret,
     /// `downloadKey` that `/view` links must carry.
     pub download_key: Secret,
     /// Seconds an HTTP response (`WebDAV`, `/view`, play streams) may go unconsumed
@@ -1303,6 +1305,7 @@ impl Default for WebDav {
             password: Secret::default(),
             read_only_user: String::new(),
             read_only_password: Secret::default(),
+            hash_key: Secret::default(),
             download_key: Secret::default(),
             idle_timeout_seconds: 300,
         }
@@ -1822,9 +1825,11 @@ impl Settings {
         out.auth.oidc.client_secret = out.auth.oidc.client_secret.masked();
         out.webdav.password = out.webdav.password.masked();
         out.webdav.read_only_password = out.webdav.read_only_password.masked();
+        out.webdav.hash_key = out.webdav.hash_key.masked();
         out.webdav.download_key = out.webdav.download_key.masked();
         out.rclone_rc.password = out.rclone_rc.password.masked();
         out.imports.strm_key = out.imports.strm_key.masked();
+        out.prowlarr.api_key = out.prowlarr.api_key.masked();
         for p in &mut out.providers {
             p.password = p.password.masked();
         }
@@ -1837,6 +1842,74 @@ impl Settings {
             }
         }
         out
+    }
+
+    /// Every secret value in these settings, found by what [`Self::masked`] hides, so a
+    /// field cannot be masked in the API and still missed by the support pack's redaction.
+    #[must_use]
+    pub fn secrets(&self) -> Vec<String> {
+        fn walk(plain: &Value, masked: &Value, out: &mut Vec<String>) {
+            match (plain, masked) {
+                (Value::Object(a), Value::Object(b)) => {
+                    for (key, a) in a {
+                        if let Some(b) = b.get(key) {
+                            walk(a, b, out);
+                        }
+                    }
+                }
+                (Value::Array(a), Value::Array(b)) => {
+                    for (a, b) in a.iter().zip(b) {
+                        walk(a, b, out);
+                    }
+                }
+                (Value::String(a), Value::String(b)) if a != b && b == MASK => {
+                    out.push(a.clone());
+                }
+                _ => {}
+            }
+        }
+        let (Ok(plain), Ok(masked)) = (
+            serde_json::to_value(self),
+            serde_json::to_value(self.masked()),
+        ) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        walk(&plain, &masked, &mut out);
+        out
+    }
+
+    /// Replaces the plain `WebDAV` passwords with their HMAC under the install key, which
+    /// is made first when missing. `keep_plain` names the passwords an env variable sets:
+    /// those stay as given, because the env is where they live. Returns whether it changed
+    /// anything.
+    fn hash_webdav_passwords(&mut self, keep_plain: [bool; 2]) -> bool {
+        let dav = &mut self.webdav;
+        let plain = |secret: &Secret, keep: bool| {
+            !keep
+                && !secret.0.is_empty()
+                && secret.0 != MASK
+                && !infinidysk_webdav::is_hashed(&secret.0)
+        };
+        let todo = [
+            plain(&dav.password, keep_plain[0]),
+            plain(&dav.read_only_password, keep_plain[1]),
+        ];
+        if !todo.contains(&true) {
+            return false;
+        }
+        if dav.hash_key.0.is_empty() {
+            dav.hash_key.0 = Uuid::new_v4().simple().to_string();
+        }
+        for (secret, todo) in [&mut dav.password, &mut dav.read_only_password]
+            .into_iter()
+            .zip(todo)
+        {
+            if todo {
+                secret.0 = infinidysk_webdav::hash_password(&dav.hash_key.0, &secret.0);
+            }
+        }
+        true
     }
 
     /// Replaces [`MASK`] placeholders with the secrets in `current`.
@@ -1853,11 +1926,16 @@ impl Settings {
         self.webdav
             .read_only_password
             .restore(&current.webdav.read_only_password);
+        // The key belongs to the server: another value would invalidate every stored hash.
+        if !current.webdav.hash_key.0.is_empty() {
+            self.webdav.hash_key.clone_from(&current.webdav.hash_key);
+        }
         self.webdav
             .download_key
             .restore(&current.webdav.download_key);
         self.rclone_rc.password.restore(&current.rclone_rc.password);
         self.imports.strm_key.restore(&current.imports.strm_key);
+        self.prowlarr.api_key.restore(&current.prowlarr.api_key);
         for p in &mut self.providers {
             if let Some(c) = current.providers.iter().find(|c| c.id == p.id) {
                 p.password.restore(&c.password);
@@ -2605,6 +2683,7 @@ impl ConfigStore {
             &mut next.auth.api_key,
             &mut next.auth.session_key,
             &mut next.webdav.password,
+            &mut next.webdav.hash_key,
             &mut next.webdav.download_key,
             &mut next.imports.strm_key,
         ] {
@@ -2613,6 +2692,10 @@ impl ConfigStore {
                 changed = true;
             }
         }
+        // Passwords stored plain by an older version are hashed now.
+        changed |= next.hash_webdav_passwords(self.webdav_env());
+        self.hash_stored_env_passwords(&next.webdav.hash_key.0)
+            .await?;
         if changed {
             // An unchanged RC password is not entered, so it binds no env URL.
             if !next.rclone_rc.password.0.is_empty() {
@@ -2630,6 +2713,50 @@ impl ConfigStore {
 
     fn env_sets(&self, path: [&str; 2]) -> bool {
         env_sets(&self.env, path)
+    }
+
+    /// Hashes a plain password that an older version saved for a path an env variable now
+    /// overrides: it is unused while the variable is set, but it would sit in the database
+    /// and come back into use when the variable goes. Returns whether it wrote anything.
+    async fn hash_stored_env_passwords(&mut self, key: &str) -> Result<bool, Error> {
+        let Some(Value::Object(section)) = self.stored.get("webdav") else {
+            return Ok(false);
+        };
+        let mut section = section.clone();
+        let mut changed = false;
+        for (field, env) in ["password", "read_only_password"]
+            .into_iter()
+            .zip(self.webdav_env())
+        {
+            let plain = section
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|v| env && !v.is_empty() && *v != MASK && !infinidysk_webdav::is_hashed(v));
+            if let Some(plain) = plain {
+                let hashed = infinidysk_webdav::hash_password(key, plain);
+                section.insert(field.to_owned(), Value::String(hashed));
+                changed = true;
+            }
+        }
+        // Without an own stored key the hashes could not be checked again after a restart.
+        if !changed || key.is_empty() || self.env_sets(["webdav", "hash_key"]) {
+            return Ok(false);
+        }
+        section.insert("hash_key".to_owned(), Value::String(key.to_owned()));
+        let value = Value::Object(section);
+        self.db
+            .write_config(&[("webdav", value.to_string().as_str())], &[])
+            .await?;
+        self.stored.insert("webdav".to_owned(), value);
+        Ok(true)
+    }
+
+    /// Whether env variables set the `WebDAV` password and the read-only one.
+    fn webdav_env(&self) -> [bool; 2] {
+        [
+            self.env_sets(["webdav", "password"]),
+            self.env_sets(["webdav", "read_only_password"]),
+        ]
     }
 
     /// Whether an `INFINIDYSK__` variable pins this settings path (v1 `IsEnvironmentManaged`).
@@ -2713,6 +2840,7 @@ impl ConfigStore {
             });
         }
         new.restore_secrets(&self.settings);
+        new.hash_webdav_passwords(self.webdav_env());
         new.validate_in(&self.default_cache_dir)?;
         let mut tree = serde_json::to_value(&new)?;
         let current = serde_json::to_value(&self.settings)?;

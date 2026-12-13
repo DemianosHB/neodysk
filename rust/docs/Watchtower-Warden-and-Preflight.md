@@ -30,7 +30,7 @@ Admin routes (API-key gated, see [API reference](API-Reference)): `GET /api/get-
 
 ## Preflight — background verification
 
-After a profile search, Preflight verifies the top candidates in the background: it fetches the NZB and probes sample segments on your Usenet providers (STAT/BODY), so the play path can skip dead releases. Each candidate gets a verdict — *available*, *dead* or *timeout* — and dead candidates feed Warden's fingerprints. The `Ready`/`Verified` markers on streams and search results come from Preflight's cache (see [Stremio addons](Stremio‐Addons)).
+After a profile search, Preflight verifies the top candidates in the background: it fetches the NZB and probes sample segments on your Usenet providers (STAT/BODY), so the play path can skip dead releases. Each candidate gets a verdict — *available*, *dead* or *timeout* — and dead candidates feed Warden's fingerprints. The `Ready`/`Verified` markers on streams and search results come from Preflight's cache (see [Stremio addons](Stremio-Addons)).
 
 Preflight is **off by default**. Settings under **Settings → Extras → Preflight**:
 
@@ -49,7 +49,7 @@ Manage it on the **Warden** page and under **Settings → Extras → Warden**. T
 
 ## Watchdog — the play log
 
-Every play click lands in the **Watchdog** log with its own click id and outcome — the server-side counterpart of a player's diagnostics. The **Watchdog** page lists recent attempts and can clear the log; live and recent streaming sessions are on **System → Sessions** (see [Stremio addons](Stremio‐Addons)).
+Every play click lands in the **Watchdog** log with its own click id and outcome — the server-side counterpart of a player's diagnostics. The **Watchdog** page lists recent attempts and can clear the log; live and recent streaming sessions are on **System → Sessions** (see [Stremio addons](Stremio-Addons)).
 
 ## How they work together
 

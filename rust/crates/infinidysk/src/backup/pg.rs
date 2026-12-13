@@ -33,7 +33,7 @@ use crate::maintenance::Stop;
 pub(super) const PG_DUMP: &str = "pg_dump";
 pub(super) const PSQL: &str = "psql";
 /// Shown when the image has no `pg_dump`; the next step is in the text.
-pub const MISSING_PG_DUMP: &str = "pg_dump is not on PATH in this image. The official image ships postgresql-client; install it, or set maintenance.backup.postgres to off and follow the README's manual pg_dump steps.";
+pub const MISSING_PG_DUMP: &str = "pg_dump is not on PATH in this image. The official image ships postgresql-client; install it, or set maintenance.backup.postgres to off and follow the manual pg_dump steps in the wiki's Updates and backups page.";
 pub const MISSING_PSQL: &str = "psql is not on PATH in this image. The official image ships postgresql-client; install it to restore a backup. Nothing was changed.";
 const DUMP_INCOMPLETE: &str =
     "The dump has no completion footer; it is cut off or not a pg_dump file.";
@@ -1085,6 +1085,7 @@ mod tests {
             config_dir: dir.clone(),
             ffprobe: "ffprobe".to_owned(),
             api_docs: false,
+            arr_timing: crate::arr::Timing::default(),
         };
         let result = futures_executor_block_on(apply_pending(&boot));
         match result {

@@ -8,7 +8,7 @@ Open your media server (Plex, Jellyfin, Emby, Kodi) as usual and play the item. 
 
 ## Request new content
 
-In Sonarr/Radarr (or another Arr app), search and request as usual. neodysk picks up the release, and a symlink or STRM file appears in your library folder within moments — see [Connect Arr apps](Connect‐Arr‐Apps). The Queue page in neodysk shows progress; the Overview page shows what is being read right now.
+In Sonarr/Radarr (or another Arr app), search and request as usual. neodysk picks up the release, and a symlink or STRM file appears in your library folder within moments — see [Connect Arr apps](Connect-Arr-Apps). The Queue page in neodysk shows progress; the Overview page shows what is being read right now.
 
 ## Search and grab manually
 
@@ -18,7 +18,7 @@ You can also add NZB files by hand: drop them on the **Queue** page. An upload c
 
 ## Play directly in Stremio-based apps
 
-If you connected a Stremio addon (Nuvio, Streamio, AiOstreams), search inside the player app and press play — neodysk streams the chosen release straight from Usenet. See [Stremio addons](Stremio‐Addons).
+If you connected a Stremio addon (Nuvio, Streamio, AiOstreams), search inside the player app and press play — neodysk streams the chosen release straight from Usenet. See [Stremio addons](Stremio-Addons).
 
 ## Keep a file on disk
 

@@ -186,6 +186,7 @@ pub struct Admin {
         export_trace,
         metrics::get_overview,
         metrics::get_file_reads,
+        metrics::get_plays,
         metrics::get_live,
         metrics::get_prometheus,
         auth::status,
@@ -212,6 +213,8 @@ pub struct Admin {
         library::post_library_check,
         library::post_library_revoke_keys,
         library::post_library_legacy_stop,
+        library::post_library_altmount_paths_stop,
+        library::post_library_altmount_strm_stop,
         maintenance::get_maintenance,
         maintenance::post_run,
         maintenance::post_cancel,
@@ -324,6 +327,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             post(preview::post_nzb_preview).layer(DefaultBodyLimit::max(sab::MAX_NZB)),
         )
         .route("/api/v1/history", get(get_history))
+        .route("/api/v1/history/plays", get(metrics::get_plays))
         .route("/api/v1/history/{id}", delete(delete_history_job))
         .route("/api/v1/history/{id}/nzb", get(get_history_nzb))
         .route("/api/v1/history/{id}/retry", post(post_retry))
@@ -452,6 +456,14 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/library/legacy/stop",
             post(library::post_library_legacy_stop),
+        )
+        .route(
+            "/api/v1/library/altmount/paths/stop",
+            post(library::post_library_altmount_paths_stop),
+        )
+        .route(
+            "/api/v1/library/altmount/strm/stop",
+            post(library::post_library_altmount_strm_stop),
         )
         .route("/api/v1/maintenance", get(maintenance::get_maintenance))
         .route("/api/v1/maintenance/cancel", post(maintenance::post_cancel))
@@ -2813,8 +2825,8 @@ mod tests {
     }
 
     /// One streamable file: an 8-byte video in a single article.
-    fn meta() -> FileMeta {
-        FileMeta::Nzb(NzbFile {
+    fn meta() -> Arc<FileMeta> {
+        Arc::new(FileMeta::Nzb(NzbFile {
             segments: Segments {
                 items: vec![Segment {
                     id: "adhoc@loopback".to_owned(),
@@ -2825,7 +2837,7 @@ mod tests {
                 ..Segments::default()
             },
             proof: None,
-        })
+        }))
     }
 
     fn play_origin() -> Origin {

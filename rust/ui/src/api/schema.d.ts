@@ -901,6 +901,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/history/plays": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finished direct-play reads, newest first (up to 200, kept 90 days): what each streamed,
+         *     how much it served, stalls and seeks. A direct play is no import, so it is not in
+         *     `/api/v1/history`.
+         */
+        get: operations["get_plays"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/history/{id}": {
         parameters: {
             query?: never;
@@ -962,6 +983,40 @@ export interface paths {
         get: operations["get_library"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/altmount/paths/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting altmount's path-based symlinks at once. */
+        post: operations["post_library_altmount_paths_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/library/altmount/strm/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting altmount's `/api/files/stream` STRM URLs at once. */
+        post: operations["post_library_altmount_strm_stop"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2128,9 +2183,51 @@ export interface components {
              */
             stalled: number;
         };
+        /** @description Linux glibc allocator counters from `mallinfo2`, sampled on a blocking thread. */
+        AllocatorMemory: {
+            /**
+             * Format: int64
+             * @description Bytes glibc obtained from the OS for arenas (`arena`).
+             */
+            arena_bytes: number;
+            /**
+             * Format: int64
+             * @description When it was read, Unix milliseconds.
+             */
+            at: number;
+            /**
+             * Format: int64
+             * @description Free chunks in glibc arena bins and tops (`fordblks`). Includes pages already
+             *     returned to the OS via `MADV_DONTNEED`, so it is not resident RSS.
+             */
+            free_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes allocated by the program across arenas and direct `mmap` blocks (`uordblks + hblkhd`).
+             */
+            in_use_bytes: number;
+            /**
+             * Format: int64
+             * @description Count of active direct `mmap` blocks (`hblks`).
+             */
+            mmapped_blocks: number;
+            /**
+             * Format: int64
+             * @description Bytes held in active direct `mmap` blocks (`hblkhd`).
+             */
+            mmapped_bytes: number;
+            /**
+             * Format: int64
+             * @description Wall time spent inside `mallinfo2`, in milliseconds.
+             */
+            sample_ms: number;
+        };
         /** @enum {string} */
         AnalysisOutcome: "discovered" | "no_streams" | "unsupported" | "inconclusive";
-        /** @description Every API error body. */
+        /**
+         * @description Every API error body. Defined here because the auth handlers answer with it and the
+         *     admin API re-exports it, so a client sees one shape whichever route refused.
+         */
         ApiError: {
             error: string;
             /** @description The dotted setting path the error is about, like `mount.dir`. */
@@ -3459,6 +3556,8 @@ export interface components {
             path: string;
         };
         LibraryView: {
+            altmount_paths?: components["schemas"]["LegacyView"] | null;
+            altmount_strm?: components["schemas"]["LegacyView"] | null;
             /** @description The saved settings are the confirmed form; otherwise a preview applies them. */
             form_current: boolean;
             legacy?: components["schemas"]["LegacyView"] | null;
@@ -3700,6 +3799,7 @@ export interface components {
         };
         /** @description The latest 2 s sample; also sent as the `live` server-sent event. */
         LiveView: {
+            allocator_memory?: components["schemas"]["AllocatorMemory"] | null;
             /**
              * Format: int64
              * @description Decoded bytes readers hold now, and the most they may hold together.
@@ -3714,6 +3814,11 @@ export interface components {
             at: number;
             /** @description Reads waiting for budget other reads hold. */
             budget_waiters: number;
+            /**
+             * Format: int64
+             * @description Physical backing heap bytes held by in-flight yEnc decode buffers.
+             */
+            decoding_article_bytes: number;
             /** Format: int64 */
             failures_minute: number;
             /**
@@ -3726,6 +3831,7 @@ export interface components {
             maintenance?: components["schemas"]["LiveMaintenance"] | null;
             /** @description Global download permits not in use. */
             permits_free?: number | null;
+            process_memory?: components["schemas"]["ProcessMemory"] | null;
             providers: components["schemas"]["LiveProvider"][];
             /**
              * Format: int64
@@ -3744,6 +3850,11 @@ export interface components {
             resources?: components["schemas"]["Resources"] | null;
             /** @description Why `resources` is missing. */
             resources_unavailable?: string | null;
+            /**
+             * Format: int64
+             * @description Estimated decoded metadata bytes held in the VFS metadata cache.
+             */
+            vfs_meta_bytes: number;
             /** @description Why history is not being saved. */
             writer_error?: string | null;
         };
@@ -4485,6 +4596,13 @@ export interface components {
         /** @description v1 `play.*` — the play/failover path (Phase 3). */
         Play: {
             /**
+             * @description Fork (#646): a player that reads only the head of a direct stream and gives up, twice
+             *     in a row, marks the release for `stall_negative_marking_minutes`, so the next click
+             *     serves the next candidate. Default true; the mark is advisory and fails open.
+             * @default true
+             */
+            abandonMarkingEnabled: boolean;
+            /**
              * Format: int32
              * @description Cap for the on-the-fly archive header inspection in `direct` mode, default 20,
              *     clamp 5..=600. Scales up with `archive_inspect_timeout_seconds_per_gb` and never
@@ -4584,11 +4702,6 @@ export interface components {
              * @default 15
              */
             stallNegativeMarkingMinutes: number;
-            /**
-             * @description Fork (#646): mark a release the player abandons after its head.
-             * @default true
-             */
-            abandonMarkingEnabled: boolean;
             /**
              * @description `direct` | `queue` — `direct` streams the winning candidate on demand from the
              *     play URL without queueing a download first (default); `queue` downloads the
@@ -4823,10 +4936,15 @@ export interface components {
             reason: string;
         };
         /**
-         * @description This process alone, from `/proc/self/status` once a minute; none for a line this kernel
-         *     does not report.
+         * @description This process alone, from `/proc/self/status` and `/proc/self/smaps_rollup` once a
+         *     minute; none for a line this kernel does not report.
          */
         ProcessMemory: {
+            /**
+             * Format: int64
+             * @description `AnonHugePages` from `/proc/self/smaps_rollup`: anonymous memory backed by THP.
+             */
+            anon_huge_pages_bytes?: number | null;
             /**
              * Format: int64
              * @description When it was read, Unix milliseconds.
@@ -4970,7 +5088,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a26457-2157-76da-8ead-920f0209067d
+             * @default 01a26eac-9df6-76fa-9609-abd5c930a141
              */
             id: string;
             /**
@@ -5235,14 +5353,16 @@ export interface components {
             extra_blocklist: string[];
             /**
              * Format: int32
+             * @description Days a finished history entry is kept; `None` keeps the history forever.
+             * @default 30
+             */
+            history_retention_days: number | null;
+            /**
+             * Format: int32
              * @description Days an NZB is kept after nothing uses it anymore; 0 deletes it at once.
              * @default 30
              */
             nzb_retention_days: number;
-            /**
-             * Days a finished history entry is kept; `None` keeps the history forever.
-             */
-            history_retention_days?: number | null;
         };
         QueueJob: {
             /**
@@ -5392,6 +5512,8 @@ export interface components {
              * @description None for reads recorded before items were.
              */
             item_id?: string | null;
+            /** @description What a direct-play read streamed, as its play link named it. */
+            label?: string | null;
             /** Format: int64 */
             opened_at: number;
             path: string;
@@ -5591,7 +5713,8 @@ export interface components {
             memory_kernel_cache_bytes: number;
             /**
              * Format: int64
-             * @description `memory.max`, or the host's memory when that is lower or unset.
+             * @description The tightest finite `memory.max` on the way up from this cgroup, or the host's memory
+             *     when that is lower or unset.
              */
             memory_limit_bytes: number;
             /** @description Whether `memory_limit_bytes` is a cgroup limit rather than the host's memory. */
@@ -6031,6 +6154,7 @@ export interface components {
             /**
              * @description v1 `play.*` — play/failover path.
              * @default {
+             *       "abandonMarkingEnabled": true,
              *       "archiveInspectTimeoutSeconds": 20,
              *       "archiveInspectTimeoutSecondsPerGb": 2,
              *       "baseUrl": "",
@@ -6045,7 +6169,6 @@ export interface components {
              *       "nzbUrlSource": "server",
              *       "preferSubtitles": true,
              *       "resolutionCacheTtlHours": 168,
-             *       "abandonMarkingEnabled": true,
              *       "stallNegativeMarkingEnabled": false,
              *       "stallNegativeMarkingMinutes": 15,
              *       "streamMode": "direct",
@@ -6097,6 +6220,7 @@ export interface components {
              * @default {
              *       "concurrency": 2,
              *       "extra_blocklist": [],
+             *       "history_retention_days": 30,
              *       "nzb_retention_days": 30
              *     }
              */
@@ -6190,6 +6314,7 @@ export interface components {
             /**
              * @default {
              *       "download_key": "",
+             *       "hash_key": "",
              *       "idle_timeout_seconds": 300,
              *       "password": "",
              *       "read_only_password": "",
@@ -6713,10 +6838,18 @@ export interface components {
              */
             download_key: components["schemas"]["Secret"];
             /**
+             * @description Key of the HMAC the two passwords are stored as; made on first start.
+             * @default
+             */
+            hash_key: components["schemas"]["Secret"];
+            /**
              * Format: int32
-             * @description Seconds a streamed response may go unconsumed before the read is closed and its
-             *     session leaves the active reads; 0 disables. v1 `usenet.streaming-write-timeout-seconds`.
-             * @default 60
+             * @description Seconds an HTTP response (`WebDAV`, `/view`, play streams) may go unconsumed
+             *     before the connection closes and its read leaves the active reads; 0 disables.
+             *     Must exceed how long a player may pause reading with a full buffer (mobile and
+             *     web players buffer 60-180 s of low-bitrate video). v1
+             *     `usenet.streaming-write-timeout-seconds`.
+             * @default 300
              */
             idle_timeout_seconds: number;
             /** @default  */
@@ -8719,6 +8852,25 @@ export interface operations {
             };
         };
     };
+    get_plays: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecentRead"][];
+                };
+            };
+        };
+    };
     delete_history_job: {
         parameters: {
             query?: never;
@@ -8813,6 +8965,44 @@ export interface operations {
         };
     };
     get_library: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
+                };
+            };
+        };
+    };
+    post_library_altmount_paths_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
+                };
+            };
+        };
+    };
+    post_library_altmount_strm_stop: {
         parameters: {
             query?: never;
             header?: never;

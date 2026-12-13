@@ -40,13 +40,28 @@ use tokio::sync::RwLock;
 const ARTICLE: usize = 16 << 10;
 
 fn nzb_xml(articles: &[Article], len: usize, name: &str) -> Vec<u8> {
+    nzb_xml_with(articles, len, name, |payload| payload + payload / 50 + 1)
+}
+
+/// An NZB whose `bytes` attributes are the exact decoded sizes: a direct swap sizes the
+/// release from the NZB alone, so its length equals the stream's only then.
+fn nzb_xml_exact(articles: &[Article], len: usize, name: &str) -> Vec<u8> {
+    nzb_xml_with(articles, len, name, |payload| payload)
+}
+
+fn nzb_xml_with(
+    articles: &[Article],
+    len: usize,
+    name: &str,
+    encoded: impl Fn(usize) -> usize,
+) -> Vec<u8> {
     let mut xml = format!(
         "<?xml version=\"1.0\"?><nzb><file poster=\"p\" date=\"0\" subject=\"{name}\">\
          <groups><group>a.b</group></groups><segments>",
     );
     for (i, a) in articles.iter().enumerate() {
         let payload = ARTICLE.min(len - i * ARTICLE);
-        let bytes = payload + payload / 50 + 1;
+        let bytes = encoded(payload);
         write!(
             xml,
             "<segment bytes=\"{bytes}\" number=\"{}\">{}</segment>",
@@ -538,8 +553,8 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
     let server = LoopbackServer::start([arts_a[0].clone()].into_iter().chain(arts_b.clone()))
         .await
         .unwrap();
-    let nzb_a = nzb_xml(&arts_a, data_a.len(), "a.mkv");
-    let nzb_b = nzb_xml(&arts_b, data_b.len(), "b.mkv");
+    let nzb_a = nzb_xml_exact(&arts_a, data_a.len(), "a.mkv");
+    let nzb_b = nzb_xml_exact(&arts_b, data_b.len(), "b.mkv");
     let indexer = nzb_server(&[("/a.nzb", nzb_a), ("/b.nzb", nzb_b)]).await;
 
     let path = std::env::temp_dir().join(format!(
@@ -579,7 +594,7 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
     });
     let mut handle = vfs
         .open_adhoc(
-            &meta_a,
+            &Arc::new(meta_a.clone()),
             "a.mkv",
             Origin {
                 delivery: Delivery::WebDav,
@@ -600,6 +615,9 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
             click_id: "click".to_owned(),
             content_type: "movie".to_owned(),
             requested_title: "<release-name>".to_owned(),
+            profile_token: "tok".to_owned(),
+            nzb_token: "play-token".to_owned(),
+            direct: true,
         },
     );
 
@@ -638,6 +656,10 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
             .negative
             .is_file_name_broken(&file_a, Duration::from_hours(24))
     );
+    // The swap queued nothing: B was resolved in memory, so neither the history nor the
+    // queue knows it (#660).
+    assert_eq!(db.history().await.unwrap().len(), 0);
+    assert_eq!(db.queue().await.unwrap().len(), 0);
     let _ = file_b;
 }
 
@@ -699,7 +721,7 @@ async fn a_swap_to_a_release_of_another_length_ends_the_read() {
     });
     let mut handle = vfs
         .open_adhoc(
-            &meta_a,
+            &Arc::new(meta_a.clone()),
             "a.mkv",
             Origin {
                 delivery: Delivery::Play,
@@ -720,6 +742,9 @@ async fn a_swap_to_a_release_of_another_length_ends_the_read() {
             click_id: "click".to_owned(),
             content_type: "movie".to_owned(),
             requested_title: "<release-name>".to_owned(),
+            profile_token: "tok".to_owned(),
+            nzb_token: "play-token".to_owned(),
+            direct: true,
         },
     );
 
@@ -778,9 +803,9 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
     )
     .await
     .unwrap();
-    let nzb_a = nzb_xml(&arts_a, data_a.len(), "a.mkv");
-    let nzb_b = nzb_xml(&arts_b, data_b.len(), "b.mkv");
-    let nzb_c = nzb_xml(&arts_c, data_c.len(), "c.mkv");
+    let nzb_a = nzb_xml_exact(&arts_a, data_a.len(), "a.mkv");
+    let nzb_b = nzb_xml_exact(&arts_b, data_b.len(), "b.mkv");
+    let nzb_c = nzb_xml_exact(&arts_c, data_c.len(), "c.mkv");
     let indexer = nzb_server(&[("/a.nzb", nzb_a), ("/b.nzb", nzb_b), ("/c.nzb", nzb_c)]).await;
 
     let path = std::env::temp_dir().join(format!(
@@ -824,7 +849,7 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
     });
     let handle = vfs
         .open_adhoc(
-            &meta_a,
+            &Arc::new(meta_a.clone()),
             "a.mkv",
             Origin {
                 delivery: Delivery::WebDav,
@@ -846,6 +871,9 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
             click_id: "click".to_owned(),
             content_type: "movie".to_owned(),
             requested_title: "<release-name>".to_owned(),
+            profile_token: "tok".to_owned(),
+            nzb_token: "play-token".to_owned(),
+            direct: true,
         },
     );
     let mut swapped = vfs.failover_inbox(item);
@@ -869,24 +897,17 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
         "a third swap must not happen: tried is exhausted"
     );
 
-    // Both fallbacks were committed for the same content group.
-    let file_b = infinidysk_forkapi::search::to_nzb_file_name("Release B 2026 1080p");
-    let file_c = infinidysk_forkapi::search::to_nzb_file_name("Release C 2026 1080p");
-    let completed: Vec<String> = db
-        .history()
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|(h, _)| h.status == JobStatus::Completed)
-        .map(|(h, _)| h.file_name)
-        .collect();
-    assert!(
-        completed.contains(&file_b),
-        "B was committed: {completed:?}"
+    // Neither swap queued or imported anything: a direct stream swaps to an adhoc release
+    // held in memory, so the hops show up nowhere in the library (#660).
+    assert_eq!(
+        db.history().await.unwrap().len(),
+        0,
+        "a direct swap must not create a history row"
     );
-    assert!(
-        completed.contains(&file_c),
-        "C was committed: {completed:?}"
+    assert_eq!(
+        db.queue().await.unwrap().len(),
+        0,
+        "a direct swap must not create a queue row"
     );
     // Each swap served the click that opened the stream from another release; the
     // watchdog trail records both hops under that click (#388).
@@ -948,7 +969,7 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
     });
     let handle = vfs
         .open_adhoc(
-            &meta_a,
+            &Arc::new(meta_a.clone()),
             "a.mkv",
             Origin {
                 delivery: Delivery::Play,
@@ -970,14 +991,12 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
             click_id: "click".to_owned(),
             content_type: "movie".to_owned(),
             requested_title: "<release-name>".to_owned(),
+            profile_token: "tok".to_owned(),
+            nzb_token: "play-token".to_owned(),
+            direct: true,
         },
     );
-    let watch = failover.watch_session(
-        Arc::clone(vfs.sessions()),
-        session.id,
-        item,
-        Duration::from_secs(60),
-    );
+    let watch = failover.watch_session(Arc::clone(&session), item, Duration::from_secs(60));
     // Nothing reads the handle and nothing reaps it. The watch keeps polling far past the
     // 2 s play budget it used to end at.
     tokio::time::sleep(Duration::from_secs(3)).await;

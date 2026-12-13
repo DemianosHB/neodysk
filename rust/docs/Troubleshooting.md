@@ -31,6 +31,8 @@ On shutdown neodysk unmounts the FUSE tree and paces its retries over 2 seconds 
 
 These only apply to **encrypted** members, members that are compressed or encrypted on top of an encrypted archive member, and unsupported archive types (solid/LZMA1 7z folders, split ZIPs). Stored, deflate (ZIP), LZMA2 (7z) and packed RAR4/RAR5 members all stream on demand (`archives.stream_compressed`, default on), and so does a stored archive that sits inside an encrypted archive member.
 
+A compressed (LZMA2) 7z member is decoded as it streams, holding only the decoder window in memory, so playback can start before the member is downloaded. The flip side: a backward seek inside such a member decodes it again from the member's start, which takes a moment on a large member. Stored members seek instantly.
+
 A password-protected release opens when the NZB name carries the `{{password}}` or the NZB itself carries a `<meta type="password">`; direct play and the queue import read both, the name first. With neither, direct play falls back to the queue path and the import fails with "no password could be resolved" — that is the release's missing password, not a defect.
 
 ### Playback stalls

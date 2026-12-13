@@ -977,6 +977,8 @@ pub struct RecentRead {
     seeks: i64,
     /// `eof` when read to the end, else `closed`.
     end_reason: String,
+    /// What a direct-play read streamed, as its play link named it.
+    label: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1991,6 +1993,31 @@ impl Metrics {
             .iter()
             .chain(&stored)
             .take(FILE_READS as usize)
+            .map(recent_read)
+            .collect())
+    }
+
+    /// The newest finished direct-play reads that know their release, unsaved ones included,
+    /// newest first.
+    async fn plays(&self, limit: u32) -> Result<Vec<RecentRead>, infinidysk_db::Error> {
+        let play = Delivery::Play.label();
+        let stored = match self.store.get() {
+            Some(store) => store.labelled_sessions(play, limit).await?,
+            None => Vec::new(),
+        };
+        let pending: Vec<SessionRecord> = self
+            .state()
+            .pending
+            .sessions
+            .iter()
+            .rev()
+            .filter(|s| s.delivery == play && s.label.is_some())
+            .cloned()
+            .collect();
+        Ok(pending
+            .iter()
+            .chain(&stored)
+            .take(limit as usize)
             .map(recent_read)
             .collect())
     }
@@ -3193,6 +3220,7 @@ fn record(s: &Session) -> SessionRecord {
         stall_ms: ms(stall),
         seeks: s.seeks().cast_signed(),
         end_reason: if s.pos() >= s.size { "eof" } else { "closed" }.to_owned(),
+        label: s.label().map(str::to_owned),
     }
 }
 
@@ -3211,6 +3239,7 @@ fn recent_read(r: &SessionRecord) -> RecentRead {
         stall_ms: r.stall_ms,
         seeks: r.seeks,
         end_reason: r.end_reason.clone(),
+        label: r.label.clone(),
     }
 }
 
@@ -3330,6 +3359,18 @@ pub async fn get_file_reads(
     AxumPath(id): AxumPath<Uuid>,
 ) -> Result<Json<Vec<RecentRead>>, Fail> {
     Ok(Json(admin.metrics.item_reads(ItemId(id)).await?))
+}
+
+/// How many direct-play reads `/api/v1/history/plays` lists at most.
+const PLAYS: u32 = 200;
+
+/// Finished direct-play reads, newest first (up to 200, kept 90 days): what each streamed,
+/// how much it served, stalls and seeks. A direct play is no import, so it is not in
+/// `/api/v1/history`.
+#[utoipa::path(get, path = "/api/v1/history/plays", tag = "metrics",
+    responses((status = 200, body = Vec<RecentRead>)))]
+pub async fn get_plays(State(admin): State<Arc<Admin>>) -> Result<Json<Vec<RecentRead>>, Fail> {
+    Ok(Json(admin.metrics.plays(PLAYS).await?))
 }
 
 /// The latest 2 s sample; `/api/v1/events` sends each new one as a `live` event.

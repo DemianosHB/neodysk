@@ -1,0 +1,168 @@
+---
+import Marketing from "../layouts/Marketing.astro";
+
+const install = `mkdir -p neodysk && cd neodysk
+curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deploy/docker-compose.yml
+# set PUID, PGID and TZ in the file first
+docker compose up -d`;
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "neodysk",
+  description:
+    "A Usenet-backed virtual filesystem. Sonarr and Radarr add it as a SABnzbd download client and your media server streams from it without a download.",
+  operatingSystem: "Linux",
+  applicationCategory: "MultimediaApplication",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  license: "https://opensource.org/license/mit",
+  url: "https://neodysk.stream/",
+  codeRepository: "https://github.com/DemianosHB/neodysk",
+};
+---
+<Marketing
+  title="neodysk: stream your Usenet media library, no download"
+  description="neodysk is a self-hosted Usenet virtual filesystem. Sonarr and Radarr add it as a SABnzbd client, Plex, Jellyfin and Emby stream from it, nothing lands on disk."
+  path="/"
+  jsonLd={jsonLd}
+>
+  <section class="hero">
+    <div class="wrap">
+      <h1>Your media library,<br /><span class="grad">streamed from Usenet.</span></h1>
+      <p class="lead">
+        neodysk looks like a SABnzbd download client to Sonarr and Radarr and like a normal
+        folder to Plex, Jellyfin and Emby. Files appear at once and stream from your
+        providers when you press play. Nothing is downloaded to disk first.
+      </p>
+      <div class="install">
+        <pre id="install"><code>{install}</code></pre>
+        <button type="button" id="copy" aria-label="Copy the install commands">Copy</button>
+      </div>
+      <p class="note">One container, port 3000. Open it, create the admin account and follow the setup wizard.</p>
+      <div class="actions">
+        <a class="btn primary" href="/docs/quick-start/">Quick start</a>
+        <a class="btn" href="https://github.com/DemianosHB/neodysk">GitHub</a>
+        <a class="btn" href="/switching/">Switching from another setup</a>
+      </div>
+      <aside class="responsible" aria-label="Responsible use">
+        <p>
+          <strong>neodysk is not meant for streaming illegal content.</strong>{" "}
+          It is a general-purpose, self-hosted tool that works with your own Usenet accounts
+          and hosts no content. You are responsible for what you access: only use it with
+          content you have the legal right to download and stream in your jurisdiction.{" "}
+          <a href="/docs/security-and-responsible-use/">Read the notes on responsible use</a>{" "}
+          and the <a href="https://github.com/DemianosHB/neodysk#legal-and-responsible-use">legal notice</a>.
+        </p>
+      </aside>
+
+      <div class="flowwrap"><svg class="flow" viewBox="0 0 960 220" role="img" aria-label="Sonarr and Radarr request a file. neodysk makes it appear in a folder. Plex, Jellyfin or Emby read the folder. Data streams from the Usenet provider on demand.">
+        <defs>
+          <linearGradient id="fg" x1="0" x2="1"><stop offset="0" stop-color="#0194f7" /><stop offset="1" stop-color="#23a336" /></linearGradient>
+          <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#139c8f" /></marker>
+        </defs>
+        <g font-family="Geist Variable, system-ui, sans-serif" font-size="17" fill="#f2f6fb" text-anchor="middle">
+          <rect x="10" y="30" width="230" height="70" rx="12" fill="#0c1730" stroke="#1b2638" />
+          <text x="125" y="62" font-weight="600">Sonarr / Radarr</text>
+          <text x="125" y="84" fill="#8d9ab0" font-size="14">adds a SABnzbd client</text>
+
+          <rect x="365" y="20" width="230" height="90" rx="14" fill="#0c1730" stroke="url(#fg)" stroke-width="2" />
+          <text x="480" y="60" font-weight="700" font-size="20">neodysk</text>
+          <text x="480" y="84" fill="#8d9ab0" font-size="14">virtual folder, no download</text>
+
+          <rect x="720" y="30" width="230" height="70" rx="12" fill="#0c1730" stroke="#1b2638" />
+          <text x="835" y="62" font-weight="600">Plex / Jellyfin / Emby</text>
+          <text x="835" y="84" fill="#8d9ab0" font-size="14">reads the folder</text>
+
+          <rect x="365" y="160" width="230" height="50" rx="12" fill="#0c1730" stroke="#1b2638" />
+          <text x="480" y="191" font-weight="600">Your Usenet provider</text>
+        </g>
+        <g stroke="#139c8f" stroke-width="2" fill="none" marker-end="url(#ar)">
+          <path d="M240 65 H360" />
+          <path d="M600 65 H715" />
+          <path d="M480 160 V115" stroke-dasharray="5 5" />
+        </g>
+        <g font-family="Geist Variable, system-ui, sans-serif" font-size="13" fill="#8d9ab0">
+          <text x="300" y="55" text-anchor="middle">request</text>
+          <text x="658" y="55" text-anchor="middle">play</text>
+          <text x="492" y="140">streams on demand</text>
+        </g>
+      </svg></div>
+    </div>
+  </section>
+
+  <section class="alt" id="why">
+    <div class="wrap">
+      <h2>Why neodysk</h2>
+      <div class="grid">
+        <div class="card"><h3>No download</h3><p>The library streams straight from your Usenet providers, so it takes no disk space for media.</p></div>
+        <div class="card"><h3>One container</h3><p>A single Rust binary with a built-in FUSE mount and WebDAV. There is no rclone sidecar.</p></div>
+        <div class="card"><h3>Drop-in SABnzbd client</h3><p>Sonarr, Radarr, Lidarr and other Arr apps add it as a SABnzbd download client. No plugin is needed.</p></div>
+        <div class="card"><h3>Files stay playable</h3><p>Health checks and PAR2 repair find and fix damaged files over time.</p></div>
+        <div class="card"><h3>Playback first</h3><p>Throughput and prefetch have priority over memory usage, so a stream starts and keeps going.</p></div>
+        <div class="card"><h3>Problems you can fix</h3><p>A failure shows one clear reason and a next step, and a read trace shows where playback stalled.</p></div>
+      </div>
+      <p style="margin-top:1.5rem"><a href="/how-it-works/">See how it works →</a></p>
+    </div>
+  </section>
+
+  <section id="switching">
+    <div class="wrap">
+      <h2>Already using something else?</h2>
+      <p class="lead">Your Arr apps and your media server stay. You change the download client and where the media server reads from.</p>
+      <div class="grid">
+        <div class="card"><h3>SABnzbd with downloads</h3><p>Add neodysk as a second SABnzbd client in each Arr and stop filling your disks.</p><a class="more" href="/switching/#sabnzbd">Switch from downloads →</a></div>
+        <div class="card"><h3>An rclone mount</h3><p>neodysk has the mount built in. Keep rclone only if you want to.</p><a class="more" href="/switching/#rclone">Switch from rclone →</a></div>
+        <div class="card"><h3>altmount or nzbdav</h3><p>An importer reads a stopped altmount install, and old links keep playing.</p><a class="more" href="/switching/#altmount">Switch from altmount or nzbdav →</a></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt" id="compare">
+    <div class="wrap">
+      <h2>How it compares</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th></th><th>neodysk</th><th>SABnzbd downloads</th><th>Mount with rclone</th></tr></thead>
+          <tbody>
+            <tr><td>Disk space for media</td><td class="yes">None</td><td class="no">The whole library</td><td class="yes">None</td></tr>
+            <tr><td>Playback before the file is complete</td><td class="yes">Yes</td><td class="no">No</td><td class="yes">Yes</td></tr>
+            <tr><td>Extra container for the mount</td><td class="yes">No</td><td class="yes">Not needed</td><td class="no">rclone</td></tr>
+            <tr><td>Built-in indexer search</td><td class="yes">Yes</td><td class="no">No</td><td class="no">No</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="margin-top:1.5rem"><a href="/compare/">Full comparison →</a></p>
+    </div>
+  </section>
+
+  <section id="fork">
+    <div class="wrap">
+      <div class="prose">
+      <h2>A fork, with thanks</h2>
+      <p>
+        neodysk is a fork of <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>.
+        The streaming core, the SABnzbd-compatible API and the Rust 2.x base come from the
+        infinidysk team. Thank you for building it and for releasing it as open source.
+        This fork adds indexer search, search profiles, a Stremio-compatible addon and a
+        wanted list on top. See <a href="/neodysk-vs-infinidysk/">neodysk vs infinidysk</a> for
+        what differs, and visit the <a href="https://www.infinidysk.com/">infinidysk website</a>{" "}
+        for the original project.
+      </p>
+      </div>
+    </div>
+  </section>
+
+  <script is:inline>
+    (function () {
+      var b = document.getElementById("copy");
+      var p = document.getElementById("install");
+      if (!b || !p || !navigator.clipboard) { if (b) b.hidden = true; return; }
+      b.addEventListener("click", function () {
+        navigator.clipboard.writeText(p.textContent.trim()).then(function () {
+          b.textContent = "Copied";
+          setTimeout(function () { b.textContent = "Copy"; }, 1800);
+        });
+      });
+    })();
+  </script>
+</Marketing>

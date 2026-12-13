@@ -1,0 +1,42 @@
+---
+import Marketing from "../layouts/Marketing.astro";
+---
+<Marketing
+  title="Switch to neodysk from SABnzbd, rclone, altmount or nzbdav"
+  description="Move your Usenet setup to neodysk: add it as a SABnzbd client, drop the rclone sidecar, or import a stopped altmount install. Short guides."
+  path="/switching/"
+>
+  <section>
+    <div class="wrap prose">
+      <h1>Switching to <span class="grad">neodysk</span></h1>
+      <p class="lead">Your Arr apps and your media server stay. Install neodysk first with the <a href="/docs/quick-start/">Quick start</a>, then follow the part that matches your setup.</p>
+
+      <h2 id="sabnzbd" style="margin-top:3rem">From SABnzbd with downloads</h2>
+      <ol class="steps">
+        <li>Run neodysk and finish the setup wizard (providers and an optional indexer).</li>
+        <li>In each Arr, add a <strong>SABnzbd</strong> download client: host is the neodysk host, port <code>3000</code>, the API key from <em>Settings → Automation → Download client</em>, and a category from neodysk's category list.</li>
+        <li>Add each Arr in neodysk under <em>Settings → Automation → Arr instances</em>, with its URL and API key.</li>
+        <li>Keep the Arr's root folder a normal folder, never one inside the neodysk mount.</li>
+        <li>Pick how the media server reads files. Symlinks into the mount fit Plex and anything that can see the mount. STRM files fit Emby, Jellyfin and Kodi, also on other machines, and need the public URL set.</li>
+      </ol>
+      <p>Details: <a href="/docs/connect-arr-apps/">Connect Arr apps</a> and <a href="/docs/media-servers/">Media servers</a>.</p>
+
+      <h2 id="rclone" style="margin-top:3rem">From an rclone mount</h2>
+      <p>neodysk ships its own FUSE mount at <code>/mnt/infinidysk</code> and a WebDAV share on the same port, so the rclone sidecar is not needed. Point the media server at the mount (symlink mode) or use STRM files, as above.</p>
+      <p>If you keep an rclone mount of the WebDAV share, neodysk can tell rclone to forget cached directory listings when they change. See <a href="/docs/configuration/#rclone-mount-integration">rclone mount integration</a>.</p>
+
+      <h2 id="altmount" style="margin-top:3rem">From altmount or nzbdav</h2>
+      <p><strong>altmount.</strong> Look first, then import. <code>import-report</code> prints what an import would carry over and never writes to the altmount folder. The import itself needs a fresh config folder and reads the stopped altmount install: files and ids, history, pending jobs, providers, Arr instances and categories. Links left over from altmount keep playing, and a sweep rewrites them over time. <code>import-rollback</code> can restore them if you go back.</p>
+      <p><strong>nzbdav.</strong> The importer carries over ids that came from nzbdav through an altmount install. The docs describe no direct nzbdav importer, so a plain nzbdav setup starts fresh with the Quick start.</p>
+      <p>After the move, remove or disable altmount's webhook in each Arr (<a href="/docs/connect-arr-apps/#special-cases">Connect Arr apps, special cases</a>). Steps and caveats for the import: <a href="/docs/upgrade-from-1x/#coming-from-altmount">Upgrade from 1.x, coming from altmount</a>.</p>
+
+      <h2 style="margin-top:3rem">From neodysk or infinidysk 1.x</h2>
+      <p>Moving from 1.x to 2.x is a breaking change: changing the image name alone is not an upgrade. A one-time importer reads the 1.x config, library and history. See <a href="/docs/upgrade-from-1x/">Upgrade from 1.x</a>.</p>
+
+      <div class="actions">
+        <a class="btn primary" href="/docs/quick-start/">Quick start</a>
+        <a class="btn" href="/docs/troubleshooting/">Troubleshooting</a>
+      </div>
+    </div>
+  </section>
+</Marketing>

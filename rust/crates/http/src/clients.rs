@@ -111,6 +111,7 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<Key, Client>> {
     CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[allow(clippy::disallowed_methods)] // This module is the one place that builds clients.
 fn build(key: &Key) -> Result<Client, Error> {
     let mut builder = Client::builder().connect_timeout(CONNECT_TIMEOUT);
     if key.skip_tls_verification {

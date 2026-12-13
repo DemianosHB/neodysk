@@ -80,6 +80,8 @@ pub struct Boot {
     pub ffprobe: String,
     /// Serve the API browser at `/api/v1/docs`.
     pub api_docs: bool,
+    /// How often the Arr tasks wake; only tests shorten it.
+    pub arr_timing: crate::arr::Timing,
 }
 
 impl Boot {
@@ -108,6 +110,7 @@ impl Boot {
             trace_minutes: var("INFINIDYSK_TRACE_MINUTES", 0)?,
             ffprobe: var("INFINIDYSK_FFPROBE", "ffprobe".to_owned())?,
             api_docs: var("INFINIDYSK_API_DOCS", false)?,
+            arr_timing: crate::arr::Timing::default(),
         })
     }
 }
@@ -770,7 +773,9 @@ pub async fn serve(
         config: Arc::clone(&config),
         cache: Arc::new(crate::preflight::PreflightCache::new()),
         sessions: Arc::new(crate::preflight::SessionRegistry::new()),
-        verifier: Arc::new(crate::preflight::FastVerifier::new(Arc::clone(&client))),
+        verifier: Arc::new(
+            crate::preflight::FastVerifier::new(Arc::clone(&client)).with_cache(Arc::clone(&cache)),
+        ),
         coalescer: Arc::new(crate::nzb_fetch::NzbFetchCoalescer::new()),
         warden: Arc::clone(&warden),
         negative: Arc::new(crate::preflight::CandidateNegativeCache::new()),
@@ -897,6 +902,7 @@ pub async fn serve(
             Arc::clone(&config),
             Arc::clone(&arr_probes),
             Arc::clone(&queue),
+            boot.arr_timing,
         )
         .context("building the Arr client")?,
     );
@@ -1506,12 +1512,14 @@ pub(crate) fn access(settings: &Settings) -> Access {
     .then(|| Credential {
         user: webdav.read_only_user.clone(),
         password: webdav.read_only_password.0.clone(),
+        hash_key: webdav.hash_key.0.clone(),
     });
     Access {
         auth: DavAuth::Basic(Basic {
             admin: Credential {
                 user: webdav.user.clone(),
                 password: webdav.password.0.clone(),
+                hash_key: webdav.hash_key.0.clone(),
             },
             read_only,
         }),
@@ -1628,6 +1636,44 @@ mod tests {
     use super::*;
 
     const PG: &str = "postgres://u:p@127.0.0.1:1/x";
+
+    /// A saved `WebDAV` password is stored as an HMAC, and Basic auth still accepts the
+    /// password that was typed, for the admin and the read-only login.
+    #[tokio::test]
+    async fn webdav_access_accepts_the_typed_password_of_a_stored_hash() {
+        use base64::Engine as _;
+        use infinidysk_config::{ConfigStore, Secret};
+
+        let path = std::env::temp_dir().join(format!("infinidysk-dav-{}.sqlite", ItemId::new()));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .expect("connect");
+        let mut store = ConfigStore::load(db, []).await.expect("load");
+        let mut next = store.settings().clone();
+        next.webdav.password = Secret("typed-admin-pass".to_owned());
+        next.webdav.read_only_user = "reader".to_owned();
+        next.webdav.read_only_password = Secret("typed-reader-pass".to_owned());
+        store.save(next).await.expect("save");
+        assert_ne!(store.settings().webdav.password.0, "typed-admin-pass");
+
+        let Access { auth, .. } = access(store.settings());
+        let sign_in = |user: &str, password: &str| {
+            let token =
+                base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                axum::http::header::AUTHORIZATION,
+                axum::http::HeaderValue::from_str(&format!("Basic {token}")).expect("ASCII"),
+            );
+            infinidysk_webdav::authorized(&auth, &headers)
+        };
+        let admin = Some(infinidysk_webdav::Clearance::Admin);
+        let read_only = Some(infinidysk_webdav::Clearance::ReadOnly);
+        assert_eq!(sign_in("admin", "typed-admin-pass"), admin);
+        assert_eq!(sign_in("reader", "typed-reader-pass"), read_only);
+        assert_eq!(sign_in("admin", "typed-reader-pass"), None);
+        assert_eq!(sign_in("admin", &store.settings().webdav.password.0), None);
+    }
 
     #[tokio::test]
     async fn import_and_health_samples_are_routed_independently() {
