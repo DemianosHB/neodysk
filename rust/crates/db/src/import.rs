@@ -133,10 +133,10 @@ impl Db {
 
     /// All recorded `(virtual_path, item_id)` rows, for the library sweep, Arr adoption,
     /// maintenance protection and rollback of swept pointers.
-    // ponytail: every row is read into memory, one `String` per imported file, on each sweep
-    // and maintenance pass; a library of hundreds of thousands of files costs tens of MB
+    // ponytail: (#353) every row is read into memory, one `String` per imported file, on each
+    // sweep and maintenance pass; a library of hundreds of thousands of files costs tens of MB
     // for as long as a pass runs. Upgrade: look the paths of one walked directory up in
-    // batches. (#353)
+    // batches.
     pub async fn legacy_path_entries(&self) -> Result<Vec<(String, ItemId)>, Error> {
         let sql = "SELECT virtual_path, item_id FROM legacy_paths";
         let rows: Vec<(String, Uuid)> = on!(self, pool => {
