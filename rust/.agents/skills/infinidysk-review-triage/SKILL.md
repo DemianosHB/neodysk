@@ -1,16 +1,18 @@
 ---
 name: infinidysk-review-triage
-description: How to address CodeRabbit reviews and GitHub Code Quality / code scanning findings on an infinidysk PR, including replying, resolving threads and checking review state. Use when asked to address review comments, bot findings or PR feedback.
+description: How to address PR-Agent reviews and GitHub Code Quality / code scanning findings on an infinidysk PR, including replying, resolving threads and checking review state. Use when asked to address review comments, bot findings or PR feedback.
 ---
 
 # Addressing reviews and scanning findings
 
-## CodeRabbit
+## PR-Agent
 
-1. Reply to every comment with what you fixed (with the commit) or why you skipped or declined it.
-2. Resolve **every** CodeRabbit thread, including skipped or declined ones, so CodeRabbit can review again.
-3. Check that no CodeRabbit thread is still open, e.g. the `reviewThreads { isResolved }` GraphQL query and `resolveReviewThread`.
-4. Check the PR review state. Resolving threads does not dismiss a changes-requested review. If it still blocks the PR, request another review by commenting `@coderabbitai full review` (CodeRabbit rejects `@coderabbitai review`), or report the blocker for an authorized maintainer. Never dismiss a review just to bypass protection.
+PR-Agent (`.github/workflows/pr-agent.yml`) posts its review and code suggestions as PR comments from `github-actions[bot]`.
+
+1. Reply to every finding with what you fixed (with the commit) or why you skipped or declined it.
+2. Resolve every review thread it opened, including skipped or declined ones.
+3. To get a fresh review after your fixes, comment `/review` (and `/improve` for new suggestions); a new push also triggers one. Only maintainers and collaborators can trigger it.
+4. Check the PR review state. Never dismiss a review just to bypass protection; report a blocker for an authorized maintainer.
 
 ## Code Quality and code scanning
 
