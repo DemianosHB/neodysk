@@ -79,9 +79,20 @@ restored copy. While they are present:
   `401` otherwise.
 
 Both forms count their uses and the time of the last one, saved at shutdown. New links are
-always written in this server's own form; nothing rewrites the old ones yet, so the two
-switches do not retire on their own. Re-create leftover links from the imported files to stop
-using them. Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
+always written in this server's own form. A background sweep over your library folders
+rewrites the old ones: symlinks into altmount's old mount path become links into this
+server's mount, and altmount STRM files become this server's STRM URLs (with a fresh
+modification time, so media servers read them again). Only files that match exactly one
+imported file are touched; foreign STRM files, files with another key and ambiguous paths
+stay as they are, and nothing outside the library folders is followed. The sweep waits while
+the mount or a library folder is not available. Each switch retires itself once a sweep found
+nothing left to rewrite and its route saw no use for 7 days; a retired route answers `404`.
+When both are retired the recorded paths are removed. The sweep runs again after a restart
+before anything retires. A pointer the sweep cannot rewrite (an ambiguous STRM file, a file whose
+imported item is gone, a destination that is not ready) keeps its switch from retiring; the log
+names how many were left, and you can retire the switch yourself once you know nothing needs it.
+The admin API reports each sweep's progress and can retire a switch
+early (`/api/v1/library/altmount/paths/stop`, `/api/v1/library/altmount/strm/stop`). Remove `INFINIDYSK_IMPORT_FROM` when the import reports `done`; a leftover
 variable is only logged.
 
 An interrupted import resumes: start again with the same variable and the same altmount folder

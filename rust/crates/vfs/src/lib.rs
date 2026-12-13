@@ -193,6 +193,22 @@ impl SubtitleFile {
     }
 }
 
+/// High bit of an altmount compatibility use counter while its retirement is committing or
+/// done. [`admit_altmount_use`] refuses while it is set, so no use can slip past a retirement.
+pub const ALTMOUNT_RETIRED_BIT: u64 = 1 << 63;
+
+/// Counts one use of an altmount compatibility route, unless that route is retiring or
+/// retired. Returns whether the use was admitted; the caller then answers as if the route
+/// did not exist.
+#[must_use]
+pub fn admit_altmount_use(counter: &AtomicU64) -> bool {
+    counter
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+            (v & ALTMOUNT_RETIRED_BIT == 0 && v < ALTMOUNT_RETIRED_BIT - 1).then_some(v + 1)
+        })
+        .is_ok()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Dir,
@@ -601,6 +617,16 @@ impl Vfs {
             .is_some()
     }
 
+    /// The use counter of the `legacy_paths` fallback, while it is on.
+    #[must_use]
+    pub fn legacy_paths_uses(&self) -> Option<Arc<AtomicU64>> {
+        self.legacy_paths
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|legacy| Arc::clone(&legacy.uses))
+    }
+
     /// Lets clients delete downloads through [`Self::remove`]. Only the first call has an
     /// effect.
     pub fn set_remover(&self, remover: Remover) {
@@ -1006,10 +1032,15 @@ impl Vfs {
         };
         let vpath = parts.join("/");
         if let Some(item) = self.legacy_file_item(&vpath).await? {
-            legacy.uses.fetch_add(1, Ordering::Relaxed);
+            if !admit_altmount_use(&legacy.uses) {
+                return Ok(None);
+            }
             return Ok(Some(Node::LegacyFile(item)));
         }
         if self.legacy_dir_exists(&legacy, &vpath).await? {
+            if legacy.uses.load(Ordering::Acquire) & ALTMOUNT_RETIRED_BIT != 0 {
+                return Ok(None);
+            }
             return Ok(Some(Node::LegacyDir(name.to_owned())));
         }
         Ok(None)
@@ -2007,6 +2038,23 @@ fn is_at_or_below(path: &str, dir: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_altmount_use_is_admitted_until_its_route_retires_or_saturates() {
+        let counter = AtomicU64::new(0);
+        assert!(admit_altmount_use(&counter));
+        assert!(admit_altmount_use(&counter));
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
+
+        counter.fetch_or(ALTMOUNT_RETIRED_BIT, Ordering::AcqRel);
+        assert!(!admit_altmount_use(&counter));
+        assert_eq!(counter.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT | 2);
+
+        // The count never reaches the retired bit, however many uses pile up.
+        let full = AtomicU64::new(ALTMOUNT_RETIRED_BIT - 1);
+        assert!(!admit_altmount_use(&full));
+        assert_eq!(full.load(Ordering::Relaxed), ALTMOUNT_RETIRED_BIT - 1);
+    }
+
     use super::*;
 
     #[test]

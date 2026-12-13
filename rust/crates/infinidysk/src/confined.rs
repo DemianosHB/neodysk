@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use infinidysk_config::modes::{DIR_MODE, FILE_MODE};
 use infinidysk_core::ItemId;
@@ -104,6 +105,20 @@ impl Root {
         owner: (u32, u32),
         modes: Modes,
     ) -> io::Result<()> {
+        self.write_fresher(path, bytes, owner, modes, None)
+    }
+
+    /// Like [`Self::write`], and when `after` is set guarantees the replacement file's
+    /// modification time is strictly newer than `after`, so a media server re-reads a `.strm`
+    /// file even on a filesystem with one-second timestamps.
+    pub fn write_fresher(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        owner: (u32, u32),
+        modes: Modes,
+        after: Option<SystemTime>,
+    ) -> io::Result<()> {
         let (dirs, name) = self.split(path)?;
         let (chain, made) = self.dirs(&dirs, Some(owner))?;
         let dir = last(&chain);
@@ -126,6 +141,13 @@ impl Root {
             let landed = (|| {
                 let mut file = File::from(fd);
                 file.write_all(bytes)?;
+                // The written file's own mtime decides: the clock may have moved past
+                // `after` while the filesystem stored a timestamp in its second.
+                if let Some(prev) = after
+                    && file.metadata()?.modified()? <= prev
+                {
+                    file.set_modified(prev + Duration::from_secs(1))?;
+                }
                 file.sync_all()?;
                 if let Some(mode) = file_mode {
                     fchmod(file.as_fd(), mode)?;
