@@ -6,7 +6,7 @@ import { Link } from "react-router";
 import { toast } from "sonner";
 import { HttpError, type Schemas } from "../api/client";
 import type { MessageKey } from "../i18n";
-import { mergeChanges } from "../recommendations";
+import { combineFindings, mergeChanges } from "../recommendations";
 import { openFindings, useIgnoreFinding, usePatchSettings, useRecommendations, useSettings, useUnignoreFinding } from "../settings";
 import { Button } from "@/components/ui/button";
 import { Empty, Failure, Loading, PageHeader, SettingsPanel, Status } from "../ui";
@@ -135,7 +135,7 @@ export function Recommendations() {
   const applySafe = () =>
     save(
       "safe",
-      mergeChanges(safe.map((rec) => rec.changes)),
+      combineFindings(safe),
       mergeChanges(safe.map((rec) => rec.undo).reverse()),
     );
   const checked = new Date(recs.dataUpdatedAt).toLocaleTimeString(i18n.language, { timeStyle: "short" });
