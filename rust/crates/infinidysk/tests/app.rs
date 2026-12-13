@@ -1323,6 +1323,29 @@ async fn settings_recommendations_are_reported_and_applied_only_by_a_deliberate_
     assert_eq!(code, "HTTP/1.1 204 No Content");
     assert!(!ignored_flag(&get_recs().await));
 
+    // The severity filter keeps one kind; an unknown value is refused.
+    let (code, body) = send(
+        addr,
+        &admin_request("GET", "/api/v1/settings/recommendations?severity=info", ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let infos: Value = serde_json::from_str(&body).unwrap();
+    assert!(!infos.as_array().unwrap().is_empty());
+    assert!(
+        infos
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["severity"] == "info")
+    );
+    let (code, _) = send(
+        addr,
+        &admin_request("GET", "/api/v1/settings/recommendations?severity=nope", ""),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request");
+
     // The spec lists the endpoints.
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/openapi.json", "")).await;
     let spec: Value = serde_json::from_str(&body).unwrap();

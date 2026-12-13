@@ -775,20 +775,60 @@ async fn patch_settings(
     Ok(Json(view))
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct RecommendationsQuery {
+    /// Only recommendations of this severity: `warning` or `info`.
+    severity: Option<recommendations::Severity>,
+}
+
 /// Best-practice recommendations computed read-only from the current settings and the live
 /// provider connections; applying one is a deliberate `PATCH /api/v1/settings` with its
 /// `changes`, never automatic.
 #[utoipa::path(get, path = "/api/v1/settings/recommendations", tag = "settings",
+    params(RecommendationsQuery),
     responses((status = 200, body = Vec<recommendations::Recommendation>)))]
 async fn get_recommendations(
     State(admin): State<Arc<Admin>>,
+    Query(query): Query<RecommendationsQuery>,
 ) -> Json<Vec<recommendations::Recommendation>> {
+    let mut recs = analyze_now(&admin).await;
+    if let Some(severity) = query.severity {
+        recs.retain(|r| r.severity == severity);
+    }
+    Json(recs)
+}
+
+/// The recommendations for the settings saved now.
+async fn analyze_now(admin: &Admin) -> Vec<recommendations::Recommendation> {
     // Masked settings, so a recommendation's `changes` never carry secrets; a `PATCH`
     // sent back with the mask keeps them.
     let settings = admin.config.read().await.settings().masked();
     let default_cache_dir = admin.live.default_cache_dir().to_owned();
-    let probes = recommendations_probes(&admin, &settings, &default_cache_dir).await;
-    Json(recommendations::analyze(&settings, &probes))
+    let probes = recommendations_probes(admin, &settings, &default_cache_dir).await;
+    recommendations::analyze(&settings, &probes)
+}
+
+/// How often the recommendations are checked for a warning that was not open before.
+const WARNING_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Sends a `recommendation.warning` event for each warning that turns up between checks.
+/// Runs until `admin.cancel` fires.
+pub async fn watch_recommendation_warnings(admin: Arc<Admin>) {
+    let mut seen = None;
+    loop {
+        for rec in recommendations::new_warnings(&mut seen, &analyze_now(&admin).await) {
+            admin.notifier.emit(
+                crate::notifications::EventKind::RecommendationWarning,
+                format!("New recommendation warning: {}", rec.id),
+                Some(rec.key.clone()),
+            );
+        }
+        tokio::select! {
+            () = admin.cancel.cancelled() => return,
+            () = tokio::time::sleep(WARNING_WATCH_INTERVAL) => {}
+        }
+    }
 }
 
 /// The live state the analyzer needs: each provider's connection (already tracked by the
@@ -945,15 +985,20 @@ fn folder_is_writable(dir: &str) -> bool {
         ".infinidysk-write-check-{}-{unique}",
         std::process::id()
     ));
-    let made = std::fs::OpenOptions::new()
+    match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&probe)
-        .is_ok();
-    if made {
-        let _ = std::fs::remove_file(&probe);
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(error) => {
+            tracing::warn!(dir, reason = %error, "the disk cache folder is not writable");
+            false
+        }
     }
-    made
 }
 
 #[derive(Serialize, ToSchema)]

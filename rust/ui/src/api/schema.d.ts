@@ -2996,7 +2996,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "provider.unreachable" | "takedown" | "write.rejected";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -5153,7 +5153,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a270bc-870a-739d-b420-98b8625ee77f
+             * @default 01a270c7-da83-7104-8109-36aac8c29172
              */
             id: string;
             /**
@@ -10501,7 +10501,10 @@ export interface operations {
     };
     get_recommendations: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Only recommendations of this severity: `warning` or `info`. */
+                severity?: components["schemas"]["Severity"];
+            };
             header?: never;
             path?: never;
             cookie?: never;

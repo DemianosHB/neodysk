@@ -273,6 +273,30 @@ fn undo(current: &Value, changes: &Map<String, Value>) -> Map<String, Value> {
         .collect()
 }
 
+/// The open warnings in `recs` that `seen` does not hold yet, and `seen` brought up to
+/// date. The first call (`seen` is `None`) only records what is open, so a restart does
+/// not announce every old finding again. A finding that closes and returns is new again.
+#[allow(clippy::implicit_hasher)] // The set is this function's own state; the default hasher is the only one used.
+pub fn new_warnings<'a>(
+    seen: &mut Option<HashSet<String>>,
+    recs: &'a [Recommendation],
+) -> Vec<&'a Recommendation> {
+    let open: Vec<&Recommendation> = recs
+        .iter()
+        .filter(|r| !r.satisfied && !r.ignored && r.severity == Severity::Warning)
+        .collect();
+    let fresh = match seen {
+        Some(before) => open
+            .iter()
+            .copied()
+            .filter(|r| !before.contains(&r.key))
+            .collect(),
+        None => Vec::new(),
+    };
+    *seen = Some(open.iter().map(|r| r.key.clone()).collect());
+    fresh
+}
+
 fn enabled(settings: &Settings) -> impl Iterator<Item = &Provider> {
     settings.providers.iter().filter(|p| p.enabled)
 }
@@ -1308,6 +1332,51 @@ mod tests {
         assert_eq!(
             rec.undo,
             Map::from_iter([("queue".to_owned(), json!({ "concurrency": 40 }))])
+        );
+    }
+
+    #[test]
+    fn only_a_warning_that_was_not_open_before_is_new() {
+        fn fresh_ids<'a>(
+            seen: &mut Option<HashSet<String>>,
+            recs: &'a [Recommendation],
+        ) -> Vec<&'a str> {
+            new_warnings(seen, recs).iter().map(|r| r.id).collect()
+        }
+        let mut s = complete();
+        let mut seen = None;
+        s.sab.api_key.0.clear();
+        // The first look only records what is open.
+        assert_eq!(
+            fresh_ids(&mut seen, &analyze(&s, &Probes::default())),
+            Vec::<&str>::new()
+        );
+        // Nothing changed.
+        assert_eq!(
+            fresh_ids(&mut seen, &analyze(&s, &Probes::default())),
+            Vec::<&str>::new()
+        );
+        // A new warning is reported once; a tip never is.
+        s.auth.api_key.0.clear();
+        s.arr.remove_unimportable = false;
+        let recs = analyze(&s, &Probes::default());
+        let fresh = new_warnings(&mut seen, &recs);
+        assert_eq!(
+            fresh.iter().map(|r| r.id).collect::<Vec<_>>(),
+            ["security.auth_api_key.empty"]
+        );
+        assert_eq!(fresh_ids(&mut seen, &recs), Vec::<&str>::new());
+        // Fixed and broken again: new again. An ignored warning stays quiet.
+        s.auth.api_key.0 = "k".to_owned();
+        fresh_ids(&mut seen, &analyze(&s, &Probes::default()));
+        s.auth.api_key.0.clear();
+        let probes = Probes {
+            ignored: HashSet::from(["security.auth_api_key.empty".to_owned()]),
+            ..Probes::default()
+        };
+        assert_eq!(
+            fresh_ids(&mut seen, &analyze(&s, &probes)),
+            Vec::<&str>::new()
         );
     }
 

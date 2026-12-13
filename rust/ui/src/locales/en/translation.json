@@ -1300,6 +1300,7 @@
       "par2_failed": "PAR2 repair failed",
       "par2_succeeded": "PAR2 repair succeeded",
       "provider_unreachable": "Provider unreachable",
+      "recommendation_warning": "New recommendation warning",
       "takedown": "Takedown detected",
       "watchtower_found": "Watchtower found a release",
       "watchtower_grab_failed": "Watchtower grab failed",

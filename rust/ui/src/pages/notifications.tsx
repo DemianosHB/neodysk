@@ -52,6 +52,7 @@ const eventLabels: Record<NotificationEventKind, MessageKey> = {
   "provider.unreachable": "notifications.event.provider_unreachable",
   takedown: "notifications.event.takedown",
   "write.rejected": "notifications.event.write_rejected",
+  "recommendation.warning": "notifications.event.recommendation_warning",
 };
 
 function emptyWebhook(): NotificationWebhook {

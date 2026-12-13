@@ -1324,6 +1324,7 @@
       "par2_failed": "PAR2-Reparatur fehlgeschlagen",
       "par2_succeeded": "PAR2-Reparatur erfolgreich",
       "provider_unreachable": "Anbieter nicht erreichbar",
+      "recommendation_warning": "Neue Warnung in den Empfehlungen",
       "takedown": "Takedown erkannt",
       "watchtower_found": "Watchtower hat ein Release gefunden",
       "watchtower_grab_failed": "Watchtower konnte kein Release holen",
