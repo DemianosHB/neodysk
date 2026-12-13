@@ -532,11 +532,14 @@ impl Forwarder {
             text(slot, name).eq_ignore_ascii_case(&job.job_name)
                 && text(slot, category).eq_ignore_ascii_case(&job.category)
         };
+        // A queue slot's `filename` is the job name; `nzb_name` is the uploaded file name.
+        let queued = |slot: &Value| {
+            same(slot, "filename", "cat")
+                || (text(slot, "nzb_name").eq_ignore_ascii_case(&job.file_name)
+                    && text(slot, "cat").eq_ignore_ascii_case(&job.category))
+        };
         let queue = remote.get("queue", &[("search", &job.job_name)]).await?;
-        if let Some(slot) = slots(&queue, "queue")
-            .iter()
-            .find(|slot| same(slot, "filename", "cat"))
-        {
+        if let Some(slot) = slots(&queue, "queue").iter().find(|slot| queued(slot)) {
             return Ok(Some(text(slot, "nzo_id").to_owned()).filter(|id| !id.is_empty()));
         }
         let history = remote.get("history", &[("search", &job.job_name)]).await?;

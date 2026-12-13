@@ -1232,8 +1232,7 @@ async fn probe_path(mut req: Request) -> Request {
 
 /// The external SABnzbd's completed folder the `/forwarded` tree serves, when forwarding is on.
 fn external_root(fallback: &config::SabFallback) -> Option<std::path::PathBuf> {
-    fallback
-        .enabled()
+    (fallback.enabled() && !fallback.completed_dir_local.is_empty())
         .then(|| std::path::PathBuf::from(&fallback.completed_dir_local))
 }
 
