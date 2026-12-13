@@ -1031,7 +1031,7 @@ export function Settings() {
                   >
                     <Input
                       id="fallback-url"
-                      placeholder="http://sabnzbd:8080"
+                      placeholder={t("settings.sab_fallback.url_placeholder")}
                       disabled={locked("sab_fallback.url")}
                       value={draft.sab_fallback.url}
                       onChange={(e) => patch("sab_fallback", { url: e.target.value })}

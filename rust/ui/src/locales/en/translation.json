@@ -3046,7 +3046,8 @@
       "remote_dir_hint": "The folder as the external SABnzbd reports it, the start of the paths it gives for finished jobs.",
       "title": "SABnzbd fallback",
       "url": "URL",
-      "url_hint": "Base address of the external SABnzbd, for example http://sabnzbd:8080."
+      "url_hint": "Base address of the external SABnzbd, for example http://sabnzbd:8080.",
+      "url_placeholder": "http://sabnzbd:8080"
     },
     "save": {
       "discard": "Discard",
