@@ -26,11 +26,13 @@ Key settings (all under **Settings → Extras → Watchtower**):
 
 The **Watchtower** page in the UI shows what was found and grabbed; the `watchtower.found` and `watchtower.grab.failed` notifications report the same to your phone (see [Notifications](Notifications)).
 
+Watchtower waits up to 60 seconds for a candidate's NZB from the indexer, so a large release (remux, UHD, season pack) is grabbed and verified instead of failing on a slow download. A fetch that still fails logs a warning with `reason`, `elapsed_ms` and `budget_seconds`.
+
 Admin routes (API-key gated, see [API reference](API-Reference)): `GET /api/get-watchtower`, `POST /api/watchtower-mutate`, `POST /api/watchtower-discover-catalogs`.
 
 ## Preflight — background verification
 
-After a profile search, Preflight verifies the top candidates in the background: it fetches the NZB and probes sample segments on your Usenet providers (STAT/BODY), so the play path can skip dead releases. Each candidate gets a verdict — *available*, *dead* or *timeout* — and dead candidates feed Warden's fingerprints. The `Ready`/`Verified` markers on streams and search results come from Preflight's cache (see [Stremio addons](Stremio-Addons)).
+After a profile search, Preflight verifies the top candidates in the background: it fetches the NZB and probes sample segments on your Usenet providers (STAT/BODY), so the play path can skip dead releases. The NZB fetch may take up to 60 seconds, so large releases are verified too, and a failed fetch logs a warning with `reason`, `elapsed_ms` and `budget_seconds`. Each candidate gets a verdict — *available*, *dead* or *timeout* — and dead candidates feed Warden's fingerprints. The `Ready`/`Verified` markers on streams and search results come from Preflight's cache (see [Stremio addons](Stremio-Addons)).
 
 Preflight is **off by default**. Settings under **Settings → Extras → Preflight**:
 
