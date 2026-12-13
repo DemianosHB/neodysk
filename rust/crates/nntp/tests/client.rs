@@ -718,6 +718,51 @@ async fn a_complete_trailerless_part_with_a_split_header_is_kept() {
     assert_eq!(downloads.available_permits(), 16);
 }
 
+/// A `=ypart` line for bytes 1..=4 that is `total` bytes long, `\r\n` included.
+fn ypart_line(total: usize) -> Vec<u8> {
+    let prefix = b"=ypart begin=1 end=4 name=";
+    let mut line = prefix.to_vec();
+    line.resize(total - 2, b'x');
+    line.extend_from_slice(b"\r\n");
+    assert_eq!(line.len(), total);
+    line
+}
+
+/// Fetches the four-byte part behind a `=ypart` line of `total` bytes, whole or split
+/// right after its `=y`, on a fresh connection.
+async fn ypart_of(total: usize, split: bool) -> Result<infinidysk_nntp::Body, Error> {
+    let head = [REPLY, b"=ybegin part=1 line=128 size=100 name=x\r\n"].concat();
+    let line = ypart_line(total);
+    let chunks = if split {
+        vec![
+            [&head[..], &line[..2]].concat(),
+            trailerless(&line[2..], b"abcd"),
+        ]
+    } else {
+        vec![trailerless(&[&head[..], &line].concat(), b"abcd")]
+    };
+    let port = raw_body_server(chunks).await;
+    let downloads = Downloads::new(16);
+    let client = Client::new([provider(port, 0, None, &downloads)]);
+    body(&client, "a@test").await
+}
+
+/// The longest accepted header line is the same whether one read holds it or the decoder
+/// already took its `=y`: a split line is not given two extra bytes.
+#[tokio::test]
+async fn a_part_header_has_one_length_limit_whole_or_split() {
+    const LIMIT: usize = 64 * 1024;
+    for split in [false, true] {
+        let kept = ypart_of(LIMIT, split).await.unwrap();
+        assert_eq!(&*kept.data, b"abcd", "split: {split}");
+        let too_long = ypart_of(LIMIT + 1, split).await;
+        assert!(
+            matches!(too_long, Err(Error::Protocol)),
+            "split: {split}, got {too_long:?}"
+        );
+    }
+}
+
 /// Asks with `wrong`, then `right`, on one connection: a misplaced article fails before
 /// any byte reaches progress, and the connection still reads the next reply.
 async fn check_identity(chunks: Vec<Vec<u8>>, data: &[u8], right: Expect, wrong: Expect) {

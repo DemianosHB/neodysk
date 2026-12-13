@@ -92,9 +92,10 @@ impl DecodingBuffer {
         self.data.capacity()
     }
 
-    /// Reserves room for `additional` more bytes, keeping the counter synchronized.
-    pub(crate) fn reserve(&mut self, additional: usize) {
-        self.with(|data| data.reserve(additional));
+    /// Reserves room for exactly `additional` more bytes (the allocator may round up, but
+    /// the buffer never doubles), keeping the counter synchronized.
+    pub(crate) fn reserve_exact(&mut self, additional: usize) {
+        self.with(|data| data.reserve_exact(additional));
     }
 
     pub(crate) fn clear(&mut self) {
