@@ -74,9 +74,11 @@ td.no { color: var(--muted); }
 .steps li { counter-increment: s; position: relative; padding: 0 0 1rem 2.6rem; }
 .steps li::before { content: counter(s); position: absolute; left: 0; top: .1rem; width: 1.8rem; height: 1.8rem; border-radius: 50%; border: 1px solid var(--teal); color: var(--white); display: grid; place-items: center; font-size: .9rem; }
 .prose { max-width: 46rem; }
+.wrap.prose { max-width: none; }
+.wrap.prose > * { max-width: 46rem; }
 .prose p { margin: 0 0 1rem; }
 .alt { background: #0a1426; border-block: 1px solid var(--line); }
-.responsible { border: 1px solid var(--line); border-left: 3px solid var(--teal); background: var(--panel); border-radius: 10px; padding: 1rem 1.3rem; max-width: 46rem; }
+.responsible { margin-top: 2rem; border: 1px solid #e5484d; border-left-width: 4px; background: rgba(229,72,77,.08); border-radius: 10px; padding: 1rem 1.3rem; max-width: 46rem; }
 .responsible p { margin: 0; font-size: .98rem; }
 
 footer.site { border-top: 1px solid var(--line); padding: 2.5rem 0 3rem; color: var(--muted); font-size: .95rem; }
@@ -94,4 +96,3 @@ footer.site a { color: var(--text); }
   section { padding: 3rem 0; }
 }
 
-.note.legal { max-width: 46rem; margin-top: 1.4rem; }
