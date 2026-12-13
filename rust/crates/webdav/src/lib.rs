@@ -31,7 +31,11 @@ use infinidysk_core::secret::same;
 use infinidysk_core::throttle::SharedThrottle;
 use infinidysk_core::wait::{age, now_ns};
 use infinidysk_queue::{Queue, Submission, service};
-use infinidysk_vfs::{Delivery, Kind, Node, Origin, Removal, Session, Sessions, Vfs};
+use infinidysk_vfs::{
+    Delivery, Kind, Node, Origin, Removal, Session, Sessions, Vfs, admit_altmount_use,
+};
+
+pub use infinidysk_vfs::ALTMOUNT_RETIRED_BIT;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use quick_xml::escape::escape;
 use serde::Deserialize;
@@ -400,6 +404,42 @@ async fn view(
     }
 }
 
+/// The verifier stored for an altmount STRM `download_key`: its SHA-256, lowercase hex.
+#[must_use]
+pub fn altmount_download_key_verifier(download_key: &str) -> String {
+    hex(&Sha256::digest(download_key.as_bytes()))
+}
+
+/// Whether `download_key` matches one of the stored altmount STRM verifiers
+/// (`sha256(download_key)`, lowercase hex). Folds over every stored hash: the comparison time
+/// must not depend on which one matched.
+#[must_use]
+pub fn verify_altmount_download_key(key_hashes: &[String], download_key: &str) -> bool {
+    let hashed = altmount_download_key_verifier(download_key);
+    key_hashes.iter().fold(false, |ok, want| {
+        ok | same(want.as_bytes(), hashed.as_bytes())
+    })
+}
+
+/// The `download_key` and the candidate `path` values of an altmount `/api/files/stream`
+/// query, best candidate first (see [`path_candidates`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AltmountStream {
+    pub download_key: Option<String>,
+    pub paths: Vec<String>,
+}
+
+/// Parses the query of an altmount `/api/files/stream` URL, for callers that read a STRM
+/// body instead of serving the request.
+#[must_use]
+pub fn parse_altmount_stream(query: &str) -> AltmountStream {
+    let params = parse_altmount_stream_query(query);
+    AltmountStream {
+        download_key: params.download_key,
+        paths: params.raw_path.map_or_default(path_candidates),
+    }
+}
+
 /// Serves altmount's `/api/files/stream?path=<path>&download_key=<sha256>` STRM URLs while
 /// `upgrade.altmount_strm` is on, and answers 404 while it is off.
 async fn altmount_stream(
@@ -417,13 +457,10 @@ async fn altmount_stream(
         return StatusCode::NOT_FOUND.into_response();
     };
     let params = parse_altmount_stream_query(uri.query().unwrap_or(""));
-    // Fold over every stored hash: the comparison time must not depend on which one matched.
-    let allowed = params.download_key.as_deref().is_some_and(|got| {
-        let hashed = hex(&Sha256::digest(got.as_bytes()));
-        strm.key_hashes.iter().fold(false, |ok, want| {
-            ok | same(want.as_bytes(), hashed.as_bytes())
-        })
-    });
+    let allowed = params
+        .download_key
+        .as_deref()
+        .is_some_and(|got| verify_altmount_download_key(&strm.key_hashes, got));
     if !allowed {
         return StatusCode::UNAUTHORIZED.into_response();
     }
@@ -445,7 +482,10 @@ async fn altmount_stream(
     let Some(node) = resolved else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    strm.uses.fetch_add(1, Ordering::Relaxed);
+    // A retired route answers like one that is off, also for a request that was in flight.
+    if !admit_altmount_use(&strm.uses) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let origin = Origin {
         delivery: Delivery::WebDav,
         client: client(&headers, peer(&extensions), &trusted),
@@ -1428,6 +1468,39 @@ mod tests {
         assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
         assert_eq!(key("203.0.113.7").to_string(), "203.0.113.7");
         assert_eq!(key("::ffff:203.0.113.7").to_string(), "203.0.113.7");
+    }
+
+    #[test]
+    fn a_download_key_matches_any_stored_verifier_and_nothing_else() {
+        let key = "download-key";
+        let verifier = hex(&Sha256::digest(key.as_bytes()));
+        let other = hex(&Sha256::digest(b"other"));
+        assert!(verify_altmount_download_key(
+            &[other.clone(), verifier.clone()],
+            key
+        ));
+        assert!(!verify_altmount_download_key(&[other], key));
+        // The stored verifier is not a key, and nothing stored accepts nothing.
+        assert!(!verify_altmount_download_key(
+            &[verifier],
+            &verifier_of(key)
+        ));
+        assert!(!verify_altmount_download_key(&[], key));
+    }
+
+    fn verifier_of(key: &str) -> String {
+        hex(&Sha256::digest(key.as_bytes()))
+    }
+
+    #[test]
+    fn a_stream_query_parses_to_its_key_and_candidate_paths() {
+        let parsed = parse_altmount_stream("path=/tv/a%20b+c&download_key=K");
+        assert_eq!(parsed.download_key.as_deref(), Some("K"));
+        // The literal text comes first, then the form-decoded one.
+        assert_eq!(parsed.paths, ["/tv/a b+c", "/tv/a b c"]);
+        let none = parse_altmount_stream("download_key=K");
+        assert_eq!(none.download_key.as_deref(), Some("K"));
+        assert_eq!(none.paths, Vec::<String>::new());
     }
 
     #[test]
