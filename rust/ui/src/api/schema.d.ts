@@ -4617,13 +4617,6 @@ export interface components {
              */
             archiveInspectTimeoutSecondsPerGb: number;
             /**
-             * Format: int32
-             * @description Fork (#687): how long the play path waits for a candidate's NZB from the indexer
-             *     (proxy hop, redirect and download together), default 30, clamp 3..=120.
-             * @default 30
-             */
-            nzbFetchTimeoutSeconds: number;
-            /**
              * @description Fork (#193): external base URL for addon stream/play URLs, used only when
              *     `network.public_url` is empty. Empty by default.
              * @default
@@ -4672,6 +4665,14 @@ export interface components {
              * @default 3
              */
             maxCandidates: number;
+            /**
+             * Format: int32
+             * @description Fork (#687): how long the play path waits for a candidate's NZB from the indexer
+             *     (proxy hop, redirect and download together), default 30, clamp 3..=120. The play path
+             *     caps it at `total_budget_seconds` minus 5 s.
+             * @default 30
+             */
+            nzbFetchTimeoutSeconds: number;
             /**
              * @description Fork (#315): where the `nzbUrl` variant points. `server` (default) serves the NZB
              *     from this app (`/api/search/{token}/nzb/{playToken}.nzb`), so the indexer API key

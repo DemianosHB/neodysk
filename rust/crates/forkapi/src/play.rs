@@ -94,7 +94,7 @@ const NZB_FETCH_RESERVE_SECS: u64 = 5;
 /// eats the whole `play.total_budget_seconds`, so a slow fetch still leaves time to verify
 /// and open the stream. At least 1 s. The play's budget token ends the fetch at the real
 /// deadline either way.
-fn nzb_fetch_budget(play: &infinidysk_settings::Play) -> Duration {
+fn nzb_fetch_budget(play: &PlaySettings) -> Duration {
     let total = u64::from(play.total_budget_seconds());
     let secs = u64::from(play.nzb_fetch_timeout_seconds())
         .min(total.saturating_sub(NZB_FETCH_RESERVE_SECS))
@@ -2764,8 +2764,12 @@ enum NzbFetchFailure {
     HitLimit,
     /// The request was cancelled while it waited or downloaded.
     Cancelled,
-    /// The indexer answered without an NZB, or the transfer failed or timed out.
-    Unavailable,
+    /// The indexer answered without an NZB, or the transfer failed or timed out. Carries how
+    /// long the transfer ran and its budget, so a too-short budget shows in the log (#687).
+    Unavailable {
+        elapsed_ms: u64,
+        budget_seconds: u64,
+    },
 }
 
 impl NzbFetchFailure {
@@ -2773,14 +2777,14 @@ impl NzbFetchFailure {
         match self {
             Self::HitLimit => "indexer_download_limit_reached",
             Self::Cancelled => "cancelled",
-            Self::Unavailable => "indexer_did_not_deliver_the_nzb",
+            Self::Unavailable { .. } => "indexer_did_not_deliver_the_nzb",
         }
     }
 }
 
-/// v1 `FetchNzbBytesAsync`: preflight cache and play store, then a coalesced, rate-limited,
-/// bounded fetch (`play.nzb_fetch_timeout_seconds`). A failure is logged once, with its `reason`; the candidate is not
-/// marked, so the next click tries it again.
+/// v1 `FetchNzbBytesAsync`: preflight cache and play store, then a coalesced, rate-limited
+/// fetch bounded by [`nzb_fetch_budget`]. A failure is logged once, with its `reason`; the
+/// candidate is not marked, so the next click tries it again.
 async fn fetch_nzb_bytes(
     state: &Arc<Play>,
     c: &Candidate,
@@ -2790,7 +2794,6 @@ async fn fetch_nzb_bytes(
     if let Some(bytes) = cached_nzb_bytes(state, &c.nzb_url) {
         return Ok(bytes);
     }
-    let started = Instant::now();
     let result = download_nzb(state, c, settings, ct).await;
     if let Err(failure) = result {
         if failure == NzbFetchFailure::Cancelled {
@@ -2799,16 +2802,28 @@ async fn fetch_nzb_bytes(
                 url = %redact::credentials(&c.nzb_url),
                 "play: the NZB download was cancelled"
             );
+        } else if let NzbFetchFailure::Unavailable {
+            elapsed_ms,
+            budget_seconds,
+        } = failure
+        {
+            warn!(
+                indexer = %c.indexer_name,
+                url = %redact::credentials(&c.nzb_url),
+                reason = failure.reason(),
+                elapsed_ms,
+                budget_seconds,
+                "play: the NZB could not be fetched from the indexer; skipping this candidate \
+                 for now, it is not marked (if elapsed_ms is near budget_seconds, raise \
+                 play.nzb_fetch_timeout_seconds)"
+            );
         } else {
             warn!(
                 indexer = %c.indexer_name,
                 url = %redact::credentials(&c.nzb_url),
                 reason = failure.reason(),
-                elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                budget_seconds = nzb_fetch_budget(&settings.play).as_secs(),
                 "play: the NZB could not be fetched from the indexer; skipping this candidate \
-                 for now, it is not marked (if elapsed_ms is near budget_seconds, raise \
-                 play.nzb_fetch_timeout_seconds)"
+                 for now, it is not marked"
             );
         }
     }
@@ -2869,6 +2884,7 @@ async fn download_nzb(
         skip_tls_verification: skip_tls,
     };
     let budget = nzb_fetch_budget(&settings.play);
+    let started = Instant::now();
     let fetched = state.ctx.nzb_fetch(req, budget, false, ct.clone()).await;
     // A download that ended because the batch was cancelled is not an indexer failure.
     if ct.is_cancelled() {
@@ -2884,7 +2900,11 @@ async fn download_nzb(
                 .await;
             Ok(Arc::new(bytes))
         }
-        _ => Err(NzbFetchFailure::Unavailable),
+        // Only the transfer is timed: the rate-limiter wait above is not part of the budget.
+        _ => Err(NzbFetchFailure::Unavailable {
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            budget_seconds: budget.as_secs(),
+        }),
     }
 }
 
@@ -4861,7 +4881,7 @@ mod tests {
 
     #[test]
     fn nzb_fetch_budget_leaves_room_in_the_total_budget() {
-        let mut play = infinidysk_settings::Play::default();
+        let mut play = PlaySettings::default();
         // Defaults: 30 s fetch inside a 30 s total budget leaves the 5 s reserve.
         assert_eq!(nzb_fetch_budget(&play), Duration::from_secs(25));
         play.total_budget_seconds = 60;

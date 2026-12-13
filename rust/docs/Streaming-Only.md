@@ -49,6 +49,7 @@ What happens behind the click:
 - Seeking works: the stream answers `Range` requests.
 - If the provider stalls mid-stream, neodysk fails over to another candidate release instead of stopping.
 - The time one click may spend finding a playable release is capped by `play.total_budget_seconds` (default 30 seconds).
+- Downloading a release's NZB from the indexer may take up to `play.nzb_fetch_timeout_seconds` (default 30) of that time, less a 5-second reserve. Large releases can need well over 10 seconds; raise both settings if their first play fails.
 
 `direct` is the default, so there is nothing to switch on. `queue` is the other value: it downloads the whole release first and plays it from the library, which is the opposite of what you want here. An unknown value falls back to `direct`. The full behavior, including how stalls are handled, is on [Direct play and failover](Direct-play-and-failover).
 
