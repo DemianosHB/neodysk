@@ -8,6 +8,7 @@ mod client;
 mod connection;
 mod connections;
 mod downloads;
+pub mod framing;
 mod missing;
 pub mod patch;
 mod pool;
