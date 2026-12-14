@@ -98,6 +98,12 @@ const strategies: { value: Schemas["ImportStrategy"]; title: MessageKey; blurb: 
     blurb: "settings.library.strategy.strm.blurb",
     switchTo: "settings.library.strategy.strm.switch",
   },
+  {
+    value: "both",
+    title: "settings.library.strategy.both.title",
+    blurb: "settings.library.strategy.both.blurb",
+    switchTo: "settings.library.strategy.both.switch",
+  },
 ];
 
 const inlineLink = "hover:text-foreground relative underline underline-offset-4 after:absolute after:-inset-y-1 after:inset-x-0";
@@ -1125,7 +1131,7 @@ export function Settings() {
               <Section category={category}>
                 <div className="space-y-1.5">
                   <Label>{label(t("settings.library.strategy.label"), "imports.strategy")}</Label>
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid gap-2 sm:grid-cols-3">
                     {strategies.map(({ value, title, blurb, switchTo }) =>
                       saved.imports.strategy === value ? (
                         <div key={value} className={cn(choiceCard, "border-primary ring-primary ring-1")}>
@@ -1159,6 +1165,8 @@ export function Settings() {
                         i18nKey="settings.library.strategy.note_symlinks"
                         components={{ settings_link: <Link to="/settings/mount" className={inlineLink} /> }}
                       />
+                    ) : saved.imports.strategy === "both" ? (
+                      t("settings.library.strategy.note_both")
                     ) : (
                       t("settings.library.strategy.note_strm")
                     )}
@@ -1221,7 +1229,7 @@ export function Settings() {
                     />
                   </Field>
                 </SettingsPanel>
-                {saved.imports.strategy === "strm" && (
+                {saved.imports.strategy !== "symlinks" && (
                   <SettingsPanel title={t("settings.library.strm.panel")}>
                     <Field
                       id="strm-dir"
@@ -2077,7 +2085,7 @@ export function Settings() {
                     hint={t("settings.network.public_url_hint")}
                     error={fieldError("network.public_url")}
                   >
-                    {saved.imports.strategy === "strm" ? (
+                    {saved.imports.strategy !== "symlinks" ? (
                       <PreviewedInput
                         id="public-url"
                         saved={saved.network.public_url}

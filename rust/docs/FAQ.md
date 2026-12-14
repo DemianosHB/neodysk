@@ -9,7 +9,7 @@ No. Media files are streamed from your Usenet providers on demand and never stor
 No. They are the convenient way to request content automatically ([Connect Arr apps](Connect-Arr-Apps)), but you can also search and queue releases directly on neodysk's Search page — that needs an indexer ([Prerequisites](Prerequisites)).
 
 **Which media servers work?**
-Plex, Jellyfin, Emby, Kodi and anything else that can read a FUSE mount or WebDAV share. Plex and apps on the mount host use symlinks; Emby/Jellyfin/Kodi typically use STRM files.
+Plex, Jellyfin, Emby, Kodi and anything else that can read a FUSE mount or WebDAV share. Plex and apps on the mount host use symlinks; Emby/Jellyfin/Kodi typically use STRM files. To serve both kinds at once, set the import strategy to `both`: the Arr keeps importing symlinks from the mount, and the STRM files are written beside it for the media server that reads them.
 
 With STRM files, Jellyfin and Emby show duration, codecs and audio languages only after the first playback: they probe a `.strm` when a session starts and not during a library scan. **Analyze each STRM import** (`imports.strm_probe`, off by default) runs ffprobe on every import instead, so neodysk's Explorer shows those details immediately and Kodi reads them from the `.nfo` file written beside each STRM ([Features](Features)).
 

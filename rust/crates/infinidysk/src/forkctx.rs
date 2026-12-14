@@ -224,7 +224,8 @@ fn view_of(s: &Settings) -> SabView {
         categories: s.sab.categories().map(str::to_owned).collect(),
         manual_category: s.sab.manual_category.clone(),
         completed_dir: match s.imports.strategy {
-            ImportStrategy::Symlinks => links_dir.clone(),
+            // `both` hands the Arr the symlink folder; the STRM files go beside it.
+            ImportStrategy::Symlinks | ImportStrategy::Both => links_dir.clone(),
             ImportStrategy::Strm => s.imports.strm_dir.trim_end_matches('/').to_owned(),
         },
         links_dir,

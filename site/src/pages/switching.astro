@@ -17,7 +17,7 @@ import Marketing from "../layouts/Marketing.astro";
         <li>In each Arr, add a <strong>SABnzbd</strong> download client: host is the neodysk host, port <code>3000</code>, the API key from <em>Settings → Automation → Download client</em>, and a category from neodysk's category list.</li>
         <li>Add each Arr in neodysk under <em>Settings → Automation → Arr instances</em>, with its URL and API key.</li>
         <li>Keep the Arr's root folder a normal folder, never one inside the neodysk mount.</li>
-        <li>Pick how the media server reads files. Symlinks into the mount fit Plex and anything that can see the mount. STRM files fit Emby, Jellyfin and Kodi, also on other machines, and need the public URL set.</li>
+        <li>Pick how the media server reads files. Symlinks into the mount fit Plex and anything that can see the mount. STRM files fit Emby, Jellyfin and Kodi, also on other machines, and need the public URL set. Running both kinds of media server? Choose both: the Arr gets the symlinks and the STRM files are written next to them.</li>
       </ol>
       <p>Details: <a href="/docs/connect-arr-apps/">Connect Arr apps</a> and <a href="/docs/media-servers/">Media servers</a>.</p>
 

@@ -1314,7 +1314,7 @@ pub(crate) fn to_arr(a: &config::ArrInstance) -> Arr {
 
 /// Whether imports analyze their STRM files: the setting applies to STRM mode only.
 fn strm_probe(s: &Settings) -> bool {
-    s.imports.strategy == config::ImportStrategy::Strm && s.imports.strm_probe
+    s.imports.strategy.writes_strm() && s.imports.strm_probe
 }
 
 fn health_settings(h: &config::Health) -> HealthSettings {

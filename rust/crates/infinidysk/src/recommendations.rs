@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::config::{AuthMode, ImportStrategy, Provider, Settings};
+use crate::config::{AuthMode, Provider, Settings};
 use crate::metrics::MemoryBudgetWarning;
 
 /// How strongly a recommendation asks for attention.
@@ -669,7 +669,7 @@ fn recommended_toggles(settings: &Settings, out: &mut Vec<Recommendation>) {
                 ),
         );
     }
-    if !settings.imports.strm_probe && settings.imports.strategy == ImportStrategy::Strm {
+    if !settings.imports.strm_probe && settings.imports.strategy.writes_strm() {
         out.push(
             Recommendation::new("imports.strm_probe.off", Severity::Info, Area::Other)
                 .section("imports")
@@ -809,6 +809,7 @@ fn display_name(p: &Provider) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::ImportStrategy;
     use infinidysk_indexer::models::ConnectionDetails;
 
     fn ids(recs: &[Recommendation]) -> Vec<&'static str> {
@@ -1527,19 +1528,21 @@ mod tests {
     }
 
     #[test]
-    fn strm_probe_is_recommended_only_in_strm_mode() {
+    fn strm_probe_is_recommended_only_when_strm_files_are_written() {
         let mut settings = complete();
         assert!(!has(
             &analyze(&settings, &Probes::default()),
             "imports.strm_probe.off"
         ));
-        settings.imports.strategy = ImportStrategy::Strm;
-        let recs = analyze(&settings, &Probes::default());
-        let rec = find(&recs, "imports.strm_probe.off");
-        assert_eq!(
-            rec.changes,
-            Map::from_iter([("imports".to_owned(), json!({ "strm_probe": true }))])
-        );
+        for strategy in [ImportStrategy::Strm, ImportStrategy::Both] {
+            settings.imports.strategy = strategy;
+            let recs = analyze(&settings, &Probes::default());
+            let rec = find(&recs, "imports.strm_probe.off");
+            assert_eq!(
+                rec.changes,
+                Map::from_iter([("imports".to_owned(), json!({ "strm_probe": true }))])
+            );
+        }
     }
 
     #[test]

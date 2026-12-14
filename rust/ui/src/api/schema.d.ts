@@ -3418,7 +3418,7 @@ export interface components {
             seen: boolean;
         };
         /** @enum {string} */
-        ImportStrategy: "symlinks" | "strm";
+        ImportStrategy: "symlinks" | "strm" | "both";
         /** @description How finished jobs reach the Arrs (`infinidysk-lab:docs/strm-support-proposal.md` §4). */
         Imports: {
             /**

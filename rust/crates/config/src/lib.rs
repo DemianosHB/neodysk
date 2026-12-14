@@ -1029,6 +1029,28 @@ pub enum ImportStrategy {
     Symlinks,
     /// STRM files with playback URLs, for Emby, Jellyfin and Kodi without the mount.
     Strm,
+    /// Both at once: the Arr is handed the symlink folder in the mount as with `symlinks`,
+    /// and the job's STRM files are written to `imports.strm_dir` as well, for a media
+    /// server that reads them directly.
+    Both,
+}
+
+impl ImportStrategy {
+    /// Whether imports write STRM files (`strm` and `both`).
+    #[must_use]
+    pub const fn writes_strm(self) -> bool {
+        matches!(self, Self::Strm | Self::Both)
+    }
+
+    /// The form an Arr library holds its pointers in: one library cannot hold both, so
+    /// `both` keeps the symlinks the Arr is handed.
+    #[must_use]
+    pub const fn library_form(self) -> Self {
+        match self {
+            Self::Both => Self::Symlinks,
+            other => other,
+        }
+    }
 }
 
 /// Import queue choices; everything else is fixed by `infinidysk-lab:docs/import-policy.md`.
@@ -2685,7 +2707,7 @@ impl Settings {
                 &MAX_CONNECTIONS,
             )?;
         }
-        if self.imports.strategy == ImportStrategy::Strm && self.network.public_url.is_empty() {
+        if self.imports.strategy.writes_strm() && self.network.public_url.is_empty() {
             return Err(invalid(
                 "imports.strategy",
                 "STRM files need a public URL, the address media servers play them from".to_owned(),
@@ -3365,5 +3387,59 @@ fn diff(value: Value, default: Option<&Value>) -> Option<Value> {
         }
         (value, Some(default)) if &value == default => None,
         (value, _) => Some(value),
+    }
+}
+
+#[cfg(test)]
+mod import_strategy_tests {
+    use super::*;
+
+    #[test]
+    fn the_strategy_reads_and_writes_all_three_values_and_old_configs_load_unchanged() {
+        for (text, strategy) in [
+            ("symlinks", ImportStrategy::Symlinks),
+            ("strm", ImportStrategy::Strm),
+            ("both", ImportStrategy::Both),
+        ] {
+            let json = format!("\"{text}\"");
+            assert_eq!(
+                serde_json::from_str::<ImportStrategy>(&json).unwrap(),
+                strategy
+            );
+            assert_eq!(serde_json::to_string(&strategy).unwrap(), json);
+            let imports: Imports =
+                serde_json::from_str(&format!("{{\"strategy\":{json}}}")).unwrap();
+            assert_eq!(imports.strategy, strategy);
+        }
+        // A config saved before `both` existed has no new field to read.
+        let old: Imports = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.strategy, ImportStrategy::Symlinks);
+        assert!(serde_json::from_str::<ImportStrategy>("\"neither\"").is_err());
+    }
+
+    #[test]
+    fn both_writes_strm_files_but_keeps_a_symlink_library() {
+        assert!(!ImportStrategy::Symlinks.writes_strm());
+        assert!(ImportStrategy::Strm.writes_strm());
+        assert!(ImportStrategy::Both.writes_strm());
+        assert_eq!(
+            ImportStrategy::Both.library_form(),
+            ImportStrategy::Symlinks
+        );
+        assert_eq!(ImportStrategy::Strm.library_form(), ImportStrategy::Strm);
+    }
+
+    #[test]
+    fn both_needs_a_public_url_like_strm_does() {
+        for strategy in [ImportStrategy::Strm, ImportStrategy::Both] {
+            let mut settings = Settings::default();
+            settings.imports.strategy = strategy;
+            settings.network.public_url.clear();
+            let error = settings.validate().unwrap_err().to_string();
+            assert!(error.contains("public URL"), "{strategy:?}: {error}");
+        }
+        let mut settings = Settings::default();
+        settings.imports.strategy = ImportStrategy::Symlinks;
+        assert!(settings.validate().is_ok());
     }
 }

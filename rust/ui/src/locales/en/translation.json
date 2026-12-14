@@ -2816,8 +2816,14 @@
         "split_tip": "A season pack keeps its files together, but every episode also gets its own name and season folder, so Sonarr imports each one. Releases of one episode are handed off exactly as before."
       },
       "strategy": {
+        "both": {
+          "blurb": "Plex through the mount and Jellyfin or Kodi through STRM files",
+          "switch": "Use both",
+          "title": "Both at once"
+        },
         "current": "Current",
         "label": "Import strategy",
+        "note_both": "The Arr is handed the symlink folder in the mount, and each video also gets a STRM file in the completed STRM directory for a media server that reads it directly. Your library folders keep their symlinks, so switching between this and Symlinks converts nothing.",
         "note_strm": "Each video becomes a small file holding a playback link to neodysk, so media servers need no mount. Release subtitles are copied beside it. Switching shows a preview, then converts the files in your library folders.",
         "note_symlinks": "Symlinks point into the mount, so it must be up here and on the media server’s host (<settings_link>Settings → Mount</settings_link>). Switching shows a preview, then converts the files in your library folders.",
         "strm": {

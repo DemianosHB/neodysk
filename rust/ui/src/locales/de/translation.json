@@ -2884,8 +2884,14 @@
       "strategy": {
         "current": "Aktuell",
         "label": "Importmethode",
+        "note_both": "Der Arr bekommt den Symlink-Ordner im Mount, und jedes Video erhält zusätzlich eine STRM-Datei im Verzeichnis für fertige STRM-Dateien, die ein Medienserver direkt liest. Deine Bibliotheksordner behalten ihre Symlinks, daher wird beim Umstellen zwischen dieser Methode und Symlinks nichts umgewandelt.",
         "note_strm": "Jedes Video wird zu einer kleinen Datei mit einem Wiedergabelink zu neodysk, sodass Medienserver keinen Mount brauchen. Untertitel aus dem Release werden daneben kopiert. Beim Umstellen erscheint zuerst eine Vorschau, dann werden die Dateien in deinen Bibliotheksordnern umgewandelt.",
         "note_symlinks": "Symlinks zeigen in den Mount, daher muss er hier und auf dem Host des Medienservers eingehängt sein (<settings_link>Einstellungen → Mount</settings_link>). Beim Umstellen erscheint zuerst eine Vorschau, dann werden die Dateien in deinen Bibliotheksordnern umgewandelt.",
+        "both": {
+          "blurb": "Plex über den Mount und Jellyfin oder Kodi über STRM-Dateien",
+          "switch": "Beides verwenden",
+          "title": "Beides gleichzeitig"
+        },
         "strm": {
           "blurb": "Emby, Jellyfin oder Kodi ohne den Mount",
           "switch": "Auf STRM-Dateien umstellen",
