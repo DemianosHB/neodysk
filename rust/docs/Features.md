@@ -60,7 +60,7 @@ Archive streaming notes: ZIP members with deflate compression stream too (`archi
 Smaller features that landed across v2.5–v2.7 and live on their own pages:
 
 - **Setup wizard** on a fresh install: provider login with a live connection test, an optional indexer, the performance preset and the addon manifest URL — see [Quick start](Quick-Start#2-first-run)
-- **Settings recommendations**: a page that checks the saved settings against best practices and applies a finding only on a click — see [Configuration → Settings recommendations](Configuration#settings-recommendations)
+- **Settings recommendations**: a page that checks the saved settings (first-run setup, security, providers, performance) against best practices, shows a before → after preview, lets you ignore or snooze a finding and applies one only on a click, with undo — see [Configuration → Settings recommendations](Configuration#settings-recommendations)
 - **Configurable download history** (`queue.history_retention_days`, or keep it forever) — see [Configuration → Download history](Configuration#download-history)
 - **Memory budget warning, idle memory trimming and memory metrics** — see [Configuration → Memory budget](Configuration#memory-budget) and [Metrics and dashboards](Metrics-and-Dashboards)
 - **Delete finished downloads from a file manager** over WebDAV or the FUSE mount, for categories no Arr uses (experiment `client-delete`) — see [Configuration → Experiments](Configuration#experiments)

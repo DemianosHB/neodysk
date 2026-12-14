@@ -31,7 +31,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 |---|---|
 | Status & system | `/status`, `/overview`, `/restart`, `/support-pack`, `/release-notes`, `/openapi.json`, `/events`, `/live`, `/catalog` |
 | Auth & users | `/auth`, `/auth/login`, `/auth/logout`, `/auth/password`, `/auth/setup`, `/auth/users`, `/auth/users/{username}` |
-| Settings | `/settings` (GET/PATCH), `/settings/recommendations`, `/settings/keys/{name}` |
+| Settings | `/settings` (GET/PATCH), `/settings/recommendations` (GET, optional `?severity=warning` or `info`), `/settings/recommendations/ignore`, `/settings/recommendations/unignore`, `/settings/keys/{name}` |
 | Files & pinning | `/files`, `/files/{id}`, `/files/{id}/pin` (POST/DELETE), `/files/{id}/analyze`, `/files/{id}/check`, `/files/{id}/verify`, `/files/{id}/repair`, `/files/{id}/par2`, `/files/{id}/removal`, `/files/{id}/reads`, `/files/{id}/nzb` |
 | Queue & history | `/queue`, `/queue/{id}`, `/queue/from-url`, `/queue/paused`, `/queue/forward-deletes`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/plays`, `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |
 | Health | `/health`, `/health/summary`, `/health/action-needed`, `/health/action-needed/ids`, `/health/rejected`, `/health/par2`, `/health/par2-jobs/{id}`, `/health/schedule`, `/health/scan` (GET/POST/DELETE) |
