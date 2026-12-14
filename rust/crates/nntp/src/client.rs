@@ -443,6 +443,28 @@ impl Client {
         self.hedges[usize::from(won)].fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Notes that a hedge on another provider beat a fetch stalled on `provider`. The
+    /// rescue counts towards that provider's circuit only while another provider could
+    /// take its place: with no other source, opening the circuit would help nothing.
+    /// Repeated rescues open the circuit like repeated failures do; the cooldown and
+    /// probe ladder close it again.
+    pub fn note_hedge_rescue(&self, provider: u16) {
+        let providers = self.snapshot();
+        let Some(entry) = providers.iter().find(|e| e.id == provider) else {
+            return;
+        };
+        entry.stats.hedge_rescued();
+        let another = providers.iter().any(|other| {
+            other.id != provider
+                && !other.provider.pool.exhausted()
+                && !other.provider.pool.blocked()
+                && !other.breaker.is_open()
+        });
+        if another && entry.breaker.stall() {
+            entry.stats.tripped();
+        }
+    }
+
     /// Notes a body served from a local repair.
     pub fn note_repair_served(&self) {
         self.repairs_served.fetch_add(1, Ordering::Relaxed);
@@ -495,6 +517,7 @@ impl Client {
                     connecting,
                     connect_failures,
                     trips,
+                    hedge_rescued: e.stats.hedge_rescues(),
                     open_for: e.breaker.open_for(),
                     connected,
                     connect_error,
@@ -1777,6 +1800,57 @@ mod tests {
             .unwrap();
         assert_eq!((tripped.body_commands(), peer.body_commands()), (1, 0));
         assert!(!breaker.is_open());
+    }
+
+    #[tokio::test]
+    async fn repeated_hedge_rescues_open_the_circuit_of_the_stalled_provider() {
+        let corpus = Corpus::generate(1025, 1, 1024);
+        let slow = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let fast = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Client::new([provider(&slow, &downloads), provider(&fast, &downloads)]);
+        let providers = client.snapshot();
+        let (slow_id, fast_id) = (providers[0].id, providers[1].id);
+        for _ in 0..4 {
+            client.note_hedge_rescue(slow_id);
+        }
+        assert!(!providers[0].breaker.is_open());
+        client.note_hedge_rescue(slow_id);
+        assert!(providers[0].breaker.is_open());
+        assert!(!providers[1].breaker.is_open());
+        let stats = client.stats();
+        assert_eq!((stats[0].hedge_rescued, stats[0].trips), (5, 1));
+        assert_eq!(stats[1].hedge_rescued, 0);
+        // A forced attempt still passes the open circuit.
+        assert!(providers[0].breaker.attempt(true).is_some());
+        // The provider that stays open is not the one left to rescue the other.
+        for _ in 0..5 {
+            client.note_hedge_rescue(fast_id);
+        }
+        assert!(
+            !providers[1].breaker.is_open(),
+            "no other source to move to"
+        );
+    }
+
+    #[tokio::test]
+    async fn hedge_rescues_of_a_single_provider_never_open_its_circuit() {
+        let corpus = Corpus::generate(1025, 1, 1024);
+        let only = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Client::new([provider(&only, &downloads)]);
+        let providers = client.snapshot();
+        for _ in 0..10 {
+            client.note_hedge_rescue(providers[0].id);
+        }
+        assert!(!providers[0].breaker.is_open());
+        assert_eq!(client.stats()[0].hedge_rescued, 10);
     }
 
     #[tokio::test]

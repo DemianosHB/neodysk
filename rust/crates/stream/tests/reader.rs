@@ -891,7 +891,8 @@ async fn a_hedge_asks_a_provider_other_than_the_stalled_one() {
     let client = Arc::new(Client::new(providers));
 
     let trace = Arc::new(Trace::new(10_000));
-    let mut reader = SegmentReader::new(client, layout, 2).with_trace(Arc::clone(&trace));
+    let mut reader =
+        SegmentReader::new(Arc::clone(&client), layout, 2).with_trace(Arc::clone(&trace));
     let mut all = Vec::new();
     tokio::time::timeout(Duration::from_secs(5), reader.read_to_end(&mut all))
         .await
@@ -915,6 +916,13 @@ async fn a_hedge_asks_a_provider_other_than_the_stalled_one() {
         "{summary:?}"
     );
     assert!(summary.hedge_ns > 0, "a won race reports how long it took");
+    // The win is booked against the provider the fetch stalled on, not the helper (#738).
+    let stats = client.stats();
+    assert_eq!(
+        (stats[0].hedge_rescued, stats[1].hedge_rescued),
+        (1, 0),
+        "{stats:?}"
+    );
 }
 
 #[tokio::test]

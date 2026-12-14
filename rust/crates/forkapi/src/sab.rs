@@ -1451,6 +1451,7 @@ mod tests {
             connecting: 0,
             connect_failures: 0,
             trips: 0,
+            hedge_rescued: 0,
             open_for: None,
             connected: true,
             connect_error: None,

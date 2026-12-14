@@ -924,6 +924,8 @@ struct ProviderScore {
     /// Attempts that failed but were retried or sent to another provider.
     retried: u64,
     trips: u64,
+    /// Fetches stalled on this provider that a hedge on another provider won.
+    hedge_rescued: u64,
     connect_failures: u64,
     /// Fastest 2 s rate, bytes per second.
     peak_bps: u64,
@@ -1344,6 +1346,7 @@ impl Metrics {
             }
             t.insert(format!("p.{}.connect_failures", p.key), p.connect_failures);
             t.insert(format!("p.{}.trips", p.key), p.trips);
+            t.insert(format!("p.{}.hedge_rescued", p.key), p.hedge_rescued);
         }
         let keys: HashMap<u16, &str> = providers.iter().map(|p| (p.id, p.key.as_str())).collect();
         for r in self.sources.client.rescues() {
@@ -2192,6 +2195,12 @@ impl Metrics {
                 provider_gauge(|p| p.trips),
             ),
             (
+                "provider_hedge_rescued_total",
+                "counter",
+                "Fetches stalled on this provider that a hedge on another provider won.",
+                provider_gauge(|p| p.hedge_rescued),
+            ),
+            (
                 "provider_connect_failures_total",
                 "counter",
                 "Failed connection attempts.",
@@ -2744,6 +2753,7 @@ enum Field {
     Failed(Workload),
     Latency(Workload, usize),
     Trips,
+    HedgeRescued,
     ConnectFailures,
     ActiveMs,
 }
@@ -2764,6 +2774,7 @@ fn provider_field(key: &str) -> Option<(&str, Field)> {
         }
         None => match rest {
             "trips" => Field::Trips,
+            "hedge_rescued" => Field::HedgeRescued,
             "connect_failures" => Field::ConnectFailures,
             "active_ms" => Field::ActiveMs,
             _ => return None,
@@ -2883,6 +2894,7 @@ struct Score {
     failures: u64,
     retried: u64,
     trips: u64,
+    hedge_rescued: u64,
     connect_failures: u64,
     peak_bps: u64,
     active_ms: u64,
@@ -2922,6 +2934,7 @@ fn scores(sums: &HashMap<String, u64>, name: &dyn Fn(&str) -> String) -> Vec<Pro
             }
             Field::Failed(_) => score.failures += value,
             Field::Trips => score.trips += value,
+            Field::HedgeRescued => score.hedge_rescued += value,
             Field::ConnectFailures => score.connect_failures += value,
             Field::ActiveMs => score.active_ms += value,
         }
@@ -2936,6 +2949,7 @@ fn scores(sums: &HashMap<String, u64>, name: &dyn Fn(&str) -> String) -> Vec<Pro
             failures: s.failures,
             retried: s.retried.saturating_sub(s.failures),
             trips: s.trips,
+            hedge_rescued: s.hedge_rescued,
             connect_failures: s.connect_failures,
             peak_bps: s.peak_bps,
             active_ms: s.active_ms,

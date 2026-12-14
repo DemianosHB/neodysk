@@ -296,6 +296,12 @@ function Providers({ history: h, live, span }: { history: History; live?: Live; 
                       <InfoTip label={t("stats.providers.recovered_about")}>{t("stats.providers.recovered_tip")}</InfoTip>
                     </div>
                   )}
+                  {s && s.hedge_rescued > 0 && (
+                    <div className="text-muted-foreground flex items-center gap-1 text-xs tabular-nums">
+                      {t("stats.providers.hedge_rescued", { count: s.hedge_rescued })}
+                      <InfoTip label={t("stats.providers.hedge_rescued_about")}>{t("stats.providers.hedge_rescued_tip")}</InfoTip>
+                    </div>
+                  )}
                   {s && (s.trips > 0 || s.connect_failures > 0) && (
                     <div className="text-muted-foreground flex items-center gap-1 text-xs tabular-nums">
                       <span>{t("stats.providers.trip_count", { count: s.trips })}</span> ·{" "}

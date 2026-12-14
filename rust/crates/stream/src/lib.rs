@@ -1370,12 +1370,17 @@ impl SegmentReader {
     /// and its bytes wait for the reader in its place.
     fn serve_hedged(&mut self, position: usize, data: Bytes, filled: bool) {
         let index = self.head + position;
+        // The fetch the hedge beat stalled on this provider: tell its circuit (#738).
+        let stalled = self.stalled_provider(position);
         let Some(fetch) = self.pending.get_mut(position) else {
             return;
         };
         let took = fetch.hedge_at.take().map_or(0, elapsed_ns);
         fetch.hedge = None;
         fetch.hedged = true;
+        if let Some(provider) = stalled {
+            self.client.note_hedge_rescue(provider);
+        }
         fetch.task.abort();
         fetch.task = tokio::spawn(async move { Ok(((data, None, filled), Duration::ZERO)) });
         self.note(Event::HedgeWon {
@@ -1710,6 +1715,10 @@ impl SegmentReader {
             .pop_front()
             .expect("the front fetch holds the hedge that won");
         head.hedge = None;
+        // The fetch the hedge beat stalled on this provider: tell its circuit (#738).
+        if let Some(provider) = head.wait.as_ref().and_then(|wait| wait.view().provider) {
+            self.client.note_hedge_rescue(provider);
+        }
         head.task.abort();
         self.diverged =
             diverged(head.partial.as_ref(), &(data.clone(), None, filled)).then_some(self.head);
