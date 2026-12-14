@@ -123,6 +123,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 /// before it streams anyway; the measurement keeps running and still lands in the cache
 /// for later readers (#634).
 const PLAY_GEOMETRY_WAIT: Duration = Duration::from_secs(4);
+/// The least the head read of a direct stream is given, even when resolution used up
+/// the click's budget: a late candidate still gets a real chance to produce its first
+/// byte before it fails into the retryable 503 (#726).
+const HEAD_READ_MIN: Duration = Duration::from_secs(5);
 /// A release whose measurement ended without a geometry (its copies fit the NZB's
 /// layout, or no provider quorum formed) is not measured again for this long.
 const GEOMETRY_REMEASURE: Duration = Duration::from_secs(600);
@@ -242,6 +246,9 @@ pub struct Play {
     /// when one started, and a flag that turns `true` when it ended. A release is
     /// measured once per [`GEOMETRY_REMEASURE`], however many requests open it.
     measuring: Mutex<HashMap<String, (Instant, tokio::sync::watch::Receiver<bool>)>>,
+    /// The least the head read of a direct stream is given, in milliseconds; see
+    /// [`HEAD_READ_MIN`] and [`Play::set_head_read_min`].
+    head_read_min_ms: AtomicU64,
 }
 
 /// Builds the play state around the shared search state.
@@ -270,6 +277,9 @@ pub fn build(
         pins: Pins::new(PIN_IDLE_TTL),
         failover: OnceLock::new(),
         measuring: Mutex::new(HashMap::new()),
+        head_read_min_ms: AtomicU64::new(
+            u64::try_from(HEAD_READ_MIN.as_millis()).unwrap_or(u64::MAX),
+        ),
     })
 }
 
@@ -1315,6 +1325,16 @@ fn published_stream(pv: &PreVerifyResult) -> Published {
 }
 
 impl Play {
+    /// Sets the least the head read of a direct stream is given when the click's budget is
+    /// already spent (default [`HEAD_READ_MIN`]). Tests lower it to end a stalled head read
+    /// before the provider layer's own watchdog does (#726).
+    pub fn set_head_read_min(&self, least: Duration) {
+        self.head_read_min_ms.store(
+            u64::try_from(least.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
     /// Makes sure the posted geometry of a freshly released file is measured before its
     /// first segment is read (#634). An untrusted layout makes every prefetched segment
     /// walk all providers before a quorum adopts the posted layout; one BODY of the first
@@ -3185,7 +3205,7 @@ async fn stream_direct(
         }),
         _ => None,
     };
-    let response = serve_resolved(state, &resolved, req, settings, measure).await?;
+    let response = serve_resolved(state, &resolved, req, settings, measure, deadline).await?;
     if response.status() != StatusCode::SERVICE_UNAVAILABLE {
         state.pins.put(&entry.profile_token, nzb_token, resolved);
     }
@@ -3321,6 +3341,7 @@ async fn serve_resolved(
     req: &DirectReq<'_>,
     settings: &PlayView,
     measure: Option<Measure<'_>>,
+    deadline: Instant,
 ) -> Option<Response> {
     let Resolved {
         nzb_url,
@@ -3467,7 +3488,17 @@ async fn serve_resolved(
     let mut first = vec![0u8; usize::try_from(remaining.min(FIRST_CHUNK)).unwrap_or(usize::MAX)];
     // The streamable file has size > 0, so an immediate EOF means nothing could be served:
     // the same retryable 503 as a failed read, never the zero-filled buffer.
-    let head = body.read(&mut first).await;
+    // Every provider stalling on the first segments must not hang the response: the head
+    // read ends at the click's deadline, but never sooner than `HEAD_READ_MIN` (#726).
+    let least = Duration::from_millis(state.head_read_min_ms.load(Ordering::Relaxed));
+    let head_by = deadline.max(Instant::now() + least);
+    let head = match tokio::time::timeout_at(head_by.into(), body.read(&mut first)).await {
+        Ok(head) => head,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "the first read produced no byte before the head deadline",
+        )),
+    };
     let reason = match &head {
         Ok(0) => Some("the first read ended before any byte".to_owned()),
         Err(error) => Some(error.to_string()),
@@ -3531,7 +3562,9 @@ async fn serve_pinned(
         state.pins.remove(token, nzb_token);
         return None;
     }
-    let response = serve_resolved(state, &pinned, req, settings, None).await;
+    let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+    let response =
+        serve_resolved(state, &pinned, req, settings, None, Instant::now() + budget).await;
     match response {
         Some(response) if response.status() != StatusCode::SERVICE_UNAVAILABLE => Some(response),
         _ => {

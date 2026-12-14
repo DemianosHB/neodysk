@@ -13,6 +13,7 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
   episode does not become the stream, and when an NZB holds both a small video and the packed
   release, the archive's member plays when it is the bigger one.
 - A head of filler is not a stream: when the release's first segment is zero-filled at every provider, the play URL answers a retryable `503` with `Retry-After` instead of handing the player a poisoned container header, and the batch fires the next verified candidate — including the ones the hedge had not reached yet.
+- The head read has a deadline of its own: if no provider delivers the first byte by the end of the click's `play.total_budget_seconds` (and at least 5 s after the read started), the play URL answers the same retryable `503` as for an unreadable head, so the batch moves on to the next candidate instead of leaving the player waiting.
 - A streamed release's **sidecar subtitles** are listed by the addon's `subtitles` resource: read from the
   NZB the click verified and served through the play route itself (`…/play/{nzbToken}/<name>.srt`), so a
   release no player has downloaded yet still offers the languages it carries. The click keeps that NZB
