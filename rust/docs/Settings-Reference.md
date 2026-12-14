@@ -158,6 +158,16 @@ Forwards NZBs the streaming import cannot handle to another SABnzbd ([Everyday u
 | `network.fetch_allowlist_enabled` | Off | `INFINIDYSK__NETWORK__FETCH_ALLOWLIST_ENABLED` | Server-side NZB fetches (`addurl`, queue-from-URL) only go to hosts on the fetch allowlist while this is on: the manual `fetch_allow_hosts` entries plus the hosts of every enabled indexer. Off by default, so a submitted address reaches any host the address rules allow. | [Configuration](Configuration) |
 | `network.fetch_allow_hosts` | Empty list | `INFINIDYSK__NETWORK__FETCH_ALLOW_HOSTS` | Bare host names the fetch allowlist accepts, such as `indexer.example.com`; a pasted URL is reduced to its host. Hosts of enabled indexers are added on top and are not stored here. | [Configuration](Configuration) |
 
+## `tls`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `tls.https_enabled` | Off | `INFINIDYSK__TLS__HTTPS_ENABLED` | Also serve the web interface, API and WebDAV over HTTPS on `tls.https_port`, next to plain HTTP. A change applies after a restart. | [HTTPS and certificates](HTTPS-and-Certificates) |
+| `tls.https_port` | `3443` | `INFINIDYSK__TLS__HTTPS_PORT` | The HTTPS port, 1–65535. It binds on the address `INFINIDYSK_LISTEN` names. A change applies after a restart. | [HTTPS and certificates](HTTPS-and-Certificates) |
+| `tls.cert_file` | Empty | `INFINIDYSK__TLS__CERT_FILE` | PEM file with the certificate chain from a CA, leaf first. Empty uses the certificate neodysk generates. Set together with `tls.key_file`. Read again when the file changes. | [HTTPS and certificates](HTTPS-and-Certificates) |
+| `tls.key_file` | Empty | `INFINIDYSK__TLS__KEY_FILE` | PEM file with the private key for `tls.cert_file`. | [HTTPS and certificates](HTTPS-and-Certificates) |
+| `tls.names` | Empty list | `INFINIDYSK__TLS__NAMES` | Extra host names and addresses the generated certificate covers, next to `localhost`, the loopback addresses and the host of `network.public_url`. Ignored with `tls.cert_file`. | [HTTPS and certificates](HTTPS-and-Certificates) |
+
 ## `proxy`
 
 | Key | Default | Environment variable | What it does | More |

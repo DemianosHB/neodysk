@@ -69,6 +69,81 @@ impl axum::serve::Listener for Listener {
     }
 }
 
+/// How long a TLS handshake may take before the connection is dropped.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Handshakes finished and waiting for the server to take them.
+const HANDSHAKES_WAITING: usize = 256;
+
+/// A TLS connection from [`TlsListener`], with the same stalled-write guard as [`Conn`].
+pub type TlsConn = Conn<tokio_rustls::server::TlsStream<TcpStream>>;
+
+/// A listener for HTTPS: accepts TCP, completes the TLS handshake off the accept path, and
+/// hands the server only connections that finished it. A client that never finishes its
+/// handshake costs one short-lived task, not the accept loop.
+pub struct TlsListener {
+    ready: tokio::sync::mpsc::Receiver<(TlsConn, SocketAddr)>,
+    local: SocketAddr,
+    acceptor: tokio::task::JoinHandle<()>,
+}
+
+impl TlsListener {
+    pub fn new(
+        inner: TcpListener,
+        config: Arc<rustls::ServerConfig>,
+        timeout: SharedTimeout,
+    ) -> io::Result<Self> {
+        let local = inner.local_addr()?;
+        let (tx, ready) = tokio::sync::mpsc::channel(HANDSHAKES_WAITING);
+        let acceptor = tokio::spawn(async move {
+            let acceptor = tokio_rustls::TlsAcceptor::from(config);
+            let mut inner = inner;
+            loop {
+                let (tcp, peer) = axum::serve::Listener::accept(&mut inner).await;
+                let (acceptor, tx, timeout) = (acceptor.clone(), tx.clone(), Arc::clone(&timeout));
+                tokio::spawn(async move {
+                    match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
+                        Ok(Ok(tls)) => {
+                            let _ = tx.send((Conn::new(tls, timeout, peer), peer)).await;
+                        }
+                        Ok(Err(error)) => {
+                            tracing::debug!(%peer, reason = %error, "TLS handshake failed");
+                        }
+                        Err(_) => tracing::debug!(%peer, "TLS handshake timed out"),
+                    }
+                });
+            }
+        });
+        Ok(Self {
+            ready,
+            local,
+            acceptor,
+        })
+    }
+}
+
+impl Drop for TlsListener {
+    fn drop(&mut self) {
+        self.acceptor.abort();
+    }
+}
+
+impl axum::serve::Listener for TlsListener {
+    type Io = TlsConn;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.ready.recv().await {
+            Some(accepted) => accepted,
+            // The accept task only ends with the listener.
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        Ok(self.local)
+    }
+}
+
 /// Which rule closed a connection.
 #[derive(Clone, Copy)]
 enum Rule {
@@ -271,15 +346,45 @@ impl<S: Clone> Service<IncomingStream<'_, Listener>> for WithPeer<S> {
         ready(Ok(Peer {
             inner: self.0.clone(),
             peer: *stream.remote_addr(),
+            secure: false,
+        }))
+    }
+}
+
+/// [`WithPeer`] for the HTTPS listener: the same peer tag, plus
+/// [`infinidysk_auth::SecureTransport`] on every request, so cookies get `Secure`.
+#[derive(Clone)]
+pub struct WithTlsPeer<S>(pub S);
+
+impl<S: Clone> Service<IncomingStream<'_, TlsListener>> for WithTlsPeer<S> {
+    type Response = Peer<S>;
+    type Error = Infallible;
+    type Future = Ready<Result<Self::Response, Infallible>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, stream: IncomingStream<'_, TlsListener>) -> Self::Future {
+        ready(Ok(Peer {
+            inner: self.0.clone(),
+            peer: *stream.remote_addr(),
+            secure: true,
         }))
     }
 }
 
 /// `inner` with every request tagged with the connection's peer.
 #[derive(Clone)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "`peer` is the connection's peer, `inner` the service"
+)]
 pub struct Peer<S> {
     inner: S,
     peer: SocketAddr,
+    /// The connection is TLS.
+    secure: bool,
 }
 
 impl<S: Service<Request>> Service<Request> for Peer<S> {
@@ -293,6 +398,11 @@ impl<S: Service<Request>> Service<Request> for Peer<S> {
 
     fn call(&mut self, mut request: Request) -> Self::Future {
         request.extensions_mut().insert(ConnectInfo(self.peer));
+        if self.secure {
+            request
+                .extensions_mut()
+                .insert(infinidysk_auth::SecureTransport);
+        }
         self.inner.call(request)
     }
 }
@@ -497,5 +607,72 @@ mod tests {
             .expect("the body is dropped once the write stalls")
             .unwrap();
         drop(client);
+    }
+
+    /// A TLS client over `addr` that trusts `tls`'s certificate.
+    async fn tls_client(
+        tls: &crate::tls::Tls,
+        addr: SocketAddr,
+    ) -> tokio_rustls::client::TlsStream<TcpStream> {
+        use rustls::pki_types::pem::PemObject as _;
+        let leaf =
+            rustls::pki_types::CertificateDer::from_pem_slice(tls.leaf_pem().as_bytes()).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(leaf).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(
+                rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+                TcpStream::connect(addr).await.unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    /// The HTTPS listener serves the application over TLS, tags every request with the
+    /// peer and the secure transport, and one client that never finishes its handshake
+    /// does not hold the others up.
+    #[tokio::test]
+    async fn the_https_listener_serves_over_tls_and_marks_requests_secure() {
+        use axum::Router;
+        use axum::routing::get;
+        let dir = std::env::temp_dir().join(format!("infinidysk-https-{}", uuid::Uuid::new_v4()));
+        let tls = crate::tls::Tls::new(&dir, &crate::config::Settings::default()).unwrap();
+        let app = Router::new().route(
+            "/",
+            get(|request: Request| async move {
+                let ext = request.extensions();
+                format!(
+                    "secure={} peer={}",
+                    ext.get::<infinidysk_auth::SecureTransport>().is_some(),
+                    ext.get::<ConnectInfo<SocketAddr>>().is_some()
+                )
+            }),
+        );
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap();
+        let listener =
+            TlsListener::new(tcp, tls.server_config(&[b"http/1.1"]).unwrap(), shared(30)).unwrap();
+        tokio::spawn(async move { axum::serve(listener, WithTlsPeer(app)).await });
+
+        // A client that connects and says nothing.
+        let _idle = TcpStream::connect(addr).await.unwrap();
+        let mut client = tokio::time::timeout(Duration::from_secs(5), tls_client(&tls, addr))
+            .await
+            .expect("a silent client does not block the handshake of another");
+        client
+            .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(reply.ends_with("secure=true peer=true"), "{reply}");
     }
 }

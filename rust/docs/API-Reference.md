@@ -40,6 +40,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | Providers | `/providers/status`, `/providers/check`, `/providers/{id}/speed-test`, `/providers/{id}/tune-connections`, `/providers/{id}/retry`, `/providers/{id}/usage/reset`, `/providers/tune-pipeline`, `/provider-tests`, `/provider-usage` |
 | Backups & database | `/backups`, `/backups/{name}`, `/backups/{name}/file`, `/backups/{name}/restore`, `/backups/{name}/verify`, `/backups/upload`, `/backups/undo`, `/backups/last-restore`, `/backups/legacy`, `/database`, `/database/check`, `/database/cutover`, `/database/migration` |
 | Maintenance | `/maintenance`, `/maintenance/{job}/run`, `/maintenance/cancel`, `/maintenance/{job}/report`, `/maintenance/{job}/report/confirm`, `/maintenance/{job}/report/search` |
+| HTTPS certificate | `/tls`, `/tls/certificate` |
 | NNTP tokens | `/nntp/tokens`, `/nntp/tokens/{id}`, `/nntp/tokens/{id}/revoke` |
 | Notifications | `/notifications`, `/notifications/test`, `/notifications/media-servers/test` |
 | Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |

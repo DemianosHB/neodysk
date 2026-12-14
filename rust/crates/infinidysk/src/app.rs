@@ -669,6 +669,7 @@ pub async fn serve(
         login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
     });
     let idle_timeout = dav.idle_timeout_handle();
+    let tls = crate::tls::Tls::new(&boot.config_dir, &settings).context("setting up TLS")?;
     let live = Live {
         client: Arc::clone(&client),
         dav: Arc::clone(&dav),
@@ -689,6 +690,8 @@ pub async fn serve(
         experiments: settings.experiments.clone(),
         rclone_rc: settings.rclone_rc.clone(),
         handoff: Arc::clone(&handoff),
+        tls: tls.clone(),
+        https: (settings.tls.https_enabled, settings.tls.https_port),
     };
     let config = Arc::new(RwLock::new(store));
     let notifier = Arc::new(
@@ -1149,6 +1152,7 @@ pub async fn serve(
     }
     drop(unread);
     info!(addr = %listener.local_addr()?, "listening");
+    let https_task = serve_https(&settings, &tls, &app, &idle_timeout, &cancel, boot.listen).await;
     let listener = crate::listener::Listener::new(listener, idle_timeout);
     let server = axum::serve(listener, crate::listener::WithPeer(app))
         .with_graceful_shutdown(cancel.clone().cancelled_owned());
@@ -1180,6 +1184,9 @@ pub async fn serve(
             reason = "repair finalization is still pending",
             "repair will reconcile after restart"
         );
+    }
+    if let Some(task) = https_task {
+        task.abort();
     }
     worker.abort();
     forwarder_task.abort();
@@ -1344,6 +1351,63 @@ impl Verifier for FirstCheck {
     }
 }
 
+/// Starts the HTTPS server next to the HTTP one when `tls.https_enabled` is on. It serves
+/// the same application with the shared certificate, on `tls.https_port` and the address
+/// HTTP listens on. A port that cannot be bound is logged and leaves HTTP running: the web
+/// interface must stay reachable to fix the setting.
+async fn serve_https<S>(
+    settings: &Settings,
+    tls: &crate::tls::Tls,
+    app: &S,
+    idle_timeout: &crate::listener::SharedTimeout,
+    cancel: &CancellationToken,
+    http: SocketAddr,
+) -> Option<tokio::task::JoinHandle<()>>
+where
+    S: tower::Service<
+            axum::extract::Request,
+            Response = axum::response::Response,
+            Error = std::convert::Infallible,
+        > + Clone
+        + Send
+        + Sync
+        + 'static,
+    S::Future: Send,
+{
+    if !settings.tls.https_enabled {
+        return None;
+    }
+    let addr = SocketAddr::new(http.ip(), settings.tls.https_port);
+    let started = async {
+        let tcp = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("binding {addr}"))?;
+        let config = tls.server_config(&[b"http/1.1"])?;
+        let listener = crate::listener::TlsListener::new(tcp, config, Arc::clone(idle_timeout))?;
+        anyhow::Ok(listener)
+    }
+    .await;
+    match started {
+        Ok(listener) => {
+            info!(%addr, "listening for HTTPS");
+            let app = app.clone();
+            let cancel = cancel.clone();
+            Some(tokio::spawn(async move {
+                let served = axum::serve(listener, crate::listener::WithTlsPeer(app))
+                    .with_graceful_shutdown(cancel.cancelled_owned())
+                    .await;
+                if let Err(error) = served {
+                    warn!(reason = %error, "the HTTPS server stopped");
+                }
+            }))
+        }
+        Err(error) => {
+            warn!(reason = %format!("{error:#}"), "HTTPS is switched on but could not start; HTTP keeps serving");
+            None
+        }
+    }
+}
+
 /// Settings a save applies without a restart.
 pub struct Live {
     client: Arc<Client>,
@@ -1373,6 +1437,11 @@ pub struct Live {
     /// The rclone RC client is built at startup.
     rclone_rc: config::RcloneRc,
     handoff: Arc<crate::handoff::Writer>,
+    /// The certificate shared by HTTPS and the NNTP listener; a save reloads it live.
+    tls: crate::tls::Tls,
+    /// `tls.https_enabled` and `tls.https_port` as saved at startup: the HTTPS server binds
+    /// once.
+    https: (bool, u16),
 }
 
 impl Live {
@@ -1460,6 +1529,9 @@ impl Live {
         self.dav.vfs.set_budget(
             usize::try_from(u64::from(tuning.read_ahead_memory_mb) * MB).unwrap_or(usize::MAX),
         );
+        if let Err(error) = self.tls.configure(settings) {
+            tracing::warn!(reason = %format!("{error:#}"), "could not apply the TLS settings");
+        }
         self.dav.vfs.set_read_ahead_hedges(tuning.read_ahead_hedges);
         self.dav.vfs.set_read_ahead_repair(
             (settings.repair.readahead_enabled && infinidysk_core::experiment("par2-repair"))
@@ -1502,12 +1574,18 @@ impl Live {
             || tuning.fuse_max_readahead_kb != self.tuning.fuse_max_readahead_kb
             || tuning.fuse_max_background != self.tuning.fuse_max_background
             || settings.experiments != self.experiments
+            || (settings.tls.https_enabled, settings.tls.https_port) != self.https
             || ((settings.rclone_rc.enabled || self.rclone_rc.enabled)
                 && settings.rclone_rc != self.rclone_rc)
     }
 
     pub const fn cache(&self) -> &Arc<Cache> {
         &self.cache
+    }
+
+    /// The certificate shared by the HTTPS web interface and the NNTP listener.
+    pub const fn tls(&self) -> &crate::tls::Tls {
+        &self.tls
     }
 
     pub fn quotas(&self) -> &Quotas {

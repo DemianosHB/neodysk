@@ -41,6 +41,7 @@ import { IndexersPanel, ProfilesPanel, ProwlarrPanel, WatchtowerSettings } from 
 import { GrabSettings, PlaySettings, PreflightSettings, RepairSettings, SearchSettings } from "./v1-behavior-settings";
 import { WardenPanel } from "./warden";
 import { NntpTokens } from "./nntp-tokens";
+import { TlsCertificate } from "./tls-certificate";
 import { NotificationsPanel } from "./notifications";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import {
@@ -151,6 +152,7 @@ const categories = [
   { group: "extras", slug: "grab" },
   { group: "system", slug: "access" },
   { group: "system", slug: "network" },
+  { group: "system", slug: "tls" },
   { group: "system", slug: "database" },
   { group: "system", slug: "backups" },
   { group: "system", slug: "maintenance" },
@@ -184,6 +186,7 @@ const categoryTitles: Record<Slug, MessageKey> = {
   grab: "settings.category.grab.title",
   access: "settings.category.access.title",
   network: "settings.category.network.title",
+  tls: "settings.category.tls.title",
   database: "settings.category.database.title",
   backups: "settings.category.backups.title",
   maintenance: "settings.category.maintenance.title",
@@ -215,6 +218,7 @@ const categoryDescriptions: Record<Slug, MessageKey> = {
   grab: "settings.category.grab.description",
   access: "settings.category.access.description",
   network: "settings.category.network.description",
+  tls: "settings.category.tls.description",
   database: "settings.category.database.description",
   backups: "settings.category.backups.description",
   maintenance: "settings.category.maintenance.description",
@@ -246,6 +250,7 @@ const categoryDiscards: Record<Slug, MessageKey> = {
   grab: "settings.category.grab.discard",
   access: "settings.category.access.discard",
   network: "settings.category.network.discard",
+  tls: "settings.category.tls.discard",
   database: "settings.category.database.discard",
   backups: "settings.category.backups.discard",
   maintenance: "settings.category.maintenance.discard",
@@ -2204,6 +2209,90 @@ export function Settings() {
                     </div>
                   </Field>
                 </SettingsPanel>
+              </Section>
+            )}
+            {category.slug === "tls" && (
+              <Section category={category}>
+                <SettingsPanel>
+                  <Toggle
+                    id="tls-https"
+                    label={label(t("settings.tls.https"), "tls.https_enabled", {
+                      about: t("settings.tls.https_about"),
+                      text: t("settings.tls.https_tip"),
+                    })}
+                    hint={t("settings.tls.https_hint")}
+                    disabled={locked("tls.https_enabled")}
+                    checked={draft.tls.https_enabled}
+                    onChange={(on) => patch("tls", { https_enabled: on })}
+                  />
+                  <Field
+                    id="tls-port"
+                    label={label(t("settings.tls.port"), "tls.https_port")}
+                    hint={t("settings.tls.port_hint")}
+                    error={fieldError("tls.https_port")}
+                  >
+                    <Input
+                      id="tls-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      className="font-mono"
+                      disabled={locked("tls.https_port")}
+                      value={draft.tls.https_port}
+                      onChange={(e) => patch("tls", { https_port: Math.min(65535, Math.max(1, Math.trunc(Number(e.target.value)) || 1)) })}
+                    />
+                  </Field>
+                  <Field
+                    id="tls-cert"
+                    label={label(t("settings.tls.cert_file"), "tls.cert_file")}
+                    hint={t("settings.tls.cert_file_hint")}
+                    error={fieldError("tls.cert_file")}
+                  >
+                    <Input
+                      id="tls-cert"
+                      className="font-mono"
+                      // A file path is the same in every language. i18next-instrument-ignore-next-line
+                      placeholder="/config/certs/fullchain.pem"
+                      disabled={locked("tls.cert_file")}
+                      value={draft.tls.cert_file}
+                      onChange={(e) => patch("tls", { cert_file: e.target.value })}
+                    />
+                  </Field>
+                  <Field
+                    id="tls-key"
+                    label={label(t("settings.tls.key_file"), "tls.key_file")}
+                    hint={t("settings.tls.key_file_hint")}
+                    error={fieldError("tls.key_file")}
+                  >
+                    <Input
+                      id="tls-key"
+                      className="font-mono"
+                      // A file path is the same in every language. i18next-instrument-ignore-next-line
+                      placeholder="/config/certs/privkey.pem"
+                      disabled={locked("tls.key_file")}
+                      value={draft.tls.key_file}
+                      onChange={(e) => patch("tls", { key_file: e.target.value })}
+                    />
+                  </Field>
+                  <Field
+                    label={label(t("settings.tls.names"), "tls.names")}
+                    hint={t("settings.tls.names_hint")}
+                    error={fieldError("tls.names")}
+                  >
+                    <TextList
+                      value={draft.tls.names}
+                      locked={locked("tls.names")}
+                      onChange={(names) => patch("tls", { names })}
+                      item={(n) => t("settings.tls.names_item", { index: n })}
+                      remove={(n) => t("settings.tls.names_remove", { index: n })}
+                      add={t("settings.tls.names_add")}
+                      // An example host name is the same in every language. i18next-instrument-ignore-next-line
+                      placeholder="neodysk.example.com"
+                      empty={t("settings.tls.names_empty")}
+                    />
+                  </Field>
+                </SettingsPanel>
+                <TlsCertificate />
               </Section>
             )}
           </form>

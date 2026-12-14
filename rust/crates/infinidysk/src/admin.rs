@@ -164,6 +164,8 @@ pub struct Admin {
         files::delete_file,
         files::post_link,
         get_events,
+        crate::tls::get_certificate,
+        crate::tls::get_certificate_pem,
         crate::nntp_tokens::get_tokens,
         crate::nntp_tokens::post_token,
         crate::nntp_tokens::put_token,
@@ -405,6 +407,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/events", get(get_events))
         .merge(crate::notifications::router())
         .merge(crate::nntp_tokens::router())
+        .merge(crate::tls::router())
         .route("/api/v1/status", get(get_status))
         .route(
             "/api/v1/release-notes",

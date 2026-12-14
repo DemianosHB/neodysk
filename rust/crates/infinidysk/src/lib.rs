@@ -43,6 +43,7 @@ mod release_notes;
 pub mod repair;
 pub mod sab_forward;
 pub mod search;
+pub mod tls;
 mod ui;
 pub mod update;
 pub mod upgrade;
