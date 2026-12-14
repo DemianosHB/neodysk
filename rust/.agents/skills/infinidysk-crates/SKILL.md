@@ -22,6 +22,7 @@ Dependencies point downward only. Parsers do no I/O. No traits just for mocking.
 | | `config` | settings store (`infinidysk_config`): defaults, the database layer and the `INFINIDYSK__…` environment layer, validation, secret masking, and the file/folder modes a write applies (`modes::Modes`). The binary re-exports it as `config`, so its paths did not move (#394) |
 | | `auth` | admin login and SSO (`infinidysk_auth`): password (argon2id) and OIDC sign-in, session cookies, the admin API key, the role gates and `ApiError`. Re-exported as the binary's `auth`/`oidc` (#394) |
 | L2 | `stream` | multi-segment seekable stream, prefetch |
+| | `nntpd` | reader-only NNTP listener for downstream clients (`infinidysk_nntpd`, #570): command parser, per-connection session (STARTTLS, `AUTHINFO` with scoped tokens, article by message id), yEnc re-encoding. It knows tokens and articles only through its `Backend` trait; the binary supplies the database and the provider pool |
 | L3 | `vfs` | tree shared by WebDAV and FUSE: lookup, listing, `/.ids`, `/completed-symlinks`, read handles |
 | | `queue` | NZB → archive/multipart → PAR2 → items |
 | | `health` | health checks and repair |

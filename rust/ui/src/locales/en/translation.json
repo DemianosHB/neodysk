@@ -2382,6 +2382,9 @@
         "local_login": {
           "off": "Password sign-in is turned off, but no SSO is set up, so it stays on anyway. Turn it on, or set up SSO first."
         },
+        "nntp_plaintext": {
+          "on": "The NNTP listener lets clients sign in without encryption, so their token crosses the network in clear text. Turn this off and use STARTTLS or the encrypted port."
+        },
         "sab_api_key": {
           "empty": "The download client API key is empty, so anything that reaches this server can add downloads. Generate a key."
         },
@@ -2603,7 +2606,7 @@
         "title": "Network"
       },
       "nntp": {
-        "description": "Scoped, revocable tokens for external NNTP clients",
+        "description": "The NNTP listener and the scoped, revocable tokens for external NNTP clients",
         "discard": "Your unsaved changes to NNTP access will be lost.",
         "title": "NNTP access"
       },
@@ -2900,6 +2903,20 @@
       "socks5_bypass_tip": "Hosts that always connect directly: host names (also covering their subdomains), domain suffixes (.lan or *.lan), IP addresses, CIDR ranges, or * for everything.",
       "socks5_hint": "socks5://host:port (socks5h:// is accepted and normalized); empty disables the proxy. Can also be pinned with INFINIDYSK__PROXY__SOCKS5. Applies to new connections after saving.",
       "socks5_tip": "All non-local outbound traffic — NNTP provider connections and HTTP (indexers, metadata resolvers, rclone RC) — is tunneled through this proxy, e.g. a Gluetun container on the same Docker network. DNS is resolved by the proxy and TLS stays end-to-end between client and server. Loopback addresses and single-label Docker service names always connect directly."
+    },
+    "nntp_listener": {
+      "enabled": "NNTP listener",
+      "enabled_hint": "Let external clients such as SABnzbd or NZBGet download through your providers. They sign in with a token from the list below. Needs a restart.",
+      "idle": "Idle timeout (seconds)",
+      "idle_hint": "A connection that sends nothing for this long is closed.",
+      "max_connections": "Most connections",
+      "max_connections_hint": "Open connections across all tokens. This is counted apart from your providers' connection limits, which the downloads still share.",
+      "plaintext": "Allow sign-in without encryption",
+      "plaintext_hint": "Off: clients must switch to TLS with STARTTLS, or use the encrypted port, before they sign in. Turn it on only inside a network you trust, because the token then crosses it in clear text.",
+      "port": "Port",
+      "port_hint": "Where clients connect. They can upgrade to TLS with STARTTLS. Needs a restart.",
+      "tls_port": "Encrypted port",
+      "tls_port_hint": "A second port where every connection starts encrypted (NNTPS, usually 563). 0 leaves it off. Needs a restart."
     },
     "play": {
       "abandon_marking": {

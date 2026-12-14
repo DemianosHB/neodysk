@@ -20,7 +20,7 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
   STRM links keep playing after the import and are rewritten in place, with `import-rollback`
   to reverse that (see [Upgrade from 1.x](Upgrade-from-1x))
 - HTTPS web interface with a generated self-signed certificate or your own (#570) — Settings → System → HTTPS and certificates
-- Scoped, revocable tokens for external NNTP clients (#570) — Settings → Extras → NNTP access
+- Reader-only NNTP listener for external clients such as SABnzbd and NZBGet (#570): scoped, revocable tokens, `STARTTLS` with the shared certificate, articles fetched live through your providers — Settings → Extras → NNTP access
 - Outbound notifications to Gotify, ntfy or any webhook (health, repair, watchtower, import events) — Settings → Extras → Notifications
 - Library scan on Plex, Jellyfin and Emby after an import, at most once per server in 10 minutes (#568) — Settings → Extras → Notifications → Media servers
 

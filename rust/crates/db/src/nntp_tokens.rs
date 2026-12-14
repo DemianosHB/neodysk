@@ -127,6 +127,18 @@ impl Db {
         Ok(row.map(Into::into))
     }
 
+    /// One token by id, usable or not; the caller checks [`NntpToken::usable`]. Open sessions
+    /// re-read this every few seconds, so it is a primary-key lookup.
+    pub async fn nntp_token(&self, id: Uuid) -> Result<Option<NntpToken>, Error> {
+        let row = on!(self, pool => {
+            sqlx::query_as::<_, Row>(select_tokens!("WHERE id = $1"))
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+        })?;
+        Ok(row.map(Into::into))
+    }
+
     /// Renames a token and sets its switch and connection limit. `false` when it is gone or
     /// revoked: a revoked token is not brought back.
     pub async fn update_nntp_token(

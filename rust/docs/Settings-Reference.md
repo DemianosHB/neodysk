@@ -168,6 +168,17 @@ Forwards NZBs the streaming import cannot handle to another SABnzbd ([Everyday u
 | `tls.key_file` | Empty | `INFINIDYSK__TLS__KEY_FILE` | PEM file with the private key for `tls.cert_file`. | [HTTPS and certificates](HTTPS-and-Certificates) |
 | `tls.names` | Empty list | `INFINIDYSK__TLS__NAMES` | Extra host names and addresses the generated certificate covers, next to `localhost`, the loopback addresses and the host of `network.public_url`. Ignored with `tls.cert_file`. | [HTTPS and certificates](HTTPS-and-Certificates) |
 
+## `nntp_listener`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `nntp_listener.enabled` | Off | `INFINIDYSK__NNTP_LISTENER__ENABLED` | Serve the reader-only NNTP listener for external clients. A change applies after a restart. | [NNTP access](NNTP-Access) |
+| `nntp_listener.port` | `1119` | `INFINIDYSK__NNTP_LISTENER__PORT` | The port clients connect to; they can upgrade to TLS with `STARTTLS`. Binds on the address `INFINIDYSK_LISTEN` names. A change applies after a restart. | [NNTP access](NNTP-Access) |
+| `nntp_listener.tls_port` | `0` (off) | `INFINIDYSK__NNTP_LISTENER__TLS_PORT` | A second port where every connection starts encrypted (NNTPS, usually `563`). Must differ from `port`. A change applies after a restart. | [NNTP access](NNTP-Access) |
+| `nntp_listener.allow_plaintext` | Off | `INFINIDYSK__NNTP_LISTENER__ALLOW_PLAINTEXT` | Let clients sign in on a connection that is not encrypted. Off: `AUTHINFO` answers `483` until the client has used `STARTTLS` or the encrypted port. | [NNTP access](NNTP-Access) |
+| `nntp_listener.max_connections` | `20` | `INFINIDYSK__NNTP_LISTENER__MAX_CONNECTIONS` | Most connections open at once across all tokens, 1–1000. Counted apart from the provider connection limits. | [NNTP access](NNTP-Access) |
+| `nntp_listener.idle_timeout_seconds` | `120` | `INFINIDYSK__NNTP_LISTENER__IDLE_TIMEOUT_SECONDS` | Seconds a connection may stay silent before it is closed, 5–3600. | [NNTP access](NNTP-Access) |
+
 ## `proxy`
 
 | Key | Default | Environment variable | What it does | More |
