@@ -85,9 +85,35 @@ function Importing({ id }: { id: string }) {
   );
 }
 
+/** Where a job stands at the external SABnzbd it was forwarded to (#571). */
+function Forwarded({ job }: { job: Schemas["QueueJob"] }) {
+  const { t } = useTranslation();
+  const forward = job.forward;
+  if (!forward) return null;
+  const retrying = forward.attempts > 0 && forward.next_attempt_at != null && forward.phase !== "importing";
+  const text = retrying
+    ? t("queue.status.forwarded_retrying", { time: stamp(forward.next_attempt_at ?? 0) })
+    : forward.phase === "sending"
+      ? t("queue.status.forwarded_sending")
+      : forward.phase === "importing"
+        ? t("queue.status.forwarded_finishing")
+        : (forward.progress_permille ?? 0) > 0
+          ? t("queue.status.forwarded_downloading", { percent: pct((forward.progress_permille ?? 0) / 10) })
+          : t("queue.status.forwarded_queued");
+  return (
+    <span title={t("queue.forwarded.reason", { reason: forward.reason })}>
+      <Status tone={retrying ? "warning" : "muted"} compact>
+        {text}
+      </Status>
+    </span>
+  );
+}
+
 function JobStatus({ job }: { job: Schemas["QueueJob"] }) {
   const { t } = useTranslation();
   switch (job.status) {
+    case "forwarded":
+      return <Forwarded job={job} />;
     case "importing":
       return <Importing id={job.id} />;
     case "waiting":
@@ -111,6 +137,26 @@ function JobStatus({ job }: { job: Schemas["QueueJob"] }) {
         </Status>
       );
   }
+}
+
+/** Deletes the external SABnzbd has not confirmed yet, so a stuck one is not silent. */
+function PendingForwardDeletes() {
+  const { t } = useTranslation();
+  const pending = useQuery({
+    queryKey: ["forward-deletes"],
+    queryFn: () => body(api.GET("/api/v1/queue/forward-deletes")),
+    refetchInterval: 15_000,
+  });
+  const count = pending.data?.length ?? 0;
+  if (count === 0) return null;
+  const oldest = pending.data?.find((d) => d.last_error);
+  return (
+    <Alert className="mb-4">
+      <TriangleAlert />
+      <AlertTitle>{t("queue.forwarded.deletes_title", { count })}</AlertTitle>
+      <AlertDescription>{oldest?.last_error ?? t("queue.forwarded.deletes_body")}</AlertDescription>
+    </Alert>
+  );
 }
 
 /** An active job's status; with an error from an earlier attempt, it opens that error. */
@@ -143,6 +189,7 @@ function FinishedStatus({ job, onRetry }: { job: Schemas["HistoryJob"]; onRetry:
     return (
       <Status tone="success" compact>
         {t("queue.status.completed")}
+        {job.forwarded && <span className="text-muted-foreground ml-1 font-normal">· {t("queue.forwarded.via")}</span>}
       </Status>
     );
   }
@@ -810,6 +857,7 @@ export function Queue() {
           )}
         </>
       )}
+      <PendingForwardDeletes />
       <Plays />
     </>
   );

@@ -11,6 +11,7 @@ New feat/fix/perf commits, dependency bumps (chore(deps), build(deps)) and chore
 | Watchtower, Preflight, Warden (+ the Watchdog log behind them) | Not planned | **Ported** — `crates/db` + routes in `crates/forkapi` |
 | Web UI pages for all of the above | — | **Ported** — `rust/ui/src/pages/` |
 | Archived NZB uploads: a ZIP, RAR or 7z holding NZBs is unpacked and every NZB becomes its own queue job, named after the member | — | **New** — SAB `addfile` and `POST /api/v1/queue`, `crates/queue/src/nzb/container.rs` |
+| Forwarding NZBs that cannot be streamed (full disc images) to a second SABnzbd, with progress, delete forwarding and a read-only `/forwarded` tree | — | **New** — `sab_fallback.*`, `crates/infinidysk/src/sab_forward.rs` |
 | SOCKS5 outbound proxy with bypass list, for NNTP, indexer, Watchtower and NZB-fetch traffic | — | **Ported** — `crates/proxy`, `proxy.socks5` / `proxy.socks5_bypass` |
 | Read-ahead PAR2 repair (repair first, failover second) | PAR2 repair experiment only | **Ported** — `crates/stream/src/readahead.rs` |
 | Pin to disk: keep selected files in the disk cache permanently (prefetched whole, exempt from eviction) | — | **New** — Explorer → Pin to disk, `performance.pin_cache_gb` |

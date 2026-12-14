@@ -22,6 +22,8 @@ use crate::rar;
 /// [`AsyncRead`] + [`AsyncSeek`] over one file of the tree.
 pub enum Reader {
     Memory(Cursor<Vec<u8>>),
+    /// A file of the external SABnzbd's completed folder (#571).
+    Local(tokio::fs::File),
     Segments(SegmentReader),
     Parts(PartsReader),
     Crypt(Box<CryptReader>),
@@ -320,7 +322,11 @@ impl Reader {
 
     pub(crate) fn with_access(self, access: Access) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
+            Self::Memory(_)
+            | Self::Local(_)
+            | Self::Live(_)
+            | Self::Subtitles(_)
+            | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_access(access)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_access(access);
@@ -341,7 +347,11 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_gaps(self, gaps: Arc<Gaps>) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
+            Self::Memory(_)
+            | Self::Local(_)
+            | Self::Live(_)
+            | Self::Subtitles(_)
+            | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_gaps(gaps)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_gaps(gaps);
@@ -362,7 +372,11 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_item(self, item: impl std::fmt::Display + Copy) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
+            Self::Memory(_)
+            | Self::Local(_)
+            | Self::Live(_)
+            | Self::Subtitles(_)
+            | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_item(item)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_item(item);
@@ -383,7 +397,11 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_watch(self, watch: Arc<Watch>) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
+            Self::Memory(_)
+            | Self::Local(_)
+            | Self::Live(_)
+            | Self::Subtitles(_)
+            | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_watch(watch)),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_watch(watch);
@@ -405,7 +423,11 @@ impl Reader {
     #[must_use]
     pub(crate) fn with_bulk(self) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
+            Self::Memory(_)
+            | Self::Local(_)
+            | Self::Live(_)
+            | Self::Subtitles(_)
+            | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_bulk()),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_bulk();
@@ -426,7 +448,11 @@ impl Reader {
     #[must_use]
     pub(crate) fn into_strict(self) -> Self {
         match self {
-            Self::Memory(_) | Self::Live(_) | Self::Subtitles(_) | Self::Shared(_) => self,
+            Self::Memory(_)
+            | Self::Local(_)
+            | Self::Live(_)
+            | Self::Subtitles(_)
+            | Self::Shared(_) => self,
             Self::Segments(r) => Self::Segments(r.with_strict()),
             Self::Parts(mut r) => {
                 r.inner = r.inner.with_strict();
@@ -446,7 +472,7 @@ impl Reader {
     /// The caller reads no further than `end`, so read-ahead stops there.
     pub fn set_end(&mut self, end: u64) {
         match self {
-            Self::Memory(_) | Self::Subtitles(_) | Self::Shared(_) => {}
+            Self::Memory(_) | Self::Local(_) | Self::Subtitles(_) | Self::Shared(_) => {}
             Self::Live(r) => r.set_end(end),
             Self::Segments(r) => r.set_end(end),
             Self::Parts(r) => r.set_end(end),
@@ -466,6 +492,7 @@ impl AsyncRead for Reader {
     ) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Memory(r) => Pin::new(r).poll_read(cx, buf),
+            Self::Local(r) => Pin::new(r).poll_read(cx, buf),
             Self::Segments(r) => Pin::new(r).poll_read(cx, buf),
             Self::Parts(r) => Pin::new(r).poll_read(cx, buf),
             Self::Crypt(r) => Pin::new(r).poll_read(cx, buf),
@@ -481,6 +508,7 @@ impl AsyncSeek for Reader {
     fn start_seek(self: Pin<&mut Self>, position: SeekFrom) -> io::Result<()> {
         match self.get_mut() {
             Self::Memory(r) => Pin::new(r).start_seek(position),
+            Self::Local(r) => Pin::new(r).start_seek(position),
             Self::Segments(r) => Pin::new(r).start_seek(position),
             Self::Parts(r) => Pin::new(r).start_seek(position),
             Self::Crypt(r) => Pin::new(r).start_seek(position),
@@ -494,6 +522,7 @@ impl AsyncSeek for Reader {
     fn poll_complete(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
         match self.get_mut() {
             Self::Memory(r) => Pin::new(r).poll_complete(cx),
+            Self::Local(r) => Pin::new(r).poll_complete(cx),
             Self::Segments(r) => Pin::new(r).poll_complete(cx),
             Self::Parts(r) => Pin::new(r).poll_complete(cx),
             Self::Crypt(r) => Pin::new(r).poll_complete(cx),

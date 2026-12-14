@@ -151,6 +151,7 @@ async fn setup_published(
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(
         &history,

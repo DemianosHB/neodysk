@@ -1300,6 +1300,7 @@
       "par2_failed": "PAR2 repair failed",
       "par2_succeeded": "PAR2 repair succeeded",
       "provider_unreachable": "Provider unreachable",
+      "queue_forwarded": "Forwarded to SABnzbd",
       "recommendation_warning": "New recommendation warning",
       "takedown": "Takedown detected",
       "watchtower_found": "Watchtower found a release",
@@ -2103,6 +2104,13 @@
       "label": "Status"
     },
     "finished_at": "Finished {{time}}",
+    "forwarded": {
+      "deletes_body": "SABnzbd has not confirmed them yet; they are retried until it does.",
+      "deletes_title_one": "{{count, number}} delete is still waiting for SABnzbd",
+      "deletes_title_other": "{{count, number}} deletes are still waiting for SABnzbd",
+      "reason": "Forwarded to SABnzbd: {{reason}}",
+      "via": "via SABnzbd"
+    },
     "importing": {
       "estimating": "<step>{{step}}</step>. Estimating time left",
       "progress": "Import progress",
@@ -2165,6 +2173,11 @@
     "status": {
       "completed": "Completed",
       "failed": "Failed",
+      "forwarded_downloading": "At SABnzbd {{percent}}",
+      "forwarded_finishing": "Finishing at SABnzbd",
+      "forwarded_queued": "Queued at SABnzbd",
+      "forwarded_retrying": "Sending to SABnzbd, retrying {{time}}",
+      "forwarded_sending": "Sending to SABnzbd",
       "importing": "Importing",
       "paused": "Paused",
       "queued": "Queued",
@@ -3018,6 +3031,23 @@
       "unread_key_tip": "URLs a client adds with this key may be removed by Remove unread downloads, even in category folders an Arr uses. The key can add URLs and read the queue and history, nothing else.",
       "url_base": "URL base",
       "url_base_empty": "None. Leave URL base empty in the Arr."
+    },
+    "sab_fallback": {
+      "api_key": "API key",
+      "api_key_copy": "Copy API key",
+      "categories": "Forwarded categories",
+      "categories_hint": "Categories whose NZBs the streaming import cannot handle (full-disc images, archives it cannot stream) go to the external SABnzbd. Each must be one of the categories above. Empty turns forwarding off.",
+      "intro": "Hand NZBs that cannot be streamed to another SABnzbd that downloads them, so the Arr apps still get their files.",
+      "local_dir": "Completed folder on this host",
+      "local_dir_hint": "The same folder as this host sees it, for example where it is mounted. NeoDysk serves it read-only under /forwarded and hands the Arr apps these paths.",
+      "poll": "Poll interval (seconds)",
+      "poll_hint": "How often the external SABnzbd is asked for progress.",
+      "remote_dir": "Completed folder at SABnzbd",
+      "remote_dir_hint": "The folder as the external SABnzbd reports it, the start of the paths it gives for finished jobs.",
+      "title": "SABnzbd fallback",
+      "url": "URL",
+      "url_hint": "Base address of the external SABnzbd, for example http://sabnzbd:8080.",
+      "url_placeholder": "http://sabnzbd:8080"
     },
     "save": {
       "discard": "Discard",

@@ -1,7 +1,7 @@
 //! Admin API for the UI under `/api/v1`, behind [`auth::require`]. `/api/v1/openapi.json`
 //! describes it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,6 +121,7 @@ pub struct Admin {
         quota::get_provider_usage,
         quota::post_reset_usage,
         get_queue,
+        get_forward_deletes,
         post_queue,
         post_queue_from_url,
         get_queue_paused,
@@ -321,6 +322,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
                 .layer(DefaultBodyLimit::max(sab::MAX_NZB)),
         )
         .route("/api/v1/queue/from-url", post(post_queue_from_url))
+        .route("/api/v1/queue/forward-deletes", get(get_forward_deletes))
         .route(
             "/api/v1/queue/paused",
             get(get_queue_paused).put(put_queue_paused),
@@ -1104,6 +1106,36 @@ enum QueueStatus {
     Paused,
     /// Waiting to retry until `retry_at`, for `last_error`.
     Waiting,
+    /// Moved to the external SABnzbd because it cannot be streamed; see `forward`.
+    Forwarded,
+}
+
+/// Where a job forwarded to the external SABnzbd stands.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum ForwardPhase {
+    /// The NZB is not at the external SABnzbd yet.
+    Sending,
+    /// The external SABnzbd has it: queued or downloading, see `external_status`.
+    Sent,
+    /// The external SABnzbd finished; the result is being recorded.
+    Importing,
+}
+
+#[derive(Serialize, ToSchema)]
+struct QueueForward {
+    phase: ForwardPhase,
+    /// Why the import could not stream the job.
+    reason: String,
+    /// The last status the external SABnzbd reported, like `Queued` or `Downloading`.
+    external_status: Option<String>,
+    /// Download progress `0..=1000`.
+    progress_permille: Option<i32>,
+    /// Failed attempts to reach the external SABnzbd since the last answer.
+    attempts: u32,
+    /// Unix milliseconds the next attempt waits for after a failure.
+    next_attempt_at: Option<i64>,
+    last_error: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -1124,6 +1156,8 @@ struct QueueJob {
     /// Times the import stopped making progress and was put back.
     stuck_count: u32,
     last_error: Option<String>,
+    /// Set while the job is forwarded to the external SABnzbd.
+    forward: Option<QueueForward>,
 }
 
 /// Jobs in import order; importing ones first.
@@ -1132,14 +1166,40 @@ struct QueueJob {
 async fn get_queue(State(admin): State<Arc<Admin>>) -> Result<Json<Vec<QueueJob>>, Fail> {
     let active = admin.queue.active();
     let now = infinidysk_db::now_ms();
+    let mut forwards: HashMap<JobId, infinidysk_db::Forward> = admin
+        .queue
+        .db()
+        .forwards()
+        .await?
+        .into_iter()
+        .map(|f| (f.job, f))
+        .collect();
     let mut jobs: Vec<QueueJob> = admin
         .queue
         .db()
         .queue()
         .await?
         .into_iter()
-        .map(|j| QueueJob {
-            status: if active.contains(&j.id) {
+        .map(|j| {
+            let forward = forwards.remove(&j.id).map(|f| QueueForward {
+                phase: match f.state {
+                    infinidysk_db::ForwardState::Sending => ForwardPhase::Sending,
+                    infinidysk_db::ForwardState::Sent => ForwardPhase::Sent,
+                    infinidysk_db::ForwardState::Importing => ForwardPhase::Importing,
+                },
+                reason: f.reason,
+                external_status: f.external_status,
+                progress_permille: f.progress_permille,
+                attempts: f.attempts,
+                next_attempt_at: f.next_attempt_at,
+                last_error: f.last_error,
+            });
+            (j, forward)
+        })
+        .map(|(j, forward)| QueueJob {
+            status: if forward.is_some() {
+                QueueStatus::Forwarded
+            } else if active.contains(&j.id) {
                 QueueStatus::Importing
             } else if j.paused {
                 QueueStatus::Paused
@@ -1159,10 +1219,63 @@ async fn get_queue(State(admin): State<Arc<Admin>>) -> Result<Json<Vec<QueueJob>
             attempts: j.attempts,
             stuck_count: j.stuck_count,
             last_error: j.last_error,
+            forward,
         })
         .collect();
     jobs.sort_by_key(|j| !matches!(j.status, QueueStatus::Importing));
     Ok(Json(jobs))
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum ForwardDeleteTarget {
+    Queue,
+    History,
+}
+
+/// A delete the external SABnzbd has not confirmed yet.
+#[derive(Serialize, ToSchema)]
+struct ForwardDelete {
+    /// The job's id at the external SABnzbd.
+    external_id: String,
+    target: ForwardDeleteTarget,
+    /// Whether the external SABnzbd also deletes the files.
+    del_files: bool,
+    /// Unix milliseconds.
+    created_at: i64,
+    attempts: u32,
+    /// Unix milliseconds the next attempt waits for after a failure.
+    next_attempt_at: Option<i64>,
+    last_error: Option<String>,
+}
+
+/// Deletes that the external SABnzbd has not confirmed. They are retried until it does.
+#[utoipa::path(get, path = "/api/v1/queue/forward-deletes", tag = "queue",
+    responses((status = 200, body = [ForwardDelete])))]
+async fn get_forward_deletes(
+    State(admin): State<Arc<Admin>>,
+) -> Result<Json<Vec<ForwardDelete>>, Fail> {
+    Ok(Json(
+        admin
+            .queue
+            .db()
+            .forward_deletes()
+            .await?
+            .into_iter()
+            .map(|d| ForwardDelete {
+                external_id: d.external_id,
+                target: match d.target {
+                    infinidysk_db::DeleteTarget::Queue => ForwardDeleteTarget::Queue,
+                    infinidysk_db::DeleteTarget::History => ForwardDeleteTarget::History,
+                },
+                del_files: d.del_files,
+                created_at: d.created_at,
+                attempts: d.attempts,
+                next_attempt_at: d.next_attempt_at,
+                last_error: d.last_error,
+            })
+            .collect(),
+    ))
 }
 
 /// One NZB to queue, or an archive holding several.
@@ -1466,6 +1579,10 @@ struct HistoryJob {
     created_at: i64,
     /// The job's directory under `/content`, while it exists.
     path: Option<String>,
+    /// The external SABnzbd downloaded it (#571); its files are in `storage`.
+    forwarded: bool,
+    /// The folder with the files of a forwarded job, as this host sees it.
+    storage: Option<String>,
 }
 
 /// Finished jobs, newest first.
@@ -1506,6 +1623,8 @@ async fn get_history(
                 download_seconds: h.download_seconds,
                 created_at: h.created_at,
                 path,
+                forwarded: h.external_id.is_some(),
+                storage: h.external_id.as_ref().and(h.storage),
             })
             .collect(),
     ))

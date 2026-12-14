@@ -35,6 +35,12 @@ A compressed (LZMA2) 7z member is decoded as it streams, holding only the decode
 
 A password-protected release opens when the NZB name carries the `{{password}}` or the NZB itself carries a `<meta type="password">`; direct play and the queue import read both, the name first. With neither, direct play falls back to the queue path and the import fails with "no password could be resolved" — that is the release's missing password, not a defect.
 
+A release that is a full disc image or has no importable file is a different case: it cannot be streamed at all. With [SABnzbd fallback](Everyday-Usage#forward-unstreamable-nzbs-to-another-sabnzbd) set up for its category it goes to the external SABnzbd; otherwise it fails with that reason.
+
+### A forwarded job does not finish
+
+The job's status on the Queue page carries the reason of the last attempt. Typical causes: the external SABnzbd is unreachable or refused the API key (the log has one `warn` with `reason`, never the key); the path the external SABnzbd reports for the finished job does not start with **Completed folder at SABnzbd**, or the mapped folder is not mounted on this host. Fix the setting or the mount and the job continues at the next retry, up to 30 minutes later. A job the external SABnzbd no longer knows fails with "removed from the external SABnzbd".
+
 ### Playback stalls
 
 Check the Traces page for where the read stalled, the provider priority levels, and the read-ahead/PAR2 experiment settings. Two numbers there separate a slow article from a provider splitting its bandwidth: **Body throughput** is each article's own speed (bytes over the time from the reply to the last byte, however many seconds that took), **Bodies at once** is the most articles one provider delivered at the same time. A low body throughput with a single body at once is a slow provider or article; a moderate one with several bodies at once means the connections shared one provider's bandwidth. Health checks and PAR2 repair fix damaged files over time; **Repair via Arr** comes before PAR2.

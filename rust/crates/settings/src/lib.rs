@@ -26,6 +26,9 @@ pub enum EventKind {
     WatchtowerGrabFailed,
     #[serde(rename = "queue.import.failed")]
     QueueImportFailed,
+    /// An unstreamable NZB moved to the external SABnzbd (#571).
+    #[serde(rename = "queue.forwarded")]
+    QueueForwarded,
     #[serde(rename = "provider.unreachable")]
     ProviderUnreachable,
     #[serde(rename = "takedown")]
@@ -38,7 +41,7 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -46,6 +49,7 @@ impl EventKind {
         Self::WatchtowerFound,
         Self::WatchtowerGrabFailed,
         Self::QueueImportFailed,
+        Self::QueueForwarded,
         Self::ProviderUnreachable,
         Self::Takedown,
         Self::WriteRejected,
@@ -62,6 +66,7 @@ impl EventKind {
             Self::WatchtowerFound => "watchtower.found",
             Self::WatchtowerGrabFailed => "watchtower.grab.failed",
             Self::QueueImportFailed => "queue.import.failed",
+            Self::QueueForwarded => "queue.forwarded",
             Self::ProviderUnreachable => "provider.unreachable",
             Self::Takedown => "takedown",
             Self::WriteRejected => "write.rejected",
@@ -83,6 +88,7 @@ impl EventKind {
             Self::HealthRepaired
             | Self::Par2RepairSucceeded
             | Self::WatchtowerFound
+            | Self::QueueForwarded
             | Self::WriteRejected
             | Self::RecommendationWarning => "WARNING",
         }
@@ -99,6 +105,7 @@ impl EventKind {
             Self::WatchtowerFound => "Watchtower found a release",
             Self::WatchtowerGrabFailed => "Watchtower grab failed",
             Self::QueueImportFailed => "Import failed",
+            Self::QueueForwarded => "Forwarded to SABnzbd",
             Self::ProviderUnreachable => "Provider unreachable",
             Self::Takedown => "Takedown detected",
             Self::WriteRejected => "Write rejected (read-only)",

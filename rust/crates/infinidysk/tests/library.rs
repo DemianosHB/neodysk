@@ -344,6 +344,7 @@ async fn converts_a_library_both_ways_and_rewrites_on_key_rotation() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     let items = [
         dir,

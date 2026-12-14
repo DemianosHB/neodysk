@@ -674,6 +674,8 @@ const LIMITS: &[Limit] = &[
     limit("health.check_percent", None, Some(50.0)),
     limit("health.import_check_percent", None, Some(50.0)),
     limit("repair.readahead_window_seconds", None, Some(300.0)),
+    // Polling the external SABnzbd too often hammers it; too rarely delays the import.
+    limit("sab_fallback.poll_interval_s", Some(15.0), Some(120.0)),
     // Too low: players that pause with a full buffer get cut off, one source marks a
     // release dead, a sync loop runs hot, or no backup is kept.
     limit("webdav.idle_timeout_seconds", Some(60.0), None),
@@ -716,7 +718,7 @@ fn numeric_thresholds(settings: &Settings, out: &mut Vec<Recommendation>) {
 /// The settings category a top-level config key is edited in.
 fn section_of(key: &str) -> Option<&'static str> {
     Some(match key {
-        "sab" => "download-client",
+        "sab" | "sab_fallback" => "download-client",
         "auth" => "access",
         "webdav" => "webdav",
         "mount" => "mount",
@@ -1237,6 +1239,25 @@ mod tests {
         // A lowered value inside the range, like one on a small host, is left alone.
         let mut s = complete();
         s.queue.concurrency = 1;
+        assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_sab_fallback_poll_interval_is_flagged_outside_fifteen_to_one_twenty_seconds() {
+        for (seconds, id) in [
+            (10, "numeric.value_too_low"),
+            (300, "numeric.value_too_high"),
+        ] {
+            let mut s = complete();
+            s.sab_fallback.poll_interval_s = seconds;
+            let recs = analyze(&s, &Probes::default());
+            let rec = find(&recs, id);
+            assert_eq!(rec.params["path"], json!("sab_fallback.poll_interval_s"));
+            assert_eq!(rec.section, Some("download-client"));
+            assert_eq!(rec.changes["sab_fallback"]["poll_interval_s"], json!(30));
+        }
+        let mut s = complete();
+        s.sab_fallback.poll_interval_s = 60;
         assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
     }
 

@@ -274,6 +274,129 @@ impl Default for Prowlarr {
     }
 }
 
+/// Fork `sab_fallback.*`: forwards unstreamable NZBs of opted-in categories to an external
+/// SABnzbd and imports the result from its completed folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct SabFallback {
+    /// Base URL of the external SABnzbd, e.g. `http://sabnzbd:8080`. Empty turns the feature off.
+    pub url: String,
+    pub api_key: Secret,
+    /// Categories whose unstreamable jobs are forwarded. Empty by default.
+    pub categories: Vec<String>,
+    /// The external SABnzbd's completed folder as it reports it (the prefix of `storage`).
+    pub completed_dir_remote: String,
+    /// The same folder as this host sees it.
+    pub completed_dir_local: String,
+    /// Seconds between polls of the external SABnzbd; [`SAB_FALLBACK_POLL_INTERVAL_S`].
+    pub poll_interval_s: u32,
+}
+
+/// Seconds between polls of the external SABnzbd.
+pub const SAB_FALLBACK_POLL_INTERVAL_S: RangeInclusive<u32> = 10..=300;
+pub const DEFAULT_SAB_FALLBACK_POLL_INTERVAL_S: u32 = 30;
+
+impl Default for SabFallback {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            api_key: Secret::default(),
+            categories: Vec::new(),
+            completed_dir_remote: String::new(),
+            completed_dir_local: String::new(),
+            poll_interval_s: DEFAULT_SAB_FALLBACK_POLL_INTERVAL_S,
+        }
+    }
+}
+
+impl SabFallback {
+    /// Whether forwarding is configured at all.
+    pub fn enabled(&self) -> bool {
+        !self.url.trim().is_empty()
+    }
+
+    /// Trims the fields and checks them against the SAB categories. Errors never carry
+    /// the URL or the key.
+    fn validate(&mut self, sab: &Sab) -> Result<(), Error> {
+        check(
+            "sab_fallback.poll_interval_s",
+            "Poll interval seconds",
+            self.poll_interval_s,
+            &SAB_FALLBACK_POLL_INTERVAL_S,
+        )?;
+        self.url = self.url.trim().trim_end_matches('/').to_owned();
+        self.api_key = Secret(self.api_key.0.trim().to_owned());
+        let trim_dir = |dir: &str| match dir.trim() {
+            "/" => "/".to_owned(),
+            dir => dir.trim_end_matches('/').to_owned(),
+        };
+        self.completed_dir_remote = trim_dir(&self.completed_dir_remote);
+        self.completed_dir_local = trim_dir(&self.completed_dir_local);
+        for name in &mut self.categories {
+            *name = name.trim().to_owned();
+        }
+        self.categories.retain(|name| !name.is_empty());
+        let mut seen = std::collections::HashSet::new();
+        self.categories
+            .retain(|name| seen.insert(name.to_lowercase()));
+        if !self.url.is_empty()
+            && !reqwest::Url::parse(&self.url)
+                .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        {
+            return Err(invalid(
+                "sab_fallback.url",
+                "SABnzbd URL must be an http or https address".to_owned(),
+            ));
+        }
+        if !self.completed_dir_local.is_empty() && !self.completed_dir_local.starts_with('/') {
+            return Err(invalid(
+                "sab_fallback.completed_dir_local",
+                format!(
+                    "Local completed folder {:?} must be an absolute path",
+                    self.completed_dir_local
+                ),
+            ));
+        }
+        if self.categories.is_empty() {
+            return Ok(());
+        }
+        for (path, what, empty) in [
+            ("sab_fallback.url", "SABnzbd URL", self.url.is_empty()),
+            (
+                "sab_fallback.api_key",
+                "SABnzbd API key",
+                self.api_key.0.is_empty(),
+            ),
+            (
+                "sab_fallback.completed_dir_remote",
+                "Remote completed folder",
+                self.completed_dir_remote.is_empty(),
+            ),
+            (
+                "sab_fallback.completed_dir_local",
+                "Local completed folder",
+                self.completed_dir_local.is_empty(),
+            ),
+        ] {
+            if empty {
+                return Err(invalid(
+                    path,
+                    format!("{what} is required while categories are selected"),
+                ));
+            }
+        }
+        for name in &self.categories {
+            if !sab.categories().any(|c| c.eq_ignore_ascii_case(name)) {
+                return Err(invalid(
+                    "sab_fallback.categories",
+                    format!("Category {name:?} is not one of the SAB categories"),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// v1 `prowlarr.sync-status` (persisted last sync outcome).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
@@ -411,6 +534,8 @@ pub struct Settings {
     pub profiles: ProfileConfig,
     /// v1 `prowlarr.*` — Prowlarr pull-sync connection and status.
     pub prowlarr: Prowlarr,
+    /// Fork `sab_fallback.*` — unstreamable NZBs forwarded to an external SABnzbd.
+    pub sab_fallback: SabFallback,
     /// v1 `preflight.*` — background candidate verification.
     pub preflight: Preflight,
     /// v1 `play.*` — play/failover path.
@@ -1830,6 +1955,7 @@ impl Settings {
         out.rclone_rc.password = out.rclone_rc.password.masked();
         out.imports.strm_key = out.imports.strm_key.masked();
         out.prowlarr.api_key = out.prowlarr.api_key.masked();
+        out.sab_fallback.api_key = out.sab_fallback.api_key.masked();
         for p in &mut out.providers {
             p.password = p.password.masked();
         }
@@ -1936,6 +2062,9 @@ impl Settings {
         self.rclone_rc.password.restore(&current.rclone_rc.password);
         self.imports.strm_key.restore(&current.imports.strm_key);
         self.prowlarr.api_key.restore(&current.prowlarr.api_key);
+        self.sab_fallback
+            .api_key
+            .restore(&current.sab_fallback.api_key);
         for p in &mut self.providers {
             if let Some(c) = current.providers.iter().find(|c| c.id == p.id) {
                 p.password.restore(&c.password);
@@ -2143,6 +2272,7 @@ impl Settings {
                 "Unread cleanup key must differ from the API key".to_owned(),
             ));
         }
+        self.sab_fallback.validate(&self.sab)?;
         check(
             "health.check_percent",
             "Check percent",

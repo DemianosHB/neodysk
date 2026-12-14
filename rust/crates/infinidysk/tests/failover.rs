@@ -430,6 +430,7 @@ async fn a_stream_failing_at_all_providers_swaps_to_the_next_candidate_mid_strea
         nzb_blob: Some(job_a.nzb_blob),
         storage: None,
         indexer_name: Some("a".into()),
+        external_id: None,
     };
     assert!(
         db.finish_job(

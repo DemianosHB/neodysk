@@ -21,6 +21,19 @@ This page is generated from the settings code (`crates/config`, `crates/settings
 | `sab.categories` | `["audio", "software", "tv", "movies"]` | `INFINIDYSK__SAB__CATEGORIES` | The download categories the SAB API offers. |  |
 | `sab.manual_category` | `uncategorized` | `INFINIDYSK__SAB__MANUAL_CATEGORY` | Category for NZBs submitted without one, or with `*`. |  |
 
+## `sab_fallback`
+
+Forwards NZBs the streaming import cannot handle to another SABnzbd ([Everyday usage → Forward unstreamable NZBs](Everyday-Usage#forward-unstreamable-nzbs-to-another-sabnzbd)). Forwarding is on only while `url`, `api_key`, both folders and at least one category are set.
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `sab_fallback.url` | Empty | `INFINIDYSK__SAB_FALLBACK__URL` | Base address of the external SABnzbd, for example `http://sabnzbd:8080`. Empty turns forwarding off. | [Everyday usage](Everyday-Usage#forward-unstreamable-nzbs-to-another-sabnzbd) |
+| `sab_fallback.api_key` | Empty | `INFINIDYSK__SAB_FALLBACK__API_KEY` | The external SABnzbd's API key. Masked like the other secrets. |  |
+| `sab_fallback.categories` | `[]` | `INFINIDYSK__SAB_FALLBACK__CATEGORIES` | Categories whose unstreamable NZBs are forwarded; each must also be in `sab.categories`. The NZB goes to the external SABnzbd under the same category. |  |
+| `sab_fallback.completed_dir_remote` | Empty | `INFINIDYSK__SAB_FALLBACK__COMPLETED_DIR_REMOTE` | The external SABnzbd's completed folder as it reports it: the start of the `storage` path of a finished job. |  |
+| `sab_fallback.completed_dir_local` | Empty | `INFINIDYSK__SAB_FALLBACK__COMPLETED_DIR_LOCAL` | The same folder as this host sees it (an absolute path). It is also served read-only under `/forwarded`. |  |
+| `sab_fallback.poll_interval_s` | `30` | `INFINIDYSK__SAB_FALLBACK__POLL_INTERVAL_S` | Seconds between polls of the external SABnzbd, 10 to 300. | [Configuration](Configuration#settings-recommendations) |
+
 ## `auth`
 
 | Key | Default | Environment variable | What it does | More |

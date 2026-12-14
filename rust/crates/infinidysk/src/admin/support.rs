@@ -815,6 +815,7 @@ mod tests {
         };
         let mut s = Settings::default();
         s.sab.api_key = seed();
+        s.sab_fallback.api_key = seed();
         s.sab.unread_api_key = seed();
         s.auth.api_key = seed();
         s.auth.session_key = seed();

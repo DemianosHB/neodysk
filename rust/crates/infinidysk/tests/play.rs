@@ -634,6 +634,7 @@ async fn play_redirects_to_view_for_completed_history() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &[dir, video], &[]).await.unwrap();
 
@@ -767,6 +768,7 @@ async fn play_marks_ready_stream_in_library() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(&history, &[dir, video], &[]).await.unwrap();
 
@@ -2994,6 +2996,7 @@ async fn subtitles_route_lists_embedded_and_sidecar_subs_of_ready_releases() {
         nzb_blob: None,
         storage: None,
         indexer_name: None,
+        external_id: None,
     };
     db.add_history(
         &history,
@@ -3281,6 +3284,7 @@ async fn play_resolves_a_reimported_release_by_content_group() {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[dir, video],
         &[],
@@ -3362,6 +3366,7 @@ async fn play_click_waiting_on_a_finishing_job_records_a_watchdog_row() {
             nzb_blob: None,
             storage: None,
             indexer_name: None,
+            external_id: None,
         },
         &[dir, video],
         &[],

@@ -21,7 +21,9 @@ use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
 use infinidysk_core::trace::Outcome;
 use infinidysk_core::{JobId, name::fold};
-use infinidysk_db::{HistoryEntry, HistoryQuery, JobStatus, QueueEntry, now_ms};
+use infinidysk_db::{
+    Forward, ForwardState, HistoryEntry, HistoryQuery, JobStatus, QueueEntry, now_ms,
+};
 use infinidysk_nntp::{Client, ProviderStats, WorkloadStats};
 use infinidysk_profiles::SearchService;
 use infinidysk_profiles::hits::HitType;
@@ -955,14 +957,22 @@ async fn list_queue(state: &Sab, view: &SabView, p: &Params) -> Result<Value, Fa
     let wanted = p.get("status").map(str::to_ascii_lowercase);
     let active = state.queue.active();
     let progress: HashMap<JobId, Snapshot> = state.queue.progress().into_iter().collect();
-    let status = |job: &QueueEntry| {
-        if active.contains(&job.id) {
-            "Downloading"
-        } else if job.paused {
-            "Paused"
-        } else {
-            "Queued"
-        }
+    // A job the external SABnzbd downloads is an active download to the Arr, never a failed
+    // one: it reports "Queued" until its NZB is there, "Downloading" from then on.
+    let forwards: HashMap<JobId, Forward> = state
+        .queue
+        .db()
+        .forwards()
+        .await?
+        .into_iter()
+        .map(|f| (f.job, f))
+        .collect();
+    let status = |job: &QueueEntry| match forwards.get(&job.id) {
+        Some(f) if f.state == ForwardState::Sending => "Queued",
+        Some(_) => "Downloading",
+        None if active.contains(&job.id) => "Downloading",
+        None if job.paused => "Paused",
+        None => "Queued",
     };
 
     let mut jobs: Vec<QueueEntry> = state
@@ -995,8 +1005,20 @@ async fn list_queue(state: &Sab, view: &SabView, p: &Params) -> Result<Value, Fa
         .enumerate()
         .map(|(i, j)| {
             let p = progress.get(&j.id);
-            let percent = p.map_or(0, |p| p.percent).to_string();
-            let left = j.total_bytes / 100 * u64::from(100 - p.map_or(0, |p| p.percent));
+            let (percent, left) = if let Some(f) = forwards.get(&j.id) {
+                let permille =
+                    u64::try_from(f.progress_permille.unwrap_or(0).clamp(0, 1000)).unwrap_or(0);
+                (
+                    (permille / 10).to_string(),
+                    j.total_bytes / 1000 * (1000 - permille),
+                )
+            } else {
+                let percent = p.map_or(0, |p| p.percent);
+                (
+                    percent.to_string(),
+                    j.total_bytes / 100 * u64::from(100 - percent),
+                )
+            };
             let nzo_id = external
                 .get(&j.id)
                 .cloned()
@@ -1111,10 +1133,18 @@ async fn delete_queue(state: &Sab, p: &Params) -> Result<Value, Fail> {
     Ok(json!({ "status": true, "error": null }))
 }
 
+/// Whether the external SABnzbd holds the result: a forwarded job's files are not in the
+/// tree, so `storage` alone makes it complete.
+fn external_result(entry: &HistoryEntry) -> bool {
+    entry.external_id.is_some() && entry.storage.is_some()
+}
+
 /// Status as reported: a completed job whose folder is gone counts as failed.
 fn reported(entry: &HistoryEntry, dir: Option<&String>) -> (&'static str, String) {
     match entry.status {
-        JobStatus::Completed if dir.is_some() => ("Completed", String::new()),
+        JobStatus::Completed if dir.is_some() || external_result(entry) => {
+            ("Completed", String::new())
+        }
         JobStatus::Completed => ("Failed", FOLDER_GONE.to_owned()),
         JobStatus::Failed => ("Failed", entry.fail_message.clone().unwrap_or_default()),
     }
@@ -1204,15 +1234,20 @@ async fn list_history(state: &Sab, view: &SabView, p: &Params) -> Result<Value, 
         .into_iter()
         .map(|(h, dir)| {
             let (status, fail_message) = reported(&h, dir.as_ref());
-            let storage = (status == "Completed").then_some(dir).flatten().map(|d| {
-                h.storage.clone().unwrap_or_else(|| {
-                    format!(
-                        "{}{}",
-                        view.links_dir,
-                        d.strip_prefix("/content").unwrap_or(&d)
-                    )
+            let storage = if external_result(&h) {
+                // The folder the external SABnzbd wrote, as this host sees it.
+                (status == "Completed").then(|| h.storage.clone()).flatten()
+            } else {
+                (status == "Completed").then_some(dir).flatten().map(|d| {
+                    h.storage.clone().unwrap_or_else(|| {
+                        format!(
+                            "{}{}",
+                            view.links_dir,
+                            d.strip_prefix("/content").unwrap_or(&d)
+                        )
+                    })
                 })
-            });
+            };
             let nzo_id = external
                 .get(&h.id)
                 .cloned()
@@ -1246,7 +1281,10 @@ async fn delete_history(state: &Sab, p: &Params) -> Result<Value, Fail> {
     } else {
         resolve_job_ids(db, p.values()).await?
     };
-    db.delete_history(&ids).await?;
+    // Like SABnzbd, the files of a download go only when the caller asks. For a job the
+    // external SABnzbd downloaded, they are in its completed folder.
+    let del_files = matches!(p.get("del_files"), Some("1" | "true" | "True"));
+    db.delete_history_with(&ids, Some(del_files)).await?;
     Ok(json!({ "status": true, "error": null }))
 }
 

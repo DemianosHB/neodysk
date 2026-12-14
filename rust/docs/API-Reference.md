@@ -33,7 +33,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | Auth & users | `/auth`, `/auth/login`, `/auth/logout`, `/auth/password`, `/auth/setup`, `/auth/users`, `/auth/users/{username}` |
 | Settings | `/settings` (GET/PATCH), `/settings/recommendations`, `/settings/keys/{name}` |
 | Files & pinning | `/files`, `/files/{id}`, `/files/{id}/pin` (POST/DELETE), `/files/{id}/analyze`, `/files/{id}/check`, `/files/{id}/verify`, `/files/{id}/repair`, `/files/{id}/par2`, `/files/{id}/removal`, `/files/{id}/reads`, `/files/{id}/nzb` |
-| Queue & history | `/queue`, `/queue/{id}`, `/queue/from-url`, `/queue/paused`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/plays`, `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |
+| Queue & history | `/queue`, `/queue/{id}`, `/queue/from-url`, `/queue/paused`, `/queue/forward-deletes`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/plays`, `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |
 | Health | `/health`, `/health/summary`, `/health/action-needed`, `/health/action-needed/ids`, `/health/rejected`, `/health/par2`, `/health/par2-jobs/{id}`, `/health/schedule`, `/health/scan` (GET/POST/DELETE) |
 | Library & links | `/library`, `/library/preview`, `/library/check`, `/library/confirm`, `/library/cancel`, `/library/keys/revoke`, `/library/legacy/stop`, `/library/altmount/paths/stop`, `/library/altmount/strm/stop`, `/links` |
 | Arr | `/arr/status`, `/arr/test`, `/arr/discover`, `/arr/reconcile`, `/arr/reconcile/{instance}/{at}`, `/arr/reconcile/{instance}/{at}/confirm`, `/arr/queue/remove-unimportable` |

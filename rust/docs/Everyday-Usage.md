@@ -38,6 +38,17 @@ When a file leaves neodysk — a health check replaced it, your history was clea
 
 A run that finds more than 5% of your links dead waits for you to review the list, as does an install whose import from 1.x may have skipped files. Each listed link names the Arrs that own it and offers **Search again**: the Arr searches its monitored episodes or movie again while the link stays as it is, so nothing is removed and the replacement lands on the same path. Confirming the report instead removes the remaining links — only links and STRM files, never content — and has each Arr drop that library record and search again. If a library folder is unreadable or an Arr does not answer, the run stops without changing anything and says why.
 
+## Forward unstreamable NZBs to another SABnzbd
+
+A few releases cannot be streamed: full disc images (ISO, BDMV, VIDEO_TS) and releases with no importable file. By default those fail in the history. If you run a second SABnzbd, neodysk can hand them to it instead (**Settings → SABnzbd fallback**):
+
+1. Enter the external SABnzbd's address and API key, pick the categories to forward (they must be categories neodysk offers), and set its completed folder twice: as the external SABnzbd reports it, and as this host sees it (a mount of the same folder).
+2. A job whose import ends as "cannot be streamed" in one of those categories is then uploaded to the external SABnzbd. Missing articles, a wrong password and corrupt archives still fail as before; they are not forwarded.
+3. The job stays in the queue as **Forwarded to SABnzbd** with the external progress. When the external SABnzbd finishes, the history shows it as **Completed · via SABnzbd** and the SAB API reports the real folder, so Sonarr and Radarr import the files from there.
+4. The finished files are also listed read-only under `/forwarded/<category>/<job>` on the WebDAV share and the FUSE mount, so players and media servers can read them without the Arr import.
+
+An unreachable SABnzbd, a refused key or a folder that is not mounted is retried with growing pauses (1 to 30 minutes) and the reason shows on the job; nothing is dropped. Removing a queued job also deletes it, and its files, at the external SABnzbd. Removing a history entry deletes the external files only when the Arr asks for it (`del_files=1`). Deletes the external SABnzbd has not confirmed show as a notice on the Queue page and at `GET /api/v1/queue/forward-deletes`. Pause, resume and priority changes are not forwarded.
+
 ## Get notified about problems
 
 Set up notifications (Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).

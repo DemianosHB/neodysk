@@ -1324,6 +1324,7 @@
       "par2_failed": "PAR2-Reparatur fehlgeschlagen",
       "par2_succeeded": "PAR2-Reparatur erfolgreich",
       "provider_unreachable": "Anbieter nicht erreichbar",
+      "queue_forwarded": "An SABnzbd weitergeleitet",
       "recommendation_warning": "Neue Warnung in den Empfehlungen",
       "takedown": "Takedown erkannt",
       "watchtower_found": "Watchtower hat ein Release gefunden",
@@ -2202,6 +2203,13 @@
       "label": "Status"
     },
     "finished_at": "Beendet am {{time}}",
+    "forwarded": {
+      "deletes_body": "SABnzbd hat sie noch nicht bestätigt; sie werden wiederholt, bis es das tut.",
+      "deletes_title_one": "{{count, number}} Löschung wartet noch auf SABnzbd",
+      "deletes_title_other": "{{count, number}} Löschungen warten noch auf SABnzbd",
+      "reason": "An SABnzbd weitergeleitet: {{reason}}",
+      "via": "über SABnzbd"
+    },
     "importing": {
       "estimating": "<step>{{step}}</step>. Restzeit wird geschätzt",
       "progress": "Importfortschritt",
@@ -2264,6 +2272,11 @@
     "status": {
       "completed": "Abgeschlossen",
       "failed": "Fehlgeschlagen",
+      "forwarded_downloading": "Bei SABnzbd {{percent}}",
+      "forwarded_finishing": "Wird bei SABnzbd abgeschlossen",
+      "forwarded_queued": "Bei SABnzbd eingereiht",
+      "forwarded_retrying": "Senden an SABnzbd, neuer Versuch am {{time}}",
+      "forwarded_sending": "Wird an SABnzbd gesendet",
       "importing": "Wird importiert",
       "paused": "Pausiert",
       "queued": "Eingereiht",
@@ -3131,6 +3144,23 @@
       "unread_key_tip": "URLs, die ein Client mit diesem Schlüssel hinzufügt, können von der Aufgabe „Ungelesene Downloads entfernen“ entfernt werden, auch in Kategorieordnern, die ein Arr nutzt. Der Schlüssel kann URLs hinzufügen und Warteschlange und Verlauf lesen, sonst nichts.",
       "url_base": "URL-Basis",
       "url_base_empty": "Keine. Lass die URL-Basis im Arr leer."
+    },
+    "sab_fallback": {
+      "api_key": "API-Schlüssel",
+      "api_key_copy": "API-Schlüssel kopieren",
+      "categories": "Weitergeleitete Kategorien",
+      "categories_hint": "NZBs dieser Kategorien, die der Streaming-Import nicht verarbeiten kann (Disc-Abbilder, nicht streambare Archive), gehen an das externe SABnzbd. Jede muss eine der Kategorien oben sein. Leer schaltet die Weiterleitung aus.",
+      "intro": "Gibt NZBs, die sich nicht streamen lassen, an ein weiteres SABnzbd weiter, das sie herunterlädt, damit die Arr-Apps ihre Dateien trotzdem bekommen.",
+      "local_dir": "Fertig-Ordner auf diesem Host",
+      "local_dir_hint": "Derselbe Ordner, wie dieser Host ihn sieht, zum Beispiel dort, wo er eingehängt ist. NeoDysk stellt ihn schreibgeschützt unter /forwarded bereit und gibt den Arr-Apps diese Pfade.",
+      "poll": "Abfrageintervall (Sekunden)",
+      "poll_hint": "Wie oft das externe SABnzbd nach dem Fortschritt gefragt wird.",
+      "remote_dir": "Fertig-Ordner bei SABnzbd",
+      "remote_dir_hint": "Der Ordner, wie ihn das externe SABnzbd meldet; der Anfang der Pfade, die es für fertige Jobs nennt.",
+      "title": "SABnzbd-Fallback",
+      "url": "URL",
+      "url_hint": "Basisadresse des externen SABnzbd, zum Beispiel http://sabnzbd:8080.",
+      "url_placeholder": "http://sabnzbd:8080"
     },
     "save": {
       "discard": "Verwerfen",

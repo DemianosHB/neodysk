@@ -34,6 +34,7 @@ pub mod repair;
 pub mod repair_jobs;
 pub mod replacements;
 pub mod resolution;
+pub mod sab_forward;
 pub mod subs;
 pub mod transfer;
 pub mod warden;
@@ -43,6 +44,8 @@ pub mod watchtower;
 pub use backup::{FileCheck, check_file, latest_sqlite_schema};
 pub use connect::ConnectFailure;
 pub use import::LegacyPathItem;
+use sab_forward::owe_delete;
+pub use sab_forward::{DeleteTarget, Forward, ForwardDelete, ForwardState, ForwardedResult};
 
 /// The SQLite migrations; [`check_file`] compares a backup's history with them.
 static SQLITE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");
@@ -827,6 +830,9 @@ pub struct HistoryEntry {
     pub storage: Option<String>,
     /// The indexer the NZB came from, when known (v1 `HistoryItem.IndexerName`).
     pub indexer_name: Option<String>,
+    /// The `nzo_id` the external SABnzbd gave a forwarded job (#571); `None` for every
+    /// other job.
+    pub external_id: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -844,6 +850,7 @@ pub(crate) struct HistoryRow {
     nzb_blob: Option<Uuid>,
     storage: Option<String>,
     indexer_name: Option<String>,
+    external_id: Option<String>,
 }
 
 impl TryFrom<HistoryRow> for HistoryEntry {
@@ -868,6 +875,7 @@ impl TryFrom<HistoryRow> for HistoryEntry {
             nzb_blob: r.nzb_blob.map(BlobId),
             storage: r.storage,
             indexer_name: r.indexer_name,
+            external_id: r.external_id,
         })
     }
 }
@@ -1187,9 +1195,9 @@ macro_rules! insert_history_row {
         sqlx::query(
             "INSERT INTO history (id, created_at, file_name, job_name, category, status, \
              total_bytes, download_seconds, fail_message, download_dir, nzb_blob, storage, \
-             indexer_name, content_group_key, job_name_folded, file_name_folded) \
+             indexer_name, content_group_key, job_name_folded, file_name_folded, external_id) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, \
-             (SELECT content_group_key FROM queue WHERE id = $1), $14, $15)",
+             (SELECT content_group_key FROM queue WHERE id = $1), $14, $15, $16)",
         )
         .bind($h.id.0)
         .bind($h.created_at)
@@ -1206,6 +1214,7 @@ macro_rules! insert_history_row {
         .bind(&$h.indexer_name)
         .bind(fold(&$h.job_name))
         .bind(fold(&$h.file_name))
+        .bind(&$h.external_id)
         .execute(&mut *$tx)
         .await?;
         if let Some(dir) = $h.download_dir {
@@ -1915,7 +1924,8 @@ impl Db {
     }
 
     /// Forgets finished jobs older than `before` (Unix milliseconds) like
-    /// [`Db::delete_history`], in bounded batches; their downloads stay. Returns how many.
+    /// [`Db::delete_history`], in bounded batches; their downloads stay and the external
+    /// SABnzbd is left alone. Returns how many.
     pub async fn prune_history(&self, before: i64) -> Result<u64, Error> {
         const BATCH: u16 = 500;
         let mut pruned = 0;
@@ -1928,7 +1938,7 @@ impl Db {
             .fetch_all(pool)
             .await?);
             let ids: Vec<JobId> = ids.into_iter().map(JobId).collect();
-            pruned += self.delete_history(&ids).await?;
+            pruned += self.delete_history_with(&ids, None).await?;
             if ids.len() < usize::from(BATCH) {
                 return Ok(pruned);
             }
@@ -2549,6 +2559,7 @@ impl Db {
     pub async fn next_jobs(&self, now: i64, limit: usize) -> Result<Vec<QueueEntry>, Error> {
         let sql = select_queue!(
             "WHERE NOT paused AND (retry_at IS NULL OR retry_at <= $1) \
+             AND NOT EXISTS (SELECT 1 FROM sab_forwards f WHERE f.job_id = queue.id) \
              ORDER BY priority DESC, sort_order, id LIMIT $2"
         );
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -2582,6 +2593,16 @@ impl Db {
     pub async fn remove_job(&self, id: JobId) -> Result<bool, Error> {
         let removed = on!(self, pool => {
             let mut tx = pool.begin().await?;
+            // The external SABnzbd's copy goes too. The row is written before the delete
+            // cascades `sab_forwards` away, so the id is never lost.
+            let forwarded: Option<Option<String>> =
+                sqlx::query_scalar("SELECT external_id FROM sab_forwards WHERE job_id = $1")
+                    .bind(id.0)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if let Some(Some(external_id)) = forwarded {
+                owe_delete!(tx, external_id, DeleteTarget::Queue, true, now_ms());
+            }
             let blob: Option<Uuid> = sqlx::query_scalar("DELETE FROM queue WHERE id = $1 RETURNING nzb_blob")
                 .bind(id.0)
                 .fetch_optional(&mut *tx)
@@ -2810,8 +2831,8 @@ impl Db {
     pub async fn history_entry(&self, id: JobId) -> Result<Option<HistoryEntry>, Error> {
         let row: Option<HistoryRow> = on!(self, pool => sqlx::query_as(
             "SELECT id, created_at, file_name, job_name, category, status, total_bytes, \
-             download_seconds, fail_message, download_dir, nzb_blob, storage, indexer_name \
-             FROM history WHERE id = $1",
+             download_seconds, fail_message, download_dir, nzb_blob, storage, indexer_name, \
+             external_id FROM history WHERE id = $1",
         )
         .bind(id.0)
         .fetch_optional(pool)
@@ -2877,7 +2898,7 @@ impl Db {
                 format!(
                     "SELECT h.id, h.created_at, h.file_name, h.job_name, h.category, h.status, \
                      h.total_bytes, h.download_seconds, h.fail_message, h.download_dir, \
-                     h.nzb_blob, h.storage, h.indexer_name, i.path AS dir_path {}",
+                     h.nzb_blob, h.storage, h.indexer_name, h.external_id, i.path AS dir_path {}",
                     history_filter!($extra)
                 )
             };
@@ -2959,21 +2980,37 @@ impl Db {
         Ok(ids.into_iter().map(JobId).collect())
     }
 
-    /// Forgets finished jobs; their downloads stay. Returns how many were removed.
+    /// Forgets finished jobs; their downloads stay. A forwarded job (#571) is also deleted
+    /// at the external SABnzbd, without its files. Returns how many were removed.
     pub async fn delete_history(&self, ids: &[JobId]) -> Result<u64, Error> {
+        self.delete_history_with(ids, Some(false)).await
+    }
+
+    /// [`Db::delete_history`] for a caller that decides whether the external SABnzbd also
+    /// deletes the files of forwarded jobs (`Some(del_files)`), or that must not touch the
+    /// external SABnzbd at all (`None`), like the retention cleanup.
+    pub async fn delete_history_with(
+        &self,
+        ids: &[JobId],
+        external: Option<bool>,
+    ) -> Result<u64, Error> {
         let removed = on!(self, pool => {
             let mut tx = pool.begin().await?;
             let mut removed = 0;
             for id in ids {
-                let blob: Option<Option<Uuid>> =
-                    sqlx::query_scalar("DELETE FROM history WHERE id = $1 RETURNING nzb_blob")
-                        .bind(id.0)
-                        .fetch_optional(&mut *tx)
-                        .await?;
-                if let Some(blob) = blob {
+                let row: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+                    "DELETE FROM history WHERE id = $1 RETURNING nzb_blob, external_id",
+                )
+                .bind(id.0)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if let Some((blob, external_id)) = row {
                     removed += 1;
                     if let Some(blob) = blob {
                         release_nzb!(self, tx, blob);
+                    }
+                    if let (Some(external_id), Some(del_files)) = (external_id, external) {
+                        owe_delete!(tx, external_id, DeleteTarget::History, del_files, now_ms());
                     }
                 }
             }

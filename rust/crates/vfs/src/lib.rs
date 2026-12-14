@@ -8,6 +8,7 @@
 //! - `/nzbs/<category>/<file>`: queued NZBs.
 //! - `/README`.
 
+mod external;
 mod fence;
 mod hide;
 mod live;
@@ -36,6 +37,7 @@ use infinidysk_stream::{Budget, Cache, Fault, Gaps, GeometryCache, Report};
 use tokio::sync::{broadcast, watch};
 use uuid::Uuid;
 
+pub use external::External;
 pub use fence::{
     ArmedWrites, Publication, ReadFence, ReadLease, ReadVersion, RetiredWrites, WriteLease, Writers,
 };
@@ -162,6 +164,8 @@ pub enum Node {
     LegacyDir(String),
     /// A file resolved by `lookup` only, through a migrated install's `legacy_paths`.
     LegacyFile(Item),
+    /// A folder or file of the external SABnzbd's completed folder under `/forwarded`.
+    External(External),
 }
 
 /// One virtual subtitle file served next to its video file.
@@ -235,6 +239,7 @@ impl Node {
             Self::Nzb(entry) => entry.file_name.clone(),
             Self::Links(None) => "completed-symlinks".to_owned(),
             Self::Subtitle(sub) => sub.name.clone(),
+            Self::External(external) => external.name.clone(),
         }
     }
 
@@ -243,6 +248,7 @@ impl Node {
             Self::Item(item) | Self::Links(Some(item)) if item.kind == ItemKind::Directory => {
                 Kind::Dir
             }
+            Self::External(external) if external.dir => Kind::Dir,
             Self::Root
             | Self::Shard(_)
             | Self::Nzbs
@@ -256,6 +262,7 @@ impl Node {
             | Self::IdFile(_)
             | Self::Nzb(_)
             | Self::Subtitle(_)
+            | Self::External(_)
             | Self::LegacyFile(_) => Kind::File,
         }
     }
@@ -277,6 +284,7 @@ impl Node {
             Self::Nzb(entry) => Some(entry.nzb_size),
             Self::Link { target, .. } | Self::PackLink { target, .. } => Some(target.len() as u64),
             Self::Subtitle(sub) => sub.size,
+            Self::External(external) => Some(external.size),
             _ => Some(0),
         }
     }
@@ -293,6 +301,7 @@ impl Node {
             | Self::PackLink { item, .. } => item.created_at,
             Self::Nzb(entry) => entry.created_at,
             Self::Subtitle(sub) => sub.parent.created_at,
+            Self::External(external) => external.modified,
             _ => 0,
         };
         // Matches WebDAV dates and C#/rclone mounts, so exact-mtime scanners see no change.
@@ -366,6 +375,8 @@ pub struct Vfs {
     remover: OnceLock<Remover>,
     /// The `lookup`-only fallback for a migrated install's `legacy_paths`; `None` once retired.
     legacy_paths: RwLock<Option<Arc<LegacyPaths>>>,
+    /// The external SABnzbd's completed folder served under `/forwarded` (#571).
+    external: RwLock<Option<std::path::PathBuf>>,
 }
 
 /// State of the fallback for a migrated install's `legacy_paths`.
@@ -589,6 +600,7 @@ impl Vfs {
             deleted: Arc::default(),
             remover: OnceLock::new(),
             legacy_paths: RwLock::new(None),
+            external: RwLock::new(None),
         }
     }
 
@@ -999,6 +1011,7 @@ impl Vfs {
             ".ids" => self.lookup_id(rest).await,
             "nzbs" => self.lookup_nzb(rest).await,
             "completed-symlinks" => self.lookup_link(rest).await,
+            "forwarded" if self.external_enabled() => self.lookup_external(rest).await,
             _ => self.lookup_legacy(&parts).await,
         }
     }
@@ -1399,14 +1412,19 @@ impl Vfs {
                     .item(ItemId::CONTENT)
                     .await?
                     .ok_or(Error::Corrupt("/content is missing"))?;
-                vec![
+                let mut root = vec![
                     Node::Shard(String::new()),
                     Node::Readme,
                     Node::Links(None),
                     Node::Item(content),
                     Node::Nzbs,
-                ]
+                ];
+                if let Some(top) = self.lookup_external(&[]).await? {
+                    root.push(top);
+                }
+                root
             }
+            Node::External(dir) if dir.dir => self.list_external(dir).await?,
             Node::Item(item) if item.kind == ItemKind::Directory => {
                 let children: Vec<Item> = self
                     .db
@@ -1545,6 +1563,7 @@ impl Vfs {
             |bytes: Vec<u8>| Ok(Some(Handle::new(Reader::Memory(Cursor::new(bytes)), None)));
         match node {
             Node::Readme => memory(README.as_bytes().to_vec()),
+            Node::External(file) => self.open_external(file).await,
             Node::Link { target, .. } | Node::PackLink { target, .. } => {
                 memory(target.clone().into_bytes())
             }

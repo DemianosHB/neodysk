@@ -227,6 +227,7 @@ pub async fn apply_with_progress(
                 .map(BlobId),
             storage,
             indexer_name: h.indexer_name.filter(|s| !s.trim().is_empty()),
+            external_id: None,
         });
     }
     done.history = write_history(db, &history).await?;

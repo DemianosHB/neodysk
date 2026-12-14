@@ -1191,6 +1191,153 @@ fn the_unread_cleanup_key_must_differ_from_the_sab_key() {
     assert!(s.validate().is_ok(), "both unset is the default");
 }
 
+fn forwarding() -> Settings {
+    let mut s = Settings::default();
+    s.sab_fallback.url = " http://sabnzbd:8080/ ".into();
+    s.sab_fallback.api_key = Secret("fallback-key".into());
+    s.sab_fallback.categories = vec![" tv ".into(), "TV".into(), String::new()];
+    s.sab_fallback.completed_dir_remote = "/downloads/complete/".into();
+    s.sab_fallback.completed_dir_local = "/mnt/sab/".into();
+    s
+}
+
+#[test]
+fn the_sab_fallback_is_off_by_default_and_trims_what_it_keeps() {
+    let mut off = Settings::default();
+    assert!(off.validate().is_ok());
+    assert!(!off.sab_fallback.enabled());
+    assert_eq!(off.sab_fallback.categories, Vec::<String>::new());
+    assert_eq!(off.sab_fallback.poll_interval_s, 30);
+
+    let mut s = forwarding();
+    s.validate().expect("valid");
+    let f = &s.sab_fallback;
+    assert!(f.enabled());
+    assert_eq!(f.url, "http://sabnzbd:8080");
+    assert_eq!(f.categories, ["tv"], "trimmed, de-duplicated, no blanks");
+    assert_eq!(f.completed_dir_remote, "/downloads/complete");
+    assert_eq!(f.completed_dir_local, "/mnt/sab");
+}
+
+#[test]
+fn the_sab_fallback_needs_its_connection_while_categories_are_selected() {
+    for (path, edit) in [
+        (
+            "sab_fallback.url",
+            (|s: &mut Settings| s.sab_fallback.url.clear()) as fn(&mut Settings),
+        ),
+        ("sab_fallback.api_key", |s| {
+            s.sab_fallback.api_key = Secret::default();
+        }),
+        ("sab_fallback.completed_dir_remote", |s| {
+            s.sab_fallback.completed_dir_remote.clear();
+        }),
+        ("sab_fallback.completed_dir_local", |s| {
+            s.sab_fallback.completed_dir_local.clear();
+        }),
+    ] {
+        let mut s = forwarding();
+        edit(&mut s);
+        let error = s.validate().expect_err(path);
+        assert!(
+            matches!(&error, Error::Invalid { path: p, .. } if *p == path),
+            "{error:?}"
+        );
+        // With no category selected the same gaps are fine.
+        s.sab_fallback.categories.clear();
+        assert!(s.validate().is_ok(), "{path} without categories");
+    }
+}
+
+#[test]
+fn the_sab_fallback_rejects_bad_categories_paths_urls_and_intervals() {
+    let mut s = forwarding();
+    s.sab_fallback.categories = vec!["unknown".into()];
+    assert!(matches!(
+        s.validate(),
+        Err(Error::Invalid {
+            path: "sab_fallback.categories",
+            ..
+        })
+    ));
+
+    let mut s = forwarding();
+    s.sab_fallback.completed_dir_local = "relative/dir".into();
+    assert!(matches!(
+        s.validate(),
+        Err(Error::Invalid {
+            path: "sab_fallback.completed_dir_local",
+            ..
+        })
+    ));
+
+    let mut s = forwarding();
+    s.sab_fallback.url = "ftp://sabnzbd:8080/secret-path".into();
+    let error = s.validate().expect_err("scheme");
+    assert!(matches!(
+        error,
+        Error::Invalid {
+            path: "sab_fallback.url",
+            ..
+        }
+    ));
+    assert!(
+        !error.to_string().contains("secret-path"),
+        "the URL stays out of errors"
+    );
+
+    for seconds in [9, 301] {
+        let mut s = forwarding();
+        s.sab_fallback.poll_interval_s = seconds;
+        assert!(matches!(
+            s.validate(),
+            Err(Error::Invalid {
+                path: "sab_fallback.poll_interval_s",
+                ..
+            })
+        ));
+    }
+}
+
+#[tokio::test]
+async fn the_sab_fallback_key_is_masked_restored_and_listed_as_a_secret() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let path =
+        std::env::temp_dir().join(format!("infinidysk-config-{}.sqlite", uuid::Uuid::now_v7()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    let mut store = ConfigStore::load(db.clone(), []).await.expect("load");
+    store.save(forwarding()).await.expect("save");
+    assert!(
+        store
+            .settings()
+            .secrets()
+            .contains(&"fallback-key".to_owned())
+    );
+
+    let shown = store.settings().masked();
+    assert_eq!(shown.sab_fallback.api_key, Secret(MASK.into()));
+    let json = serde_json::to_string(&shown).expect("json");
+    assert!(
+        !json.contains("fallback-key"),
+        "the settings GET hides the key"
+    );
+
+    let mut edited = shown;
+    edited.sab_fallback.poll_interval_s = 60;
+    store.save(edited).await.expect("save");
+    assert_eq!(
+        store.settings().sab_fallback.api_key,
+        Secret("fallback-key".into()),
+        "the mask keeps the stored key"
+    );
+    assert_eq!(store.settings().sab_fallback.poll_interval_s, 60);
+
+    db.close().await;
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn the_nzb_fetch_allowlist_takes_manual_entries_and_enabled_indexer_hosts() {
     use infinidysk_indexer::models::ConnectionDetails;

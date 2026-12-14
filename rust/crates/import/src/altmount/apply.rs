@@ -1193,6 +1193,7 @@ async fn import_history(
             nzb_blob,
             storage: None,
             indexer_name: None,
+            external_id: None,
         });
     }
     let written = write_history(db, &entries).await?;
