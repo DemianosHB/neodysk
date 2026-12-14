@@ -1,9 +1,15 @@
 #![no_main]
 
 use arbitrary::Arbitrary;
-use infinidysk_par2::{Id, Rank, Reader, Recovery, Repair, read};
+use infinidysk_par2::{Id, Rank, Reader, Recovery, Repair, Slice, read};
 use libfuzzer_sys::fuzz_target;
-use md5::{Digest, Md5};
+
+/// MD5 of `data`, through the product's checksum path.
+fn md5(data: &[u8]) -> Id {
+    Slice::checksum(data.len() as u64, data)
+        .expect("slice_size == data.len(), so no padding is needed and checksum is Some")
+        .md5
+}
 
 const MAGIC: &[u8; 8] = b"PAR2\0PKT";
 const MAIN: &[u8; 16] = b"PAR 2.0\0Main\0\0\0\0";
@@ -110,7 +116,7 @@ fn encode_packet(set: &Id, kind: &[u8; 16], body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(32 + rest.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&Md5::digest(&rest));
+    out.extend_from_slice(&md5(&rest));
     out.extend_from_slice(&rest);
     out
 }
