@@ -1075,7 +1075,6 @@ dependencies = [
  "infinidysk-par2",
  "infinidysk-queue",
  "libfuzzer-sys",
- "md-5",
  "simd-yenc 0.1.0",
 ]
 

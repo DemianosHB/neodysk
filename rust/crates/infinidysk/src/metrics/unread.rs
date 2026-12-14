@@ -22,6 +22,8 @@ use std::time::Duration;
 use infinidysk_core::ItemId;
 use infinidysk_db::{Db, now_ms};
 use infinidysk_vfs::{Session, Sessions};
+
+use super::qualifies;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -34,8 +36,6 @@ const RECORDING_KEY: &str = "maintenance.unread_recording";
 /// Logged when a shutdown may leave reads unsaved.
 const UNSAVED: &str = "pending read times may not have been saved; remove unread downloads \
                        starts recording over at the next start";
-/// A read of this many bytes counts, or of 1% of a smaller file.
-const MIN_READ_BYTES: u64 = 10_000_000;
 /// Unsaved reads kept; a read past this raises the floor instead.
 const MAX_PENDING: usize = 4_096;
 /// Saved read times kept to skip writes within a day.
@@ -43,11 +43,6 @@ const MAX_RECENT: usize = 4_096;
 pub(crate) const DAY_MS: i64 = 86_400_000;
 /// How long the writer waits after a failed write.
 const RETRY: Duration = Duration::from_secs(30);
-
-/// Whether one open that served `served` bytes of a `size`-byte file was a read.
-fn qualifies(size: u64, served: u64) -> bool {
-    size != 0 && served >= MIN_READ_BYTES.min(size.div_ceil(100))
-}
 
 /// Whether remove unread downloads may trust the recorded reads for a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

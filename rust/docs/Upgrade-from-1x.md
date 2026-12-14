@@ -36,9 +36,10 @@ would carry over, the segments whose size has to be read from the article header
 files that used altmount's local PAR2 patches, ids carried over from nzbdav and any duplicate
 id, top-level folders that collide with neodysk's root folders, and the queue, history and
 health rows found in the stopped database. Categories altmount could stream but cannot be
-migrated as they are — rclone crypt, AES-encrypted or nested archive members, header
-encryption, multi-clip disc images and recorded holes — are listed with their reason instead
-of being guessed at.
+migrated as they are — rclone crypt, header encryption, archives that mix encrypted and
+unencrypted nested sources, multi-clip disc images and recorded holes — are listed with their
+reason instead of being guessed at. AES-encrypted archive members and archives inside archives
+carry over: they play and repair like any other file, using the password altmount recorded.
 
 ### 2. Import
 

@@ -2767,6 +2767,9 @@ struct ReadView {
     handle: Option<u64>,
     /// FUSE read requests in the daemon and not answered yet, oldest first.
     pending: Vec<PendingView>,
+    /// A finished read that served less than 10 MB or 1 % of the file, whichever is
+    /// smaller (a probe). An open read is never short: every playback starts small.
+    short: bool,
 }
 
 /// A FUSE read request in the daemon, as of the response.
@@ -2782,6 +2785,11 @@ struct PendingView {
     stage: &'static str,
     /// Time in `stage`.
     stage_ms: u64,
+}
+
+/// Whether a read is shown as a probe: only a closed one can be.
+fn read_is_short(closed: bool, size: u64, served: u64) -> bool {
+    closed && metrics::short_read(size, served)
 }
 
 fn read_view(session: &Session, now: Instant) -> ReadView {
@@ -2809,6 +2817,11 @@ fn read_view(session: &Session, now: Instant) -> ReadView {
         stall_ms: ms(stalled),
         seeks: session.seeks(),
         handle: session.handle(),
+        short: read_is_short(
+            session.closed_at().is_some(),
+            session.size,
+            session.served(),
+        ),
         pending: session
             .requests_at(now)
             .into_iter()
@@ -3148,6 +3161,14 @@ fn trace_coverage(session: &Session, dropped: u64) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_open_read_is_never_short() {
+        // The same 500 KB of a 2 GB file: a probe once closed, a starting playback while open.
+        assert!(!super::read_is_short(false, 2_000_000_000, 500_000));
+        assert!(super::read_is_short(true, 2_000_000_000, 500_000));
+        assert!(!super::read_is_short(true, 2_000_000_000, 100_000_000));
+    }
+
     use infinidysk_core::{FileMeta, ItemId, NzbFile, Segment, Segments};
     use infinidysk_db::Db;
     use infinidysk_nntp::Client;

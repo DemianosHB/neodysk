@@ -5624,6 +5624,11 @@ export interface components {
              * @description Bytes returned to the reader.
              */
             served: number;
+            /**
+             * @description A finished read that served less than 10 MB or 1 % of the file, whichever is
+             *     smaller (a probe). An open read is never short: every playback starts small.
+             */
+            short: boolean;
             /** Format: int64 */
             size: number;
             /** Format: int64 */
@@ -5659,6 +5664,11 @@ export interface components {
             seeks: number;
             /** Format: int64 */
             served: number;
+            /**
+             * @description A short read (a probe): it served less than 10 MB or 1 % of the file, whichever is
+             *     smaller. The same rule remove unread downloads uses to ignore a read.
+             */
+            short: boolean;
             /** Format: int64 */
             size: number;
             /** Format: int64 */
