@@ -9,6 +9,8 @@ authenticate with the admin API key as a bearer token:
 Authorization: Bearer <admin api key>
 ```
 
+For a small JSON status payload with a stable shape (Home Assistant sensors, uptime monitors), see [Monitoring API](Monitoring-API).
+
 The response is Prometheus text format (`text/plain; version=0.0.4`). All series are
 prefixed `infinidysk_`. Counters are since process start; gauges are current values.
 

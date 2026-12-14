@@ -32,6 +32,7 @@ pub mod nntp_tokens;
 pub mod notifications;
 pub mod nzb_fetch;
 pub use infinidysk_auth::oidc;
+mod monitoring;
 mod pin;
 pub mod preflight;
 mod probe;
