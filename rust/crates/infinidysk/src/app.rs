@@ -25,7 +25,7 @@ use infinidysk_nntp::{
 use infinidysk_queue::import::{self, Output, Verifier};
 use infinidysk_queue::{Queue, QueueEvent};
 use infinidysk_stream::{Budget, Cache, CacheConfig, DiskConfig, Fault};
-use infinidysk_vfs::{ReadVersion, Tracing, Vfs};
+use infinidysk_vfs::{Delivery, ReadVersion, Tracing, Vfs};
 use infinidysk_webdav::{Access, Auth as DavAuth, Basic, Credential, WebDav};
 use jiff::Span;
 use tokio::net::TcpListener;
@@ -622,6 +622,8 @@ pub async fn serve(
         Arc::clone(&unread),
         Arc::clone(vfs.sessions()),
     );
+    // Kept for the stop: `vfs` moves into the routes below.
+    let stop_sessions = Arc::clone(vfs.sessions());
     let play_counters = Arc::new(infinidysk_forkapi::play::PlayCounters::default());
     let metrics = Arc::new(Metrics::new(
         &boot.metrics_path,
@@ -1153,6 +1155,10 @@ pub async fn serve(
         }
         () = async {
             cancel.cancelled().await;
+            // A streaming response never ends on its own: end the HTTP reads so the
+            // server can drain inside the window and the unread recording stays valid.
+            let closed = stop_sessions.close_for_shutdown(&[Delivery::WebDav, Delivery::Play]);
+            info!(closed, "ending open streams for shutdown");
             tokio::time::sleep(DRAIN).await;
         } => {
             warn!(reason = "open responses did not finish in time", "closing open connections");
