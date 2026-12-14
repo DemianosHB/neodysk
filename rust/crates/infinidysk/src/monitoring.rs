@@ -125,3 +125,51 @@ pub async fn get_monitoring(State(admin): State<Arc<Admin>>) -> Result<Json<Moni
         providers,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{CacheMonitoring, Monitoring, ProviderMonitoring, SCHEMA_VERSION};
+
+    /// The published shape, provider entries included: consumers pin these names, so a
+    /// rename or removal must fail here (an addition updates this and the docs).
+    #[test]
+    fn the_payload_keeps_its_published_keys_with_providers_listed() {
+        let payload = Monitoring {
+            schema_version: SCHEMA_VERSION,
+            version: "2.0.0",
+            uptime_seconds: 1,
+            active_streams: 2,
+            queue_depth: 3,
+            cache: CacheMonitoring {
+                used_mb: 4,
+                pinned_mb: 5,
+                budget_mb: 6,
+            },
+            providers: vec![
+                ProviderMonitoring {
+                    name: "A".to_owned(),
+                    healthy: true,
+                },
+                ProviderMonitoring {
+                    name: "B".to_owned(),
+                    healthy: false,
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(&payload).expect("serialized"),
+            serde_json::json!({
+                "schema_version": 1,
+                "version": "2.0.0",
+                "uptime_seconds": 1,
+                "active_streams": 2,
+                "queue_depth": 3,
+                "cache": { "used_mb": 4, "pinned_mb": 5, "budget_mb": 6 },
+                "providers": [
+                    { "name": "A", "healthy": true },
+                    { "name": "B", "healthy": false }
+                ]
+            })
+        );
+    }
+}
