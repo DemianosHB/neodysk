@@ -40,6 +40,7 @@ import { DatabasePanel } from "../database";
 import { IndexersPanel, ProfilesPanel, ProwlarrPanel, WatchtowerSettings } from "./fork-settings";
 import { GrabSettings, PlaySettings, PreflightSettings, RepairSettings, SearchSettings } from "./v1-behavior-settings";
 import { WardenPanel } from "./warden";
+import { NntpTokens } from "./nntp-tokens";
 import { NotificationsPanel } from "./notifications";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import {
@@ -141,6 +142,7 @@ const categories = [
   { group: "extras", slug: "profiles" },
   { group: "extras", slug: "prowlarr" },
   { group: "extras", slug: "warden" },
+  { group: "extras", slug: "nntp" },
   { group: "extras", slug: "notifications" },
   { group: "extras", slug: "repair" },
   { group: "extras", slug: "search" },
@@ -173,6 +175,7 @@ const categoryTitles: Record<Slug, MessageKey> = {
   profiles: "settings.category.profiles.title",
   prowlarr: "settings.category.prowlarr.title",
   warden: "settings.category.warden.title",
+  nntp: "settings.category.nntp.title",
   notifications: "settings.category.notifications.title",
   repair: "settings.category.repair.title",
   search: "settings.category.search.title",
@@ -203,6 +206,7 @@ const categoryDescriptions: Record<Slug, MessageKey> = {
   profiles: "settings.category.profiles.description",
   prowlarr: "settings.category.prowlarr.description",
   warden: "settings.category.warden.description",
+  nntp: "settings.category.nntp.description",
   notifications: "settings.category.notifications.description",
   repair: "settings.category.repair.description",
   search: "settings.category.search.description",
@@ -233,6 +237,7 @@ const categoryDiscards: Record<Slug, MessageKey> = {
   profiles: "settings.category.profiles.discard",
   prowlarr: "settings.category.prowlarr.discard",
   warden: "settings.category.warden.discard",
+  nntp: "settings.category.nntp.discard",
   notifications: "settings.category.notifications.discard",
   repair: "settings.category.repair.discard",
   search: "settings.category.search.discard",
@@ -905,6 +910,7 @@ export function Settings() {
           {category.slug === "warden" && (
             <WardenPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
           )}
+          {category.slug === "nntp" && <NntpTokens />}
           {category.slug === "notifications" && (
             <NotificationsPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
           )}

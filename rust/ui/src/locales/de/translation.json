@@ -1286,6 +1286,65 @@
       "to": "bis"
     }
   },
+  "nntp": {
+    "toast": {
+      "deleted": "Token gelöscht",
+      "revoked": "Token widerrufen"
+    },
+    "tokens": {
+      "add": "Token hinzufügen",
+      "add_dialog": {
+        "description": "Mit einem Token meldet sich ein externer Client, etwa SABnzbd oder NZBGet, am NNTP-Listener an, ohne Ihre Anbieter-Zugangsdaten zu kennen."
+      },
+      "column": {
+        "last_used": "Zuletzt verwendet",
+        "limit": "Verbindungen",
+        "name": "Token"
+      },
+      "create": "Token erstellen",
+      "created": "Erstellt {{when}}",
+      "delete": "Token löschen",
+      "delete_dialog": {
+        "confirm": "Token löschen",
+        "message": "Das Token „{{name}}“ wird aus der Liste entfernt. Ein widerrufenes Token bleibt widerrufen; ein nicht widerrufenes Token funktioniert nicht mehr.",
+        "title": "Dieses Token löschen?"
+      },
+      "description": "Jeder externe Client bekommt ein eigenes Token, sodass Sie eines abschalten können, ohne die anderen anzufassen.",
+      "empty": {
+        "body": "Erstellen Sie ein Token und tragen Sie es in Ihrem Client als Benutzernamen oder Passwort des NNTP-Servers ein.",
+        "title": "Noch keine Token"
+      },
+      "enable": "Token {{name}} aktivieren",
+      "field": {
+        "limit": "Verbindungslimit",
+        "name": "Name"
+      },
+      "hint": {
+        "limit": "Höchstzahl gleichzeitiger Verbindungen dieses Tokens. 0 bedeutet kein eigenes Limit; die Gesamtgrenze des Listeners gilt weiter."
+      },
+      "never_used": "Nie",
+      "no_limit": "Kein Limit",
+      "placeholder": {
+        "name": "SABnzbd auf dem Medienserver"
+      },
+      "revoke": "Token widerrufen",
+      "revoke_dialog": {
+        "confirm": "Token widerrufen",
+        "message": "Das Token „{{name}}“ funktioniert ab der nächsten Anmeldung nicht mehr. Das lässt sich nicht rückgängig machen; erstellen Sie stattdessen ein neues Token.",
+        "title": "Dieses Token widerrufen?"
+      },
+      "revoked": "Widerrufen",
+      "secret": {
+        "copy": "Token kopieren",
+        "description": "Kopieren Sie das Token jetzt in Ihren NNTP-Client.",
+        "done": "Fertig",
+        "label": "Token",
+        "title": "Ihr neues Token",
+        "warning": "Das Token wird nur dieses eine Mal angezeigt. Gespeichert wird nur ein Hash, ein verlorenes Token kann daher nicht erneut angezeigt werden."
+      },
+      "title": "Token"
+    }
+  },
   "notifications": {
     "add": "Webhook hinzufügen",
     "all_events": "Alle Ereignisse",
@@ -2600,6 +2659,11 @@
         "description": "Wie Arrs und Browser neodysk erreichen und wie es Clients hinter einem Reverse-Proxy erkennt",
         "discard": "Deine ungespeicherten Änderungen unter Netzwerk gehen verloren.",
         "title": "Netzwerk"
+      },
+      "nntp": {
+        "description": "Eingeschränkte, widerrufbare Token für externe NNTP-Clients",
+        "discard": "Deine ungespeicherten Änderungen am NNTP-Zugang gehen verloren.",
+        "title": "NNTP-Zugang"
       },
       "notifications": {
         "description": "Ausgehende Webhooks (Gotify, ntfy oder beliebiger JSON-Empfänger) für Integritäts-, Reparatur-, Watchtower- und Import-Ereignisse",

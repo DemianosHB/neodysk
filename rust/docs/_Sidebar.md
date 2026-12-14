@@ -22,6 +22,7 @@
 - [Accounts and access](Accounts-and-Access)
 - [Remote access](Remote-Access)
 - [Notifications](Notifications)
+- [NNTP access](NNTP-Access)
 - [Updates and backups](Updates-and-Backups)
 - [Features](Features)
 - [Metrics and dashboards](Metrics-and-Dashboards)

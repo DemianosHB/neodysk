@@ -1303,6 +1303,65 @@
     },
     "unnamed": "Unnamed server"
   },
+  "nntp": {
+    "toast": {
+      "deleted": "Token deleted",
+      "revoked": "Token revoked"
+    },
+    "tokens": {
+      "add": "Add token",
+      "add_dialog": {
+        "description": "A token lets one external client, such as SABnzbd or NZBGet, sign in to the NNTP listener without holding your provider credentials."
+      },
+      "column": {
+        "last_used": "Last used",
+        "limit": "Connections",
+        "name": "Token"
+      },
+      "create": "Create token",
+      "created": "Created {{when}}",
+      "delete": "Delete token",
+      "delete_dialog": {
+        "confirm": "Delete token",
+        "message": "The token \"{{name}}\" is removed from the list. A revoked token stays revoked; a token that was not revoked stops working.",
+        "title": "Delete this token?"
+      },
+      "description": "Each external client gets its own token, so you can switch one off without touching the others.",
+      "empty": {
+        "body": "Create a token, then use it as the user name or password of the NNTP server in your client.",
+        "title": "No tokens yet"
+      },
+      "enable": "Enable token {{name}}",
+      "field": {
+        "limit": "Connection limit",
+        "name": "Name"
+      },
+      "hint": {
+        "limit": "Most connections this token may hold at once. 0 means no limit of its own; the listener's total still applies."
+      },
+      "never_used": "Never",
+      "no_limit": "No limit",
+      "placeholder": {
+        "name": "SABnzbd on the media server"
+      },
+      "revoke": "Revoke token",
+      "revoke_dialog": {
+        "confirm": "Revoke token",
+        "message": "The token \"{{name}}\" stops working at its next sign-in. This cannot be undone; create a new token instead.",
+        "title": "Revoke this token?"
+      },
+      "revoked": "Revoked",
+      "secret": {
+        "copy": "Copy token",
+        "description": "Copy the token into your NNTP client now.",
+        "done": "Done",
+        "label": "Token",
+        "title": "Your new token",
+        "warning": "This is the only time the token is shown. Only a hash of it is stored, so a lost token cannot be shown again."
+      },
+      "title": "Tokens"
+    }
+  },
   "notifications": {
     "add": "Add webhook",
     "all_events": "All events",
@@ -2542,6 +2601,11 @@
         "description": "How Arrs and browsers reach neodysk, and how it identifies clients behind a reverse proxy",
         "discard": "Your unsaved changes to Network will be lost.",
         "title": "Network"
+      },
+      "nntp": {
+        "description": "Scoped, revocable tokens for external NNTP clients",
+        "discard": "Your unsaved changes to NNTP access will be lost.",
+        "title": "NNTP access"
       },
       "notifications": {
         "description": "Outbound webhooks (Gotify, ntfy or any JSON receiver) for health, repair, watchtower and import events",

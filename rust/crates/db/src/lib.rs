@@ -28,6 +28,7 @@ pub mod hits;
 pub mod import;
 pub mod legacy_repairs;
 pub mod metrics;
+pub mod nntp_tokens;
 pub mod notifications;
 pub mod play;
 pub mod repair;
@@ -44,6 +45,7 @@ pub mod watchtower;
 pub use backup::{FileCheck, check_file, latest_sqlite_schema};
 pub use connect::ConnectFailure;
 pub use import::LegacyPathItem;
+pub use nntp_tokens::{NntpToken, hash_nntp_token};
 use sab_forward::owe_delete;
 pub use sab_forward::{DeleteTarget, Forward, ForwardDelete, ForwardState, ForwardedResult};
 
