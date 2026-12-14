@@ -57,6 +57,7 @@ pub(crate) struct Stats {
     latency_sum: [AtomicU64; WORKLOADS],
     connect_failures: AtomicU64,
     trips: AtomicU64,
+    hedge_rescued: AtomicU64,
     /// Last warning and warnings held back since, by reply code (`None`: malformed).
     unexpected: Mutex<HashMap<Option<u16>, (Instant, u64)>>,
     /// The newest outcomes per workload, oldest first, for the miss-rate demotion.
@@ -151,6 +152,14 @@ impl Stats {
 
     pub(crate) fn connect_failed(&self) {
         self.connect_failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn hedge_rescued(&self) {
+        self.hedge_rescued.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn hedge_rescues(&self) -> u64 {
+        self.hedge_rescued.load(Ordering::Relaxed)
     }
 
     pub(crate) fn tripped(&self) {
@@ -253,6 +262,8 @@ pub struct ProviderStats {
     pub connect_failures: u64,
     /// Times the circuit breaker opened.
     pub trips: u64,
+    /// Fetches stalled on this provider that a hedge on another provider won since start.
+    pub hedge_rescued: u64,
     /// Cooldown left while the circuit is open.
     pub open_for: Option<Duration>,
     /// A connection opened since the provider was (re)configured.

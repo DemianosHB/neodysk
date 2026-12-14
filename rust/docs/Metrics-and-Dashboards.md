@@ -77,6 +77,7 @@ substitution (`credentials: ${INFINIDYSK_ADMIN_KEY}`) or a secrets manager.
 | `infinidysk_provider_max_connections` | gauge | `provider` | Connection limit |
 | `infinidysk_provider_circuit_open` | gauge | `provider` | 1 while the circuit breaker is open |
 | `infinidysk_provider_circuit_trips_total` | counter | `provider` | Times the circuit breaker opened |
+| `infinidysk_provider_hedge_rescued_total` | counter | `provider` | Fetches that stalled on this provider and were answered first by a hedge on another one. A provider that keeps climbing here only keeps up because it is raced; five rescues within two minutes open its circuit breaker |
 | `infinidysk_provider_connect_failures_total` | counter | `provider` | Failed connection attempts |
 | `infinidysk_download_permits_free` | gauge | — | Global download permits not in use |
 

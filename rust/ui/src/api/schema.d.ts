@@ -5571,7 +5571,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a275b8-908e-72ed-92b3-c225cdb244c8
+             * @default 01a275d1-0da0-7767-95f5-82420b9d7b90
              */
             id: string;
             /**
@@ -5662,6 +5662,11 @@ export interface components {
              * @description Requests that failed for the caller, ending on this provider's error.
              */
             failures: number;
+            /**
+             * Format: int64
+             * @description Fetches stalled on this provider that a hedge on another provider won.
+             */
+            hedge_rescued: number;
             key: string;
             /** Format: int64 */
             missing: number;
