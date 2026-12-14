@@ -27,6 +27,7 @@ mod maintenance;
 pub mod media_scan;
 pub mod metrics;
 mod nfo;
+pub mod nntp_tokens;
 pub mod notifications;
 pub mod nzb_fetch;
 pub use infinidysk_auth::oidc;

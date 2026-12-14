@@ -1289,6 +1289,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/nntp/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists every token, newest first, revoked ones included. */
+        get: operations["get_tokens"];
+        put?: never;
+        /** Creates a token and returns its raw value once. */
+        post: operations["post_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/nntp/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Renames a token and sets its switch and connection limit. */
+        put: operations["put_token"];
+        post?: never;
+        /** Removes a token's row, revoked or not. */
+        delete: operations["delete_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/nntp/tokens/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revokes a token for good; its next sign-in fails. */
+        post: operations["post_revoke"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notifications": {
         parameters: {
             query?: never;
@@ -2834,6 +2887,20 @@ export interface components {
         };
         /** @enum {string} */
         ConversionState: "idle" | "running" | "waiting" | "cancelled";
+        CreateToken: {
+            /**
+             * Format: int32
+             * @description Most connections the token may hold at once; 0 (default) is no limit of its own.
+             */
+            max_connections?: number;
+            name: string;
+        };
+        /** @description The answer to creating a token: the only time the raw value is shown. */
+        CreatedToken: {
+            /** @description The raw token. Use it as the NNTP user name or password; it cannot be shown again. */
+            secret: string;
+            token: components["schemas"]["TokenView"];
+        };
         CutoverProgress: {
             /** Format: int64 */
             done: number;
@@ -5266,7 +5333,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27409-7986-7418-bcb3-f0a54b9999f5
+             * @default 01a27463-fbf6-712f-8457-d2fcead7e793
              */
             id: string;
             /**
@@ -6731,6 +6798,30 @@ export interface components {
                 [key: string]: components["schemas"]["Speed"];
             };
         };
+        /** @description One token as the page shows it. Never carries the token itself. */
+        TokenView: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            last_used_at?: number | null;
+            /**
+             * Format: int32
+             * @description Most connections the token may hold at once; 0 is no limit of its own.
+             */
+            max_connections: number;
+            name: string;
+            /** Format: int64 */
+            revoked_at?: number | null;
+        };
+        TokensView: {
+            tokens: components["schemas"]["TokenView"][];
+        };
         TopRead: {
             /** Format: uuid */
             item_id: string;
@@ -6878,6 +6969,12 @@ export interface components {
             url: string;
             /** @description Image tag of the newer release. */
             version: string;
+        };
+        UpdateToken: {
+            enabled: boolean;
+            /** Format: int32 */
+            max_connections?: number;
+            name: string;
         };
         UpgradeProgress: {
             /**
@@ -9783,6 +9880,149 @@ export interface operations {
             };
             /** @description a job is running */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokensView"];
+                };
+            };
+        };
+    };
+    post_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateToken"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedToken"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    put_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateToken"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

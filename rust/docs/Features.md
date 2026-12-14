@@ -19,6 +19,7 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
   read-only survey with `import-report --from altmount <folder>`; altmount's symlinks and
   STRM links keep playing after the import and are rewritten in place, with `import-rollback`
   to reverse that (see [Upgrade from 1.x](Upgrade-from-1x))
+- Scoped, revocable tokens for external NNTP clients (#570) — Settings → Extras → NNTP access
 - Outbound notifications to Gotify, ntfy or any webhook (health, repair, watchtower, import events) — Settings → Extras → Notifications
 - Library scan on Plex, Jellyfin and Emby after an import, at most once per server in 10 minutes (#568) — Settings → Extras → Notifications → Media servers
 

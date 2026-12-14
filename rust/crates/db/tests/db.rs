@@ -3950,7 +3950,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
     db.close().await;
     let pool = sqlx::SqlitePool::connect(&url).await.expect("open");
     sqlx::raw_sql(
-        "DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
+        "DROP TABLE nntp_tokens; DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
          ALTER TABLE history DROP COLUMN external_id; \
          DROP TABLE legacy_job_ids; DROP TABLE legacy_paths; \
          DROP TABLE replacement_reports; DROP TABLE replacement_deleted; \
