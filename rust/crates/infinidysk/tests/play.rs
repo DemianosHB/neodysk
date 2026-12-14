@@ -1771,8 +1771,9 @@ async fn closing_for_shutdown_ends_a_stalled_play_read_and_refuses_new_ones() {
     .await
     .is_ok();
     assert!(released, "the closed read released its read-ahead budget");
-    // The recorder takes the closed read like any finished one.
-    let ended = play.vfs.sessions().take_ended();
+    // The closed read is listed like any finished one. `list` is used rather than
+    // `take_ended`, which a background sampler may drain first.
+    let ended = play.vfs.sessions().list();
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0].delivery, Delivery::Play);
     assert!(ended[0].closed_at().is_some());
