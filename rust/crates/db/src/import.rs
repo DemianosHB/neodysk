@@ -40,7 +40,7 @@ impl Db {
         let legacy_sql = "INSERT INTO legacy_paths (path_hash, virtual_path, item_id) \
                           VALUES ($1, $2, $3) ON CONFLICT (path_hash) DO NOTHING";
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for (id, data) in blobs {
                 sqlx::query("INSERT INTO blobs (id, data) VALUES ($1, $2)")
                     .bind(id.0)
@@ -101,7 +101,7 @@ impl Db {
         let sql = "INSERT INTO legacy_paths (path_hash, virtual_path, item_id) \
                    VALUES ($1, $2, $3) ON CONFLICT (path_hash) DO NOTHING";
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for (path, item) in paths {
                 let hash = sha256_hex(path);
                 sqlx::query(sql)
@@ -201,7 +201,7 @@ impl Db {
         let sql = "INSERT INTO legacy_job_ids (external_id_hash, external_id, job_id) \
                    VALUES ($1, $2, $3) ON CONFLICT (external_id_hash) DO NOTHING";
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for (external_id, job_id) in ids {
                 let hash = sha256_hex(external_id);
                 sqlx::query(sql)

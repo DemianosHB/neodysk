@@ -2209,7 +2209,7 @@ impl Db {
     /// Inserts `blobs` then `items` (parents before children) in one transaction.
     pub async fn insert(&self, items: &[Item], blobs: &[(BlobId, &[u8])]) -> Result<(), Error> {
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             insert_rows!(tx, items, blobs);
             tx.commit().await?;
         });
@@ -2263,7 +2263,7 @@ impl Db {
         blobs: &[(BlobId, &[u8])],
     ) -> Result<(), Error> {
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             insert_rows!(tx, &[] as &[Item], blobs);
             for (item, h) in items {
                 sqlx::query(
@@ -2303,7 +2303,7 @@ impl Db {
     /// Unlike [`Db::add_history`], no Arr hears about them: they finished long ago.
     pub async fn import_history(&self, entries: &[HistoryEntry]) -> Result<(), Error> {
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for h in entries {
                 insert_history_row!(tx, h);
             }
@@ -2324,7 +2324,7 @@ impl Db {
                    AND job_id IS NULL AND NOT EXISTS (SELECT 1 FROM items WHERE job_id = $2)";
         let mut stamped = 0;
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for (path, job) in dirs {
                 let done = sqlx::query(sql).bind(path).bind(job.0).execute(&mut *tx).await?;
                 stamped += done.rows_affected();
@@ -2338,7 +2338,7 @@ impl Db {
     /// left alone.
     pub async fn record_handoffs(&self, files: &[Handoff]) -> Result<(), Error> {
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for f in files {
                 insert_handoff!(tx, f, "DO NOTHING");
             }
@@ -2356,7 +2356,7 @@ impl Db {
                    AND EXISTS (SELECT 1 FROM history WHERE id = $3)";
         let mut filled = 0;
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for f in files {
                 let Some(job) = f.job else { continue };
                 let done = sqlx::query(sql)
@@ -2397,7 +2397,7 @@ impl Db {
 
     pub async fn forget_handoffs(&self, paths: &[String]) -> Result<(), Error> {
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for path in paths {
                 sqlx::query("DELETE FROM handoff_files WHERE path = $1")
                     .bind(path)
@@ -2425,7 +2425,7 @@ impl Db {
     /// [`Db::stale_handoffs`] keeps recognizing it.
     pub async fn record_handoffs_rewritten(&self, files: &[Handoff]) -> Result<(), Error> {
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             for f in files {
                 insert_handoff!(tx, f, "DO UPDATE SET size = excluded.size");
             }
@@ -2448,7 +2448,7 @@ impl Db {
         consent: bool,
     ) -> Result<(), Error> {
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let reused = sqlx::query("UPDATE blobs SET unreferenced_at = NULL WHERE id = $1")
                 .bind(job.nzb_blob.0)
                 .execute(&mut *tx)
@@ -2594,7 +2594,7 @@ impl Db {
     /// Drops a queued job and its NZB; `false` when it was not queued.
     pub async fn remove_job(&self, id: JobId) -> Result<bool, Error> {
         let removed = on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             // The external SABnzbd's copy goes too. The row is written before the delete
             // cascades `sab_forwards` away, so the id is never lost.
             let forwarded: Option<Option<String>> =
@@ -2661,7 +2661,7 @@ impl Db {
     /// Holds or releases queued jobs; returns how many exist.
     pub async fn pause_jobs(&self, ids: &[JobId], paused: bool) -> Result<u64, Error> {
         let changed = on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let mut changed = 0;
             for id in ids {
                 changed += sqlx::query("UPDATE queue SET paused = $2 WHERE id = $1")
@@ -2691,7 +2691,7 @@ impl Db {
     ) -> Result<bool, Error> {
         let _announcing = self.announcing.read().await;
         let finished = on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let queued: Option<(Uuid, Option<String>, bool)> = sqlx::query_as(
                 "DELETE FROM queue WHERE id = $1 RETURNING nzb_blob, content_group_key, unread_consent"
             )
@@ -2809,7 +2809,7 @@ impl Db {
     ) -> Result<(), Error> {
         let _announcing = self.announcing.read().await;
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             insert_history!(tx, history, items, blobs);
             tx.commit().await?;
         });
@@ -2997,7 +2997,7 @@ impl Db {
         external: Option<bool>,
     ) -> Result<u64, Error> {
         let removed = on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let mut removed = 0;
             for id in ids {
                 let row: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
@@ -3030,7 +3030,7 @@ impl Db {
     /// references anymore.
     pub async fn delete_item(&self, id: ItemId) -> Result<(), Error> {
         let removed = on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let removed = delete_subtree!(self, tx, id.0);
             tx.commit().await?;
             removed
@@ -4724,7 +4724,7 @@ impl Db {
         const BY_UNDER: &str = "DELETE FROM arr_owners WHERE instance_id = $1 \
                                 AND substr(path, 1, length($2)) = $2 RETURNING item_id";
         let unowned = on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let items: Vec<Uuid> = match which {
                 OwnedFile::File { id, path } => sqlx::query_scalar(BY_FILE)
                     .bind(instance)
@@ -4855,7 +4855,7 @@ impl Db {
         let sql = "DELETE FROM arr_owners WHERE instance_id = $1 AND item_id = $2 \
                    AND file_id IS NOT DISTINCT FROM $3 AND path = $4";
         let unowned = on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let gone = sqlx::query(sql)
                 .bind(instance)
                 .bind(owner.item.0)
