@@ -979,6 +979,9 @@ pub struct RecentRead {
     end_reason: String,
     /// What a direct-play read streamed, as its play link named it.
     label: Option<String>,
+    /// A short read (a probe): it served less than 10 MB or 1 % of the file, whichever is
+    /// smaller. The same rule remove unread downloads uses to ignore a read.
+    short: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -3240,7 +3243,26 @@ fn recent_read(r: &SessionRecord) -> RecentRead {
         seeks: r.seeks,
         end_reason: r.end_reason.clone(),
         label: r.label.clone(),
+        short: short_read(
+            u64::try_from(r.size).unwrap_or(0),
+            u64::try_from(r.served).unwrap_or(0),
+        ),
     }
+}
+
+/// A read of this many bytes counts, or of 1% of a smaller file.
+const MIN_READ_BYTES: u64 = 10_000_000;
+
+/// Whether one open that served `served` bytes of a `size`-byte file was a read. Remove
+/// unread downloads counts only these, and the read lists call the rest probes.
+pub(crate) fn qualifies(size: u64, served: u64) -> bool {
+    size != 0 && served >= MIN_READ_BYTES.min(size.div_ceil(100))
+}
+
+/// A finished read that is not [`qualifies`]: usually a player checking the file before it
+/// plays.
+pub(crate) fn short_read(size: u64, served: u64) -> bool {
+    !qualifies(size, served)
 }
 
 pub fn unix_ms(at: SystemTime) -> i64 {
@@ -3965,6 +3987,44 @@ fn process_memory(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_is_short_exactly_when_it_does_not_qualify() {
+        const MB: u64 = 1_000_000;
+        // 1 % of a small file, 10 MB of a large one, both inclusive.
+        assert!(!short_read(20 * MB, 200_000));
+        assert!(short_read(20 * MB, 199_999));
+        assert!(!short_read(2_000 * MB, 10 * MB));
+        assert!(short_read(2_000 * MB, 10 * MB - 1));
+        // An empty file never counts as a read.
+        assert!(short_read(0, 0));
+        assert!(short_read(2_000 * MB, 0));
+        for (size, served) in [(20 * MB, 200_000), (2_000 * MB, 10 * MB - 1), (0, 5)] {
+            assert_eq!(short_read(size, served), !qualifies(size, served));
+        }
+    }
+
+    #[test]
+    fn a_recent_read_carries_the_short_flag() {
+        let record = |size, served| SessionRecord {
+            item: None,
+            opened_at: 0,
+            closed_at: 1,
+            path: "/f".to_owned(),
+            delivery: "webdav".to_owned(),
+            client: "player".to_owned(),
+            size,
+            served,
+            first_byte_ms: None,
+            stalls: 0,
+            stall_ms: 0,
+            seeks: 0,
+            end_reason: "closed".to_owned(),
+            label: None,
+        };
+        assert!(recent_read(&record(2_000_000_000, 524_300)).short);
+        assert!(!recent_read(&record(2_000_000_000, 6_100_000_000)).short);
+    }
 
     #[test]
     fn a_helper_counts_toward_the_app_that_started_it() {
