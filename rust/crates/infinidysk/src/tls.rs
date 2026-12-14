@@ -64,7 +64,6 @@ impl Source {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        names.extend(machine_name());
         names.extend(public_host(&settings.network.public_url));
         names.extend(tls.names.iter().cloned());
         names.sort();
@@ -79,15 +78,6 @@ impl Source {
     fn custom(&self) -> bool {
         !self.cert_file.is_empty()
     }
-}
-
-/// This machine's name, which is the container id inside Docker.
-fn machine_name() -> Option<String> {
-    let name = std::env::var("HOSTNAME")
-        .ok()
-        .or_else(|| fs::read_to_string("/etc/hostname").ok())?;
-    let name = name.trim().to_ascii_lowercase();
-    (!name.is_empty() && !name.contains(char::is_whitespace)).then_some(name)
 }
 
 /// The host of `network.public_url`, if it has one.
@@ -485,14 +475,19 @@ fn make(names: &[String]) -> anyhow::Result<(String, String)> {
     let mut params = CertificateParams::default();
     let mut sans = Vec::new();
     for name in names {
-        sans.push(match name.parse::<IpAddr>() {
+        // A name that is no valid DNS name (a public URL host with an underscore, say)
+        // is left out, so it can never stop neodysk from starting.
+        let san = match name.parse::<IpAddr>() {
             Ok(ip) => SanType::IpAddress(ip),
-            Err(_) => SanType::DnsName(
-                name.clone()
-                    .try_into()
-                    .map_err(|_| anyhow!("{name:?} is not a valid certificate name"))?,
-            ),
-        });
+            Err(_) => match name.clone().try_into() {
+                Ok(dns) => SanType::DnsName(dns),
+                Err(_) => {
+                    tracing::warn!(%name, "not a valid certificate name; the generated certificate leaves it out");
+                    continue;
+                }
+            },
+        };
+        sans.push(san);
     }
     params.subject_alt_names = sans;
     params
@@ -531,7 +526,14 @@ fn day(date: jiff::civil::Date) -> u8 {
 /// sees half a file.
 fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    let tmp = path.with_extension("tmp");
+    // One temporary name per target, so writes of the certificate, key and meta file
+    // never share a file.
+    let mut tmp_name = path
+        .file_name()
+        .map(std::ffi::OsStr::to_owned)
+        .unwrap_or_default();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -599,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn the_public_url_host_and_this_machine_are_covered() {
+    fn the_public_url_host_is_covered() {
         let mut s = Settings::default();
         s.network.public_url = "https://Media.Example.com:8443/neodysk".to_owned();
         let names = Source::of(&s).names;
@@ -610,6 +612,23 @@ mod tests {
             Some("host.lan".to_owned())
         );
         assert_eq!(public_host(""), None);
+    }
+
+    #[test]
+    fn a_name_that_is_no_dns_name_is_left_out_instead_of_failing() {
+        let (cert, _) = make(&["my_host".to_owned(), "ok.example.com".to_owned()]).expect("pair");
+        assert!(cert.contains("BEGIN CERTIFICATE"));
+        assert!(make(&["my_host".to_owned()]).is_ok());
+    }
+
+    #[test]
+    fn private_files_use_their_own_temporary_names() {
+        let dir = dir();
+        write_private(&dir.join("a.pem"), b"a").expect("a");
+        write_private(&dir.join("a.key"), b"b").expect("b");
+        assert_eq!(fs::read(dir.join("a.pem")).expect("read"), b"a");
+        assert_eq!(fs::read(dir.join("a.key")).expect("read"), b"b");
+        assert!(!dir.join("a.pem.tmp").exists());
     }
 
     #[test]

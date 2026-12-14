@@ -18,7 +18,7 @@ Login cookies get the `Secure` flag on every HTTPS connection, so signing in wor
 
 With no certificate files set, neodysk generates a **self-signed** certificate the first time it needs one and keeps it in `tls/` inside the config folder (`self-signed.pem`, `self-signed.key`; the key is readable by its owner only). It is valid for 825 days and made again when it has fewer than 30 days left or when the names it must cover change.
 
-It covers `localhost`, `127.0.0.1`, `::1`, this machine's name (inside Docker that is the container id), the host of **Settings → System → Network → Public URL**, and any **extra certificate names** you add. Add the host name or address you open neodysk by, so clients do not report a name mismatch.
+It covers `localhost`, `127.0.0.1`, `::1`, the host of **Settings → System → Network → Public URL**, and any **extra certificate names** you add. Add the host name or address you open neodysk by, so clients do not report a name mismatch.
 
 A browser or client warns about a self-signed certificate until you trust it. The page shows the SHA-256 fingerprint to compare and a **Download certificate** button (the certificate only, never the key); import it into the browser, the system, or the client's trust store.
 
