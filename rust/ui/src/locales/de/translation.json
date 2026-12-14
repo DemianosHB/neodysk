@@ -2662,7 +2662,7 @@
       },
       "nntp": {
         "description": "Eingeschränkte, widerrufbare Token für externe NNTP-Clients",
-        "discard": "Ihre ungespeicherten Änderungen am NNTP-Zugang gehen verloren.",
+        "discard": "Deine ungespeicherten Änderungen am NNTP-Zugang gehen verloren.",
         "title": "NNTP-Zugang"
       },
       "notifications": {
