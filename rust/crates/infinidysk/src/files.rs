@@ -856,6 +856,7 @@ pub async fn post_pin_folder(
         skipped_total: 0,
     };
     let mut chosen = Vec::new();
+    let mut failed = None;
     for file in files_below(db, &folder).await? {
         if file.pinned {
             result.already_pinned += 1;
@@ -863,13 +864,19 @@ pub async fn post_pin_folder(
         }
         let size = file.size.unwrap_or(0);
         match room.take(size) {
-            Ok(()) if db.set_pinned(file.id, true).await? => {
-                result.pinned += 1;
-                result.pinned_bytes += size;
-                chosen.push(file);
-            }
-            // Gone since the listing (removed meanwhile): it took nothing from the room.
-            Ok(()) => room.give_back(size),
+            Ok(()) => match db.set_pinned(file.id, true).await {
+                Ok(true) => {
+                    result.pinned += 1;
+                    result.pinned_bytes += size;
+                    chosen.push(file);
+                }
+                // Gone since the listing (removed meanwhile): it took nothing from the room.
+                Ok(false) => room.give_back(size),
+                Err(error) => {
+                    failed = Some(error);
+                    break;
+                }
+            },
             Err(reason) => {
                 result.skipped_total += 1;
                 if result.skipped.len() < SKIPPED_LISTED {
@@ -886,6 +893,10 @@ pub async fn post_pin_folder(
     if !chosen.is_empty() {
         crate::pin::apply_pinned(db, cache).await;
         crate::pin::spawn_prefetch_all(admin, chosen);
+    }
+    // What was pinned before a write failed stays pinned and is wired up above.
+    if let Some(error) = failed {
+        return Err(error.into());
     }
     Ok(Json(result))
 }
