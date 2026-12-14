@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, SeekFrom};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
@@ -215,6 +215,12 @@ impl Session {
             .reader_slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(slot);
+        // Closed before the reader arrived (a read opened during shutdown): the stream
+        // ends at once. `close` sets `closed_at` before it takes the reader, so one of the
+        // two always sees the other.
+        if self.closed_at.get().is_some() {
+            drop(self.take_reader());
+        }
     }
 
     /// Takes the reader out of the shared slot, when still there.
@@ -445,6 +451,9 @@ pub struct Sessions {
     served: [AtomicU64; 3],
     /// A tracing window was set, so metadata calls take the lock to be noted.
     traced: AtomicBool,
+    /// Deliveries whose reads open already closed, one bit each, indexed like
+    /// [`Delivery::ALL`]. Set by [`close_for_shutdown`](Self::close_for_shutdown).
+    closing: AtomicU8,
     /// Fired when an external read is worth persisting again.
     read_hook: RwLock<Option<ReadHook>>,
     inner: Mutex<Inner>,
@@ -673,6 +682,27 @@ impl Sessions {
         }
     }
 
+    /// Closes every open read of `deliveries` and closes later ones as they open, for a
+    /// graceful stop: a streaming response never ends on its own, so the server could not
+    /// drain it. A closed read hands its final byte count to the recorder like any other
+    /// and its next poll reads EOF. Returns how many reads it closed.
+    pub fn close_for_shutdown(&self, deliveries: &[Delivery]) -> usize {
+        let mask = deliveries.iter().fold(0, |m, d| m | 1 << (*d as u8));
+        self.closing.fetch_or(mask, Ordering::SeqCst);
+        let open: Vec<_> = self
+            .lock()
+            .open
+            .iter()
+            .filter(|s| mask & (1 << (s.delivery as u8)) != 0)
+            .cloned()
+            .collect();
+        // `close` takes the lock itself and drops the reader: never with `inner` held.
+        for session in &open {
+            self.close(session);
+        }
+        open.len()
+    }
+
     /// Traced reads, open and finished, newest first.
     pub fn traced(&self) -> Vec<Arc<Session>> {
         let inner = self.lock();
@@ -799,6 +829,11 @@ impl Sessions {
             reader_slot: Mutex::default(),
         });
         self.lock().open.push(Arc::clone(&session));
+        // A request that arrives after the sweep (a pipelined one on a kept-alive
+        // connection) must not open a stream that never ends.
+        if self.closing.load(Ordering::SeqCst) & (1 << (session.delivery as u8)) != 0 {
+            self.close(&session);
+        }
         Guard {
             session,
             sessions: Arc::clone(self),
@@ -1058,6 +1093,49 @@ mod tests {
         // The reader is gone anyway: further reads hit EOF instead of the data.
         let mut buf = [0u8; 8];
         assert_eq!(handle.read(&mut buf).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn close_for_shutdown_ends_http_reads_and_refuses_new_ones() {
+        let sessions = Arc::new(Sessions::default());
+        let open = |delivery: Delivery| {
+            let origin = Origin {
+                delivery,
+                client: "player".into(),
+                player: None,
+            };
+            let guard = sessions.start(ItemId::new(), "/f".into(), 8, origin);
+            Handle::new(Reader::Memory(Cursor::new(vec![0; 8])), Some(guard))
+        };
+        let mut dav = open(Delivery::WebDav);
+        let mut play = open(Delivery::Play);
+        let mut fuse = open(Delivery::Fuse);
+        dav.read_exact(&mut [0; 3]).await.unwrap();
+
+        let closed = sessions.close_for_shutdown(&[Delivery::WebDav, Delivery::Play]);
+        assert_eq!(closed, 2);
+        let still_open = sessions.open();
+        assert_eq!(still_open.len(), 1, "the FUSE read stays open");
+        assert_eq!(still_open[0].delivery, Delivery::Fuse);
+
+        let mut buf = [0u8; 8];
+        assert_eq!(dav.read(&mut buf).await.unwrap(), 0, "the stream ends");
+        assert_eq!(play.read(&mut buf).await.unwrap(), 0);
+        assert_eq!(fuse.read(&mut buf).await.unwrap(), 8, "FUSE is untouched");
+
+        // The recorder gets the bytes served before the close.
+        let ended = sessions.take_ended();
+        assert_eq!(ended.len(), 2);
+        let served: Vec<_> = ended.iter().map(|s| s.served()).collect();
+        assert!(served.contains(&3) && served.contains(&0), "{served:?}");
+
+        // A read opened after the sweep is born closed; FUSE still opens normally.
+        let mut late = open(Delivery::WebDav);
+        assert!(late.session().unwrap().closed_at().is_some());
+        assert_eq!(late.read(&mut buf).await.unwrap(), 0);
+        let late_fuse = open(Delivery::Fuse);
+        assert!(late_fuse.session().unwrap().closed_at().is_none());
+        assert_eq!(sessions.close_for_shutdown(&[Delivery::WebDav]), 0);
     }
 
     #[test]
