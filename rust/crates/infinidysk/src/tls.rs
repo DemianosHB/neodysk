@@ -250,7 +250,14 @@ impl Tls {
             names: if custom {
                 Vec::new()
             } else {
-                loaded.source.names.clone()
+                // Only the names `make` put into the certificate.
+                loaded
+                    .source
+                    .names
+                    .iter()
+                    .filter(|n| san(n).is_some())
+                    .cloned()
+                    .collect()
             },
             fingerprint_sha256: loaded.fingerprint.clone(),
             not_after_ms: loaded.not_after_ms,
@@ -470,19 +477,29 @@ fn read_generated(dir: &Path, source: &Source) -> anyhow::Result<Loaded> {
     Ok(loaded)
 }
 
+/// The subject alternative name for `name`, or none when it is no address and no valid
+/// DNS name.
+fn san(name: &str) -> Option<SanType> {
+    if let Ok(ip) = name.parse::<IpAddr>() {
+        Some(SanType::IpAddress(ip))
+    } else {
+        name.to_owned().try_into().ok().map(SanType::DnsName)
+    }
+}
+
 /// A new self-signed certificate and its key, as PEM.
 fn make(names: &[String]) -> anyhow::Result<(String, String)> {
     let mut params = CertificateParams::default();
     let mut sans = Vec::new();
     for name in names {
-        // A name that is no valid DNS name (a public URL host with an underscore, say)
+        // A name that is no valid DNS name (a public URL host with non-ASCII characters, say)
         // is left out, so it can never stop neodysk from starting.
-        if let Ok(ip) = name.parse::<IpAddr>() {
-            sans.push(SanType::IpAddress(ip));
-        } else if let Ok(dns) = name.clone().try_into() {
-            sans.push(SanType::DnsName(dns));
-        } else {
-            tracing::warn!(%name, "not a valid certificate name; the generated certificate leaves it out");
+        match san(name) {
+            Some(san) => sans.push(san),
+            None => tracing::warn!(
+                %name,
+                "not a valid certificate name; the generated certificate leaves it out"
+            ),
         }
     }
     params.subject_alt_names = sans;
@@ -609,9 +626,21 @@ mod tests {
 
     #[test]
     fn a_name_that_is_no_dns_name_is_left_out_instead_of_failing() {
-        let (cert, _) = make(&["my_host".to_owned(), "ok.example.com".to_owned()]).expect("pair");
+        let (cert, _) =
+            make(&["m\u{fc}nchen".to_owned(), "ok.example.com".to_owned()]).expect("pair");
         assert!(cert.contains("BEGIN CERTIFICATE"));
-        assert!(make(&["my_host".to_owned()]).is_ok());
+        assert!(make(&["m\u{fc}nchen".to_owned()]).is_ok());
+    }
+
+    #[test]
+    fn the_reported_names_leave_out_the_ones_the_certificate_lacks() {
+        let mut s = Settings::default();
+        s.network.public_url = "https://m\u{fc}nchen.example.com/".to_owned();
+        let dir = dir();
+        let tls = Tls::new(&dir, &s).expect("tls");
+        let names = tls.info().names;
+        assert!(names.contains(&"localhost".to_owned()));
+        assert!(!names.iter().any(|n| !n.is_ascii()), "{names:?}");
     }
 
     #[test]

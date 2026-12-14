@@ -1,7 +1,8 @@
 #![allow(
     clippy::unwrap_used,
     clippy::unused_async,
-    clippy::unused_async_trait_impl
+    clippy::unused_async_trait_impl,
+    clippy::assert_is_empty
 )] // Test helpers outside `#[test]` fns; panics are the assertions.
 
 use std::net::SocketAddr;
