@@ -477,17 +477,13 @@ fn make(names: &[String]) -> anyhow::Result<(String, String)> {
     for name in names {
         // A name that is no valid DNS name (a public URL host with an underscore, say)
         // is left out, so it can never stop neodysk from starting.
-        let san = match name.parse::<IpAddr>() {
-            Ok(ip) => SanType::IpAddress(ip),
-            Err(_) => match name.clone().try_into() {
-                Ok(dns) => SanType::DnsName(dns),
-                Err(_) => {
-                    tracing::warn!(%name, "not a valid certificate name; the generated certificate leaves it out");
-                    continue;
-                }
-            },
-        };
-        sans.push(san);
+        if let Ok(ip) = name.parse::<IpAddr>() {
+            sans.push(SanType::IpAddress(ip));
+        } else if let Ok(dns) = name.clone().try_into() {
+            sans.push(SanType::DnsName(dns));
+        } else {
+            tracing::warn!(%name, "not a valid certificate name; the generated certificate leaves it out");
+        }
     }
     params.subject_alt_names = sans;
     params
@@ -528,10 +524,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
     // One temporary name per target, so writes of the certificate, key and meta file
     // never share a file.
-    let mut tmp_name = path
-        .file_name()
-        .map(std::ffi::OsStr::to_owned)
-        .unwrap_or_default();
+    let mut tmp_name = path.file_name().unwrap_or_default().to_owned();
     tmp_name.push(".tmp");
     let tmp = path.with_file_name(tmp_name);
     let mut file = fs::OpenOptions::new()
