@@ -3491,7 +3491,9 @@ async fn serve_resolved(
     // Every provider stalling on the first segments must not hang the response: the head
     // read ends at the click's deadline, but never sooner than `HEAD_READ_MIN` (#726).
     let least = Duration::from_millis(state.head_read_min_ms.load(Ordering::Relaxed));
-    let head_by = deadline.max(Instant::now() + least);
+    let head_by = Instant::now()
+        .checked_add(least)
+        .map_or(deadline, |floor| deadline.max(floor));
     let head = match tokio::time::timeout_at(head_by.into(), body.read(&mut first)).await {
         Ok(head) => head,
         Err(_) => Err(std::io::Error::new(
