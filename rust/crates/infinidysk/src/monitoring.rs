@@ -5,7 +5,6 @@
 //! holds none of its own.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::State;
@@ -69,9 +68,6 @@ pub struct ProviderMonitoring {
 #[utoipa::path(get, path = "/api/v1/monitoring", tag = "status",
     responses((status = 200, body = Monitoring), (status = 401, body = ApiError)))]
 pub async fn get_monitoring(State(admin): State<Arc<Admin>>) -> Result<Json<Monitoring>, Fail> {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let queue_depth = admin.vfs.db().queue().await?.len() as u64;
     let cache = admin.live.cache().stats();
     let pin_gb = admin
@@ -118,7 +114,7 @@ pub async fn get_monitoring(State(admin): State<Arc<Admin>>) -> Result<Json<Moni
     Ok(Json(Monitoring {
         schema_version: SCHEMA_VERSION,
         version: crate::update::VERSION,
-        uptime_seconds: u64::try_from((now_ms - crate::logs::started_ms()) / 1000).unwrap_or(0),
+        uptime_seconds: crate::logs::uptime().as_secs(),
         active_streams: admin.vfs.sessions().open().len() as u64,
         queue_depth,
         cache,
