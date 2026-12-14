@@ -2,6 +2,29 @@
 
 <!-- What does this PR change for end users? -->
 
+## Type of change
+
+<!-- Check all that apply -->
+- [ ] Bug fix
+- [ ] New feature
+- [ ] Refactoring / internal change
+- [ ] Documentation
+- [ ] CI / build / tooling
+- [ ] Other
+
+## Testing
+
+<!-- How was this change verified? Name the commands run and any manual steps. -->
+
+## Related issues
+
+<!-- Link related issues here, e.g. Closes #123 -->
+
+## Breaking changes
+
+- [ ] This PR contains breaking changes
+<!-- If checked, describe the breaking change and the required migration steps: -->
+
 ### Release note (plain language)
 
 <!-- 1–2 sentences a non-technical reader understands; this becomes a bullet in the
