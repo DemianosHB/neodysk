@@ -3833,6 +3833,20 @@ async fn the_health_summary_separates_library_counts_from_direct_play_reads() {
 
 #[tokio::test]
 async fn pinning_a_folder_fills_the_pin_budget_and_names_what_did_not_fit() {
+    // The pin budget is what the test is about, so the volume's own free-space floor (1 GB
+    // plus the file) must not get in the way: with less than 3 GB free there is nothing to
+    // test beyond that floor.
+    let free = std::process::Command::new("df")
+        .args(["--output=avail", "-B1"])
+        .arg(std::env::temp_dir())
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|text| text.lines().nth(1)?.trim().parse::<u64>().ok());
+    if free.is_none_or(|free| free < 3_000_000_000) {
+        eprintln!("skipped: less than 3 GB free on the cache volume");
+        return;
+    }
     let (addr, cancel, server, database_url) = start_with(
         None,
         [
