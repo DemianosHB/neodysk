@@ -2865,6 +2865,10 @@
         "hint": "1–200, default 10.",
         "label": "Max candidates"
       },
+      "max_connections_per_stream": {
+        "hint": "Connections one playback may use at once, on top of the global provider pool, so one stream cannot starve the others. 0 means unlimited (default); 1 or more caps each stream, and read-ahead stays inside the cap.",
+        "label": "Connections per stream (0 = unlimited)"
+      },
       "native_nzb": {
         "hint": "Also list an entry per release that carries nzbUrl, fileIdx and fileMustInclude, for players with their own Usenet engine (Nuvio, Stremio). Off by default: those players need their own provider access, and every other client keeps using the play URL.",
         "label": "Native NZB streams"

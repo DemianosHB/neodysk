@@ -67,6 +67,8 @@ pub(crate) struct Opened {
     pub read_ahead: u64,
     pub read_ahead_repair: Option<u32>,
     pub read_ahead_hedges: u32,
+    /// Connections this file may use at once; 0 is unlimited (#569).
+    pub max_connections: u32,
     pub trace: Option<Arc<Trace>>,
     pub report: Option<FaultReport>,
     pub gaps: Option<(GapEntries, bool)>,
@@ -121,6 +123,7 @@ impl Opened {
             self.read_ahead,
             self.read_ahead_repair,
             self.read_ahead_hedges,
+            self.max_connections,
             self.trace.as_ref(),
             report.as_ref(),
         )?;

@@ -228,6 +228,61 @@ impl Layout {
     }
 }
 
+/// Connections one playback session may use at once, on top of the global pool (#569).
+///
+/// A permit is held only while a fetch is on the wire and never while waiting for another
+/// permit of the same session, so a reader waiting on its own read-ahead cannot deadlock:
+/// every holder finishes on its own and hands the permit to the next fetch in line (first
+/// come, first served). A hedge never waits for a permit; it is skipped when none is free.
+#[derive(Debug, Clone)]
+pub struct ConnectionCap {
+    semaphore: Arc<Semaphore>,
+    limit: usize,
+}
+
+impl ConnectionCap {
+    /// A cap of `limit` connections, or `None` for 0, which means unlimited and costs
+    /// nothing.
+    #[must_use]
+    pub fn new(limit: u32) -> Option<Self> {
+        let limit = usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .min(Semaphore::MAX_PERMITS);
+        (limit > 0).then(|| Self {
+            semaphore: Arc::new(Semaphore::new(limit)),
+            limit,
+        })
+    }
+
+    /// Connections the session may hold at once.
+    #[must_use]
+    pub const fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// Connections the session can take now.
+    #[must_use]
+    pub fn available(&self) -> usize {
+        self.semaphore.available_permits()
+    }
+
+    async fn acquire(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.semaphore).acquire_owned().await.ok()
+    }
+
+    fn try_acquire(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.semaphore).try_acquire_owned().ok()
+    }
+}
+
+/// Takes the session's permit for one fetch, if it has a cap.
+async fn connection_permit(cap: Option<&ConnectionCap>) -> Option<OwnedSemaphorePermit> {
+    match cap {
+        Some(cap) => cap.acquire().await,
+        None => None,
+    }
+}
+
 /// Decoded bytes all readers sharing it may hold, from before a segment's request until
 /// the reader moves past it. Waiters are served first come, first served; a segment
 /// larger than the whole budget waits until nothing else is held.
@@ -513,6 +568,8 @@ pub struct SegmentReader {
     /// Background-priority reads that fail instead of filling, padding or cutting.
     strict: bool,
     budget: Option<Budget>,
+    /// Connections this session may use at once; `None` is unlimited.
+    cap: Option<ConnectionCap>,
     cache: Option<Arc<Cache>>,
     /// Segments ahead of the reader whose stalled fetch is raced by a duplicate.
     read_ahead_hedges: u32,
@@ -598,6 +655,7 @@ impl SegmentReader {
             prewarm: true,
             strict: false,
             budget: None,
+            cap: None,
             cache: None,
             read_ahead_hedges: DEFAULT_READ_AHEAD_HEDGES,
             end,
@@ -699,6 +757,14 @@ impl SegmentReader {
     #[must_use]
     pub fn with_budget(mut self, budget: Budget) -> Self {
         self.budget = Some(budget);
+        self
+    }
+
+    /// Caps the connections this session uses at once, shared by every reader built from
+    /// the same `cap` (#569). The global pool still bounds all sessions together.
+    #[must_use]
+    pub fn with_connection_cap(mut self, cap: Option<ConnectionCap>) -> Self {
+        self.cap = cap;
         self
     }
 
@@ -1031,7 +1097,7 @@ impl SegmentReader {
         // The segment being read is always fetched, even past the range end.
         let end = self.end.max(read_index + 1).min(self.layout.segments.len());
         while self.next < end && self.next - self.head < ahead {
-            let (client, layout, cache, hole, index, strict, bulk, budget) = (
+            let (client, layout, cache, hole, index, strict, bulk, budget, cap) = (
                 Arc::clone(&self.client),
                 Arc::clone(&self.layout),
                 self.cache.clone(),
@@ -1040,6 +1106,7 @@ impl SegmentReader {
                 self.strict,
                 self.bulk,
                 self.budget.clone(),
+                self.cap.clone(),
             );
             if !strict
                 && !client.may_repair(match &hole.omitted {
@@ -1147,6 +1214,8 @@ impl SegmentReader {
                     } else {
                         Step::Budgeted
                     });
+                    // Taken after the budget, so a fetch waiting for memory holds no connection.
+                    let connection = connection_permit(cap.as_ref()).await;
                     let started = Instant::now();
                     let source = match &cache {
                         Some(cache) => Source::Shared(cache),
@@ -1162,6 +1231,7 @@ impl SegmentReader {
                         strict,
                     )
                     .await?;
+                    drop(connection);
                     Ok(((data, permit, filled), started.elapsed()))
                 }),
                 started: Instant::now(),
@@ -1338,6 +1408,15 @@ impl SegmentReader {
         // The provider the fetch is stuck on answers the same again: the race only helps
         // when it asks another source.
         let avoid = self.stalled_provider(position);
+        // A hedge is a second connection: with none free under the cap, the fetch it would
+        // race keeps running alone.
+        let connection = match &self.cap {
+            Some(cap) => match cap.try_acquire() {
+                Some(permit) => Some(permit),
+                None => return,
+            },
+            None => None,
+        };
         let demand = self
             .pending
             .get(position)
@@ -1368,7 +1447,7 @@ impl SegmentReader {
                 cache: cache.as_ref(),
                 avoid,
             };
-            fetch(
+            let result = fetch(
                 &client,
                 source,
                 &layout.segments[index],
@@ -1377,7 +1456,9 @@ impl SegmentReader {
                 &hole,
                 false,
             )
-            .await
+            .await;
+            drop(connection);
+            result
         });
         match self.pending.get_mut(position) {
             Some(fetch) => {
@@ -1417,12 +1498,13 @@ impl SegmentReader {
     /// Replaces the head fetch with a new one that streams in and skips the budget, as a
     /// fetch the reader waits on may.
     fn refetch_head(&mut self) {
-        let (client, layout, cache, hole, index) = (
+        let (client, layout, cache, hole, index, cap) = (
             Arc::clone(&self.client),
             Arc::clone(&self.layout),
             self.cache.clone(),
             self.hole(self.head),
             self.head,
+            self.cap.clone(),
         );
         let wait = Some(Arc::new(Wait::default()));
         let probe = self.probe(index, wait.clone(), false);
@@ -1438,6 +1520,7 @@ impl SegmentReader {
         };
         let task = tokio::spawn(async move {
             probe.step(Step::Bypassed);
+            let connection = connection_permit(cap.as_ref()).await;
             let started = Instant::now();
             let source = match &cache {
                 Some(cache) => Source::Shared(cache),
@@ -1453,6 +1536,7 @@ impl SegmentReader {
                 false,
             )
             .await?;
+            drop(connection);
             Ok(((data, None, filled), started.elapsed()))
         });
         self.recheck = None;

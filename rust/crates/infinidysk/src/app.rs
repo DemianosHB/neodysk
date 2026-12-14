@@ -471,6 +471,7 @@ pub async fn serve(
     vfs.set_subtitles(settings.library.subtitles);
     vfs.set_external_root(external_root(&settings.sab_fallback));
     vfs.set_season_pack_split(settings.imports.season_pack_split);
+    vfs.set_max_connections_per_stream(settings.play.max_connections_per_stream());
     vfs.set_geometry_ttl(Duration::from_secs(u64::from(
         settings.play.geometry_cache_ttl_seconds(),
     )));
@@ -1474,6 +1475,9 @@ impl Live {
         self.dav
             .vfs
             .set_season_pack_split(settings.imports.season_pack_split);
+        self.dav
+            .vfs
+            .set_max_connections_per_stream(settings.play.max_connections_per_stream());
         self.dav.vfs.set_geometry_ttl(Duration::from_secs(u64::from(
             settings.play.geometry_cache_ttl_seconds(),
         )));

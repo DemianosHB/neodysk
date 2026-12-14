@@ -70,6 +70,7 @@ pub fn open_with_client_window(
         window,
         None,
         infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+        0,
         None,
         None,
     )?
@@ -345,6 +346,8 @@ pub struct Vfs {
     /// Read-ahead PAR2 repair window in seconds for files opened from now on; 0 disables.
     read_ahead_repair: AtomicU32,
     read_ahead_hedges: AtomicU32,
+    /// Connections one open file may use at once; 0 is unlimited (#569).
+    max_connections_per_stream: AtomicU32,
     /// Damage caps for gap-tolerant media; off, every file stops at its 3rd fill in a row.
     gap_tolerance: AtomicBool,
     /// Whether embedded subtitle tracks are exposed as virtual sibling files (`library.subtitles`).
@@ -586,6 +589,7 @@ impl Vfs {
             read_ahead: AtomicU64::new(read_ahead),
             read_ahead_repair: AtomicU32::new(0),
             read_ahead_hedges: AtomicU32::new(infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES),
+            max_connections_per_stream: AtomicU32::new(0),
             gap_tolerance: AtomicBool::new(true),
             subtitles: AtomicBool::new(true),
             season_pack_split: AtomicBool::new(true),
@@ -847,6 +851,13 @@ impl Vfs {
     /// stalled provider reply is raced by a duplicate request. `0` turns them off.
     pub fn set_read_ahead_hedges(&self, segments: u32) {
         self.read_ahead_hedges.store(segments, Ordering::Relaxed);
+    }
+
+    /// Connections one file opened from now on may use at once, next to the global pool
+    /// (`play.max_connections_per_stream`, #569). `0` is unlimited.
+    pub fn set_max_connections_per_stream(&self, limit: u32) {
+        self.max_connections_per_stream
+            .store(limit, Ordering::Relaxed);
     }
 
     /// Whether gap-tolerant media may play past damage up to the health caps.
@@ -1601,6 +1612,7 @@ impl Vfs {
                         (window > 0).then_some(window)
                     },
                     read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
+                    max_connections: self.max_connections_per_stream.load(Ordering::Relaxed),
                     trace: session.trace(),
                     report: self.report.clone(),
                     gaps: Some((
@@ -1694,6 +1706,7 @@ impl Vfs {
                 (window > 0).then_some(window)
             },
             read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
+            max_connections: self.max_connections_per_stream.load(Ordering::Relaxed),
             trace: session.trace(),
             report: self.report.clone(),
             gaps: Some((
@@ -1732,6 +1745,7 @@ impl Vfs {
             read_ahead: 0,
             read_ahead_repair: None,
             read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            max_connections: 0,
             trace: None,
             report: None,
             gaps: None,
@@ -1773,6 +1787,7 @@ impl Vfs {
             0,
             None,
             infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            0,
             None,
             None,
         )?
@@ -1813,6 +1828,7 @@ impl Vfs {
                 (window > 0).then_some(window)
             },
             read_ahead_hedges: self.read_ahead_hedges.load(Ordering::Relaxed),
+            max_connections: self.max_connections_per_stream.load(Ordering::Relaxed),
             trace: session.trace(),
             report: self.report.clone(),
             gaps: Some((
