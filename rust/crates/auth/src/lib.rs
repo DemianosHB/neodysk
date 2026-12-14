@@ -1098,9 +1098,18 @@ fn client_ip(headers: &HeaderMap, extensions: &Extensions, settings: &Settings) 
     })
 }
 
-/// Whether cookies need `Secure`: `network.public_url` is https, or a trusted proxy's
-/// `X-Forwarded-Proto` says so. The header from any other peer is not trusted.
+/// A request extension the HTTPS listener sets on every request it serves: the connection
+/// itself is TLS, so cookies need `Secure` whatever the headers or settings say.
+#[derive(Clone, Copy, Debug)]
+pub struct SecureTransport;
+
+/// Whether cookies need `Secure`: the connection is TLS (see [`SecureTransport`]),
+/// `network.public_url` is https, or a trusted proxy's `X-Forwarded-Proto` says so. The
+/// header from any other peer is not trusted.
 pub fn secure_cookie(settings: &Settings, headers: &HeaderMap, extensions: &Extensions) -> bool {
+    if extensions.get::<SecureTransport>().is_some() {
+        return true;
+    }
     let public = settings.network.public_url.trim();
     if public
         .get(..8)
@@ -1137,6 +1146,15 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tls_connection_makes_cookies_secure_without_any_header_or_setting() {
+        let (settings, headers) = (Settings::default(), HeaderMap::new());
+        let mut ext = Extensions::new();
+        assert!(!secure_cookie(&settings, &headers, &ext));
+        ext.insert(SecureTransport);
+        assert!(secure_cookie(&settings, &headers, &ext));
+    }
 
     #[test]
     fn secure_cookie_follows_config_not_the_client_header() {

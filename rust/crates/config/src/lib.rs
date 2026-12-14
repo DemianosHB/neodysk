@@ -523,6 +523,9 @@ pub struct Settings {
     pub library: Library,
     pub metrics: Metrics,
     pub network: Network,
+    /// The TLS certificate shared by the HTTPS web interface and the NNTP listener, and
+    /// whether the web interface is served over HTTPS (#570).
+    pub tls: Tls,
     pub proxy: Proxy,
     pub repair: Repair,
     pub maintenance: Maintenance,
@@ -1101,6 +1104,41 @@ impl Default for Network {
             fetch_allow_private: false,
             fetch_allowlist_enabled: false,
             fetch_allow_hosts: Vec::new(),
+        }
+    }
+}
+
+/// One TLS certificate for everything neodysk serves over TLS: the HTTPS web interface and
+/// the NNTP listener. Without `cert_file` and `key_file` neodysk generates and keeps a
+/// self-signed certificate in its config folder; a certificate from a CA replaces it by
+/// naming the two PEM files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct Tls {
+    /// Also serve the web interface, API and `WebDAV` over HTTPS, on `https_port`, next to
+    /// the plain HTTP port. Off by default; saved changes apply after a restart.
+    pub https_enabled: bool,
+    /// The HTTPS port, default 3443.
+    pub https_port: u16,
+    /// PEM file with the certificate chain, leaf first. Empty uses the generated
+    /// self-signed certificate. Read again when the file changes.
+    pub cert_file: String,
+    /// PEM file with the private key for `cert_file`. Both are set or both are empty.
+    pub key_file: String,
+    /// Extra host names and addresses the generated certificate covers, next to
+    /// `localhost`, the loopback addresses, this machine's name and the host of
+    /// `network.public_url`. Ignored with `cert_file`.
+    pub names: Vec<String>,
+}
+
+impl Default for Tls {
+    fn default() -> Self {
+        Self {
+            https_enabled: false,
+            https_port: 3443,
+            cert_file: String::new(),
+            key_file: String::new(),
+            names: Vec::new(),
         }
     }
 }
@@ -2510,6 +2548,34 @@ impl Settings {
             ));
         }
         self.network.public_url = url.to_owned();
+        self.tls.cert_file = self.tls.cert_file.trim().to_owned();
+        self.tls.key_file = self.tls.key_file.trim().to_owned();
+        if self.tls.cert_file.is_empty() != self.tls.key_file.is_empty() {
+            return Err(invalid(
+                "tls.cert_file",
+                "Set both the certificate file and the key file, or neither to use the generated \
+                 certificate"
+                    .to_owned(),
+            ));
+        }
+        if self.tls.https_port == 0 {
+            return Err(invalid(
+                "tls.https_port",
+                "The HTTPS port must be between 1 and 65535".to_owned(),
+            ));
+        }
+        self.tls.names.retain(|n| !n.trim().is_empty());
+        for name in &mut self.tls.names {
+            let typed = name.trim();
+            *name = bare_host(typed).ok_or_else(|| {
+                invalid(
+                    "tls.names",
+                    format!("Certificate name {typed:?} is not a host name or address"),
+                )
+            })?;
+        }
+        self.tls.names.sort();
+        self.tls.names.dedup();
         let socks5 = self.proxy.socks5.trim();
         if !socks5.is_empty() && infinidysk_proxy::Socks5Url::parse(Some(socks5)).is_none() {
             return Err(invalid(

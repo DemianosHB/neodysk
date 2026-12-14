@@ -36,6 +36,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Settings reference](Settings-Reference) — every setting with its default and environment variable
 - [Accounts and access](Accounts-and-Access) — users, roles, API keys, read-only WebDAV credential
 - [Remote access](Remote-Access) — VPN and HTTPS reverse proxy for safe access from anywhere
+- [HTTPS and certificates](HTTPS-and-Certificates) — serve the web interface over HTTPS with a generated or your own certificate
 - [NNTP access](NNTP-Access) — scoped, revocable tokens for external Usenet clients
 - [Notifications](Notifications) — Gotify, ntfy and webhook alerts for health/repair/grab events
 - [Updates and backups](Updates-and-Backups) — upgrading safely, backups, restore

@@ -28,6 +28,7 @@ Available tags: `latest` (the newest published tag — pre-releases move it too)
 | `PUID` / `PGID` | Owner IDs for files neodysk creates (use your user's IDs, `id -u` / `id -g`) |
 | `TZ` | Your time zone; the nightly maintenance window follows it |
 | `ports: "3000:3000"` | Makes the web UI reachable at `http://<host>:3000` (UI, download-client API and file share all use this port) |
+| `ports: "3443:3443"` (optional, commented out) | Only with HTTPS switched on: the web UI over HTTPS at `https://<host>:3443` (see [HTTPS and certificates](HTTPS-and-Certificates)) |
 | `./config:/config` | neodysk's settings and database live here on your disk — back this folder up (see [Updates and backups](Updates-and-Backups)) |
 | `/mnt:/mnt:rshared` | Lets the virtual library folder be visible to the host and other containers |
 | `/sys/devices/virtual/bdi` | Kernel tuning for smooth streaming |

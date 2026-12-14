@@ -9,7 +9,11 @@ By default neodysk listens on port `3000` and is meant for your **local network*
 
 Run a VPN on your home network (e.g. WireGuard, Tailscale) and connect to it from your phone/laptop. Then open `http://<neodysk-host>:3000` exactly as at home. Nothing is exposed to the internet at all.
 
-## Option B: HTTPS via a reverse proxy
+## Option B: HTTPS
+
+neodysk can serve HTTPS itself, with a generated self-signed certificate or your own: see [HTTPS and certificates](HTTPS-and-Certificates). That is enough on a trusted network. For the internet, a reverse proxy with a certificate your browsers already trust is the better choice:
+
+## Option C: HTTPS via a reverse proxy
 
 Put neodysk behind a reverse proxy that provides HTTPS (Caddy, Nginx Proxy Manager, Traefik, …):
 
