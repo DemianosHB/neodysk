@@ -368,7 +368,8 @@
       "pin_folder": "Pin everything inside",
       "play": "Play",
       "recheck_health": "Re-check health",
-      "remove": "Remove"
+      "remove": "Remove",
+      "unpin_folder": "Unpin everything inside"
     },
     "column": {
       "added": "Added",
@@ -507,6 +508,8 @@
       "folder_more_other": " and {{count, number}} more",
       "folder_skipped_one": "{{count, number}} file did not fit the pin budget or the free space and stays unpinned. Pinned {{pinned, number}} ({{size}}).",
       "folder_skipped_other": "{{count, number}} files did not fit the pin budget or the free space and stay unpinned. Pinned {{pinned, number}} ({{size}}).",
+      "folder_unpinned_one": "Unpinned {{count, number}} file; its cached parts can be evicted again",
+      "folder_unpinned_other": "Unpinned {{count, number}} files; their cached parts can be evicted again",
       "pinned": "Pinned; prefetching into the disk cache",
       "unpinned": "Unpinned; its cached parts can be evicted again"
     },
@@ -569,6 +572,11 @@
       "empty": "Empty",
       "load_more_one": "Load {{shown, number}} more of {{count, number}}",
       "load_more_other": "Load {{shown, number}} more of {{count, number}}"
+    },
+    "unpin_folder": {
+      "confirm": "Unpin",
+      "message": "Every pinned file in “{{name}}” is no longer kept on disk. Nothing is deleted; the cached parts can be evicted again.",
+      "title": "Unpin everything inside?"
     },
     "view": {
       "label": "View",

@@ -3948,6 +3948,21 @@ async fn pinning_a_folder_fills_the_pin_budget_and_names_what_did_not_fit() {
         "a (600) is back, b still does not fit"
     );
 
+    // A file is not a folder; a folder unpins everything pinned below it, in one go.
+    let unpin_folder =
+        |id: ItemId| admin_request("DELETE", &format!("/api/v1/files/{}/pin-folder", id.0), "");
+    assert_eq!(
+        status(addr, &unpin_folder(items[2].id)).await,
+        "HTTP/1.1 400 Bad Request"
+    );
+    let (code, body) = send(addr, &unpin_folder(music.id)).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let result: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["unpinned"], 2, "{body}");
+    assert_eq!(db.pinned_files().await.unwrap().len(), 0);
+    let (_, body) = send(addr, &unpin_folder(music.id)).await;
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["unpinned"], 0);
+
     db.close().await;
     cancel.cancel();
     server.await.unwrap().unwrap();

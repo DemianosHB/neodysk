@@ -901,6 +901,53 @@ pub async fn post_pin_folder(
     Ok(Json(result))
 }
 
+/// What a bulk unpin did.
+#[derive(Serialize, ToSchema)]
+pub struct UnpinFolderResult {
+    /// Files unpinned by this request.
+    pub unpinned: u64,
+}
+
+/// Unpins every pinned file below a folder at once; their cached segments become
+/// evictable again. The counterpart of `POST /files/{id}/pin-folder`.
+#[utoipa::path(delete, path = "/api/v1/files/{id}/pin-folder", tag = "files",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, body = UnpinFolderResult), (status = 400, body = ApiError),
+        (status = 404, body = ApiError)))]
+pub async fn delete_pin_folder(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<UnpinFolderResult>, Fail> {
+    let _deciding = PINNING.lock().await;
+    let folder = item(&admin, id).await?;
+    if folder.kind != ItemKind::Directory {
+        return Err(Fail::Bad("only folders can be unpinned at once".to_owned()));
+    }
+    let db = admin.vfs.db();
+    let mut unpinned = 0;
+    let mut failed = None;
+    for file in files_below(db, &folder).await? {
+        if !file.pinned {
+            continue;
+        }
+        match db.set_pinned(file.id, false).await {
+            Ok(true) => unpinned += 1,
+            Ok(false) => {}
+            Err(error) => {
+                failed = Some(error);
+                break;
+            }
+        }
+    }
+    if unpinned > 0 {
+        crate::pin::apply_pinned(db, admin.live.cache()).await;
+    }
+    if let Some(error) = failed {
+        return Err(error.into());
+    }
+    Ok(Json(UnpinFolderResult { unpinned }))
+}
+
 /// The NZB the file was imported from.
 #[utoipa::path(get, path = "/api/v1/files/{id}/nzb", tag = "files",
     params(("id" = Uuid, Path)),

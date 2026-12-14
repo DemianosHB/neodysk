@@ -665,7 +665,11 @@ export interface paths {
          *     and `POST /files/{id}/pin` are the only paths that pin.
          */
         post: operations["post_pin_folder"];
-        delete?: never;
+        /**
+         * Unpins every pinned file below a folder at once; their cached segments become
+         *     evictable again. The counterpart of `POST /files/{id}/pin-folder`.
+         */
+        delete: operations["delete_pin_folder"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5497,7 +5501,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27539-4aec-7220-926b-753e039a67b8
+             * @default 01a27570-6dc6-71e3-b813-4c5ddcd46d36
              */
             id: string;
             /**
@@ -7192,6 +7196,14 @@ export interface components {
         };
         /** @enum {string} */
         UnownedAction: "delete" | "action_needed";
+        /** @description What a bulk unpin did. */
+        UnpinFolderResult: {
+            /**
+             * Format: int64
+             * @description Files unpinned by this request.
+             */
+            unpinned: number;
+        };
         Update: {
             /** @description The GitHub release notes of that release. */
             url: string;
@@ -9048,6 +9060,43 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_pin_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnpinFolderResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

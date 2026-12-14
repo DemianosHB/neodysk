@@ -388,7 +388,8 @@
       "play": "Abspielen",
       "recheck_health": "Integrität erneut prüfen",
       "remove": "Entfernen",
-      "pin_folder": "Alles darin anpinnen"
+      "pin_folder": "Alles darin anpinnen",
+      "unpin_folder": "Alles darin entpinnen"
     },
     "column": {
       "added": "Hinzugefügt",
@@ -528,7 +529,9 @@
       "folder_skipped_one": "{{count, number}} Datei passte nicht ins Pin-Budget oder in den freien Platz und bleibt ungepinnt. Angepinnt: {{pinned, number}} ({{size}}).",
       "folder_skipped_other": "{{count, number}} Dateien passten nicht ins Pin-Budget oder in den freien Platz und bleiben ungepinnt. Angepinnt: {{pinned, number}} ({{size}}).",
       "folder_more_one": " und {{count, number}} weitere",
-      "folder_more_other": " und {{count, number}} weitere"
+      "folder_more_other": " und {{count, number}} weitere",
+      "folder_unpinned_one": "{{count, number}} Datei gelöst; die zwischengespeicherten Teile können wieder verdrängt werden",
+      "folder_unpinned_other": "{{count, number}} Dateien gelöst; die zwischengespeicherten Teile können wieder verdrängt werden"
     },
     "reads": {
       "first_byte": "erstes Byte im Stream {{time}} (Median)",
@@ -594,6 +597,11 @@
       "label": "Ansicht",
       "list": "Liste",
       "tree": "Baum"
+    },
+    "unpin_folder": {
+      "title": "Alles darin entpinnen?",
+      "message": "Jede angepinnte Datei in „{{name}}“ wird nicht mehr auf der Festplatte gehalten. Es wird nichts gelöscht; die zwischengespeicherten Teile können wieder verdrängt werden.",
+      "confirm": "Entpinnen"
     }
   },
   "health": {
