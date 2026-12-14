@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { withBase } from "../base";
 import { Activity, Copy, Download, ExternalLink, FileDown, RotateCcw } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -450,7 +451,7 @@ function Diagnostics({
     const ext = fileName.includes(".") ? fileName.slice(fileName.lastIndexOf(".")) : "";
     let traceExport: string | null = null;
     if (traced) {
-      const res = await fetch(`/api/v1/traces/${traced.id}/export`);
+      const res = await fetch(withBase(`/api/v1/traces/${traced.id}/export`));
       if (res.ok) traceExport = await res.text();
     }
     const bundle = {

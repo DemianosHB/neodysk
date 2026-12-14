@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { withBase } from "../base";
 import { Download } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, body } from "../api/client";
@@ -18,7 +19,7 @@ export function TlsCertificate() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium">{t("settings.tls.certificate.title")}</h3>
         <Button asChild size="sm" variant="outline">
-          <a href="/api/v1/tls/certificate" download="neodysk.pem">
+          <a href={withBase("/api/v1/tls/certificate")} download="neodysk.pem">
             <Download className="size-4" /> {t("settings.tls.certificate.download")}
           </a>
         </Button>

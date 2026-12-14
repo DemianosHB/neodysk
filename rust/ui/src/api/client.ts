@@ -1,9 +1,10 @@
 import createClient from "openapi-fetch";
+import { BASE_PATH } from "../base";
 import type { components, paths } from "./schema";
 
 export type Schemas = components["schemas"];
 
-export const api = createClient<paths>({ baseUrl: "" });
+export const api = createClient<paths>({ baseUrl: BASE_PATH });
 
 export class HttpError extends Error {
   constructor(

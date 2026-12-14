@@ -4576,6 +4576,14 @@ export interface components {
              *     ]
              */
             trusted_proxies: string[];
+            /**
+             * @description The path every route is served under, for a reverse proxy that serves this app in
+             *     a subfolder (`/neodysk/`). Starts and ends with a slash; `/` serves from the root.
+             *     The UI, the REST API, `WebDAV`, the SAB API and the addon and play URLs all move
+             *     under it. A restart applies a change.
+             * @default /
+             */
+            url_base: string;
         };
         NewPassword: {
             current_password: string;

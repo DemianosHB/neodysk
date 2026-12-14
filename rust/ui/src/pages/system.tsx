@@ -1,4 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { withBase } from "../base";
 import {
   Archive,
   ChevronDown,
@@ -78,7 +79,7 @@ export function System() {
       <PageHeader title={t("system.title")} description={t("system.description")}>
         {status.data?.api_docs && (
           <Button variant="outline" size="sm" asChild>
-            <a href="/api/v1/docs" target="_blank" rel="noreferrer">
+            <a href={withBase("/api/v1/docs")} target="_blank" rel="noreferrer">
               <ExternalLink />
               {t("system.api_docs")}
             </a>
@@ -713,7 +714,7 @@ type Summary = {
 };
 
 async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin" });
+  const response = await fetch(withBase(path), { credentials: "same-origin" });
   if (!response.ok) throw new HttpError(response.status, response.statusText);
   return (await response.json()) as T;
 }

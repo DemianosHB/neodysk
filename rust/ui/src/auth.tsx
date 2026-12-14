@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { withBase } from "./base";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { CircleAlert, Loader2, RotateCcw } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
@@ -120,7 +121,7 @@ function UpgradeProgress({ status, reconnecting }: { status: Schemas["UpgradeSta
     <main className="grid min-h-screen place-items-center p-4">
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <img src="/mark.svg" alt="" className="size-12" />
+          <img src={withBase("/mark.svg")} alt="" className="size-12" />
           <h1 className="text-xl font-medium">
             <Trans i18nKey="auth.upgrade.title" components={{ wordmark: <Wordmark /> }} />
           </h1>
@@ -201,7 +202,7 @@ function CutoverProgress({ progress }: { progress: Schemas["CutoverProgress"] | 
     <main className="grid min-h-screen place-items-center p-4">
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <img src="/mark.svg" alt="" className="size-12" />
+          <img src={withBase("/mark.svg")} alt="" className="size-12" />
           <div>
             <h1 className="text-xl font-medium">{t("auth.cutover.title")}</h1>
             <p className="text-muted-foreground mt-1">{t("auth.cutover.description")}</p>
@@ -274,7 +275,7 @@ function UpgradeFailed({ status }: { status: Schemas["UpgradeStatus"] }) {
     <main className="grid min-h-screen place-items-center p-4">
       <div className="w-full max-w-2xl space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <img src="/mark.svg" alt="" className="size-12" />
+          <img src={withBase("/mark.svg")} alt="" className="size-12" />
           <div>
             <h1 className="text-xl font-medium tracking-tight">{t("auth.failed.title")}</h1>
             <p className="text-muted-foreground mt-1">{t("auth.failed.description")}</p>
@@ -363,7 +364,7 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
     <main className="grid min-h-screen place-items-center p-4">
       <form onSubmit={onSubmit} className="w-full max-w-sm space-y-6">
         <div className="flex flex-col items-center gap-3 text-center">
-          <img src="/mark.svg" alt="" className="size-12" />
+          <img src={withBase("/mark.svg")} alt="" className="size-12" />
           <div>
             <h1 className="text-xl font-medium tracking-tight">
               {setup ? (
@@ -484,7 +485,7 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
                 </div>
               )}
               <Button asChild className="w-full" variant={passwordLogin ? "outline" : "default"}>
-                <a href="/auth/oidc/login" title={t("auth.sso.sign_in", { name: ssoName })}>
+                <a href={withBase("/auth/oidc/login")} title={t("auth.sso.sign_in", { name: ssoName })}>
                   <span className="min-w-0 truncate">{t("auth.sso.sign_in", { name: ssoName })}</span>
                 </a>
               </Button>

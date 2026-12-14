@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { withBase } from "./base";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { Trans, useTranslation } from "react-i18next";
@@ -45,7 +46,7 @@ const NOTE_MAX = 500;
 /** A restore or undo the browser is waiting on, then the attempt it checks `last_restore` against. */
 type Wait = { action: "restore" | "undo"; attempt: string; live?: Live | null };
 
-const fileUrl = (name: string) => `/api/v1/backups/${encodeURIComponent(name)}/file`;
+const fileUrl = (name: string) => withBase(`/api/v1/backups/${encodeURIComponent(name)}/file`);
 
 function useBackups(fast: boolean) {
   return useQuery({
@@ -547,7 +548,7 @@ function useUpload(busy: boolean, onUploaded: () => void) {
     setError(null);
     setSent(0);
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", `/api/v1/backups/upload?name=${encodeURIComponent(picked.name)}`);
+    xhr.open("PUT", withBase(`/api/v1/backups/upload?name=${encodeURIComponent(picked.name)}`));
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.upload.onprogress = (e) => setSent(e.loaded);
     xhr.onload = () => {

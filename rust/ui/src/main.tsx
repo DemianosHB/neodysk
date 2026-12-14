@@ -3,6 +3,7 @@ import { type ComponentType, lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider } from "react-router";
 import { HttpError } from "./api/client";
+import { BASE_PATH } from "./base";
 import { authKey, Gate, Spinner } from "./auth";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -82,6 +83,7 @@ const router = createBrowserRouter(
       </Route>
     </>,
   ),
+  { basename: BASE_PATH || undefined },
 );
 
 const render = () =>

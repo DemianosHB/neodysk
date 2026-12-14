@@ -5,6 +5,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use infinidysk_core::url::UrlBase;
 use rust_embed::RustEmbed;
 use std::sync::LazyLock;
 
@@ -84,8 +85,28 @@ fn webdav_client(headers: &HeaderMap) -> bool {
     basic && !html
 }
 
+/// The page the UI is served as under the URL base `base` (without a trailing slash; empty
+/// at the root). The build refers to its files as `./…`, which a page at a deep route
+/// would resolve against its own path, so they become absolute under the base; the
+/// `neodysk-base` meta tag tells the UI where the API and its routes live.
+fn page(html: &[u8], base: &str) -> Vec<u8> {
+    let Ok(html) = std::str::from_utf8(html) else {
+        return html.to_vec();
+    };
+    html.replace("\"./", &format!("\"{base}/"))
+        .replace(
+            "name=\"neodysk-base\" content=\"/\"",
+            &format!("name=\"neodysk-base\" content=\"{base}/\""),
+        )
+        .into_bytes()
+}
+
 /// Answers UI requests; passes everything else on.
 pub async fn serve(request: Request, next: Next) -> Response {
+    let base = request
+        .extensions()
+        .get::<UrlBase>()
+        .map_or_else(String::new, |b| b.0.clone());
     let method = request.method();
     let path = request.uri().path();
     if (method != Method::GET && method != Method::HEAD) || backend(path) {
@@ -107,6 +128,11 @@ pub async fn serve(request: Request, next: Next) -> Response {
         },
     };
     let mime = file.metadata.mimetype().to_owned();
+    let data = if mime.starts_with("text/html") {
+        page(&file.data, &base)
+    } else {
+        file.data.into_owned()
+    };
     let mut response = (
         [
             (header::CONTENT_TYPE, mime.as_str()),
@@ -114,7 +140,7 @@ pub async fn serve(request: Request, next: Next) -> Response {
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "same-origin"),
         ],
-        file.data,
+        data,
     )
         .into_response();
     if mime.starts_with("text/html") {
@@ -131,6 +157,30 @@ pub async fn serve(request: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use axum::http::{HeaderMap, HeaderValue, header};
+
+    const INDEX: &str = "<head><link rel=\"icon\" href=\"./logo.svg\">\
+        <meta name=\"neodysk-base\" content=\"/\">\
+        <script type=\"module\" src=\"./assets/index-a1.js\"></script></head>";
+
+    #[test]
+    fn the_page_points_its_files_and_the_ui_at_the_base() {
+        let root = String::from_utf8(super::page(INDEX.as_bytes(), "")).unwrap();
+        assert!(
+            root.contains("href=\"/logo.svg\"") && root.contains("src=\"/assets/index-a1.js\"")
+        );
+        assert!(root.contains("content=\"/\""));
+        let under = String::from_utf8(super::page(INDEX.as_bytes(), "/neodysk")).unwrap();
+        assert!(under.contains("href=\"/neodysk/logo.svg\""), "{under}");
+        assert!(
+            under.contains("src=\"/neodysk/assets/index-a1.js\""),
+            "{under}"
+        );
+        assert!(
+            under.contains("name=\"neodysk-base\" content=\"/neodysk/\""),
+            "{under}"
+        );
+        assert!(!under.contains("\"./"), "{under}");
+    }
 
     #[test]
     fn webdav_client_distinguishes_dav_basic_from_browsers() {

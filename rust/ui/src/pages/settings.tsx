@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { BASE_PATH, appOrigin } from "../base";
 import { Trans, useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -842,7 +843,7 @@ export function Settings() {
   // Setting SSO up keeps password sign-in on until an SSO sign-in has worked.
   const oidc = (v: Partial<Schemas["Oidc"]>) =>
     patch("auth", { oidc: { ...draft.auth.oidc, ...v }, ...(!ssoSaved && { local_login: true }) });
-  const callback = `${draft.network.public_url || window.location.origin}/auth/oidc/callback`;
+  const callback = `${draft.network.public_url || appOrigin()}${draft.network.public_url ? BASE_PATH : ""}/auth/oidc/callback`;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (passwordOffRefusal) {
@@ -2107,6 +2108,26 @@ export function Settings() {
                         onChange={(e) => patch("network", { public_url: e.target.value })}
                       />
                     )}
+                  </Field>
+                  <Field
+                    id="url-base"
+                    label={label(t("settings.network.url_base"), "network.url_base", {
+                      about: t("settings.network.url_base_about"),
+                      text: t("settings.network.url_base_tip"),
+                    })}
+                    hint={t("settings.network.url_base_hint")}
+                    error={fieldError("network.url_base")}
+                  >
+                    <Input
+                      id="url-base"
+                      className="font-mono"
+                      // An example path. i18next-instrument-ignore-next-line
+                      placeholder="/neodysk/"
+                      pattern="/([A-Za-z0-9._~\-]+/)*"
+                      disabled={locked("network.url_base")}
+                      value={draft.network.url_base}
+                      onChange={(e) => patch("network", { url_base: e.target.value })}
+                    />
                   </Field>
                   <Field
                     label={label(t("settings.network.proxies"), "network.trusted_proxies", {

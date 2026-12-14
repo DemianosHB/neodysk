@@ -53,7 +53,7 @@ impl Config {
         Self {
             strategy: s.imports.strategy,
             strm_dir: s.imports.strm_dir.trim_end_matches('/').to_owned(),
-            public_url: s.network.public_url.clone(),
+            public_url: s.network.public_address(),
             strm_key: s.imports.strm_key.0.clone(),
             strm_probe: s.imports.strm_probe,
             season_pack_split: s.imports.season_pack_split,
@@ -871,6 +871,25 @@ mod tests {
             })
             .await
             .unwrap()
+    }
+
+    #[test]
+    fn strm_urls_name_the_url_base_once() {
+        let mut settings = Settings::default();
+        settings.imports.strm_key.0 = "key".into();
+        settings.network.public_url = "https://media.example".into();
+        let item = ItemId::new();
+        let root = Config::new(&settings).strm_url(item, "mkv");
+        assert!(root.starts_with("https://media.example/view/"), "{root}");
+        settings.network.url_base = "/neodysk/".into();
+        let under = Config::new(&settings).strm_url(item, "mkv");
+        assert_eq!(
+            under,
+            root.replace("media.example/", "media.example/neodysk/")
+        );
+        // A public URL that names the folder already does not get it twice.
+        settings.network.public_url = "https://media.example/neodysk".into();
+        assert_eq!(Config::new(&settings).strm_url(item, "mkv"), under);
     }
 
     #[tokio::test]
