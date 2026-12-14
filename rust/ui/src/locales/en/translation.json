@@ -3252,7 +3252,7 @@
       "key_file_hint": "PEM file with the private key that belongs to the certificate file. Set both files or neither.",
       "names": "Extra certificate names",
       "names_add": "Add name",
-      "names_empty": "None. The generated certificate covers localhost, this machine and the public URL.",
+      "names_empty": "None. The generated certificate covers localhost and the public URL.",
       "names_hint": "Host names and addresses the generated certificate must cover, so clients that connect by them do not warn about a mismatch. Ignored when you set certificate files.",
       "names_item": "Certificate name {{index, number}}",
       "names_remove": "Remove certificate name {{index, number}}",

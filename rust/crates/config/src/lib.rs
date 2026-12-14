@@ -1129,7 +1129,7 @@ pub struct Tls {
     /// PEM file with the private key for `cert_file`. Both are set or both are empty.
     pub key_file: String,
     /// Extra host names and addresses the generated certificate covers, next to
-    /// `localhost`, the loopback addresses, this machine's name and the host of
+    /// `localhost`, the loopback addresses and the host of
     /// `network.public_url`. Ignored with `cert_file`.
     pub names: Vec<String>,
 }
