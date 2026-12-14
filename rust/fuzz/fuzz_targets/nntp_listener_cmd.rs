@@ -27,6 +27,10 @@ fuzz_target!(|data: &[u8]| {
         let mut padded = b"  ".to_vec();
         padded.extend_from_slice(line);
         padded.extend_from_slice(b"  ");
-        assert_eq!(parse(&padded), parsed, "spaces around a command changed its meaning");
+        assert_eq!(
+            parse(&padded),
+            parsed,
+            "spaces around a command changed its meaning"
+        );
     }
 });
