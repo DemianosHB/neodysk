@@ -250,6 +250,7 @@ pub async fn serve(
     vars: impl IntoIterator<Item = (String, String)>,
     cancel: CancellationToken,
 ) -> anyhow::Result<Exit> {
+    crate::logs::mark_started();
     let pending = crate::backup::boot::apply_pending(boot)?;
     let pg_pending = crate::backup::pg::apply_pending(boot).await?;
     let vars: Vec<(String, String)> = vars.into_iter().collect();

@@ -60,6 +60,13 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+/// Fixes the process start time now, whichever log capture runs, so neither the start
+/// stamp nor the uptime begins at the first request that asks for it.
+pub fn mark_started() {
+    LazyLock::force(&RUN);
+    LazyLock::force(&STARTED);
+}
+
 /// Unix milliseconds this process started.
 pub fn started_ms() -> i64 {
     *RUN
@@ -189,8 +196,7 @@ impl Capture {
 
     /// Loads the newest events earlier runs wrote to `dir`, then appends new ones there.
     pub fn persisted(dir: &Path, owner: (u32, u32)) -> io::Result<Self> {
-        LazyLock::force(&RUN);
-        LazyLock::force(&STARTED);
+        mark_started();
         std::fs::create_dir_all(dir)?;
         own(dir, owner);
         for index in 1..=ROTATED {
