@@ -198,6 +198,11 @@ plays is what a start problem looks like. The Stats page still counts probes as 
 
 ## Read sessions (System → Sessions)
 
+The panel lists the open reads plus the newest 100 finished reads of the last 24 hours.
+They are kept in memory only, so a restart empties the list. The remove-unread recorder
+reads finished reads from its own list, so the panel never competes with it. The direct-play
+summary on the Health page uses the same list.
+
 A short read is shown as a sub-row of its playback with the same **probe** label, dimmed,
 and keeps its own details button. An open read is never a probe: every playback starts
 small.
