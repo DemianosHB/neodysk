@@ -5306,12 +5306,14 @@ providers:
             .execute(&admin)
             .await
             .unwrap();
-        let dsn = match base.rsplit_once('/') {
-            Some((prefix, rest)) => match rest.split_once('?') {
-                Some((_, query)) => format!("{prefix}/{name}?{query}"),
-                None => format!("{prefix}/{name}"),
-            },
-            None => format!("{base}/{name}"),
+        // Split the query off first: it may hold a `/` (`sslrootcert=/etc/ssl/ca.pem`).
+        let (path, query) = base
+            .split_once('?')
+            .map_or((base.as_str(), None), |(p, q)| (p, Some(q)));
+        let prefix = path.rsplit_once('/').map_or(path, |(p, _)| p);
+        let dsn = match query {
+            Some(query) => format!("{prefix}/{name}?{query}"),
+            None => format!("{prefix}/{name}"),
         };
         let outcome = tokio::spawn(async move {
             let pg = sqlx::PgPool::connect(&dsn).await.unwrap();
