@@ -9,6 +9,8 @@ import { api, body, type Schemas } from "../api/client";
 import { ago, bucketTime, bytes, clock, duration, fixed, longDuration, millis, num, pct, rate, seconds, share, stamp, utcHour } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
+import { playbacks } from "../lib/playbacks";
+import { ProbeBadge } from "../components/probe";
 import { nextReset, usageBar } from "../lib/indexer";
 import { copyText, useSettings } from "../settings";
 import { isFirstRun, SKIPPED_KEY } from "../setup";
@@ -1100,10 +1102,6 @@ function resetText(t: TFunction, resetAtMs: number, resetHourUtc: number | null 
 
 type Read = Schemas["RecentRead"];
 
-/** Players reopen the file on every seek; reopens by one program within this gap are one playback. */
-const SAME_PLAYBACK_MS = 120_000;
-const program = (r: Read) => `${r.delivery} ${r.client.replace(/ \(pid [^)]*\)/, "")}`;
-
 /** A FUSE caller's process name and, apart, the ids behind it; only the name when the process is hidden. */
 const caller = (client: string) => {
   const m = /^(.+?) \((pid [^)]*)\) · (uid .*)$/.exec(client);
@@ -1119,19 +1117,6 @@ function Client({ client }: { client: string }) {
       {name} <InfoTip label={t("overview.reads.process_details")}>{ids}</InfoTip>
     </>
   );
-}
-
-/** `reads` newest first; each playback keeps that order. */
-function playbacks(reads: Read[]) {
-  const groups: { latest: Read; oldest: Read; reads: Read[] }[] = [];
-  for (const r of reads) {
-    const group = groups.find((g) => g.oldest.path === r.path && program(g.oldest) === program(r) && g.oldest.opened_at - r.closed_at <= SAME_PLAYBACK_MS);
-    if (group) {
-      group.reads.push(r);
-      group.oldest = r;
-    } else groups.push({ latest: r, oldest: r, reads: [r] });
-  }
-  return groups;
 }
 
 const sum = (reads: Read[], key: "served" | "stalls" | "stall_ms" | "seeks") => reads.reduce((n, r) => n + r[key], 0);
@@ -1176,11 +1161,12 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {all.slice(0, limit).flatMap(({ latest, oldest, reads: g }) => {
-                // Keyed by the oldest read so an open playback stays open as new reads join it.
-                const key = `${oldest.opened_at}-${oldest.path}-${oldest.closed_at}`;
+              {all.slice(0, limit).flatMap(({ key, latest, reads: opens, probes, all: g }) => {
+                // The key comes from the oldest read that is not short, so an open playback stays open as reads and probes join it.
+                if (opens.length === 0) return [<ReadRow key={key} read={latest} probe />];
                 if (g.length === 1) return [<ReadRow key={key} read={latest} />];
                 const expanded = open.has(key);
+                // A probe is the start of a playback, so its first byte counts in the median.
                 const waits = g.flatMap((r) => (r.first_byte_ms == null ? [] : [r.first_byte_ms])).sort((a, b) => a - b);
                 const stalls = sum(g, "stalls");
                 return [
@@ -1199,7 +1185,8 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
                           </span>
                           <span className="text-muted-foreground block text-xs whitespace-normal wrap-anywhere">
                             {deliveryLabel(t, latest.delivery)} · {caller(latest.client).name || t("overview.reads.unknown_client")} ·{" "}
-                            {t("overview.reads.opens", { count: g.length })}
+                            {t("overview.reads.opens", { count: opens.length })}
+                            {probes.length > 0 && <> · {t("overview.reads.probes", { count: probes.length })}</>}
                             <span className="sm:hidden"> · {ago(latest.closed_at)}</span>
                             {stalls > 0 && <span className="text-warning-text sm:hidden"> · {t("overview.reads.stall_count", { count: stalls })}</span>}
                           </span>
@@ -1223,7 +1210,7 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
                     <TableCell className={cn("hidden text-right tabular-nums sm:table-cell", stalls > 0 && "text-warning-text")}>{stallText(stalls, sum(g, "stall_ms"))}</TableCell>
                     <TableCell className="hidden text-right tabular-nums md:table-cell">{num(sum(g, "seeks"))}</TableCell>
                   </TableRow>,
-                  ...(expanded ? g.map((r) => <ReadRow key={`${key}-${r.opened_at}-${r.closed_at}`} read={r} nested />) : []),
+                  ...(expanded ? g.map((r) => <ReadRow key={`${key}-${r.opened_at}-${r.closed_at}`} read={r} nested probe={r.short} />) : []),
                 ];
               })}
             </TableBody>
@@ -1251,11 +1238,11 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
   );
 });
 
-function ReadRow({ read: r, nested }: { read: Read; nested?: boolean }) {
+function ReadRow({ read: r, nested, probe }: { read: Read; nested?: boolean; probe?: boolean }) {
   const { t } = useTranslation();
   const pid = /\(pid (\d+)/.exec(r.client)?.[1];
   return (
-    <TableRow className={cn(nested && "bg-muted/30")}>
+    <TableRow className={cn(nested && "bg-muted/30", probe && "text-muted-foreground")}>
       <TableCell className={cn("w-full max-w-0", nested && "pl-9")}>
         {nested ? (
           <div className="text-muted-foreground text-xs">
@@ -1264,6 +1251,12 @@ function ReadRow({ read: r, nested }: { read: Read; nested?: boolean }) {
             {/* `pid` is the technical name of a process ID. */}
             {pid && ` · pid ${pid}`}
             {r.end_reason === "eof" && <> · {t("overview.reads.to_the_end")}</>}
+            {probe && (
+              <>
+                {" "}
+                <ProbeBadge />
+              </>
+            )}
           </div>
         ) : (
           <div className="flex min-w-0 items-start gap-1.5">
@@ -1276,6 +1269,12 @@ function ReadRow({ read: r, nested }: { read: Read; nested?: boolean }) {
               <div className="text-muted-foreground text-xs whitespace-normal wrap-anywhere">
                 {deliveryLabel(t, r.delivery)} · <Client client={r.client} />
                 {r.end_reason === "eof" && <> · {t("overview.reads.to_the_end")}</>}
+                {probe && (
+                  <>
+                    {" "}
+                    <ProbeBadge />
+                  </>
+                )}
                 <span className="sm:hidden"> · {ago(r.closed_at)}</span>
                 {r.stalls > 0 && <span className="text-warning-text sm:hidden"> · {t("overview.reads.stall_count", { count: r.stalls })}</span>}
               </div>

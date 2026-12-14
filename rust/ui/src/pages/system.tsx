@@ -24,6 +24,8 @@ import { api, body, HttpError, type Schemas } from "../api/client";
 import { ago, bytes, date, fixed, nanos, num, stamp, time } from "../format";
 import type { MessageKey } from "../i18n";
 import { deliveryLabel } from "../lib/delivery";
+import { playbacks } from "../lib/playbacks";
+import { ProbeBadge } from "../components/probe";
 import { jobTitles } from "../maintenance";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -687,6 +689,8 @@ type SessionDto = {
   stalls: number;
   stall_ms: number;
   seeks: number;
+  /** A finished read of less than 10 MB or 1 % of the file (a probe); an open read never is. */
+  short: boolean;
   handle: number | null;
   pending: { request: number; offset: number; size: number; age_ms: number; stage: string; stage_ms: number }[];
   summary: Summary | null;
@@ -728,6 +732,11 @@ function Sessions() {
     queryFn: () => getJson<SessionDto>(`/api/v1/sessions/${open}`),
     enabled: open != null,
   });
+  // A probe sits under the playback it belongs to, dimmed; every read keeps its own details button.
+  const rows = playbacks(sessions.data ?? []).flatMap((p) => [
+    ...p.reads.map((s) => ({ s, probe: false, nested: false })),
+    ...p.probes.map((s) => ({ s, probe: true, nested: p.reads.length > 0 })),
+  ]);
   return (
     <section className="mb-6">
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -756,16 +765,22 @@ function Sessions() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sessions.data.map((s) => (
+              {rows.map(({ s, probe, nested }) => (
                 <Fragment key={s.id}>
-                  <TableRow>
-                    <TableCell className="w-full max-w-0">
+                  <TableRow className={cn(nested && "bg-muted/30", probe && "text-muted-foreground")}>
+                    <TableCell className={cn("w-full max-w-0", nested && "pl-9")}>
                       <span className="block truncate font-medium" title={s.path}>
                         {s.path.split("/").pop()}
                       </span>
                       <div className="text-muted-foreground text-xs whitespace-normal wrap-anywhere">
                         {s.client || t("system.sessions.unknown_client")}
                         {s.closed_at == null && <span className="text-primary"> · {t("system.sessions.open")}</span>}
+                        {probe && (
+                          <>
+                            {" "}
+                            <ProbeBadge />
+                          </>
+                        )}
                       </div>
                     </TableCell>
                     <TableCell className="hidden sm:table-cell">
