@@ -1704,6 +1704,98 @@ async fn play_direct_stream_is_reaped_after_the_idle_timeout() {
     assert!(cut, "the response was cut short");
 }
 
+/// A graceful stop ends the open play and `WebDAV` streams at once (#704): a streaming response
+/// never finishes on its own, so without this the server could not drain and the remove-unread
+/// recording period restarted. The read goes to the recorder like any other finished read, and a
+/// request that arrives after the sweep opens no new endless stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_for_shutdown_ends_a_stalled_play_read_and_refuses_new_ones() {
+    const ARTICLE: usize = 700;
+    // Larger than the first-chunk read, so the rest of the body only flows when polled.
+    let corpus = Corpus::generate(46, 600, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel46", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    // No idle reaping: only the shutdown sweep can end the read.
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__WEBDAV__IDLE_TIMEOUT_SECONDS", "0"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel46.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt546",
+        Timestamp::now(),
+    );
+    let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let get = || {
+        Request::builder()
+            .method("GET")
+            .uri(&uri)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    // A stalled player: the response is returned but its body is never consumed.
+    let res = app.clone().oneshot(get()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(play.vfs.sessions().open().len(), 1);
+    let body = res.into_body();
+
+    let closed = play
+        .vfs
+        .sessions()
+        .close_for_shutdown(&[Delivery::WebDav, Delivery::Play]);
+    assert_eq!(closed, 1, "the open play read was closed");
+    assert!(play.vfs.sessions().open().is_empty());
+    // In-flight fetches end on their own, so the budget comes back within a moment.
+    let budget = play.vfs.budget();
+    let released = tokio::time::timeout(Duration::from_secs(10), async {
+        while budget.available() != budget.capacity() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok();
+    assert!(released, "the closed read released its read-ahead budget");
+    // The recorder takes the closed read like any finished one.
+    let ended = play.vfs.sessions().take_ended();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].delivery, Delivery::Play);
+    assert!(ended[0].closed_at().is_some());
+    // The stream ends instead of resuming.
+    let cut = match body.collect().await {
+        Ok(bytes) => bytes.to_bytes().len() < data.len(),
+        Err(_) => true,
+    };
+    assert!(cut, "the response was cut short");
+
+    // A request after the sweep gets a read that is already closed.
+    let late = app.clone().oneshot(get()).await.unwrap();
+    let late_cut = match late.into_body().collect().await {
+        Ok(bytes) => bytes.to_bytes().len() < data.len(),
+        Err(_) => true,
+    };
+    assert!(late_cut, "a late request opens no endless stream");
+    assert!(
+        play.vfs.sessions().open().is_empty(),
+        "the late read is closed too"
+    );
+}
+
 /// A HEAD on the direct play URL answers the metadata from the NZB alone: it opens no read,
 /// starts no stall watch and asks no provider for a segment (#526). With reaping disabled
 /// (`webdav.idle_timeout_seconds = 0`) a session left open would never end (#383).
