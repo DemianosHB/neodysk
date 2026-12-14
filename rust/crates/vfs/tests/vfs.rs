@@ -891,6 +891,11 @@ async fn a_running_stream_swaps_to_another_release_mid_stream() {
     let mut head = vec![0; ARTICLE];
     handle.read_exact(&mut head).await.unwrap();
     assert_eq!(head, data_a[..ARTICLE], "served release A before the swap");
+    assert_eq!(
+        vfs.read_position(a.id),
+        Some(ARTICLE as u64),
+        "the failover can read where the reader stands (#742)"
+    );
 
     assert!(vfs.failover_to(a.id, b.id), "the open stream has an inbox");
     let mut rest = Vec::new();

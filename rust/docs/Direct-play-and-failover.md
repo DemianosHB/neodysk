@@ -24,7 +24,8 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 - An encrypted archive is opened with the same password resolution the queue import uses: the `{{password}}` in the candidate's NZB file name wins, then the NZB's own `<meta type="password">`. A password the inspection validates means the stream starts instead of falling back; with no password anywhere the members stay hidden and the click falls back.
 - A successful inspection is kept in memory per NZB (for `play.geometry_cache_ttl_seconds`, at most 32 releases), so a HEAD, a seek on another play token or a failover swap onto a release already inspected reads no archive header from the provider again.
 - An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate_negative_cache_minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
-- A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it from the start, under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them.
+- A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them. Where the player returns to is described in [A swap to another encode keeps the position](#a-swap-to-another-encode-keeps-the-position).
+- A swap prefers a candidate of the same size as the running release (within 0.5 %) over any other: only that one takes the open response over byte for byte, so playback goes on at the same scene without a reconnect. The other candidates keep their order behind it, and none is dropped.
 
 ## A play token keeps its release
 
@@ -36,6 +37,18 @@ Now the first served response pins the token to what it streams: the release, it
 - It is not a new click. The watchdog trail keeps the one click the playback started with; a seek adds no row. `infinidysk_play_direct_total` still counts every request.
 - A mid-stream failover swap moves the pin to the release the stream swapped to, so the next seek serves what the player is reading now, under that release's `ETag`.
 - A pinned release that proves unservable (the first read fails) drops its pin, and the token resolves the click again.
+
+## A swap to another encode keeps the position
+
+When a stall swaps a stream to another encode (another size, other container), byte offsets of the old file mean nothing in the new one. The swap ends the open response, and the player reconnects on the same play token. Before the swap, infinidysk reads the seek index of both files (the `Cues` of a Matroska file, the sample tables of an MP4) and maps the byte the reader stood at to a playback time and from there to the keyframe of the new file at or before it. A reconnect then continues at that scene:
+
+- A request with `If-Range` set to the `ETag` of the release the player read before, and an open-ended `Range: bytes=N-`, is answered with `206` from the mapped offset of the new file, under the new `ETag` and `Content-Range`. This holds for every offset the player asks, so a seek that still carries the old `ETag` lands on the same time too.
+- A reconnect with an open-ended `Range` and no `If-Range` is taken for the continuation once, if it starts at most 256 MB before the byte the reader stood at (what the player buffered and had not played) and within two minutes of the swap. Any other request, and every request after that one, is a seek into the new file.
+- A request without `Range` gets the whole new release from its start, as before.
+- The new release has to be a Matroska or WebM file: a cluster is self-contained, so the player can continue at a cluster boundary with the tracks it already knows. An MP4 cannot be continued mid-file (its `moov` is missing), so a swap onto an MP4 keeps the old behavior: the reconnect serves the new release from the start. The old release may be Matroska or MP4.
+- Without a usable index in either file, or when reading them takes more than 10 seconds, the swap goes on without a mapping. It never waits longer for this, and never serves a guessed position.
+- The mapping lives in memory with the play token's pin and applies to direct play. A stream from the library has no play token, so its player reconnects on the file path, as before.
+- A player that does not reconnect on its own, or ignores the new `Content-Range`, restarts from the head: the server cannot make a client seek.
 
 ## A fetch that fails is not a dead release
 
