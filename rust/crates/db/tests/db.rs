@@ -5361,6 +5361,35 @@ async fn sab_forwards(db: &Db) {
     }
 }
 
+/// Runs `operation` while another connection holds the SQLite write lock, releases the
+/// lock after half a second and returns the result. The operation has to wait for the lock:
+/// on the old code a transaction that reads first ends within milliseconds with
+/// "database is locked", which the poll catches; a slow runner only delays that.
+async fn while_another_writer_holds_the_lock<T: Send + 'static>(
+    url: &str,
+    operation: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    let raw = sqlx::SqlitePool::connect(url).await.expect("open");
+    let mut tx = raw.begin().await.expect("begin");
+    sqlx::query("INSERT INTO blobs (id, data) VALUES ($1, $2)")
+        .bind(uuid::Uuid::now_v7())
+        .bind(b"x".as_slice())
+        .execute(&mut *tx)
+        .await
+        .expect("write");
+    let running = tokio::spawn(operation);
+    for _ in 0..25 {
+        assert!(
+            !running.is_finished(),
+            "the operation must wait for the writer, not give up"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tx.commit().await.expect("commit");
+    raw.close().await;
+    running.await.expect("join")
+}
+
 /// A transaction that reads before it writes must wait for another writer instead of
 /// failing with `database is locked`: a deferred SQLite transaction cannot upgrade its
 /// read lock while another connection holds the write lock, and the busy timeout does not
@@ -5392,39 +5421,30 @@ async fn a_read_then_write_transaction_waits_for_another_writer() {
     };
     db.enqueue(&job, b"nzb").await.expect("enqueue");
 
-    // Another connection holds the write lock while the job is removed.
-    let raw = sqlx::SqlitePool::connect(&url).await.expect("open");
-    let mut tx = raw.begin().await.expect("begin");
-    sqlx::query("INSERT INTO blobs (id, data) VALUES ($1, $2)")
-        .bind(uuid::Uuid::now_v7())
-        .bind(b"x".as_slice())
-        .execute(&mut *tx)
-        .await
-        .expect("write");
-    let removing = {
+    // `remove_job` reads the forward of the job before it deletes.
+    let removed = while_another_writer_holds_the_lock(&url, {
         let db = db.clone();
-        let id = job.id;
-        tokio::spawn(async move { db.remove_job(id).await })
-    };
-    // The removal has to wait for the lock. On the old code it ends within milliseconds
-    // with "database is locked", so the poll catches it; a slow runner only delays that.
-    for _ in 0..25 {
-        assert!(
-            !removing.is_finished(),
-            "the removal must wait for the writer, not give up: {:?}",
-            removing.await
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    tx.commit().await.expect("commit");
-    raw.close().await;
-    assert!(
-        removing
-            .await
-            .expect("join")
-            .expect("the removal waits for the writer"),
-        "the job was removed"
-    );
+        async move { db.remove_job(job.id).await }
+    })
+    .await
+    .expect("the removal waits for the writer");
+    assert!(removed, "the job was removed");
+
+    // Importing remote warden sources reads the known URLs before it inserts.
+    let specs = [(
+        "remote".to_owned(),
+        "Remote".to_owned(),
+        Some("https://example.invalid/list.json".to_owned()),
+        "full".to_owned(),
+        12,
+    )];
+    let imported = while_another_writer_holds_the_lock(&url, {
+        let db = db.clone();
+        async move { db.warden_import_remote_sources(&specs).await }
+    })
+    .await
+    .expect("the import waits for the writer");
+    assert_eq!(imported, (1, 0));
 
     db.close().await;
     for suffix in ["", "-wal", "-shm"] {
