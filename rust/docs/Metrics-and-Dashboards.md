@@ -179,6 +179,11 @@ infinidysk_disk_cache_bytes{state="pinned"}   # kept on disk via "keep on disk"
 
 ## Read sessions (System → Sessions)
 
+The panel lists the open reads plus the newest 100 finished reads of the last 24 hours.
+They are kept in memory only, so a restart empties the list. The remove-unread recorder
+reads finished reads from its own list, so the panel never competes with it. The direct-play
+summary on the Health page uses the same list.
+
 The sessions panel shows counters of one read, next to a details row per session. They
 come from the read's own trace, not from `/metrics`, and cover that one read only:
 
