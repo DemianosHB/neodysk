@@ -34,7 +34,7 @@ The file streams from Usenet in real time. Give it a moment to ramp up; the read
 Scheduled health checks detect it, ask the Arr for a replacement if possible, and otherwise repair it with PAR2. You can also trigger a full **Scan library** on the Health page.
 
 **Can I watch something outside my home network?**
-Yes, safely via VPN or HTTPS reverse proxy — see [Remote access](Remote-Access). Never expose port 3000 with plain HTTP.
+Yes, safely via VPN or HTTPS (the built-in [HTTPS](HTTPS-and-Certificates) or a reverse proxy) — see [Remote access](Remote-Access). Never expose port 3000 with plain HTTP.
 
 ## Setup
 

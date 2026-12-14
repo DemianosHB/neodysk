@@ -21,6 +21,7 @@
 - [Settings reference](Settings-Reference)
 - [Accounts and access](Accounts-and-Access)
 - [Remote access](Remote-Access)
+- [HTTPS and certificates](HTTPS-and-Certificates)
 - [Notifications](Notifications)
 - [NNTP access](NNTP-Access)
 - [Updates and backups](Updates-and-Backups)

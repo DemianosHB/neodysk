@@ -1988,6 +1988,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The certificate the HTTPS web interface and the NNTP listener present. */
+        get: operations["get_certificate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tls/certificate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The certificate itself as PEM, to trust a generated one in a browser or client. The
+         *     private key is never served.
+         */
+        get: operations["get_certificate_pem"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/traces": {
         parameters: {
             query?: never;
@@ -2780,6 +2817,22 @@ export interface components {
             instances: string[];
             /** @description A download in this category must contain one of these. */
             media: components["schemas"]["MediaKind"][];
+        };
+        /** @description What the admin API reports about the certificate in use. */
+        CertificateInfo: {
+            /** @description Why the configured files are not in use and the generated certificate stands in. */
+            error?: string | null;
+            /** @description Lowercase hex SHA-256 of the leaf certificate, to compare when trusting it. */
+            fingerprint_sha256: string;
+            /** @description The names a generated certificate covers; empty for one from files. */
+            names: string[];
+            /**
+             * Format: int64
+             * @description Unix milliseconds a generated certificate ends; not known for one from files.
+             */
+            not_after_ms?: number | null;
+            /** @description `generated` or `files`. */
+            source: string;
         };
         /** @description One setting a recommendation would change. */
         Change: {
@@ -5333,7 +5386,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27463-fbf6-712f-8457-d2fcead7e793
+             * @default 01a27476-dd07-769a-ae63-61796dcd0d15
              */
             id: string;
             /**
@@ -6621,6 +6674,18 @@ export interface components {
              */
             search: components["schemas"]["Search"];
             /**
+             * @description The TLS certificate shared by the HTTPS web interface and the NNTP listener, and
+             *     whether the web interface is served over HTTPS (#570).
+             * @default {
+             *       "cert_file": "",
+             *       "https_enabled": false,
+             *       "https_port": 3443,
+             *       "key_file": "",
+             *       "names": []
+             *     }
+             */
+            tls: components["schemas"]["Tls"];
+            /**
              * @description v1 `warden.*` — dead-release list.
              * @default {
              *       "backboneScope": true,
@@ -6797,6 +6862,44 @@ export interface components {
             speeds: {
                 [key: string]: components["schemas"]["Speed"];
             };
+        };
+        /**
+         * @description One TLS certificate for everything neodysk serves over TLS: the HTTPS web interface and
+         *     the NNTP listener. Without `cert_file` and `key_file` neodysk generates and keeps a
+         *     self-signed certificate in its config folder; a certificate from a CA replaces it by
+         *     naming the two PEM files.
+         */
+        Tls: {
+            /**
+             * @description PEM file with the certificate chain, leaf first. Empty uses the generated
+             *     self-signed certificate. Read again when the file changes.
+             * @default
+             */
+            cert_file: string;
+            /**
+             * @description Also serve the web interface, API and WebDAV over HTTPS, on `https_port`, next to
+             *     the plain HTTP port. Off by default; saved changes apply after a restart.
+             * @default false
+             */
+            https_enabled: boolean;
+            /**
+             * Format: int32
+             * @description The HTTPS port, default 3443.
+             * @default 3443
+             */
+            https_port: number;
+            /**
+             * @description PEM file with the private key for `cert_file`. Both are set or both are empty.
+             * @default
+             */
+            key_file: string;
+            /**
+             * @description Extra host names and addresses the generated certificate covers, next to
+             *     `localhost`, the loopback addresses, this machine's name and the host of
+             *     `network.public_url`. Ignored with `cert_file`.
+             * @default []
+             */
+            names: string[];
         };
         /** @description One token as the page shows it. Never carries the token itself. */
         TokenView: {
@@ -11104,6 +11207,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_certificate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CertificateInfo"];
+                };
+            };
+        };
+    };
+    get_certificate_pem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-pem-file": string;
                 };
             };
         };

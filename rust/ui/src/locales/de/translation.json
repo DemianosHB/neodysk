@@ -2715,7 +2715,11 @@
         "discard": "Deine ungespeicherten Änderungen unter Warden gehen verloren.",
         "title": "Warden"
       },
-      "watchtower": {
+      "tls": {
+        "description": "Die Weboberfläche per HTTPS ausliefern und das Zertifikat wählen, das auch der NNTP-Listener nutzt",
+        "discard": "Deine ungespeicherten Änderungen an HTTPS und Zertifikaten gehen verloren.",
+        "title": "HTTPS und Zertifikate"
+      },      "watchtower": {
         "description": "Automatische Grabs: Listenquellen, Expander, Auflösen und Frischhalten",
         "discard": "Deine ungespeicherten Änderungen unter Watchtower gehen verloren.",
         "title": "Watchtower"
@@ -3281,7 +3285,34 @@
       "reveal_failed": "Der Schlüssel konnte nicht angezeigt werden"
     },
     "title": "Einstellungen",
-    "watchtower": {
+    "tls": {
+      "cert_file": "Zertifikatsdatei",
+      "cert_file_hint": "PEM-Datei mit der Zertifikatskette Ihrer CA, Serverzertifikat zuerst. Leer lassen, um das von neodysk selbst erzeugte Zertifikat zu nutzen. Die Datei wird bei Änderungen neu gelesen, eine Verlängerung braucht also keinen Neustart.",
+      "certificate": {
+        "download": "Zertifikat herunterladen",
+        "error": "Die eingestellten Dateien sind nicht in Gebrauch:",
+        "expires": "Gültig bis",
+        "fingerprint": "SHA-256-Fingerabdruck",
+        "from_files": "Dieses Zertifikat stammt aus Ihren Dateien. Die HTTPS-Weboberfläche und der NNTP-Listener zeigen es beide.",
+        "generated": "Dieses Zertifikat hat neodysk selbst erzeugt und selbst signiert, daher warnen Browser und Clients, bis Sie ihm vertrauen. Die HTTPS-Weboberfläche und der NNTP-Listener zeigen es beide.",
+        "names": "Gilt für",
+        "title": "Verwendetes Zertifikat"
+      },
+      "https": "HTTPS-Weboberfläche",
+      "https_about": "Über die HTTPS-Weboberfläche",
+      "https_hint": "Weboberfläche, API und WebDAV zusätzlich zu HTTP auch per HTTPS ausliefern. Braucht einen Neustart.",
+      "https_tip": "HTTP bleibt auf seinem eigenen Port. Nutzen Sie das Zertifikat unten oder das selbst signierte, das neodysk von allein erzeugt.",
+      "key_file": "Schlüsseldatei",
+      "key_file_hint": "PEM-Datei mit dem privaten Schlüssel zur Zertifikatsdatei. Setzen Sie beide Dateien oder keine.",
+      "names": "Weitere Zertifikatsnamen",
+      "names_add": "Name hinzufügen",
+      "names_empty": "Keine. Das erzeugte Zertifikat gilt für localhost, diesen Rechner und die öffentliche URL.",
+      "names_hint": "Hostnamen und Adressen, für die das erzeugte Zertifikat gelten soll, damit Clients, die darüber verbinden, keine Namensabweichung melden. Wird ignoriert, wenn Sie Zertifikatsdateien setzen.",
+      "names_item": "Zertifikatsname {{index, number}}",
+      "names_remove": "Zertifikatsname {{index, number}} entfernen",
+      "port": "HTTPS-Port",
+      "port_hint": "Standard 3443. Braucht einen Neustart."
+    },    "watchtower": {
       "auto_throughput": "Automatische Durchsatz-Staffelung",
       "cap_keep": {
         "label": "Bei Obergrenze behalten",

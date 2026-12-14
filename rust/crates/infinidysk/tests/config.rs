@@ -785,6 +785,36 @@ fn validation_rejects_unknown_catalog_entries_and_bad_arr_urls() {
     public.network.public_url = "media.example.com".into();
     assert!(matches!(public.validate(), Err(Error::Invalid { .. })));
 
+    // One certificate for the HTTPS web interface and the NNTP listener (#570).
+    let mut tls = Settings::default();
+    assert!(!tls.tls.https_enabled, "HTTPS is opt-in");
+    assert_eq!(tls.tls.https_port, 3443);
+    assert!(
+        tls.validate().is_ok(),
+        "no files means the generated certificate"
+    );
+    tls.tls.cert_file = " /certs/chain.pem ".into();
+    assert!(
+        matches!(tls.validate(), Err(Error::Invalid { path, .. }) if path == "tls.cert_file"),
+        "a certificate needs its key"
+    );
+    tls.tls.key_file = "/certs/key.pem".into();
+    assert!(tls.validate().is_ok());
+    assert_eq!(tls.tls.cert_file, "/certs/chain.pem");
+    tls.tls.https_port = 0;
+    assert!(matches!(tls.validate(), Err(Error::Invalid { path, .. }) if path == "tls.https_port"));
+    tls.tls.https_port = 8443;
+    tls.tls.names = vec![
+        " Media.Example.com ".into(),
+        String::new(),
+        "media.example.com".into(),
+        "192.168.1.5".into(),
+    ];
+    assert!(tls.validate().is_ok());
+    assert_eq!(tls.tls.names, ["192.168.1.5", "media.example.com"]);
+    tls.tls.names.push("not a host".into());
+    assert!(matches!(tls.validate(), Err(Error::Invalid { path, .. }) if path == "tls.names"));
+
     // Remove unread downloads: one literal folder name per entry, blanks named by place.
     let mut unread = Settings::default();
     unread.maintenance.unread_categories = vec!["Old".into(), "  ".into()];
