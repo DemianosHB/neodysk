@@ -5406,7 +5406,16 @@ async fn a_read_then_write_transaction_waits_for_another_writer() {
         let id = job.id;
         tokio::spawn(async move { db.remove_job(id).await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // The removal has to wait for the lock. On the old code it ends within milliseconds
+    // with "database is locked", so the poll catches it; a slow runner only delays that.
+    for _ in 0..25 {
+        assert!(
+            !removing.is_finished(),
+            "the removal must wait for the writer, not give up: {:?}",
+            removing.await
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     tx.commit().await.expect("commit");
     raw.close().await;
     assert!(
