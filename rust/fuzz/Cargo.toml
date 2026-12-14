@@ -14,6 +14,7 @@ arbitrary = { version = "1", features = ["derive"] }
 infinidysk-archive = { path = "../crates/archive" }
 infinidysk-indexer = { path = "../crates/indexer" }
 infinidysk-nntp = { path = "../crates/nntp" }
+infinidysk-nntpd = { path = "../crates/nntpd" }
 infinidysk-par2 = { path = "../crates/par2" }
 infinidysk-queue = { path = "../crates/queue" }
 simd-yenc = "0.1.0"
@@ -68,3 +69,7 @@ members = ["."]
 # workspace, so the patch does not carry over. (#353) See ../vendor/README.md.
 [patch.crates-io]
 sqlx-sqlite = { path = "../vendor/sqlx-sqlite" }
+
+[[bin]]
+name = "nntp_listener_cmd"
+path = "fuzz_targets/nntp_listener_cmd.rs"
