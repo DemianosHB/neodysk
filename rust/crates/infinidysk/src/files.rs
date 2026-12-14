@@ -718,6 +718,166 @@ pub async fn delete_pin(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// How many skipped files a bulk pin names; the rest are only counted.
+const SKIPPED_LISTED: usize = 200;
+
+/// Why a bulk pin left a file unpinned.
+#[derive(Serialize, ToSchema, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum PinSkip {
+    /// Pinning it would exceed `performance.pin_cache_gb`.
+    Budget,
+    /// Pinning it would leave less than 1 GB free on the cache volume.
+    FreeSpace,
+}
+
+/// A file a bulk pin did not pin.
+#[derive(Serialize, ToSchema)]
+pub struct PinSkipped {
+    pub id: Uuid,
+    pub path: String,
+    pub size: u64,
+    pub reason: PinSkip,
+}
+
+/// What a bulk pin did.
+#[derive(Serialize, ToSchema)]
+pub struct PinFolderResult {
+    /// Files pinned by this request; each is prefetched in the background, one after the other.
+    pub pinned: u64,
+    /// Their size.
+    pub pinned_bytes: u64,
+    /// Files below the folder that were pinned before.
+    pub already_pinned: u64,
+    /// Files left unpinned, in path order; at most 200 are named, `skipped_total` counts all.
+    pub skipped: Vec<PinSkipped>,
+    pub skipped_total: u64,
+}
+
+/// What a bulk pin may still take: the pin budget and the volume's free space, both
+/// counted down as files are chosen, so a folder cannot overshoot either one.
+struct PinRoom {
+    /// Bytes the pin budget still allows; `None` for no separate limit.
+    budget: Option<u64>,
+    /// Bytes the volume may still give before its free-space floor; `None` when unknown.
+    free: Option<u64>,
+}
+
+impl PinRoom {
+    /// Takes `size` from the room, or says what stands in the way.
+    fn take(&mut self, size: u64) -> Result<(), PinSkip> {
+        if self.budget.is_some_and(|room| room < size) {
+            return Err(PinSkip::Budget);
+        }
+        if self.free.is_some_and(|room| room < size) {
+            return Err(PinSkip::FreeSpace);
+        }
+        self.budget = self.budget.map(|room| room - size);
+        self.free = self.free.map(|room| room - size);
+        Ok(())
+    }
+}
+
+/// The files below `root`, a directory, in path order.
+async fn files_below(db: &infinidysk_db::Db, root: &Item) -> Result<Vec<Item>, Fail> {
+    let mut files = Vec::new();
+    let mut folders = vec![root.id];
+    while let Some(folder) = folders.pop() {
+        for child in db.children(folder).await? {
+            if child.kind == ItemKind::Directory {
+                folders.push(child.id);
+            } else if child.meta_blob.is_some() {
+                files.push(child);
+            }
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// Pins every file below a folder, such as a category, in path order, until the pin
+/// budget (`performance.pin_cache_gb`) or the volume's free-space floor is used up. Files
+/// that did not fit are listed with the reason; nothing is skipped silently. The files are
+/// prefetched one after the other in the background. Pinning stays a manual action: this
+/// and `POST /files/{id}/pin` are the only paths that pin.
+#[utoipa::path(post, path = "/api/v1/files/{id}/pin-folder", tag = "files",
+    params(("id" = Uuid, Path)),
+    responses((status = 200, body = PinFolderResult), (status = 400, body = ApiError),
+        (status = 404, body = ApiError), (status = 409, body = ApiError)))]
+pub async fn post_pin_folder(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<PinFolderResult>, Fail> {
+    let folder = item(&admin, id).await?;
+    if folder.kind != ItemKind::Directory {
+        return Err(Fail::Bad("only folders can be pinned at once".to_owned()));
+    }
+    let cache = admin.live.cache();
+    let Some(disk) = cache.stats().disk else {
+        return Err(Fail::Conflict("the disk cache is not enabled".to_owned()));
+    };
+    let pin_gb = admin
+        .config
+        .read()
+        .await
+        .settings()
+        .performance
+        .effective()
+        .pin_cache_gb;
+    let db = admin.vfs.db();
+    // The cache counts what has landed so far; pins still prefetching count by their size.
+    let committed: u64 = db
+        .pinned_files()
+        .await?
+        .iter()
+        .map(|item| item.size.unwrap_or(0))
+        .sum();
+    let used = committed.max(disk.pinned_bytes);
+    let mut room = PinRoom {
+        budget: (pin_gb > 0).then(|| (u64::from(pin_gb) * 1000 * MB).saturating_sub(used)),
+        free: disk.free.map(|free| free.saturating_sub(RESERVE)),
+    };
+    let mut result = PinFolderResult {
+        pinned: 0,
+        pinned_bytes: 0,
+        already_pinned: 0,
+        skipped: Vec::new(),
+        skipped_total: 0,
+    };
+    let mut chosen = Vec::new();
+    for file in files_below(db, &folder).await? {
+        if file.pinned {
+            result.already_pinned += 1;
+            continue;
+        }
+        let size = file.size.unwrap_or(0);
+        match room.take(size) {
+            Ok(()) if db.set_pinned(file.id, true).await? => {
+                result.pinned += 1;
+                result.pinned_bytes += size;
+                chosen.push(file);
+            }
+            Ok(()) => {}
+            Err(reason) => {
+                result.skipped_total += 1;
+                if result.skipped.len() < SKIPPED_LISTED {
+                    result.skipped.push(PinSkipped {
+                        id: file.id.0,
+                        path: file.path.clone(),
+                        size,
+                        reason,
+                    });
+                }
+            }
+        }
+    }
+    if !chosen.is_empty() {
+        crate::pin::apply_pinned(db, cache).await;
+        crate::pin::spawn_prefetch_all(admin, chosen);
+    }
+    Ok(Json(result))
+}
+
 /// The NZB the file was imported from.
 #[utoipa::path(get, path = "/api/v1/files/{id}/nzb", tag = "files",
     params(("id" = Uuid, Path)),
@@ -983,3 +1143,82 @@ const PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
+
+#[cfg(test)]
+mod pin_folder_tests {
+    use infinidysk_core::{BlobId, ItemKind};
+    use infinidysk_db::{Db, Item};
+
+    use super::{PinRoom, PinSkip, files_below};
+
+    #[test]
+    fn the_room_counts_down_and_names_what_stands_in_the_way() {
+        let mut room = PinRoom {
+            budget: Some(10),
+            free: Some(100),
+        };
+        assert_eq!(room.take(6), Ok(()));
+        assert_eq!(room.take(5), Err(PinSkip::Budget), "4 are left");
+        assert_eq!(room.take(4), Ok(()), "a smaller file still fits");
+        assert_eq!(room.take(1), Err(PinSkip::Budget));
+
+        let mut room = PinRoom {
+            budget: None,
+            free: Some(8),
+        };
+        assert_eq!(room.take(9), Err(PinSkip::FreeSpace));
+        assert_eq!(room.take(8), Ok(()));
+        assert_eq!(room.take(1), Err(PinSkip::FreeSpace));
+
+        let mut room = PinRoom {
+            budget: None,
+            free: None,
+        };
+        assert_eq!(room.take(u64::MAX), Ok(()), "no limit means no limit");
+    }
+
+    #[tokio::test]
+    async fn a_folder_lists_the_files_below_it_in_path_order_and_nothing_else() {
+        let db = Db::connect("sqlite::memory:").await.expect("db");
+        let content = db.item_by_path("/content").await.unwrap().unwrap();
+        let music = Item::child(&content, "music", ItemKind::Directory).unwrap();
+        let album = Item::child(&music, "album", ItemKind::Directory).unwrap();
+        let other = Item::child(&content, "tv", ItemKind::Directory).unwrap();
+        let file = |parent: &Item, name: &str| {
+            let mut item = Item::child(parent, name, ItemKind::NzbFile).unwrap();
+            item.meta_blob = Some(BlobId::new());
+            item.size = Some(1);
+            item
+        };
+        let items = [
+            music.clone(),
+            album.clone(),
+            other.clone(),
+            file(&album, "b.flac"),
+            file(&music, "z.flac"),
+            file(&album, "a.flac"),
+            file(&other, "show.mkv"),
+        ];
+        let blobs: Vec<(BlobId, &[u8])> = items
+            .iter()
+            .filter_map(|i| i.meta_blob.map(|b| (b, &[0_u8][..])))
+            .collect();
+        db.insert(&items, &blobs).await.unwrap();
+
+        let paths: Vec<String> = files_below(&db, &music)
+            .await
+            .ok()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.path)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "/content/music/album/a.flac",
+                "/content/music/album/b.flac",
+                "/content/music/z.flac"
+            ]
+        );
+    }
+}

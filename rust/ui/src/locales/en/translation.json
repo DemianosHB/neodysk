@@ -365,6 +365,7 @@
     "action": {
       "details": "Details",
       "download": "Download",
+      "pin_folder": "Pin everything inside",
       "play": "Play",
       "recheck_health": "Re-check health",
       "remove": "Remove"
@@ -500,6 +501,12 @@
       "title": "Media"
     },
     "pin": {
+      "folder_done_one": "Pinned {{count, number}} file ({{size}}); prefetching into the disk cache",
+      "folder_done_other": "Pinned {{count, number}} files ({{size}}); prefetching into the disk cache",
+      "folder_more_one": " and {{count, number}} more",
+      "folder_more_other": " and {{count, number}} more",
+      "folder_skipped_one": "{{count, number}} file did not fit the pin budget or the free space and stays unpinned. Pinned {{pinned, number}} ({{size}}).",
+      "folder_skipped_other": "{{count, number}} files did not fit the pin budget or the free space and stay unpinned. Pinned {{pinned, number}} ({{size}}).",
       "pinned": "Pinned; prefetching into the disk cache",
       "unpinned": "Unpinned; its cached parts can be evicted again"
     },

@@ -102,6 +102,8 @@ type Actions = {
   play: (entry: Entry) => void;
   select: (entry: Entry) => void;
   check: (id: string) => void;
+  pin: (entry: Entry) => void;
+  pinFolder: (entry: Entry) => void;
   remove: (entry: Entry) => void;
 };
 
@@ -116,6 +118,21 @@ function EntryActions({ entry, actions }: { entry: Entry; actions: Actions }) {
         file && playable(entry.name) && { label: t("explorer.action.play"), icon: <Play />, onSelect: () => actions.play(entry) },
         !!id && entry.path !== "/content" && { label: t("explorer.action.details"), icon: <Info />, onSelect: () => actions.select(entry) },
         file && { label: t("explorer.action.download"), icon: <Download />, onSelect: () => void download(entry.path, entry.name) },
+        // Manual only, and only library items, like removing: the views under `/.ids` show the same items.
+        !!id &&
+          file &&
+          entry.path.startsWith("/content/") && {
+            label: entry.pinned ? t("explorer.details.unpin") : t("explorer.details.pin"),
+            icon: <Pin />,
+            onSelect: () => actions.pin(entry),
+          },
+        !!id &&
+          entry.kind === "directory" &&
+          entry.path.startsWith("/content/") && {
+            label: t("explorer.action.pin_folder"),
+            icon: <Pin />,
+            onSelect: () => actions.pinFolder(entry),
+          },
         !!id && file && { label: t("explorer.action.recheck_health"), icon: <Stethoscope />, onSelect: () => actions.check(id) },
         // Only library items; the same items under `/.ids` and the symlink folders are views of them.
         !!id &&
@@ -1061,6 +1078,50 @@ export function Explorer() {
     select: (e) => {
       remember();
       setSelected(e.item_id ?? undefined);
+    },
+    pin: (e) => {
+      const id = e.item_id;
+      if (!id) return;
+      const pinned = e.pinned;
+      const request = pinned
+        ? api.DELETE("/api/v1/files/{id}/pin", { params: { path: { id } } })
+        : api.POST("/api/v1/files/{id}/pin", { params: { path: { id } } });
+      void body(request)
+        .then(() => {
+          toast.success(pinned ? t("explorer.pin.unpinned") : t("explorer.pin.pinned"));
+          void client.invalidateQueries({ queryKey: ["files"] });
+          void client.invalidateQueries({ queryKey: ["file", id] });
+        })
+        .catch((error: Error) => toast.error(error.message));
+    },
+    pinFolder: (e) => {
+      const id = e.item_id;
+      if (!id) return;
+      void body(api.POST("/api/v1/files/{id}/pin-folder", { params: { path: { id } } }))
+        .then((result) => {
+          void client.invalidateQueries({ queryKey: ["files"] });
+          void client.invalidateQueries({ queryKey: ["file"] });
+          if (result.skipped_total === 0) {
+            toast.success(t("explorer.pin.folder_done", { count: result.pinned, size: bytes(result.pinned_bytes) }));
+            return;
+          }
+          // Never silent: name how many did not fit and why, and the first few.
+          const names = result.skipped.slice(0, 5).map((f) => f.path.split("/").pop());
+          const rest = result.skipped_total - names.length;
+          toast.warning(
+            t("explorer.pin.folder_skipped", {
+              count: result.skipped_total,
+              pinned: result.pinned,
+              size: bytes(result.pinned_bytes),
+            }),
+            {
+              description:
+                names.join(", ") + (rest > 0 ? t("explorer.pin.folder_more", { count: rest }) : ""),
+              duration: 15000,
+            },
+          );
+        })
+        .catch((error: Error) => toast.error(error.message));
     },
     check: (id) =>
       void body(api.POST("/api/v1/files/{id}/check", { params: { path: { id } } }))

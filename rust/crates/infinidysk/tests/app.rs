@@ -3830,3 +3830,111 @@ async fn the_health_summary_separates_library_counts_from_direct_play_reads() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn pinning_a_folder_fills_the_pin_budget_and_names_what_did_not_fit() {
+    let (addr, cancel, server, database_url) = start_with(
+        None,
+        [
+            (
+                "INFINIDYSK__PERFORMANCE__DISK_CACHE_ENABLED",
+                "true".to_owned(),
+            ),
+            ("INFINIDYSK__PERFORMANCE__PIN_CACHE_GB", "1".to_owned()),
+        ],
+    )
+    .await;
+    // The disk cache is on, so the server needs a moment: wait until the API answers (a
+    // request cut off by the start panics its task) before opening the database beside it.
+    let ready = admin_request("GET", "/api/v1/files?path=/", "");
+    for _ in 0..200 {
+        let reply = tokio::spawn({
+            let ready = ready.clone();
+            async move { send(addr, &ready).await }
+        })
+        .await;
+        if reply.is_ok_and(|(code, _)| code == "HTTP/1.1 200 OK") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let db = infinidysk_db::Db::connect(&database_url).await.unwrap();
+    let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
+    let music = Item::child(&content, "music", ItemKind::Directory).unwrap();
+    let album = Item::child(&music, "album", ItemKind::Directory).unwrap();
+    let file = |parent: &Item, name: &str, mb: u64| {
+        let mut item = Item::child(parent, name, ItemKind::NzbFile).unwrap();
+        item.meta_blob = Some(infinidysk_core::BlobId::new());
+        item.size = Some(mb * 1_000_000);
+        item
+    };
+    let items = [
+        music.clone(),
+        album.clone(),
+        file(&album, "a.flac", 600),
+        file(&album, "b.flac", 600),
+        file(&music, "c.flac", 300),
+    ];
+    let blobs: Vec<(infinidysk_core::BlobId, &[u8])> = items
+        .iter()
+        .filter_map(|i| i.meta_blob.map(|b| (b, &[0_u8][..])))
+        .collect();
+    db.insert(&items, &blobs).await.unwrap();
+    // Nothing pins by itself.
+    assert_eq!(db.pinned_files().await.unwrap().len(), 0);
+
+    let pin = |id: ItemId| admin_request("POST", &format!("/api/v1/files/{}/pin-folder", id.0), "");
+    // A file is not a folder.
+    assert_eq!(
+        status(addr, &pin(items[2].id)).await,
+        "HTTP/1.1 400 Bad Request"
+    );
+    let (code, body) = send(addr, &pin(music.id)).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let result: Value = serde_json::from_str(&body).unwrap();
+    // Path order: a.flac (600) fits, b.flac (600) does not, c.flac (300) still does.
+    assert_eq!(result["pinned"], 2, "{body}");
+    assert_eq!(result["pinned_bytes"], 900_000_000_u64, "{body}");
+    assert_eq!(result["skipped_total"], 1, "{body}");
+    assert_eq!(
+        result["skipped"][0]["path"], "/content/music/album/b.flac",
+        "{body}"
+    );
+    assert_eq!(result["skipped"][0]["reason"], "budget", "{body}");
+    let pinned: Vec<String> = db
+        .pinned_files()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.path)
+        .collect();
+    assert_eq!(pinned.len(), 2);
+    assert!(pinned.contains(&"/content/music/album/a.flac".to_owned()));
+    assert!(pinned.contains(&"/content/music/c.flac".to_owned()));
+
+    // Again: what is pinned stays, the one that did not fit is named again.
+    let (_, body) = send(addr, &pin(music.id)).await;
+    let result: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["pinned"], 0, "{body}");
+    assert_eq!(result["already_pinned"], 2, "{body}");
+    assert_eq!(result["skipped_total"], 1, "{body}");
+
+    // Unpinning one frees budget for the other.
+    let unpin = admin_request(
+        "DELETE",
+        &format!("/api/v1/files/{}/pin", items[2].id.0),
+        "",
+    );
+    assert_eq!(status(addr, &unpin).await, "HTTP/1.1 204 No Content");
+    let (_, body) = send(addr, &pin(music.id)).await;
+    let result: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(result["pinned"], 1, "{body}");
+    assert_eq!(
+        result["skipped_total"], 1,
+        "a (600) is back, b still does not fit"
+    );
+
+    db.close().await;
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}

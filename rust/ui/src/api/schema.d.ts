@@ -648,6 +648,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/files/{id}/pin-folder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pins every file below a folder, such as a category, in path order, until the pin
+         *     budget (`performance.pin_cache_gb`) or the volume's free-space floor is used up. Files
+         *     that did not fit are listed with the reason; nothing is skipped silently. The files are
+         *     prefetched one after the other in the background. Pinning stays a manual action: this
+         *     and `POST /files/{id}/pin` are the only paths that pin.
+         */
+        post: operations["post_pin_folder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/files/{id}/reads": {
         parameters: {
             query?: never;
@@ -3835,7 +3858,7 @@ export interface components {
              * @description Unix milliseconds.
              */
             expires_at: number;
-            /** @description `/view/…?token=…`, relative to the server. */
+            /** @description `/view/…?token=…`, relative to the server and below its URL base. */
             url: string;
         };
         /** @description A provider connection with work on it. */
@@ -4934,6 +4957,42 @@ export interface components {
             /** @description Every preset's values, to show what picking one changes. */
             presets: components["schemas"]["PresetView"][];
         };
+        /** @description What a bulk pin did. */
+        PinFolderResult: {
+            /**
+             * Format: int64
+             * @description Files below the folder that were pinned before.
+             */
+            already_pinned: number;
+            /**
+             * Format: int64
+             * @description Files pinned by this request; each is prefetched in the background, one after the other.
+             */
+            pinned: number;
+            /**
+             * Format: int64
+             * @description Their size.
+             */
+            pinned_bytes: number;
+            /** @description Files left unpinned, in path order; at most 200 are named, `skipped_total` counts all. */
+            skipped: components["schemas"]["PinSkipped"][];
+            /** Format: int64 */
+            skipped_total: number;
+        };
+        /**
+         * @description Why a bulk pin left a file unpinned.
+         * @enum {string}
+         */
+        PinSkip: "budget" | "free_space";
+        /** @description A file a bulk pin did not pin. */
+        PinSkipped: {
+            /** Format: uuid */
+            id: string;
+            path: string;
+            reason: components["schemas"]["PinSkip"];
+            /** Format: int64 */
+            size: number;
+        };
         /** @description v1 `play.*` — the play/failover path (Phase 3). */
         Play: {
             /**
@@ -5438,7 +5497,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2748b-cdbe-75cc-89fb-cacfe18a6899
+             * @default 01a27539-4aec-7220-926b-753e039a67b8
              */
             id: string;
             /**
@@ -6565,7 +6624,8 @@ export interface components {
              *         "::1/128",
              *         "fc00::/7",
              *         "fe80::/10"
-             *       ]
+             *       ],
+             *       "url_base": "/"
              *     }
              */
             network: components["schemas"]["Network"];
@@ -6960,7 +7020,7 @@ export interface components {
             key_file: string;
             /**
              * @description Extra host names and addresses the generated certificate covers, next to
-             *     `localhost`, the loopback addresses, this machine's name and the host of
+             *     `localhost`, the loopback addresses and the host of
              *     `network.public_url`. Ignored with `cert_file`.
              * @default []
              */
@@ -8943,6 +9003,51 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_pin_folder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PinFolderResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
