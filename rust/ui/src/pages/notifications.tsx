@@ -14,6 +14,7 @@ import {
 } from "../api/notifications";
 import { ago, stamp } from "../format";
 import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
+import { MediaServers } from "./media-servers";
 import { Empty, Failure, Loading, SettingsSection, Status } from "../ui";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,8 @@ const eventLabels: Record<NotificationEventKind, MessageKey> = {
   "watchtower.grab.failed": "notifications.event.watchtower_grab_failed",
   "queue.import.failed": "notifications.event.import_failed",
   "queue.forwarded": "notifications.event.queue_forwarded",
+  "queue.import.completed": "notifications.event.import_completed",
+  "media.scan.failed": "notifications.event.media_scan_failed",
   "provider.unreachable": "notifications.event.provider_unreachable",
   takedown: "notifications.event.takedown",
   "write.rejected": "notifications.event.write_rejected",
@@ -249,6 +252,8 @@ export function NotificationsPanel({ title, description }: { title: string; desc
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <MediaServers />
     </SettingsSection>
   );
 }

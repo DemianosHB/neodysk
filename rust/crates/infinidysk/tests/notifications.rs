@@ -61,7 +61,10 @@ async fn notifier(webhooks: Vec<Webhook>) -> Arc<Notifier> {
         .expect("store");
     let mut settings = Settings::default();
     settings.network.fetch_allow_private = true;
-    settings.notifications = Notifications { webhooks };
+    settings.notifications = Notifications {
+        webhooks,
+        ..Notifications::default()
+    };
     store.save(settings).await.expect("save settings");
     Arc::new(Notifier::new(Arc::new(RwLock::new(store)), db).expect("notifier"))
 }

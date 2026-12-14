@@ -26,6 +26,10 @@ Players on other machines that can open a network share can also browse the libr
 - Jellyfin and Emby read duration, codecs and audio languages of a `.strm` only when a playback session starts, not during a library scan. Turn on **Analyze each STRM import** (`imports.strm_probe`) so the Explorer and Kodi (through a `.nfo` written next to the STRM) have that information right away ([FAQ](FAQ)).
 - A media group that has to rename or delete the STRM files needs group write access: set `imports.umask` to `002`, or one exact mode in `imports.handoff_permissions`.
 
+## Library scans after an import
+
+The files appear behind the mount, so your media server does not see a new import by itself. Add the server under **Settings → Extras → Notifications → Media servers** (type, URL, token) and neodysk asks it to rescan when an import completes, at most once per server in 10 minutes. A failed scan is a warning and never fails the import. Details: [Notifications → Media server scans](Notifications#media-server-scans).
+
 ## Season packs
 
 A release that holds several episodes is handed off one episode at a time, as `<series>/Season NN/<series> SxxEyy`, in both modes — the layout Sonarr and the media servers expect. Turn it off with `imports.season_pack_split` ([Features](Features)).

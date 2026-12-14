@@ -203,6 +203,7 @@ pub fn analyze(settings: &Settings, probes: &Probes) -> Vec<Recommendation> {
     provider_connections(settings, &mut out);
     provider_health(settings, probes, &mut out);
     network_cap(settings, &mut out);
+    media_servers(settings, &mut out);
     recommended_toggles(settings, &mut out);
     numeric_thresholds(settings, &mut out);
     let current = serde_json::to_value(settings).expect("settings serialize");
@@ -622,6 +623,22 @@ fn network_cap(settings: &Settings, out: &mut Vec<Recommendation>) {
     );
 }
 
+/// A media server entry without a URL or token cannot be scanned, so the import never reaches
+/// it. The fix is the user's to make: there is nothing to apply.
+fn media_servers(settings: &Settings, out: &mut Vec<Recommendation>) {
+    let incomplete = settings
+        .notifications
+        .media_servers
+        .iter()
+        .any(|m| m.url.trim().is_empty() || m.token.0.is_empty());
+    if incomplete {
+        out.push(
+            Recommendation::new("media_servers.incomplete", Severity::Warning, Area::Other)
+                .section("notifications"),
+        );
+    }
+}
+
 /// Toggles that are off by default but recommended for typical installs.
 fn recommended_toggles(settings: &Settings, out: &mut Vec<Recommendation>) {
     if !settings.arr.remove_unimportable {
@@ -966,6 +983,29 @@ mod tests {
         assert!(!rec.satisfied);
         assert_eq!(rec.severity, Severity::Warning);
         assert_eq!(rec.params["dir"], json!("/nope"));
+    }
+
+    #[test]
+    fn a_media_server_without_url_or_token_is_a_warning_with_a_link() {
+        use crate::config::MediaServer;
+        let server = |url: &str, token: &str| MediaServer {
+            id: "m".to_owned(),
+            url: url.to_owned(),
+            token: crate::config::Secret(token.to_owned()),
+            ..MediaServer::default()
+        };
+        let mut s = complete();
+        assert!(!ids(&analyze(&s, &Probes::default())).contains(&"media_servers.incomplete"));
+        for (url, token) in [("", "t"), ("http://plex:32400", ""), ("  ", "t")] {
+            s.notifications.media_servers = vec![server(url, token)];
+            let recs = analyze(&s, &Probes::default());
+            let rec = find(&recs, "media_servers.incomplete");
+            assert_eq!(rec.severity, Severity::Warning);
+            assert_eq!(rec.section, Some("notifications"));
+            assert!(rec.changes.is_empty());
+        }
+        s.notifications.media_servers = vec![server("http://plex:32400", "t")];
+        assert!(!ids(&analyze(&s, &Probes::default())).contains(&"media_servers.incomplete"));
     }
 
     #[test]

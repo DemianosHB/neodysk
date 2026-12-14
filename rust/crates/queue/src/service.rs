@@ -281,6 +281,8 @@ const IMPORT_MS: usize = 4;
 /// release names or credentials.
 #[derive(Clone, Debug)]
 pub enum QueueEvent {
+    /// The job's files are stored and visible in the library (#568).
+    ImportCompleted { job: JobId },
     /// The job moved to failed history with `reason`.
     ImportFailed { job: JobId, reason: String },
     /// The job cannot be streamed and moved to the external SABnzbd (#571).
@@ -1161,6 +1163,7 @@ impl Queue {
         }
         if finished? {
             tracing::info!(job = %job.id, files = count, "import completed");
+            self.emit(QueueEvent::ImportCompleted { job: job.id });
             self.count(COMPLETED, 1);
             self.count(BYTES, history.total_bytes);
             self.count(IMPORT_MS, elapsed_ms(started));

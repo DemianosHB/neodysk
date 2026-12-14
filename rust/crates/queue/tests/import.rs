@@ -4578,6 +4578,38 @@ async fn an_unstreamable_nzb_of_an_opted_in_category_is_forwarded_not_failed() {
     ));
 }
 
+/// A stored import tells the notifier once, so media servers can rescan (#568); a failed
+/// one only reports the failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_completed_import_emits_import_completed_and_a_failed_one_does_not() {
+    let data = vec![7u8; 40 << 10];
+    let articles = post("o", "notes.bin", &data, 16 << 10);
+    let xml = nzb(&[("notes.bin", &articles, data.len(), 16 << 10)]);
+    let (_server, queue) = setup(articles).await;
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let events = Arc::clone(&events);
+        queue.set_events(Arc::new(move |event| events.lock().unwrap().push(event)));
+    }
+    let id = process(&queue, "tv", &xml).await;
+    assert!(matches!(
+        events.lock().unwrap().as_slice(),
+        [infinidysk_queue::QueueEvent::ImportCompleted { job }] if *job == id
+    ));
+
+    let (xml, _server, queue) = fixture_release(&[("p.7z", "7Zip.LZMA.7z")]).await;
+    let failed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let failed = Arc::clone(&failed);
+        queue.set_events(Arc::new(move |event| failed.lock().unwrap().push(event)));
+    }
+    process(&queue, "tv", &xml).await;
+    assert!(matches!(
+        failed.lock().unwrap().as_slice(),
+        [infinidysk_queue::QueueEvent::ImportFailed { .. }]
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_opt_in_an_unstreamable_nzb_fails_as_before() {
     let (xml, _server, queue) = fixture_release(&[("p.7z", "7Zip.LZMA.7z")]).await;

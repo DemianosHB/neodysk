@@ -1320,7 +1320,9 @@
     "event": {
       "health_failed": "Integritätsprüfung fehlgeschlagen",
       "health_repaired": "Datei repariert",
+      "import_completed": "Import abgeschlossen (jeder Import)",
       "import_failed": "Import fehlgeschlagen",
+      "media_scan_failed": "Scan des Medienservers fehlgeschlagen",
       "par2_failed": "PAR2-Reparatur fehlgeschlagen",
       "par2_succeeded": "PAR2-Reparatur erfolgreich",
       "provider_unreachable": "Anbieter nicht erreichbar",
@@ -2333,6 +2335,9 @@
         "strm_probe": {
           "off": "Analysiere jeden STRM-Import nach Abschluss einmal mit ffprobe und schreibe die .nfo des Medienservers daneben."
         }
+      },
+      "media_servers": {
+        "incomplete": "Bei einem Medienserver in den Benachrichtigungen fehlt die URL oder der Token, daher kann er nach einem Import nicht zum Scannen aufgefordert werden. Trage beides ein oder entferne ihn."
       },
       "network": {
         "max_connections": {
@@ -4149,5 +4154,46 @@
       "profiles": "Suchprofile öffnen"
     },
     "docs": "Dokumentation zu diesem Schritt öffnen"
+  },
+  "media_servers": {
+    "add": "Medienserver hinzufügen",
+    "column": {
+      "server": "Server",
+      "type": "Typ"
+    },
+    "delete": {
+      "confirm": "Entfernen",
+      "message": "Dieser Server wird nach Importen nicht mehr zum Scannen aufgefordert.",
+      "title": "Medienserver entfernen?"
+    },
+    "description": "Plex, Jellyfin und Emby bemerken Importe nicht von selbst, weil die Dateien hinter dem Mount liegen. Die hier eingetragenen Server werden nach einem Import zum Scannen aufgefordert, pro Server höchstens alle 10 Minuten.",
+    "dialog": {
+      "description": "Der Server wird zum Scannen aufgefordert, wenn ein Import abgeschlossen ist. Fehlgeschlagene Scans erscheinen als Warnung und lassen nie einen Import scheitern.",
+      "edit": "{{name}} bearbeiten"
+    },
+    "edit": "Bearbeiten",
+    "empty": {
+      "body": "Nach einem Import wird kein Server kontaktiert. Füge einen hinzu, damit deine Bibliothek aktuell bleibt.",
+      "title": "Keine Medienserver"
+    },
+    "error": {
+      "required": "URL und Token sind erforderlich."
+    },
+    "field": {
+      "name": "Name",
+      "token": "Token oder API-Schlüssel",
+      "token_hint": "Plex: dein X-Plex-Token. Jellyfin und Emby: ein API-Schlüssel aus dem Dashboard. Er wird maskiert gespeichert und nie protokolliert.",
+      "type": "Typ",
+      "url": "URL"
+    },
+    "test": "URL und Token prüfen",
+    "title": "Medienserver",
+    "toast": {
+      "removed": "Medienserver entfernt",
+      "saved": "Medienserver gespeichert",
+      "test_failed": "Prüfung fehlgeschlagen: {{error}}",
+      "test_ok": "Der Medienserver hat URL und Token akzeptiert"
+    },
+    "unnamed": "Unbenannter Server"
   }
 }

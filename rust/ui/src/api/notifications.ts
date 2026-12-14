@@ -10,6 +10,8 @@ export type NotificationEventKind =
   | "watchtower.grab.failed"
   | "queue.import.failed"
   | "queue.forwarded"
+  | "queue.import.completed"
+  | "media.scan.failed"
   | "provider.unreachable"
   | "takedown"
   | "write.rejected"
@@ -24,6 +26,8 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "watchtower.grab.failed",
   "queue.import.failed",
   "queue.forwarded",
+  "queue.import.completed",
+  "media.scan.failed",
   "provider.unreachable",
   "takedown",
   "write.rejected",
@@ -86,4 +90,9 @@ export function getNotifications(): Promise<NotificationsView> {
 
 export function testNotification(id: string): Promise<{ ok: boolean; error: string | null }> {
   return call("/api/v1/notifications/test", { method: "POST", body: JSON.stringify({ id }) });
+}
+
+/** Checks a saved media server's URL and token without starting a scan. */
+export function testMediaServer(id: string): Promise<{ ok: boolean; error: string | null }> {
+  return call("/api/v1/notifications/media-servers/test", { method: "POST", body: JSON.stringify({ id }) });
 }

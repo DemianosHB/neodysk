@@ -562,6 +562,36 @@ pub struct Settings {
 #[serde(default)]
 pub struct Notifications {
     pub webhooks: Vec<Webhook>,
+    /// Plex, Jellyfin and Emby servers asked to rescan their libraries after an import
+    /// (#568). Empty by default: no server is contacted.
+    pub media_servers: Vec<MediaServer>,
+}
+
+/// One media server that is told to rescan after an import completes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct MediaServer {
+    /// Stable id, generated when the server is added; used by the test action.
+    pub id: String,
+    /// Free-form label shown in the UI.
+    pub name: String,
+    /// `plex`, `jellyfin` or `emby`.
+    #[serde(rename = "type")]
+    pub kind: MediaServerKind,
+    /// Base URL of the server, like `http://plex:32400`.
+    pub url: String,
+    /// Plex token or Jellyfin/Emby API key. Never logged.
+    pub token: Secret,
+}
+
+/// Which media server software a [`MediaServer`] runs; it decides the scan request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaServerKind {
+    #[default]
+    Plex,
+    Jellyfin,
+    Emby,
 }
 
 /// One outbound notification endpoint and the events it is subscribed to.
@@ -577,7 +607,8 @@ pub struct Webhook {
     pub url: String,
     pub format: WebhookFormat,
     pub enabled: bool,
-    /// Events this webhook receives; empty means all events.
+    /// Events this webhook receives; empty means all events except the opt-in ones
+    /// ([`EventKind::in_default_set`]).
     pub events: Vec<EventKind>,
     /// Signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for `ntfy`
     /// it is sent as `Authorization: Bearer`. Never included in payloads or logs.
@@ -1967,6 +1998,9 @@ impl Settings {
                 *secret = secret.masked();
             }
         }
+        for m in &mut out.notifications.media_servers {
+            m.token = m.token.masked();
+        }
         out
     }
 
@@ -2082,6 +2116,16 @@ impl Settings {
             ) && let Some(current) = &c.secret
             {
                 secret.restore(current);
+            }
+        }
+        for m in &mut self.notifications.media_servers {
+            if let Some(c) = current
+                .notifications
+                .media_servers
+                .iter()
+                .find(|c| c.id == m.id)
+            {
+                m.token.restore(&c.token);
             }
         }
     }

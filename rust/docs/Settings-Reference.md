@@ -314,3 +314,4 @@ Forwards NZBs the streaming import cannot handle to another SABnzbd ([Everyday u
 | Key | Default | Environment variable | What it does | More |
 |---|---|---|---|---|
 | `notifications.webhooks` | Empty list | `INFINIDYSK__NOTIFICATIONS__WEBHOOKS` | The notification webhooks (JSON list as the env value). | [Configuration](Configuration) |
+| `notifications.media_servers` | Empty list | `INFINIDYSK__NOTIFICATIONS__MEDIA_SERVERS` | Plex, Jellyfin and Emby servers (`type`, `url`, `token`) asked to rescan after an import, at most once per server in 10 minutes. | [Notifications](Notifications#media-server-scans) |

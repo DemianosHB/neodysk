@@ -17,6 +17,7 @@ type Finding = Schemas["Recommendation"];
 const rules: Record<string, MessageKey> = {
   "arr.remove_unimportable.off": "recommendations.rules.arr.remove_unimportable.off",
   "imports.strm_probe.off": "recommendations.rules.imports.strm_probe.off",
+  "media_servers.incomplete": "recommendations.rules.media_servers.incomplete",
   "network.max_connections.high": "recommendations.rules.network.max_connections.high",
   "network.max_connections.unset": "recommendations.rules.network.max_connections.unset",
   "numeric.value_too_high": "recommendations.rules.numeric.value_too_high",
