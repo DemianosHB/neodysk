@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use futures_util::{StreamExt as _, stream};
 use infinidysk_archive::crypt::{Derived, Encryption, Kdf};
-use infinidysk_archive::{Format, rar, sevenzip, zip};
+use infinidysk_archive::{Format, nesting, rar, sevenzip, zip};
 use infinidysk_core::crypt::{BLOCK, Cipher, Crypt};
 use infinidysk_core::trace::{self, Causes, Probe, Trace};
 use infinidysk_core::{
@@ -795,6 +795,9 @@ async fn plan(
             3 => ArchiveType::Zip,
             _ => ArchiveType::Split,
         };
+        let chain = nesting::Chain::default()
+            .enter(&set_path(kind, &[], &name))
+            .map_err(|e| failed(e.to_string()))?;
         let set = job.open_set(archive, 0, &[])?;
         let found = match kind {
             0 => rar_set(job, vols, set, !name.is_empty()).await?,
@@ -808,7 +811,7 @@ async fn plan(
                 split_set(vols, origin)
             }
         };
-        outputs.extend(expand(job, found, 1).await?);
+        outputs.extend(expand(job, found, 1, &chain).await?);
     }
     at.archives = Some(started.elapsed());
     if outputs.is_empty()
@@ -2626,20 +2629,28 @@ fn split_set(vols: Vec<Volume>, origin: Origin) -> Vec<Output> {
     }]
 }
 
-/// Archive levels inside the posted archives that are opened; deeper ones stay files.
-const NESTED_DEPTH: usize = 3;
-
 type Outputs<'a> = Pin<Box<dyn Future<Output = Result<Vec<Output>, Error>> + Send + 'a>>;
 
 /// Archive sets keyed by kind, directory and set name, with numbered volumes and the
 /// format `detect` found in each RAR volume's first bytes.
 type Sets = BTreeMap<(u8, Vec<String>, String), Vec<(u32, Volume, Option<Format>)>>;
 
-/// Replaces stored RAR and 7z archives among `outputs`, found at nesting `level`, with
-/// their members, down to [`NESTED_DEPTH`].
-fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
+/// The chain entry of the archive set `name` in `dir`, of kind `kind`.
+fn set_path(kind: u8, dir: &[String], name: &str) -> String {
+    format!("{kind}:{}/{name}", dir.join("/"))
+}
+
+/// Replaces stored RAR and 7z archives among `outputs`, found at nesting `level` below
+/// the sets in `chain`, with their members, down to [`nesting::MAX_DEPTH`]. A set whose
+/// path is open in `chain` already is a cycle and fails the import.
+fn expand<'a>(
+    job: &'a Arc<Job>,
+    outputs: Vec<Output>,
+    level: usize,
+    chain: &'a nesting::Chain,
+) -> Outputs<'a> {
     Box::pin(async move {
-        if level > NESTED_DEPTH {
+        if chain.depth() >= nesting::MAX_DEPTH {
             job.opaque(&outputs);
             return Ok(outputs);
         }
@@ -2694,6 +2705,9 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
                 (0, _) => ArchiveType::Rar5,
                 _ => ArchiveType::SevenZip,
             };
+            let inner = chain
+                .enter(&set_path(kind, &dir, &name))
+                .map_err(|e| failed(e.to_string()))?;
             let set = job.open_set(archive, level, &dir)?;
             let mut found = match kind {
                 0 => rar_set(job, vols, set, !name.is_empty()).await?,
@@ -2702,7 +2716,7 @@ fn expand(job: &Arc<Job>, outputs: Vec<Output>, level: usize) -> Outputs<'_> {
             for o in &mut found {
                 o.path.splice(0..0, dir.iter().cloned());
             }
-            out.extend(expand(job, found, level + 1).await?);
+            out.extend(expand(job, found, level + 1, &inner).await?);
         }
         Ok(out)
     })
