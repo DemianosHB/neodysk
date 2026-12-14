@@ -2204,7 +2204,10 @@ async fn import_with_progress(
     let imports = &upgrade.settings.imports;
     let storage_root = match imports.strategy {
         ImportStrategy::Strm => imports.strm_dir.clone(),
-        ImportStrategy::Symlinks => format!("{}/completed-symlinks", upgrade.settings.mount.dir),
+        // `both` hands the Arr the symlink folder, as `symlinks` does.
+        ImportStrategy::Symlinks | ImportStrategy::Both => {
+            format!("{}/completed-symlinks", upgrade.settings.mount.dir)
+        }
     };
     let imported =
         infinidysk_import::apply_with_progress(config, db, &client, &storage_root, progress)

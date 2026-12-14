@@ -49,11 +49,14 @@ function useAction(run: () => Promise<View>, done?: string) {
   });
 }
 
+/** What library pointers look like: `both` hands the Arr symlinks, so a library never holds both. */
+type Form = "symlinks" | "strm";
+
 /** The form a conversion goes to. A missing target reads as symlinks. */
-const form = (s?: Strategy | null): Strategy => (s === "strm" ? "strm" : "symlinks");
+const form = (s?: Strategy | null): Form => (s === "strm" ? "strm" : "symlinks");
 
 /** What a preview asks for. Each kind has its own messages, because the form is not inserted into a sentence. */
-export type PreviewKind = Strategy | "new_key" | "public_url" | "mount_dir" | "saved";
+export type PreviewKind = Form | "new_key" | "public_url" | "mount_dir" | "saved";
 
 export function previewKind(req: PreviewRequest): PreviewKind {
   if (req.strategy) return form(req.strategy);
@@ -81,17 +84,17 @@ const previewActions: Record<PreviewKind, MessageKey> = {
   saved: "library.preview.action.saved",
 };
 
-const bannerTitles: Record<Strategy, MessageKey> = {
+const bannerTitles: Record<Form, MessageKey> = {
   symlinks: "library.banner.converting.symlinks",
   strm: "library.banner.converting.strm",
 };
 
-const panelConverting: Record<Strategy, MessageKey> = {
+const panelConverting: Record<Form, MessageKey> = {
   symlinks: "library.panel.converting.symlinks",
   strm: "library.panel.converting.strm",
 };
 
-const panelStopped: Record<Strategy, MessageKey> = {
+const panelStopped: Record<Form, MessageKey> = {
   symlinks: "library.panel.stopped.symlinks",
   strm: "library.panel.stopped.strm",
 };

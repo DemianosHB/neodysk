@@ -125,8 +125,8 @@ Forwards NZBs the streaming import cannot handle to another SABnzbd ([Everyday u
 
 | Key | Default | Environment variable | What it does | More |
 |---|---|---|---|---|
-| `imports.strategy` | `symlinks` | `INFINIDYSK__IMPORTS__STRATEGY` | `symlinks` (Plex and apps on the mount host) or `strm` (Emby, Jellyfin, Kodi without the mount; needs `network.public_url`). |  |
-| `imports.strm_dir` | `/data/completed-downloads` | `INFINIDYSK__IMPORTS__STRM_DIR` | STRM mode: where each job's STRM files are written for the Arrs to import. | [Connect Arr Apps](Connect-Arr-Apps) |
+| `imports.strategy` | `symlinks` | `INFINIDYSK__IMPORTS__STRATEGY` | `symlinks` (Plex and apps on the mount host), `strm` (Emby, Jellyfin, Kodi without the mount; needs `network.public_url`) or `both` (the Arr is handed the symlink folder in the mount and every job's STRM files are also written to `imports.strm_dir`; needs `network.public_url`; the Arr library stays symlinks, so switching between `symlinks` and `both` converts nothing). |  |
+| `imports.strm_dir` | `/data/completed-downloads` | `INFINIDYSK__IMPORTS__STRM_DIR` | STRM and `both` modes: where each job's STRM files are written for the Arrs to import. | [Connect Arr Apps](Connect-Arr-Apps) |
 | `imports.strm_key` | Empty | `INFINIDYSK__IMPORTS__STRM_KEY` | Signs STRM playback URLs, one key per item. |  |
 | `imports.strm_probe` | Off | `INFINIDYSK__IMPORTS__STRM_PROBE` | Analyze each STRM import with ffprobe once it completes, and write the media server's `.nfo` beside the STRM (`imports.strm_probe`). | [Features](Features) |
 | `imports.season_pack_split` | On | `INFINIDYSK__IMPORTS__SEASON_PACK_SPLIT` | Name each file of a season pack after its `SxxExx` tag, in Sonarr's `<series>/Season NN` folders (`imports.season_pack_split`). | [Features](Features) |

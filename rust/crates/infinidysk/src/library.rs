@@ -83,7 +83,7 @@ struct Form {
 impl Form {
     fn of(s: &Settings) -> Self {
         Self {
-            strategy: s.imports.strategy,
+            strategy: s.imports.strategy.library_form(),
             public_url: s.network.public_url.clone(),
             key_id: infinidysk_webdav::strm_key(&s.imports.strm_key.0, "library-form")[..16]
                 .to_owned(),
@@ -212,7 +212,7 @@ struct Target {
 impl Target {
     fn of(s: &Settings) -> Self {
         Self {
-            strategy: s.imports.strategy,
+            strategy: s.imports.strategy.library_form(),
             public_url: s.network.public_url.clone(),
             key: s.imports.strm_key.0.clone(),
             mount_dir: s.mount.dir.trim_end_matches('/').to_owned(),
@@ -2177,7 +2177,7 @@ impl Library {
             }
         }
         let mut p = Preview {
-            strategy: next.imports.strategy,
+            strategy: next.imports.strategy.library_form(),
             public_url: next.network.public_url.clone(),
             mount_dir: next.mount.dir.clone(),
             new_key: req.new_key,
@@ -2714,11 +2714,13 @@ fn plan(f: &Found, item: &Item, target: &Target, stems: &Stems) -> Result<Action
         .map_or_default(|n| n.to_string_lossy().into_owned());
     let dir = f.path.parent().unwrap_or_else(|| Path::new("/"));
     let (want, path) = match (target.strategy, &f.pointer) {
-        (ImportStrategy::Symlinks, Pointer::Link(_)) => (target.link(item.id), f.path.clone()),
+        (ImportStrategy::Symlinks | ImportStrategy::Both, Pointer::Link(_)) => {
+            (target.link(item.id), f.path.clone())
+        }
         (ImportStrategy::Strm, Pointer::Strm(_)) => {
             (target.strm(item.id, &item.name), f.path.clone())
         }
-        (ImportStrategy::Symlinks, Pointer::Strm(_)) => {
+        (ImportStrategy::Symlinks | ImportStrategy::Both, Pointer::Strm(_)) => {
             let base = name
                 .rsplit_once('.')
                 .filter(|(_, e)| e.eq_ignore_ascii_case("strm"))
@@ -3248,8 +3250,8 @@ async fn probe_folder(
 
 fn warnings(before: &Settings, after: &Settings) -> Vec<String> {
     let mut w = Vec::new();
-    let switch = before.imports.strategy != after.imports.strategy;
-    match after.imports.strategy {
+    let switch = before.imports.strategy.library_form() != after.imports.strategy.library_form();
+    match after.imports.strategy.library_form() {
         ImportStrategy::Strm if switch => {
             w.push("Plex cannot play STRM files.".to_owned());
         }
@@ -3265,7 +3267,7 @@ fn warnings(before: &Settings, after: &Settings) -> Vec<String> {
                 .to_owned(),
         );
     }
-    if after.imports.strategy == ImportStrategy::Strm
+    if after.imports.strategy.library_form() == ImportStrategy::Strm
         && after.arr_instances.iter().any(|a| {
             matches!(
                 a.profile,
@@ -3275,8 +3277,7 @@ fn warnings(before: &Settings, after: &Settings) -> Vec<String> {
     {
         w.push("Lidarr and Chaptarr libraries keep symlinks, which need the mount.".to_owned());
     }
-    if before.network.public_url != after.network.public_url
-        && after.imports.strategy == ImportStrategy::Strm
+    if before.network.public_url != after.network.public_url && after.imports.strategy.writes_strm()
     {
         w.push(format!(
             "STRM files media servers have not re-read keep using {}, which works only while it \
@@ -3387,7 +3388,10 @@ pub async fn post_library_confirm(
 
 /// The STRM directory `s` writes into, if it writes STRMs.
 fn strm_dir_of(s: &Settings) -> Option<&str> {
-    (s.imports.strategy == ImportStrategy::Strm).then_some(s.imports.strm_dir.as_str())
+    s.imports
+        .strategy
+        .writes_strm()
+        .then_some(s.imports.strm_dir.as_str())
 }
 
 /// `current` changed by `req`, unless the STRM directory to write is no longer `probed`.
