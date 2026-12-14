@@ -712,6 +712,97 @@ async fn healthz_answers_without_sign_in_and_the_probe_reads_it() {
 }
 
 #[tokio::test]
+async fn a_url_base_serves_every_route_below_it_and_nothing_beside_it() {
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [("INFINIDYSK__NETWORK__URL_BASE", "/neodysk/".to_owned())],
+    )
+    .await;
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+
+    // The SAB API keeps its path and query below the base; at the root it is gone.
+    let sab = "/api?mode=version&output=json";
+    assert_eq!(
+        status(addr, &get(&format!("/neodysk{sab}"))).await,
+        "HTTP/1.1 200 OK"
+    );
+    assert_eq!(status(addr, &get(sab)).await, "HTTP/1.1 404 Not Found");
+    assert_eq!(
+        status(addr, &get("/neodyskx/api?mode=version")).await,
+        "HTTP/1.1 404 Not Found"
+    );
+
+    // The UI answers below the base, client routes included; the root and the bare base
+    // send a browser there.
+    for page in ["/neodysk/", "/neodysk/queue"] {
+        let (code, body) = send(addr, &get(page)).await;
+        assert_eq!(code, "HTTP/1.1 200 OK", "{page}");
+        assert!(body.starts_with("<!doctype html>"), "{body}");
+    }
+    let (head, _) = exchange(addr, &get("/")).await;
+    assert!(head.starts_with("http/1.1 307"), "{head}");
+    assert!(head.contains("location: /neodysk/"), "{head}");
+    let (head, _) = exchange(addr, &get("/neodysk?x=1")).await;
+    assert!(head.starts_with("http/1.1 308"), "{head}");
+    assert!(head.contains("location: /neodysk/?x=1"), "{head}");
+
+    // The container health check stays on the root path.
+    // (200 or 503 depending on how healthy the fresh instance is; never the 404 of a stray path.)
+    let (head, body) = exchange(addr, &get("/healthz")).await;
+    assert!(
+        head.starts_with("http/1.1 200") || head.starts_with("http/1.1 503"),
+        "{head}"
+    );
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("\"checks\""), "{body}");
+
+    // WebDAV answers below the base and names its entries below it, so a client that
+    // resolves hrefs against the host finds them.
+    let propfind = "PROPFIND /neodysk/ HTTP/1.1\r\nHost: x\r\nDepth: 1\r\nConnection: close\r\n\
+                    Authorization: Basic YWRtaW46cHc=\r\n\r\n";
+    let (code, body) = send(addr, propfind).await;
+    assert_eq!(code, "HTTP/1.1 207 Multi-Status");
+    assert!(body.contains("<D:href>/neodysk/</D:href>"), "{body}");
+    assert!(body.contains("<D:href>/neodysk/content</D:href>"), "{body}");
+    assert!(!body.contains("<D:href>/content"), "{body}");
+
+    // The admin API answers below the base and reports it.
+    let (code, body) = send(addr, &admin_request("GET", "/neodysk/api/v1/settings", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let view: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(view["settings"]["network"]["url_base"], "/neodysk/");
+    // A link made below the base names the base.
+    let (code, body) = send(
+        addr,
+        &admin_request(
+            "POST",
+            "/neodysk/api/v1/links",
+            r#"{"path":"/content/a.mkv"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let link: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        link["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("/neodysk/view/content/a.mkv?token=")
+    );
+
+    // A base that breaks the rules is refused with the field it is about.
+    let mut settings = view["settings"].clone();
+    settings["network"]["url_base"] = "neodysk".into();
+    let put = admin_request("PUT", "/neodysk/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_ne!(code, "HTTP/1.1 200 OK", "{body}");
+    assert!(body.contains("network.url_base"), "{body}");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn session_diagnostics_endpoints_answer_behind_the_admin_key() {
     let (addr, cancel, server, _) = start().await;
 

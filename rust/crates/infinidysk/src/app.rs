@@ -1144,6 +1144,12 @@ pub async fn serve(
         .layer(axum::middleware::from_fn(ui::serve));
     // Before routing, so probe calls reach the SAB route.
     let app = axum::middleware::map_request(probe_path).layer(app);
+    // Outermost: a request below `network.url_base` moves onto the path the routes know.
+    let app = axum::middleware::from_fn_with_state(
+        crate::url_base::Base::new(&settings.network.url_base),
+        crate::url_base::strip,
+    )
+    .layer(app);
 
     if !fuse {
         unread

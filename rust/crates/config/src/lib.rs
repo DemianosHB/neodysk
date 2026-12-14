@@ -1087,6 +1087,11 @@ pub struct Network {
     /// URL Arrs and browsers use to reach this app, such as the reverse-proxy address;
     /// empty when not set.
     pub public_url: String,
+    /// The path every route is served under, for a reverse proxy that serves this app in
+    /// a subfolder (`/neodysk/`). Starts and ends with a slash; `/` serves from the root.
+    /// The UI, the REST API, `WebDAV`, the SAB API and the addon and play URLs all move
+    /// under it. A restart applies a change.
+    pub url_base: String,
     /// Cap on the total download speed from all providers together; `None` for no
     /// limit. Serving files to players is not limited.
     pub download_limit_mb_per_s: Option<u32>,
@@ -1108,6 +1113,21 @@ pub struct Network {
     pub fetch_allow_hosts: Vec<String>,
 }
 
+impl Network {
+    /// [`Self::url_base`] without its trailing slash: empty at the root, else `/neodysk`.
+    #[must_use]
+    pub fn base_path(&self) -> &str {
+        infinidysk_core::url::base_path(&self.url_base)
+    }
+
+    /// The address clients reach this app at, [`Self::public_url`] with the URL base below
+    /// it; empty when no public URL is set.
+    #[must_use]
+    pub fn public_address(&self) -> String {
+        infinidysk_core::url::with_base(&self.public_url, &self.url_base)
+    }
+}
+
 impl Default for Network {
     fn default() -> Self {
         Self {
@@ -1124,6 +1144,7 @@ impl Default for Network {
             .map(str::to_owned)
             .into(),
             public_url: String::new(),
+            url_base: "/".to_owned(),
             download_limit_mb_per_s: None,
             max_connections: None,
             fetch_allow_private: false,
@@ -2609,6 +2630,12 @@ impl Settings {
             ));
         }
         self.network.public_url = url.to_owned();
+        self.network.url_base = self.network.url_base.trim().to_owned();
+        if self.network.url_base.is_empty() {
+            "/".clone_into(&mut self.network.url_base);
+        }
+        infinidysk_core::url::check_base(&self.network.url_base)
+            .map_err(|rule| invalid("network.url_base", rule.to_owned()))?;
         self.tls.cert_file = self.tls.cert_file.trim().to_owned();
         self.tls.key_file = self.tls.key_file.trim().to_owned();
         if self.tls.cert_file.is_empty() != self.tls.key_file.is_empty() {
@@ -3441,5 +3468,35 @@ mod import_strategy_tests {
         let mut settings = Settings::default();
         settings.imports.strategy = ImportStrategy::Symlinks;
         assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn the_url_base_defaults_to_the_root_and_only_valid_ones_are_kept() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.network.url_base, "/");
+        assert_eq!(settings.network.base_path(), "");
+        let old: Network = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.url_base, "/");
+        for (typed, kept) in [("", "/"), ("  /neodysk/ ", "/neodysk/"), ("/a/b/", "/a/b/")] {
+            typed.clone_into(&mut settings.network.url_base);
+            settings.validate().unwrap();
+            assert_eq!(settings.network.url_base, kept);
+        }
+        assert_eq!(settings.network.base_path(), "/a/b");
+        for bad in ["neodysk", "/neodysk", "/a//b/", "/../", "/a b/"] {
+            bad.clone_into(&mut settings.network.url_base);
+            let error = settings.validate().unwrap_err().to_string();
+            assert!(error.contains("slash"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_public_address_adds_the_base_below_the_public_url() {
+        let mut network = Network::default();
+        assert_eq!(network.public_address(), "");
+        network.public_url = "https://h.example".to_owned();
+        assert_eq!(network.public_address(), "https://h.example");
+        network.url_base = "/neodysk/".to_owned();
+        assert_eq!(network.public_address(), "https://h.example/neodysk");
     }
 }

@@ -2908,7 +2908,11 @@
       "socks5_bypass_hint": "Comma-separated list. Can also be pinned with INFINIDYSK__PROXY__SOCKS5_BYPASS.",
       "socks5_bypass_tip": "Hosts that always connect directly: host names (also covering their subdomains), domain suffixes (.lan or *.lan), IP addresses, CIDR ranges, or * for everything.",
       "socks5_hint": "socks5://host:port (socks5h:// is accepted and normalized); empty disables the proxy. Can also be pinned with INFINIDYSK__PROXY__SOCKS5. Applies to new connections after saving.",
-      "socks5_tip": "All non-local outbound traffic — NNTP provider connections and HTTP (indexers, metadata resolvers, rclone RC) — is tunneled through this proxy, e.g. a Gluetun container on the same Docker network. DNS is resolved by the proxy and TLS stays end-to-end between client and server. Loopback addresses and single-label Docker service names always connect directly."
+      "socks5_tip": "All non-local outbound traffic — NNTP provider connections and HTTP (indexers, metadata resolvers, rclone RC) — is tunneled through this proxy, e.g. a Gluetun container on the same Docker network. DNS is resolved by the proxy and TLS stays end-to-end between client and server. Loopback addresses and single-label Docker service names always connect directly.",
+      "url_base": "URL base",
+      "url_base_about": "About URL base",
+      "url_base_hint": "Only for a reverse proxy that serves neodysk in a subfolder, such as /neodysk/. Starts and ends with a slash; / serves from the root. A restart applies a change.",
+      "url_base_tip": "Every address moves under this path: the web interface, the API, WebDAV, the SABnzbd API and the addon and play links. Point your Arrs and media servers at the host plus this path. A public URL may name the folder or leave it out."
     },
     "nntp_listener": {
       "enabled": "NNTP listener",

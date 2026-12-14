@@ -925,7 +925,7 @@ pub struct LinkRequest {
 
 #[derive(Serialize, ToSchema)]
 pub struct LinkView {
-    /// `/view/…?token=…`, relative to the server.
+    /// `/view/…?token=…`, relative to the server and below its URL base.
     url: String,
     /// Unix milliseconds.
     expires_at: i64,
@@ -942,15 +942,16 @@ pub async fn post_link(
     if path == "/" {
         return Err(Fail::Bad("path is required".to_owned()));
     }
-    let key = admin
-        .config
-        .read()
-        .await
-        .settings()
-        .auth
-        .session_key
-        .0
-        .clone();
+    let (key, base) = {
+        let config = admin.config.read().await;
+        let settings = config.settings();
+        let pair = (
+            settings.auth.session_key.0.clone(),
+            settings.network.base_path().to_owned(),
+        );
+        drop(config);
+        pair
+    };
     if key.is_empty() {
         return Err(Fail::Internal);
     }
@@ -971,7 +972,7 @@ pub async fn post_link(
         })
         .collect();
     Ok(Json(LinkView {
-        url: format!("/view{encoded}?token={token}"),
+        url: format!("{base}/view{encoded}?token={token}"),
         expires_at: i64::try_from(expires * 1000).unwrap_or(i64::MAX),
     }))
 }

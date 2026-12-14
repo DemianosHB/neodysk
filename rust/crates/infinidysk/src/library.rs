@@ -84,7 +84,7 @@ impl Form {
     fn of(s: &Settings) -> Self {
         Self {
             strategy: s.imports.strategy.library_form(),
-            public_url: s.network.public_url.clone(),
+            public_url: s.network.public_address(),
             key_id: infinidysk_webdav::strm_key(&s.imports.strm_key.0, "library-form")[..16]
                 .to_owned(),
             mount_dir: s.mount.dir.trim_end_matches('/').to_owned(),
@@ -213,7 +213,7 @@ impl Target {
     fn of(s: &Settings) -> Self {
         Self {
             strategy: s.imports.strategy.library_form(),
-            public_url: s.network.public_url.clone(),
+            public_url: s.network.public_address(),
             key: s.imports.strm_key.0.clone(),
             mount_dir: s.mount.dir.trim_end_matches('/').to_owned(),
         }

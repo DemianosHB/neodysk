@@ -1,4 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { withBase } from "../base";
 import {
   ArrowDownNarrowWide,
   ArrowUpNarrowWide,
@@ -786,7 +787,7 @@ function Details({
                     )}
                     {has_nzb && (
                       <Button variant="outline" size="sm" asChild>
-                        <a href={`/api/v1/files/${id}/nzb`} download>
+                        <a href={withBase(`/api/v1/files/${id}/nzb`)} download>
                           <FileArchive />
                           {t("explorer.details.export_nzb")}
                         </a>

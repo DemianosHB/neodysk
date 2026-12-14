@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { withBase } from "../base";
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Download, Square } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -285,7 +286,7 @@ export function Tracing() {
                     <TableCell className="hidden text-right tabular-nums lg:table-cell">{s.stalls > 0 ? nanos(s.longest_stall_ns) : "–"}</TableCell>
                     <TableCell className="text-right">
                       <IconButton label={t("traces.tracing.export")} asChild>
-                        <a href={`/api/v1/traces/${trace.id}/export`} download={`trace-${trace.id}.ndjson`}>
+                        <a href={withBase(`/api/v1/traces/${trace.id}/export`)} download={`trace-${trace.id}.ndjson`}>
                           <Download />
                         </a>
                       </IconButton>
@@ -417,13 +418,13 @@ export function TracePage() {
         tab={[read?.path.split("/").pop(), t("traces.page.trace"), t("traces.page.system")]}
       >
         <Button variant="outline" size="sm" asChild>
-          <a href={`/api/v1/traces/${id}`} download={`trace-${id}.jsonl`}>
+          <a href={withBase(`/api/v1/traces/${id}`)} download={`trace-${id}.jsonl`}>
             <Download />
             {t("traces.page.json_lines")}
           </a>
         </Button>
         <Button variant="outline" size="sm" asChild title={t("traces.page.export_hint")}>
-          <a href={`/api/v1/traces/${id}/export`} download={`trace-${id}.ndjson`}>
+          <a href={withBase(`/api/v1/traces/${id}/export`)} download={`trace-${id}.ndjson`}>
             <Download />
             {t("traces.page.export")}
           </a>

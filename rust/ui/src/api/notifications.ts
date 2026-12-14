@@ -1,6 +1,7 @@
 // Typed helpers for the notification webhook routes (`/api/v1/notifications*`).
 // They are new in the OpenAPI document; typed locally until the schema is regenerated.
 
+import { withBase } from "../base";
 export type NotificationEventKind =
   | "health.failed"
   | "health.repaired"
@@ -65,7 +66,7 @@ export type NotificationsView = {
 };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(withBase(path), {
     credentials: "same-origin",
     ...init,
     headers: { "content-type": "application/json", ...init?.headers },

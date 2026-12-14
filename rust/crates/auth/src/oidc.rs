@@ -454,7 +454,7 @@ fn redirect_uri(settings: &Settings, headers: &HeaderMap, peer: Option<IpAddr>) 
         return Some(oidc.redirect_uri.clone());
     }
     if !settings.network.public_url.is_empty() {
-        return Some(format!("{}{CALLBACK}", settings.network.public_url));
+        return Some(format!("{}{CALLBACK}", settings.network.public_address()));
     }
     let trusted = peer.is_some_and(|ip| {
         let ip = ip.to_canonical();
@@ -488,7 +488,10 @@ fn redirect_uri(settings: &Settings, headers: &HeaderMap, peer: Option<IpAddr>) 
     {
         return None;
     }
-    Some(format!("{scheme}://{host}{CALLBACK}"))
+    Some(format!(
+        "{scheme}://{host}{}{CALLBACK}",
+        settings.network.base_path()
+    ))
 }
 
 /// This login on the redirect URI's host, when the browser came in through another one:
@@ -556,9 +559,9 @@ fn flow_mac(key: &str, expiry: &str, body: &str) -> Hmac<Sha256> {
     mac
 }
 
-fn flow_cookie(secure: bool, value: &str, max_age: u64) -> String {
+fn flow_cookie(secure: bool, path: &str, value: &str, max_age: u64) -> String {
     // Lax: the provider's redirect back is a cross-site top-level GET.
-    crate::cookie_header(secure, FLOW_COOKIE, value, max_age, "Lax")
+    crate::cookie_header(secure, path, FLOW_COOKIE, value, max_age, "Lax")
 }
 
 /// A redirect that is never cached, with `cookies` set.
@@ -582,8 +585,9 @@ pub async fn login(
     extensions: Extensions,
 ) -> Response {
     let settings = auth.settings().await;
+    let home = crate::cookie_path(&settings);
     if !settings.auth.oidc.enabled() {
-        return found("/?sso=off", []);
+        return found(&format!("{home}?sso=off"), []);
     }
     let secure = crate::secure_cookie(&settings, &headers, &extensions);
     let peer = extensions
@@ -603,10 +607,10 @@ pub async fn login(
         auth.sso.start(&settings, redirect).await
     };
     match started.await {
-        Ok((url, flow)) => found(&url, [flow_cookie(secure, &flow, FLOW_SECS)]),
+        Ok((url, flow)) => found(&url, [flow_cookie(secure, &home, &flow, FLOW_SECS)]),
         Err(error) => {
             tracing::warn!(reason = %error, "SSO sign-in could not start");
-            found("/?sso=failed", [])
+            found(&format!("{home}?sso=failed"), [])
         }
     }
 }
@@ -629,7 +633,8 @@ pub async fn callback(
 ) -> Response {
     let settings = auth.settings().await;
     let secure = crate::secure_cookie(&settings, &headers, &extensions);
-    let clear = flow_cookie(secure, "", 0);
+    let home = crate::cookie_path(&settings);
+    let clear = flow_cookie(secure, &home, "", 0);
     let checked = match query {
         Ok(Query(answer)) => check(&auth, &settings, &headers, answer).await,
         Err(_) => Err(SsoError::BadCallback),
@@ -637,12 +642,12 @@ pub async fn callback(
     match checked {
         Ok((user, role, proven)) => {
             tracing::info!(role = ?role, "signed in with SSO");
-            let session = crate::sso_session(secure, &settings.auth, &user, role, &proven);
-            found("/", [clear, session])
+            let session = crate::sso_session(secure, &home, &settings.auth, &user, role, &proven);
+            found(&home, [clear, session])
         }
         Err(error) => {
             tracing::warn!(reason = %error, "SSO sign-in failed");
-            found("/?sso=failed", [clear])
+            found(&format!("{home}?sso=failed"), [clear])
         }
     }
 }
@@ -781,6 +786,30 @@ mod tests {
         let mut slash = HeaderMap::new();
         slash.insert(header::HOST, "a/b".parse().expect("valid"));
         assert_eq!(redirect_uri(&settings, &slash, untrusted), None);
+    }
+
+    #[test]
+    fn the_redirect_uri_sits_below_the_url_base() {
+        let mut settings = Settings::default();
+        settings.network.url_base = "/neodysk/".to_owned();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "dysk.lan:3000".parse().expect("valid"));
+        let untrusted = Some("203.0.113.9".parse().expect("valid"));
+        assert_eq!(
+            redirect_uri(&settings, &headers, untrusted).as_deref(),
+            Some("http://dysk.lan:3000/neodysk/auth/oidc/callback")
+        );
+        // A public URL names the folder or leaves it out; the base is there once.
+        for public in [
+            "https://dysk.example.com",
+            "https://dysk.example.com/neodysk",
+        ] {
+            public.clone_into(&mut settings.network.public_url);
+            assert_eq!(
+                redirect_uri(&settings, &headers, untrusted).as_deref(),
+                Some("https://dysk.example.com/neodysk/auth/oidc/callback")
+            );
+        }
     }
 
     #[test]

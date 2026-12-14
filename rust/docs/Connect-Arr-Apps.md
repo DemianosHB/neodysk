@@ -45,7 +45,7 @@ The Queue page lists these downloads like any other entry that needs you, with a
 
 ### Behind a reverse proxy
 
-If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Settings → System → Network / public address), so webhooks and play URLs are built with the address the Arrs can reach.
+If your Arrs reach neodysk through a reverse proxy, set neodysk's public URL (Settings → System → Network / public address), so webhooks and play URLs are built with the address the Arrs can reach. When neodysk sits below a subfolder (`network.url_base`, for example `/neodysk/`), set the Arr download client's **URL Base** to that path (`/neodysk/sabnzbd` for the SABnzbd client) and leave the public URL without it; see [Remote access](Remote-Access).
 
 ## Special cases
 

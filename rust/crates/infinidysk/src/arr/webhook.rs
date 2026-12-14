@@ -133,14 +133,7 @@ impl Discovery {
         if bases.is_empty() {
             return Ok(None);
         }
-        let public = self
-            .config
-            .read()
-            .await
-            .settings()
-            .network
-            .public_url
-            .clone();
+        let public = self.config.read().await.settings().network.public_address();
         let base = match (public.is_empty(), bases.len()) {
             (false, _) => public,
             (true, 1) => bases.into_iter().next().unwrap_or_default(),

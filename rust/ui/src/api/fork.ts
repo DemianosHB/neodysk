@@ -2,6 +2,8 @@
 // prowlarr). These routes are API-key/session gated like v1's `BaseApiController` and
 // are not part of the generated OpenAPI document, so they are called with plain fetch.
 
+import { withBase } from "../base";
+
 export class ForkError extends Error {
   constructor(
     readonly status: number,
@@ -13,7 +15,7 @@ export class ForkError extends Error {
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(withBase(path), {
     credentials: "same-origin",
     ...init,
     headers: { ...(typeof init?.body === "string" ? { "content-type": "application/json" } : {}), ...init?.headers },

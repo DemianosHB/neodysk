@@ -23,6 +23,30 @@ Put neodysk behind a reverse proxy that provides HTTPS (Caddy, Nginx Proxy Manag
 
 Logins set `Secure` cookies, so HTTPS is required for login to work reliably behind a proxy.
 
+### Serving neodysk below a subfolder
+
+To reach neodysk at `https://example.org/neodysk/` instead of its own host name, set the **URL base** (Settings → System → Network, `network.url_base`, env `INFINIDYSK__NETWORK__URL_BASE`) to `/neodysk/` and restart. The value must start and end with a slash and contain no `//`, `.` or `..` segments; the default `/` changes nothing.
+
+neodysk then answers **only** below the base — UI, REST API, WebDAV, the SABnzbd API (`/neodysk/sabnzbd/api`), addon and play URLs. `/` redirects to the base, the bare `/neodysk` redirects to `/neodysk/`, anything else is a 404, and `/healthz` stays at the root for container health checks. Paths below the base are byte-for-byte the ones neodysk serves at the root. The session cookie is scoped to the base, so other apps on the same domain never see it.
+
+The proxy must pass the prefix **through**, not strip it. NGINX or SWAG:
+
+```nginx
+location /neodysk/ {
+    proxy_pass http://<neodysk-host>:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+}
+```
+
+A proxy that strips the prefix instead (`proxy_pass http://<host>:3000/;`) should leave `url_base` at `/` and send `X-Forwarded-Prefix: /neodysk`; neodysk adds that prefix to the play, search and addon URLs it hands out.
+
+Set the **public URL** to the address *without* the base (`https://example.org`); neodysk appends the base itself to STRM URLs, the OIDC redirect URI (`https://example.org/neodysk/api/v1/auth/oidc/callback`) and Arr webhooks. Point Arr download clients at host `example.org`, **URL Base** `/neodysk` (SABnzbd client: URL Base `/neodysk/sabnzbd`).
+
+Limits: the temporary upgrade and database-cutover screens answer at the root only; STRM files already written keep their old address after a base change (rewrite the library to refresh them); and a change applies after a restart.
+
 ## What NOT to do
 
 - Do not forward port `3000` directly to the internet with plain HTTP.

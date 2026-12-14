@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { entryName, withBase } from "./base";
 import { Component, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
@@ -77,7 +78,7 @@ function useLiveUpdates() {
     let retry: number | undefined;
     const refresh = liveRefresh(client);
     const connect = () => {
-      source = new EventSource("/api/v1/events");
+      source = new EventSource(withBase("/api/v1/events"));
       for (const name of ["queue", "history", "health", "resync"]) {
         source.addEventListener(name, () => refresh.change(name));
       }
@@ -104,7 +105,7 @@ function useLiveUpdates() {
 }
 
 /** The fingerprinted entry script this tab loaded; it changes with every UI build. */
-const running = document.querySelector('script[type="module"][src^="/assets/index-"][src$=".js"]')?.getAttribute("src") ?? null;
+const running = entryName(document.querySelector('script[type="module"][src*="assets/index-"][src$=".js"]')?.getAttribute("src") ?? "") || null;
 
 /** The build this tab last reloaded to reach, so a reload that lands on the old page again is not repeated. */
 const RELOADED_FOR = "infinidysk.reloaded-for";
@@ -119,7 +120,7 @@ function useNewBuild() {
     refetchInterval: 5 * 60_000,
     refetchOnWindowFocus: true,
   }).data?.ui_entry;
-  if (served == null || running == null || served === running) {
+  if (served == null || running == null || entryName(served) === running) {
     if (served != null) sessionStorage.removeItem(RELOADED_FOR);
     return { stale: false, stuck: false };
   }
@@ -164,7 +165,7 @@ export function NewBuild() {
 function Brand() {
   return (
     <div className="flex items-center gap-2 font-medium">
-      <img src="/logo.svg" alt="" className="size-6" />
+      <img src={withBase("/logo.svg")} alt="" className="size-6" />
       <Wordmark />
     </div>
   );

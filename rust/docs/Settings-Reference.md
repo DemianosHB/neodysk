@@ -151,6 +151,7 @@ Forwards NZBs the streaming import cannot handle to another SABnzbd ([Everyday u
 | Key | Default | Environment variable | What it does | More |
 |---|---|---|---|---|
 | `network.trusted_proxies` | List (see UI) | `INFINIDYSK__NETWORK__TRUSTED_PROXIES` | Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For` names the client; every local range by default. |  |
+| `network.url_base` | `/` | `INFINIDYSK__NETWORK__URL_BASE` | Path prefix for every route when neodysk is reached below a subfolder of a reverse proxy, such as `/neodysk/`. Starts and ends with `/`, no `//`, `.` or `..`. Applies after a restart. | [Remote access](Remote-Access) |
 | `network.public_url` | Empty | `INFINIDYSK__NETWORK__PUBLIC_URL` | URL Arrs and browsers use to reach this app, such as the reverse-proxy address; empty when not set. | [Stremio Addons](Stremio-Addons) |
 | `network.download_limit_mb_per_s` | Unset | `INFINIDYSK__NETWORK__DOWNLOAD_LIMIT_MB_PER_S` | Cap on the total download speed from all providers together; `None` for no limit. Serving files to players is not limited. | [Configuration](Configuration) |
 | `network.max_connections` | Unset | `INFINIDYSK__NETWORK__MAX_CONNECTIONS` | Cap on the total provider connections across all providers together; `None` for no global cap. Each provider's own `max_connections` still applies on top. | [Configuration](Configuration) |

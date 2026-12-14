@@ -416,7 +416,9 @@ impl Auth {
         extensions: &Extensions,
         account: &Account,
     ) -> [(header::HeaderName, String); 1] {
-        let secure = secure_cookie(&self.settings().await, headers, extensions);
+        let settings = self.settings().await;
+        let secure = secure_cookie(&settings, headers, extensions);
+        let path = cookie_path(&settings);
         let expiry = (now() + SESSION_SECS).to_string();
         let user = URL_SAFE_NO_PAD.encode(&account.username);
         let mac = sign(&self.session_key().await, &expiry, account).finalize();
@@ -424,7 +426,7 @@ impl Auth {
             "{expiry}.{user}.{}",
             URL_SAFE_NO_PAD.encode(mac.into_bytes())
         );
-        set_cookie(secure, &token, SESSION_SECS)
+        set_cookie(secure, &path, &token, SESSION_SECS)
     }
 
     async fn hash(&self, password: String) -> Result<String, Fail> {
@@ -497,7 +499,7 @@ pub async fn require_page(State(auth): State<Arc<Auth>>, request: Request, next:
     {
         next.run(request).await
     } else {
-        Redirect::to("/").into_response()
+        Redirect::to(&cookie_path(&auth.settings().await)).into_response()
     }
 }
 
@@ -773,8 +775,12 @@ pub async fn logout(
     headers: HeaderMap,
     extensions: Extensions,
 ) -> impl IntoResponse {
-    let secure = secure_cookie(&auth.settings().await, &headers, &extensions);
-    (StatusCode::NO_CONTENT, set_cookie(secure, "", 0))
+    let settings = auth.settings().await;
+    let secure = secure_cookie(&settings, &headers, &extensions);
+    (
+        StatusCode::NO_CONTENT,
+        set_cookie(secure, &cookie_path(&settings), "", 0),
+    )
 }
 
 /// Changes the admin password (and optionally username); other password sessions end.
@@ -1014,6 +1020,7 @@ pub fn sso_settings(key: &str, settings: &Settings) -> String {
 /// settings fingerprint `proven`.
 pub fn sso_session(
     secure: bool,
+    path: &str,
     auth: &config::Auth,
     user: &str,
     role: Role,
@@ -1041,7 +1048,7 @@ pub fn sso_session(
         "{SSO}{expiry}.{user}.{role_str}.{proven}.{}",
         URL_SAFE_NO_PAD.encode(mac)
     );
-    cookie_header(secure, COOKIE, &token, SESSION_SECS, "Strict")
+    cookie_header(secure, path, COOKIE, &token, SESSION_SECS, "Strict")
 }
 
 pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -1053,23 +1060,38 @@ pub fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .find_map(|c| c.trim().strip_prefix(name)?.strip_prefix('='))
 }
 
-fn set_cookie(secure: bool, value: &str, max_age: u64) -> [(header::HeaderName, String); 1] {
+fn set_cookie(
+    secure: bool,
+    path: &str,
+    value: &str,
+    max_age: u64,
+) -> [(header::HeaderName, String); 1] {
     [(
         header::SET_COOKIE,
-        cookie_header(secure, COOKIE, value, max_age, "Strict"),
+        cookie_header(secure, path, COOKIE, value, max_age, "Strict"),
     )]
+}
+
+/// The `Path` of this app's cookies: the URL base, so another app on the same domain never
+/// receives the session cookie; `/` at the root.
+#[must_use]
+pub fn cookie_path(settings: &Settings) -> String {
+    format!("{}/", settings.network.base_path())
 }
 
 /// A `Set-Cookie` value; `Secure` when the app is reached over HTTPS (see [`secure_cookie`]).
 pub fn cookie_header(
     secure: bool,
+    path: &str,
     name: &str,
     value: &str,
     max_age: u64,
     same_site: &str,
 ) -> String {
     let secure = if secure { "; Secure" } else { "" };
-    format!("{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite={same_site}{secure}")
+    format!(
+        "{name}={value}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite={same_site}{secure}"
+    )
 }
 
 /// The configured reverse proxies, parsed.
@@ -1188,7 +1210,17 @@ mod tests {
 
     #[test]
     fn cookie_header_marks_secure_only_when_asked() {
-        assert!(cookie_header(true, "c", "v", 1, "Strict").contains("; Secure"));
-        assert!(!cookie_header(false, "c", "v", 1, "Strict").contains("Secure"));
+        assert!(cookie_header(true, "/", "c", "v", 1, "Strict").contains("; Secure"));
+        assert!(!cookie_header(false, "/", "c", "v", 1, "Strict").contains("Secure"));
+    }
+
+    #[test]
+    fn cookies_are_scoped_to_the_url_base() {
+        let mut settings = Settings::default();
+        assert_eq!(cookie_path(&settings), "/");
+        settings.network.url_base = "/neodysk/".to_owned();
+        let path = cookie_path(&settings);
+        assert_eq!(path, "/neodysk/");
+        assert!(cookie_header(false, &path, "c", "v", 1, "Strict").contains("; Path=/neodysk/;"));
     }
 }

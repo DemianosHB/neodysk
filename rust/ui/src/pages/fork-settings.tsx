@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { appOrigin } from "../base";
 import { Copy, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
@@ -542,7 +543,7 @@ export function ProfilesPanel({ title, description }: { title: string; descripti
                       variant="ghost"
                       size="sm"
                       aria-label={t("settings.profiles.copy_manifest", { name: p.name })}
-                      onClick={() => void copyText(location.origin + "/adapters/addon/" + p.token + "/manifest.json")}
+                      onClick={() => void copyText(appOrigin() + "/adapters/addon/" + p.token + "/manifest.json")}
                     >
                       <Copy /> {t("settings.profiles.manifest")}
                     </Button>

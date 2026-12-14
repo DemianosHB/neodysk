@@ -680,7 +680,13 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
             (HeaderName::from_static("ms-author-via"), "DAV"),
         ],)
             .into_response()),
-        "PROPFIND" => propfind(&dav, &path, request.headers()).await,
+        "PROPFIND" => {
+            let base = request
+                .extensions()
+                .get::<infinidysk_core::url::UrlBase>()
+                .map_or("", |b| b.0.as_str());
+            propfind(&dav, &path, base, request.headers()).await
+        }
         "GET" | "HEAD" => {
             let head = method == Method::HEAD;
             let headers = request.headers();
@@ -926,6 +932,7 @@ fn display_name(node: &Node) -> String {
 async fn propfind(
     dav: &WebDav,
     path: &str,
+    base: &str,
     headers: &HeaderMap,
 ) -> Result<Response, infinidysk_vfs::Error> {
     let vfs = &dav.vfs;
@@ -962,7 +969,8 @@ async fn propfind(
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">",
     );
-    let href = encode(path);
+    // Clients resolve hrefs against the host, so they carry the URL base the app is below.
+    let href = format!("{base}{}", encode(path));
     response(&mut xml, &href, &node);
     if children {
         let mut pending = vec![(href, node)];
