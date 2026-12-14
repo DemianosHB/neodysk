@@ -186,7 +186,7 @@ impl Db {
     /// `false` when the job is gone or already forwarded.
     pub async fn start_forward(&self, job: JobId, reason: &str, now: i64) -> Result<bool, Error> {
         let started = on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let inserted = sqlx::query(
                 "INSERT INTO sab_forwards (job_id, created_at, reason, state) \
                  SELECT id, $2, $3, 0 FROM queue WHERE id = $1 \
@@ -252,7 +252,7 @@ impl Db {
         now: i64,
     ) -> Result<bool, Error> {
         let stored = on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let stored = sqlx::query(
                 "UPDATE sab_forwards SET state = 1, external_id = $2, external_status = NULL, \
                  progress_permille = NULL, attempts = 0, next_attempt_at = NULL, last_error = NULL \
@@ -370,7 +370,7 @@ impl Db {
         now: i64,
     ) -> Result<(), Error> {
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             owe_delete!(tx, external_id, target, del_files, now);
             tx.commit().await?;
         });
