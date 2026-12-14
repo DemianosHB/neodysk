@@ -73,8 +73,8 @@ impl Backend for PoolBackend {
 
     async fn valid(&self, principal: &Principal) -> bool {
         let id = Uuid::from_u128(principal.id);
-        match self.db.nntp_tokens().await {
-            Ok(tokens) => tokens.iter().any(|t| t.id == id && t.usable()),
+        match self.db.nntp_token(id).await {
+            Ok(token) => token.is_some_and(|t| t.usable()),
             Err(error) => {
                 // A token that cannot be checked is not trusted: revocation must hold.
                 warn!(reason = %error, "NNTP token check failed");
@@ -120,6 +120,7 @@ pub async fn start(
             None
         }
     };
+    let no_certificate = config.is_none();
     let server = Server::new(
         PoolBackend::new(db, client),
         config,
@@ -132,6 +133,13 @@ pub async fn start(
     let mut tasks = Vec::new();
     for (port, implicit) in [(nntp.port, false), (nntp.tls_port, true)] {
         if port == 0 {
+            continue;
+        }
+        if implicit && no_certificate {
+            warn!(
+                port,
+                "NNTP listener: no certificate, the implicit TLS port is not opened"
+            );
             continue;
         }
         let addr = SocketAddr::new(http.ip(), port);
