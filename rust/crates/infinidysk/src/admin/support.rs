@@ -843,6 +843,12 @@ mod tests {
             secret: Some(seed()),
             ..Webhook::default()
         });
+        s.notifications
+            .media_servers
+            .push(crate::config::MediaServer {
+                token: seed(),
+                ..crate::config::MediaServer::default()
+            });
         (
             s,
             (1..=next)
