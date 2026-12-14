@@ -73,9 +73,26 @@ pub async fn apply_pinned(db: &Db, cache: &Cache) {
 /// cache's checked path, as a background workload so the bandwidth limit throttles it
 /// before active reads. Segment failures are logged; the pin keeps whatever landed.
 pub fn spawn_prefetch(admin: Arc<Admin>, item: Item) {
+    spawn_prefetch_all(admin, vec![item]);
+}
+
+/// Prefetches the files one after the other in one background task, so a bulk pin of a
+/// whole folder never reads more than one file at a time.
+pub fn spawn_prefetch_all(admin: Arc<Admin>, items: Vec<Item>) {
     tokio::spawn(async move {
+        for item in items {
+            if admin.cancel.is_cancelled() {
+                return;
+            }
+            prefetch(&admin, &item).await;
+        }
+    });
+}
+
+async fn prefetch(admin: &Admin, item: &Item) {
+    {
         let db = admin.vfs.db().clone();
-        let articles = match articles_of(&db, &item).await {
+        let articles = match articles_of(&db, item).await {
             Ok(articles) => articles,
             Err(reason) => {
                 tracing::warn!(
@@ -134,7 +151,7 @@ pub fn spawn_prefetch(admin: Arc<Admin>, item: Item) {
                 "pin prefetch finished with segment failures"
             );
         }
-    });
+    }
 }
 
 #[cfg(test)]

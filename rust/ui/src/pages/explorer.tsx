@@ -14,6 +14,7 @@ import {
   Link2,
   Loader2,
   Pin,
+  PinOff,
   Play,
   RefreshCw,
   ScanSearch,
@@ -62,6 +63,7 @@ import {
   ReleaseName,
   RowActions,
   Status,
+  ConfirmDialog,
 } from "../ui";
 import { copyStreamLink, download, playable, Player } from "./player";
 import { Par2Actions } from "../par2";
@@ -102,6 +104,9 @@ type Actions = {
   play: (entry: Entry) => void;
   select: (entry: Entry) => void;
   check: (id: string) => void;
+  pin: (entry: Entry) => void;
+  pinFolder: (entry: Entry) => void;
+  unpinFolder: (entry: Entry) => void;
   remove: (entry: Entry) => void;
 };
 
@@ -116,6 +121,28 @@ function EntryActions({ entry, actions }: { entry: Entry; actions: Actions }) {
         file && playable(entry.name) && { label: t("explorer.action.play"), icon: <Play />, onSelect: () => actions.play(entry) },
         !!id && entry.path !== "/content" && { label: t("explorer.action.details"), icon: <Info />, onSelect: () => actions.select(entry) },
         file && { label: t("explorer.action.download"), icon: <Download />, onSelect: () => void download(entry.path, entry.name) },
+        // Manual only, and only library items, like removing: the views under `/.ids` show the same items.
+        !!id &&
+          file &&
+          entry.path.startsWith("/content/") && {
+            label: entry.pinned ? t("explorer.details.unpin") : t("explorer.details.pin"),
+            icon: <Pin />,
+            onSelect: () => actions.pin(entry),
+          },
+        !!id &&
+          entry.kind === "directory" &&
+          entry.path.startsWith("/content/") && {
+            label: t("explorer.action.pin_folder"),
+            icon: <Pin />,
+            onSelect: () => actions.pinFolder(entry),
+          },
+        !!id &&
+          entry.kind === "directory" &&
+          entry.path.startsWith("/content/") && {
+            label: t("explorer.action.unpin_folder"),
+            icon: <PinOff />,
+            onSelect: () => actions.unpinFolder(entry),
+          },
         !!id && file && { label: t("explorer.action.recheck_health"), icon: <Stethoscope />, onSelect: () => actions.check(id) },
         // Only library items; the same items under `/.ids` and the symlink folders are views of them.
         !!id &&
@@ -997,6 +1024,7 @@ export function Explorer() {
     });
   }, [layered]);
   const [removing, setRemoving] = useState<string>();
+  const [unpinning, setUnpinning] = useState<Entry>();
   const [system, setSystem] = useState(false);
 
   const minBytes = typedNumber(minSize) * 1e9;
@@ -1062,6 +1090,51 @@ export function Explorer() {
       remember();
       setSelected(e.item_id ?? undefined);
     },
+    pin: (e) => {
+      const id = e.item_id;
+      if (!id) return;
+      const pinned = e.pinned;
+      const request = pinned
+        ? api.DELETE("/api/v1/files/{id}/pin", { params: { path: { id } } })
+        : api.POST("/api/v1/files/{id}/pin", { params: { path: { id } } });
+      void body(request)
+        .then(() => {
+          toast.success(pinned ? t("explorer.pin.unpinned") : t("explorer.pin.pinned"));
+          void client.invalidateQueries({ queryKey: ["files"] });
+          void client.invalidateQueries({ queryKey: ["file", id] });
+        })
+        .catch((error: Error) => toast.error(error.message));
+    },
+    pinFolder: (e) => {
+      const id = e.item_id;
+      if (!id) return;
+      void body(api.POST("/api/v1/files/{id}/pin-folder", { params: { path: { id } } }))
+        .then((result) => {
+          void client.invalidateQueries({ queryKey: ["files"] });
+          void client.invalidateQueries({ queryKey: ["file"] });
+          if (result.skipped_total === 0) {
+            toast.success(t("explorer.pin.folder_done", { count: result.pinned, size: bytes(result.pinned_bytes) }));
+            return;
+          }
+          // Never silent: name how many did not fit and why, and the first few.
+          const names = result.skipped.slice(0, 5).map((f) => f.path.split("/").pop());
+          const rest = result.skipped_total - names.length;
+          toast.warning(
+            t("explorer.pin.folder_skipped", {
+              count: result.skipped_total,
+              pinned: result.pinned,
+              size: bytes(result.pinned_bytes),
+            }),
+            {
+              description:
+                names.join(", ") + (rest > 0 ? t("explorer.pin.folder_more", { count: rest }) : ""),
+              duration: 15000,
+            },
+          );
+        })
+        .catch((error: Error) => toast.error(error.message));
+    },
+    unpinFolder: (e) => setUnpinning(e),
     check: (id) =>
       void body(api.POST("/api/v1/files/{id}/check", { params: { path: { id } } }))
         .then(() => {
@@ -1355,6 +1428,28 @@ export function Explorer() {
           open
           onOpenChange={(open) => !open && setRemoving(undefined)}
           onRemoved={removed}
+        />
+      )}
+      {unpinning && (
+        <ConfirmDialog
+          open
+          variant="default"
+          onOpenChange={(open) => !open && setUnpinning(undefined)}
+          title={t("explorer.unpin_folder.title")}
+          message={t("explorer.unpin_folder.message", { name: unpinning.name })}
+          confirm={t("explorer.unpin_folder.confirm")}
+          onConfirm={() => {
+            const id = unpinning.item_id;
+            setUnpinning(undefined);
+            if (!id) return;
+            void body(api.DELETE("/api/v1/files/{id}/pin-folder", { params: { path: { id } } }))
+              .then((result) => {
+                toast.success(t("explorer.pin.folder_unpinned", { count: result.unpinned }));
+                void client.invalidateQueries({ queryKey: ["files"] });
+                void client.invalidateQueries({ queryKey: ["file"] });
+              })
+              .catch((error: Error) => toast.error(error.message));
+          }}
         />
       )}
       {playing && <Player entry={playing} onClose={() => setPlaying(undefined)} />}

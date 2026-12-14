@@ -151,6 +151,8 @@ pub struct Admin {
         files::post_repair,
         files::post_pin,
         files::delete_pin,
+        files::post_pin_folder,
+        files::delete_pin_folder,
         crate::repair::api::get_par2_status,
         crate::repair::api::post_par2_repair,
         crate::repair::api::post_par2_verify,
@@ -394,6 +396,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/files/{id}/pin",
             post(files::post_pin).delete(files::delete_pin),
+        )
+        .route(
+            "/api/v1/files/{id}/pin-folder",
+            post(files::post_pin_folder).delete(files::delete_pin_folder),
         )
         .route(
             "/api/v1/health/par2-jobs/{id}",

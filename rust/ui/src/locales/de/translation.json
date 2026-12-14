@@ -387,7 +387,9 @@
       "download": "Herunterladen",
       "play": "Abspielen",
       "recheck_health": "Integrität erneut prüfen",
-      "remove": "Entfernen"
+      "remove": "Entfernen",
+      "pin_folder": "Alles darin anpinnen",
+      "unpin_folder": "Alles darin entpinnen"
     },
     "column": {
       "added": "Hinzugefügt",
@@ -521,7 +523,15 @@
     },
     "pin": {
       "pinned": "Angeheftet; wird in den Platten-Cache vorgeladen",
-      "unpinned": "Gelöst; die zwischengespeicherten Teile können wieder verdrängt werden"
+      "unpinned": "Gelöst; die zwischengespeicherten Teile können wieder verdrängt werden",
+      "folder_done_one": "{{count, number}} Datei angepinnt ({{size}}); wird in den Festplatten-Cache vorgeladen",
+      "folder_done_other": "{{count, number}} Dateien angepinnt ({{size}}); werden in den Festplatten-Cache vorgeladen",
+      "folder_skipped_one": "{{count, number}} Datei passte nicht ins Pin-Budget oder in den freien Platz und bleibt ungepinnt. Angepinnt: {{pinned, number}} ({{size}}).",
+      "folder_skipped_other": "{{count, number}} Dateien passten nicht ins Pin-Budget oder in den freien Platz und bleiben ungepinnt. Angepinnt: {{pinned, number}} ({{size}}).",
+      "folder_more_one": " und {{count, number}} weitere",
+      "folder_more_other": " und {{count, number}} weitere",
+      "folder_unpinned_one": "{{count, number}} Datei gelöst; die zwischengespeicherten Teile können wieder verdrängt werden",
+      "folder_unpinned_other": "{{count, number}} Dateien gelöst; die zwischengespeicherten Teile können wieder verdrängt werden"
     },
     "reads": {
       "first_byte": "erstes Byte im Stream {{time}} (Median)",
@@ -587,6 +597,11 @@
       "label": "Ansicht",
       "list": "Liste",
       "tree": "Baum"
+    },
+    "unpin_folder": {
+      "title": "Alles darin entpinnen?",
+      "message": "Jede angepinnte Datei in „{{name}}“ wird nicht mehr auf der Festplatte gehalten. Es wird nichts gelöscht; die zwischengespeicherten Teile können wieder verdrängt werden.",
+      "confirm": "Entpinnen"
     }
   },
   "health": {
@@ -2722,7 +2737,8 @@
         "description": "Die Weboberfläche per HTTPS ausliefern und das Zertifikat wählen, das auch der NNTP-Listener nutzt",
         "discard": "Deine ungespeicherten Änderungen an HTTPS und Zertifikaten gehen verloren.",
         "title": "HTTPS und Zertifikate"
-      },      "watchtower": {
+      },
+      "watchtower": {
         "description": "Automatische Grabs: Listenquellen, Expander, Auflösen und Frischhalten",
         "discard": "Deine ungespeicherten Änderungen unter Watchtower gehen verloren.",
         "title": "Watchtower"
@@ -3339,7 +3355,8 @@
       "names_remove": "Zertifikatsname {{index, number}} entfernen",
       "port": "HTTPS-Port",
       "port_hint": "Standard 3443. Braucht einen Neustart."
-    },    "watchtower": {
+    },
+    "watchtower": {
       "auto_throughput": "Automatische Durchsatz-Staffelung",
       "cap_keep": {
         "label": "Bei Obergrenze behalten",

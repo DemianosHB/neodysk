@@ -26,6 +26,8 @@ Streaming keeps only a small, size- and age-limited disk cache. To keep one file
 
 Pinning needs the disk cache enabled (Settings → Platform → Performance → "Disk cache"). Pinned files share the cache's size limit unless you set a separate **Pinned files limit** there (`performance.pin_cache_gb`, default 0 = no separate limit, env `INFINIDYSK__PERFORMANCE__PIN_CACHE_GB`). A pin is refused with a clear message when that budget would be exceeded or when it would leave less than 1 GB free on the cache volume.
 
+To keep a whole category (music, audiobooks) on disk, use **Pin everything inside** in the row menu of its folder in the Explorer; single files have **Pin** / **Unpin** in their row menu too. The folder is pinned in path order until the pinned-files limit or the free-space floor is reached; the files that did not fit are named in the message and stay unpinned (raise the limit, or unpin something, and run it again — what is already pinned stays). **Unpin everything inside** in the same menu releases every pinned file below a folder at once, after a confirmation; nothing is deleted. Nothing is ever pinned automatically.
+
 ## Keep an eye on the library
 
 - **Health page:** the **Needs action** list of files automatic repair gave up on — with its count, a pager over all of them, why each needs action, and live updates as files change; re-check, replace or remove them one by one or in bulk — plus files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything.
