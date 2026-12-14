@@ -83,7 +83,7 @@ fn meta(files: &BTreeMap<String, File>, path: &str) -> FileMeta {
 #[tokio::test]
 async fn the_survey_counts_what_an_import_carries_over() {
     let dir = install().await;
-    let s = survey(&dir, Path::new(DEFAULT_SEEN_AS), |_| {})
+    let s = survey(&dir, Path::new(DEFAULT_SEEN_AS), None, |_| {})
         .await
         .unwrap();
     assert_eq!(s.migration, Some(66));
@@ -113,7 +113,7 @@ async fn the_survey_counts_what_an_import_carries_over() {
     let dir_2 = dir.join("metadata/patches").join(&patch[..2]);
     std::fs::create_dir_all(&dir_2).unwrap();
     std::fs::write(dir_2.join(format!("{patch}.patch")), b"x").unwrap();
-    let s = survey(&dir, Path::new(DEFAULT_SEEN_AS), |_| {})
+    let s = survey(&dir, Path::new(DEFAULT_SEEN_AS), None, |_| {})
         .await
         .unwrap();
     assert_eq!(s.patched, 7);
@@ -139,7 +139,9 @@ fn sha256_hex(s: &str) -> String {
 #[tokio::test]
 async fn the_survey_refuses_a_folder_altmount_did_not_see() {
     let dir = install().await;
-    let error = survey(&dir, Path::new("/data"), |_| {}).await.unwrap_err();
+    let error = survey(&dir, Path::new("/data"), None, |_| {})
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("not inside /data"), "{error}");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -338,7 +340,7 @@ async fn containment_sidecar_caps_and_single_counting_hold() {
 
     // A v3 file whose store cannot be read counts once in files(), not twice,
     // and its valid sidecar UUID does not count as carried over.
-    let s = survey(&dir, Path::new(DEFAULT_SEEN_AS), |_| {})
+    let s = survey(&dir, Path::new(DEFAULT_SEEN_AS), None, |_| {})
         .await
         .unwrap();
     assert_eq!(s.v1 + s.v3, 14);
@@ -357,7 +359,7 @@ async fn containment_sidecar_caps_and_single_counting_hold() {
     let meta_dir = dir.join("metadata");
     std::fs::remove_dir_all(&meta_dir).unwrap();
     symlink(&outside, &meta_dir).unwrap();
-    let err = survey(&dir, Path::new(DEFAULT_SEEN_AS), |_| {})
+    let err = survey(&dir, Path::new(DEFAULT_SEEN_AS), None, |_| {})
         .await
         .unwrap_err();
     assert!(err.to_string().contains("not inside"), "{err}");
@@ -617,7 +619,7 @@ async fn apply_probes_v1_members_and_marks_patched_files_due_now() {
     }
 
     // read_settings extracts the admin API key and hashes it for STRM compatibility.
-    let settings = read_settings(&dir, Path::new(DEFAULT_SEEN_AS))
+    let settings = read_settings(&dir, Path::new(DEFAULT_SEEN_AS), None)
         .await
         .unwrap();
     assert_eq!(settings.sab_api_key.as_deref(), Some("fixture-api-key"));
@@ -955,6 +957,7 @@ async fn a_queued_nzb_missing_from_the_mounted_queue_folder_stays_retryable() {
         &dir,
         Path::new(DEFAULT_SEEN_AS),
         Some(&mounted),
+        None,
         &db,
         &client,
         |_| {},
@@ -1209,6 +1212,7 @@ async fn default_temp_queue_blocks_without_mount_and_imports_gzip_nzbs_with_queu
         &dir,
         Path::new(DEFAULT_SEEN_AS),
         Some(&qdir),
+        None,
         &db,
         &client,
         |_| {},
@@ -1235,6 +1239,7 @@ async fn default_temp_queue_blocks_without_mount_and_imports_gzip_nzbs_with_queu
         &dir,
         Path::new(DEFAULT_SEEN_AS),
         Some(&qdir),
+        None,
         &db,
         &client,
         |_| {},
@@ -1300,7 +1305,7 @@ async fn history_exclusivity_canonical_grouping_and_quota_stats_hold() {
     drop(am_db);
 
     // Check read_settings carries over provider quota_used from system_stats.
-    let settings = read_settings(&dir, Path::new(DEFAULT_SEEN_AS))
+    let settings = read_settings(&dir, Path::new(DEFAULT_SEEN_AS), None)
         .await
         .unwrap();
     assert_eq!(settings.provider_quota_used, [42_000_000_000]);
@@ -1407,4 +1412,237 @@ async fn history_exclusivity_canonical_grouping_and_quota_stats_hold() {
     );
 
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn altmount_postgres_install_surveys_stages_and_imports_cleanly() {
+    let Ok(base) = std::env::var("INFINIDYSK_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: INFINIDYSK_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let name = format!("altmount_pg_{}", ItemId::new().0.simple());
+    let admin = sqlx::PgPool::connect(&base).await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE \"{name}\"")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let dsn = with_database(&base, &name);
+    // On its own task, so a failed assertion still drops the database below.
+    let outcome = tokio::spawn(postgres_install_imports(dsn, name.clone())).await;
+    let dropped = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await;
+    admin.close().await;
+    if let Err(error) = outcome {
+        if let Err(drop_error) = &dropped {
+            eprintln!("could not drop the test database {name}: {drop_error}");
+        }
+        std::panic::resume_unwind(error.into_panic());
+    }
+    dropped.expect("drop the test database");
+}
+
+/// `url` with its database path set to `name`. A `dbname` or `database` query option is
+/// dropped (`SQLx` applies it after the path); other options (which may hold a `/`) are
+/// kept as is.
+fn with_database(url: &str, name: &str) -> String {
+    let (base, query) = url
+        .split_once('?')
+        .map_or((url, None), |(b, q)| (b, Some(q)));
+    let authority = base.find("://").map_or(0, |i| i + 3);
+    let prefix = base[authority..]
+        .find('/')
+        .map_or(base, |i| &base[..authority + i]);
+    let query = query.map(|query| {
+        query
+            .split('&')
+            .filter(|pair| {
+                let raw = pair.split_once('=').map_or(*pair, |(k, _)| k);
+                let key = percent_encoding::percent_decode_str(&raw.replace('+', " "))
+                    .decode_utf8_lossy()
+                    .into_owned();
+                key != "dbname" && key != "database"
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    });
+    match query.filter(|q| !q.is_empty()) {
+        Some(query) => format!("{prefix}/{name}?{query}"),
+        None => format!("{prefix}/{name}"),
+    }
+}
+
+#[test]
+fn with_database_replaces_only_the_path() {
+    assert_eq!(
+        with_database("postgres://u@h/postgres?application_name=a/b", "t"),
+        "postgres://u@h/t?application_name=a/b"
+    );
+    assert_eq!(
+        with_database("postgres://u@h:5432", "t"),
+        "postgres://u@h:5432/t"
+    );
+    assert_eq!(with_database("postgres://u@h/", "t"), "postgres://u@h/t");
+    assert_eq!(
+        with_database(
+            "postgres://u@h/postgres?dbname=postgres&application_name=a&d%61tabase=x",
+            "t"
+        ),
+        "postgres://u@h/t?application_name=a"
+    );
+    assert_eq!(
+        with_database("postgres://u@h/postgres?dbname=postgres", "t"),
+        "postgres://u@h/t"
+    );
+}
+
+/// Removes a test directory when the test ends, also when an assertion unwinds, so the
+/// `config.yaml` holding the DSN does not stay behind.
+struct RemoveDirOnDrop(PathBuf);
+
+impl Drop for RemoveDirOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn postgres_install_imports(dsn: String, name: String) {
+    let pg = sqlx::PgPool::connect(&dsn).await.unwrap();
+    let current: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pg)
+        .await
+        .unwrap();
+    assert_eq!(
+        current, name,
+        "the fixture must not write to the base database"
+    );
+    // Place all altmount tables in a non-public schema so this test exercises `search_path`
+    // end-to-end across survey, staging, apply, and rollback key lookup.
+    sqlx::raw_sql(
+        "CREATE SCHEMA altmount_custom;
+         CREATE TABLE altmount_custom.goose_db_version (id SERIAL PRIMARY KEY, version_id BIGINT NOT NULL, is_applied BOOLEAN NOT NULL, tstamp TIMESTAMPTZ DEFAULT NOW());
+         INSERT INTO altmount_custom.goose_db_version (version_id, is_applied) VALUES (66, TRUE);
+         CREATE TABLE altmount_custom.users (id BIGSERIAL PRIMARY KEY, user_id TEXT NOT NULL, is_admin BOOLEAN NOT NULL DEFAULT FALSE, api_key TEXT, created_at TIMESTAMPTZ DEFAULT NOW());
+         INSERT INTO altmount_custom.users (user_id, is_admin, api_key) VALUES ('admin', TRUE, 'pg-fixture-api-key');
+         CREATE TABLE altmount_custom.system_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO altmount_custom.system_state (key, value) VALUES ('k', 'v');
+         CREATE TABLE altmount_custom.system_stats (key TEXT PRIMARY KEY, value BIGINT NOT NULL);
+         INSERT INTO altmount_custom.system_stats (key, value) VALUES ('quota_used:p1', 12345);
+         CREATE TABLE altmount_custom.import_history (id BIGSERIAL PRIMARY KEY, download_id TEXT, nzb_name TEXT NOT NULL, file_size BIGINT, virtual_path TEXT NOT NULL, category TEXT, completed_at TIMESTAMPTZ DEFAULT NOW());
+         INSERT INTO altmount_custom.import_history (download_id, nzb_name, file_size, virtual_path, category, completed_at) VALUES ('0190a6f2-0c3e-7d4b-8a1f-000000000001', '1.nzb', 20380, 'tv/1/1.mkv', 'tv', '2026-12-08 03:09:00+00');
+         CREATE TABLE altmount_custom.file_health (id BIGSERIAL PRIMARY KEY, file_path TEXT NOT NULL, status TEXT NOT NULL, last_checked TIMESTAMPTZ, scheduled_check_at TIMESTAMPTZ);
+         INSERT INTO altmount_custom.file_health (file_path, status, last_checked) VALUES ('tv/1/1.mkv', 'healthy', '2026-12-08 03:09:00+00');
+         CREATE TABLE altmount_custom.import_queue (id BIGSERIAL PRIMARY KEY, download_id TEXT, nzb_path TEXT NOT NULL, status TEXT NOT NULL, category TEXT, priority BIGINT NOT NULL DEFAULT 2, file_size BIGINT, created_at TIMESTAMPTZ DEFAULT NOW());",
+    )
+    .execute(&pg)
+    .await
+    .unwrap();
+    pg.close().await;
+
+    let dsn = if dsn.contains('?') {
+        format!("{dsn}&search_path=altmount_custom")
+    } else {
+        format!("{dsn}?search_path=altmount_custom")
+    };
+
+    let dir = install().await;
+    let _dir_guard = RemoveDirOnDrop(dir.clone());
+    // Switch config.yaml to PostgreSQL, then remove the SQLite database file.
+    let sqlite = "database:\n  path: '/config/altmount.db'\n";
+    let cfg = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    assert!(
+        cfg.contains(sqlite),
+        "the fixture's database section changed"
+    );
+    // A single-quoted YAML scalar doubles each apostrophe.
+    let yaml_dsn = dsn.replace('\'', "''");
+    let cfg = cfg.replace(
+        sqlite,
+        &format!("database:\n  type: postgres\n  dsn: '{yaml_dsn}'\n"),
+    );
+    // Only this user may read the config before it holds the DSN's credentials.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(
+            dir.join("config.yaml"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.join("config.yaml"), cfg).unwrap();
+    // No `assert_eq!`: its message would print the DSN's password.
+    assert!(
+        infinidysk_import::altmount::postgres_dsn(&dir)
+            .unwrap()
+            .as_deref()
+            == Some(dsn.as_str()),
+        "the DSN must read back unchanged from config.yaml"
+    );
+    std::fs::remove_file(dir.join("altmount.db")).unwrap();
+    let _ = std::fs::remove_file(dir.join("metadata/tv/1/4.mkv.meta"));
+    let _ = std::fs::remove_file(dir.join("metadata/tv/3/11.mkv.meta"));
+
+    let s = survey(&dir, Path::new(DEFAULT_SEEN_AS), None, |_| {})
+        .await
+        .unwrap();
+    assert!(s.postgres);
+    assert_eq!(s.migration, Some(66));
+    assert!(s.supported());
+    assert_eq!(s.history_jobs, 1);
+    assert_eq!(s.health["healthy"], 1);
+    assert!(
+        s.to_string()
+            .contains("altmount PostgreSQL database migration 66: supported")
+    );
+
+    let stage_dir = std::env::temp_dir().join(format!("infinidysk-am-pg-stage-{}", ItemId::new()));
+    let _stage_guard = RemoveDirOnDrop(stage_dir.clone());
+    std::fs::create_dir_all(&stage_dir).unwrap();
+    infinidysk_import::altmount::postgres::stage(&stage_dir, &dsn, &|_| {})
+        .await
+        .unwrap();
+    let staged_path = stage_dir.join(infinidysk_import::altmount::postgres::STAGED);
+    assert!(staged_path.is_file());
+
+    let settings = infinidysk_import::altmount::read_settings(
+        &dir,
+        Path::new(DEFAULT_SEEN_AS),
+        Some(&staged_path),
+    )
+    .await
+    .unwrap();
+    assert_eq!(settings.sab_api_key.as_deref(), Some("pg-fixture-api-key"));
+    let keys =
+        infinidysk_import::altmount::read_strm_download_keys(&dir, Path::new(DEFAULT_SEEN_AS))
+            .await
+            .unwrap();
+    assert_eq!(keys, [sha256_hex("pg-fixture-api-key")]);
+
+    let server = LoopbackServer::start(Vec::new()).await.unwrap();
+    let client = loopback_client(&server);
+    let db = Db::connect(&format!(
+        "sqlite:{}",
+        stage_dir.join("infinidysk.sqlite").display()
+    ))
+    .await
+    .unwrap();
+    let imported = infinidysk_import::altmount::apply_with_queue_dir(
+        &dir,
+        Path::new(DEFAULT_SEEN_AS),
+        None,
+        Some(&staged_path),
+        &db,
+        &client,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(imported.files, 10);
+    assert_eq!(imported.history, 1);
+
+    infinidysk_import::altmount::postgres::remove_staged(&stage_dir).unwrap();
+    assert!(!staged_path.exists());
 }

@@ -7,6 +7,7 @@
 mod apply;
 mod config;
 mod meta;
+pub mod postgres;
 mod proto;
 mod survey;
 
@@ -95,8 +96,16 @@ pub enum Error {
     Blob(#[from] infinidysk_core::blob::Error),
     #[error("reading altmount metadata: {0}")]
     Task(#[from] tokio::task::JoinError),
-    #[error("PostgreSQL altmount installs are not supported yet")]
-    PostgresNotSupported,
+    #[error("altmount's database.dsn is missing or malformed")]
+    PostgresDsn,
+    #[error("cannot reach altmount's PostgreSQL database: {0}")]
+    Connect(infinidysk_db::ConnectFailure),
+    #[error("timed out connecting to altmount's PostgreSQL database")]
+    ConnectTimeout,
+    #[error("altmount's PostgreSQL database is missing table {0}")]
+    MissingTable(&'static str),
+    #[error("staging altmount's PostgreSQL database: {0}")]
+    Stage(std::io::Error),
     #[error(
         "altmount database migration {0} is too old; upgrade altmount to migration {OLDEST_MIGRATION} or later first"
     )]
@@ -106,7 +115,7 @@ pub enum Error {
 }
 
 /// Removes a temporary directory on drop, even if an async task is cancelled.
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl Drop for TempDir {
     fn drop(&mut self) {
@@ -179,6 +188,30 @@ impl SourceDb {
             _snapshot: snapshot.map(|(guard, _)| guard),
         })
     }
+
+    pub(super) async fn open_with_guard(path: &Path, guard: TempDir) -> Result<Self, Error> {
+        let conn = SqliteConnectOptions::new()
+            .filename(path)
+            .read_only(true)
+            .immutable(true)
+            .connect()
+            .await?;
+        Ok(Self {
+            conn,
+            _snapshot: Some(guard),
+        })
+    }
+}
+
+/// Returns the PostgreSQL DSN from `dir/config.yaml` when altmount uses PostgreSQL, or
+/// `None` for SQLite.
+pub fn postgres_dsn(dir: &Path) -> Result<Option<String>, Error> {
+    let config = survey::read_config(dir)?;
+    if !config.postgres() {
+        return Ok(None);
+    }
+    let dsn = config.database_dsn().ok_or(Error::PostgresDsn)?.to_owned();
+    Ok(Some(dsn))
 }
 
 /// Maps altmount's paths into its folder as mounted here.
