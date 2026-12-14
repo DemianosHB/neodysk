@@ -1132,7 +1132,7 @@ mod tests {
         let now = Instant::now();
 
         assert_eq!(sessions.list_at(now).len(), 2);
-        let almost = now + RECENT_AGE - Duration::from_secs(60);
+        let almost = now + RECENT_AGE.saturating_sub(Duration::from_secs(60));
         assert_eq!(sessions.list_at(almost).len(), 2, "still inside 24 h");
         let later = now + RECENT_AGE + Duration::from_secs(60);
         assert!(
