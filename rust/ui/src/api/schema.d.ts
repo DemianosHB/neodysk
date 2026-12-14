@@ -1316,6 +1316,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/monitoring": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A small, stable status payload for monitoring clients (`schema_version` 1; changes are
+         *     additive only). Authenticated like the rest of the admin API: `X-Api-Key` or
+         *     `Authorization: Bearer` with the API key.
+         */
+        get: operations["get_monitoring"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/nntp/tokens": {
         parameters: {
             query?: never;
@@ -2768,6 +2789,28 @@ export interface components {
             provider: string;
             /** @description The provider's key; none on outages stored before keys were. */
             provider_key?: string | null;
+        };
+        /**
+         * @description Sizes are decimal megabytes (1 MB = 1,000,000 bytes), rounded down; all 0 while the
+         *     disk cache is off.
+         */
+        CacheMonitoring: {
+            /**
+             * Format: int64
+             * @description What pinned files may hold: `performance.pin_cache_gb`, or the whole disk cache
+             *     while that is 0 (no separate limit).
+             */
+            budget_mb: number;
+            /**
+             * Format: int64
+             * @description Of that, held by pinned files.
+             */
+            pinned_mb: number;
+            /**
+             * Format: int64
+             * @description Disk cache in use, pinned files included.
+             */
+            used_mb: number;
         };
         /** @description Counters since start; sizes are bytes. */
         CacheView: {
@@ -4515,6 +4558,33 @@ export interface components {
              */
             total: number;
         };
+        Monitoring: {
+            /**
+             * Format: int64
+             * @description File reads open right now (players, media servers, downloads of a file).
+             */
+            active_streams: number;
+            cache: components["schemas"]["CacheMonitoring"];
+            /** @description Every enabled provider. */
+            providers: components["schemas"]["ProviderMonitoring"][];
+            /**
+             * Format: int64
+             * @description Jobs waiting for or in the import queue.
+             */
+            queue_depth: number;
+            /**
+             * Format: int32
+             * @description Always 1 for this payload. Consumers pin it.
+             */
+            schema_version: number;
+            /**
+             * Format: int64
+             * @description Seconds since this process started; resets on a restart.
+             */
+            uptime_seconds: number;
+            /** @description The product version, such as `2.0.0`. */
+            version: string;
+        };
         Mount: {
             /**
              * @description Where the tree is mounted, as Sonarr/Radarr see it; completed downloads are reported
@@ -5501,7 +5571,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27570-6dc6-71e3-b813-4c5ddcd46d36
+             * @default 01a275b8-908e-72ed-92b3-c225cdb244c8
              */
             id: string;
             /**
@@ -5546,6 +5616,15 @@ export interface components {
         ProviderCheck: {
             /** @description Why the server could not be reached or refused the login; absent when it worked. */
             error?: string | null;
+        };
+        ProviderMonitoring: {
+            /**
+             * @description Not failing: connected, or idle with nothing that needed a connection yet. False
+             *     while connects fail, the login is refused or the circuit breaker paused it.
+             */
+            healthy: boolean;
+            /** @description The provider's name as set in the settings. */
+            name: string;
         };
         /** @description One provider's bucket, aligned with [`Point`]. */
         ProviderPoint: {
@@ -10202,6 +10281,33 @@ export interface operations {
             };
             /** @description a job is running */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_monitoring: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Monitoring"];
+                };
+            };
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

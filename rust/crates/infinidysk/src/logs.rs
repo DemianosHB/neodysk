@@ -9,7 +9,7 @@ use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use infinidysk_core::redact;
 use serde::{Deserialize, Serialize};
@@ -46,10 +46,25 @@ static DIR: OnceLock<PathBuf> = OnceLock::new();
 /// Unix milliseconds this process started; marks which run logged an event.
 static RUN: LazyLock<i64> = LazyLock::new(now_ms);
 
+/// When this process started, on the monotonic clock, so a clock adjustment cannot move it.
+static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// How long this process has been running, immune to wall-clock steps.
+pub fn uptime() -> Duration {
+    STARTED.elapsed()
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// Fixes the process start time now, whichever log capture runs, so neither the start
+/// stamp nor the uptime begins at the first request that asks for it.
+pub fn mark_started() {
+    LazyLock::force(&RUN);
+    LazyLock::force(&STARTED);
 }
 
 /// Unix milliseconds this process started.
@@ -181,7 +196,7 @@ impl Capture {
 
     /// Loads the newest events earlier runs wrote to `dir`, then appends new ones there.
     pub fn persisted(dir: &Path, owner: (u32, u32)) -> io::Result<Self> {
-        LazyLock::force(&RUN);
+        mark_started();
         std::fs::create_dir_all(dir)?;
         own(dir, owner);
         for index in 1..=ROTATED {

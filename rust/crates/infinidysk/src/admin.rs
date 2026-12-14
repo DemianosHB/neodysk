@@ -145,6 +145,7 @@ pub struct Admin {
         crate::health_scan::get_scan,
         crate::health_scan::post_scan,
         crate::health_scan::delete_scan,
+        crate::monitoring::get_monitoring,
         files::get_files,
         files::get_file,
         files::post_check,
@@ -415,6 +416,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .merge(crate::nntp_tokens::router())
         .merge(crate::tls::router())
         .route("/api/v1/status", get(get_status))
+        .route("/api/v1/monitoring", get(crate::monitoring::get_monitoring))
         .route(
             "/api/v1/release-notes",
             get(release_notes::get_release_notes),

@@ -27,6 +27,7 @@
 - [Updates and backups](Updates-and-Backups)
 - [Features](Features)
 - [Metrics and dashboards](Metrics-and-Dashboards)
+- [Monitoring API](Monitoring-API)
 
 **Help**
 - [FAQ](FAQ)

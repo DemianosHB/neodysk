@@ -3967,3 +3967,66 @@ async fn pinning_a_folder_fills_the_pin_budget_and_names_what_did_not_fit() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn the_monitoring_payload_is_versioned_authenticated_and_has_the_documented_shape() {
+    let (addr, cancel, server, _) = start().await;
+    // Like the rest of the admin API: no key, no answer; the API key works as header or bearer.
+    let anonymous = "GET /api/v1/monitoring HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(status(addr, anonymous).await, "HTTP/1.1 401 Unauthorized");
+    let bearer = "GET /api/v1/monitoring HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+                  Authorization: Bearer adminkey\r\n\r\n";
+    assert_eq!(status(addr, bearer).await, "HTTP/1.1 200 OK");
+
+    let (code, body) = send(addr, &admin_request("GET", "/api/v1/monitoring", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let payload: Value = serde_json::from_str(&body).unwrap();
+    // Consumers pin schema_version 1 and rely on these names. Fields may be added (extend
+    // this list and the docs); none may be renamed, retyped or removed.
+    let mut keys: Vec<&str> = payload
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "active_streams",
+            "cache",
+            "providers",
+            "queue_depth",
+            "schema_version",
+            "uptime_seconds",
+            "version"
+        ],
+        "{body}"
+    );
+    assert_eq!(payload["schema_version"], 1);
+    assert!(payload["version"].as_str().is_some_and(|v| !v.is_empty()));
+    for field in ["uptime_seconds", "active_streams", "queue_depth"] {
+        assert!(payload[field].is_u64(), "{field}: {body}");
+    }
+    let mut cache: Vec<&str> = payload["cache"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    cache.sort_unstable();
+    assert_eq!(cache, ["budget_mb", "pinned_mb", "used_mb"], "{body}");
+    for field in ["used_mb", "pinned_mb", "budget_mb"] {
+        assert!(payload["cache"][field].is_u64(), "{field}: {body}");
+    }
+    // No providers on a fresh install.
+    assert_eq!(payload["providers"], json!([]), "{body}");
+    // It never carries more than it names: no keys, hosts or ids.
+    assert!(
+        !body.contains("adminkey") && !body.contains("sabkey"),
+        "{body}"
+    );
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
