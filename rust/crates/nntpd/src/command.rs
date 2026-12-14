@@ -234,6 +234,24 @@ mod tests {
     }
 
     #[test]
+    fn spaces_around_a_command_change_nothing() {
+        for line in [
+            "CAPABILITIES",
+            "AUTHINFO USER ndnntp_x",
+            "BODY <a@b>",
+            "BODY <a b>",
+            "STAT 7",
+            "FROB",
+            "",
+        ] {
+            assert_eq!(
+                parse(format!("  {line}  ").as_bytes()),
+                parse(line.as_bytes())
+            );
+        }
+    }
+
+    #[test]
     fn a_message_id_is_bounded() {
         assert!(message_id("<a@b>"));
         assert!(!message_id("<>"));
