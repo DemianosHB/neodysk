@@ -30,7 +30,7 @@ use infinidysk_profiles::cache::Candidate;
 use infinidysk_queue::Queue;
 use infinidysk_queue::nzb;
 use infinidysk_stream::{Budget, HealedGeometry};
-use infinidysk_testkit::{Article, Corpus, LoopbackServer, post};
+use infinidysk_testkit::{Article, Corpus, Impairment, LoopbackServer, post};
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 use jiff::Timestamp;
 use serde_json::Value;
@@ -1794,6 +1794,77 @@ async fn closing_for_shutdown_ends_a_stalled_play_read_and_refuses_new_ones() {
     assert!(
         play.vfs.sessions().open().is_empty(),
         "the late read is closed too"
+    );
+}
+
+/// A provider that never answers the first segment must not hold the play response past the
+/// click's budget (#726): the head read has a deadline of its own and fails into the same
+/// retryable 503 as an unreadable head. Without the watchdog no batch bounds the candidate, so
+/// only that deadline can end the wait before the provider layer's own no-progress watchdog
+/// (5 s and up) does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_read_stalled_at_every_provider_ends_at_the_click_budget() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(47, 600, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel47", "release-name.mkv", &data, ARTICLE);
+    // Every BODY reply is held far longer than the test lasts.
+    let server = LoopbackServer::start_impaired(
+        articles.clone(),
+        Impairment {
+            response_delay: Duration::from_secs(120),
+            ..Impairment::default()
+        },
+    )
+    .await
+    .unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "3"),
+            ("INFINIDYSK__PLAY__WATCHDOG_ENABLED", "false"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    // The click's budget is the bound here, not the 5 s floor.
+    play.set_head_read_min(Duration::ZERO);
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel47.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt547",
+        Timestamp::now(),
+    );
+    let started = std::time::Instant::now();
+    let r = tokio::time::timeout(
+        Duration::from_secs(30),
+        send(
+            &app,
+            "GET",
+            &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+            &[],
+        ),
+    )
+    .await
+    .expect("the response does not hang while every provider stalls");
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    assert!(
+        started.elapsed() < Duration::from_millis(4500),
+        "answered after {:?}, past the 3 s budget",
+        started.elapsed()
+    );
+    assert!(
+        play.vfs.sessions().open().is_empty(),
+        "the session is closed"
     );
 }
 
