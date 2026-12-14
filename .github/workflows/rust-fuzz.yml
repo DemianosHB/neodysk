@@ -36,6 +36,7 @@ jobs:
             nntp_listener_cmd,
             archive_sniff,
             archive_headers,
+            nested_archive,
             par2_scan,
             par2_packets,
           ]

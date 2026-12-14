@@ -660,6 +660,49 @@ async fn rar_volumes_inside_a_7z_are_read_through_the_outer_segments() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_rar_inside_a_rar_streams_the_inner_video() {
+    let clip = mkv(40_000, 7);
+    let inner = rar5_set("Clip.mkv", &clip, 1).remove(0);
+    let outer = rar5_volume(
+        0,
+        true,
+        &[Chunk {
+            name: "inner.rar",
+            total: inner.len() as u64,
+            data: &inner,
+            split_before: false,
+            split_after: false,
+            service: 0,
+        }],
+    );
+    let (_server, db, history) = import_one("pack.rar", &outer).await;
+    assert_eq!(
+        history.status,
+        JobStatus::Completed,
+        "{:?}",
+        history.fail_message
+    );
+    // The lone video is named after the job, as for any single-video release; the
+    // archives around it are gone.
+    let video = meta(&db, "/content/tv/job/job.mkv").await.unwrap();
+    assert_eq!(read_parts(&video, &outer), clip);
+    assert!(
+        meta(&db, "/content/tv/job/inner.rar").await.is_none(),
+        "the inner archive is opened, not served"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_that_contains_itself_fails_with_its_path() {
+    let inner = sevenzip(&[("Clip.mkv", &mkv(1000, 3))]);
+    let outer = sevenzip(&[("x.7z", &inner)]);
+    let (_server, _db, history) = import_one("x.7z", &outer).await;
+    assert_eq!(history.status, JobStatus::Failed);
+    let message = history.fail_message.unwrap();
+    assert!(message.contains("the archive contains itself"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn archives_open_three_levels_deep_and_compressed_inner_members_fail() {
     let clip = mkv(40_000, 7);
     let five = sevenzip(&[("Deep.Clip.mkv", &mkv(1000, 8))]);

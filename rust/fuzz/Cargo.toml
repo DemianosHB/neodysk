@@ -56,6 +56,10 @@ name = "archive_sniff"
 path = "fuzz_targets/archive_sniff.rs"
 
 [[bin]]
+name = "nested_archive"
+path = "fuzz_targets/nested_archive.rs"
+
+[[bin]]
 name = "nzb_container"
 path = "fuzz_targets/nzb_container.rs"
 
