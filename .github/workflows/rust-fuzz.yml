@@ -33,6 +33,7 @@ jobs:
             indexer_xml,
             yenc_decode,
             nntp_body,
+            nntp_listener_cmd,
             archive_sniff,
             archive_headers,
             par2_scan,
