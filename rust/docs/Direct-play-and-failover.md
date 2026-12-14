@@ -111,6 +111,24 @@ providers too, not that the provider was slow. The counters are explained in
 
 The play body is written in 256 KiB frames after the 64 KiB head, the same size the WebDAV GET path uses.
 
+## One stream cannot take the whole pool
+
+A single high-bitrate stream with a deep read-ahead window can hold enough provider
+connections to starve other viewers. `play.maxConnectionsPerStream` (default `0`, unlimited)
+caps the connections one playback session may use at once, next to the global pool:
+
+- A session is one open file, over all its parts. With a cap of N it has at most N fetches
+  on the wire; the rest of its read-ahead waits for a free slot, first come, first served.
+- Read-ahead keeps working inside the cap. A slot is held only while an article is
+  downloading, so a cap of `1` streams slower but never deadlocks, and a seek frees the
+  slots of the window it drops.
+- A race for a stalled segment (above) needs a second connection. When the session has none
+  free, the race is skipped and the original fetch carries on.
+- The global pool still bounds all sessions together; the cap only keeps one session from
+  taking all of it. Per-user or per-token limits are not part of this setting.
+
+The change applies to files opened after it is saved.
+
 ## Healed geometry
 
 Releases whose NZB segment sizes are wrong ("untrusted layout") are healed once per file: a provider quorum measures the posted geometry (parallel probe, no sequential provider sweep) and caches it per content hash — a plain video file by its own segment ids, a stored archive member by the ids covering its volumes, so members of the same volumes share the measurement (`play.geometry_cache_ttl_seconds`, default 3600, clamp 60–86400, env `INFINIDYSK__PLAY__GEOMETRY_CACHE_TTL_SECONDS`). Every later direct play of the same file starts with the first byte immediately; Watchtower pre-measures it in the background when it warms a verified release.

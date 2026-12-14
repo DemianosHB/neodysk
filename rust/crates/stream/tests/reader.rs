@@ -8,8 +8,8 @@ use infinidysk_core::trace::{Event, Step, Trace};
 use infinidysk_core::wait::{Stage, Watch};
 use infinidysk_nntp::{Client, Downloads, Endpoint, Expect, Pool, PoolConfig, Provider, TlsMode};
 use infinidysk_stream::{
-    Budget, Cache, CacheConfig, DiskConfig, Fault, Filler, Gaps, Layout, Report, Segment,
-    SegmentReader,
+    Budget, Cache, CacheConfig, ConnectionCap, DiskConfig, Fault, Filler, Gaps, Layout, Report,
+    Segment, SegmentReader,
 };
 use infinidysk_testkit::{Corpus, Impairment, LoopbackServer};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -1691,4 +1691,154 @@ async fn a_gating_head_read_overtakes_the_read_ahead_bulk_of_a_parallel_reader()
     let mut rest = Vec::new();
     a.read_to_end(&mut rest).await.unwrap();
     assert_eq!(rest, corpus.data[1..]);
+}
+
+/// The layout of `corpus.articles[range]`, for sessions that read different files.
+fn slice_layout(corpus: &Corpus, range: std::ops::Range<usize>) -> Arc<Layout> {
+    Arc::new(Layout::new(
+        corpus.articles[range]
+            .iter()
+            .map(|a| Segment {
+                message_id: a.message_id.clone(),
+                size: ARTICLE_SIZE as u64,
+                expect: None,
+                trusted: false,
+            })
+            .collect(),
+    ))
+}
+
+/// A cap of zero is no cap at all (#569).
+#[test]
+fn a_cap_of_zero_is_unlimited_and_builds_nothing() {
+    assert!(ConnectionCap::new(0).is_none());
+    let cap = ConnectionCap::new(3).unwrap();
+    assert_eq!((cap.limit(), cap.available()), (3, 3));
+}
+
+/// Cap 1 still streams the whole file in order, with read-ahead queued behind its one
+/// connection: no deadlock, and the server never sees a second connection (#569).
+#[tokio::test]
+async fn a_cap_of_one_streams_the_file_on_one_connection() {
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let mut reader = SegmentReader::new(client, layout, 8)
+        .with_budget(Budget::new(64 * ARTICLE_SIZE))
+        .with_connection_cap(ConnectionCap::new(1));
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), reader.read_to_end(&mut bytes))
+        .await
+        .expect("read-ahead inside the cap does not deadlock")
+        .unwrap();
+    assert_eq!(bytes, corpus.data);
+    assert_eq!(server.peak_connections(), 1);
+}
+
+/// Seeking inside a capped session aborts its read-ahead and releases the permits it
+/// held, so the new position is not starved by the old window (#569).
+#[tokio::test]
+async fn a_seek_in_a_capped_session_frees_its_permits() {
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup(&corpus, &server);
+    let mut reader =
+        SegmentReader::new(client, layout, 8).with_connection_cap(ConnectionCap::new(1));
+    let mut first = [0; 16];
+    reader.read_exact(&mut first).await.unwrap();
+    reader
+        .seek(SeekFrom::Start((9 * ARTICLE_SIZE) as u64))
+        .await
+        .unwrap();
+    let mut after = vec![0; ARTICLE_SIZE];
+    tokio::time::timeout(Duration::from_secs(10), reader.read_exact(&mut after))
+        .await
+        .expect("the seek target is not starved")
+        .unwrap();
+    assert_eq!(after, corpus.data[9 * ARTICLE_SIZE..10 * ARTICLE_SIZE]);
+}
+
+/// With cap N a session never has more than N fetches on the wire, and another session
+/// still gets the pool meanwhile (#569).
+#[tokio::test]
+async fn a_capped_session_leaves_the_pool_to_other_sessions() {
+    const CAP: u32 = 2;
+    let corpus = Corpus::generate(1025, 16, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, _) = setup(&corpus, &server);
+    // Session A reads articles 0..8, every one held at the server; session B reads 8..16.
+    let held: Vec<_> = (0..8)
+        .map(|i| server.hold_article(&corpus.articles[i].message_id))
+        .collect();
+    let mut a = SegmentReader::new(Arc::clone(&client), slice_layout(&corpus, 0..8), 8)
+        .with_connection_cap(ConnectionCap::new(CAP));
+    let a_read = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        a.read_to_end(&mut bytes).await.unwrap();
+        bytes
+    });
+    let mut b = SegmentReader::new(Arc::clone(&client), slice_layout(&corpus, 8..16), 8);
+    let mut b_bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), b.read_to_end(&mut b_bytes))
+        .await
+        .expect("session B is not starved by the capped session A")
+        .unwrap();
+    assert_eq!(b_bytes, corpus.data[8 * ARTICLE_SIZE..]);
+
+    let (mut arrivals, mut releases): (Vec<_>, Vec<_>) = held.into_iter().unzip();
+    let arrived = |arrivals: &mut Vec<tokio::sync::oneshot::Receiver<()>>| {
+        arrivals
+            .iter_mut()
+            .filter_map(|rx| rx.try_recv().ok())
+            .count()
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        arrived(&mut arrivals),
+        CAP as usize,
+        "A has exactly its cap in flight"
+    );
+    // Releasing them lets the rest through, still within the cap.
+    for release in releases.drain(..) {
+        let _ = release.send(());
+    }
+    let a_bytes = tokio::time::timeout(Duration::from_secs(10), a_read)
+        .await
+        .expect("A finishes once its articles are released")
+        .unwrap();
+    assert_eq!(a_bytes, corpus.data[..8 * ARTICLE_SIZE]);
+}
+
+/// Two sessions under the same cap both finish, neither starves the other, and the pool
+/// stays within its own bound (#569).
+#[tokio::test]
+async fn two_capped_sessions_share_the_pool_fairly() {
+    let corpus = Corpus::generate(1025, 24, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, _) = setup(&corpus, &server);
+    let read = |range: std::ops::Range<usize>| {
+        let mut reader = SegmentReader::new(Arc::clone(&client), slice_layout(&corpus, range), 8)
+            .with_budget(Budget::new(64 * ARTICLE_SIZE))
+            .with_connection_cap(ConnectionCap::new(2));
+        tokio::spawn(async move {
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).await.unwrap();
+            bytes
+        })
+    };
+    let (a, b) = (read(0..12), read(12..24));
+    let (a, b) = tokio::time::timeout(Duration::from_secs(15), async { (a.await, b.await) })
+        .await
+        .expect("both sessions finish");
+    assert_eq!(a.unwrap(), corpus.data[..12 * ARTICLE_SIZE]);
+    assert_eq!(b.unwrap(), corpus.data[12 * ARTICLE_SIZE..]);
+    assert!(server.peak_connections() <= 4, "the pool bound still holds");
 }

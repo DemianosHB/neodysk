@@ -4836,6 +4836,14 @@ export interface components {
             maxCandidates: number;
             /**
              * Format: int32
+             * @description Fork (#569): connections one playback session (an open file) may use at once, on top
+             *     of the global pool. 0 (default) is unlimited, which keeps the old behavior. Read-ahead
+             *     stays inside the cap and a cap of 1 still streams.
+             * @default 0
+             */
+            maxConnectionsPerStream: number;
+            /**
+             * Format: int32
              * @description Fork (#687): how long the play path waits for a candidate's NZB from the indexer
              *     (proxy hop, redirect and download together), default 30, clamp 3..=120. The play path
              *     caps it at `total_budget_seconds` minus 5 s.
@@ -6431,6 +6439,7 @@ export interface components {
              *       "hedgeDelaySeconds": 3,
              *       "maxAttempts": 10,
              *       "maxCandidates": 3,
+             *       "maxConnectionsPerStream": 0,
              *       "nzbFetchTimeoutSeconds": 30,
              *       "nzbUrlSource": "server",
              *       "preferSubtitles": true,

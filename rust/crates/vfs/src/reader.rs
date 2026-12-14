@@ -46,9 +46,13 @@ impl Reader {
         read_ahead: u64,
         read_ahead_repair: Option<u32>,
         read_ahead_hedges: u32,
+        max_connections: u32,
         trace: Option<&Arc<Trace>>,
         report: Option<&Report>,
     ) -> Result<Self, Error> {
+        // One cap per open file, shared by every part reader, so the file as a whole
+        // stays within it (#569).
+        let cap = infinidysk_stream::ConnectionCap::new(max_connections);
         let floor = infinidysk_core::experiment("win-floor").then(|| client.max_connections());
         let reader = |segments: Vec<Segment>, omitted: Vec<(usize, Omitted)>| {
             let size = segments.first().map_or(1, |s| s.size.max(1));
@@ -59,7 +63,8 @@ impl Reader {
             let mut reader = SegmentReader::new(Arc::clone(client), Arc::new(layout), prefetch)
                 .with_budget(budget.clone())
                 .with_read_ahead(read_ahead_repair)
-                .with_read_ahead_hedges(read_ahead_hedges);
+                .with_read_ahead_hedges(read_ahead_hedges)
+                .with_connection_cap(cap.clone());
             if let Some(cache) = cache {
                 reader = reader.with_cache(Arc::clone(cache));
             }
@@ -1512,6 +1517,7 @@ mod tests {
                 read_ahead,
                 None,
                 infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+                0,
                 Some(trace),
                 None,
             )
@@ -1812,6 +1818,7 @@ mod tests {
                 8 * SLICED as u64,
                 None,
                 infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+                0,
                 None,
                 None,
             )
@@ -1901,6 +1908,7 @@ mod tests {
             4 * SLICED as u64,
             None,
             infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            0,
             Some(&trace),
             None,
         )
@@ -1938,6 +1946,7 @@ mod tests {
             0,
             None,
             infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            0,
             None,
             None,
         )
@@ -2041,6 +2050,7 @@ mod tests {
             1 << 20,
             None,
             infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            0,
             None,
             None,
         )
@@ -2127,6 +2137,7 @@ mod tests {
             1 << 20,
             None,
             infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            0,
             None,
             None,
         )
@@ -2320,6 +2331,7 @@ mod tests {
             1 << 20,
             None,
             infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            0,
             None,
             None,
         )
@@ -2407,6 +2419,7 @@ mod tests {
             1 << 20,
             None,
             infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            0,
             None,
             None,
         )

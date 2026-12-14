@@ -684,6 +684,8 @@ const LIMITS: &[Limit] = &[
     limit("play.maxCandidates", None, Some(10.0)),
     limit("play.totalBudgetSeconds", None, Some(300.0)),
     limit("play.verifySampleCount", None, Some(20.0)),
+    // A cap above this is no cap for any real provider total; 0 (unlimited) is inside.
+    limit("play.maxConnectionsPerStream", None, Some(100.0)),
     limit("preflight.maxAttempts", None, Some(100.0)),
     limit("watchtower.resolveConcurrency", None, Some(10.0)),
     limit("watchtower.dailyResolveBudget", None, Some(600.0)),
@@ -1280,6 +1282,22 @@ mod tests {
         let mut s = complete();
         s.queue.concurrency = 1;
         assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_per_stream_connection_cap_is_flagged_above_a_hundred_and_unlimited_is_not() {
+        let mut s = complete();
+        s.play.max_connections_per_stream = 250;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "numeric.value_too_high");
+        assert_eq!(rec.params["path"], json!("play.maxConnectionsPerStream"));
+        assert_eq!(rec.section, Some("play"));
+        assert_eq!(rec.changes["play"]["maxConnectionsPerStream"], json!(0));
+        for ok in [0, 1, 8, 100] {
+            let mut s = complete();
+            s.play.max_connections_per_stream = ok;
+            assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
+        }
     }
 
     #[test]

@@ -383,6 +383,7 @@ export type ForkDoc = {
     nzbFetchTimeoutSeconds: number;
     hedgeDelaySeconds: number;
     maxCandidates: number;
+    maxConnectionsPerStream: number;
     maxAttempts: number;
     preferSubtitles: boolean;
     watchdogEnabled: boolean;

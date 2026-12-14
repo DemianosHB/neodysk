@@ -150,6 +150,11 @@ fn play_accessors_clamp_to_the_documented_bounds() {
             "resolution_cache_ttl_hours {raw}"
         );
     }
+    // 0 is unlimited and stays 0; every other value is kept as set (#569).
+    for raw in [0, 1, 8, 1000] {
+        play.max_connections_per_stream = raw;
+        assert_eq!(play.max_connections_per_stream(), raw);
+    }
     for (raw, want) in [(0, 3), (3, 3), (30, 30), (120, 120), (121, 120)] {
         play.nzb_fetch_timeout_seconds = raw;
         assert_eq!(
@@ -356,6 +361,7 @@ fn defaults_are_the_documented_v1_values() {
     assert_eq!(play.resolution_cache_ttl_hours(), 168);
     assert_eq!(play.geometry_cache_ttl_seconds(), 3600);
     assert_eq!(play.nzb_fetch_timeout_seconds(), 30);
+    assert_eq!(play.max_connections_per_stream(), 0);
     assert_eq!(play.exclude_patterns, "");
     assert_eq!(play.base_url, "");
     assert!(!play.emit_nzb_url);

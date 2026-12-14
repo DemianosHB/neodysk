@@ -256,6 +256,10 @@ pub struct Play {
     /// stays here; `indexer` passes the candidate's indexer URL through unchanged and
     /// saves the one request, at the cost of handing the client the indexer key.
     pub nzb_url_source: String,
+    /// Fork (#569): connections one playback session (an open file) may use at once, on top
+    /// of the global pool. 0 (default) is unlimited, which keeps the old behavior. Read-ahead
+    /// stays inside the cap and a cap of 1 still streams.
+    pub max_connections_per_stream: u32,
 }
 
 impl Default for Play {
@@ -283,11 +287,17 @@ impl Default for Play {
             base_url: String::new(),
             emit_nzb_url: false,
             nzb_url_source: "server".to_owned(),
+            max_connections_per_stream: 0,
         }
     }
 }
 
 impl Play {
+    /// Connections one playback session may use at once; 0 is unlimited.
+    #[must_use]
+    pub const fn max_connections_per_stream(&self) -> u32 {
+        self.max_connections_per_stream
+    }
     #[must_use]
     pub fn stream_mode(&self) -> &str {
         match self.stream_mode.as_str() {
