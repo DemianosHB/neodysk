@@ -699,6 +699,11 @@ pub async fn serve(
         let notifier = Arc::clone(&notifier);
         let forwarder = Arc::clone(&forwarder);
         Arc::new(move |event| match event {
+            QueueEvent::ImportCompleted { job } => notifier.emit(
+                crate::notifications::EventKind::QueueImportCompleted,
+                "Import completed.".to_owned(),
+                Some(job.to_string()),
+            ),
             QueueEvent::ImportFailed { job, reason } => notifier.emit(
                 crate::notifications::EventKind::QueueImportFailed,
                 format!("Import failed: {reason}"),

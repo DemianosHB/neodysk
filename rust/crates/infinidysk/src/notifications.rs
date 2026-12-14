@@ -37,7 +37,7 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 const BUS: usize = 256;
 /// How long one (surface, path, client) stays quiet after its first `write.rejected`
 /// event, so a media server that keeps writing cannot spam the webhooks.
-const REJECTION_WINDOW: Duration = Duration::from_mins(10);
+pub(crate) const REJECTION_WINDOW: Duration = Duration::from_mins(10);
 /// Distinct rejection keys remembered before the expired ones are dropped.
 const REJECTION_KEYS: usize = 1024;
 /// Events kept for the SAB API's `warnings` answer, newest last.
@@ -84,17 +84,19 @@ pub struct Notifier {
     rejected: Throttle,
     /// The newest events, oldest first, for the SAB API's `warnings` answer.
     recent: Mutex<VecDeque<Event>>,
+    /// Tells media servers to rescan after an import (#568).
+    scanner: crate::media_scan::MediaScanner,
 }
 
 /// Remembers when each (surface, path, client) last fired a `write.rejected` event.
 #[derive(Default)]
-struct Throttle {
+pub(crate) struct Throttle {
     seen: Mutex<HashMap<String, Instant>>,
 }
 
 impl Throttle {
     /// Whether `key` may fire at `now`; records the moment when it may.
-    fn due(&self, key: &str, now: Instant) -> bool {
+    pub(crate) fn due(&self, key: &str, now: Instant) -> bool {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(last) = seen.get(key)
             && now.saturating_duration_since(*last) < REJECTION_WINDOW
@@ -123,6 +125,7 @@ impl Notifier {
                 allow_private: true,
                 ..Policy::default()
             })?,
+            scanner: crate::media_scan::MediaScanner::new(Arc::clone(&config))?,
             config,
             db,
             rejected: Throttle::default(),
@@ -145,7 +148,8 @@ impl Notifier {
             timestamp_ms: now_ms(),
             item,
         };
-        {
+        // An import per job would bury the warnings the SAB API reports.
+        if event.kind != EventKind::QueueImportCompleted {
             let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
             if recent.len() >= RECENT {
                 recent.pop_front();
@@ -204,8 +208,31 @@ impl Notifier {
                     Err(broadcast::error::RecvError::Closed) => return,
                 },
             };
+            if event.kind == EventKind::QueueImportCompleted {
+                let this = Arc::clone(&self);
+                tokio::spawn(async move { this.scan_media().await });
+            }
             self.dispatch(&event).await;
         }
+    }
+
+    /// Asks the media servers to rescan and reports each failure as a warning event.
+    async fn scan_media(&self) {
+        for failure in self.scanner.scan_all().await {
+            self.emit(
+                EventKind::MediaScanFailed,
+                format!(
+                    "{} did not start a scan: {}",
+                    failure.server, failure.reason
+                ),
+                None,
+            );
+        }
+    }
+
+    /// Checks one configured media server without scanning (`Err` carries the reason).
+    pub async fn test_media_server(&self, id: &str) -> Result<(), String> {
+        self.scanner.test(id).await
     }
 
     /// Sends `event` to every enabled webhook subscribed to it (an empty event list
@@ -219,10 +246,11 @@ impl Notifier {
             .notifications
             .webhooks
             .clone();
-        for webhook in webhooks
-            .iter()
-            .filter(|w| w.enabled && (w.events.is_empty() || w.events.contains(&event.kind)))
-        {
+        for webhook in webhooks.iter().filter(|w| {
+            w.enabled
+                && (w.events.contains(&event.kind)
+                    || (w.events.is_empty() && event.kind.in_default_set()))
+        }) {
             match self.deliver(webhook, event).await {
                 Ok(()) => {
                     let _ = self
@@ -425,7 +453,7 @@ fn sign(secret: &crate::config::Secret, body: &[u8]) -> String {
 }
 
 /// A delivery error as one human-friendly reason, without the URL.
-fn delivery_reason(error: &reqwest::Error) -> String {
+pub(crate) fn delivery_reason(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         return "The endpoint did not answer in time.".to_owned();
     }
@@ -510,11 +538,45 @@ pub async fn post_notification_test(
     }
 }
 
+/// Checks one saved media server's URL and token without starting a scan.
+#[utoipa::path(post, path = "/api/v1/notifications/media-servers/test", tag = "notifications",
+    request_body = TestRequest,
+    responses(
+        (status = 200, body = TestResult),
+        (status = 404, body = crate::admin::ApiError, description = "Unknown media server id"),
+    ))]
+pub async fn post_media_server_test(
+    State(admin): State<Arc<crate::admin::Admin>>,
+    Json(request): Json<TestRequest>,
+) -> Result<Json<TestResult>, (StatusCode, Json<crate::admin::ApiError>)> {
+    match admin.notifier.test_media_server(&request.id).await {
+        Ok(()) => Ok(Json(TestResult {
+            ok: true,
+            error: None,
+        })),
+        Err(reason) if reason == crate::media_scan::NO_SERVER => Err((
+            StatusCode::NOT_FOUND,
+            Json(crate::admin::ApiError {
+                error: reason,
+                path: None,
+            }),
+        )),
+        Err(reason) => Ok(Json(TestResult {
+            ok: false,
+            error: Some(reason),
+        })),
+    }
+}
+
 /// The notification routes, merged into the admin router.
 pub fn router() -> Router<Arc<crate::admin::Admin>> {
     Router::new()
         .route("/api/v1/notifications", get(get_notifications))
         .route("/api/v1/notifications/test", post(post_notification_test))
+        .route(
+            "/api/v1/notifications/media-servers/test",
+            post(post_media_server_test),
+        )
 }
 
 #[cfg(test)]

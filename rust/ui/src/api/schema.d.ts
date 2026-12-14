@@ -1306,6 +1306,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notifications/media-servers/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Checks one saved media server's URL and token without starting a scan. */
+        post: operations["post_media_server_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/notifications/test": {
         parameters: {
             query?: never;
@@ -3013,7 +3030,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -4209,6 +4226,39 @@ export interface components {
         };
         /** @enum {string} */
         MediaKind: "video" | "audio" | "book";
+        /** @description One media server that is told to rescan after an import completes. */
+        MediaServer: {
+            /**
+             * @description Stable id, generated when the server is added; used by the test action.
+             * @default
+             */
+            id: string;
+            /**
+             * @description Free-form label shown in the UI.
+             * @default
+             */
+            name: string;
+            /**
+             * @description Plex token or Jellyfin/Emby API key. Never logged.
+             * @default
+             */
+            token: components["schemas"]["Secret"];
+            /**
+             * @description `plex`, `jellyfin` or `emby`.
+             * @default plex
+             */
+            type: components["schemas"]["MediaServerKind"];
+            /**
+             * @description Base URL of the server, like `http://plex:32400`.
+             * @default
+             */
+            url: string;
+        };
+        /**
+         * @description Which media server software a [`MediaServer`] runs; it decides the scan request.
+         * @enum {string}
+         */
+        MediaServerKind: "plex" | "jellyfin" | "emby";
         MediaStream: {
             /**
              * Format: int64
@@ -4425,6 +4475,12 @@ export interface components {
          *     is configured.
          */
         Notifications: {
+            /**
+             * @description Plex, Jellyfin and Emby servers asked to rescan their libraries after an import
+             *     (#568). Empty by default: no server is contacted.
+             * @default []
+             */
+            media_servers: components["schemas"]["MediaServer"][];
             /** @default [] */
             webhooks: components["schemas"]["Webhook"][];
         };
@@ -5202,7 +5258,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2712d-975f-7514-bbe0-3605ba1dfaa8
+             * @default 01a27409-7986-7418-bcb3-f0a54b9999f5
              */
             id: string;
             /**
@@ -6337,6 +6393,7 @@ export interface components {
              * @description Outbound notification webhooks (`notifications.webhooks`), with env overrides
              *     `INFINIDYSK__NOTIFICATIONS__*`.
              * @default {
+             *       "media_servers": [],
              *       "webhooks": []
              *     }
              */
@@ -7094,7 +7151,8 @@ export interface components {
             /** @default true */
             enabled: boolean;
             /**
-             * @description Events this webhook receives; empty means all events.
+             * @description Events this webhook receives; empty means all events except the opt-in ones
+             *     ([`EventKind::in_default_set`]).
              * @default []
              */
             events: components["schemas"]["EventKind"][];
@@ -9740,6 +9798,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NotificationsView"];
+                };
+            };
+        };
+    };
+    post_media_server_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestResult"];
+                };
+            };
+            /** @description Unknown media server id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

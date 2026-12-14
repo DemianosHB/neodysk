@@ -29,6 +29,14 @@ pub enum EventKind {
     /// An unstreamable NZB moved to the external SABnzbd (#571).
     #[serde(rename = "queue.forwarded")]
     QueueForwarded,
+    /// An import finished and its files are in the library. Opt-in: a webhook with no
+    /// event list does not receive it (it fires for every import); the media server
+    /// scan (#568) reacts to it.
+    #[serde(rename = "queue.import.completed")]
+    QueueImportCompleted,
+    /// A configured Plex, Jellyfin or Emby server did not accept the library scan.
+    #[serde(rename = "media.scan.failed")]
+    MediaScanFailed,
     #[serde(rename = "provider.unreachable")]
     ProviderUnreachable,
     #[serde(rename = "takedown")]
@@ -41,7 +49,15 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 12] = [
+    /// Whether a webhook with an empty event list receives this kind. The ones that fire
+    /// for every import or every scan are opt-in, so adding them does not flood a webhook
+    /// that was set up to receive "everything".
+    #[must_use]
+    pub const fn in_default_set(self) -> bool {
+        !matches!(self, Self::QueueImportCompleted)
+    }
+
+    pub const ALL: [Self; 14] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -50,6 +66,8 @@ impl EventKind {
         Self::WatchtowerGrabFailed,
         Self::QueueImportFailed,
         Self::QueueForwarded,
+        Self::QueueImportCompleted,
+        Self::MediaScanFailed,
         Self::ProviderUnreachable,
         Self::Takedown,
         Self::WriteRejected,
@@ -67,6 +85,8 @@ impl EventKind {
             Self::WatchtowerGrabFailed => "watchtower.grab.failed",
             Self::QueueImportFailed => "queue.import.failed",
             Self::QueueForwarded => "queue.forwarded",
+            Self::QueueImportCompleted => "queue.import.completed",
+            Self::MediaScanFailed => "media.scan.failed",
             Self::ProviderUnreachable => "provider.unreachable",
             Self::Takedown => "takedown",
             Self::WriteRejected => "write.rejected",
@@ -89,6 +109,8 @@ impl EventKind {
             | Self::Par2RepairSucceeded
             | Self::WatchtowerFound
             | Self::QueueForwarded
+            | Self::QueueImportCompleted
+            | Self::MediaScanFailed
             | Self::WriteRejected
             | Self::RecommendationWarning => "WARNING",
         }
@@ -106,6 +128,8 @@ impl EventKind {
             Self::WatchtowerGrabFailed => "Watchtower grab failed",
             Self::QueueImportFailed => "Import failed",
             Self::QueueForwarded => "Forwarded to SABnzbd",
+            Self::QueueImportCompleted => "Import completed",
+            Self::MediaScanFailed => "Media server scan failed",
             Self::ProviderUnreachable => "Provider unreachable",
             Self::Takedown => "Takedown detected",
             Self::WriteRejected => "Write rejected (read-only)",

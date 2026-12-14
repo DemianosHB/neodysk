@@ -24,6 +24,7 @@ mod library;
 mod listener;
 pub mod logs;
 mod maintenance;
+pub mod media_scan;
 pub mod metrics;
 mod nfo;
 pub mod notifications;

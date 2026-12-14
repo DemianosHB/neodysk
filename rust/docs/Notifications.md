@@ -6,7 +6,7 @@ Get a message on your phone when something happens in neodysk — a damaged file
 
 1. Open **Settings → Extras → Notifications** in the neodysk UI.
 2. Add a webhook: give it a name and paste the URL of your service.
-3. Pick a **format** matching your service and choose which **events** to subscribe to (leave events empty for all).
+3. Pick a **format** matching your service and choose which **events** to subscribe to (leave events empty for all except `queue.import.completed`, which you must name).
 4. Press **Test** to send a trial message, then save.
 
 ## Supported formats
@@ -19,13 +19,33 @@ Get a message on your phone when something happens in neodysk — a damaged file
 
 ## Events you can subscribe to
 
-`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `queue.forwarded`, `provider.unreachable`, `takedown`, `write.rejected`, `recommendation.warning`
+`health.failed`, `health.repaired`, `par2.repair.succeeded`, `par2.repair.failed`, `watchtower.found`, `watchtower.grab.failed`, `queue.import.failed`, `queue.forwarded`, `queue.import.completed`, `media.scan.failed`, `provider.unreachable`, `takedown`, `write.rejected`, `recommendation.warning`
 
 The newest 32 events also answer the SABnzbd API's `mode=warnings` (newest first, a failure as
 `ERROR` and everything else as `WARNING`), so a SAB client such as a mobile app shows them without
 a webhook. `mode=warnings&name=clear` empties that list; webhooks are unaffected.
 
 `queue.forwarded` fires when a job that cannot be streamed is handed to the external SABnzbd ([SABnzbd fallback](Everyday-Usage#forward-unstreamable-nzbs-to-another-sabnzbd)); a forwarded job that later fails is reported as `queue.import.failed`.
+
+`queue.import.completed` fires for every finished import, so it is opt-in: a webhook with an empty event list does not receive it, and it never appears in the SAB `warnings` answer. Subscribe a webhook to it by name if you want it. `media.scan.failed` reports a [media server scan](#media-server-scans) that was refused or unreachable.
+
+## Media server scans
+
+Plex, Jellyfin and Emby do not notice an import on their own, because the files appear behind the mount instead of being written into a library folder. List your servers under **Settings → Extras → Notifications → Media servers** and neodysk asks each of them to rescan when an import completes.
+
+1. Press **Add media server**, pick the type (Plex, Jellyfin or Emby), and enter the base URL (for example `http://plex:32400`) and the token: your `X-Plex-Token` for Plex, an API key from the dashboard for Jellyfin and Emby.
+2. Save, then press **Check URL and token**. It calls Plex `GET /identity` or Jellyfin/Emby `GET /System/Info` and scans nothing.
+
+| Server | Scan request | Auth |
+|---|---|---|
+| Plex | `GET /library/sections/all/refresh` (all libraries) | `X-Plex-Token: <token>` |
+| Jellyfin, Emby | `POST /Library/Refresh` | `Authorization: MediaBrowser Token="<token>"` |
+
+- **At most one scan per server every 10 minutes**, the same window as the `write.rejected` throttle. An import that finishes inside the window does not start another scan; the next import after the window does.
+- **Never affects the import.** The scan runs in the background. A server that is down, refuses the token or answers an error is logged as a warning and reported as a `media.scan.failed` event, so it shows in the SAB `warnings` answer and reaches any webhook subscribed to it. The message names the server, never the URL or token.
+- The URL follows the same SSRF rules as webhooks (private and loopback targets need `network.fetch_allow_private`, link-local and metadata targets are always refused). The token is masked in the API and never logged.
+- A server entry without URL or token cannot be scanned; the [recommendations](Configuration#settings-recommendations) page flags it as `media_servers.incomplete`.
+- Not covered: choosing single libraries to scan.
 
 ## New recommendation warnings
 
@@ -51,4 +71,4 @@ unaffected. See [Troubleshooting](Troubleshooting) if you expected a write to wo
 - Delivery is best-effort (3 attempts with backoff) and never blocks playback or repair. The last delivery per webhook is shown in the UI.
 - Webhook URLs follow the same SSRF protection as NZB fetches: link-local/cloud-metadata targets are always refused; private/loopback targets need `network.fetch_allow_private` (Settings → System → Network); the NZB-fetch allowlist does not apply to webhook hosts.
 
-See [Configuration](Configuration) → Notifications for the environment-variable form (`INFINIDYSK__NOTIFICATIONS__WEBHOOKS`).
+See [Configuration](Configuration) → Notifications for the environment-variable form (`INFINIDYSK__NOTIFICATIONS__WEBHOOKS`, `INFINIDYSK__NOTIFICATIONS__MEDIA_SERVERS`).

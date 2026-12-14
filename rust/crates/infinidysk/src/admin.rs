@@ -166,6 +166,7 @@ pub struct Admin {
         get_events,
         crate::notifications::get_notifications,
         crate::notifications::post_notification_test,
+        crate::notifications::post_media_server_test,
         get_status,
         release_notes::get_release_notes,
         post_restart,
