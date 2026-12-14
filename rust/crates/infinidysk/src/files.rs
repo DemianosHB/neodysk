@@ -655,6 +655,7 @@ pub async fn post_pin(
     State(admin): State<Arc<Admin>>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, Fail> {
+    let _deciding = PINNING.lock().await;
     let item = item(&admin, id).await?;
     if item.meta_blob.is_none() {
         return Err(Fail::Bad("only files can be pinned".to_owned()));
@@ -718,6 +719,9 @@ pub async fn delete_pin(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Held while pins are decided, so two requests cannot both spend the same budget.
+static PINNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// How many skipped files a bulk pin names; the rest are only counted.
 const SKIPPED_LISTED: usize = 200;
 
@@ -776,6 +780,12 @@ impl PinRoom {
         self.free = self.free.map(|room| room - size);
         Ok(())
     }
+
+    /// Returns what [`take`](Self::take) took for a file that was not pinned after all.
+    fn give_back(&mut self, size: u64) {
+        self.budget = self.budget.map(|room| room.saturating_add(size));
+        self.free = self.free.map(|room| room.saturating_add(size));
+    }
 }
 
 /// The files below `root`, a directory, in path order.
@@ -808,6 +818,7 @@ pub async fn post_pin_folder(
     State(admin): State<Arc<Admin>>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<PinFolderResult>, Fail> {
+    let _deciding = PINNING.lock().await;
     let folder = item(&admin, id).await?;
     if folder.kind != ItemKind::Directory {
         return Err(Fail::Bad("only folders can be pinned at once".to_owned()));
@@ -857,7 +868,8 @@ pub async fn post_pin_folder(
                 result.pinned_bytes += size;
                 chosen.push(file);
             }
-            Ok(()) => {}
+            // Gone since the listing (removed meanwhile): it took nothing from the room.
+            Ok(()) => room.give_back(size),
             Err(reason) => {
                 result.skipped_total += 1;
                 if result.skipped.len() < SKIPPED_LISTED {
@@ -1161,6 +1173,12 @@ mod pin_folder_tests {
         assert_eq!(room.take(5), Err(PinSkip::Budget), "4 are left");
         assert_eq!(room.take(4), Ok(()), "a smaller file still fits");
         assert_eq!(room.take(1), Err(PinSkip::Budget));
+        room.give_back(4);
+        assert_eq!(
+            room.take(4),
+            Ok(()),
+            "a file that was not pinned gives its bytes back"
+        );
 
         let mut room = PinRoom {
             budget: None,
