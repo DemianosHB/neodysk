@@ -113,3 +113,59 @@ pub fn sample_media_info() -> String {
     ]}"#
     .to_owned()
 }
+
+/// A Matroska file with a `SeekHead` naming its `Cues` and one filler cluster per entry of
+/// `clusters`, each `(start in ms, payload bytes)`. Returns the file and, per cluster, its
+/// `(ms, absolute byte offset)`: what a seek index of the file must hold (#742).
+#[must_use]
+pub fn mkv_with_cues(clusters: &[(u64, usize)]) -> (Vec<u8>, Vec<(u64, u64)>) {
+    const SEEK_HEAD: u64 = 0x114D_9B74;
+    const CUES: u64 = 0x1C53_BB6B;
+    let uint4 = |id: u64, value: u64| {
+        element(
+            id,
+            &u32::try_from(value)
+                .expect("a test offset fits four bytes")
+                .to_be_bytes(),
+        )
+    };
+    let seek_head = |cues_at: u64| {
+        let seek = [uint4(0x53AB, CUES), uint4(0x53AC, cues_at)].concat();
+        element(SEEK_HEAD, &element(0x4DBB, &seek))
+    };
+    let cues = |positions: &[u64]| {
+        let mut body = Vec::new();
+        for (&(ms, _), &position) in clusters.iter().zip(positions) {
+            let mut at = uint4(0xF7, 1);
+            at.extend_from_slice(&uint4(0xF1, position));
+            let mut point = uint4(0xB3, ms);
+            point.extend_from_slice(&element(0xB7, &at));
+            body.extend_from_slice(&element(0xBB, &point));
+        }
+        element(CUES, &body)
+    };
+    // The one-millisecond timestamp scale, so cue ticks are milliseconds.
+    let info = element(0x1549_A966, &uint_el(0x2A_D7B1, 1_000_000));
+    let cues_at = (seek_head(0).len() + info.len()) as u64;
+    let first = cues_at + cues(&vec![0; clusters.len()]).len() as u64;
+    let mut positions = Vec::new();
+    let mut body = Vec::new();
+    for &(_, len) in clusters {
+        positions.push(first + body.len() as u64);
+        body.extend_from_slice(&element(0x1F43_B675, &vec![0; len]));
+    }
+    let mut segment = seek_head(cues_at);
+    segment.extend_from_slice(&info);
+    segment.extend_from_slice(&cues(&positions));
+    segment.extend_from_slice(&body);
+    let mut out = element(0x1A45_DFA3, &element(0x4286, b"\x01"));
+    let base = out.len() as u64
+        + (vint_id(0x1853_8067).len() + vint_size(segment.len() as u64).len()) as u64;
+    out.extend_from_slice(&element(0x1853_8067, &segment));
+    let expected = clusters
+        .iter()
+        .zip(&positions)
+        .map(|(&(ms, _), &position)| (ms, base + position))
+        .collect();
+    (out, expected)
+}

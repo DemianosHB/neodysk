@@ -34,6 +34,7 @@ mod play_cache;
 pub mod prowlarr_sync;
 pub mod sab;
 pub mod search;
+mod timeline;
 pub mod warden;
 pub mod watchdog;
 pub mod watchtower;

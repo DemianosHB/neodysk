@@ -512,6 +512,15 @@ impl Failover {
             }
             drop(items);
         }
+        // A swap onto another encode ends the open response: the player reconnects with a
+        // byte offset of the old file. The seek indexes that map it to the same time in the
+        // new file are built before the swap, so the pin knows them when the player
+        // returns; without them the swap goes on as before (#742).
+        let plan = match (&direct_link, &resolved) {
+            (Some(direct), Some(resolved)) => play::plan_resume(&self.play, direct, resolved).await,
+            _ => None,
+        };
+        let position = self.vfs.read_position(root);
         // The open reader subscribed the root's inbox when the stream was opened; every
         // swap of the chain delivers there.
         if self.vfs.failover_to(root, next_id) {
@@ -519,7 +528,7 @@ impl Failover {
             // seek serves what the player reads (#656).
             if let (Some(direct), Some(resolved)) = (&direct_link, resolved) {
                 let swapped_link = resolved.link().cloned().unwrap_or_else(|| direct.clone());
-                play::follow_swap(&self.play, &swapped_link, resolved);
+                play::follow_swap(&self.play, &swapped_link, resolved, plan, position);
             }
             // The swap served this click from another release: the watchdog trail of the
             // click that opened the stream keeps that attempt (#388).
