@@ -8,6 +8,7 @@ pub mod legacy_repairs;
 mod memorypack;
 pub mod model;
 mod password;
+mod pg_copy;
 pub mod postgres;
 mod settings;
 pub mod writer;

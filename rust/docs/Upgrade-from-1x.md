@@ -124,8 +124,13 @@ while you move back to altmount, or finish the move first.
 An interrupted import resumes: start again with the same variable and the same altmount folder
 (moved or remounted is fine; another installation is refused). Files already written are
 skipped. A provider or folder that is unreachable pauses the import and names what to fix
-instead of marking it done. altmount on PostgreSQL is not supported yet, and neither is
-altmount's `NONE` import strategy.
+instead of marking it done. altmount's `NONE` import strategy is not supported.
+
+An altmount install on PostgreSQL imports like one on SQLite. neodysk reads `database.dsn`
+from altmount's `config.yaml`, connects read-only and copies a consistent snapshot of altmount's
+tables into a temporary SQLite file in its own `/config`, never into altmount's folder. The
+copy holds your database credentials' data only for the import and is deleted when the import
+ends, also when it fails. The DSN and its password never appear in logs or error messages.
 
 ## After the move
 
