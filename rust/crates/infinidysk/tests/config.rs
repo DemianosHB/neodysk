@@ -815,6 +815,36 @@ fn validation_rejects_unknown_catalog_entries_and_bad_arr_urls() {
     tls.tls.names.push("not a host".into());
     assert!(matches!(tls.validate(), Err(Error::Invalid { path, .. }) if path == "tls.names"));
 
+    // The NNTP listener is off by default and keeps its ports apart (#570).
+    let mut nntp = Settings::default();
+    assert!(!nntp.nntp_listener.enabled, "the listener is opt-in");
+    assert!(
+        !nntp.nntp_listener.allow_plaintext,
+        "tokens are not sent in clear"
+    );
+    assert_eq!(nntp.nntp_listener.tls_port, 0, "implicit TLS is opt-in");
+    assert!(nntp.validate().is_ok());
+    nntp.nntp_listener.tls_port = nntp.nntp_listener.port;
+    assert!(
+        matches!(nntp.validate(), Err(Error::Invalid { path, .. }) if path == "nntp_listener.tls_port")
+    );
+    nntp.nntp_listener.tls_port = 563;
+    assert!(nntp.validate().is_ok());
+    nntp.nntp_listener.port = 0;
+    assert!(
+        matches!(nntp.validate(), Err(Error::Invalid { path, .. }) if path == "nntp_listener.port")
+    );
+    nntp.nntp_listener.port = 1119;
+    nntp.nntp_listener.max_connections = 0;
+    assert!(
+        matches!(nntp.validate(), Err(Error::Invalid { path, .. }) if path == "nntp_listener.max_connections")
+    );
+    nntp.nntp_listener.max_connections = 5;
+    nntp.nntp_listener.idle_timeout_seconds = 1;
+    assert!(
+        matches!(nntp.validate(), Err(Error::Invalid { path, .. }) if path == "nntp_listener.idle_timeout_seconds")
+    );
+
     // Remove unread downloads: one literal folder name per entry, blanks named by place.
     let mut unread = Settings::default();
     unread.maintenance.unread_categories = vec!["Old".into(), "  ".into()];

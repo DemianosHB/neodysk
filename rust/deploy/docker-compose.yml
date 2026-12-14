@@ -32,6 +32,9 @@ services:
       - "3000:3000"
       # Optional: HTTPS (Settings -> System -> HTTPS and certificates), once switched on.
       # - "3443:3443"
+      # NNTP listener (nntp_listener.enabled), plain/STARTTLS port and optional NNTPS port.
+      # - "1119:1119"
+      # - "563:563"
     volumes:
       # Settings, SQLite database, repairs and backups. This is the folder to back up
       # before an upgrade, and the one to move when the install moves.

@@ -1580,6 +1580,7 @@ dependencies = [
  "infinidysk-indexer",
  "infinidysk-mount",
  "infinidysk-nntp",
+ "infinidysk-nntpd",
  "infinidysk-par2",
  "infinidysk-profiles",
  "infinidysk-proxy",
@@ -1939,6 +1940,19 @@ dependencies = [
  "toml",
  "tracing",
  "webpki-roots",
+]
+
+[[package]]
+name = "infinidysk-nntpd"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "infinidysk-nntp",
+ "simd-yenc",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

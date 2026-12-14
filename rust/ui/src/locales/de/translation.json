@@ -2440,6 +2440,9 @@
         "local_login": {
           "off": "Die Anmeldung mit Passwort ist ausgeschaltet, aber es ist kein SSO eingerichtet, sie bleibt also trotzdem an. Schalte sie ein oder richte zuerst SSO ein."
         },
+        "nntp_plaintext": {
+          "on": "Der NNTP-Listener erlaubt die Anmeldung ohne Verschlüsselung, dadurch läuft das Token im Klartext über das Netzwerk. Schalte das aus und nutze STARTTLS oder den verschlüsselten Port."
+        },
         "sab_api_key": {
           "empty": "Der API-Schlüssel des Download-Clients ist leer, daher kann jeder, der diesen Server erreicht, Downloads hinzufügen. Erzeuge einen Schlüssel."
         },
@@ -2661,7 +2664,7 @@
         "title": "Netzwerk"
       },
       "nntp": {
-        "description": "Eingeschränkte, widerrufbare Token für externe NNTP-Clients",
+        "description": "Der NNTP-Listener und die eingeschränkten, widerrufbaren Token für externe NNTP-Clients",
         "discard": "Deine ungespeicherten Änderungen am NNTP-Zugang gehen verloren.",
         "title": "NNTP-Zugang"
       },
@@ -3285,6 +3288,20 @@
       "reveal_failed": "Der Schlüssel konnte nicht angezeigt werden"
     },
     "title": "Einstellungen",
+    "nntp_listener": {
+      "enabled": "NNTP-Listener",
+      "enabled_hint": "Externe Clients wie SABnzbd oder NZBGet laden über deine Provider herunter. Sie melden sich mit einem Token aus der Liste unten an. Erfordert einen Neustart.",
+      "idle": "Leerlauf-Zeitlimit (Sekunden)",
+      "idle_hint": "Eine Verbindung, die so lange nichts sendet, wird geschlossen.",
+      "max_connections": "Maximale Verbindungen",
+      "max_connections_hint": "Offene Verbindungen über alle Tokens. Sie werden getrennt von den Verbindungslimits deiner Provider gezählt, die sich die Downloads aber weiterhin teilen.",
+      "plaintext": "Anmeldung ohne Verschlüsselung erlauben",
+      "plaintext_hint": "Aus: Clients müssen vor der Anmeldung mit STARTTLS auf TLS wechseln oder den verschlüsselten Port nutzen. Schalte das nur in einem vertrauenswürdigen Netz ein, denn das Token läuft dann im Klartext darüber.",
+      "port": "Port",
+      "port_hint": "Hier verbinden sich die Clients. Sie können mit STARTTLS auf TLS wechseln. Erfordert einen Neustart.",
+      "tls_port": "Verschlüsselter Port",
+      "tls_port_hint": "Ein zweiter Port, an dem jede Verbindung verschlüsselt beginnt (NNTPS, meist 563). 0 lässt ihn aus. Erfordert einen Neustart."
+    },
     "tls": {
       "cert_file": "Zertifikatsdatei",
       "cert_file_hint": "PEM-Datei mit der Zertifikatskette Ihrer CA, Serverzertifikat zuerst. Leer lassen, um das von neodysk selbst erzeugte Zertifikat zu nutzen. Die Datei wird bei Änderungen neu gelesen, eine Verlängerung braucht also keinen Neustart.",

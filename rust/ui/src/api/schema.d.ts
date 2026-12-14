@@ -4591,6 +4591,50 @@ export interface components {
             username: string;
         };
         /**
+         * @description The NNTP listener (`nntp_listener.*`): downstream clients such as `SABnzbd` sign in with
+         *     a scoped token and fetch articles through the provider pool. Bind changes apply after
+         *     a restart.
+         */
+        NntpListener: {
+            /**
+             * @description Let clients sign in on a connection that is not encrypted. Off: they must use
+             *     `STARTTLS` or `tls_port`, because the token would cross the network in clear text.
+             * @default false
+             */
+            allow_plaintext: boolean;
+            /**
+             * @description Serve the listener. Off by default.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Format: int32
+             * @description Seconds a connection may sit idle before it is closed.
+             * @default 120
+             */
+            idle_timeout_seconds: number;
+            /**
+             * Format: int32
+             * @description Most connections open at once across all tokens, counted separately from the
+             *     providers' connection limits.
+             * @default 20
+             */
+            max_connections: number;
+            /**
+             * Format: int32
+             * @description The port clients connect to; they may upgrade with `STARTTLS`. Default 1119.
+             * @default 1119
+             */
+            port: number;
+            /**
+             * Format: int32
+             * @description A second port where every connection starts encrypted (NNTPS, usually 563).
+             *     0 leaves it off.
+             * @default 0
+             */
+            tls_port: number;
+        };
+        /**
          * @description Outbound notification endpoints. Empty by default: nothing is sent until a webhook
          *     is configured.
          */
@@ -5386,7 +5430,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27476-dd07-769a-ae63-61796dcd0d15
+             * @default 01a2748b-cdbe-75cc-89fb-cacfe18a6899
              */
             id: string;
             /**
@@ -6518,6 +6562,19 @@ export interface components {
              */
             network: components["schemas"]["Network"];
             /**
+             * @description The reader-only NNTP listener that serves articles to downstream clients with
+             *     scoped tokens (#570). Off by default.
+             * @default {
+             *       "allow_plaintext": false,
+             *       "enabled": false,
+             *       "idle_timeout_seconds": 120,
+             *       "max_connections": 20,
+             *       "port": 1119,
+             *       "tls_port": 0
+             *     }
+             */
+            nntp_listener: components["schemas"]["NntpListener"];
+            /**
              * @description Outbound notification webhooks (`notifications.webhooks`), with env overrides
              *     `INFINIDYSK__NOTIFICATIONS__*`.
              * @default {
@@ -6877,7 +6934,7 @@ export interface components {
              */
             cert_file: string;
             /**
-             * @description Also serve the web interface, API and WebDAV over HTTPS, on `https_port`, next to
+             * @description Also serve the web interface, API and `WebDAV` over HTTPS, on `https_port`, next to
              *     the plain HTTP port. Off by default; saved changes apply after a restart.
              * @default false
              */

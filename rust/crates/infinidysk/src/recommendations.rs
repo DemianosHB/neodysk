@@ -433,6 +433,24 @@ fn security(settings: &Settings, out: &mut Vec<Recommendation>) {
                 ),
         );
     }
+    if settings.nntp_listener.enabled && settings.nntp_listener.allow_plaintext {
+        // The token crosses the network in clear text on a plain connection.
+        out.push(
+            Recommendation::new(
+                "security.nntp_plaintext.on",
+                Severity::Warning,
+                Area::Security,
+            )
+            .section("nntp")
+            .apply(
+                Action::Reset,
+                Map::from_iter([(
+                    "nntp_listener".to_owned(),
+                    json!({ "allow_plaintext": false }),
+                )]),
+            ),
+        );
+    }
 }
 
 /// The performance settings need more memory than the host or container has: offer the
@@ -1039,6 +1057,30 @@ mod tests {
                 .iter()
                 .any(|i| i.starts_with("security."))
         );
+    }
+
+    #[test]
+    fn plain_text_nntp_sign_in_warns_only_while_the_listener_is_on() {
+        let mut s = complete();
+        s.nntp_listener.allow_plaintext = true;
+        assert!(!has(
+            &analyze(&s, &Probes::default()),
+            "security.nntp_plaintext.on"
+        ));
+        s.nntp_listener.enabled = true;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "security.nntp_plaintext.on");
+        assert_eq!(rec.severity, Severity::Warning);
+        assert_eq!(rec.area, Area::Security);
+        assert_eq!(
+            rec.changes["nntp_listener"]["allow_plaintext"],
+            json!(false)
+        );
+        s.nntp_listener.allow_plaintext = false;
+        assert!(!has(
+            &analyze(&s, &Probes::default()),
+            "security.nntp_plaintext.on"
+        ));
     }
 
     #[test]

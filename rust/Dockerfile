@@ -71,7 +71,7 @@ LABEL org.opencontainers.image.title="neodysk" \
       org.opencontainers.image.revision="$COMMIT" \
       org.opencontainers.image.version="$VERSION"
 VOLUME /config
-EXPOSE 3000 3443
+EXPOSE 3000 3443 1119 563
 USER infinidysk
 # Healthy once the database, the FUSE mount (when /dev/fuse is there) and the import worker
 # answer. The start period covers a first start that imports a 1.x install; a normal start

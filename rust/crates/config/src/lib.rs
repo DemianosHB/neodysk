@@ -526,6 +526,9 @@ pub struct Settings {
     /// The TLS certificate shared by the HTTPS web interface and the NNTP listener, and
     /// whether the web interface is served over HTTPS (#570).
     pub tls: Tls,
+    /// The reader-only NNTP listener that serves articles to downstream clients with
+    /// scoped tokens (#570). Off by default.
+    pub nntp_listener: NntpListener,
     pub proxy: Proxy,
     pub repair: Repair,
     pub maintenance: Maintenance,
@@ -1139,6 +1142,42 @@ impl Default for Tls {
             cert_file: String::new(),
             key_file: String::new(),
             names: Vec::new(),
+        }
+    }
+}
+
+/// The NNTP listener (`nntp_listener.*`): downstream clients such as `SABnzbd` sign in with
+/// a scoped token and fetch articles through the provider pool. Bind changes apply after
+/// a restart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct NntpListener {
+    /// Serve the listener. Off by default.
+    pub enabled: bool,
+    /// The port clients connect to; they may upgrade with `STARTTLS`. Default 1119.
+    pub port: u16,
+    /// A second port where every connection starts encrypted (NNTPS, usually 563).
+    /// 0 leaves it off.
+    pub tls_port: u16,
+    /// Let clients sign in on a connection that is not encrypted. Off: they must use
+    /// `STARTTLS` or `tls_port`, because the token would cross the network in clear text.
+    pub allow_plaintext: bool,
+    /// Most connections open at once across all tokens, counted separately from the
+    /// providers' connection limits.
+    pub max_connections: u16,
+    /// Seconds a connection may sit idle before it is closed.
+    pub idle_timeout_seconds: u32,
+}
+
+impl Default for NntpListener {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 1119,
+            tls_port: 0,
+            allow_plaintext: false,
+            max_connections: 20,
+            idle_timeout_seconds: 120,
         }
     }
 }
@@ -2576,6 +2615,31 @@ impl Settings {
         }
         self.tls.names.sort();
         self.tls.names.dedup();
+        let nntp = &self.nntp_listener;
+        if nntp.port == 0 {
+            return Err(invalid(
+                "nntp_listener.port",
+                "The NNTP listener port must be between 1 and 65535".to_owned(),
+            ));
+        }
+        if nntp.tls_port != 0 && nntp.tls_port == nntp.port {
+            return Err(invalid(
+                "nntp_listener.tls_port",
+                "The encrypted port must differ from the NNTP listener port".to_owned(),
+            ));
+        }
+        if !(1..=1000).contains(&nntp.max_connections) {
+            return Err(invalid(
+                "nntp_listener.max_connections",
+                "The listener takes between 1 and 1000 connections".to_owned(),
+            ));
+        }
+        if !(5..=3600).contains(&nntp.idle_timeout_seconds) {
+            return Err(invalid(
+                "nntp_listener.idle_timeout_seconds",
+                "The idle timeout must be between 5 and 3600 seconds".to_owned(),
+            ));
+        }
         let socks5 = self.proxy.socks5.trim();
         if !socks5.is_empty() && infinidysk_proxy::Socks5Url::parse(Some(socks5)).is_none() {
             return Err(invalid(

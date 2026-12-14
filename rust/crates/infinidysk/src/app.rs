@@ -692,6 +692,7 @@ pub async fn serve(
         handoff: Arc::clone(&handoff),
         tls: tls.clone(),
         https: (settings.tls.https_enabled, settings.tls.https_port),
+        nntp_listener: settings.nntp_listener.clone(),
     };
     let config = Arc::new(RwLock::new(store));
     let notifier = Arc::new(
@@ -1153,6 +1154,15 @@ pub async fn serve(
     drop(unread);
     info!(addr = %listener.local_addr()?, "listening");
     let https_task = serve_https(&settings, &tls, &app, &idle_timeout, &cancel, boot.listen).await;
+    let nntp_tasks = crate::nntp_listener::start(
+        &settings,
+        &tls,
+        db.clone(),
+        Arc::clone(&client),
+        &cancel,
+        boot.listen,
+    )
+    .await;
     let listener = crate::listener::Listener::new(listener, idle_timeout);
     let server = axum::serve(listener, crate::listener::WithPeer(app))
         .with_graceful_shutdown(cancel.clone().cancelled_owned());
@@ -1186,6 +1196,9 @@ pub async fn serve(
         );
     }
     if let Some(task) = https_task {
+        task.abort();
+    }
+    for task in nntp_tasks {
         task.abort();
     }
     worker.abort();
@@ -1442,6 +1455,8 @@ pub struct Live {
     /// `tls.https_enabled` and `tls.https_port` as saved at startup: the HTTPS server binds
     /// once.
     https: (bool, u16),
+    /// `nntp_listener` as saved at startup: its ports and limits apply after a restart.
+    nntp_listener: config::NntpListener,
 }
 
 impl Live {
@@ -1575,6 +1590,7 @@ impl Live {
             || tuning.fuse_max_background != self.tuning.fuse_max_background
             || settings.experiments != self.experiments
             || (settings.tls.https_enabled, settings.tls.https_port) != self.https
+            || settings.nntp_listener != self.nntp_listener
             || ((settings.rclone_rc.enabled || self.rclone_rc.enabled)
                 && settings.rclone_rc != self.rclone_rc)
     }
