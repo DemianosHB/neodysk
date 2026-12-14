@@ -494,12 +494,13 @@ fn make(names: &[String]) -> anyhow::Result<(String, String)> {
     for name in names {
         // A name that is no valid DNS name (a public URL host with non-ASCII characters, say)
         // is left out, so it can never stop neodysk from starting.
-        match san(name) {
-            Some(san) => sans.push(san),
-            None => tracing::warn!(
+        if let Some(san) = san(name) {
+            sans.push(san);
+        } else {
+            tracing::warn!(
                 %name,
                 "not a valid certificate name; the generated certificate leaves it out"
-            ),
+            );
         }
     }
     params.subject_alt_names = sans;
