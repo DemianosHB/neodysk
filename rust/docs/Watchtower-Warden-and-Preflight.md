@@ -32,7 +32,7 @@ Admin routes (API-key gated, see [API reference](API-Reference)): `GET /api/get-
 
 ## Preflight — background verification
 
-After a profile search, Preflight verifies the top candidates in the background: it fetches the NZB and probes sample segments on your Usenet providers (STAT/BODY), so the play path can skip dead releases. The NZB fetch may take up to 60 seconds, so large releases are verified too, and a failed fetch logs a warning with `reason`, `elapsed_ms` and `budget_seconds`. Each candidate gets a verdict — *available*, *dead* or *timeout* — and dead candidates feed Warden's fingerprints. The `Ready`/`Verified` markers on streams and search results come from Preflight's cache (see [Stremio addons](Stremio-Addons)).
+After a profile search, Preflight verifies the top candidates in the background: it fetches the NZB and probes sample segments on your Usenet providers (STAT/BODY), so the play path can skip dead releases. It checks them in rounds of `preflight.parallelChecks` (default 3) side by side. A round with an available candidate ends the check; a round where all are dead moves on to the next one. Dead releases near the top are therefore found in one round, not one after another, and are left out of the stream list (see [Stremio addons](Stremio-Addons) › Dead releases are left out of the stream list). The NZB fetch may take up to 60 seconds, so large releases are verified too, and a failed fetch logs a warning with `reason`, `elapsed_ms` and `budget_seconds`. Each candidate gets a verdict — *available*, *dead* or *timeout* — and dead candidates feed Warden's fingerprints. The `Ready`/`Verified` markers on streams and search results come from Preflight's cache (see [Stremio addons](Stremio-Addons)).
 
 Preflight is **off by default**. Settings under **Settings → Extras → Preflight**:
 
@@ -42,6 +42,9 @@ Preflight is **off by default**. Settings under **Settings → Extras → Prefli
 | `preflight.max_attempts` | 20 | Candidates verified per search |
 | `preflight.ttl_seconds` | 120 | How long a verdict stays valid |
 | `preflight.indexer_max_wait_seconds` | 5 | Per-indexer wait during a search |
+| `preflight.parallel_checks` | 3 | Candidates checked side by side per round (1–10). Each check downloads one NZB from the indexer |
+| `preflight.stream_wait_ms` | 2000 | How long a stream list waits for the running check (0–5000; 0 answers at once) |
+| `preflight.stream_deadline_ms` | 4000 | The latest a stream list answers, counted from the request (1000–5500) |
 
 ## Warden — the dead-release list
 

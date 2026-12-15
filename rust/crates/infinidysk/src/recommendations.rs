@@ -737,6 +737,12 @@ const LIMITS: &[Limit] = &[
     // A cap above this is no cap for any real provider total; 0 (unlimited) is inside.
     limit("play.maxConnectionsPerStream", None, Some(100.0)),
     limit("preflight.maxAttempts", None, Some(100.0)),
+    // Each parallel check downloads an NZB: more than this burns the indexers' limits.
+    limit("preflight.parallelChecks", None, Some(5.0)),
+    // A stream list that answers later than this misses the 6 s limit of addon hosts
+    // such as AIOStreams once the network and the host's own work are added.
+    limit("preflight.streamWaitMs", None, Some(3000.0)),
+    limit("preflight.streamDeadlineMs", None, Some(5000.0)),
     limit("watchtower.resolveConcurrency", None, Some(10.0)),
     limit("watchtower.dailyResolveBudget", None, Some(600.0)),
     limit("watchtower.activeSetCap", None, Some(1000.0)),
@@ -1406,6 +1412,37 @@ mod tests {
             s.play.max_connections_per_stream = ok;
             assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
         }
+    }
+
+    #[test]
+    fn preflight_stream_wait_settings_are_flagged_past_the_addon_host_limit() {
+        let mut s = complete();
+        s.preflight.stream_deadline_ms = 5500;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "numeric.value_too_high");
+        assert_eq!(rec.params["path"], json!("preflight.streamDeadlineMs"));
+        assert_eq!(rec.section, Some("preflight"));
+        assert_eq!(rec.changes["preflight"]["streamDeadlineMs"], json!(4000));
+
+        let mut s = complete();
+        s.preflight.stream_wait_ms = 5000;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "numeric.value_too_high");
+        assert_eq!(rec.params["path"], json!("preflight.streamWaitMs"));
+        assert_eq!(rec.changes["preflight"]["streamWaitMs"], json!(2000));
+
+        let mut s = complete();
+        s.preflight.parallel_checks = 8;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "numeric.value_too_high");
+        assert_eq!(rec.params["path"], json!("preflight.parallelChecks"));
+        assert_eq!(rec.changes["preflight"]["parallelChecks"], json!(3));
+
+        let mut s = complete();
+        s.preflight.stream_wait_ms = 0;
+        s.preflight.stream_deadline_ms = 5000;
+        s.preflight.parallel_checks = 5;
+        assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
     }
 
     #[test]

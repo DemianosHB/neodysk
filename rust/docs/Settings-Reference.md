@@ -261,6 +261,9 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 | `preflight.maxAttempts` | `20` | `INFINIDYSK__PREFLIGHT__MAX_ATTEMPTS` | Default 20, clamp 1..=50. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
 | `preflight.ttlSeconds` | `120` | `INFINIDYSK__PREFLIGHT__TTL_SECONDS` | Default 120, clamp 10..=1800. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
 | `preflight.indexerMaxWaitSeconds` | `5` | `INFINIDYSK__PREFLIGHT__INDEXER_MAX_WAIT_SECONDS` | Default 5, clamp 0..=120. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `preflight.parallelChecks` | `3` | `INFINIDYSK__PREFLIGHT__PARALLEL_CHECKS` | Candidates checked side by side per round. Default 3, clamp 1..=10. | [Watchtower Warden and Preflight](Watchtower-Warden-and-Preflight) |
+| `preflight.streamWaitMs` | `2000` | `INFINIDYSK__PREFLIGHT__STREAM_WAIT_MS` | How long a stream list waits for the running check. Default 2000, clamp 0..=5000; `0` answers at once. | [Stremio Addons](Stremio-Addons) |
+| `preflight.streamDeadlineMs` | `4000` | `INFINIDYSK__PREFLIGHT__STREAM_DEADLINE_MS` | The latest a stream list answers, from the request's arrival. Default 4000, clamp 1000..=5500. | [Stremio Addons](Stremio-Addons) |
 
 ## `play`
 

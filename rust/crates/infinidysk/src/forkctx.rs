@@ -593,6 +593,15 @@ impl ForkContext for AppForkContext {
                 download_key: s.webdav.download_key.0.clone(),
                 strm_key: s.imports.strm_key.0.clone(),
                 stream_compressed: s.archives.stream_compressed(),
+                warden_hide_dead: s.warden.hide_dead,
+                preflight_stream_wait: if s.preflight.mode() == "off" {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(u64::from(s.preflight.stream_wait_ms()))
+                },
+                preflight_stream_deadline: Duration::from_millis(u64::from(
+                    s.preflight.stream_deadline_ms(),
+                )),
             };
             drop(store);
             view
@@ -656,6 +665,21 @@ impl ForkContext for AppForkContext {
         if let Some(p) = self.preflight_handle() {
             p.sessions.cancel(profile_token, r#type, id);
         }
+    }
+
+    fn preflight_wait_session<'a>(
+        &'a self,
+        profile_token: &'a str,
+        r#type: &'a str,
+        id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            match self.preflight_handle() {
+                Some(p) => p.sessions.wait(profile_token, r#type, id, timeout).await,
+                None => true,
+            }
+        })
     }
 
     fn warden(&self) -> Option<Arc<infinidysk_forkapi::warden::Warden>> {

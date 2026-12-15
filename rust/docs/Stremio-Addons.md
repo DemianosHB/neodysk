@@ -61,6 +61,16 @@ Players ask for the same stream list several times: opening the detail view, re-
 - A repeat within that time returns the same releases with the same play URLs. The response still carries `Cache-Control: no-store`; the cache lives only on the server.
 - Nothing clears it early. A change to the profile's indexers or quality sort, or a newly posted release, shows up after at most that many seconds.
 
+## Dead releases are left out of the stream list
+
+The stream list leaves out releases that are known to be dead, so Nuvio, AIOStreams and Stremio do not offer them. Three things work together:
+
+- **Every answer is filtered.** Before the list is sent, a release is left out when preflight or an earlier click found its articles missing, a click found its file broken, or Warden lists its fingerprint (with `warden.hideDead` on). This also applies to a repeat served from the search cache, so the second request of a player no longer shows a release that turned out dead after the first one. These are lookups in memory only; they add no time. When every release is dead, the list stays as it is, so the player never gets an empty answer for content that exists.
+- **Preflight checks several releases at once.** With preflight on, the top candidates are checked in rounds of `preflight.parallelChecks` (default 3) side by side, so dead releases near the top are found quickly ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
+- **The first answer waits a little for that check.** With preflight on, the stream list waits up to `preflight.streamWaitMs` (default 2000 ms) for the check its search started, but never past `preflight.streamDeadlineMs` (default 4000 ms) counted from the request's arrival. A slow indexer search therefore shortens the wait instead of making the answer late. The check keeps running after the wait, and the next request sees its result.
+
+**Choosing the times.** AIOStreams drops an addon that has not answered within 6 seconds. The default deadline of 4 s leaves 2 s for the network, a reverse proxy and AIOStreams' own work. A cached NZB plus the provider check takes well under a second; a fresh NZB download from the indexer takes about 0.3–2 s, so 2 s of waiting covers most first checks. Raise `preflight.streamDeadlineMs` only when neodysk and the addon host sit close together, and set `preflight.streamWaitMs` to `0` to answer at once and rely on the filter alone. Without preflight (`preflight.mode = off`) nothing waits and only the filter applies.
+
 ## Stream entries and labels (AIOStreams / Nuvio)
 
 Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV-style entries, so clients can show meaningful labels and sort/filter like they do for debrid streams:

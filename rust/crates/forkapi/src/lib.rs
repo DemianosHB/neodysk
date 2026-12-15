@@ -182,6 +182,16 @@ pub trait ForkContext: Send + Sync + 'static {
     /// Preflight session registry: cancel an in-flight preflight for a profile request.
     fn preflight_cancel_session(&self, profile_token: &str, r#type: &str, id: &str);
 
+    /// Preflight session registry: wait at most `timeout` for the running preflight of a
+    /// profile request to end. `true` when none runs or it ended in time.
+    fn preflight_wait_session<'a>(
+        &'a self,
+        profile_token: &'a str,
+        r#type: &'a str,
+        id: &'a str,
+        timeout: Duration,
+    ) -> BoxFuture<'a, bool>;
+
     /// The warden service shared with preflight and the watchtower; `None` before the
     /// binary wires it (late binding, like the preflight handle).
     fn warden(&self) -> Option<Arc<warden::Warden>>;
@@ -255,6 +265,13 @@ pub struct PlayView {
     pub download_key: String,
     pub strm_key: String,
     pub stream_compressed: bool,
+    /// `warden.hide_dead`: the stream list leaves out releases Warden knows as dead.
+    pub warden_hide_dead: bool,
+    /// `preflight.stream_wait_ms`, clamped; zero when `preflight.mode` is `off`, since
+    /// then no preflight runs that a stream list could wait for.
+    pub preflight_stream_wait: Duration,
+    /// `preflight.stream_deadline_ms`, clamped.
+    pub preflight_stream_deadline: Duration,
 }
 
 /// Mirrors `preflight::CacheHit`.
