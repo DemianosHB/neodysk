@@ -368,6 +368,7 @@ export type ForkDoc = {
     user_agent: string;
     search_user_agent: string;
     resolvers_enabled: boolean;
+    result_cache_seconds: number;
   };
   preflight: {
     mode: string;

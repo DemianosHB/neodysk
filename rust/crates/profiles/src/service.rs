@@ -56,6 +56,9 @@ pub struct SearchSettings {
     pub watchtower_enabled: bool,
     /// v1 `IsWardenHideDeadEnabled()` — gates the `is_dead` filter hook.
     pub warden_hide_dead: bool,
+    /// `search.result_cache_seconds` (#761): how long [`SearchService::search`] reuses a
+    /// result for the same profile, type, id and query. 0 turns the cache off.
+    pub result_cache_seconds: u32,
 }
 
 impl Default for SearchSettings {
@@ -68,6 +71,7 @@ impl Default for SearchSettings {
             user_agent: "SABnzbd/5.1.0".to_owned(),
             watchtower_enabled: false,
             warden_hide_dead: false,
+            result_cache_seconds: 0,
         }
     }
 }
@@ -114,6 +118,18 @@ pub struct SearchService {
     is_dead: std::sync::RwLock<Option<IsDeadHook>>,
     on_preflight: std::sync::RwLock<Option<PreflightHook>>,
     warmer: std::sync::RwLock<Option<WarmerHook>>,
+    /// Short-lived search results (#761), see [`SearchService::search`].
+    result_cache: std::sync::Mutex<HashMap<String, CachedSearch>>,
+}
+
+/// Upper bound of [`SearchService::result_cache`]; expired entries go first, then the oldest.
+const RESULT_CACHE_MAX_ENTRIES: usize = 256;
+
+struct CachedSearch {
+    stored_at: std::time::Instant,
+    outcome: SearchOutcome,
+    /// Whether the preflight hook already ran for this result's candidates.
+    preflight_started: bool,
 }
 
 impl SearchService {
@@ -131,6 +147,7 @@ impl SearchService {
             is_dead: std::sync::RwLock::new(None),
             on_preflight: std::sync::RwLock::new(None),
             warmer: std::sync::RwLock::new(None),
+            result_cache: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -597,12 +614,112 @@ impl SearchService {
         .await
     }
 
-    /// v1 `SearchAsync`.
+    /// v1 `SearchAsync`, behind a short shared result cache (#761): a repeat of the same
+    /// profile, type, id and query within `search.result_cache_seconds` reuses the earlier
+    /// outcome, with the same candidate group and play tokens, instead of querying every
+    /// indexer again. Expiry is by TTL only, so a changed indexer selection or quality sort
+    /// shows up after at most that long.
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors the v1 SearchAsync signature"
     )]
     pub async fn search(
+        &self,
+        profile_token: &str,
+        r#type: &str,
+        id: &str,
+        query_params: &[(String, String)],
+        ct: &CancellationToken,
+        client_query: Option<&str>,
+        verify_identity: bool,
+        start_preflight: bool,
+    ) -> Option<SearchOutcome> {
+        let ttl = Duration::from_secs(u64::from(self.settings.read().await.result_cache_seconds));
+        if ttl.is_zero() {
+            return self
+                .search_uncached(
+                    profile_token,
+                    r#type,
+                    id,
+                    query_params,
+                    ct,
+                    client_query,
+                    verify_identity,
+                    start_preflight,
+                )
+                .await;
+        }
+        let key = result_cache_key(profile_token, r#type, id, query_params, verify_identity);
+        let hit = {
+            let mut cache = self.result_cache.lock().expect("lock");
+            cache
+                .get_mut(&key)
+                .filter(|c| c.stored_at.elapsed() < ttl)
+                .map(|c| {
+                    let run_preflight = start_preflight && !c.preflight_started;
+                    c.preflight_started |= start_preflight;
+                    (c.outcome.clone(), run_preflight)
+                })
+        };
+        if let Some((outcome, run_preflight)) = hit {
+            tracing::debug!(
+                "Search result cache hit {}/{} for profile {profile_token} ({} candidate(s))",
+                r#type,
+                id,
+                outcome.candidates.len()
+            );
+            if run_preflight
+                && !outcome.candidates.is_empty()
+                && let Ok(g) = self.on_preflight.read()
+                && let Some(on_preflight) = g.as_ref()
+            {
+                on_preflight(profile_token, r#type, id, &outcome.candidates);
+            }
+            return Some(outcome);
+        }
+        let outcome = self
+            .search_uncached(
+                profile_token,
+                r#type,
+                id,
+                query_params,
+                ct,
+                client_query,
+                verify_identity,
+                start_preflight,
+            )
+            .await?;
+        // A cancelled search degrades to partial results; do not keep those.
+        if !ct.is_cancelled() {
+            let mut cache = self.result_cache.lock().expect("lock");
+            if cache.len() >= RESULT_CACHE_MAX_ENTRIES {
+                cache.retain(|_, c| c.stored_at.elapsed() < ttl);
+                if cache.len() >= RESULT_CACHE_MAX_ENTRIES
+                    && let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, c)| c.stored_at)
+                        .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+            }
+            cache.insert(
+                key,
+                CachedSearch {
+                    stored_at: std::time::Instant::now(),
+                    outcome: outcome.clone(),
+                    preflight_started: start_preflight,
+                },
+            );
+        }
+        Some(outcome)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the v1 SearchAsync signature"
+    )]
+    async fn search_uncached(
         &self,
         profile_token: &str,
         r#type: &str,
@@ -1285,6 +1402,24 @@ fn text_query(
         params.push(("ep".to_owned(), episode.to_string()));
     }
     Some(params)
+}
+
+/// Cache key of a search: everything that shapes its result.
+fn result_cache_key(
+    profile_token: &str,
+    r#type: &str,
+    id: &str,
+    query_params: &[(String, String)],
+    verify_identity: bool,
+) -> String {
+    let mut key = format!("{profile_token}\u{1f}{type}\u{1f}{id}\u{1f}{verify_identity}");
+    for (k, v) in query_params {
+        key.push('\u{1f}');
+        key.push_str(k);
+        key.push('=');
+        key.push_str(v);
+    }
+    key
 }
 
 fn empty_outcome(profile_token: &str, r#type: &str, id: &str) -> SearchOutcome {

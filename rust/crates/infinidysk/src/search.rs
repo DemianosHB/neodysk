@@ -24,6 +24,7 @@ pub fn search_settings(s: &Settings) -> SearchSettings {
         user_agent: s.search.user_agent.clone(),
         watchtower_enabled: s.watchtower.enabled,
         warden_hide_dead: s.warden.hide_dead,
+        result_cache_seconds: s.search.effective_result_cache_seconds(),
     }
 }
 
