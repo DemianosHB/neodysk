@@ -206,6 +206,9 @@ They are kept in memory only, so a restart empties the list. The remove-unread r
 reads finished reads from its own list, so the panel never competes with it. The direct-play
 summary on the Health page uses the same list.
 
+The table shows ten rows per page; use **Previous** and **Next** to move through the rest.
+The list refreshes every few seconds and stays on the page you are reading.
+
 A short read is shown as a sub-row of its playback with the same **probe** label, dimmed,
 and keeps its own details button. An open read is never a probe: every playback starts
 small.

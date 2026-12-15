@@ -596,21 +596,32 @@ export function CheckStatus({ check }: { check: { result: Schemas["CheckResult"]
 }
 
 /** `offset` while it is inside a list of `total` rows; otherwise the list's last page, so a list that shrank stays in view. */
-export function pageWithin(offset: number, total: number) {
-  return offset < total ? offset : Math.max(0, Math.ceil(total / PAGE) - 1) * PAGE;
+export function pageWithin(offset: number, total: number, size = PAGE) {
+  return offset < total ? offset : Math.max(0, Math.ceil(total / size) - 1) * size;
 }
 
-export function Pager({ offset, more, onChange }: { offset: number; more: boolean; onChange: (offset: number) => void }) {
+/** Previous/next buttons for a list paged by `size` rows (default `PAGE`). */
+export function Pager({
+  offset,
+  more,
+  onChange,
+  size = PAGE,
+}: {
+  offset: number;
+  more: boolean;
+  onChange: (offset: number) => void;
+  size?: number;
+}) {
   const { t } = useTranslation();
   if (offset === 0 && !more) return null;
   return (
     <div className="mt-4 flex items-center justify-end gap-2">
-      <span className="text-muted-foreground mr-2 tabular-nums">{t("common.pager.page", { page: offset / PAGE + 1 })}</span>
-      <Button variant="outline" size="sm" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - PAGE))}>
+      <span className="text-muted-foreground mr-2 tabular-nums">{t("common.pager.page", { page: offset / size + 1 })}</span>
+      <Button variant="outline" size="sm" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - size))}>
         <ChevronLeft />
         {t("common.pager.previous")}
       </Button>
-      <Button variant="outline" size="sm" disabled={!more} onClick={() => onChange(offset + PAGE)}>
+      <Button variant="outline" size="sm" disabled={!more} onClick={() => onChange(offset + size)}>
         {t("common.pager.next")}
         <ChevronRight />
       </Button>
