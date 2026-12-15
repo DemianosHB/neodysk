@@ -30,7 +30,7 @@ Players on other machines that can open a network share can also browse the libr
 
 ## Library scans after an import
 
-The files appear behind the mount, so your media server does not see a new import by itself. Add the server under **Settings → Extras → Notifications → Media servers** (type, URL, token) and neodysk asks it to rescan when an import completes, at most once per server in 10 minutes. A failed scan is a warning and never fails the import. Details: [Notifications → Media server scans](Notifications#media-server-scans).
+The files appear behind the mount, so your media server does not see a new import by itself. Add the server under **Settings → Extras → Notifications → Media servers** (type, URL, token) and neodysk asks it to rescan when an import completes. By default that rescans everything, at most once per server in 10 minutes; set the server's **scan mode** to **Only the imported folder** to refresh just the folders your Arr apps import into, within 30 seconds. A failed scan is a warning and never fails the import. Details: [Notifications → Media server scans](Notifications#media-server-scans).
 
 ## Season packs
 
