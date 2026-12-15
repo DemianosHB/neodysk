@@ -409,6 +409,16 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
         store.settings().notifications.webhooks[1].recipient,
         "user-key-123"
     );
+    // Switching to a format whose URL is shown in clear must not carry the stored secret over:
+    // the mask stays what it is and the credential is gone from the settings.
+    let mut switched = shown.clone();
+    switched.notifications.webhooks[0].format = WebhookFormat::Generic;
+    switched.notifications.webhooks[1].format = WebhookFormat::Telegram;
+    store.save(switched).await.expect("save the switch");
+    let saved = &store.settings().notifications.webhooks;
+    assert_eq!(saved[0].url, "********");
+    assert_eq!(saved[1].recipient, "********");
+    assert!(!store.settings().secrets().contains(&secret_url.to_owned()));
     let mut edited = shown;
     edited.notifications.webhooks[0].url = "https://discord.com/api/webhooks/456/other".to_owned();
     store.save(edited).await.expect("save the edit");

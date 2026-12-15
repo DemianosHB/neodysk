@@ -2432,12 +2432,14 @@ impl Settings {
         for w in &mut self.notifications.webhooks {
             if let Some(c) = current.notifications.webhooks.iter().find(|c| c.id == w.id)
                 && c.format.url_is_secret()
+                && w.format.url_is_secret()
                 && w.url == c.masked_url()
             {
                 w.url.clone_from(&c.url);
             }
             if let Some(c) = current.notifications.webhooks.iter().find(|c| c.id == w.id)
                 && c.format.recipient_is_secret()
+                && w.format.recipient_is_secret()
                 && w.recipient == c.masked_recipient()
             {
                 w.recipient.clone_from(&c.recipient);
