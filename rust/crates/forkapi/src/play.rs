@@ -348,6 +348,22 @@ struct StreamBehaviorHints {
     video_size: i64,
     binge_group: String,
     not_web_ready: bool,
+    /// The indexer that listed the release; `AIOStreams` reads it before falling back to the
+    /// 🌐 line of the description.
+    indexer: String,
+    /// When the release was posted (RFC 3339), for the age filters and sorting of `AIOStreams`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publish_date: Option<String>,
+    /// The `AIOStreams` service id for the play-URL entry: `nzbdav`, the NzbDAV-compatible
+    /// streamer this app is. Without it `AIOStreams` guesses the service from `name` and takes
+    /// `[NZB]` for its own engine with nothing cached. Absent on the native `nzbUrl` entry,
+    /// which the player's own Usenet engine plays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service: Option<&'static str>,
+    /// With `service`: the release is in the library or preflight-verified, so a click
+    /// streams it at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -732,11 +748,16 @@ fn create_streams(
     let file_idx = nzb_details.as_ref().map(|d| d.file_index);
     let par2 = nzb_details.as_ref().map(|d| d.par2);
     let base = base_url.trim_end_matches('/');
-    let hints = |binge_group: String| StreamBehaviorHints {
+    let publish_date = c.posted.or(c.usenet_date).map(|t| t.to_string());
+    let hints = |binge_group: String, service: Option<&'static str>| StreamBehaviorHints {
         filename: search::sanitize_file_name(&c.title),
         video_size: c.size.max(0),
         binge_group,
         not_web_ready: true,
+        indexer: indexer.clone(),
+        publish_date: publish_date.clone(),
+        service,
+        cached: service.map(|_| in_library || verified_available),
     };
     let meta = || StreamMeta {
         indexer: indexer.clone(),
@@ -771,7 +792,7 @@ fn create_streams(
         nzb_url: None,
         file_idx,
         file_must_include: None,
-        behavior_hints: hints(format!("nzbdav|{indexer}|{ty}")),
+        behavior_hints: hints(format!("nzbdav|{indexer}|{ty}"), Some("nzbdav")),
         meta: meta(),
         failover_id: play_token.to_owned(),
         extra: StreamExtra {
@@ -794,7 +815,7 @@ fn create_streams(
                 nzb_url: Some(nzb_url),
                 file_idx,
                 file_must_include,
-                behavior_hints: hints(format!("nzbdav|{indexer}|{ty}|native")),
+                behavior_hints: hints(format!("nzbdav|{indexer}|{ty}|native"), None),
                 meta: meta(),
                 failover_id: format!("{play_token}-native"),
                 extra: StreamExtra {
