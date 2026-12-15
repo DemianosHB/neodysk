@@ -7762,11 +7762,18 @@ export interface components {
              * @default
              */
             name: string;
+            /**
+             * @description Who receives the message, for the formats that address one: the chat id for
+             *     `telegram`, the user key for `pushover`. Empty for the others.
+             * @default
+             */
+            recipient: string;
             /** @default null */
             secret: components["schemas"]["Secret"] | null;
             /**
              * @description Endpoint URL. For `gotify` the message URL including its token, for `ntfy` the
-             *     topic URL; a `secret` is never put in the URL.
+             *     topic URL; a `secret` is never put in the URL. For `discord`, `slack` and `telegram`
+             *     the URL is the secret (its path holds the token): the API shows it masked.
              * @default
              */
             url: string;
@@ -7775,7 +7782,7 @@ export interface components {
          * @description The payload shape a webhook endpoint expects.
          * @enum {string}
          */
-        WebhookFormat: "generic" | "gotify" | "ntfy";
+        WebhookFormat: "generic" | "gotify" | "ntfy" | "discord" | "slack" | "telegram" | "pushover";
         /** @description One webhook as the UI sees it: config (secrets masked) plus the last delivery. */
         WebhookStatus: {
             last?: components["schemas"]["DeliveryStatus"] | null;

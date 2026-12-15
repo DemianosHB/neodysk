@@ -1498,13 +1498,19 @@
       "events": "Events (none selected = all)",
       "format": "Format",
       "name": "Name",
+      "recipient_pushover": "User key",
+      "recipient_telegram": "Chat id",
       "secret": "Secret (optional)",
       "url": "URL"
     },
     "format": {
+      "discord_hint": "A Discord webhook URL (Server settings, Integrations, Webhooks). The URL is the credential, so it is shown masked after saving.",
       "generic_hint": "Any webhook receiver: {event, title, message, timestamp, item?}",
       "gotify_hint": "The message URL of a Gotify server, including its app token",
-      "ntfy_hint": "The topic URL of an ntfy server; the secret becomes an access token"
+      "ntfy_hint": "The topic URL of an ntfy server; the secret becomes an access token",
+      "pushover_hint": "https://api.pushover.net/1/messages.json. Enter your application token as the secret and your user key below.",
+      "slack_hint": "A Slack or Mattermost incoming webhook URL. The URL is the credential, so it is shown masked after saving.",
+      "telegram_hint": "Your bot’s sendMessage URL, https://api.telegram.org/bot followed by its token and /sendMessage, and the chat id below. The URL is shown masked after saving."
     },
     "intro": "Webhooks are notified about health, repair, watchtower, import events and writes refused on the read-only share. Delivery is best-effort and never blocks imports or playback. URLs pointing at local or private addresses need <setting>Network → Fetch NZBs from local addresses</setting> first; link-local and cloud-metadata addresses are always refused.",
     "never_sent": "never sent",
@@ -2429,6 +2435,9 @@
           "high": "The total connection cap ({{cap, number}}) is above what your providers open together ({{total, number}}), so it limits nothing. Lower it to {{total, number}}.",
           "unset": "No total connection cap is set while your providers open {{total, number}} connections together. A cap keeps a busy moment from exhausting your router or memory; cap them at {{total, number}}."
         }
+      },
+      "notifications": {
+        "webhook_incomplete": "A {{format}} notification webhook is missing something it needs to deliver ({{missing}}). Open it under Notifications and fill it in, or remove it."
       },
       "numeric": {
         "value_too_high": "{{path}} is {{value, number}}, far above the default of {{default, number}}. Very high values can exhaust memory or hammer providers.",

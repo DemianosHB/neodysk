@@ -452,6 +452,43 @@ impl Notifier {
 type Encoded = (Vec<u8>, &'static str, Option<String>, Option<String>);
 
 /// Builds the request body and auth headers for one webhook.
+/// Longest message the chat formats carry; Discord allows more, Pushover less, and a
+/// notification is a line or two.
+const CHAT_TEXT_MAX: usize = 1000;
+
+/// `text` cut to at most `max` characters, with an ellipsis when it was cut.
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Slack and Telegram read `&`, `<` and `>` as markup.
+fn escape_angle(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// An `application/x-www-form-urlencoded` body.
+fn form(pairs: &[(&str, &str)]) -> String {
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+    pairs
+        .iter()
+        .map(|(k, v)| {
+            format!(
+                "{}={}",
+                utf8_percent_encode(k, NON_ALPHANUMERIC),
+                utf8_percent_encode(v, NON_ALPHANUMERIC)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 fn encode(webhook: &Webhook, event: &Event) -> Result<Encoded, String> {
     match webhook.format {
         WebhookFormat::Generic => {
@@ -485,6 +522,85 @@ fn encode(webhook: &Webhook, event: &Event) -> Result<Encoded, String> {
             })
             .map_err(|_| "The payload could not be serialized.".to_owned())?;
             Ok((body, "application/json", None, None))
+        }
+        WebhookFormat::Discord => {
+            // Discord colors are decimal RGB: red for an error, amber for the rest.
+            let color: u32 = if event.kind.severity() == "ERROR" {
+                0x00E5_484D
+            } else {
+                0x00F5_A524
+            };
+            let body = serde_json::to_vec(&serde_json::json!({
+                "username": "neodysk",
+                "embeds": [{
+                    "title": event.kind.title(),
+                    "description": clip(&event.message, CHAT_TEXT_MAX),
+                    "color": color,
+                }],
+            }))
+            .map_err(|_| "The payload could not be serialized.".to_owned())?;
+            Ok((body, "application/json", None, None))
+        }
+        WebhookFormat::Slack => {
+            let text = format!(
+                "*{}*\n{}",
+                escape_angle(event.kind.title()),
+                escape_angle(&clip(&event.message, CHAT_TEXT_MAX))
+            );
+            let body = serde_json::to_vec(&serde_json::json!({ "text": text }))
+                .map_err(|_| "The payload could not be serialized.".to_owned())?;
+            Ok((body, "application/json", None, None))
+        }
+        WebhookFormat::Telegram => {
+            let chat = webhook.recipient.trim();
+            if chat.is_empty() {
+                return Err("This Telegram webhook has no chat id.".to_owned());
+            }
+            let text = format!(
+                "<b>{}</b>\n{}",
+                escape_angle(event.kind.title()),
+                escape_angle(&clip(&event.message, CHAT_TEXT_MAX))
+            );
+            let body = serde_json::to_vec(&serde_json::json!({
+                "chat_id": chat,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": true,
+            }))
+            .map_err(|_| "The payload could not be serialized.".to_owned())?;
+            Ok((body, "application/json", None, None))
+        }
+        WebhookFormat::Pushover => {
+            let user = webhook.recipient.trim();
+            let token = webhook
+                .secret
+                .as_ref()
+                .map(|s| s.0.as_str())
+                .filter(|s| !s.is_empty());
+            let Some(token) = token else {
+                return Err("This Pushover webhook has no application token.".to_owned());
+            };
+            if user.is_empty() {
+                return Err("This Pushover webhook has no user key.".to_owned());
+            }
+            let priority = if event.kind.severity() == "ERROR" {
+                "1"
+            } else {
+                "0"
+            };
+            let body = form(&[
+                ("token", token),
+                ("user", user),
+                ("title", event.kind.title()),
+                ("message", &clip(&event.message, CHAT_TEXT_MAX)),
+                ("priority", priority),
+            ]);
+            Ok((
+                body.into_bytes(),
+                "application/x-www-form-urlencoded",
+                None,
+                None,
+            ))
         }
         WebhookFormat::Ntfy => {
             let bearer = webhook
@@ -743,6 +859,23 @@ mod tests {
                 .len(),
             1,
             "the expired keys are gone"
+        );
+    }
+
+    #[test]
+    fn chat_text_is_escaped_and_clipped() {
+        assert_eq!(escape_angle("a <b> & c"), "a &lt;b&gt; &amp; c");
+        assert_eq!(clip("short", 10), "short");
+        assert_eq!(clip("0123456789", 5), "0123…");
+        assert_eq!(
+            clip("äöüäöü", 4).chars().count(),
+            4,
+            "counted in characters"
+        );
+        assert_eq!(
+            form(&[("a b", "ü&=")]),
+            "a%20b=%C3%BC%26%3D",
+            "keys and values are percent-encoded"
         );
     }
 }

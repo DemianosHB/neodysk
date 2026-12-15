@@ -737,7 +737,8 @@ pub struct Webhook {
     /// Free-form label shown in the UI.
     pub name: String,
     /// Endpoint URL. For `gotify` the message URL including its token, for `ntfy` the
-    /// topic URL; a `secret` is never put in the URL.
+    /// topic URL; a `secret` is never put in the URL. For `discord`, `slack` and `telegram`
+    /// the URL is the secret (its path holds the token): the API shows it masked.
     pub url: String,
     pub format: WebhookFormat,
     pub enabled: bool,
@@ -745,8 +746,12 @@ pub struct Webhook {
     /// ([`EventKind::in_default_set`]).
     pub events: Vec<EventKind>,
     /// Signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for `ntfy`
-    /// it is sent as `Authorization: Bearer`. Never included in payloads or logs.
+    /// it is sent as `Authorization: Bearer`; for `pushover` it is the application token.
+    /// Never included in payloads or logs.
     pub secret: Option<Secret>,
+    /// Who receives the message, for the formats that address one: the chat id for
+    /// `telegram`, the user key for `pushover`. Empty for the others.
+    pub recipient: String,
 }
 
 impl Default for Webhook {
@@ -759,6 +764,20 @@ impl Default for Webhook {
             enabled: true,
             events: Vec::new(),
             secret: None,
+            recipient: String::new(),
+        }
+    }
+}
+
+impl Webhook {
+    /// The URL as the API shows it: a chat service's URL holds its token, so it is [`MASK`]
+    /// like every other secret. Other formats keep their URL.
+    #[must_use]
+    pub fn masked_url(&self) -> String {
+        if self.format.url_is_secret() && !self.url.is_empty() {
+            MASK.to_owned()
+        } else {
+            self.url.clone()
         }
     }
 }
@@ -774,6 +793,22 @@ pub enum WebhookFormat {
     Gotify,
     /// An ntfy topic: the message as plain text with a `Title` header.
     Ntfy,
+    /// A Discord webhook: one embed, red for errors and amber otherwise.
+    Discord,
+    /// A Slack (or Mattermost) incoming webhook: `{text}` with the title in bold.
+    Slack,
+    /// A Telegram bot's `sendMessage`: the URL holds the bot token, `recipient` the chat id.
+    Telegram,
+    /// Pushover's messages API: `secret` is the application token, `recipient` the user key.
+    Pushover,
+}
+
+impl WebhookFormat {
+    /// Whether the URL of this format carries the credential, so the API must not show it.
+    #[must_use]
+    pub const fn url_is_secret(self) -> bool {
+        matches!(self, Self::Discord | Self::Slack | Self::Telegram)
+    }
 }
 
 /// An unfinished change users may switch on while it is measured.
@@ -2251,6 +2286,7 @@ impl Settings {
             if let Some(secret) = &mut w.secret {
                 *secret = secret.masked();
             }
+            w.url = w.masked_url();
         }
         for m in &mut out.notifications.media_servers {
             m.token = m.token.masked();
@@ -2376,6 +2412,12 @@ impl Settings {
             }
         }
         for w in &mut self.notifications.webhooks {
+            if let Some(c) = current.notifications.webhooks.iter().find(|c| c.id == w.id)
+                && c.format.url_is_secret()
+                && w.url == c.masked_url()
+            {
+                w.url.clone_from(&c.url);
+            }
             if let (Some(secret), Some(c)) = (
                 &mut w.secret,
                 current.notifications.webhooks.iter().find(|c| c.id == w.id),

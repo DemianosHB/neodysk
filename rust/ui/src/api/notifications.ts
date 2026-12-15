@@ -35,7 +35,14 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "recommendation.warning",
 ];
 
-export type WebhookFormat = "generic" | "gotify" | "ntfy";
+export type WebhookFormat =
+  | "generic"
+  | "gotify"
+  | "ntfy"
+  | "discord"
+  | "slack"
+  | "telegram"
+  | "pushover";
 
 export type NotificationWebhook = {
   id: string;
@@ -47,6 +54,8 @@ export type NotificationWebhook = {
   events: NotificationEventKind[];
   /** Masked by the server; send the mask back to keep the stored secret. */
   secret: string | null;
+  /** Telegram chat id or Pushover user key; empty for the other formats. */
+  recipient: string;
 };
 
 export type DeliveryStatus = {

@@ -56,4 +56,4 @@ An unreachable SABnzbd, a refused key or a folder that is not mounted is retried
 
 ## Get notified about problems
 
-Set up notifications (Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).
+Set up notifications (Discord, Slack, Telegram, Pushover, Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).

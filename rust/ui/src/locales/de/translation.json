@@ -1481,13 +1481,19 @@
       "events": "Ereignisse (keine Auswahl = alle)",
       "format": "Format",
       "name": "Name",
+      "recipient_pushover": "User-Key",
+      "recipient_telegram": "Chat-ID",
       "secret": "Geheimnis (optional)",
       "url": "URL"
     },
     "format": {
+      "discord_hint": "Eine Discord-Webhook-URL (Servereinstellungen, Integrationen, Webhooks). Die URL ist der Zugang und wird nach dem Speichern maskiert angezeigt.",
       "generic_hint": "Jeder Webhook-Empfänger: {event, title, message, timestamp, item?}",
       "gotify_hint": "Die Nachrichten-URL eines Gotify-Servers, einschließlich seines App-Tokens",
-      "ntfy_hint": "Die Topic-URL eines ntfy-Servers; das Geheimnis wird zum Zugriffstoken"
+      "ntfy_hint": "Die Topic-URL eines ntfy-Servers; das Geheimnis wird zum Zugriffstoken",
+      "pushover_hint": "https://api.pushover.net/1/messages.json. Trage dein Application-Token als Geheimnis und unten deinen User-Key ein.",
+      "slack_hint": "Eine Incoming-Webhook-URL von Slack oder Mattermost. Die URL ist der Zugang und wird nach dem Speichern maskiert angezeigt.",
+      "telegram_hint": "Die sendMessage-URL deines Bots, https://api.telegram.org/bot gefolgt von seinem Token und /sendMessage, sowie unten die Chat-ID. Die URL wird nach dem Speichern maskiert angezeigt."
     },
     "intro": "Webhooks werden über Ereignisse aus Integritätsprüfung, Reparatur, Watchtower und Import sowie über abgelehnte Schreibversuche auf der schreibgeschützten Freigabe benachrichtigt. Die Zustellung erfolgt nach bestem Bemühen und blockiert nie Importe oder Wiedergabe. URLs auf lokale oder private Adressen brauchen zuerst <setting>Netzwerk → NZBs von lokalen Adressen holen</setting>; Link-Local- und Cloud-Metadata-Adressen werden immer abgelehnt.",
     "never_sent": "nie gesendet",
@@ -2487,6 +2493,9 @@
           "high": "Das Gesamt-Verbindungslimit ({{cap, number}}) liegt über dem, was deine Anbieter zusammen öffnen ({{total, number}}), und begrenzt daher nichts. Senke es auf {{total, number}}.",
           "unset": "Es ist kein Gesamt-Verbindungslimit gesetzt, während deine Anbieter zusammen {{total, number}} Verbindungen öffnen. Ein Limit verhindert, dass Lastspitzen Router oder Speicher erschöpfen; begrenze sie auf {{total, number}}."
         }
+      },
+      "notifications": {
+        "webhook_incomplete": "Bei einem {{format}}-Benachrichtigungs-Webhook fehlt etwas, damit er zustellen kann ({{missing}}). Öffne ihn unter Benachrichtigungen und ergänze es oder entferne ihn."
       },
       "numeric": {
         "value_too_high": "{{path}} ist {{value, number}} und liegt weit über dem Standard von {{default, number}}. Sehr hohe Werte können den Speicher erschöpfen oder Anbieter überlasten.",
