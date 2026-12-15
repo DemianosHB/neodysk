@@ -37,6 +37,14 @@ async function shoot(page: Page, name: string, path?: string) {
   if (path) await page.goto(path);
   await page.waitForLoadState("networkidle");
   await page.waitForTimeout(600);
+  // The old product name must not show: not as text and not in a field's value. The upper-case
+  // INFINIDYSK_ prefix of the environment variables is a real setting name and stays.
+  const shown = await page.evaluate(() => {
+    const values = [...document.querySelectorAll("input,textarea")].map((e) => (e as HTMLInputElement).value);
+    return [document.body.innerText, ...values].join("\n");
+  });
+  const old = shown.split("\n").filter((line) => /infinidysk/i.test(line.replace(/INFINIDYSK_/g, "")));
+  if (old.length > 0) throw new Error(`${name} still shows the old name: ${old.join(" | ")}`);
   await page.screenshot({ path: `${OUT}${name}.png` });
 }
 
