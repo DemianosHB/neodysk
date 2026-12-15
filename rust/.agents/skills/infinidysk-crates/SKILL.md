@@ -16,7 +16,7 @@ Dependencies point downward only. Parsers do no I/O. No traits just for mocking.
 | | `archive` | stored-member headers for RAR4/RAR5/7z, multipart |
 | | `par2` | PAR2 parse, verify, repair |
 | L1 | `nntp` | provider pool, circuit breaker, download permits, lifecycle guards |
-| | `db` | sqlx, SQLite + PostgreSQL, per-backend migrations; one runtime SQL string per query (`$N` placeholders, portable SQL; PostgreSQL-only row locks such as `FOR UPDATE` run behind a backend check) |
+| | `db` | sqlx, SQLite + PostgreSQL, per-backend migrations; one runtime SQL string per query (`$N` placeholders, portable SQL; PostgreSQL-only row locks such as `FOR UPDATE` run behind a backend check). `lib.rs` holds `Db`, `Error`, connection setup, settings/admin account and re-exports; the other `impl Db` blocks live in modules named and filled like upstream's (`arr`, `files`, `handoffs`, `health`, `history`, `items`, `library`, `maintenance`, `media_probe`, `queue`) |
 | | `http` | the one place that builds outbound HTTP clients (`infinidysk_http`): cached `reqwest::Client`s keyed by TLS mode, explicit proxy and SOCKS5 route, and `read_bounded` (#630) |
 | | `arr` | Arr HTTP client: profiles, system status, SAB download-client discovery, repair calls |
 | | `config` | settings store (`infinidysk_config`): defaults, the database layer and the `INFINIDYSK__…` environment layer, validation, secret masking, and the file/folder modes a write applies (`modes::Modes`). The binary re-exports it as `config`, so its paths did not move (#394) |
