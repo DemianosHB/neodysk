@@ -154,6 +154,17 @@ pub struct Preflight {
     pub ttl_seconds: u32,
     /// v1 default 5, clamp 0..=120.
     pub indexer_max_wait_seconds: u32,
+    /// Candidates verified side by side per round (default 3, clamp 1..=10). A round
+    /// with no available candidate moves on to the next one, so dead releases near the
+    /// top are found in one round instead of one after another.
+    pub parallel_checks: u32,
+    /// How long a stream list waits for the running verification before it answers, in
+    /// milliseconds (default 2000, clamp 0..=5000; `0` answers at once).
+    pub stream_wait_ms: u32,
+    /// The latest a stream list answers, counted from the request's arrival, in
+    /// milliseconds (default 4000, clamp 1000..=5500). It keeps the wait inside the
+    /// time limit of addon hosts such as `AIOStreams` (6 s).
+    pub stream_deadline_ms: u32,
 }
 
 impl Default for Preflight {
@@ -163,6 +174,9 @@ impl Default for Preflight {
             max_attempts: 20,
             ttl_seconds: 120,
             indexer_max_wait_seconds: 5,
+            parallel_checks: 3,
+            stream_wait_ms: 2000,
+            stream_deadline_ms: 4000,
         }
     }
 }
@@ -186,6 +200,18 @@ impl Preflight {
     #[must_use]
     pub fn indexer_max_wait_seconds(&self) -> u32 {
         self.indexer_max_wait_seconds.clamp(0, 120)
+    }
+    #[must_use]
+    pub fn parallel_checks(&self) -> u32 {
+        self.parallel_checks.clamp(1, 10)
+    }
+    #[must_use]
+    pub fn stream_wait_ms(&self) -> u32 {
+        self.stream_wait_ms.min(5000)
+    }
+    #[must_use]
+    pub fn stream_deadline_ms(&self) -> u32 {
+        self.stream_deadline_ms.clamp(1000, 5500)
     }
 }
 

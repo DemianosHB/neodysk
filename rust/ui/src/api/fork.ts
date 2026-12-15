@@ -375,6 +375,9 @@ export type ForkDoc = {
     maxAttempts: number;
     ttlSeconds: number;
     indexerMaxWaitSeconds: number;
+    parallelChecks: number;
+    streamWaitMs: number;
+    streamDeadlineMs: number;
   };
   play: {
     streamMode: string;

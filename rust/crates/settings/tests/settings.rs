@@ -43,6 +43,35 @@ fn preflight_accessors_clamp_to_the_documented_bounds() {
             "indexer_max_wait_seconds {raw}"
         );
     }
+    for (raw, want) in [(0, 1), (1, 1), (3, 3), (10, 10), (11, 10), (u32::MAX, 10)] {
+        preflight.parallel_checks = raw;
+        assert_eq!(preflight.parallel_checks(), want, "parallel_checks {raw}");
+    }
+    for (raw, want) in [
+        (0, 0),
+        (2000, 2000),
+        (5000, 5000),
+        (5001, 5000),
+        (u32::MAX, 5000),
+    ] {
+        preflight.stream_wait_ms = raw;
+        assert_eq!(preflight.stream_wait_ms(), want, "stream_wait_ms {raw}");
+    }
+    for (raw, want) in [
+        (0, 1000),
+        (1000, 1000),
+        (4000, 4000),
+        (5500, 5500),
+        (5501, 5500),
+        (u32::MAX, 5500),
+    ] {
+        preflight.stream_deadline_ms = raw;
+        assert_eq!(
+            preflight.stream_deadline_ms(),
+            want,
+            "stream_deadline_ms {raw}"
+        );
+    }
 }
 
 #[test]
@@ -341,6 +370,9 @@ fn defaults_are_the_documented_v1_values() {
     assert_eq!(preflight.max_attempts(), 20);
     assert_eq!(preflight.ttl_seconds(), 120);
     assert_eq!(preflight.indexer_max_wait_seconds(), 5);
+    assert_eq!(preflight.parallel_checks(), 3);
+    assert_eq!(preflight.stream_wait_ms(), 2000);
+    assert_eq!(preflight.stream_deadline_ms(), 4000);
 
     let play = Play::default();
     assert_eq!(play.stream_mode(), "direct");

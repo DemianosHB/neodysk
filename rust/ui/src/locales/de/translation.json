@@ -3187,6 +3187,18 @@
         "off": "Aus",
         "standard": "Standard"
       },
+      "parallel_checks": {
+        "hint": "Kandidaten, die pro Runde gleichzeitig geprüft werden. Mehr findet tote Releases schneller, verbraucht aber mehr vom Download-Limit der Indexer: 1–10, Standard 3.",
+        "label": "Parallele Prüfungen"
+      },
+      "stream_deadline": {
+        "hint": "Spätestens so lange nach der Anfrage des Players antwortet die Stream-Liste. Unter dem Zeitlimit deines Addon-Hosts halten (AIOStreams: 6 s): 1000–5500, Standard 4000.",
+        "label": "Frist der Stream-Liste (ms)"
+      },
+      "stream_wait": {
+        "hint": "Wie lange die Stream-Liste auf die laufende Prüfung wartet, damit tote Releases schon in der ersten Antwort fehlen. 0 antwortet sofort: 0–5000, Standard 2000.",
+        "label": "Wartezeit der Stream-Liste (ms)"
+      },
       "ttl": {
         "hint": "Wie lange ein Ergebnis der Vorabprüfung wiederverwendet wird: 10–1800, Standard 120.",
         "label": "Lebensdauer des Ergebnisses (Sekunden)"

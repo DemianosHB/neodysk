@@ -173,7 +173,7 @@ export function PreflightSettings({ title, description }: SectionProps) {
   const patch = (next: Partial<typeof p>) =>
     save.mutate({ ...view.settings, preflight: { ...p, ...next } }, { onError: (e) => toast.error((e as Error).message) });
   const num =
-    (key: "maxAttempts" | "ttlSeconds" | "indexerMaxWaitSeconds", min: number, max: number) =>
+    (key: "maxAttempts" | "ttlSeconds" | "indexerMaxWaitSeconds" | "parallelChecks" | "streamWaitMs" | "streamDeadlineMs", min: number, max: number) =>
     (e: React.ChangeEvent<HTMLInputElement>) =>
       patch({ [key]: Math.min(max, Math.max(min, Number(e.target.value) || min)) } as Partial<typeof p>);
   return (
@@ -201,6 +201,15 @@ export function PreflightSettings({ title, description }: SectionProps) {
       </Field>
       <Field id="preflight-indexer-wait" label={<>{t("settings.preflight.indexer_wait.label")} <Locked locked={locked("preflight.indexerMaxWaitSeconds")} /></>} hint={t("settings.preflight.indexer_wait.hint")}>
         <Input id="preflight-indexer-wait" type="number" min={0} max={120} className="font-mono" disabled={locked("preflight.indexerMaxWaitSeconds")} value={p.indexerMaxWaitSeconds} onChange={num("indexerMaxWaitSeconds", 0, 120)} />
+      </Field>
+      <Field id="preflight-parallel-checks" label={<>{t("settings.preflight.parallel_checks.label")} <Locked locked={locked("preflight.parallelChecks")} /></>} hint={t("settings.preflight.parallel_checks.hint")}>
+        <Input id="preflight-parallel-checks" type="number" min={1} max={10} className="font-mono" disabled={locked("preflight.parallelChecks")} value={p.parallelChecks} onChange={num("parallelChecks", 1, 10)} />
+      </Field>
+      <Field id="preflight-stream-wait" label={<>{t("settings.preflight.stream_wait.label")} <Locked locked={locked("preflight.streamWaitMs")} /></>} hint={t("settings.preflight.stream_wait.hint")}>
+        <Input id="preflight-stream-wait" type="number" min={0} max={5000} step={100} className="font-mono" disabled={locked("preflight.streamWaitMs")} value={p.streamWaitMs} onChange={num("streamWaitMs", 0, 5000)} />
+      </Field>
+      <Field id="preflight-stream-deadline" label={<>{t("settings.preflight.stream_deadline.label")} <Locked locked={locked("preflight.streamDeadlineMs")} /></>} hint={t("settings.preflight.stream_deadline.hint")}>
+        <Input id="preflight-stream-deadline" type="number" min={1000} max={5500} step={100} className="font-mono" disabled={locked("preflight.streamDeadlineMs")} value={p.streamDeadlineMs} onChange={num("streamDeadlineMs", 1000, 5500)} />
       </Field>
     </PanelFrame>
   );
