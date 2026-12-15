@@ -45,7 +45,11 @@ fn digits(s: &str) -> Option<u32> {
 /// `.par2`, or the single-number volume naming `file.vol-01.par` (SABnzbd 5.2.0). A bare
 /// `.par` extension is not enough.
 fn is_par2(stem: &str, ext: &str) -> bool {
-    ext == "par2" || (ext == "par" && stem.contains(".vol"))
+    ext == "par2"
+        || (ext == "par"
+            && stem.rsplit_once(".vol").is_some_and(|(_, rest)| {
+                rest.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+            }))
 }
 
 pub fn classify(name: &str) -> Kind {
@@ -366,6 +370,8 @@ mod tests {
         assert_eq!(classify("file.vol-01.par"), Kind::Par2);
         assert_eq!(classify("name.vol00+01.PAR"), Kind::Par2);
         assert_eq!(classify("foo.par"), Kind::Plain);
+        assert_eq!(classify("my.volume.par"), Kind::Plain);
+        assert_eq!(classify("foo.volcano.par"), Kind::Plain);
         assert!(is_blocked("file.vol-01.par", &[]));
         assert!(!is_blocked("foo.par", &[]));
         assert_eq!(job_name("dir/a.b{{pw}}.NZB"), "a.b");
