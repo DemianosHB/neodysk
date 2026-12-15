@@ -1708,7 +1708,7 @@ fn feeds_reject_a_short_interval_an_unknown_category_a_bad_url_and_a_bad_regex()
         }),
         ("feeds.category", |f| f.category = "nope".into()),
         ("feeds.url", |f| {
-            f.url = Secret("ftp://indexer.example/rss".into())
+            f.url = Secret("ftp://indexer.example/rss".into());
         }),
         ("feeds.include_regex", |f| f.include_regex = "(".into()),
         ("feeds.exclude_regex", |f| f.exclude_regex = "[".into()),
