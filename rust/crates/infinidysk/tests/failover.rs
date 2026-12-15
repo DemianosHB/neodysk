@@ -1007,8 +1007,8 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
             direct: true,
         },
     );
-    let watch = failover.watch_session(Arc::clone(&session), item, Duration::from_secs(60));
-    // Nothing reads the handle and nothing reaps it. The watch keeps polling far past the
+    let watch = failover.watch(Arc::clone(&session), item, Some(Duration::from_secs(60)), None);
+    // Nothing reads the handle and nothing reaps it. The watch keeps sleeping far past the
     // 2 s play budget it used to end at.
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(

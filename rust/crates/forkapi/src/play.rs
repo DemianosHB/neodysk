@@ -3571,16 +3571,16 @@ async fn serve_resolved(
     {
         let item = session.item;
         failover.track(item, link.clone());
-        if settings.play.abandon_marking_enabled && settings.play.watchdog_enabled {
-            failover.watch_abandonment(Arc::clone(session), nzb_url.clone(), remaining);
-        }
-        if settings.stall_failover_enabled && settings.play.watchdog_enabled {
-            let window = Duration::from_secs(u64::from(settings.stall_failover_window_seconds));
-            // Armed per session (not per item id) and bounded by the play budget: a
-            // mid-stream swap re-arms the watch on the release the session serves now
-            // (#382), and the watch ends with the budget even when the idle reaper is
-            // off and the session stays open (#305, #383).
-            failover.watch_session(Arc::clone(session), item, window);
+        let watched = settings.play.watchdog_enabled;
+        let abandon = (watched && settings.play.abandon_marking_enabled).then(|| (nzb_url.clone(), remaining));
+        // Armed per session (not per item id) and ended by the session, not by the play
+        // budget: a mid-stream swap re-arms the watch on the release the session serves
+        // now (#382), and the watch lives on when the idle reaper is off and the session
+        // stays open (#305, #383).
+        let stall = (watched && settings.stall_failover_enabled)
+            .then(|| Duration::from_secs(u64::from(settings.stall_failover_window_seconds)));
+        if abandon.is_some() || stall.is_some() {
+            failover.watch(Arc::clone(session), item, stall, abandon);
         }
     }
     // Early returns below serve no body, so no idle guard wraps the session: close it
