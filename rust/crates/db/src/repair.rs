@@ -653,6 +653,8 @@ impl Db {
                         || existing[0].1 != source.generation
                         || &existing[0].2 != descriptor
                     {
+                        // A failed rollback must not replace the domain error below; the dropped
+                        // transaction rolls back on its own when its connection is next used.
                         let _ = tx.rollback().await;
                         return Err(Error::RepairConflict);
                     }
