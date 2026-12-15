@@ -357,6 +357,20 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
             ..Webhook::default()
         },
         Webhook {
+            id: "p".to_owned(),
+            url: "https://api.pushover.net/1/messages.json".to_owned(),
+            format: WebhookFormat::Pushover,
+            recipient: "user-key-123".to_owned(),
+            ..Webhook::default()
+        },
+        Webhook {
+            id: "t".to_owned(),
+            url: "https://api.telegram.org/botX/sendMessage".to_owned(),
+            format: WebhookFormat::Telegram,
+            recipient: "-100123".to_owned(),
+            ..Webhook::default()
+        },
+        Webhook {
             id: "g".to_owned(),
             url: "https://gotify.example/message?token=abc".to_owned(),
             format: WebhookFormat::Gotify,
@@ -366,9 +380,15 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
     let shown = stored.masked();
     assert_eq!(shown.notifications.webhooks[0].url, "********");
     assert_eq!(
-        shown.notifications.webhooks[1].url, "https://gotify.example/message?token=abc",
+        shown.notifications.webhooks[3].url, "https://gotify.example/message?token=abc",
         "the formats whose URL is not the credential keep it"
     );
+    assert_eq!(shown.notifications.webhooks[1].recipient, "********");
+    assert_eq!(
+        shown.notifications.webhooks[2].recipient, "-100123",
+        "a chat id is not a credential"
+    );
+    assert!(stored.secrets().contains(&"user-key-123".to_owned()));
     assert!(
         stored.secrets().contains(&secret_url.to_owned()),
         "the support pack redacts the whole URL"
@@ -385,6 +405,10 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
         .await
         .expect("save the masked copy");
     assert_eq!(store.settings().notifications.webhooks[0].url, secret_url);
+    assert_eq!(
+        store.settings().notifications.webhooks[1].recipient,
+        "user-key-123"
+    );
     let mut edited = shown;
     edited.notifications.webhooks[0].url = "https://discord.com/api/webhooks/456/other".to_owned();
     store.save(edited).await.expect("save the edit");

@@ -71,7 +71,7 @@ unaffected. See [Troubleshooting](Troubleshooting) if you expected a write to wo
 
 ## Security notes
 
-- For `discord`, `slack` and `telegram` the URL itself carries the token, so it is **shown masked** (`********`) after saving and never returned by the API or written to logs; leave the mask in place to keep the stored URL, or paste a new URL to replace it. A webhook with a missing chat id, user key, application token or URL raises the recommendation "Webhook is incomplete".
+- For `discord`, `slack` and `telegram` the URL itself carries the token, and for `pushover` the user key identifies the account, so both are **shown masked** (`********`) after saving and never returned by the API or written to logs; leave the mask in place to keep the stored URL, or paste a new URL to replace it. A webhook with a missing chat id, user key, application token or URL raises the recommendation "Webhook is incomplete".
 - Chat messages are shortened to 1000 characters and escaped for the target service.
 - Optionally set a **secret** per webhook: generic payloads are then signed (`X-Signature: sha256=HMAC(secret, body)`), ntfy receives `Authorization: Bearer <secret>`. The secret is never included in payloads or logs.
 - Delivery is best-effort (3 attempts with backoff) and never blocks playback or repair. The last delivery per webhook is shown in the UI.

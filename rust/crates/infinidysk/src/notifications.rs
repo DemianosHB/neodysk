@@ -451,7 +451,6 @@ impl Notifier {
 /// bearer token.
 type Encoded = (Vec<u8>, &'static str, Option<String>, Option<String>);
 
-/// Builds the request body and auth headers for one webhook.
 /// Longest message the chat formats carry; Discord allows more, Pushover less, and a
 /// notification is a line or two.
 const CHAT_TEXT_MAX: usize = 1000;
@@ -489,6 +488,7 @@ fn form(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
+/// Builds the request body and auth headers for one webhook.
 fn encode(webhook: &Webhook, event: &Event) -> Result<Encoded, String> {
     match webhook.format {
         WebhookFormat::Generic => {

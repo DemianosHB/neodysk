@@ -780,6 +780,17 @@ impl Webhook {
             self.url.clone()
         }
     }
+
+    /// The recipient as the API shows it: a Pushover user key identifies the account that
+    /// receives the messages, so it is [`MASK`]. A Telegram chat id is not a credential.
+    #[must_use]
+    pub fn masked_recipient(&self) -> String {
+        if self.format.recipient_is_secret() && !self.recipient.is_empty() {
+            MASK.to_owned()
+        } else {
+            self.recipient.clone()
+        }
+    }
 }
 
 /// The payload shape a webhook endpoint expects.
@@ -808,6 +819,12 @@ impl WebhookFormat {
     #[must_use]
     pub const fn url_is_secret(self) -> bool {
         matches!(self, Self::Discord | Self::Slack | Self::Telegram)
+    }
+
+    /// Whether the recipient of this format is a credential: a Pushover user key is.
+    #[must_use]
+    pub const fn recipient_is_secret(self) -> bool {
+        matches!(self, Self::Pushover)
     }
 }
 
@@ -2287,6 +2304,7 @@ impl Settings {
                 *secret = secret.masked();
             }
             w.url = w.masked_url();
+            w.recipient = w.masked_recipient();
         }
         for m in &mut out.notifications.media_servers {
             m.token = m.token.masked();
@@ -2417,6 +2435,12 @@ impl Settings {
                 && w.url == c.masked_url()
             {
                 w.url.clone_from(&c.url);
+            }
+            if let Some(c) = current.notifications.webhooks.iter().find(|c| c.id == w.id)
+                && c.format.recipient_is_secret()
+                && w.recipient == c.masked_recipient()
+            {
+                w.recipient.clone_from(&c.recipient);
             }
             if let (Some(secret), Some(c)) = (
                 &mut w.secret,
