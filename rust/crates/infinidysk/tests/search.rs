@@ -1056,7 +1056,8 @@ async fn the_pick_decides_which_profile_searches_and_keeps_the_addon_token() {
         !outcome.play_tokens.is_empty(),
         "the search resolved releases"
     );
-    assert_eq!(second_targets.lock().unwrap().len(), 2);
+    // The same search again within the result cache window (#761): no new indexer query.
+    assert_eq!(second_targets.lock().unwrap().len(), 1);
     for token in &outcome.play_tokens {
         let entry = state
             .service
@@ -1081,6 +1082,7 @@ async fn the_pick_decides_which_profile_searches_and_keeps_the_addon_token() {
     )
     .await;
     assert_eq!(r.code, StatusCode::OK, "{}", r.text());
-    assert_eq!(second_targets.lock().unwrap().len(), 2);
-    assert_eq!(first_targets.lock().unwrap().len(), 2);
+    // Back on its own profile, whose first search is still in the result cache (#761).
+    assert_eq!(second_targets.lock().unwrap().len(), 1);
+    assert_eq!(first_targets.lock().unwrap().len(), 1);
 }

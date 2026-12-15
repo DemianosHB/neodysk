@@ -649,8 +649,15 @@ impl SearchService {
                 )
                 .await;
         }
+        // The installation's profile pick decides which indexers answer, so it is part of
+        // the key: picking another profile takes effect on the next request, not after the TTL.
+        let serving_token = match self.get_profile(profile_token).await {
+            Some(profile) => self.serving_profile(profile).await.token,
+            None => profile_token.to_owned(),
+        };
         let key = result_cache_key(
             profile_token,
+            &serving_token,
             r#type,
             id,
             query_params,
@@ -1420,6 +1427,7 @@ fn text_query(
 /// Cache key of a search: everything that shapes its result.
 fn result_cache_key(
     profile_token: &str,
+    serving_token: &str,
     r#type: &str,
     id: &str,
     query_params: &[(String, String)],
@@ -1427,7 +1435,7 @@ fn result_cache_key(
     verify_identity: bool,
 ) -> String {
     let mut key = format!(
-        "{profile_token}\u{1f}{type}\u{1f}{id}\u{1f}{verify_identity}\u{1f}{}",
+        "{profile_token}\u{1f}{serving_token}\u{1f}{type}\u{1f}{id}\u{1f}{verify_identity}\u{1f}{}",
         client_query.unwrap_or_default()
     );
     for (k, v) in query_params {
