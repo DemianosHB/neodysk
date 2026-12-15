@@ -1,0 +1,103 @@
+import { useTranslation } from "react-i18next";
+import { pct } from "../../format";
+import { type Settings as Doc } from "../../settings";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Slider } from "@/components/ui/slider";
+import { Field, SettingsPanel, Toggle } from "../../ui";
+import { Section } from "./nav";
+import { useSettingsForm } from "./form";
+
+export function HealthSettings() {
+  const { t } = useTranslation();
+  const { category, draft, fieldError, label, locked, patch } = useSettingsForm();
+  return (
+    <Section category={category}>
+      <SettingsPanel title={t("settings.health.checks")}>
+        <Toggle
+          id="health-enabled"
+          label={label(t("settings.health.routine"), "health.enabled")}
+          hint={t("settings.health.routine_hint")}
+          disabled={locked("health.enabled")}
+          checked={draft.health.enabled}
+          onChange={(enabled) => patch("health", { enabled })}
+        />
+        <Field
+          id="health-percent"
+          layout="row"
+          label={
+            <span className="flex w-full flex-wrap items-center justify-between gap-2">
+              {label(t("settings.health.sample"), "health.check_percent")}
+              <span className="font-mono tabular-nums">
+                {draft.health.check_percent === 100 ? t("settings.every_segment") : pct(draft.health.check_percent)}
+              </span>
+            </span>
+          }
+          hint={t("settings.health.sample_hint")}
+          error={fieldError("health.check_percent")}
+        >
+          <Slider
+            id="health-percent"
+            aria-label={t("settings.health.sample")}
+            min={5}
+            max={100}
+            step={5}
+            disabled={locked("health.check_percent")}
+            value={[draft.health.check_percent]}
+            onValueChange={([check_percent]) => patch("health", { check_percent })}
+          />
+        </Field>
+        <Toggle
+          id="health-media"
+          label={label(t("settings.health.media"), "health.media_probe", {
+            about: t("settings.health.media_about"),
+            text: t("settings.health.media_tip"),
+          })}
+          hint={t("settings.health.media_hint")}
+          disabled={locked("health.media_probe")}
+          checked={draft.health.media_probe}
+          onChange={(media_probe) => patch("health", { media_probe })}
+        />
+      </SettingsPanel>
+      <SettingsPanel title={t("settings.health.repair")}>
+        <Toggle
+          id="health-repair"
+          label={label(t("settings.health.auto_repair"), "health.auto_repair")}
+          hint={t("settings.health.auto_repair_hint")}
+          disabled={locked("health.auto_repair")}
+          checked={draft.health.auto_repair}
+          onChange={(auto_repair) => patch("health", { auto_repair })}
+        />
+        {draft.health.auto_repair && (
+          <Field
+            id="health-unowned"
+            layout="row"
+            label={label(t("settings.health.unowned"), "health.unowned_action")}
+            hint={t("settings.health.unowned_hint")}
+          >
+            <Select
+              disabled={locked("health.unowned_action")}
+              value={draft.health.unowned_action}
+              onValueChange={(v) => patch("health", { unowned_action: v as Doc["health"]["unowned_action"] })}
+            >
+              <SelectTrigger id="health-unowned" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="delete">{t("settings.health.unowned_delete")}</SelectItem>
+                <SelectItem value="action_needed">{t("settings.health.unowned_keep")}</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+        )}
+        <Toggle
+          id="health-tolerance"
+          label={label(t("settings.health.tolerance"), "health.degraded_tolerance")}
+          hint={t("settings.health.tolerance_hint")}
+          disabled={locked("health.degraded_tolerance")}
+          checked={draft.health.degraded_tolerance}
+          onChange={(degraded_tolerance) => patch("health", { degraded_tolerance })}
+        />
+      </SettingsPanel>
+    </Section>
+  );
+}
