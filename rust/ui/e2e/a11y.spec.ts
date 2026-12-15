@@ -6,7 +6,7 @@ import { createAdmin } from "./helpers";
 async function violations(page: Page) {
   const result = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
-    // Known finding, tracked as an `accessibility` issue: the avatar letter inside the account menu button counts as
+    // Known finding, to be fixed in the sidebar (then delete this exclusion): the avatar letter inside the account menu button counts as
     // visible text that its accessible name ("admin, theme and language") does not start with.
     .exclude("button[aria-haspopup='menu'][aria-label$='theme and language']")
     .analyze();

@@ -50,7 +50,7 @@ async function freePort(): Promise<number> {
 async function ready(url: string, server: ChildProcess, log: () => string): Promise<void> {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    if (server.exitCode !== null) throw new Error(`infinidysk exited early:\n${log()}`);
+    if (server.exitCode !== null || server.signalCode !== null) throw new Error(`infinidysk exited early:\n${log()}`);
     try {
       if ((await fetch(`${url}/api/v1/auth`)).ok) return;
     } catch {
@@ -111,6 +111,10 @@ export async function startStack(): Promise<Stack> {
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
+  // A missing binary is an `error` event, not an exit; keep it in the log that `ready` reports.
+  server.on("error", (error) => {
+    output += `${error.message}\n`;
+  });
   for (const stream of [server.stdout, server.stderr]) {
     stream.on("data", (chunk: Buffer) => {
       output = (output + chunk.toString()).slice(-8000);
@@ -120,7 +124,14 @@ export async function startStack(): Promise<Stack> {
   const web = front(backendPort);
   const stop = async () => {
     server.kill("SIGTERM");
-    await new Promise((done) => (server.exitCode === null ? server.once("exit", done) : done(null)));
+    await new Promise((done) => {
+      if (server.exitCode !== null || server.signalCode !== null) return done(null);
+      const timer = setTimeout(() => server.kill("SIGKILL"), 5_000);
+      server.once("exit", () => {
+        clearTimeout(timer);
+        done(null);
+      });
+    });
     web.close();
     await rm(dir, { recursive: true, force: true });
   };
