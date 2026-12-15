@@ -5451,3 +5451,60 @@ async fn a_read_then_write_transaction_waits_for_another_writer() {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
 }
+
+/// A write transaction that finds nothing to change must give the SQLite write lock back
+/// before it returns. A dropped sqlx transaction rolls back only in the background, and
+/// `BEGIN IMMEDIATE` takes the lock at the start, so another writer would see
+/// `database is locked`. The second connection has no busy timeout, so a lock that is
+/// still held fails the test at once.
+#[tokio::test]
+async fn a_write_that_changes_nothing_releases_the_write_lock() {
+    let path = std::env::temp_dir().join(format!("infinidysk-db-{}.sqlite", ItemId::new()));
+    let url = format!("sqlite:{}", path.display());
+    let db = Db::connect(&url).await.expect("connect");
+    db.write_config(&[("present", "1")], &[])
+        .await
+        .expect("seed");
+    let other = sqlx::SqlitePool::connect(&url).await.expect("second pool");
+    let mut other = other.acquire().await.expect("second connection");
+    sqlx::query("PRAGMA busy_timeout = 0")
+        .execute(&mut *other)
+        .await
+        .expect("disable busy timeout");
+
+    for _ in 0..200 {
+        assert!(
+            !db.update_config_entry("missing", |_| Some("v".into()))
+                .await
+                .expect("missing entry")
+        );
+        sqlx::query("BEGIN IMMEDIATE; ROLLBACK;")
+            .execute(&mut *other)
+            .await
+            .expect("write after a missing entry");
+        assert!(
+            !db.update_config_entry("present", |_| None)
+                .await
+                .expect("declined update")
+        );
+        sqlx::query("BEGIN IMMEDIATE; ROLLBACK;")
+            .execute(&mut *other)
+            .await
+            .expect("write after a declined update");
+        assert_eq!(
+            db.delete_item_in_state(ItemId::new(), HealthState::Unchecked)
+                .await
+                .expect("unknown item"),
+            infinidysk_db::Guarded::NotFound
+        );
+        sqlx::query("BEGIN IMMEDIATE; ROLLBACK;")
+            .execute(&mut *other)
+            .await
+            .expect("write after an unknown item");
+    }
+    drop(other);
+    db.close().await;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}

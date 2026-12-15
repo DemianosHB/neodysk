@@ -399,6 +399,7 @@ impl Db {
         let (hw, totals) = {
             let mut snap = pool.begin().await?;
             if !has_changes(&mut snap).await? {
+                let _ = snap.rollback().await;
                 return Err(Error::NotCapturing);
             }
             let hw: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(seq), 0) FROM pg_sync_changes")
@@ -495,6 +496,7 @@ impl Db {
         let pool = self.sqlite()?;
         let mut snap = pool.begin().await?;
         if !has_changes(&mut snap).await? {
+            let _ = snap.rollback().await;
             return Err(Error::NotCapturing);
         }
         let tables = load_tables(target).await?;
