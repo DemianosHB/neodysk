@@ -2,11 +2,14 @@
 //! Plex, Jellyfin and Emby never notice a new import on their own. When an import completes,
 //! the [`Notifier`](crate::notifications::Notifier) asks every server in
 //! `notifications.media_servers` to rescan, at most once per server per notification window.
+//! An import inside a server's window is remembered and gets one follow-up scan when the
+//! window ends, so a burst of imports ends in a scan that sees all of them.
 //! Best-effort like webhook delivery: a failure is logged and reported as a
 //! `media.scan.failed` event, and never touches the import. URLs pass the same SSRF policy
 //! as webhooks; the token is sent as a header and never logged or put in a reason.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::{Client, Method, Url};
@@ -18,6 +21,8 @@ use crate::notifications::{Throttle, delivery_reason};
 
 /// One request may not hang the scan task.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Added to the wait for a follow-up scan, so the server's window has surely ended.
+pub(crate) const FOLLOW_UP_MARGIN: Duration = Duration::from_secs(1);
 
 /// What a request to a media server is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +83,16 @@ pub struct Failure {
     pub reason: String,
 }
 
+/// What one scan round did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Round {
+    /// The servers that did not take their scan.
+    pub failures: Vec<Failure>,
+    /// How long until the next server waiting for a follow-up scan is due; `None` when no
+    /// server is waiting.
+    pub follow_up: Option<Duration>,
+}
+
 /// Asks the configured media servers to rescan.
 pub struct MediaScanner {
     strict: Client,
@@ -85,6 +100,8 @@ pub struct MediaScanner {
     config: Arc<RwLock<ConfigStore>>,
     /// Which server last got a scan.
     throttle: Throttle,
+    /// Servers that had an import inside their window and are owed a follow-up scan.
+    pending: Mutex<HashSet<String>>,
 }
 
 impl MediaScanner {
@@ -97,12 +114,22 @@ impl MediaScanner {
             })?,
             config,
             throttle: Throttle::default(),
+            pending: Mutex::new(HashSet::new()),
         })
     }
 
-    /// Scans every configured server that has not had one in the current window and
-    /// returns the ones that failed. Never errors.
-    pub async fn scan_all(&self) -> Vec<Failure> {
+    /// After an import: scans every configured server that has not had one in the current
+    /// window, and owes the others a follow-up scan. Never errors.
+    pub async fn scan_all(&self) -> Round {
+        self.scan(false).await
+    }
+
+    /// When a follow-up is due: scans only the servers that are owed one and are due now.
+    pub async fn scan_pending(&self) -> Round {
+        self.scan(true).await
+    }
+
+    async fn scan(&self, pending_only: bool) -> Round {
         let servers = self
             .config
             .read()
@@ -111,11 +138,11 @@ impl MediaScanner {
             .notifications
             .media_servers
             .clone();
+        let now = Instant::now();
+        let ids: Vec<&str> = servers.iter().map(|s| s.id.as_str()).collect();
+        let due = self.plan(&ids, pending_only, now);
         let mut failures = Vec::new();
-        for server in &servers {
-            if !self.throttle.due(&server.id, Instant::now()) {
-                continue;
-            }
+        for server in servers.iter().filter(|s| due.contains(&s.id.as_str())) {
             if let Err(reason) = self.send(server, Purpose::Scan).await {
                 tracing::warn!(server = %label(server), %reason, "media server scan failed");
                 failures.push(Failure {
@@ -124,7 +151,42 @@ impl MediaScanner {
                 });
             }
         }
-        failures
+        Round {
+            failures,
+            follow_up: self.next_follow_up(Instant::now()),
+        }
+    }
+
+    /// Picks the servers of `ids` to scan at `now` and starts their window. A server that is
+    /// not due is owed a follow-up when the import asked (`pending_only` false). With
+    /// `pending_only`, only servers already owed one are picked. A server that is no longer
+    /// configured is forgotten.
+    fn plan<'a>(&self, ids: &[&'a str], pending_only: bool, now: Instant) -> Vec<&'a str> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.retain(|id| ids.contains(&id.as_str()));
+        let mut due = Vec::new();
+        for &id in ids {
+            if pending_only && !pending.contains(id) {
+                continue;
+            }
+            if self.throttle.due(id, now) {
+                pending.remove(id);
+                due.push(id);
+            } else if !pending_only {
+                pending.insert(id.to_owned());
+            }
+        }
+        due
+    }
+
+    /// How long until the first server owed a follow-up scan is due at `now`; `None` when no
+    /// server is owed one. A server that is due already gives a zero wait.
+    pub(crate) fn next_follow_up(&self, now: Instant) -> Option<Duration> {
+        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending
+            .iter()
+            .map(|id| self.throttle.remaining(id, now).unwrap_or_default())
+            .min()
     }
 
     /// Checks one saved server's URL and token without scanning, whatever the throttle says.
@@ -194,6 +256,69 @@ fn label(server: &MediaServer) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notifications::REJECTION_WINDOW;
+
+    async fn scanner() -> MediaScanner {
+        let db = infinidysk_db::Db::connect("sqlite::memory:")
+            .await
+            .expect("db");
+        let store = ConfigStore::load(db, std::iter::empty())
+            .await
+            .expect("store");
+        MediaScanner::new(Arc::new(RwLock::new(store))).expect("scanner")
+    }
+
+    #[tokio::test]
+    async fn an_import_inside_the_window_is_owed_one_follow_up_scan() {
+        let scanner = scanner().await;
+        let start = Instant::now();
+        assert_eq!(scanner.plan(&["plex"], false, start), ["plex"]);
+        assert_eq!(scanner.next_follow_up(start), None, "nothing is owed yet");
+
+        let later = start + Duration::from_mins(2);
+        assert_eq!(scanner.plan(&["plex"], false, later), Vec::<&str>::new());
+        assert_eq!(
+            scanner.next_follow_up(later),
+            REJECTION_WINDOW.checked_sub(Duration::from_mins(2)),
+            "the follow-up waits for the end of the window"
+        );
+        assert_eq!(
+            scanner.plan(&["plex"], true, later),
+            Vec::<&str>::new(),
+            "a follow-up is not sent before the window ends"
+        );
+
+        let end = start + REJECTION_WINDOW + FOLLOW_UP_MARGIN;
+        assert_eq!(scanner.plan(&["plex"], true, end), ["plex"]);
+        assert_eq!(scanner.next_follow_up(end), None, "the follow-up is paid");
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_round_scans_only_servers_that_are_owed_one() {
+        let scanner = scanner().await;
+        let start = Instant::now();
+        assert_eq!(scanner.plan(&["plex"], false, start), ["plex"]);
+        let later = start + Duration::from_mins(3);
+        // Jellyfin is added after Plex's scan: due at once, owed nothing.
+        assert_eq!(scanner.plan(&["plex", "jf"], false, later), ["jf"]);
+        let end = start + REJECTION_WINDOW + FOLLOW_UP_MARGIN;
+        assert_eq!(
+            scanner.plan(&["plex", "jf"], true, end),
+            ["plex"],
+            "Jellyfin had its scan and no import since"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_removed_server_is_owed_nothing() {
+        let scanner = scanner().await;
+        let start = Instant::now();
+        scanner.plan(&["plex"], false, start);
+        scanner.plan(&["plex"], false, start + Duration::from_secs(5));
+        assert!(scanner.next_follow_up(start).is_some());
+        scanner.plan(&[], false, start + Duration::from_secs(6));
+        assert_eq!(scanner.next_follow_up(start), None);
+    }
 
     #[test]
     fn plex_scan_is_a_get_with_the_token_header() {

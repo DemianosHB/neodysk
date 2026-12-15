@@ -1,4 +1,4 @@
-//! Tells whether the public image registry has a release newer than this build.
+//! Tells whether this fork's public image registry has a release newer than this build.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -15,11 +15,12 @@ use utoipa::ToSchema;
 pub use infinidysk_core::version::{COMMIT, VERSION};
 const CHECK_EVERY: Duration = Duration::from_hours(1);
 const REGISTRY: &str = "https://ghcr.io";
-const IMAGE: &str = "infinidysk/infinidysk-next";
+/// This fork's image; registry paths are lowercase.
+const IMAGE: &str = "demianoshb/neodysk-rust";
 /// Bounds a registry that keeps answering with a next page; 1000 tags each.
 const MAX_PAGES: usize = 100;
 /// The release workflow publishes this page before it pushes the image tag.
-const RELEASE_URL: &str = "https://github.com/infinidysk/infinidysk/releases/tag/";
+const RELEASE_URL: &str = "https://github.com/DemianosHB/neodysk/releases/tag/";
 
 #[derive(Clone, Serialize, ToSchema)]
 pub struct Update {
@@ -40,11 +41,12 @@ impl Updates {
             .clone()
     }
 
-    /// Checks at once and then hourly until `cancel`; does nothing for a build without a commit.
+    /// Checks at once and then hourly until `cancel`; does nothing for a build without a commit,
+    /// which is a local build, not an image.
     pub async fn run(&self, cancel: CancellationToken) {
-        let Some(commit) = COMMIT else {
+        if COMMIT.is_none() {
             return;
-        };
+        }
         let current = match Version::parse(VERSION) {
             Ok(current) => current,
             Err(error) => {
@@ -72,7 +74,7 @@ impl Updates {
                 () = cancel.cancelled() => return,
                 _ = tick.tick() => {}
             }
-            match check(&http, commit, &current).await {
+            match check(&http, &current).await {
                 Ok(update) => *self.0.lock().unwrap_or_else(PoisonError::into_inner) = update,
                 Err(error) => tracing::warn!(reason = %error, "could not check for a newer build"),
             }
@@ -90,11 +92,7 @@ struct Tags {
     tags: Option<Vec<String>>,
 }
 
-async fn check(
-    http: &reqwest::Client,
-    commit: &str,
-    current: &Version,
-) -> reqwest::Result<Option<Update>> {
+async fn check(http: &reqwest::Client, current: &Version) -> reqwest::Result<Option<Update>> {
     // The package is public, so an anonymous pull token lists its tags.
     let Token { token } = http
         .get(format!("{REGISTRY}/token"))
@@ -117,7 +115,7 @@ async fn check(
         next = next_page(response.headers());
         tags.extend(response.json::<Tags>().await?.tags.unwrap_or_default());
     }
-    Ok(update(commit, current, &tags))
+    Ok(update(current, &tags))
 }
 
 /// The `rel="next"` page of a registry `Link` header; only ever on the registry, which gets the token.
@@ -136,12 +134,13 @@ fn next_page(headers: &HeaderMap) -> Option<String> {
     path.starts_with('/').then(|| format!("{REGISTRY}{path}"))
 }
 
-/// The newest release tag past `current`, only for a build the registry published as `sha-<commit>`.
+/// The newest release tag past `current`, only for a build the registry published as `v<current>`.
 /// A stable build is not offered prereleases. Comparing versions is enough because the release
-/// workflow only pushes an image together with a new version tag; `edge` never moves on its own.
-/// The nightly workflow pushes no `sha-<commit>` tag, so a nightly build never checks.
-fn update(commit: &str, current: &Version, tags: &[String]) -> Option<Update> {
-    let own = format!("sha-{}", commit.get(..12)?);
+/// workflow pushes an image only together with a new `v2*` tag; `latest` and `rust-dev` are not
+/// versions. A `rust-dev` build carries no semver version and never gets here, and a build whose
+/// own version tag is not in the registry (a local or self-built image) never checks.
+fn update(current: &Version, tags: &[String]) -> Option<Update> {
+    let own = format!("v{current}");
     if !tags.contains(&own) {
         tracing::debug!("this build is not a published image");
         return None;
@@ -162,18 +161,16 @@ fn update(commit: &str, current: &Version, tags: &[String]) -> Option<Update> {
 mod tests {
     use super::*;
 
-    const COMMIT: &str = "cbc5d44f01df0000000000000000000000000000";
-
     fn newest(current: &str, tags: &[&str]) -> Option<String> {
         let tags: Vec<String> = tags.iter().map(|&tag| tag.to_owned()).collect();
-        update(COMMIT, &Version::parse(current).unwrap(), &tags).map(|u| u.version)
+        update(&Version::parse(current).unwrap(), &tags).map(|u| u.version)
     }
 
     #[test]
     fn offers_the_newest_release_past_this_build() {
         let tags = [
-            "edge",
-            "sha-cbc5d44f01df",
+            "latest",
+            "rust-dev",
             "v2.0.0-alpha.9",
             "v2.0.0-alpha.10",
             "v2.0.0-alpha.12",
@@ -188,7 +185,7 @@ mod tests {
 
     #[test]
     fn a_stable_build_is_not_offered_prereleases() {
-        let tags = ["sha-cbc5d44f01df", "v2.0.0", "v2.1.0-alpha.1"];
+        let tags = ["v2.0.0-alpha.3", "v2.0.0", "v2.1.0-alpha.1"];
         assert_eq!(newest("2.0.0", &tags), None);
         assert_eq!(
             newest("2.0.0-alpha.3", &tags).as_deref(),
@@ -198,11 +195,11 @@ mod tests {
 
     #[test]
     fn links_the_release_notes_of_the_newer_tag() {
-        let tags = ["sha-cbc5d44f01df".to_owned(), "v2.0.0-beta.6".to_owned()];
-        let found = update(COMMIT, &Version::parse("2.0.0-beta.5").unwrap(), &tags).unwrap();
+        let tags = ["v2.0.0-beta.5".to_owned(), "v2.0.0-beta.6".to_owned()];
+        let found = update(&Version::parse("2.0.0-beta.5").unwrap(), &tags).unwrap();
         assert_eq!(
             found.url,
-            "https://github.com/infinidysk/infinidysk/releases/tag/v2.0.0-beta.6"
+            "https://github.com/DemianosHB/neodysk/releases/tag/v2.0.0-beta.6"
         );
     }
 
@@ -232,9 +229,12 @@ mod tests {
 
     #[test]
     fn an_unpublished_build_is_never_out_of_date() {
-        assert_eq!(
-            newest("2.0.0-alpha.1", &["sha-000000000000", "v2.0.0"]),
-            None
-        );
+        assert_eq!(newest("2.0.0-alpha.1", &["rust-dev", "v2.0.0"]), None);
+    }
+
+    #[test]
+    fn checks_this_forks_image_and_releases() {
+        assert_eq!(IMAGE, "demianoshb/neodysk-rust");
+        assert!(RELEASE_URL.starts_with("https://github.com/DemianosHB/neodysk/"));
     }
 }
