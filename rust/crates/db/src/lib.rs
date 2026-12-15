@@ -23,6 +23,7 @@ use uuid::Uuid;
 pub mod addon;
 mod backup;
 mod connect;
+pub mod feed_items;
 mod fold;
 pub mod hits;
 pub mod import;
@@ -44,6 +45,7 @@ pub mod watchtower;
 
 pub use backup::{FileCheck, check_file, latest_sqlite_schema};
 pub use connect::ConnectFailure;
+pub use feed_items::FeedItemState;
 pub use import::LegacyPathItem;
 pub use nntp_tokens::{NntpToken, hash_nntp_token};
 use sab_forward::owe_delete;

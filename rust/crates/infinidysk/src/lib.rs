@@ -13,6 +13,7 @@ mod client_delete;
 pub use infinidysk_config as config;
 mod confined;
 pub mod database;
+pub mod feeds;
 mod fetch;
 mod files;
 pub mod forkctx;

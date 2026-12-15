@@ -21,6 +21,7 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
   to reverse that (see [Upgrade from 1.x](Upgrade-from-1x))
 - HTTPS web interface with a generated self-signed certificate or your own (#570) — Settings → System → HTTPS and certificates
 - Reader-only NNTP listener for external clients such as SABnzbd and NZBGet (#570): scoped, revocable tokens, `STARTTLS` with the shared certificate, articles fetched live through your providers — Settings → Extras → NNTP access
+- Indexer RSS/Atom feeds per category with include/exclude filters and one-click enqueue (#580) — Feeds page; see [Indexer feeds](Indexer-Feeds)
 - Outbound notifications to Gotify, ntfy or any webhook (health, repair, watchtower, import events) — Settings → Extras → Notifications
 - Library scan on Plex, Jellyfin and Emby after an import, at most once per server in 10 minutes (#568) — Settings → Extras → Notifications → Media servers
 
