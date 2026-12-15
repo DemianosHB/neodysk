@@ -1,6 +1,6 @@
 //! Arr ownership of files and the Arr event queue.
 
-use super::{ItemId, Db, Uuid, JobId, Error, Pool, under};
+use super::{Db, Error, ItemId, JobId, Pool, Uuid, under};
 
 /// Which of an Arr instance's library files.
 #[derive(Clone, Debug, PartialEq, Eq)]
