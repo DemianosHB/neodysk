@@ -127,6 +127,7 @@ pub async fn serve(request: Request, next: Next) -> Response {
     if known.is_none() && path != "/" && webdav_client(request.headers()) {
         return next.run(request).await;
     }
+    let exists = known.is_some();
     let (file, cache) = match known {
         // Vite fingerprints everything under `assets/`.
         Some(file) if name.starts_with("assets/") => (file, "public, max-age=31536000, immutable"),
@@ -137,7 +138,12 @@ pub async fn serve(request: Request, next: Next) -> Response {
             None => return StatusCode::NOT_FOUND.into_response(),
         },
     };
-    let mime = mime_for(name, file.metadata.mimetype());
+    // An unknown path gets the page, whatever its name ends in.
+    let mime = if exists {
+        mime_for(name, file.metadata.mimetype())
+    } else {
+        file.metadata.mimetype().to_owned()
+    };
     let data = if mime.starts_with("text/html") {
         page(&file.data, &base)
     } else {
