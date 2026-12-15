@@ -118,6 +118,12 @@ pub struct Session {
     /// [`now_ns`] stamps: since when a read waits for data, and when one last returned.
     waiting_since: AtomicU64,
     last_read: AtomicU64,
+    /// Woken when something a watcher of this session polls for changes: it closes, a read
+    /// starts or stops waiting, it seeks, or it has served [`Self::served_mark`] bytes.
+    /// One permit is kept, so a change between two awaits is not lost. One watcher owns it.
+    events: tokio::sync::Notify,
+    /// The served-byte count that wakes [`Self::changed`]; `u64::MAX` for none.
+    served_mark: AtomicU64,
     /// FUSE reads not answered yet.
     requests: Mutex<Vec<Listed>>,
     /// The FUSE file handle, once the open replied.
@@ -231,6 +237,24 @@ impl Session {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         slot.and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take())
+    }
+
+    /// Resolves when the session closed, a read began or stopped waiting, it seeked, or it
+    /// reached the byte count of [`notify_when_served`](Self::notify_when_served). The
+    /// watcher of a session sleeps on this instead of polling the counters above. It may
+    /// resolve with nothing new (a permit kept from an earlier change), so the caller
+    /// re-reads what it cares about. Meant for one watcher per session.
+    pub async fn changed(&self) {
+        self.events.notified().await;
+    }
+
+    /// Wakes [`changed`](Self::changed) once the session has served `bytes`, at once when
+    /// it already has.
+    pub fn notify_when_served(&self, bytes: u64) {
+        self.served_mark.store(bytes, Ordering::Relaxed);
+        if self.served() >= bytes {
+            self.events.notify_one();
+        }
     }
 
     /// How long the current read has waited for data.
@@ -656,6 +680,7 @@ impl Sessions {
         if session.closed_at.set(SystemTime::now()).is_err() {
             return;
         }
+        session.events.notify_one();
         // Tear the reader down now: a reaped body may never be polled again, and the
         // read-ahead its reader holds would keep the shared article budget pinned.
         drop(session.take_reader());
@@ -824,6 +849,8 @@ impl Sessions {
             watch: Arc::default(),
             waiting_since: AtomicU64::new(0),
             last_read: AtomicU64::new(0),
+            events: tokio::sync::Notify::new(),
+            served_mark: AtomicU64::new(u64::MAX),
             requests: Mutex::default(),
             handle: OnceLock::new(),
             reader_slot: Mutex::default(),
@@ -954,6 +981,7 @@ impl AsyncRead for Handle {
             Poll::Pending => {
                 if this.waiting.is_none() {
                     session.waiting_since.store(now_ns(), Ordering::Relaxed);
+                    session.events.notify_one();
                 }
                 this.waiting.get_or_insert(now);
             }
@@ -967,13 +995,21 @@ impl AsyncRead for Handle {
                 {
                     hook(session.item);
                 }
-                session.served.fetch_add(n, Ordering::Relaxed);
+                let before_served = session.served.fetch_add(n, Ordering::Relaxed);
+                if before_served < session.served_mark.load(Ordering::Relaxed)
+                    && before_served + n >= session.served_mark.load(Ordering::Relaxed)
+                {
+                    session.events.notify_one();
+                }
                 session.pos.fetch_add(n, Ordering::Relaxed);
                 guard.sessions.served[session.delivery as usize].fetch_add(n, Ordering::Relaxed);
                 let waited = this
                     .waiting
                     .take()
                     .map(|at| now.saturating_duration_since(at));
+                if waited.is_some() {
+                    session.events.notify_one();
+                }
                 if n > 0 && session.first_byte_ns.load(Ordering::Relaxed) == u64::MAX {
                     let ns = waited.unwrap_or_default().as_nanos();
                     session
@@ -991,7 +1027,9 @@ impl AsyncRead for Handle {
             }
             Poll::Ready(Err(_)) => {
                 session.waiting_since.store(0, Ordering::Relaxed);
-                this.waiting = None;
+                if this.waiting.take().is_some() {
+                    session.events.notify_one();
+                }
             }
         }
         result
@@ -1026,6 +1064,7 @@ impl AsyncSeek for Handle {
             let from = session.pos.swap(*to, Ordering::Relaxed);
             if from != *to {
                 session.seeks.fetch_add(1, Ordering::Relaxed);
+                session.events.notify_one();
                 // A seek is the reader's request, not a pause.
                 this.returned = None;
                 this.seeked = true;
@@ -1136,6 +1175,66 @@ mod tests {
         let late_fuse = open(Delivery::Fuse);
         assert!(late_fuse.session().unwrap().closed_at().is_none());
         assert_eq!(sessions.close_for_shutdown(&[Delivery::WebDav]), 0);
+    }
+
+    /// What a session watcher sleeps on (#727): a change resolves `changed()` without a timer.
+    #[tokio::test]
+    async fn changed_wakes_on_close_seek_and_the_served_mark() {
+        use std::time::Duration;
+        use tokio::io::AsyncSeekExt;
+        let sessions = Arc::new(Sessions::default());
+        let origin = Origin {
+            delivery: Delivery::Play,
+            client: "player".into(),
+            player: None,
+        };
+        let guard = sessions.start(ItemId::new(), "/f".into(), 64, origin);
+        let session = Arc::clone(&guard.session);
+        let mut handle = Handle::new(Reader::Memory(Cursor::new(vec![0; 64])), Some(guard));
+        let woken = |session: &Arc<Session>| {
+            let session = Arc::clone(session);
+            async move {
+                tokio::time::timeout(Duration::from_secs(2), session.changed())
+                    .await
+                    .is_ok()
+            }
+        };
+        let quiet = |session: &Arc<Session>| {
+            let session = Arc::clone(session);
+            async move {
+                tokio::time::timeout(Duration::from_millis(100), session.changed())
+                    .await
+                    .is_err()
+            }
+        };
+
+        // Reads that cross no mark and wait for nothing wake nobody.
+        session.notify_when_served(40);
+        handle.read_exact(&mut [0; 8]).await.unwrap();
+        assert!(
+            quiet(&session).await,
+            "a read below the mark is not an event"
+        );
+
+        // The read that reaches the mark wakes the watcher.
+        handle.read_exact(&mut [0; 40]).await.unwrap();
+        assert!(
+            woken(&session).await,
+            "reaching the served mark is an event"
+        );
+
+        // A mark the session already passed wakes at once.
+        session.notify_when_served(10);
+        assert!(woken(&session).await);
+
+        // A seek is an event.
+        assert!(quiet(&session).await);
+        handle.seek(SeekFrom::Start(0)).await.unwrap();
+        assert!(woken(&session).await, "a seek is an event");
+
+        // So is the close, and it keeps its permit for a watcher that was busy.
+        sessions.close(&session);
+        assert!(woken(&session).await, "closing is an event");
     }
 
     #[test]
