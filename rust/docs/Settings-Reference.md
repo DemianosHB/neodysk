@@ -40,8 +40,9 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 
 | Key | Default | What it does |
 |---|---|---|
+| `feeds[].id` | Made by the server | Names the feed, so a save that sends the URL masked keeps the stored one. |
 | `feeds[].category` | Required | One of the SAB categories. A release enqueued from the feed goes into it. |
-| `feeds[].url` | Required | The http(s) address of the feed; it can carry the indexer's API key. |
+| `feeds[].url` | Required | The http(s) address of the feed; it can carry the indexer's API key, so it is masked like the other secrets. |
 | `feeds[].poll_interval_minutes` | `15` | Minutes between polls, 5–1440. |
 | `feeds[].include_regex` | Empty | Only titles matching this regular expression are listed. Empty lists all. Case is ignored. |
 | `feeds[].exclude_regex` | Empty | Titles matching this regular expression are never listed. |

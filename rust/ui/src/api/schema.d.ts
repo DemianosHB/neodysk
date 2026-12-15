@@ -3302,6 +3302,12 @@ export interface components {
              */
             exclude_regex: string;
             /**
+             * @description Stable identity, made by the server when empty. A save that sends the URL masked
+             *     finds the stored one by it.
+             * @default
+             */
+            id: string;
+            /**
              * @description Only releases whose title matches this regular expression are listed. Empty: all.
              * @default
              */
@@ -3313,10 +3319,11 @@ export interface components {
              */
             poll_interval_minutes: number;
             /**
-             * @description The feed address, with the indexer's API key in it when it needs one.
+             * @description The feed address, with the indexer's API key in it when it needs one. Masked like
+             *     the other secrets in the settings document.
              * @default
              */
-            url: string;
+            url: components["schemas"]["Secret"];
         };
         /** @description One configured feed as the page shows it. The URL is left out: it can hold an API key. */
         FeedView: {
@@ -5710,7 +5717,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a278a3-bbab-74cb-b54f-8582f46e157c
+             * @default 01a278b5-c5d2-74c6-9565-e89b19145412
              */
             id: string;
             /**

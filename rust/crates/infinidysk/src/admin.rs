@@ -1419,19 +1419,20 @@ async fn post_queue_from_url(
     State(admin): State<Arc<Admin>>,
     Form(form): Form<FromUrl>,
 ) -> Result<(StatusCode, Json<Queued>), Fail> {
-    let queued = queue_from_url(&admin, &form.url, form.nzbname, form.category).await?;
+    let (queued, _) = queue_from_url(&admin, &form.url, form.nzbname, form.category).await?;
     Ok((StatusCode::CREATED, Json(queued)))
 }
 
 /// Fetches an NZB from `url` and queues it: the import path behind `POST /api/v1/queue/from-url`,
 /// shared with the feed list (#580), so an enqueue from a feed gets the same network safety
-/// rules, indexer attribution and queue checks as any other URL.
+/// rules, indexer attribution and queue checks as any other URL. The flag says whether the NZB
+/// was fetched: when it was not, the job is recorded as failed, as `addurl` does.
 pub(crate) async fn queue_from_url(
     admin: &Admin,
     url: &str,
     nzbname: Option<String>,
     category: Option<String>,
-) -> Result<Queued, Fail> {
+) -> Result<(Queued, bool), Fail> {
     let url = url.trim();
     if url.is_empty() || !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(Fail::Bad("A http(s) NZB URL is required".to_owned()));
@@ -1488,17 +1489,21 @@ pub(crate) async fn queue_from_url(
         indexer_name: indexer_name.as_deref(),
     };
     let writing = admin.queue.db().write_permit().await;
+    let fetch_ok = fetched.is_ok();
     let queued = match fetched {
         Ok(fetched) => admin.queue.enqueue_owned(&job, fetched.body).await,
         Err(reason) => admin.queue.refuse(&job, 0, reason).await,
     };
     drop(writing);
     match queued {
-        Ok(id) => Ok(Queued {
-            ids: vec![id.0],
-            rejected: Vec::new(),
-            error: None,
-        }),
+        Ok(id) => Ok((
+            Queued {
+                ids: vec![id.0],
+                rejected: Vec::new(),
+                error: None,
+            },
+            fetch_ok,
+        )),
         Err(error @ (service::Error::Nzb(_) | service::Error::Invalid { .. })) => {
             Err(Fail::Bad(error.to_string()))
         }

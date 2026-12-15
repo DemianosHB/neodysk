@@ -74,8 +74,9 @@ fn policy() -> Policy {
 
 fn source(category: &str, url: String, include: &str, exclude: &str) -> FeedSource {
     FeedSource {
+        id: category.to_owned(),
         category: category.to_owned(),
-        url,
+        url: infinidysk::config::Secret(url),
         poll_interval_minutes: 5,
         include_regex: include.to_owned(),
         exclude_regex: exclude.to_owned(),

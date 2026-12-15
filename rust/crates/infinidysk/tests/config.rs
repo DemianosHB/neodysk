@@ -1653,7 +1653,7 @@ fn with_feed(edit: impl FnOnce(&mut infinidysk::config::FeedSource)) -> Settings
     let mut s = Settings::default();
     let mut feed = infinidysk::config::FeedSource {
         category: " TV ".into(),
-        url: " https://indexer.example/rss?apikey=k ".into(),
+        url: Secret(" https://indexer.example/rss?apikey=k ".into()),
         ..infinidysk::config::FeedSource::default()
     };
     edit(&mut feed);
@@ -1674,7 +1674,7 @@ fn feeds_are_off_by_default_and_are_trimmed_and_matched_to_a_category() {
         feed.category, "tv",
         "the category takes the configured spelling"
     );
-    assert_eq!(feed.url, "https://indexer.example/rss?apikey=k");
+    assert_eq!(feed.url.0, "https://indexer.example/rss?apikey=k");
     assert_eq!(feed.include_regex, "2160p");
     assert_eq!(feed.poll_interval_minutes, 15);
 
@@ -1682,6 +1682,18 @@ fn feeds_are_off_by_default_and_are_trimmed_and_matched_to_a_category() {
     s.feeds.push(s.feeds[0].clone());
     s.validate().expect("valid");
     assert_eq!(s.feeds.len(), 1, "the same category and URL is kept once");
+}
+
+#[test]
+fn a_feed_url_is_masked_and_listed_as_a_secret() {
+    let mut stored = with_feed(|_| {});
+    stored.validate().expect("valid");
+    let id = stored.feeds[0].id.clone();
+    assert!(!id.is_empty(), "the server names the feed");
+    let masked = stored.masked();
+    assert_eq!(masked.feeds[0].url.0, MASK);
+    assert_eq!(masked.feeds[0].id, id);
+    assert!(stored.secrets().contains(&stored.feeds[0].url.0));
 }
 
 #[test]
@@ -1695,7 +1707,9 @@ fn feeds_reject_a_short_interval_an_unknown_category_a_bad_url_and_a_bad_regex()
             f.poll_interval_minutes = 1441;
         }),
         ("feeds.category", |f| f.category = "nope".into()),
-        ("feeds.url", |f| f.url = "ftp://indexer.example/rss".into()),
+        ("feeds.url", |f| {
+            f.url = Secret("ftp://indexer.example/rss".into())
+        }),
         ("feeds.include_regex", |f| f.include_regex = "(".into()),
         ("feeds.exclude_regex", |f| f.exclude_regex = "[".into()),
     ];
@@ -1715,7 +1729,7 @@ fn feeds_reject_a_short_interval_an_unknown_category_a_bad_url_and_a_bad_regex()
         feeds: (0..=infinidysk::config::MAX_FEEDS)
             .map(|i| infinidysk::config::FeedSource {
                 category: "tv".into(),
-                url: format!("https://indexer.example/{i}"),
+                url: Secret(format!("https://indexer.example/{i}")),
                 ..infinidysk::config::FeedSource::default()
             })
             .collect(),

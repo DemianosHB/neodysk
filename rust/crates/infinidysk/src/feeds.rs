@@ -32,7 +32,7 @@ const KEEP_UNQUEUED: Duration = Duration::from_hours(30 * 24);
 type Key = (String, String);
 
 fn key(source: &FeedSource) -> Key {
-    (source.category.clone(), source.url.clone())
+    (source.category.clone(), source.url.0.clone())
 }
 
 #[derive(Default)]
@@ -140,7 +140,7 @@ impl Feeds {
     }
 
     async fn poll(&self, source: &FeedSource, policy: &Policy, cancel: &CancellationToken) {
-        let result = feed::fetch(&source.url, crate::fetch::USER_AGENT, policy, cancel).await;
+        let result = feed::fetch(&source.url.0, crate::fetch::USER_AGENT, policy, cancel).await;
         let outcome = match result {
             Ok(items) => self.accept(source, items).await,
             Err(error) => Err(error.to_string()),
@@ -270,7 +270,7 @@ impl Feeds {
                 let entry = state.get(&key(source));
                 FeedView {
                     category: source.category.clone(),
-                    host: reqwest::Url::parse(&source.url)
+                    host: reqwest::Url::parse(&source.url.0)
                         .ok()
                         .and_then(|u| u.host_str().map(str::to_owned))
                         .unwrap_or_default(),
@@ -405,13 +405,19 @@ pub async fn post_enqueue(
             "The release was already queued from a feed".to_owned(),
         ));
     }
-    let queued = crate::admin::queue_from_url(
+    let (queued, fetched) = crate::admin::queue_from_url(
         &admin,
         &item.url,
         Some(item.title.clone()),
         Some(query.category.clone()),
     )
     .await?;
+    if !fetched {
+        // The job is recorded as failed; the release stays listed so it can be tried again.
+        return Err(Fail::Failed(
+            "The NZB could not be fetched from the indexer".to_owned(),
+        ));
+    }
     let hash = match queued.ids.first() {
         Some(id) => admin
             .queue

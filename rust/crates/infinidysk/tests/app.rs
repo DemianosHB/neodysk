@@ -4062,7 +4062,7 @@ async fn feed_routes_list_matches_and_enqueue_through_the_import_path() {
     settings["network"]["fetch_allow_private"] = true.into();
     settings["feeds"] = json!([{
         "category": "tv", "url": format!("http://{feed}/rss"),
-        "poll_interval_minutes": 5, "include_regex": "2160p", "exclude_regex": "",
+        "poll_interval_minutes": 5, "include_regex": "Feed.Release", "exclude_regex": "",
     }]);
     let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
     assert_eq!(status(addr, &put).await, "HTTP/1.1 200 OK");
@@ -4082,13 +4082,34 @@ async fn feed_routes_list_matches_and_enqueue_through_the_import_path() {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(items.as_array().unwrap().len(), 1, "{items}");
-    assert_eq!(items[0]["title"], "Feed.Release.2160p");
-    assert_eq!(items[0]["guid"], "urn:feed/item/1");
+    assert_eq!(items.as_array().unwrap().len(), 2, "{items}");
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["guid"] == "urn:feed/item/1")
+    );
+
+    // The settings document never carries the feed URL (it can hold an API key), and saving
+    // it back unchanged keeps the stored one.
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    assert!(!body.contains("/rss"), "the feed URL is masked: {body}");
+    let mut view = serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(view["settings"]["feeds"][0]["url"], "********");
+    assert!(
+        !view["settings"]["feeds"][0]["id"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+    let again = view["settings"].take();
+    let put = admin_request("PUT", "/api/v1/settings", &again.to_string());
+    assert_eq!(status(addr, &put).await, "HTTP/1.1 200 OK");
 
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds", "")).await;
     let view = serde_json::from_str::<Value>(&body).unwrap();
-    assert_eq!(view["feeds"][0]["include_regex"], "2160p");
+    assert_eq!(view["feeds"][0]["include_regex"], "Feed.Release");
     assert_eq!(view["feeds"][0]["error"], Value::Null);
     assert!(!body.contains("/rss"), "the feed URL is not shown: {body}");
 
@@ -4099,10 +4120,18 @@ async fn feed_routes_list_matches_and_enqueue_through_the_import_path() {
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/queue", "")).await;
     assert!(body.contains("Feed.Release.2160p"), "{body}");
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds/matches", "")).await;
+    let rest = serde_json::from_str::<Value>(&body).unwrap()["items"].clone();
+    assert_eq!(rest.as_array().unwrap().len(), 1, "{rest}");
+    assert_eq!(rest[0]["guid"], "urn:feed/item/2");
+    // An NZB that cannot be fetched is an error and the release stays listed.
+    let broken = "/api/v1/feeds/urn%3Afeed%2Fitem%2F2/enqueue?category=tv";
     assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap()["items"],
-        json!([])
+        status(addr, &admin_request("POST", broken, "")).await,
+        "HTTP/1.1 500 Internal Server Error"
     );
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds/matches", "")).await;
+    let rest = serde_json::from_str::<Value>(&body).unwrap()["items"].clone();
+    assert_eq!(rest.as_array().unwrap().len(), 1, "{rest}");
     // Twice is refused, and an item the list never showed is unknown.
     assert_eq!(
         status(addr, &admin_request("POST", enqueue, "")).await,

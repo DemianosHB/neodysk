@@ -402,10 +402,14 @@ impl SabFallback {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct FeedSource {
+    /// Stable identity, made by the server when empty. A save that sends the URL masked
+    /// finds the stored one by it.
+    pub id: String,
     /// One of the SAB categories; an enqueue from this feed goes into it.
     pub category: String,
-    /// The feed address, with the indexer's API key in it when it needs one.
-    pub url: String,
+    /// The feed address, with the indexer's API key in it when it needs one. Masked like
+    /// the other secrets in the settings document.
+    pub url: Secret,
     /// Minutes between polls; [`FEED_POLL_INTERVAL_MINUTES`].
     pub poll_interval_minutes: u32,
     /// Only releases whose title matches this regular expression are listed. Empty: all.
@@ -423,8 +427,9 @@ pub const MAX_FEEDS: usize = 50;
 impl Default for FeedSource {
     fn default() -> Self {
         Self {
+            id: String::new(),
             category: String::new(),
-            url: String::new(),
+            url: Secret::default(),
             poll_interval_minutes: DEFAULT_FEED_POLL_INTERVAL_MINUTES,
             include_regex: String::new(),
             exclude_regex: String::new(),
@@ -437,7 +442,10 @@ impl FeedSource {
     /// the URL, which can hold an API key.
     fn validate(&mut self, sab: &Sab) -> Result<(), Error> {
         self.category = self.category.trim().to_owned();
-        self.url = self.url.trim().to_owned();
+        self.url = Secret(self.url.0.trim().to_owned());
+        if self.id.trim().is_empty() {
+            self.id = uuid::Uuid::new_v4().to_string();
+        }
         self.include_regex = self.include_regex.trim().to_owned();
         self.exclude_regex = self.exclude_regex.trim().to_owned();
         check(
@@ -459,7 +467,7 @@ impl FeedSource {
             ));
         };
         self.category = known.to_owned();
-        if !reqwest::Url::parse(&self.url)
+        if !reqwest::Url::parse(&self.url.0)
             .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
         {
             return Err(invalid(
@@ -492,7 +500,7 @@ fn validate_feeds(feeds: &mut Vec<FeedSource>, sab: &Sab) -> Result<(), Error> {
         feed.validate(sab)?;
     }
     let mut seen = std::collections::HashSet::new();
-    feeds.retain(|f| seen.insert((f.category.to_lowercase(), f.url.clone())));
+    feeds.retain(|f| seen.insert((f.category.to_lowercase(), f.url.0.clone())));
     Ok(())
 }
 
@@ -2222,6 +2230,9 @@ impl Settings {
         for m in &mut out.notifications.media_servers {
             m.token = m.token.masked();
         }
+        for f in &mut out.feeds {
+            f.url = f.url.masked();
+        }
         out
     }
 
@@ -2320,6 +2331,15 @@ impl Settings {
         self.sab_fallback
             .api_key
             .restore(&current.sab_fallback.api_key);
+        for f in &mut self.feeds {
+            if let Some(c) = current
+                .feeds
+                .iter()
+                .find(|c| !f.id.is_empty() && c.id == f.id)
+            {
+                f.url.restore(&c.url);
+            }
+        }
         for p in &mut self.providers {
             if let Some(c) = current.providers.iter().find(|c| c.id == p.id) {
                 p.password.restore(&c.password);

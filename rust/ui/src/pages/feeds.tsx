@@ -282,7 +282,7 @@ function AddDialog({
           <Button
             disabled={pending || url.trim() === "" || interval < MIN_INTERVAL}
             onClick={() => {
-              onAdd({ category, url: url.trim(), poll_interval_minutes: interval, include_regex: include.trim(), exclude_regex: exclude.trim() });
+              onAdd({ id: "", category, url: url.trim(), poll_interval_minutes: interval, include_regex: include.trim(), exclude_regex: exclude.trim() });
               setUrl("");
               setInclude("");
               setExclude("");
