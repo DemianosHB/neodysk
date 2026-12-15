@@ -3,7 +3,7 @@ import { TriangleAlert } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Field, OptionCards, SettingsPanel, Toggle } from "../../ui";
+import { Field, OptionCards, SettingsPanel, TextList, Toggle } from "../../ui";
 import { Section } from "./nav";
 import { SecretField } from "../../components/secret-field";
 import { ApiReference } from "./api-reference";
@@ -42,6 +42,25 @@ export function AccessSettings() {
               },
             ]}
           />
+          {draft.auth.mode === "local" && (
+            <Field
+              label={t("settings.access.local_networks.label")}
+              hint={<Trans i18nKey="settings.access.local_networks.hint" components={{ code: <code /> }} />}
+              error={fieldError("auth.local_networks")}
+            >
+              <TextList
+                value={draft.auth.local_networks}
+                locked={locked("auth.local_networks")}
+                onChange={(local_networks) => patch("auth", { local_networks })}
+                item={(n) => t("settings.access.local_networks.item", { index: n })}
+                remove={(n) => t("settings.access.local_networks.remove", { index: n })}
+                add={t("settings.access.local_networks.add")}
+                // An address range is the same in every language. i18next-instrument-ignore-next-line
+                placeholder="192.168.1.0/24"
+                empty={t("settings.access.local_networks.empty")}
+              />
+            </Field>
+          )}
           {draft.auth.mode === "disabled" && (
             <Alert>
               <TriangleAlert className="text-warning-text" />

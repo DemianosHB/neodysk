@@ -760,6 +760,13 @@ fn validation_rejects_unknown_catalog_entries_and_bad_arr_urls() {
     network.network.trusted_proxies.push("proxy.lan".into());
     assert!(matches!(network.validate(), Err(Error::Invalid { .. })));
 
+    let mut local = Settings::default();
+    local.auth.local_networks = vec![" 192.168.1.0/24 ".into(), String::new(), "::1".into()];
+    assert!(local.validate().is_ok());
+    assert_eq!(local.auth.local_networks, ["192.168.1.0/24", "::1"]);
+    local.auth.local_networks.push("my.lan".into());
+    assert!(matches!(local.validate(), Err(Error::Invalid { .. })));
+
     let mut strm = Settings::default();
     strm.imports.strategy = infinidysk::config::ImportStrategy::Strm;
     assert!(

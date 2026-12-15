@@ -436,6 +436,7 @@ impl Auth {
         let settings = config.settings();
         let mode = settings.auth.mode;
         let trusted = trusted_proxies(settings);
+        let pinned = local_networks(settings);
         drop(config);
         match mode {
             AuthMode::Required => false,
@@ -445,7 +446,7 @@ impl Auth {
                 .and_then(|ConnectInfo(addr)| {
                     infinidysk_core::proxy::client_ip(headers, addr.ip(), &trusted)
                 })
-                .is_some_and(local),
+                .is_some_and(|ip| local(ip, pinned.as_deref())),
         }
     }
 
@@ -1191,7 +1192,26 @@ pub fn secure_cookie(settings: &Settings, headers: &HeaderMap, extensions: &Exte
         })
 }
 
-const fn local(ip: IpAddr) -> bool {
+/// The ranges `auth.local_networks` pins the local-network bypass to, parsed; `None` when
+/// none is configured. An entry that does not parse (a hand-edited file or an environment
+/// override skips `validate`) is dropped, so a typo narrows the bypass and never widens it.
+fn local_networks(settings: &Settings) -> Option<Vec<infinidysk_core::proxy::IpNet>> {
+    let configured = &settings.auth.local_networks;
+    (!configured.is_empty()).then(|| {
+        configured
+            .iter()
+            .filter_map(|n| infinidysk_core::proxy::parse_proxy(n))
+            .collect()
+    })
+}
+
+/// Whether `ip` skips sign-in under `auth.mode = local`. With ranges pinned, only those count,
+/// and a pinned list that parses to nothing lets nobody in; without a list, every loopback,
+/// private and link-local address does.
+fn local(ip: IpAddr, pinned: Option<&[infinidysk_core::proxy::IpNet]>) -> bool {
+    if let Some(pinned) = pinned {
+        return pinned.iter().any(|net| net.contains(&ip));
+    }
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
@@ -1207,6 +1227,50 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_defaults_to_every_private_address_and_pins_to_the_chosen_ranges() {
+        let ip = |s: &str| s.parse::<IpAddr>().expect("literal address");
+        // A Docker bridge peer is private, so unpinned it skips sign-in (#732).
+        for a in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.18.0.7",
+            "169.254.1.1",
+            "::1",
+            "fd00::1",
+        ] {
+            assert!(local(ip(a), None), "{a}");
+        }
+        assert!(!local(ip("8.8.8.8"), None));
+        let unset = Settings::default();
+        assert!(local_networks(&unset).is_none());
+        let pinned = local_networks(&Settings {
+            auth: infinidysk_config::Auth {
+                local_networks: vec!["192.168.1.0/24".into(), "::1".into()],
+                ..Default::default()
+            },
+            ..Settings::default()
+        })
+        .expect("configured");
+        let pinned = Some(pinned.as_slice());
+        assert!(local(ip("192.168.1.9"), pinned));
+        assert!(local(ip("::1"), pinned));
+        assert!(!local(ip("172.18.0.7"), pinned), "the Docker bridge is out");
+        assert!(!local(ip("127.0.0.1"), pinned), "pinned means only these");
+        // A list that parses to nothing (a typo that skipped validation) denies, not allows.
+        let typo = local_networks(&Settings {
+            auth: infinidysk_config::Auth {
+                local_networks: vec!["192.168.1.0/33".into()],
+                ..Default::default()
+            },
+            ..Settings::default()
+        })
+        .expect("configured");
+        assert_eq!(typo, []);
+        assert!(!local(ip("192.168.1.9"), Some(typo.as_slice())));
+        assert!(!local(ip("127.0.0.1"), Some(typo.as_slice())));
+    }
 
     #[test]
     fn a_tls_connection_makes_cookies_secure_without_any_header_or_setting() {

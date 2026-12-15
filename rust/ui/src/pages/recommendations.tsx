@@ -31,6 +31,7 @@ const rules: Record<string, MessageKey> = {
   "providers.same_backbone": "recommendations.rules.providers.same_backbone",
   "providers.same_priority": "recommendations.rules.providers.same_priority",
   "security.auth_api_key.empty": "recommendations.rules.security.auth_api_key.empty",
+  "security.auth_mode.local": "recommendations.rules.security.auth_mode.local",
   "security.auth_mode.open": "recommendations.rules.security.auth_mode.open",
   "security.local_login.off": "recommendations.rules.security.local_login.off",
   "security.nntp_plaintext.on": "recommendations.rules.security.nntp_plaintext.on",
