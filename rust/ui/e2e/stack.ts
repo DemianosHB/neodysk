@@ -99,7 +99,9 @@ function front(backendPort: number): Server {
 export async function startStack(): Promise<Stack> {
   const dir = await mkdtemp(join(tmpdir(), "infinidysk-e2e-"));
   const home = join(dir, "config");
-  const [backendPort, frontPort] = [await freePort(), await freePort()];
+  const backendPort = await freePort();
+  let frontPort = await freePort();
+  while (frontPort === backendPort) frontPort = await freePort();
   let output = "";
   const server = spawn(BIN, [], {
     env: {
