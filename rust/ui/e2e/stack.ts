@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, request, type Server } from "node:http";
 import { type AddressInfo, createServer as netServer } from "node:net";
 import { tmpdir } from "node:os";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -52,7 +52,7 @@ async function ready(url: string, server: ChildProcess, log: () => string): Prom
   while (Date.now() < deadline) {
     if (server.exitCode !== null || server.signalCode !== null) throw new Error(`infinidysk exited early:\n${log()}`);
     try {
-      if ((await fetch(`${url}/api/v1/auth`)).ok) return;
+      if ((await fetch(`${url}/api/v1/auth`, { signal: AbortSignal.timeout(2_000) })).ok) return;
     } catch {
       // Not listening yet.
     }
@@ -80,7 +80,7 @@ function front(backendPort: number): Server {
     }
     // A path inside `dist`, or the app itself for every client-side route.
     const file = normalize(join(DIST, path));
-    const inside = file.startsWith(DIST) && extname(file) !== "";
+    const inside = file.startsWith(DIST + sep) && extname(file) !== "";
     void readFile(inside ? file : join(DIST, "index.html")).then(
       (raw) => {
         // The built page has relative URLs so it runs under any URL base; the server rewrites
@@ -137,7 +137,10 @@ export async function startStack(): Promise<Stack> {
   };
   try {
     await ready(backend, server, () => output);
-    await new Promise<void>((done) => web.listen(frontPort, "127.0.0.1", done));
+    await new Promise<void>((done, fail) => {
+      web.once("error", fail);
+      web.listen(frontPort, "127.0.0.1", done);
+    });
   } catch (error) {
     await stop();
     throw error;
