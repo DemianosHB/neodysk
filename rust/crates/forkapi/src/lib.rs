@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::{Extensions, HeaderMap};
+use axum::http::Extensions;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -49,14 +49,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// binary-crate originals. Secrets (API keys) cross this seam in memory only
 /// and are never logged.
 pub trait ForkContext: Send + Sync + 'static {
-    /// v1 `ApiKeyValidator` gate for one request: exempt paths, session cookie,
-    /// admin key, or the SAB-style `apikey` query param / `X-Api-Key` header.
-    fn api_key_allowed<'a>(
-        &'a self,
-        headers: &'a HeaderMap,
-        extensions: &'a Extensions,
-        query: Option<&'a str>,
-    ) -> BoxFuture<'a, bool>;
+    /// The login/SSO state the fork routes gate on (`Auth::api_key_allowed`). It stays on
+    /// the seam because the binary builds it at boot, before the routers.
+    fn auth(&self) -> &infinidysk_auth::Auth;
 
     /// Provider host (lowercased) to nickname map from the current settings (watchdog).
     fn provider_nicknames(&self) -> BoxFuture<'_, HashMap<String, String>>;

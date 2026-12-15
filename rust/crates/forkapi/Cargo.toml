@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 axum = { workspace = true, features = ["form", "json", "multipart", "query", "tokio"] }
+infinidysk-auth.workspace = true
 infinidysk-core.workspace = true
 infinidysk-db.workspace = true
 infinidysk-http.workspace = true

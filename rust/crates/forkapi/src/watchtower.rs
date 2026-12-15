@@ -2638,6 +2638,7 @@ async fn require_api_key(
 ) -> Response {
     let allowed = state
         .ctx
+        .auth()
         .api_key_allowed(req.headers(), req.extensions(), req.uri().query())
         .await;
     if allowed {

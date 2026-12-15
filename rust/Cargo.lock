@@ -1764,6 +1764,7 @@ dependencies = [
  "axum",
  "futures-util",
  "httpdate",
+ "infinidysk-auth",
  "infinidysk-core",
  "infinidysk-db",
  "infinidysk-http",
