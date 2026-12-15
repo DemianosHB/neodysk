@@ -4097,12 +4097,7 @@ async fn feed_routes_list_matches_and_enqueue_through_the_import_path() {
     assert!(!body.contains("/rss"), "the feed URL is masked: {body}");
     let mut view = serde_json::from_str::<Value>(&body).unwrap();
     assert_eq!(view["settings"]["feeds"][0]["url"], "********");
-    assert!(
-        !view["settings"]["feeds"][0]["id"]
-            .as_str()
-            .unwrap()
-            .is_empty()
-    );
+    assert_ne!(view["settings"]["feeds"][0]["id"], "");
     let again = view["settings"].take();
     let put = admin_request("PUT", "/api/v1/settings", &again.to_string());
     assert_eq!(status(addr, &put).await, "HTTP/1.1 200 OK");
