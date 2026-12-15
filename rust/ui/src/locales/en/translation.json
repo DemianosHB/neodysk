@@ -584,6 +584,71 @@
       "tree": "Tree"
     }
   },
+  "feeds": {
+    "add": "Add feed",
+    "add_dialog": {
+      "description": "The feed is polled on its interval. Releases whose title passes the filters are listed here; nothing is downloaded until you enqueue it.",
+      "title": "Add a feed for {{category}}"
+    },
+    "any": "any",
+    "category": "Category",
+    "column": {
+      "feed": "Feed",
+      "filters": "Filters",
+      "interval": "Interval",
+      "polled": "Last poll",
+      "published": "Published",
+      "release": "Release",
+      "size": "Size"
+    },
+    "description": "Releases from your indexers' RSS feeds. Nothing downloads by itself: enqueue the ones you want.",
+    "enqueue": "Enqueue",
+    "every_one": "Every {{count}} minute",
+    "every_other": "Every {{count}} minutes",
+    "exclude": "Exclude",
+    "field": {
+      "exclude": "Exclude pattern",
+      "include": "Include pattern",
+      "interval": "Poll interval (minutes)",
+      "url": "Feed URL"
+    },
+    "hint": {
+      "exclude": "Releases whose title matches this regular expression are never listed. Case is ignored.",
+      "include": "Only releases whose title matches this regular expression are listed. Leave empty to list all. Case is ignored.",
+      "interval": "At least {{min}} minutes, so the indexer is not hammered.",
+      "url": "An RSS 2.0 or Atom feed. Put the indexer's API key in the address when it needs one."
+    },
+    "include": "Include",
+    "listed_one": "{{count}} release listed",
+    "listed_other": "{{count}} releases listed",
+    "matches": {
+      "empty": {
+        "body": "New releases that pass the filters show up here after the next poll.",
+        "title": "No new releases"
+      },
+      "title": "New releases"
+    },
+    "next": "Next {{when}}",
+    "none": "none",
+    "not_polled": "Not polled yet",
+    "remove": "Remove feed",
+    "remove_dialog": {
+      "confirm": "Remove",
+      "message": "Stop watching the feed at {{host}}? Releases already queued stay queued.",
+      "title": "Remove feed"
+    },
+    "sources": {
+      "empty": {
+        "body": "Add an RSS or Atom feed of an indexer to see its new releases here.",
+        "title": "No feed for this category"
+      },
+      "title": "Feeds"
+    },
+    "title": "Feeds",
+    "toast": {
+      "enqueued": "Release queued"
+    }
+  },
   "health": {
     "about": {
       "action_needed": "About needs action",
@@ -858,6 +923,7 @@
     },
     "nav": {
       "explorer": "Explorer",
+      "feeds": "Feeds",
       "health": "Health",
       "overview": "Overview",
       "queue": "Queue",

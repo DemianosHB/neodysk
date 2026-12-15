@@ -1648,3 +1648,81 @@ async fn the_prowlarr_key_is_masked_and_survives_a_masked_save() {
     assert_eq!(store.settings().prowlarr.api_key.0, "prowlarr-key-123");
     assert_eq!(store.settings().prowlarr.url, "http://prowlarr:9696");
 }
+
+fn with_feed(edit: impl FnOnce(&mut infinidysk::config::FeedSource)) -> Settings {
+    let mut s = Settings::default();
+    let mut feed = infinidysk::config::FeedSource {
+        category: " TV ".into(),
+        url: " https://indexer.example/rss?apikey=k ".into(),
+        ..infinidysk::config::FeedSource::default()
+    };
+    edit(&mut feed);
+    s.feeds = vec![feed];
+    s
+}
+
+#[test]
+fn feeds_are_off_by_default_and_are_trimmed_and_matched_to_a_category() {
+    let mut off = Settings::default();
+    assert!(off.validate().is_ok());
+    assert_eq!(off.feeds, []);
+
+    let mut s = with_feed(|f| f.include_regex = " 2160p ".into());
+    s.validate().expect("valid");
+    let feed = &s.feeds[0];
+    assert_eq!(
+        feed.category, "tv",
+        "the category takes the configured spelling"
+    );
+    assert_eq!(feed.url, "https://indexer.example/rss?apikey=k");
+    assert_eq!(feed.include_regex, "2160p");
+    assert_eq!(feed.poll_interval_minutes, 15);
+
+    let mut s = with_feed(|_| {});
+    s.feeds.push(s.feeds[0].clone());
+    s.validate().expect("valid");
+    assert_eq!(s.feeds.len(), 1, "the same category and URL is kept once");
+}
+
+#[test]
+fn feeds_reject_a_short_interval_an_unknown_category_a_bad_url_and_a_bad_regex() {
+    type Edit = fn(&mut infinidysk::config::FeedSource);
+    let cases: [(&str, Edit); 6] = [
+        ("feeds.poll_interval_minutes", |f| {
+            f.poll_interval_minutes = 4;
+        }),
+        ("feeds.poll_interval_minutes", |f| {
+            f.poll_interval_minutes = 1441;
+        }),
+        ("feeds.category", |f| f.category = "nope".into()),
+        ("feeds.url", |f| f.url = "ftp://indexer.example/rss".into()),
+        ("feeds.include_regex", |f| f.include_regex = "(".into()),
+        ("feeds.exclude_regex", |f| f.exclude_regex = "[".into()),
+    ];
+    for (path, edit) in cases {
+        let error = with_feed(edit).validate().expect_err(path);
+        assert!(
+            matches!(&error, Error::Invalid { path: p, .. } if *p == path),
+            "{path}: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            !message.contains("apikey"),
+            "the URL stays out of {message}"
+        );
+    }
+    let mut many = Settings {
+        feeds: (0..=infinidysk::config::MAX_FEEDS)
+            .map(|i| infinidysk::config::FeedSource {
+                category: "tv".into(),
+                url: format!("https://indexer.example/{i}"),
+                ..infinidysk::config::FeedSource::default()
+            })
+            .collect(),
+        ..Settings::default()
+    };
+    assert!(matches!(
+        many.validate(),
+        Err(Error::Invalid { path: "feeds", .. })
+    ));
+}

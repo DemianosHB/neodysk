@@ -518,6 +518,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/feeds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The configured feeds and the state of their last polls. */
+        get: operations["get_feeds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/matches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** New releases from the feeds that pass their filters, newest first. */
+        get: operations["get_matches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/feeds/{guid}/enqueue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queues a listed release through the import path of `POST /api/v1/queue/from-url` and
+         *     marks it seen, so it leaves the list.
+         */
+        post: operations["post_enqueue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/files": {
         parameters: {
             query?: never;
@@ -3232,6 +3286,65 @@ export interface components {
          * @enum {string}
          */
         FallbackMode: "Off" | "Title" | "Broad";
+        /**
+         * @description One indexer RSS or Atom feed to watch for a category (#580). Phase 1 only lists the
+         *     matching releases; nothing downloads by itself.
+         */
+        FeedSource: {
+            /**
+             * @description One of the SAB categories; an enqueue from this feed goes into it.
+             * @default
+             */
+            category: string;
+            /**
+             * @description Releases whose title matches this regular expression are never listed.
+             * @default
+             */
+            exclude_regex: string;
+            /**
+             * @description Only releases whose title matches this regular expression are listed. Empty: all.
+             * @default
+             */
+            include_regex: string;
+            /**
+             * Format: int32
+             * @description Minutes between polls; [`FEED_POLL_INTERVAL_MINUTES`].
+             * @default 15
+             */
+            poll_interval_minutes: number;
+            /**
+             * @description The feed address, with the indexer's API key in it when it needs one.
+             * @default
+             */
+            url: string;
+        };
+        /** @description One configured feed as the page shows it. The URL is left out: it can hold an API key. */
+        FeedView: {
+            category: string;
+            /** @description Why the last poll failed. */
+            error?: string | null;
+            exclude_regex: string;
+            /** @description The host the feed is fetched from. */
+            host: string;
+            include_regex: string;
+            /** @description Releases the last successful poll listed, before filtering. */
+            items: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the last poll that finished.
+             */
+            last_polled_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the next scheduled poll.
+             */
+            next_poll_ms?: number | null;
+            /** Format: int32 */
+            poll_interval_minutes: number;
+        };
+        FeedsView: {
+            feeds: components["schemas"]["FeedView"][];
+        };
         FileDetails: {
             /** @description Newest first. */
             checks: components["schemas"]["HealthCheckView"][];
@@ -4396,6 +4509,32 @@ export interface components {
             at: number;
             /** Format: int64 */
             bytes: number;
+        };
+        /** @description One release the feed list offers. */
+        MatchView: {
+            category: string;
+            /** @description Always false in a list: a release queued from the list leaves it. */
+            enqueued: boolean;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the first poll that listed it.
+             */
+            first_seen_ms?: number | null;
+            guid: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds the indexer published the release.
+             */
+            published_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes, when the feed says.
+             */
+            size?: number | null;
+            title: string;
+        };
+        MatchesView: {
+            items: components["schemas"]["MatchView"][];
         };
         /** @description What ffprobe found in a file, as stored and served. */
         MediaInfo: {
@@ -5571,7 +5710,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a275d1-0da0-7767-95f5-82420b9d7b90
+             * @default 01a278a3-bbab-74cb-b54f-8582f46e157c
              */
             id: string;
             /**
@@ -6610,6 +6749,11 @@ export interface components {
              * @default []
              */
             experiments: string[];
+            /**
+             * @description Indexer RSS/Atom feeds watched per category (#580); fork-only, no v1 mapping.
+             * @default []
+             */
+            feeds: components["schemas"]["FeedSource"][];
             /**
              * @description v1 `grab.stall-failover-*` — stalled-candidate failover during play.
              * @default {
@@ -8695,6 +8839,88 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": string;
+                };
+            };
+        };
+    };
+    get_feeds: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedsView"];
+                };
+            };
+        };
+    };
+    get_matches: {
+        parameters: {
+            query?: {
+                /** @description Only this category */
+                category?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MatchesView"];
+                };
+            };
+        };
+    };
+    post_enqueue: {
+        parameters: {
+            query: {
+                /** @description The category it was listed in */
+                category: string;
+            };
+            header?: never;
+            path: {
+                /** @description The feed's guid, URL-encoded */
+                guid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Queued"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

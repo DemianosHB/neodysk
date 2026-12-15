@@ -397,6 +397,105 @@ impl SabFallback {
     }
 }
 
+/// One indexer RSS or Atom feed to watch for a category (#580). Phase 1 only lists the
+/// matching releases; nothing downloads by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct FeedSource {
+    /// One of the SAB categories; an enqueue from this feed goes into it.
+    pub category: String,
+    /// The feed address, with the indexer's API key in it when it needs one.
+    pub url: String,
+    /// Minutes between polls; [`FEED_POLL_INTERVAL_MINUTES`].
+    pub poll_interval_minutes: u32,
+    /// Only releases whose title matches this regular expression are listed. Empty: all.
+    pub include_regex: String,
+    /// Releases whose title matches this regular expression are never listed.
+    pub exclude_regex: String,
+}
+
+/// Minutes between polls of one feed. Indexers rate-limit, so five is the floor.
+pub const FEED_POLL_INTERVAL_MINUTES: RangeInclusive<u32> = 5..=1440;
+pub const DEFAULT_FEED_POLL_INTERVAL_MINUTES: u32 = 15;
+/// The most feeds that can be configured.
+pub const MAX_FEEDS: usize = 50;
+
+impl Default for FeedSource {
+    fn default() -> Self {
+        Self {
+            category: String::new(),
+            url: String::new(),
+            poll_interval_minutes: DEFAULT_FEED_POLL_INTERVAL_MINUTES,
+            include_regex: String::new(),
+            exclude_regex: String::new(),
+        }
+    }
+}
+
+impl FeedSource {
+    /// Trims the fields and checks them against the SAB categories. Errors never carry
+    /// the URL, which can hold an API key.
+    fn validate(&mut self, sab: &Sab) -> Result<(), Error> {
+        self.category = self.category.trim().to_owned();
+        self.url = self.url.trim().to_owned();
+        self.include_regex = self.include_regex.trim().to_owned();
+        self.exclude_regex = self.exclude_regex.trim().to_owned();
+        check(
+            "feeds.poll_interval_minutes",
+            "Poll interval minutes",
+            self.poll_interval_minutes,
+            &FEED_POLL_INTERVAL_MINUTES,
+        )?;
+        let Some(known) = sab
+            .categories()
+            .find(|c| c.eq_ignore_ascii_case(&self.category))
+        else {
+            return Err(invalid(
+                "feeds.category",
+                format!(
+                    "Category {:?} is not one of the SAB categories",
+                    self.category
+                ),
+            ));
+        };
+        self.category = known.to_owned();
+        if !reqwest::Url::parse(&self.url)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        {
+            return Err(invalid(
+                "feeds.url",
+                "Feed URL must be an http or https address".to_owned(),
+            ));
+        }
+        infinidysk_indexer::feed::Filter::new(&self.include_regex, &self.exclude_regex)
+            .map(drop)
+            .map_err(|message| {
+                let path = if message.contains("include") {
+                    "feeds.include_regex"
+                } else {
+                    "feeds.exclude_regex"
+                };
+                invalid(path, message)
+            })
+    }
+}
+
+/// Checks every feed and drops repeats of the same category and URL.
+fn validate_feeds(feeds: &mut Vec<FeedSource>, sab: &Sab) -> Result<(), Error> {
+    if feeds.len() > MAX_FEEDS {
+        return Err(invalid(
+            "feeds",
+            format!("At most {MAX_FEEDS} feeds can be configured"),
+        ));
+    }
+    for feed in feeds.iter_mut() {
+        feed.validate(sab)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    feeds.retain(|f| seen.insert((f.category.to_lowercase(), f.url.clone())));
+    Ok(())
+}
+
 /// v1 `prowlarr.sync-status` (persisted last sync outcome).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
@@ -542,6 +641,8 @@ pub struct Settings {
     pub prowlarr: Prowlarr,
     /// Fork `sab_fallback.*` — unstreamable NZBs forwarded to an external SABnzbd.
     pub sab_fallback: SabFallback,
+    /// Indexer RSS/Atom feeds watched per category (#580); fork-only, no v1 mapping.
+    pub feeds: Vec<FeedSource>,
     /// v1 `preflight.*` — background candidate verification.
     pub preflight: Preflight,
     /// v1 `play.*` — play/failover path.
@@ -2437,6 +2538,7 @@ impl Settings {
             ));
         }
         self.sab_fallback.validate(&self.sab)?;
+        validate_feeds(&mut self.feeds, &self.sab)?;
         check(
             "health.check_percent",
             "Check percent",

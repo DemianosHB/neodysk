@@ -604,6 +604,71 @@
       "confirm": "Entpinnen"
     }
   },
+  "feeds": {
+    "add": "Feed hinzufügen",
+    "add_dialog": {
+      "description": "Der Feed wird im eingestellten Intervall abgefragt. Releases, deren Titel die Filter besteht, erscheinen hier; heruntergeladen wird erst, wenn du sie einreihst.",
+      "title": "Feed für {{category}} hinzufügen"
+    },
+    "any": "alle",
+    "category": "Kategorie",
+    "column": {
+      "feed": "Feed",
+      "filters": "Filter",
+      "interval": "Intervall",
+      "polled": "Letzte Abfrage",
+      "published": "Veröffentlicht",
+      "release": "Release",
+      "size": "Größe"
+    },
+    "description": "Releases aus den RSS-Feeds deiner Indexer. Nichts wird automatisch geladen: Reihe die gewünschten selbst ein.",
+    "enqueue": "Einreihen",
+    "every_one": "Alle {{count}} Minute",
+    "every_other": "Alle {{count}} Minuten",
+    "exclude": "Ausschließen",
+    "field": {
+      "exclude": "Ausschluss-Muster",
+      "include": "Einschluss-Muster",
+      "interval": "Abfrageintervall (Minuten)",
+      "url": "Feed-URL"
+    },
+    "hint": {
+      "exclude": "Releases, deren Titel zu diesem regulären Ausdruck passt, werden nie gelistet. Groß- und Kleinschreibung wird ignoriert.",
+      "include": "Nur Releases, deren Titel zu diesem regulären Ausdruck passt, werden gelistet. Leer lassen, um alle zu listen. Groß- und Kleinschreibung wird ignoriert.",
+      "interval": "Mindestens {{min}} Minuten, damit der Indexer nicht überlastet wird.",
+      "url": "Ein RSS-2.0- oder Atom-Feed. Falls der Indexer einen API-Key braucht, gehört er in die Adresse."
+    },
+    "include": "Einschließen",
+    "listed_one": "{{count}} Release gelistet",
+    "listed_other": "{{count}} Releases gelistet",
+    "matches": {
+      "empty": {
+        "body": "Neue Releases, die die Filter bestehen, erscheinen hier nach der nächsten Abfrage.",
+        "title": "Keine neuen Releases"
+      },
+      "title": "Neue Releases"
+    },
+    "next": "Nächste {{when}}",
+    "none": "keine",
+    "not_polled": "Noch nicht abgefragt",
+    "remove": "Feed entfernen",
+    "remove_dialog": {
+      "confirm": "Entfernen",
+      "message": "Den Feed von {{host}} nicht mehr beobachten? Bereits eingereihte Releases bleiben in der Warteschlange.",
+      "title": "Feed entfernen"
+    },
+    "sources": {
+      "empty": {
+        "body": "Füge den RSS- oder Atom-Feed eines Indexers hinzu, um dessen neue Releases hier zu sehen.",
+        "title": "Kein Feed für diese Kategorie"
+      },
+      "title": "Feeds"
+    },
+    "title": "Feeds",
+    "toast": {
+      "enqueued": "Release eingereiht"
+    }
+  },
   "health": {
     "about": {
       "action_needed": "Info zu „Eingreifen nötig“",
@@ -878,6 +943,7 @@
     },
     "nav": {
       "explorer": "Explorer",
+      "feeds": "Feeds",
       "health": "Integrität",
       "overview": "Übersicht",
       "queue": "Warteschlange",

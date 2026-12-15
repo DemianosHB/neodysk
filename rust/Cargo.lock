@@ -1891,6 +1891,7 @@ dependencies = [
  "infinidysk-search",
  "jiff 1.1.1",
  "quick-xml",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
