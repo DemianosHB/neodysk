@@ -481,7 +481,7 @@ impl fmt::Display for Survey {
         if !self.collisions.is_empty() {
             writeln!(
                 f,
-                "Folders named like infinidysk's own root folders: {}; their old paths cannot be served",
+                "Folders named like neodysk's own root folders: {}; their old paths cannot be served",
                 self.collisions.join(", ")
             )?;
         }
