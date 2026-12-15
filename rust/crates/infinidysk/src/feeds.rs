@@ -389,14 +389,21 @@ pub async fn post_enqueue(
     Query(query): Query<EnqueueQuery>,
 ) -> Result<(axum::http::StatusCode, Json<Queued>), Fail> {
     let feeds = admin.config.read().await.settings().feeds.clone();
+    // The category as configured, so a differently cased request finds the same rows.
+    let category = feeds
+        .iter()
+        .find(|f| f.category.eq_ignore_ascii_case(query.category.trim()))
+        .ok_or(Fail::NotFound)?
+        .category
+        .clone();
     let item = admin
         .feeds
-        .find(&feeds, &query.category, &guid)
+        .find(&feeds, &category, &guid)
         .ok_or(Fail::NotFound)?;
     if admin
         .queue
         .db()
-        .feed_item_states(&query.category)
+        .feed_item_states(&category)
         .await?
         .get(&guid)
         .is_some_and(|s| s.enqueued)
@@ -409,7 +416,7 @@ pub async fn post_enqueue(
         &admin,
         &item.url,
         Some(item.title.clone()),
-        Some(query.category.clone()),
+        Some(category.clone()),
     )
     .await?;
     if !fetched {
@@ -432,13 +439,7 @@ pub async fn post_enqueue(
     admin
         .queue
         .db()
-        .mark_feed_item_enqueued(
-            &query.category,
-            &guid,
-            &item.title,
-            hash.as_deref(),
-            now_ms(),
-        )
+        .mark_feed_item_enqueued(&category, &guid, &item.title, hash.as_deref(), now_ms())
         .await?;
     Ok((axum::http::StatusCode::CREATED, Json(queued)))
 }

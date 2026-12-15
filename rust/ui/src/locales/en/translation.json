@@ -631,6 +631,9 @@
     "next": "Next {{when}}",
     "none": "none",
     "not_polled": "Not polled yet",
+    "placeholder": {
+      "url": "https://indexer.example/rss?apikey=…"
+    },
     "remove": "Remove feed",
     "remove_dialog": {
       "confirm": "Remove",

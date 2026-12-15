@@ -4109,7 +4109,8 @@ async fn feed_routes_list_matches_and_enqueue_through_the_import_path() {
     assert!(!body.contains("/rss"), "the feed URL is not shown: {body}");
 
     // Enqueueing goes through the queue and takes the release off the list.
-    let enqueue = "/api/v1/feeds/urn%3Afeed%2Fitem%2F1/enqueue?category=tv";
+    // The category may be spelled differently from the configured one.
+    let enqueue = "/api/v1/feeds/urn%3Afeed%2Fitem%2F1/enqueue?category=TV";
     let (code, body) = send(addr, &admin_request("POST", enqueue, "")).await;
     assert_eq!(code, "HTTP/1.1 201 Created", "{body}");
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/queue", "")).await;

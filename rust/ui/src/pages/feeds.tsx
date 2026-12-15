@@ -253,7 +253,7 @@ function AddDialog({
               className="font-mono"
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://indexer.example/rss?t=5000&apikey=…"
+              placeholder={t("feeds.placeholder.url")}
               {...notAPassword}
             />
           </Field>

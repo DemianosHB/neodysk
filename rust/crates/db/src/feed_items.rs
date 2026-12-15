@@ -59,8 +59,10 @@ impl Db {
         items: &[(&str, &str)],
         now_ms: i64,
     ) -> Result<(), Error> {
-        for (guid, title) in items {
-            on!(self, pool => {
+        on!(self, pool => {
+            // One transaction, so a poll of a large feed is one write, not one per item.
+            let mut tx = pool.begin().await?;
+            for (guid, title) in items {
                 sqlx::query(
                     "INSERT INTO feed_items (category, guid, title, first_seen) \
                      VALUES ($1, $2, $3, $4) ON CONFLICT (category, guid) DO NOTHING",
@@ -69,11 +71,12 @@ impl Db {
                 .bind(guid)
                 .bind(title)
                 .bind(now_ms)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await?;
-            });
-        }
-        Ok(())
+            }
+            tx.commit().await?;
+            Ok::<_, Error>(())
+        })
     }
 
     /// Marks an item as queued from the feed list, with the content hash of its NZB.
@@ -165,6 +168,24 @@ mod tests {
             db.feed_item_states("movies").await.unwrap()["g1"].first_seen,
             300
         );
+        db.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_large_batch_is_recorded_in_one_call_and_repeats_change_nothing() {
+        let db = db().await;
+        let titles: Vec<(String, String)> = (0..500)
+            .map(|i| (format!("g{i}"), format!("T{i}")))
+            .collect();
+        let items: Vec<(&str, &str)> = titles
+            .iter()
+            .map(|(g, t)| (g.as_str(), t.as_str()))
+            .collect();
+        db.record_feed_items("tv", &items, 10).await.unwrap();
+        db.record_feed_items("tv", &items, 99).await.unwrap();
+        let tv = db.feed_item_states("tv").await.unwrap();
+        assert_eq!(tv.len(), 500);
+        assert!(tv.values().all(|s| s.first_seen == 10));
         db.close().await;
     }
 

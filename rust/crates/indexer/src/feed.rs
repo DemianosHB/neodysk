@@ -176,6 +176,19 @@ pub fn parse(body: &[u8]) -> Result<Vec<FeedItem>, FeedError> {
         .collect())
 }
 
+/// The guid of an item whose feed sends none: a hash of its link, never the link itself,
+/// because the link can carry the indexer's API key and the guid is shown and sent in paths.
+fn link_guid(link: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    Sha256::digest(link.as_bytes())
+        .iter()
+        .fold(String::from("link:"), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
 /// First child by local name, whatever its namespace (Atom documents declare a default one).
 fn named<'a>(el: &'a Element, local: &str) -> Option<&'a Element> {
     el.children.iter().find(|c| c.local == local)
@@ -212,7 +225,7 @@ fn rss_item(item: &Element) -> Option<FeedItem> {
             .filter(|&n| n > 0)
     });
     Some(FeedItem {
-        guid: text_of(item, "guid").unwrap_or_else(|| url.clone()),
+        guid: text_of(item, "guid").unwrap_or_else(|| link_guid(&url)),
         title,
         url,
         published_ms: text_of(item, "pubDate")
@@ -249,7 +262,7 @@ fn atom_entry(entry: &Element) -> Option<FeedItem> {
     });
     let published = text_of(entry, "published").or_else(|| text_of(entry, "updated"));
     Some(FeedItem {
-        guid: text_of(entry, "id").unwrap_or_else(|| url.clone()),
+        guid: text_of(entry, "id").unwrap_or_else(|| link_guid(&url)),
         title,
         url,
         published_ms: published
@@ -297,9 +310,9 @@ mod tests {
         assert_eq!(items[0].url, "http://h/getnzb/1.nzb");
         assert_eq!(items[0].size, Some(5678), "newznab size wins");
         assert!(items[0].published_ms.is_some());
-        assert_eq!(
-            items[1].guid, "http://h/getnzb/2.nzb",
-            "link is the fallback guid"
+        assert!(
+            items[1].guid.starts_with("link:") && !items[1].guid.contains("getnzb"),
+            "a hash of the link, never the link, is the fallback guid"
         );
         assert_eq!(items[1].size, None);
     }
