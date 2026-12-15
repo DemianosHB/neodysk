@@ -217,19 +217,21 @@ pub fn analyze(settings: &Settings, probes: &Probes) -> Vec<Recommendation> {
     out
 }
 
-/// The settings `changes` would alter, with their saved and new values. A list of objects
-/// with ids (the providers) is compared entry by entry.
-/// Whether the local-sign-in bypass reaches the default Docker bridge: no networks pinned, or
-/// a pinned range that holds its gateway `172.17.0.1` (or matches every address).
+/// Whether the local-sign-in bypass reaches Docker bridge networks: no networks pinned, or a
+/// pinned range that overlaps `172.16.0.0/12`, where Docker puts the default bridge and the
+/// networks Compose creates (or that matches every address). A LAN inside that range gets the
+/// finding too: it cannot be told apart from a bridge by its address alone.
 fn covers_docker_bridge(pinned: &[String]) -> bool {
-    let bridge = std::net::IpAddr::from([172, 17, 0, 1]);
+    let pool = infinidysk_core::proxy::parse_proxy("172.16.0.0/12").expect("literal CIDR range");
     pinned.is_empty()
         || pinned
             .iter()
             .filter_map(|n| infinidysk_core::proxy::parse_proxy(n))
-            .any(|net| net.prefix_len() == 0 || net.contains(&bridge))
+            .any(|net| net.prefix_len() == 0 || net.contains(&pool) || pool.contains(&net))
 }
 
+/// The settings `changes` would alter, with their saved and new values. A list of objects
+/// with ids (the providers) is compared entry by entry.
 fn preview(current: &Value, changes: &Map<String, Value>) -> Vec<Change> {
     fn walk(now: &Value, change: &Value, path: &str, out: &mut Vec<Change>) {
         match (now, change) {
@@ -1074,7 +1076,13 @@ mod tests {
             Map::from_iter([("auth".to_owned(), json!({ "mode": "required" }))])
         );
         // Pinning a range that still takes in the Docker bridge keeps the finding.
-        for covering in ["172.16.0.0/12", "0.0.0.0/0", "::/0", "172.17.0.1"] {
+        for covering in [
+            "172.16.0.0/12",
+            "0.0.0.0/0",
+            "::/0",
+            "172.17.0.1",
+            "172.18.0.0/16",
+        ] {
             s.auth.local_networks = vec![covering.into()];
             assert!(
                 ids(&analyze(&s, &Probes::default())).contains(&"security.auth_mode.local"),
