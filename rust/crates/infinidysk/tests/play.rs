@@ -406,7 +406,9 @@ async fn stream_route_lists_candidates_with_play_urls() {
     let streams = v["streams"].as_array().unwrap();
     assert_eq!(streams.len(), 2);
     let s = &streams[0];
-    assert_eq!(s["name"], "[NZB] a");
+    // The resolution tier is part of `name`, so clients can sort and filter on it (#762).
+    assert_eq!(s["name"], "[NZB] a · 2160p");
+    assert_eq!(streams[1]["name"], "[NZB] a · 1080p");
     assert_eq!(s["behaviorHints"]["filename"], "Dune.2024.2160p.WEB-DL");
     assert_eq!(s["behaviorHints"]["videoSize"], 5000);
     assert_eq!(s["behaviorHints"]["bingeGroup"], "nzbdav|a|movie");
@@ -2828,6 +2830,8 @@ async fn stream_native_variant_points_at_the_nzb_route_with_the_play_token() {
         r"/release-name\.mkv|Dune\.2024\.2160p\.WEB-DL/i"
     );
     // Labelled apart from the play entry, so both are pickable in the client's list.
+    assert_eq!(play["name"], "[NZB] a · 2160p");
+    assert_eq!(native["name"], "[NZB] a · 2160p · native");
     assert_ne!(native["name"], play["name"]);
     assert!(
         native["description"]

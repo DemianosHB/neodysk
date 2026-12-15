@@ -758,8 +758,11 @@ fn create_streams(
     let container = nzb_details
         .as_ref()
         .map_or("mkv", |d| container_extension(&d.file_name));
+    // The resolution tier goes into `name`: clients derive their quality badges, sorting and
+    // filters from it, like they do for debrid addons (`[RD] 1080p`) (#762).
+    let name = stream_name(&indexer, &c.title);
     let mut items = vec![StreamItem {
-        name: format!("[NZB] {indexer}"),
+        name: name.clone(),
         title: description.clone(),
         description,
         url: Some(format!(
@@ -784,7 +787,7 @@ fn create_streams(
         if !nzb_url.is_empty() {
             let file_must_include = nzb_details.as_ref().map(|d| file_must_include(d, &c.title));
             items.push(StreamItem {
-                name: format!("[NZB] {indexer} · native"),
+                name: format!("{name} · native"),
                 title: native.clone(),
                 description: native,
                 url: None,
@@ -4154,6 +4157,28 @@ fn nzb_stream_details(nzb_bytes: &[u8]) -> Option<NzbStreamDetails> {
     })
 }
 
+/// The resolution tier of a release title as clients' quality heuristics expect it
+/// (`2160p`, `1080p`, `720p`, `480p`). It comes from the same parse as [`quality_label`], so
+/// the stream `name` and its description never disagree.
+fn resolution_tier(title: &str) -> Option<&'static str> {
+    match quality::parse(Some(title)).resolution {
+        quality::RESOLUTION_4320 => Some("4320p"),
+        quality::RESOLUTION_2160 => Some("2160p"),
+        quality::RESOLUTION_1080 => Some("1080p"),
+        quality::RESOLUTION_720 => Some("720p"),
+        quality::RESOLUTION_SD => Some("480p"),
+        _ => None,
+    }
+}
+
+/// `[NZB] <indexer>`, plus ` · <tier>` when the release title names a resolution (#762).
+fn stream_name(indexer: &str, title: &str) -> String {
+    match resolution_tier(title) {
+        Some(tier) => format!("[NZB] {indexer} · {tier}"),
+        None => format!("[NZB] {indexer}"),
+    }
+}
+
 /// Short quality label parsed from the release name (#314), e.g. `1080p WEB-DL`.
 pub(crate) fn quality_label(title: &str) -> Option<String> {
     let q = quality::parse(Some(title));
@@ -4861,6 +4886,22 @@ fn is_video_file(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_stream_name_carries_the_resolution_tier_only_when_the_title_has_one() {
+        use super::stream_name;
+        assert_eq!(
+            stream_name("a", "Dune.2024.2160p.WEB-DL"),
+            "[NZB] a · 2160p"
+        );
+        assert_eq!(
+            stream_name("a", "Dune.1984.1080p.BluRay.x264"),
+            "[NZB] a · 1080p"
+        );
+        assert_eq!(stream_name("a", "Dune.1984.720p.HDTV"), "[NZB] a · 720p");
+        assert_eq!(stream_name("a", "Dune.1984.DVDRip.480p"), "[NZB] a · 480p");
+        assert_eq!(stream_name("a", "Dune.1984.German.DL"), "[NZB] a");
+    }
+
     #[test]
     fn fallback_ranks_sort_after_every_real_rank() {
         use super::{FALLBACK_RANK_BASE, fallback_rank};
