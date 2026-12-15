@@ -419,6 +419,11 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
     assert_eq!(saved[0].url, "********");
     assert_eq!(saved[1].recipient, "********");
     assert!(!store.settings().secrets().contains(&secret_url.to_owned()));
+    // Discord to Slack keeps the mask too: the old endpoint does not speak the new format.
+    let mut moved = shown.clone();
+    moved.notifications.webhooks[0].format = WebhookFormat::Slack;
+    store.save(moved).await.expect("save the move");
+    assert_eq!(store.settings().notifications.webhooks[0].url, "********");
     let mut edited = shown;
     edited.notifications.webhooks[0].url = "https://discord.com/api/webhooks/456/other".to_owned();
     store.save(edited).await.expect("save the edit");
