@@ -115,6 +115,9 @@ impl Playback {
             .clone();
         // All servers at once: a slow one delays the answer by its own timeout, not by the sum.
         let answers = futures_util::future::join_all(servers.iter().map(|s| self.fetch(s))).await;
+        let previous = cache
+            .as_ref()
+            .map_or_else(Vec::new, |(_, s)| s.unknown.clone());
         let mut snapshot = Snapshot::default();
         for (server, answer) in servers.iter().zip(answers) {
             let name = label(server).to_owned();
@@ -127,7 +130,13 @@ impl Playback {
                         playing,
                     })),
                 Err(reason) => {
-                    tracing::warn!(server = %name, %reason, "media server sessions unavailable");
+                    // A persistent failure is logged once, not on every refresh.
+                    if !previous
+                        .iter()
+                        .any(|u| u.server_id == server.id && u.reason == reason)
+                    {
+                        tracing::warn!(server = %name, %reason, "media server sessions unavailable");
+                    }
                     snapshot.unknown.push(Unknown {
                         server_id: server.id.clone(),
                         server: name,
@@ -291,7 +300,10 @@ pub(crate) fn best_read<'a>(
     let mut best: Option<(usize, u64)> = None;
     for (id, path) in reads {
         let score = shared_tail(media_server, path);
-        if score > 0 && best.is_none_or(|(s, _)| score > s) {
+        // The file name alone is not enough unless one of the paths is only a file name:
+        // two different files in different folders often share one.
+        let shortest = components(media_server).len().min(components(path).len());
+        if (score >= 2 || (score == 1 && shortest == 1)) && best.is_none_or(|(s, _)| score > s) {
             best = Some((score, id));
         }
     }
@@ -374,6 +386,18 @@ mod tests {
             Some(2)
         );
         assert_eq!(best_read("/data/Missing.mkv", reads), None);
+        // Only the file name in common, with folders around it, is not the same file.
+        assert_eq!(
+            best_read(
+                "/data/Example.mkv",
+                [(1, "/mnt/infinidysk/shows/Example.mkv")]
+            ),
+            None
+        );
+        assert_eq!(
+            best_read("Example.mkv", [(1, "/mnt/infinidysk/Example.mkv")]),
+            Some(1)
+        );
     }
 
     #[test]
