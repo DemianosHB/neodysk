@@ -127,6 +127,23 @@ impl Throttle {
     }
 }
 
+/// The one task waiting for follow-up scans holds this; dropping it frees the timer, also when
+/// that task is cancelled or panics, so later imports can wait again.
+struct ScanTimer<'a>(&'a AtomicBool);
+
+impl<'a> ScanTimer<'a> {
+    /// Takes the timer, or `None` when another task holds it.
+    fn take(flag: &'a AtomicBool) -> Option<Self> {
+        (!flag.swap(true, Ordering::AcqRel)).then_some(Self(flag))
+    }
+}
+
+impl Drop for ScanTimer<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 fn now_ms() -> i64 {
     crate::metrics::unix_ms(SystemTime::now())
 }
@@ -241,20 +258,20 @@ impl Notifier {
     async fn scan_media(&self, cancel: CancellationToken) {
         let mut wait = self.scan_round(self.scanner.scan_all().await);
         loop {
-            if wait.is_none() || self.scan_timer.swap(true, Ordering::AcqRel) {
+            if wait.is_none() {
                 return;
             }
+            let Some(timer) = ScanTimer::take(&self.scan_timer) else {
+                return;
+            };
             while let Some(left) = wait {
                 tokio::select! {
-                    () = cancel.cancelled() => {
-                        self.scan_timer.store(false, Ordering::Release);
-                        return;
-                    }
+                    () = cancel.cancelled() => return,
                     () = tokio::time::sleep(left + crate::media_scan::FOLLOW_UP_MARGIN) => {}
                 }
                 wait = self.scan_round(self.scanner.scan_pending().await);
             }
-            self.scan_timer.store(false, Ordering::Release);
+            drop(timer);
             // An import may have queued a follow-up after the last round and seen the timer
             // still taken; look once more so it is not left waiting for the next import.
             wait = self.scanner.next_follow_up(Instant::now());
@@ -661,6 +678,23 @@ mod tests {
         assert_eq!(EventKind::Takedown.severity(), "ERROR");
         assert_eq!(EventKind::HealthRepaired.severity(), "WARNING");
         assert_eq!(EventKind::WatchtowerFound.severity(), "WARNING");
+    }
+
+    #[test]
+    fn the_scan_timer_is_freed_when_its_holder_unwinds() {
+        let flag = AtomicBool::new(false);
+        let held = ScanTimer::take(&flag).expect("free at first");
+        assert!(ScanTimer::take(&flag).is_none(), "one holder at a time");
+        drop(held);
+        let unwound = std::panic::catch_unwind(|| {
+            let _timer = ScanTimer::take(&flag).expect("free again");
+            panic!("a scan round panicked");
+        });
+        assert!(unwound.is_err());
+        assert!(
+            ScanTimer::take(&flag).is_some(),
+            "a panic does not leave the timer taken"
+        );
     }
 
     #[test]
