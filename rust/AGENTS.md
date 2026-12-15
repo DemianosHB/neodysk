@@ -132,6 +132,8 @@ Local checks verify the change. PR CI verifies the workspace.
 - Coverage never regresses: a PR must not lower the line coverage of any file it touches, and new code ships with tests in the same PR. The per-file backfill targets for the current low-coverage backlog live in [#200](https://github.com/DemianosHB/neodysk/issues/200), not here.
 - Every PR that adds or changes tests states the before/after line coverage of the touched files in the PR description. Run `cargo llvm-cov` locally. No PR run produces coverage numbers: the `rust-coverage-lcov` artifact comes from the weekly run of `.github/workflows/rust-coverage.yml`, and a manual dispatch of that workflow measures whichever branch it runs on.
 
+- The UI has a Playwright browser suite in `ui/e2e` (`npm run test:e2e`, the `e2e` CI job; how to run it locally is in the Browser tests section of `docs/Development.md`). A UI PR that fixes a flow bug (setup wizard, Settings, sign-in) adds or extends a test there. Tests run against the real binary; stub only what cannot run in CI (the provider connection check) or what the test is about (an injected failed save), never `/api` to make a UI bug pass.
+
 ### Fuzzing
 
 The parsers that consume untrusted network input (NZB, bzip2-compressed NZB, NZB archives, indexer XML, yEnc, NNTP article bodies, archive headers) have cargo-fuzz targets in `fuzz/`, a workspace kept out of the main one. With a nightly toolchain and `cargo install cargo-fuzz`:

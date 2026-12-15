@@ -26,6 +26,7 @@ PR CI runs these jobs in parallel:
 | `test-postgres` | only the tests that reach PostgreSQL (selected by `.github/scripts/postgres-test-filter.sh`), against a PostgreSQL 17 service |
 | `deny` | `cargo deny` |
 | `ui` | `npm audit`, oxlint, the UI build and tests, the i18n check |
+| `e2e` | the Playwright browser tests in `rust/ui/e2e` against the real debug binary |
 
 PRs that only change `rust/ui/` or `rust/docs/` skip the Rust jobs. PRs do not run a release build: clippy type-checks the workspace and the test job builds it, and the Docker workflow builds the release binary on tags. A PostgreSQL test is found by the `INFINIDYSK_TEST_POSTGRES_URL` it reads, so keep such a test in the file (or a module below the file) that reads the variable.
 
@@ -99,6 +100,19 @@ npm run build && npm test
 ```
 
 The linter is [oxlint](https://oxc.rs/docs/guide/usage/linter) rather than ESLint: `typescript-eslint` needs the JavaScript compiler API (`createSourceFile` and friends), and `typescript@7` ships only a launcher for the native binary. The rules that fail the run are the security-relevant ones — `no-eval`, `no-new-func`, `no-script-url`, `react/no-danger`, `react/no-danger-with-children`, `react/rules-of-hooks`, `unicorn/no-document-cookie`. Everything else the linter knows about reports as a warning, so pre-existing findings do not block a PR. `npm audit --omit=dev --audit-level=high` runs in the same job and fails on a high or critical advisory in a production dependency, because only those reach the bundle.
+
+### Browser tests (Playwright)
+
+`rust/ui/e2e` drives the real UI against the real server: every test starts its own `infinidysk` binary on a temporary config directory (SQLite, no FUSE mount) and a small static server that serves `ui/dist` and proxies `/api`, so a flow can set up an instance without leaking into the next test. The suites cover the first-run wizard, Settings (providers, persisted and masked settings), sign-in and lockout, and an axe accessibility check of the main pages. The provider connection check is stubbed in the browser, so no test talks to Usenet. PR CI runs them in the `e2e` job and uploads the report, traces and screenshots when a test fails.
+
+```sh
+cd rust && cargo build -p infinidysk      # the tests start rust/target/debug/infinidysk (INFINIDYSK_BIN overrides)
+cd ui && npm ci && npm run build          # the tests serve ui/dist
+npx playwright install chromium           # once; CHROMIUM_PATH=<chrome binary> uses a browser you already have
+npm run test:e2e                          # add `-- e2e/auth.spec.ts` for one file, `--ui` to debug
+```
+
+A UI PR that fixes a flow bug adds or extends a test here. An accessibility finding the axe check reports is fixed in the same PR.
 
 UI changes follow [`rust/DESIGN.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/DESIGN.md) (amend it in the same commit when the design changes) and every page must stay usable on mobile.
 
