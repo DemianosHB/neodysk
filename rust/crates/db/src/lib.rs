@@ -731,44 +731,6 @@ macro_rules! in_history {
     };
 }
 
-/// `1` when file `$1` is under `/content`, created before `$2`, in no download history
-/// lists.
-const STILL_OUTSIDE_HISTORY: &str = "WITH RECURSIVE up (id, parent_id) AS ( \
-        SELECT id, parent_id FROM items WHERE id = $1 \
-        UNION ALL SELECT p.id, p.parent_id FROM items p JOIN up ON p.id = up.parent_id) \
-    SELECT 1 FROM items WHERE id = $1 AND kind <> 1 AND path LIKE '/content/%' \
-    AND created_at < $2 \
-    AND NOT EXISTS (SELECT 1 FROM history h JOIN up ON h.download_dir = up.id)";
-
-/// `1` when the cleanup first saw file `$1` unlinked at `$2` or earlier and saw it again
-/// at `$3` or later.
-const SEEN_UNLINKED: &str = "SELECT 1 FROM unlinked_files \
-    WHERE item_id = $1 AND first_seen_at <= $2 AND last_seen_at >= $3";
-
-/// Records file `$1` as seen unlinked at `$2`, if it still exists. A record last seen
-/// before `$3` starts over at `$2`.
-const NOTE_UNLINKED: &str = "INSERT INTO unlinked_files (item_id, first_seen_at, last_seen_at) \
-    SELECT $1, $2, $2 WHERE EXISTS (SELECT 1 FROM items WHERE id = $1) \
-    ON CONFLICT (item_id) DO UPDATE SET \
-    first_seen_at = CASE WHEN unlinked_files.last_seen_at < $3 \
-        THEN excluded.first_seen_at ELSE unlinked_files.first_seen_at END, \
-    last_seen_at = excluded.last_seen_at";
-
-/// `1` when a file is anywhere below item `$1`.
-const HOLDS_FILES: &str = "WITH RECURSIVE sub (id) AS ( \
-        SELECT id FROM items WHERE parent_id = $1 \
-        UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
-    SELECT 1 FROM items WHERE id IN (SELECT id FROM sub) AND kind <> 1 LIMIT 1";
-
-/// Empty folders below `/content/<category>` created before `$1` in no download history
-/// lists.
-const EMPTY_DIRS_OUTSIDE_HISTORY: &str = concat!(
-    "SELECT id FROM items d WHERE kind = 1 AND path LIKE '/content/%/%' AND created_at < $1 \
-     AND NOT EXISTS (SELECT 1 FROM items c WHERE c.parent_id = d.id) AND id NOT IN ",
-    in_history!(),
-    " LIMIT 500"
-);
-
 /// Published downloads below `/content` (`$1`) that finished at `$2` or earlier, oldest
 /// first, as [`UnreadRoot`]s; `$extra` narrows the folders further. A download qualifies
 /// while it has no queue entry, no other job's history names its folder, and its own
@@ -794,17 +756,6 @@ macro_rules! unread_roots {
         )
     };
 }
-
-/// Every item of the tree at `$1`, the root included, in id order, with whether an Arr
-/// owns it and whether a history row other than job `$2`'s names it as its folder.
-const UNREAD_MEMBERS: &str = "WITH RECURSIVE sub (id) AS ( \
-        SELECT id FROM items WHERE id = $1 \
-        UNION ALL SELECT child.id FROM items child JOIN sub ON child.parent_id = sub.id) \
-    SELECT i.id, i.path, i.kind, i.size, i.last_read_at, \
-        EXISTS (SELECT 1 FROM arr_owners a WHERE a.item_id = i.id) AS owned, \
-        EXISTS (SELECT 1 FROM history other \
-            WHERE other.download_dir = i.id AND other.id <> $2) AS other_history \
-    FROM items i JOIN sub ON sub.id = i.id ORDER BY i.id";
 
 /// Nothing references the blob `$id`.
 macro_rules! unreferenced {
@@ -986,43 +937,34 @@ pub fn check_postgres_url(url: &str) -> Result<(), Error> {
     Ok(())
 }
 
-mod media_probe;
-pub use media_probe::{Defect, MediaProbe, ProbeAttempt, ProbeOutcome, Structural};
-
+mod arr;
+pub use arr::{ArrOwner, OwnedFile, UnownedDelete};
+mod files;
+pub use files::{Catalogue, FileQuery, FileRow, FileSort, SubtreeStats};
 mod handoffs;
-pub use handoffs::{Conversion, Handoff};
-
-mod queue;
-pub use queue::{JobStatus, QueueEntry};
-
-mod history;
-pub(crate) use history::HistoryRow;
-pub use history::{HistoryEntry, HistoryQuery, IndexerScore};
-
+pub use handoffs::Handoff;
 mod health;
 pub use health::{
     ActionNeeded, ActionNeededList, Blocklisted, CheckVerdict, Finish, FirstCheck, Guarded,
     HealthCheck, HealthFilter, HealthResult, HealthState, HealthStatus, Recheck, RejectedRelease,
-    Repair, UserAction, UserRequest,
+    Repair, Structural, UserAction, UserRequest,
 };
 pub(crate) use health::{health_result, repair_action};
-
-mod library;
-pub use library::{
-    UnlinkedRecord, UnownedDelete, UnreadDownload, UnreadFile, UnreadMember, UnreadRoot,
-};
-
-mod arr;
-pub use arr::{ArrOwner, OwnedFile};
-
-mod files;
-pub use files::{Catalogue, FileQuery, FileRow, FileSort, SubtreeStats};
-
+mod history;
+pub(crate) use history::HistoryRow;
+pub use history::{HistoryEntry, HistoryQuery, IndexerScore};
 mod items;
 pub use items::Item;
 pub(crate) use items::ItemRow;
-
+mod library;
+pub use library::Conversion;
 mod maintenance;
+pub use maintenance::{UnlinkedRecord, UnreadDownload, UnreadFile, UnreadMember, UnreadRoot};
+mod media_probe;
+pub(crate) use media_probe::probe_item_gone;
+pub use media_probe::{Defect, MediaProbe, ProbeAttempt, ProbeOutcome};
+mod queue;
+pub use queue::{JobStatus, QueueEntry};
 
 impl Db {
     /// Opens `sqlite:<path>` (created if missing) or `postgres://…` and applies migrations.
@@ -1283,6 +1225,171 @@ impl Db {
             Guarded::NotFound
         })
     }
+
+    /// Changes after blob updates or repair publication in this process. Cached metadata
+    /// and health observations must be refreshed when their epoch changes.
+    pub fn blob_epoch(&self) -> u64 {
+        self.blob_epoch.load(Ordering::Acquire)
+    }
+
+    /// Changes after repair patches are published or evicted in this process.
+    pub fn repair_epoch(&self) -> u64 {
+        self.repair_epoch.load(Ordering::Acquire)
+    }
+
+    /// Changes after `legacy_paths` rows are imported or items are deleted in this process;
+    /// listing changes that leave `legacy_paths` alone do not move it, so a busy install
+    /// never makes a cache keyed on it start over.
+    pub fn legacy_epoch(&self) -> u64 {
+        self.legacy_epoch.load(Ordering::Acquire)
+    }
+
+    /// Keep an observed repair catalog stable, or decline while a writer is pending.
+    pub fn repair_observation(&self, epoch: u64) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
+        let stable = self.repair_commits.try_read().ok()?;
+        (epoch == self.repair_epoch()).then_some(stable)
+    }
+
+    /// How long an NZB nothing references anymore is kept (default 30 days). `0` deletes
+    /// it with its last reference.
+    pub fn set_nzb_retention_days(&self, days: u32) {
+        self.nzb_retention_ms
+            .store(i64::from(days) * DAY_MS, Ordering::Relaxed);
+    }
+
+    /// Deletes NZBs unreferenced longer than the retention window, in bounded batches.
+    /// Returns how many went.
+    pub async fn delete_expired_nzbs(&self) -> Result<u64, Error> {
+        const BATCH: u16 = 500;
+        let cutoff = now_ms() - self.nzb_retention_ms.load(Ordering::Relaxed);
+        let mut deleted = 0;
+        loop {
+            let n = on!(self, pool => sqlx::query(DELETE_EXPIRED_NZBS)
+                .bind(cutoff)
+                .bind(i64::from(BATCH))
+                .execute(pool)
+                .await?
+                .rows_affected());
+            deleted += n;
+            if n < u64::from(BATCH) {
+                return Ok(deleted);
+            }
+        }
+    }
+
+    /// Every stored config entry as `(key, value)`.
+    pub async fn config(&self) -> Result<Vec<(String, String)>, Error> {
+        Ok(
+            on!(self, pool => sqlx::query_as("SELECT key, value FROM config ORDER BY key")
+            .fetch_all(pool)
+            .await?),
+        )
+    }
+
+    /// Upserts `set` and deletes `remove` in one transaction.
+    pub async fn write_config(&self, set: &[(&str, &str)], remove: &[&str]) -> Result<(), Error> {
+        self.config_write(set, remove, false).await
+    }
+
+    /// [`write_config`](Self::write_config), durable once it returns. Other SQLite
+    /// commits use `synchronous=NORMAL`, which a power loss can roll back; this one
+    /// syncs the WAL. PostgreSQL commits it with `synchronous_commit` on.
+    pub async fn write_config_durable(
+        &self,
+        set: &[(&str, &str)],
+        remove: &[&str],
+    ) -> Result<(), Error> {
+        self.config_write(set, remove, true).await
+    }
+
+    /// Reads and updates `key` in `config` inside one write transaction, so two writers
+    /// never overwrite each other's change. Returns `false`, without inserting, when `key`
+    /// is absent or `update` declines to change it.
+    pub async fn update_config_entry(
+        &self,
+        key: &str,
+        update: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<bool, Error> {
+        let read = match self.pool {
+            Pool::Postgres(_) => "SELECT value FROM config WHERE key = $1 FOR UPDATE",
+            Pool::Sqlite(_) => "SELECT value FROM config WHERE key = $1",
+        };
+        on!(self, pool => {
+            let mut tx = pool.begin_with(self.begin_write()).await?;
+            let current: Option<String> = sqlx::query_scalar(read)
+                .bind(key)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let Some(next) = current.as_deref().and_then(update) else {
+                tx.rollback().await?;
+                return Ok(false);
+            };
+            sqlx::query("UPDATE config SET value = $2 WHERE key = $1")
+                .bind(key)
+                .bind(&next)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(true)
+        })
+    }
+
+    /// The admin login as `(username, password_hash)`.
+    pub async fn admin(&self) -> Result<Option<(String, String)>, Error> {
+        let sql = "SELECT username, password_hash FROM accounts WHERE kind = $1";
+        Ok(on!(self, pool => sqlx::query_as(sql).bind(ADMIN).fetch_optional(pool).await?))
+    }
+
+    /// Creates the admin login unless one exists; `false` if one did.
+    pub async fn create_admin(&self, username: &str, password_hash: &str) -> Result<bool, Error> {
+        let sql = "INSERT INTO accounts (kind, username, password_hash) VALUES ($1, $2, $3) \
+                   ON CONFLICT DO NOTHING";
+        let done = on!(self, pool => sqlx::query(sql)
+            .bind(ADMIN)
+            .bind(username)
+            .bind(password_hash)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(done == 1)
+    }
+
+    pub async fn set_admin(&self, username: &str, password_hash: &str) -> Result<(), Error> {
+        let sql = "UPDATE accounts SET username = $2, password_hash = $3 WHERE kind = $1";
+        on!(self, pool => sqlx::query(sql)
+            .bind(ADMIN)
+            .bind(username)
+            .bind(password_hash)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(())
+    }
+
+    /// Reserves one search on Arr `instance` for every `kind` media id in `ids` at `now`:
+    /// all of them, or none when any already had [`SEARCH_LIMIT`] searches within
+    /// [`SEARCH_WINDOW_MS`]. A reservation is never given back.
+    pub async fn reserve_searches(
+        &self,
+        instance: Uuid,
+        kind: &str,
+        ids: &[i64],
+        now: i64,
+    ) -> Result<bool, Error> {
+        let ids: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
+        // BEGIN IMMEDIATE takes SQLite's write lock at begin, so the check-and-insert
+        // serializes without a process-local mutex. On PostgreSQL a transaction-scoped
+        // advisory lock per media does the same across processes; ids lock in sorted
+        // order, so two reservations never deadlock.
+        let postgres = matches!(self.pool, Pool::Postgres(_));
+        let reserved = on!(self, pool => {
+            let mut tx = pool.begin_with(self.begin_write()).await?;
+            let reserved = reserve_in!(tx, postgres, instance, kind, &ids, now);
+            tx.commit().await?;
+            reserved
+        });
+        Ok(reserved)
+    }
 }
 
 /// `s` matching itself literally inside a `LIKE … ESCAPE '\'` pattern.
@@ -1334,128 +1441,4 @@ pub fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    /// Reads in a transaction while another connection writes, then writes.
-    async fn read_then_write(
-        pool: &sqlx::SqlitePool,
-        begin: &'static str,
-    ) -> Result<(), sqlx::Error> {
-        let mut tx = pool.begin_with(begin).await?;
-        sqlx::query("SELECT COUNT(*) FROM t")
-            .execute(&mut *tx)
-            .await?;
-        let other = pool.clone();
-        let mut writer = Some(tokio::spawn(async move {
-            sqlx::query("INSERT INTO t VALUES (1)")
-                .execute(&other)
-                .await
-        }));
-        if begin == "BEGIN" {
-            // A deferred read holds no write lock, so the other writer commits first.
-            writer
-                .take()
-                .expect("spawned")
-                .await
-                .expect("writer task")?;
-        } else {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let wrote = sqlx::query("INSERT INTO t VALUES (2)")
-            .execute(&mut *tx)
-            .await;
-        if wrote.is_ok() {
-            tx.commit().await?;
-        }
-        if let Some(writer) = writer {
-            writer.await.expect("writer task")?;
-        }
-        wrote.map(drop)
-    }
-
-    /// The query plan of `sql` on a new SQLite database, one row per step.
-    async fn plan(sql: &str, binds: &[i64]) -> Vec<String> {
-        let path = std::env::temp_dir().join(format!("infinidysk-db-{}.sqlite", ItemId::new()));
-        let db = Db::connect(&format!("sqlite:{}", path.display()))
-            .await
-            .expect("connect");
-        let Pool::Sqlite(pool) = &db.pool else {
-            unreachable!("the test opens SQLite")
-        };
-        let explain = format!("EXPLAIN QUERY PLAN {sql}");
-        let mut query = sqlx::query_as(sqlx::AssertSqlSafe(explain));
-        for bind in binds {
-            query = query.bind(*bind);
-        }
-        let plan: Vec<(i64, i64, i64, String)> = query.fetch_all(pool).await.expect("plan");
-        db.close().await;
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
-        plan.into_iter().map(|row| row.3).collect()
-    }
-
-    #[tokio::test]
-    async fn the_health_summary_reads_its_index() {
-        let plan = plan(HEALTH_SUMMARY, &[ItemKind::Directory as i64]).await;
-        assert_eq!(plan, ["SCAN items USING INDEX items_health_summary"]);
-    }
-
-    /// The Health page refreshes this list on every health event, so it must not scan the
-    /// library.
-    #[tokio::test]
-    async fn the_files_in_one_state_are_read_through_the_summary_index() {
-        let search = "SEARCH items USING INDEX items_health_summary (health_state=?)";
-        let state = HealthState::ActionNeeded as i64;
-        let directory = ItemKind::Directory as i64;
-        assert_eq!(plan(STATE_COUNT, &[state, directory]).await, [search]);
-        let ids = plan(STATE_IDS, &[state, directory]).await;
-        assert_eq!(ids[0], search, "{ids:?}");
-        let page = plan(STATE_PAGE, &[state, directory, 50, 0, 3]).await;
-        assert!(page.iter().any(|step| step == search), "{page:?}");
-        assert!(!page.iter().any(|step| step == "SCAN items"), "{page:?}");
-    }
-
-    #[tokio::test]
-    async fn the_files_awaiting_a_user_request_are_read_through_their_index() {
-        let plan = plan(AWAITING_USER_ACTION, &[0, 3, 4, 5]).await;
-        assert_eq!(
-            plan,
-            ["SEARCH items USING INDEX items_user_action (health_state=?)"]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_read_then_write_survives_a_concurrent_sqlite_writer() {
-        let path = std::env::temp_dir().join(format!("infinidysk-db-{}.sqlite", ItemId::new()));
-        let db = Db::connect(&format!("sqlite:{}", path.display()))
-            .await
-            .expect("connect");
-        let Pool::Sqlite(pool) = &db.pool else {
-            unreachable!("the test opens SQLite")
-        };
-        sqlx::query("CREATE TABLE t (x INTEGER)")
-            .execute(pool)
-            .await
-            .expect("create");
-
-        let deferred = read_then_write(pool, "BEGIN")
-            .await
-            .expect_err("snapshot is stale");
-        let code = deferred
-            .as_database_error()
-            .and_then(sqlx::error::DatabaseError::code);
-        assert_eq!(code.as_deref(), Some("517"), "{deferred}");
-        read_then_write(pool, db.begin_write())
-            .await
-            .expect("an immediate transaction waits for the other writer");
-
-        db.close().await;
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
-    }
-}
+mod tests;

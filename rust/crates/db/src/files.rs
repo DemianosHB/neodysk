@@ -154,27 +154,6 @@ impl Db {
         Ok((rows, total.cast_unsigned()))
     }
 
-    /// The newest `limit` health checks of `item`, newest first.
-    pub async fn item_checks(&self, item: ItemId, limit: i64) -> Result<Vec<HealthCheck>, Error> {
-        type Row = (i64, String, i16, i16, Option<String>);
-        let sql = "SELECT created_at, path, result, repair, message FROM health_checks \
-                   WHERE item_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2";
-        let rows: Vec<Row> =
-            on!(self, pool => sqlx::query_as(sql).bind(item.0).bind(limit).fetch_all(pool).await?);
-        rows.into_iter()
-            .map(|(created_at, path, result, repair, message)| {
-                Ok(HealthCheck {
-                    created_at,
-                    item_id: item,
-                    path,
-                    result: health_result(result)?,
-                    repair: repair_action(repair)?,
-                    message,
-                })
-            })
-            .collect()
-    }
-
     /// What deleting `id` removes: its subtree's files, directories and file bytes.
     pub async fn subtree_stats(&self, id: ItemId) -> Result<SubtreeStats, Error> {
         let sql = "WITH RECURSIVE sub (id) AS ( \

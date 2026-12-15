@@ -1,6 +1,9 @@
 //! Arr ownership of files and the Arr event queue.
 
-use super::{Db, Error, ItemId, JobId, Pool, Uuid, under};
+use super::{
+    Change, DELETE_UNUSED_BLOB, Db, EMPTY_DIR, Error, ItemId, JobId, LOCK_SUBTREE, ListingChange,
+    Ordering, Pool, RELEASE_NZB, SUBTREE_BLOBS, Uuid, now_ms, under,
+};
 
 /// Which of an Arr instance's library files.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +26,28 @@ pub struct ArrOwner {
     /// Absent where the Arr sends none or after an in-place file override.
     pub file_id: Option<i64>,
     pub path: String,
+}
+
+/// What [`Db::delete_unowned_exact`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnownedDelete {
+    Removed,
+    /// An Arr owns the item or something below it; nothing went.
+    Owned,
+    /// A non-recursive delete targeted a folder that still holds entries; nothing went.
+    NotEmpty,
+    NotFound,
+}
+
+impl UnownedDelete {
+    const fn from_code(code: Option<i32>) -> Self {
+        match code {
+            None => Self::NotFound,
+            Some(0) => Self::Removed,
+            Some(1) => Self::Owned,
+            Some(_) => Self::NotEmpty,
+        }
+    }
 }
 
 impl Db {
@@ -347,6 +372,134 @@ impl Db {
                 .bind(id)
                 .execute(pool)
                 .await?;
+        });
+        Ok(())
+    }
+
+    /// Deletes `id` like [`Db::delete_item`] if it exists and no Arr owns it or anything
+    /// below it, checked in the same transaction. Returns whether it went.
+    pub async fn delete_unowned(&self, id: ItemId) -> Result<bool, Error> {
+        Ok(self.unowned_delete(id, true, true, None).await? == UnownedDelete::Removed)
+    }
+
+    /// Deletes `id` (and its subtree when `recursive` is true) like [`Db::delete_unowned`],
+    /// but never the folders above it, even when it leaves them empty: a client deleting a
+    /// folder file by file still finds the folder for its last call. With `recursive = false`,
+    /// a folder that still holds entries answers [`UnownedDelete::NotEmpty`] and nothing goes.
+    /// When `forget_history` is set, removes that history row in the same transaction so the
+    /// folder and its history go together.
+    pub async fn delete_unowned_exact(
+        &self,
+        id: ItemId,
+        recursive: bool,
+        forget_history: Option<JobId>,
+    ) -> Result<UnownedDelete, Error> {
+        self.unowned_delete(id, false, recursive, forget_history)
+            .await
+    }
+
+    async fn unowned_delete(
+        &self,
+        id: ItemId,
+        climb: bool,
+        recursive: bool,
+        forget_history: Option<JobId>,
+    ) -> Result<UnownedDelete, Error> {
+        // SQLite has one writer; on PostgreSQL the subtree lock holds owner and child inserts
+        // out. READ COMMITTED lets the check below see an owner or child committed while the
+        // lock waited.
+        const ISOLATION: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
+        // `1` when an Arr owns `$1` or anything below it, `0` when none does; no row when
+        // `$1` does not exist.
+        const CHECK_RECURSIVE: &str = "WITH RECURSIVE sub (id) AS ( \
+                SELECT id FROM items WHERE id = $1 \
+                UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM arr_owners o JOIN sub ON o.item_id = sub.id) \
+                THEN 1 ELSE 0 END FROM items WHERE id = $1";
+        // Same as `CHECK_RECURSIVE`, plus `2` when `$1` still has a direct child (`rmdir`).
+        const CHECK_EXACT: &str = "WITH RECURSIVE sub (id) AS ( \
+                SELECT id FROM items WHERE id = $1 \
+                UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
+            SELECT CASE \
+                WHEN EXISTS (SELECT 1 FROM arr_owners o JOIN sub ON o.item_id = sub.id) THEN 1 \
+                WHEN EXISTS (SELECT 1 FROM items WHERE parent_id = $1) THEN 2 \
+                ELSE 0 \
+            END FROM items WHERE id = $1";
+        let check = if recursive {
+            CHECK_RECURSIVE
+        } else {
+            CHECK_EXACT
+        };
+        let postgres = matches!(self.pool, Pool::Postgres(_));
+        let (outcome, forgot_history) = on!(self, pool => {
+            let code: Option<i32> = sqlx::query_scalar(check)
+                .bind(id.0)
+                .fetch_optional(pool)
+                .await?;
+            if code != Some(0) {
+                return Ok(UnownedDelete::from_code(code));
+            }
+            let mut tx = pool.begin_with(self.begin_write()).await?;
+            if postgres {
+                sqlx::query(ISOLATION).execute(&mut *tx).await?;
+                sqlx::query(LOCK_SUBTREE).bind(id.0).execute(&mut *tx).await?;
+            }
+            let code: Option<i32> = sqlx::query_scalar(check)
+                .bind(id.0)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let mut forgot_history = false;
+            if code == Some(0) {
+                delete_subtree!(self, tx, id.0, climb = climb);
+                if let Some(job) = forget_history {
+                    let blob: Option<Option<Uuid>> =
+                        sqlx::query_scalar("DELETE FROM history WHERE id = $1 RETURNING nzb_blob")
+                            .bind(job.0)
+                            .fetch_optional(&mut *tx)
+                            .await?;
+                    if let Some(blob) = blob {
+                        forgot_history = true;
+                        if let Some(blob) = blob {
+                            release_nzb!(self, tx, blob);
+                        }
+                    }
+                }
+                tx.commit().await?;
+            } else {
+                tx.rollback().await?;
+            }
+            (UnownedDelete::from_code(code), forgot_history)
+        });
+        if outcome == UnownedDelete::Removed {
+            self.legacy_paths_changed();
+            self.listing_changed(|| ListingChange::Tree);
+            if forgot_history {
+                self.listing_changed(|| ListingChange::Completed);
+            }
+            self.notify(Change::History);
+        }
+        Ok(outcome)
+    }
+
+    /// Lowercased categories with finished jobs their Arrs have not been told about, with
+    /// the generation to pass to [`Self::refreshed`].
+    pub async fn pending_refreshes(&self) -> Result<Vec<(String, i64)>, Error> {
+        let sql = "SELECT category, generation FROM arr_refresh ORDER BY category";
+        Ok(on!(self, pool => sqlx::query_as(sql).fetch_all(pool).await?))
+    }
+
+    /// [`Self::pending_refreshes`], read when every job they cover has sent its listing
+    /// changes to [`Self::subscribe_listings`].
+    pub async fn announced_refreshes(&self) -> Result<Vec<(String, i64)>, Error> {
+        let _settled = self.announcing.write().await;
+        self.pending_refreshes().await
+    }
+
+    /// Marks `category` told, unless a job finished in it since `generation` was read.
+    pub async fn refreshed(&self, category: &str, generation: i64) -> Result<(), Error> {
+        let sql = "DELETE FROM arr_refresh WHERE category = $1 AND generation = $2";
+        on!(self, pool => {
+            sqlx::query(sql).bind(category).bind(generation).execute(pool).await?;
         });
         Ok(())
     }

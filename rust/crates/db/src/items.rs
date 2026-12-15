@@ -2,9 +2,15 @@
 
 use super::{
     BlobId, Change, DELETE_UNUSED_BLOB, Db, EMPTY_DIR, Error, Guarded, HealthState, HealthStatus,
-    ItemId, ItemKind, JobStatus, ListingChange, Ordering, Pool, RELEASE_NZB, SUBTREE_BLOBS, Uuid,
-    fold, now_ms,
+    ItemId, ItemKind, JobId, JobStatus, LOCK_SUBTREE, ListingChange, Ordering, Pool, RELEASE_NZB,
+    SUBTREE_BLOBS, Uuid, fold, now_ms,
 };
+
+/// `1` when a file is anywhere below item `$1`.
+const HOLDS_FILES: &str = "WITH RECURSIVE sub (id) AS ( \
+        SELECT id FROM items WHERE parent_id = $1 \
+        UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
+    SELECT 1 FROM items WHERE id IN (SELECT id FROM sub) AND kind <> 1 LIMIT 1";
 
 /// A file or directory in the virtual tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -459,27 +465,95 @@ impl Db {
         Ok(true)
     }
 
-    /// Changes after blob updates or repair publication in this process. Cached metadata
-    /// and health observations must be refreshed when their epoch changes.
-    pub fn blob_epoch(&self) -> u64 {
-        self.blob_epoch.load(Ordering::Acquire)
+    /// Deletes folder `id` like [`Db::delete_item`] if no file is below it, checked in the
+    /// same transaction. Returns whether it went.
+    pub async fn delete_without_files(&self, id: ItemId) -> Result<bool, Error> {
+        let deleted = on!(self, pool => {
+            let holds: Option<i32> = sqlx::query_scalar(HOLDS_FILES)
+                .bind(id.0)
+                .fetch_optional(pool)
+                .await?;
+            if holds.is_some() {
+                return Ok(false);
+            }
+            let mut tx = pool.begin_with(self.begin_write()).await?;
+            let holds: Option<i32> = sqlx::query_scalar(HOLDS_FILES)
+                .bind(id.0)
+                .fetch_optional(&mut *tx)
+                .await?;
+            let removed = if holds.is_none() {
+                let removed = delete_subtree!(self, tx, id.0);
+                tx.commit().await?;
+                removed
+            } else {
+                0
+            };
+            if removed > 0 {
+                self.legacy_paths_changed();
+                self.listing_changed(|| ListingChange::Tree);
+            }
+            holds.is_none()
+        });
+        if deleted {
+            self.notify(Change::History);
+        }
+        Ok(deleted)
     }
 
-    /// Changes after repair patches are published or evicted in this process.
-    pub fn repair_epoch(&self) -> u64 {
-        self.repair_epoch.load(Ordering::Acquire)
+    /// Deletes `id` like [`Db::delete_item`] if its subtree still holds exactly `files`
+    /// files, checked in the same transaction. Returns whether it went.
+    pub async fn delete_item_holding(&self, id: ItemId, files: u64) -> Result<bool, Error> {
+        // A child insert's foreign-key check share-locks its parent row, so locking every
+        // folder in the subtree holds new files out; SQLite has one writer. READ COMMITTED
+        // lets the count below see files committed while the lock waited.
+        const ISOLATION: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
+        const COUNT: &str = "WITH RECURSIVE sub (id) AS ( \
+                SELECT id FROM items WHERE id = $1 \
+                UNION ALL SELECT i.id FROM items i JOIN sub ON i.parent_id = sub.id) \
+            SELECT CAST(COUNT(*) AS BIGINT) FROM items \
+            WHERE id IN (SELECT id FROM sub) AND kind <> $2";
+        let postgres = matches!(self.pool, Pool::Postgres(_));
+        let deleted = on!(self, pool => {
+            let mut tx = pool.begin_with(self.begin_write()).await?;
+            if postgres {
+                sqlx::query(ISOLATION).execute(&mut *tx).await?;
+                sqlx::query(LOCK_SUBTREE).bind(id.0).execute(&mut *tx).await?;
+            }
+            let held: i64 = sqlx::query_scalar(COUNT)
+                .bind(id.0)
+                .bind(ItemKind::Directory as i16)
+                .fetch_one(&mut *tx)
+                .await?;
+            let matches = held.cast_unsigned() == files;
+            if matches {
+                delete_subtree!(self, tx, id.0);
+                tx.commit().await?;
+            } else {
+                tx.rollback().await?;
+            }
+            matches
+        });
+        if deleted {
+            self.legacy_paths_changed();
+            self.listing_changed(|| ListingChange::Tree);
+            self.notify(Change::History);
+        }
+        Ok(deleted)
     }
 
-    /// Changes after `legacy_paths` rows are imported or items are deleted in this process;
-    /// listing changes that leave `legacy_paths` alone do not move it, so a busy install
-    /// never makes a cache keyed on it start over.
-    pub fn legacy_epoch(&self) -> u64 {
-        self.legacy_epoch.load(Ordering::Acquire)
+    /// The job, as `(id, name)`, that created the download directory at `dir_path`; it
+    /// outlives the job's history row.
+    pub async fn job_at(&self, dir_path: &str) -> Result<Option<(JobId, String)>, Error> {
+        let sql = "SELECT job_id, job_name FROM items \
+                   WHERE path = $1 AND job_id IS NOT NULL AND job_name IS NOT NULL";
+        let row: Option<(Uuid, String)> =
+            on!(self, pool => sqlx::query_as(sql).bind(dir_path).fetch_optional(pool).await?);
+        Ok(row.map(|(id, name)| (JobId(id), name)))
     }
 
-    /// Keep an observed repair catalog stable, or decline while a writer is pending.
-    pub fn repair_observation(&self, epoch: u64) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
-        let stable = self.repair_commits.try_read().ok()?;
-        (epoch == self.repair_epoch()).then_some(stable)
+    /// The path of the download directory job `job` created, while it exists.
+    pub async fn job_dir(&self, job: JobId) -> Result<Option<String>, Error> {
+        let sql = "SELECT path FROM items WHERE job_id = $1";
+        Ok(on!(self, pool => sqlx::query_scalar(sql).bind(job.0).fetch_optional(pool).await?))
     }
 }

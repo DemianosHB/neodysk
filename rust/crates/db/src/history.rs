@@ -1,9 +1,8 @@
 //! History of finished jobs and the indexer scores derived from it.
 
 use super::{
-    BlobId, Change, DELETE_UNUSED_BLOB, Db, DeleteTarget, Error, Item, ItemId, ItemRow, JobId,
-    JobStatus, ListingChange, Ordering, Pool, RELEASE_NZB, Uuid, fold, like_escape, now_ms,
-    owe_delete,
+    BlobId, Change, DELETE_UNUSED_BLOB, Db, DeleteTarget, Error, Item, ItemId, JobId, JobStatus,
+    ListingChange, Ordering, Pool, RELEASE_NZB, Uuid, fold, like_escape, now_ms, owe_delete,
 };
 
 /// A finished download.
@@ -357,18 +356,25 @@ impl Db {
         Ok(removed)
     }
 
-    /// Files under `/content` created before `before` that no download in history holds,
-    /// in path order: what the unlinked-file cleanup may remove.
-    pub async fn files_outside_history(&self, before: i64) -> Result<Vec<Item>, Error> {
-        const SQL: &str = concat!(
-            select_items!(
-                "WHERE kind <> 1 AND path LIKE '/content/%' AND created_at < $1 AND id NOT IN "
-            ),
-            in_history!(),
-            " ORDER BY path"
-        );
-        let rows: Vec<ItemRow> =
-            on!(self, pool => sqlx::query_as(SQL).bind(before).fetch_all(pool).await?);
-        rows.into_iter().map(Item::try_from).collect()
+    /// Forgets finished jobs older than `before` (Unix milliseconds) like
+    /// [`Db::delete_history`], in bounded batches; their downloads stay and the external
+    /// SABnzbd is left alone. Returns how many.
+    pub async fn prune_history(&self, before: i64) -> Result<u64, Error> {
+        const BATCH: u16 = 500;
+        let mut pruned = 0;
+        loop {
+            let ids: Vec<Uuid> = on!(self, pool => sqlx::query_scalar(
+                "SELECT id FROM history WHERE created_at < $1 ORDER BY created_at LIMIT $2",
+            )
+            .bind(before)
+            .bind(i64::from(BATCH))
+            .fetch_all(pool)
+            .await?);
+            let ids: Vec<JobId> = ids.into_iter().map(JobId).collect();
+            pruned += self.delete_history_with(&ids, None).await?;
+            if ids.len() < usize::from(BATCH) {
+                return Ok(pruned);
+            }
+        }
     }
 }

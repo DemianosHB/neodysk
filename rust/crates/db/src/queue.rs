@@ -462,67 +462,14 @@ impl Db {
         Ok(finished)
     }
 
-    /// The job, as `(id, name)`, that created the download directory at `dir_path`; it
-    /// outlives the job's history row.
-    pub async fn job_at(&self, dir_path: &str) -> Result<Option<(JobId, String)>, Error> {
-        let sql = "SELECT job_id, job_name FROM items \
-                   WHERE path = $1 AND job_id IS NOT NULL AND job_name IS NOT NULL";
-        let row: Option<(Uuid, String)> =
-            on!(self, pool => sqlx::query_as(sql).bind(dir_path).fetch_optional(pool).await?);
-        Ok(row.map(|(id, name)| (JobId(id), name)))
-    }
-
-    /// Lowercased categories with finished jobs their Arrs have not been told about, with
-    /// the generation to pass to [`Self::refreshed`].
-    pub async fn pending_refreshes(&self) -> Result<Vec<(String, i64)>, Error> {
-        let sql = "SELECT category, generation FROM arr_refresh ORDER BY category";
-        Ok(on!(self, pool => sqlx::query_as(sql).fetch_all(pool).await?))
-    }
-
-    /// [`Self::pending_refreshes`], read when every job they cover has sent its listing
-    /// changes to [`Self::subscribe_listings`].
-    pub async fn announced_refreshes(&self) -> Result<Vec<(String, i64)>, Error> {
-        let _settled = self.announcing.write().await;
-        self.pending_refreshes().await
-    }
-
-    /// Marks `category` told, unless a job finished in it since `generation` was read.
-    pub async fn refreshed(&self, category: &str, generation: i64) -> Result<(), Error> {
-        let sql = "DELETE FROM arr_refresh WHERE category = $1 AND generation = $2";
-        on!(self, pool => {
-            sqlx::query(sql).bind(category).bind(generation).execute(pool).await?;
-        });
-        Ok(())
-    }
-
-    /// Reserves one search on Arr `instance` for every `kind` media id in `ids` at `now`:
-    /// all of them, or none when any already had [`SEARCH_LIMIT`] searches within
-    /// [`SEARCH_WINDOW_MS`]. A reservation is never given back.
-    pub async fn reserve_searches(
-        &self,
-        instance: Uuid,
-        kind: &str,
-        ids: &[i64],
-        now: i64,
-    ) -> Result<bool, Error> {
-        let ids: std::collections::BTreeSet<i64> = ids.iter().copied().collect();
-        // BEGIN IMMEDIATE takes SQLite's write lock at begin, so the check-and-insert
-        // serializes without a process-local mutex. On PostgreSQL a transaction-scoped
-        // advisory lock per media does the same across processes; ids lock in sorted
-        // order, so two reservations never deadlock.
-        let postgres = matches!(self.pool, Pool::Postgres(_));
-        let reserved = on!(self, pool => {
-            let mut tx = pool.begin_with(self.begin_write()).await?;
-            let reserved = reserve_in!(tx, postgres, instance, kind, &ids, now);
-            tx.commit().await?;
-            reserved
-        });
-        Ok(reserved)
-    }
-
-    /// The path of the download directory job `job` created, while it exists.
-    pub async fn job_dir(&self, job: JobId) -> Result<Option<String>, Error> {
-        let sql = "SELECT path FROM items WHERE job_id = $1";
-        Ok(on!(self, pool => sqlx::query_scalar(sql).bind(job.0).fetch_optional(pool).await?))
+    /// Stored NZBs with this content hash, to reuse for an identical submission.
+    pub async fn nzbs_with_content(&self, hash: &str) -> Result<Vec<BlobId>, Error> {
+        let ids: Vec<Uuid> = on!(self, pool => sqlx::query_scalar(
+            "SELECT id FROM blobs WHERE content_hash = $1",
+        )
+        .bind(hash)
+        .fetch_all(pool)
+        .await?);
+        Ok(ids.into_iter().map(BlobId).collect())
     }
 }

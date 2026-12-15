@@ -1,14 +1,6 @@
 //! Media probes: the structural check of a file's container and its defects.
 
-use super::{Change, Db, Error, Item, ItemId, ItemRow, Pool, SET_STRUCTURAL, Uuid};
-
-/// A file's container evidence as [`Db::set_structural`] stores it: the defect seen, if
-/// any, and whether it holds the file suspect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Structural {
-    pub defect: Option<Defect>,
-    pub hold: bool,
-}
+use super::{Change, Db, Error, Item, ItemId, ItemRow, Pool, Uuid};
 
 /// What the latest media analysis of a file found. Stored as `SMALLINT`; values must
 /// never change.
@@ -135,7 +127,7 @@ impl TryFrom<MediaProbeRow> for MediaProbe {
 
 /// PostgreSQL READ COMMITTED can pass the `EXISTS` guard while a concurrent delete of the
 /// item commits; the FK check then fails, which means the item is gone.
-fn probe_item_gone(e: &sqlx::Error) -> bool {
+pub(crate) fn probe_item_gone(e: &sqlx::Error) -> bool {
     let sqlx::Error::Database(e) = e else {
         return false;
     };
@@ -261,26 +253,5 @@ impl Db {
             .rows_affected());
         self.notify(Change::Health);
         Ok(())
-    }
-
-    /// Stores `id`'s container evidence and whether it alone makes the file `suspect`.
-    pub async fn set_structural(
-        &self,
-        id: ItemId,
-        defect: Option<&Defect>,
-        hold: bool,
-    ) -> Result<(), Error> {
-        let structural = Structural {
-            defect: defect.copied(),
-            hold,
-        };
-        let result = on!(self, pool => bind_structural!(sqlx::query(SET_STRUCTURAL), id, structural)
-            .execute(pool)
-            .await
-            .map(|r| r.rows_affected()));
-        match result {
-            Err(e) if !probe_item_gone(&e) => Err(e.into()),
-            _ => Ok(()),
-        }
     }
 }

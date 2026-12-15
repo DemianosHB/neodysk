@@ -3,7 +3,7 @@
 use super::{
     AWAITING_USER_ACTION, Change, Db, Defect, Error, HEALTH_SUMMARY, INSERT_HEALTH_CHECK, Item,
     ItemId, ItemKind, ItemRow, ListingChange, Pool, SET_STRUCTURAL, STATE_COUNT, STATE_IDS,
-    STATE_PAGE, Structural, Uuid, fold, like_escape, now_ms, replacements,
+    STATE_PAGE, Uuid, fold, like_escape, now_ms, probe_item_gone, replacements,
 };
 
 /// Where an item is in the health state machine. Stored as `SMALLINT`; values must never
@@ -391,6 +391,14 @@ where
         .bind(HealthState::Suspect as i16)
         .bind(HealthState::Repairing as i16)
         .bind(HealthState::Hidden as i16)
+}
+
+/// A file's container evidence as [`Db::set_structural`] stores it: the defect seen, if
+/// any, and whether it holds the file suspect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Structural {
+    pub defect: Option<Defect>,
+    pub hold: bool,
 }
 
 impl Db {
@@ -992,5 +1000,47 @@ impl Db {
             .await?
             .rows_affected());
         Ok(())
+    }
+
+    /// The newest `limit` health checks of `item`, newest first.
+    pub async fn item_checks(&self, item: ItemId, limit: i64) -> Result<Vec<HealthCheck>, Error> {
+        type Row = (i64, String, i16, i16, Option<String>);
+        let sql = "SELECT created_at, path, result, repair, message FROM health_checks \
+                   WHERE item_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2";
+        let rows: Vec<Row> =
+            on!(self, pool => sqlx::query_as(sql).bind(item.0).bind(limit).fetch_all(pool).await?);
+        rows.into_iter()
+            .map(|(created_at, path, result, repair, message)| {
+                Ok(HealthCheck {
+                    created_at,
+                    item_id: item,
+                    path,
+                    result: health_result(result)?,
+                    repair: repair_action(repair)?,
+                    message,
+                })
+            })
+            .collect()
+    }
+
+    /// Stores `id`'s container evidence and whether it alone makes the file `suspect`.
+    pub async fn set_structural(
+        &self,
+        id: ItemId,
+        defect: Option<&Defect>,
+        hold: bool,
+    ) -> Result<(), Error> {
+        let structural = Structural {
+            defect: defect.copied(),
+            hold,
+        };
+        let result = on!(self, pool => bind_structural!(sqlx::query(SET_STRUCTURAL), id, structural)
+            .execute(pool)
+            .await
+            .map(|r| r.rows_affected()));
+        match result {
+            Err(e) if !probe_item_gone(&e) => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 }
