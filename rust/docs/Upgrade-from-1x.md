@@ -132,6 +132,29 @@ tables into a temporary SQLite file in its own `/config`, never into altmount's 
 copy holds your database credentials' data only for the import and is deleted when the import
 ends, also when it fails. The DSN and its password never appear in logs or error messages.
 
+## Coming from Decypharr
+
+Decypharr support is report-only for now: `import-report` looks at a stopped Decypharr install, and
+there is no import step yet. It never writes to the Decypharr folder, creates lock files in it,
+follows symlinks inside it, or contacts a provider or an Arr.
+
+```sh
+infinidysk import-report --from decypharr /path/to/decypharr [--library-dir /path/to/library]...
+```
+
+The folder holds `config.json`, `db/` (`entries.db`, `items.db`, `queue.db`) and `usenet/meta/`.
+Stop Decypharr first, or point the report at a consistent snapshot of the folder. Decypharr
+databases older than v2.5 must be upgraded on a copy first; the report names that case, and an
+unfinished database compaction, instead of guessing.
+
+The report prints, without secrets or names: the database versions, the mount type, folder naming,
+how many entries are NZB or not NZB, how many files are visible or deleted, how many metadata
+blobs use the current codec or an older one, what is queued or failed, and how many files could
+be imported. Of those, it splits out files that would be offline because their tail cannot be
+trusted and files that need a short provider probe, and lists what is skipped and why. Pass
+`--library-dir` (repeatable) to also count the symlinks in your library folders that point into
+Decypharr's mount.
+
 ## After the move
 
 - Images are different: 1.x used `ghcr.io/demianoshb/neodysk`, 2.x uses `ghcr.io/demianoshb/neodysk-rust`.

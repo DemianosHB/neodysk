@@ -75,6 +75,7 @@ Smaller features that landed across v2.5–v2.7 and live on their own pages:
 - **Delete finished downloads from a file manager** over WebDAV or the FUSE mount, for categories no Arr uses (experiment `client-delete`) — see [Configuration → Experiments](Configuration#experiments)
 - **Finished direct plays** listed on the Queue page and in `GET /api/v1/history/plays`, and a next play that tries another release when the player keeps giving up — see [Direct play and failover](Direct-play-and-failover)
 - **Moving from altmount**: survey, import, link rewrite and `import-rollback` — see [Upgrade from 1.x → Coming from altmount](Upgrade-from-1x#coming-from-altmount)
+- **Looking at a Decypharr install**: `import-report --from decypharr` reports what could carry over, read-only; there is no Decypharr import yet — see [Upgrade from 1.x → Coming from Decypharr](Upgrade-from-1x#coming-from-decypharr)
 - **Hardened WebDAV logins**: passwords stored as a keyed hash, and a lockout after repeated wrong passwords — see [Security and responsible use](Security-and-Responsible-Use)
 - **Mobile SABnzbd apps** (provider statistics, warnings) and SABnzbd's default `/sabnzbd` URL base — see [Connect Arr apps](Connect-Arr-Apps#other-sabnzbd-clients-mobile-apps)
 
