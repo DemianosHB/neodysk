@@ -3375,6 +3375,10 @@
         "hint": "Abfragen bei TVmaze, Wikidata, Kitsu und Anime-Listen für Suche und Profile.",
         "label": "Resolver für externe IDs"
       },
+      "result_cache": {
+        "hint": "Wie lange ein Suchergebnis wiederverwendet wird, wenn dasselbe Profil denselben Inhalt erneut abfragt: 0–300, Standard 30, 0 = aus. Spart Indexer-Abfragen; eine geänderte Indexer-Auswahl oder Qualitätssortierung wirkt nach dieser Zeit.",
+        "label": "Cache für Suchergebnisse (Sekunden)"
+      },
       "retrieval_agent": {
         "hint": "Wird beim Herunterladen von NZBs gesendet; Standard SABnzbd/5.1.0.",
         "label": "User-Agent für den NZB-Abruf"

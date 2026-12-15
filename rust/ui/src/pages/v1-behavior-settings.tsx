@@ -142,6 +142,24 @@ export function SearchSettings({ title, description }: SectionProps) {
         disabled={locked("search.resolvers_enabled")}
         onChange={(on) => patch({ resolvers_enabled: on })}
       />
+      <Field
+        id="search-result-cache"
+        label={<>{t("settings.search.result_cache.label")} <Locked locked={locked("search.result_cache_seconds")} /></>}
+        hint={t("settings.search.result_cache.hint")}
+      >
+        <Input
+          id="search-result-cache"
+          type="number"
+          min={0}
+          max={300}
+          className="font-mono"
+          disabled={locked("search.result_cache_seconds")}
+          value={s.result_cache_seconds}
+          onChange={(e) =>
+            patch({ result_cache_seconds: Math.min(300, Math.max(0, Math.round(Number(e.target.value)) || 0)) })
+          }
+        />
+      </Field>
     </PanelFrame>
   );
 }

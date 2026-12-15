@@ -233,6 +233,24 @@ pub struct Search {
     pub search_user_agent: String,
     /// Master switch for the external-ID resolvers (TVmaze/Wikidata/Kitsu/anime-lists).
     pub resolvers_enabled: bool,
+    /// Seconds a stream-route search result is reused for the same profile, type and id
+    /// (#761), default 30, clamp 0..=300; 0 turns the cache off. Server-side only.
+    pub result_cache_seconds: u32,
+}
+
+/// `search.result_cache_seconds` default and clamp (#761).
+pub const DEFAULT_SEARCH_RESULT_CACHE_SECONDS: u32 = 30;
+pub const SEARCH_RESULT_CACHE_SECONDS: RangeInclusive<u32> = 0..=300;
+
+impl Search {
+    /// `result_cache_seconds` clamped to 0..=300.
+    #[must_use]
+    pub fn effective_result_cache_seconds(&self) -> u32 {
+        self.result_cache_seconds.clamp(
+            *SEARCH_RESULT_CACHE_SECONDS.start(),
+            *SEARCH_RESULT_CACHE_SECONDS.end(),
+        )
+    }
 }
 
 impl Default for Search {
@@ -242,6 +260,7 @@ impl Default for Search {
             user_agent: "SABnzbd/5.1.0".to_owned(),
             search_user_agent: format!("nzbdav/{}", env!("CARGO_PKG_VERSION")),
             resolvers_enabled: true,
+            result_cache_seconds: DEFAULT_SEARCH_RESULT_CACHE_SECONDS,
         }
     }
 }

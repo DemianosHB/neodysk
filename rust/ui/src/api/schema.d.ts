@@ -6679,6 +6679,12 @@ export interface components {
              */
             resolvers_enabled: boolean;
             /**
+             * @description Seconds a stream-route search result is reused for the same profile, type and id
+             *     (#761), default 30, clamp 0..=300; 0 turns the cache off. Server-side only.
+             * @default 30
+             */
+            result_cache_seconds: number;
+            /**
              * @description User-Agent for indexer search requests (v1 `api.search-user-agent`).
              * @default nzbdav/0.0.0
              */
@@ -7038,6 +7044,7 @@ export interface components {
              * @default {
              *       "exclude_patterns": "",
              *       "resolvers_enabled": true,
+             *       "result_cache_seconds": 30,
              *       "search_user_agent": "nzbdav/0.0.0",
              *       "user_agent": "SABnzbd/5.1.0"
              *     }

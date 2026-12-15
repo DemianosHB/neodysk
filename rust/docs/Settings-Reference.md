@@ -226,6 +226,7 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 | `search.user_agent` | `SABnzbd/5.1.0` | `INFINIDYSK__SEARCH__USER_AGENT` | User-Agent for NZB retrieval ; default `SABnzbd/5.1.0`. |  |
 | `search.search_user_agent` | `nzbdav/0.0.0` | `INFINIDYSK__SEARCH__SEARCH_USER_AGENT` | User-Agent for indexer search requests . |  |
 | `search.resolvers_enabled` | On | `INFINIDYSK__SEARCH__RESOLVERS_ENABLED` | Master switch for the external-ID resolvers (TVmaze/Wikidata/Kitsu/anime-lists). |  |
+| `search.result_cache_seconds` | `30` | `INFINIDYSK__SEARCH__RESULT_CACHE_SECONDS` | Seconds a search result is reused when the same profile asks for the same type and id again (clamp 0–300; `0` = off). Repeated stream-list requests then cost no indexer API hits. See [Stremio addons](Stremio-Addons). |  |
 
 ## `indexers`
 

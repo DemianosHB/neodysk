@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -56,6 +57,9 @@ pub struct SearchSettings {
     pub watchtower_enabled: bool,
     /// v1 `IsWardenHideDeadEnabled()` — gates the `is_dead` filter hook.
     pub warden_hide_dead: bool,
+    /// `search.result_cache_seconds` (#761): how long [`SearchService::search`] reuses a
+    /// result for the same profile, type, id and query. 0 turns the cache off.
+    pub result_cache_seconds: u32,
 }
 
 impl Default for SearchSettings {
@@ -68,6 +72,7 @@ impl Default for SearchSettings {
             user_agent: "SABnzbd/5.1.0".to_owned(),
             watchtower_enabled: false,
             warden_hide_dead: false,
+            result_cache_seconds: 0,
         }
     }
 }
@@ -114,6 +119,18 @@ pub struct SearchService {
     is_dead: std::sync::RwLock<Option<IsDeadHook>>,
     on_preflight: std::sync::RwLock<Option<PreflightHook>>,
     warmer: std::sync::RwLock<Option<WarmerHook>>,
+    /// Short-lived search results (#761), see [`SearchService::search`].
+    result_cache: std::sync::Mutex<HashMap<String, CachedSearch>>,
+}
+
+/// Upper bound of [`SearchService::result_cache`]; expired entries go first, then the oldest.
+const RESULT_CACHE_MAX_ENTRIES: usize = 256;
+
+struct CachedSearch {
+    stored_at: std::time::Instant,
+    outcome: Arc<SearchOutcome>,
+    /// Whether the preflight hook already ran for this result's candidates.
+    preflight_started: Arc<AtomicBool>,
 }
 
 impl SearchService {
@@ -131,6 +148,7 @@ impl SearchService {
             is_dead: std::sync::RwLock::new(None),
             on_preflight: std::sync::RwLock::new(None),
             warmer: std::sync::RwLock::new(None),
+            result_cache: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -597,12 +615,135 @@ impl SearchService {
         .await
     }
 
-    /// v1 `SearchAsync`.
+    /// v1 `SearchAsync`, behind a short shared result cache (#761): a repeat of the same
+    /// profile, type, id and query within `search.result_cache_seconds` reuses the earlier
+    /// outcome, with the same candidate group and play tokens, instead of querying every
+    /// indexer again. Expiry is by TTL only, so a changed indexer selection or quality sort
+    /// shows up after at most that long.
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors the v1 SearchAsync signature"
     )]
     pub async fn search(
+        &self,
+        profile_token: &str,
+        r#type: &str,
+        id: &str,
+        query_params: &[(String, String)],
+        ct: &CancellationToken,
+        client_query: Option<&str>,
+        verify_identity: bool,
+        start_preflight: bool,
+    ) -> Option<SearchOutcome> {
+        let ttl = Duration::from_secs(u64::from(self.settings.read().await.result_cache_seconds));
+        if ttl.is_zero() {
+            return self
+                .search_uncached(
+                    profile_token,
+                    r#type,
+                    id,
+                    query_params,
+                    ct,
+                    client_query,
+                    verify_identity,
+                    start_preflight,
+                )
+                .await;
+        }
+        // The installation's profile pick decides which indexers answer, so it is part of
+        // the key: picking another profile takes effect on the next request, not after the TTL.
+        let serving_token = match self.get_profile(profile_token).await {
+            Some(profile) => self.serving_profile(profile).await.token,
+            None => profile_token.to_owned(),
+        };
+        let key = result_cache_key(
+            profile_token,
+            &serving_token,
+            r#type,
+            id,
+            query_params,
+            client_query,
+            verify_identity,
+        );
+        let hit = {
+            let mut cache = self
+                .result_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache
+                .get_mut(&key)
+                .filter(|c| c.stored_at.elapsed() < ttl)
+                .map(|c| (Arc::clone(&c.outcome), Arc::clone(&c.preflight_started)))
+        };
+        if let Some((outcome, preflight_started)) = hit {
+            tracing::debug!(
+                "Search result cache hit {}/{} for profile {profile_token} ({} candidate(s))",
+                r#type,
+                id,
+                outcome.candidates.len()
+            );
+            // The flag is set only when the hook ran, so a hook installed later still gets
+            // its turn on the next hit.
+            if start_preflight
+                && !outcome.candidates.is_empty()
+                && !preflight_started.load(Ordering::Relaxed)
+                && let Ok(g) = self.on_preflight.read()
+                && let Some(on_preflight) = g.as_ref()
+            {
+                on_preflight(profile_token, r#type, id, &outcome.candidates);
+                preflight_started.store(true, Ordering::Relaxed);
+            }
+            return Some(outcome.as_ref().clone());
+        }
+        let outcome = self
+            .search_uncached(
+                profile_token,
+                r#type,
+                id,
+                query_params,
+                ct,
+                client_query,
+                verify_identity,
+                start_preflight,
+            )
+            .await?;
+        let preflight_hook_installed = self.on_preflight.read().is_ok_and(|g| g.is_some());
+        // A cancelled search degrades to partial results; do not keep those.
+        if !ct.is_cancelled() {
+            let mut cache = self
+                .result_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.len() >= RESULT_CACHE_MAX_ENTRIES {
+                cache.retain(|_, c| c.stored_at.elapsed() < ttl);
+                if cache.len() >= RESULT_CACHE_MAX_ENTRIES
+                    && let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, c)| c.stored_at)
+                        .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+            }
+            cache.insert(
+                key,
+                CachedSearch {
+                    stored_at: std::time::Instant::now(),
+                    outcome: Arc::new(outcome.clone()),
+                    preflight_started: Arc::new(AtomicBool::new(
+                        start_preflight && preflight_hook_installed,
+                    )),
+                },
+            );
+        }
+        Some(outcome)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the v1 SearchAsync signature"
+    )]
+    async fn search_uncached(
         &self,
         profile_token: &str,
         r#type: &str,
@@ -1285,6 +1426,29 @@ fn text_query(
         params.push(("ep".to_owned(), episode.to_string()));
     }
     Some(params)
+}
+
+/// Cache key of a search: everything that shapes its result.
+fn result_cache_key(
+    profile_token: &str,
+    serving_token: &str,
+    r#type: &str,
+    id: &str,
+    query_params: &[(String, String)],
+    client_query: Option<&str>,
+    verify_identity: bool,
+) -> String {
+    let mut key = format!(
+        "{profile_token}\u{1f}{serving_token}\u{1f}{type}\u{1f}{id}\u{1f}{verify_identity}\u{1f}{}",
+        client_query.unwrap_or_default()
+    );
+    for (k, v) in query_params {
+        key.push('\u{1f}');
+        key.push_str(k);
+        key.push('=');
+        key.push_str(v);
+    }
+    key
 }
 
 fn empty_outcome(profile_token: &str, r#type: &str, id: &str) -> SearchOutcome {

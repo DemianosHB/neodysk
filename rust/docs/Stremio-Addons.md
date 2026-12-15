@@ -53,6 +53,14 @@ Add the manifest URL as a **custom addon** in the respective addon:
 
 Once added, searching a movie or series in the addon returns neodysk streams — either from another addon's metadata id or from neodysk's own catalog search ([searchable catalog](#searchable-catalog-search-from-inside-the-player)); clicking one starts playback immediately via the play URL (`play.stream_mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first). How to keep that click fast — warming candidates in the background, budget settings for large releases, and the reverse-proxy checklist for stable play URLs — is the recipe in [Direct play and failover](Direct-play-and-failover) › Tuning click-to-play for streaming clients.
 
+## Repeated stream requests share one search
+
+Players ask for the same stream list several times: opening the detail view, re-sorting, trying again after a failed play. A search that ran moments ago is reused instead of querying every indexer again. This keeps the indexers' API and download limits for the play click, which has to fetch the winning release's NZB.
+
+- The result is kept for `search.result_cache_seconds` (default 30, clamp 0–300; `0` turns it off), per profile, content type and id. The catalog search shares the same cache.
+- A repeat within that time returns the same releases with the same play URLs. The response still carries `Cache-Control: no-store`; the cache lives only on the server.
+- Nothing clears it early. A change to the profile's indexers or quality sort, or a newly posted release, shows up after at most that many seconds.
+
 ## Stream entries and labels (AIOStreams / Nuvio)
 
 Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV-style entries, so clients can show meaningful labels and sort/filter like they do for debrid streams:
