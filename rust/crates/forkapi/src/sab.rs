@@ -638,10 +638,10 @@ fn unique_name(taken: &mut HashSet<String>, name: &str, key: &str) -> String {
 /// month in the server's local time, the bytes since the history began, the days behind
 /// those windows, and the article counts per day.
 async fn server_stats(state: &Sab, view: &SabView) -> Result<Value, Fail> {
-    // ponytail: traffic of the minute that is not flushed to the metrics history yet is
-    // missing, and an hour counts for the local day it starts in, which is off by half an
-    // hour of traffic in time zones with a fractional offset (#353). Ceiling: about one
-    // minute of traffic. Upgrade path: add the unflushed counters like the live panels do.
+    // ponytail: the unflushed minute of traffic is missing (#353). Ceiling: about one
+    // minute of traffic, and an hour counts for the local day it starts in, which is off
+    // by half an hour of traffic in time zones with a fractional offset. Upgrade path: add
+    // the unflushed counters like the live panels do.
     let now = now_ms();
     let tz = TimeZone::system();
     let Some(win) = Windows::of(now, &tz) else {
