@@ -1007,7 +1007,14 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
             direct: true,
         },
     );
-    let watch = failover.watch(Arc::clone(&session), item, Some(Duration::from_secs(60)), None);
+    // One task per session does the stall watch and the head-only abandonment marking
+    // (#727); it sleeps on the session's events, so nothing here is a timer.
+    let watch = failover.watch(
+        Arc::clone(&session),
+        item,
+        Some(Duration::from_secs(60)),
+        Some((format!("http://{indexer}/a.nzb"), 1_000)),
+    );
     // Nothing reads the handle and nothing reaps it. The watch keeps sleeping far past the
     // 2 s play budget it used to end at.
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -1016,10 +1023,12 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
         "the watch ended with the play budget instead of with the session"
     );
 
+    // Closing the session is the event the watch ends on, well inside the old 250 ms poll
+    // plus slack.
     drop(handle);
-    tokio::time::timeout(Duration::from_secs(8), watch)
+    tokio::time::timeout(Duration::from_secs(1), watch)
         .await
-        .expect("the stall watch did not end with its session")
+        .expect("the watch did not end with its session")
         .unwrap();
 }
 

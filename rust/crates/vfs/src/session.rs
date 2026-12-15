@@ -1193,21 +1193,35 @@ mod tests {
         let mut handle = Handle::new(Reader::Memory(Cursor::new(vec![0; 64])), Some(guard));
         let woken = |session: &Arc<Session>| {
             let session = Arc::clone(session);
-            async move { tokio::time::timeout(Duration::from_secs(2), session.changed()).await.is_ok() }
+            async move {
+                tokio::time::timeout(Duration::from_secs(2), session.changed())
+                    .await
+                    .is_ok()
+            }
         };
         let quiet = |session: &Arc<Session>| {
             let session = Arc::clone(session);
-            async move { tokio::time::timeout(Duration::from_millis(100), session.changed()).await.is_err() }
+            async move {
+                tokio::time::timeout(Duration::from_millis(100), session.changed())
+                    .await
+                    .is_err()
+            }
         };
 
         // Reads that cross no mark and wait for nothing wake nobody.
         session.notify_when_served(40);
         handle.read_exact(&mut [0; 8]).await.unwrap();
-        assert!(quiet(&session).await, "a read below the mark is not an event");
+        assert!(
+            quiet(&session).await,
+            "a read below the mark is not an event"
+        );
 
         // The read that reaches the mark wakes the watcher.
         handle.read_exact(&mut [0; 40]).await.unwrap();
-        assert!(woken(&session).await, "reaching the served mark is an event");
+        assert!(
+            woken(&session).await,
+            "reaching the served mark is an event"
+        );
 
         // A mark the session already passed wakes at once.
         session.notify_when_served(10);

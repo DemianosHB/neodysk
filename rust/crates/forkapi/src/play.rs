@@ -3572,7 +3572,8 @@ async fn serve_resolved(
         let item = session.item;
         failover.track(item, link.clone());
         let watched = settings.play.watchdog_enabled;
-        let abandon = (watched && settings.play.abandon_marking_enabled).then(|| (nzb_url.clone(), remaining));
+        let abandon = (watched && settings.play.abandon_marking_enabled)
+            .then(|| (nzb_url.clone(), remaining));
         // Armed per session (not per item id) and ended by the session, not by the play
         // budget: a mid-stream swap re-arms the watch on the release the session serves
         // now (#382), and the watch lives on when the idle reaper is off and the session

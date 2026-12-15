@@ -271,7 +271,7 @@ impl Failover {
                         this.stall(stream);
                         Some(POLL_INTERVAL)
                     }
-                    (Some(window), Some(waited)) => Some(window - waited),
+                    (Some(window), Some(waited)) => Some(window.saturating_sub(waited)),
                     _ => None,
                 };
                 match timer {
