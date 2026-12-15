@@ -10,6 +10,7 @@ mod memorypack;
 pub mod model;
 mod pg_copy;
 pub mod postgres;
+mod probe;
 mod settings;
 pub mod writer;
 
