@@ -167,6 +167,7 @@ impl Db {
                 sqlx::query("SELECT id FROM blobs WHERE id = $1 FOR UPDATE").bind(source.nzb.0).execute(&mut *tx).await?;
             }
             if capture!(&mut *tx, source.owner) != Some(source.clone()) {
+                tx.rollback().await?;
                 return Ok(None);
             }
             sqlx::query("INSERT INTO blobs (id, data) VALUES ($1, $2)")
@@ -652,6 +653,9 @@ impl Db {
                         || existing[0].1 != source.generation
                         || &existing[0].2 != descriptor
                     {
+                        // A failed rollback must not replace the domain error below; the dropped
+                        // transaction rolls back on its own when its connection is next used.
+                        let _ = tx.rollback().await;
                         return Err(Error::RepairConflict);
                     }
                     continue;

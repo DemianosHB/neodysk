@@ -2784,6 +2784,8 @@ impl Db {
                 // Usually history keeps it; a no-op then.
                 release_nzb!(self, tx, blob);
                 tx.commit().await?;
+            } else {
+                tx.rollback().await?;
             }
             was_queued
         });
@@ -3070,8 +3072,14 @@ impl Db {
                 .fetch_optional(&mut *tx)
                 .await?;
             match stored {
-                None => Guarded::NotFound,
-                Some(stored) if stored != state as i16 => Guarded::LeftState,
+                None => {
+                    tx.rollback().await?;
+                    Guarded::NotFound
+                }
+                Some(stored) if stored != state as i16 => {
+                    tx.rollback().await?;
+                    Guarded::LeftState
+                }
                 Some(_) => {
                     delete_subtree!(self, tx, id.0);
                     tx.commit().await?;
@@ -3379,6 +3387,8 @@ impl Db {
             if matches {
                 delete_subtree!(self, tx, id.0);
                 tx.commit().await?;
+            } else {
+                tx.rollback().await?;
             }
             matches
         });
@@ -3479,6 +3489,8 @@ impl Db {
                     }
                 }
                 tx.commit().await?;
+            } else {
+                tx.rollback().await?;
             }
             (UnownedDelete::from_code(code), forgot_history)
         });
@@ -3542,6 +3554,8 @@ impl Db {
                 }
                 delete_subtree!(self, tx, dir.0);
                 tx.commit().await?;
+            } else {
+                tx.rollback().await?;
             }
             still.is_some()
         });
@@ -3863,6 +3877,7 @@ impl Db {
                 .fetch_optional(&mut *tx)
                 .await?;
             let Some(next) = current.as_deref().and_then(update) else {
+                tx.rollback().await?;
                 return Ok(false);
             };
             sqlx::query("UPDATE config SET value = $2 WHERE key = $1")
