@@ -4158,7 +4158,7 @@ fn nzb_stream_details(nzb_bytes: &[u8]) -> Option<NzbStreamDetails> {
 }
 
 /// The resolution tier of a release title as clients' quality heuristics expect it
-/// (`2160p`, `1080p`, `720p`, `480p`). It comes from the same parse as [`quality_label`], so
+/// (`2160p`, `1080p`, `720p`, `576p`, `480p`). It comes from the same parse as [`quality_label`], so
 /// the stream `name` and its description never disagree.
 fn resolution_tier(title: &str) -> Option<&'static str> {
     match quality::parse(Some(title)).resolution {
@@ -4166,7 +4166,18 @@ fn resolution_tier(title: &str) -> Option<&'static str> {
         quality::RESOLUTION_2160 => Some("2160p"),
         quality::RESOLUTION_1080 => Some("1080p"),
         quality::RESOLUTION_720 => Some("720p"),
-        quality::RESOLUTION_SD => Some("480p"),
+        // The parser's SD bucket holds 576p, 480p and a bare `SD`; name the one the title
+        // states and leave a bare `SD` without a tier rather than claim 480p.
+        quality::RESOLUTION_SD => {
+            let title = title.to_ascii_lowercase();
+            if title.contains("576p") {
+                Some("576p")
+            } else if title.contains("480p") {
+                Some("480p")
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -4899,6 +4910,8 @@ mod tests {
         );
         assert_eq!(stream_name("a", "Dune.1984.720p.HDTV"), "[NZB] a · 720p");
         assert_eq!(stream_name("a", "Dune.1984.DVDRip.480p"), "[NZB] a · 480p");
+        assert_eq!(stream_name("a", "Dune.1984.576p.DVDRip"), "[NZB] a · 576p");
+        assert_eq!(stream_name("a", "Dune.1984.SD.DVDRip"), "[NZB] a");
         assert_eq!(stream_name("a", "Dune.1984.German.DL"), "[NZB] a");
     }
 
