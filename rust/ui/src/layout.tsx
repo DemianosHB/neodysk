@@ -191,7 +191,7 @@ function Version() {
       <HardDrive className="text-muted-foreground size-4 shrink-0" />
       <span className="min-w-0 flex-1">
         {/* The product name is the same in every language. i18next-instrument-ignore-next-line */}
-        <span className="block text-xs font-medium">neodysk</span>
+        <span className="block text-xs font-medium">neodysk</span>{" "}
         <span className="text-muted-foreground block truncate font-mono text-xs" title={label}>
           {label}
         </span>
