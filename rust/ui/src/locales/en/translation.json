@@ -3317,6 +3317,10 @@
         "hint": "TVmaze/Wikidata/Kitsu/anime-lists lookups for search and profiles.",
         "label": "External-ID resolvers"
       },
+      "result_cache": {
+        "hint": "How long a search result is reused when the same profile asks for the same content again: 0–300, default 30, 0 = off. Saves indexer API hits; a changed indexer selection or quality sort shows up after this time.",
+        "label": "Search result cache (seconds)"
+      },
       "retrieval_agent": {
         "hint": "Sent when downloading NZBs; default SABnzbd/5.1.0.",
         "label": "NZB retrieval User-Agent"
