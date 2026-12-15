@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::http::{Extensions, HeaderMap};
+use axum::http::Extensions;
 use std::time::Duration;
 
 use infinidysk_forkapi::{
@@ -248,16 +248,8 @@ fn sab_provider(p: &Provider) -> SabProvider {
 }
 
 impl ForkContext for AppForkContext {
-    fn api_key_allowed<'a>(
-        &'a self,
-        headers: &'a HeaderMap,
-        extensions: &'a Extensions,
-        query: Option<&'a str>,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            crate::search::api_key_allowed(&self.config, &self.auth, headers, extensions, query)
-                .await
-        })
+    fn auth(&self) -> &Auth {
+        &self.auth
     }
 
     fn provider_nicknames(&self) -> BoxFuture<'_, HashMap<String, String>> {

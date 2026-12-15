@@ -391,6 +391,45 @@ impl Auth {
         false
     }
 
+    /// v1 `ApiKeyValidator` gate for the fork routes: exempt like the admin routes
+    /// ([`Auth::exempt`]), session cookie / admin key via [`Auth::allowed`], or the SAB-style
+    /// `apikey` query param / `X-Api-Key` header matching `sab.api_key` or `auth.api_key`.
+    pub async fn api_key_allowed(
+        &self,
+        headers: &HeaderMap,
+        extensions: &Extensions,
+        query: Option<&str>,
+    ) -> bool {
+        if self.exempt(headers, extensions).await || self.allowed(headers).await {
+            return true;
+        }
+        let given = headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .or_else(|| {
+                query.and_then(|q| {
+                    q.split('&').find_map(|p| {
+                        p.split_once('=')
+                            .filter(|(k, _)| k.eq_ignore_ascii_case("apikey"))
+                            .map(|(_, v)| v.to_owned())
+                    })
+                })
+            });
+        let Some(given) = given else {
+            return false;
+        };
+        let (sab, admin) = {
+            let store = self.config.read().await;
+            let s = store.settings();
+            let keys = (s.sab.api_key.0.clone(), s.auth.api_key.0.clone());
+            drop(store);
+            keys
+        };
+        (!sab.is_empty() && same(given.as_bytes(), sab.as_bytes()))
+            || (!admin.is_empty() && same(given.as_bytes(), admin.as_bytes()))
+    }
+
     /// Whether `auth.mode` lets this client in without signing in.
     pub async fn exempt(&self, headers: &HeaderMap, extensions: &Extensions) -> bool {
         let config = self.config.read().await;
