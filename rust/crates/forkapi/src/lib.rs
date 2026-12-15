@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::{Extensions, HeaderMap};
+use axum::http::Extensions;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +34,7 @@ mod play_cache;
 pub mod prowlarr_sync;
 pub mod sab;
 pub mod search;
+mod timeline;
 pub mod warden;
 pub mod watchdog;
 pub mod watchtower;
@@ -48,14 +49,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// binary-crate originals. Secrets (API keys) cross this seam in memory only
 /// and are never logged.
 pub trait ForkContext: Send + Sync + 'static {
-    /// v1 `ApiKeyValidator` gate for one request: exempt paths, session cookie,
-    /// admin key, or the SAB-style `apikey` query param / `X-Api-Key` header.
-    fn api_key_allowed<'a>(
-        &'a self,
-        headers: &'a HeaderMap,
-        extensions: &'a Extensions,
-        query: Option<&'a str>,
-    ) -> BoxFuture<'a, bool>;
+    /// The login/SSO state the fork routes gate on (`Auth::api_key_allowed`). It stays on
+    /// the seam because the binary builds it at boot, before the routers.
+    fn auth(&self) -> &infinidysk_auth::Auth;
 
     /// Provider host (lowercased) to nickname map from the current settings (watchdog).
     fn provider_nicknames(&self) -> BoxFuture<'_, HashMap<String, String>>;
@@ -202,12 +198,13 @@ pub trait ForkContext: Send + Sync + 'static {
     /// for history and never carries the URL.
     fn sab_fetch_nzb<'a>(&'a self, url: &'a str) -> BoxFuture<'a, SabFetch>;
 
-    /// Bytes each provider fetched per UTC day since `since_ms`, the windows behind
-    /// `mode=server_stats`; empty while the metrics history is off.
-    fn sab_provider_days(
+    /// Each provider's traffic per hour since `since_ms` and its bytes since the history
+    /// began, the numbers behind `mode=server_stats`; empty while the metrics history is
+    /// off.
+    fn sab_provider_usage(
         &self,
         since_ms: i64,
-    ) -> BoxFuture<'_, Result<Vec<ProviderDay>, SabStatsError>>;
+    ) -> BoxFuture<'_, Result<ProviderUsage, SabStatsError>>;
 
     /// Bytes per second each provider delivered at the last sample, by provider key.
     fn sab_provider_rates(&self) -> HashMap<String, u64>;
@@ -454,9 +451,30 @@ pub struct SabFetched {
     pub body: Vec<u8>,
 }
 
-/// One provider's bytes for one UTC day (the day's start in Unix milliseconds), the unit
-/// `mode=server_stats` reports its windows in.
-pub type ProviderDay = (String, i64, u64);
+/// One provider's traffic in one hour of the metrics history. `mode=server_stats` sums
+/// these into its day, week and month windows in the server's local time, so the hour
+/// is the finest unit that stays exact in every time zone with a whole-hour offset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderHour {
+    /// The provider's settings id, as a string.
+    pub provider: String,
+    /// The hour's start in Unix milliseconds.
+    pub hour_ms: i64,
+    pub bytes: u64,
+    /// Articles asked for, not counting requests the caller cancelled.
+    pub tried: u64,
+    /// Of those, the ones the provider did not deliver.
+    pub failed: u64,
+}
+
+/// What the metrics history knows about the providers' traffic.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderUsage {
+    pub hours: Vec<ProviderHour>,
+    /// Bytes per provider since the history began; survives a restart. A provider that
+    /// has no entry has fetched nothing, or the history is off.
+    pub lifetime_bytes: HashMap<String, u64>,
+}
 
 /// The metrics history could not answer `mode=server_stats`. The binary logs the reason
 /// (a known failure, one warning with a `reason` field), so this carries no detail.

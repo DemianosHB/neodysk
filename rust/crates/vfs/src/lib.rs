@@ -34,7 +34,7 @@ use infinidysk_core::{
 use infinidysk_db::{Db, HealthState, Item, QueueEntry, now_ms};
 use infinidysk_nntp::Client;
 use infinidysk_stream::{Budget, Cache, Fault, Gaps, GeometryCache, Report};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub use external::External;
@@ -42,6 +42,7 @@ pub use fence::{
     ArmedWrites, Publication, ReadFence, ReadLease, ReadVersion, RetiredWrites, WriteLease, Writers,
 };
 pub use infinidysk_db::ListingChange;
+pub use live::FailoverTap;
 pub use rar::{RarSource, RarSpec, RarState, poll_pump};
 pub use reader::{PartsReader, Reader};
 pub use session::{
@@ -364,7 +365,7 @@ pub struct Vfs {
     /// ephemeral adhoc reader starts healed (#358, #360).
     geometry: Arc<GeometryCache>,
     /// Mid-stream release failover (#61): per open item, the inbox a swap target arrives on.
-    failovers: Mutex<HashMap<ItemId, watch::Sender<Option<ItemId>>>>,
+    failovers: Mutex<HashMap<ItemId, live::FailoverSlot>>,
     /// Releases a direct-play failover swaps open adhoc streams to, held in memory (#660).
     swap_targets: live::AdhocSwaps,
     /// Where the tree is mounted for the apps that follow links; link targets start here.
@@ -806,16 +807,32 @@ impl Vfs {
 
     /// The inbox an open item's reader listens on for a mid-stream release swap (#61).
     /// Dead inboxes (their reader closed) are dropped here.
-    pub fn failover_inbox(&self, item: ItemId) -> watch::Receiver<Option<ItemId>> {
+    pub fn failover_inbox(&self, item: ItemId) -> FailoverTap {
         let mut failovers = self
             .failovers
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        failovers.retain(|_, tx| tx.receiver_count() > 0);
-        failovers
+        failovers.retain(|_, slot| slot.tx.receiver_count() > 0);
+        let slot = failovers
             .entry(item)
-            .or_insert_with(|| watch::channel(None).0)
-            .subscribe()
+            .or_insert_with(live::FailoverSlot::new);
+        let tap = FailoverTap {
+            rx: slot.tx.subscribe(),
+            position: Arc::clone(&slot.position),
+        };
+        drop(failovers);
+        tap
+    }
+
+    /// The byte the reader of `item` stands at: where its next read starts. `None` when
+    /// nobody opened `item` for a mid-stream swap. A failover reads it to map the position
+    /// onto the release it swaps to (#742).
+    pub fn read_position(&self, item: ItemId) -> Option<u64> {
+        self.failovers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item)
+            .map(|slot| slot.position.load(Ordering::Relaxed))
     }
 
     /// Swaps the open readers of `from` to `to` mid-stream; `false` when nobody reads `from`.
@@ -825,7 +842,7 @@ impl Vfs {
                 .failovers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            failovers.get(&from).cloned()
+            failovers.get(&from).map(|slot| slot.tx.clone())
         };
         let Some(tx) = tx else {
             return false;

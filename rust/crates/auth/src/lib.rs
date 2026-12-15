@@ -391,12 +391,52 @@ impl Auth {
         false
     }
 
+    /// v1 `ApiKeyValidator` gate for the fork routes: exempt like the admin routes
+    /// ([`Auth::exempt`]), session cookie / admin key via [`Auth::allowed`], or the SAB-style
+    /// `apikey` query param / `X-Api-Key` header matching `sab.api_key` or `auth.api_key`.
+    pub async fn api_key_allowed(
+        &self,
+        headers: &HeaderMap,
+        extensions: &Extensions,
+        query: Option<&str>,
+    ) -> bool {
+        if self.exempt(headers, extensions).await || self.allowed(headers).await {
+            return true;
+        }
+        let given = headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .or_else(|| {
+                query.and_then(|q| {
+                    q.split('&').find_map(|p| {
+                        p.split_once('=')
+                            .filter(|(k, _)| k.eq_ignore_ascii_case("apikey"))
+                            .map(|(_, v)| v.to_owned())
+                    })
+                })
+            });
+        let Some(given) = given else {
+            return false;
+        };
+        let (sab, admin) = {
+            let store = self.config.read().await;
+            let s = store.settings();
+            let keys = (s.sab.api_key.0.clone(), s.auth.api_key.0.clone());
+            drop(store);
+            keys
+        };
+        (!sab.is_empty() && same(given.as_bytes(), sab.as_bytes()))
+            || (!admin.is_empty() && same(given.as_bytes(), admin.as_bytes()))
+    }
+
     /// Whether `auth.mode` lets this client in without signing in.
     pub async fn exempt(&self, headers: &HeaderMap, extensions: &Extensions) -> bool {
         let config = self.config.read().await;
         let settings = config.settings();
         let mode = settings.auth.mode;
         let trusted = trusted_proxies(settings);
+        let pinned = local_networks(settings);
         drop(config);
         match mode {
             AuthMode::Required => false,
@@ -404,9 +444,9 @@ impl Auth {
             AuthMode::Local => extensions
                 .get::<ConnectInfo<SocketAddr>>()
                 .and_then(|ConnectInfo(addr)| {
-                    infinidysk_webdav::client_ip(headers, addr.ip(), &trusted)
+                    infinidysk_core::proxy::client_ip(headers, addr.ip(), &trusted)
                 })
-                .is_some_and(local),
+                .is_some_and(|ip| local(ip, pinned.as_deref())),
         }
     }
 
@@ -447,7 +487,7 @@ impl Auth {
     async fn verify(&self, password: String, hash: String) -> Result<bool, Fail> {
         let _permit = self.hashing.acquire().await.map_err(|_| Fail::Internal)?;
         tokio::task::spawn_blocking(move || {
-            infinidysk_import::verify_legacy(&hash, &password).unwrap_or_else(|| {
+            infinidysk_core::password::verify_legacy(&hash, &password).unwrap_or_else(|| {
                 Argon2::default()
                     .verify_password(password.as_bytes(), hash.as_str())
                     .is_ok()
@@ -755,7 +795,7 @@ pub async fn login(
         .success(ip);
     let mut account = account.expect("checked above");
     // A C# admin password is rehashed on first sign-in, ending its other sessions.
-    if account.role == Role::Admin && infinidysk_import::is_legacy(&account.hash) {
+    if account.role == Role::Admin && infinidysk_core::password::is_legacy(&account.hash) {
         account.hash = auth.hash(body.password).await?;
         auth.db.set_admin(&account.username, &account.hash).await?;
         *auth.admin.write().await = Some(account.clone());
@@ -1095,12 +1135,12 @@ pub fn cookie_header(
 }
 
 /// The configured reverse proxies, parsed.
-fn trusted_proxies(settings: &Settings) -> Vec<infinidysk_webdav::IpNet> {
+fn trusted_proxies(settings: &Settings) -> Vec<infinidysk_core::proxy::IpNet> {
     settings
         .network
         .trusted_proxies
         .iter()
-        .filter_map(|p| infinidysk_webdav::parse_proxy(p))
+        .filter_map(|p| infinidysk_core::proxy::parse_proxy(p))
         .collect()
 }
 
@@ -1116,7 +1156,7 @@ fn peer(extensions: &Extensions) -> Option<IpAddr> {
 fn client_ip(headers: &HeaderMap, extensions: &Extensions, settings: &Settings) -> IpAddr {
     let trusted = trusted_proxies(settings);
     peer(extensions).map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |p| {
-        infinidysk_webdav::client_ip(headers, p, &trusted).unwrap_or(p)
+        infinidysk_core::proxy::client_ip(headers, p, &trusted).unwrap_or(p)
     })
 }
 
@@ -1152,7 +1192,26 @@ pub fn secure_cookie(settings: &Settings, headers: &HeaderMap, extensions: &Exte
         })
 }
 
-const fn local(ip: IpAddr) -> bool {
+/// The ranges `auth.local_networks` pins the local-network bypass to, parsed; `None` when
+/// none is configured. An entry that does not parse (a hand-edited file or an environment
+/// override skips `validate`) is dropped, so a typo narrows the bypass and never widens it.
+fn local_networks(settings: &Settings) -> Option<Vec<infinidysk_core::proxy::IpNet>> {
+    let configured = &settings.auth.local_networks;
+    (!configured.is_empty()).then(|| {
+        configured
+            .iter()
+            .filter_map(|n| infinidysk_core::proxy::parse_proxy(n))
+            .collect()
+    })
+}
+
+/// Whether `ip` skips sign-in under `auth.mode = local`. With ranges pinned, only those count,
+/// and a pinned list that parses to nothing lets nobody in; without a list, every loopback,
+/// private and link-local address does.
+fn local(ip: IpAddr, pinned: Option<&[infinidysk_core::proxy::IpNet]>) -> bool {
+    if let Some(pinned) = pinned {
+        return pinned.iter().any(|net| net.contains(&ip));
+    }
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
@@ -1168,6 +1227,50 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_defaults_to_every_private_address_and_pins_to_the_chosen_ranges() {
+        let ip = |s: &str| s.parse::<IpAddr>().expect("literal address");
+        // A Docker bridge peer is private, so unpinned it skips sign-in (#732).
+        for a in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "172.18.0.7",
+            "169.254.1.1",
+            "::1",
+            "fd00::1",
+        ] {
+            assert!(local(ip(a), None), "{a}");
+        }
+        assert!(!local(ip("8.8.8.8"), None));
+        let unset = Settings::default();
+        assert!(local_networks(&unset).is_none());
+        let pinned = local_networks(&Settings {
+            auth: infinidysk_config::Auth {
+                local_networks: vec!["192.168.1.0/24".into(), "::1".into()],
+                ..Default::default()
+            },
+            ..Settings::default()
+        })
+        .expect("configured");
+        let pinned = Some(pinned.as_slice());
+        assert!(local(ip("192.168.1.9"), pinned));
+        assert!(local(ip("::1"), pinned));
+        assert!(!local(ip("172.18.0.7"), pinned), "the Docker bridge is out");
+        assert!(!local(ip("127.0.0.1"), pinned), "pinned means only these");
+        // A list that parses to nothing (a typo that skipped validation) denies, not allows.
+        let typo = local_networks(&Settings {
+            auth: infinidysk_config::Auth {
+                local_networks: vec!["192.168.1.0/33".into()],
+                ..Default::default()
+            },
+            ..Settings::default()
+        })
+        .expect("configured");
+        assert_eq!(typo, []);
+        assert!(!local(ip("192.168.1.9"), Some(typo.as_slice())));
+        assert!(!local(ip("127.0.0.1"), Some(typo.as_slice())));
+    }
 
     #[test]
     fn a_tls_connection_makes_cookies_secure_without_any_header_or_setting() {

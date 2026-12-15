@@ -36,6 +36,7 @@ Port upstream features and bugfixes **idiomatically, never 1:1**. After the 2.x 
 When porting an upstream-check issue (label `upstream`):
 
 - Port the **behavior** per file, adapted to the fork's structures; every fork change in a touched region stays.
+- The db crate's modules are named like upstream's (`arr`, `files`, `handoffs`, `health`, `history`, `items`, `library`, `maintenance`, `media_probe`, `queue`), so an upstream `db/src/<module>.rs` change lands in the same file here; fork-only code lives in the fork's own modules (`watchtower`, `warden`, `unlinked`, …).
 - Migrations take the fork's next free number (upstream's are taken), and new tables go into `transfer.rs`'s `TABLES`/`PARENTS`.
 - Keep the fork's tests for touched code and port upstream tests where they fit the fork's helpers; upstream tests are a specification, not a file to copy.
 - Verify locally with `cargo fmt --all --check` and the affected crates' tests before pushing.
@@ -130,6 +131,8 @@ Local checks verify the change. PR CI verifies the workspace.
 
 - Coverage never regresses: a PR must not lower the line coverage of any file it touches, and new code ships with tests in the same PR. The per-file backfill targets for the current low-coverage backlog live in [#200](https://github.com/DemianosHB/neodysk/issues/200), not here.
 - Every PR that adds or changes tests states the before/after line coverage of the touched files in the PR description. Run `cargo llvm-cov` locally. No PR run produces coverage numbers: the `rust-coverage-lcov` artifact comes from the weekly run of `.github/workflows/rust-coverage.yml`, and a manual dispatch of that workflow measures whichever branch it runs on.
+
+- The UI has a Playwright browser suite in `ui/e2e` (`npm run test:e2e`, the `e2e` CI job; how to run it locally is in the Browser tests section of `docs/Development.md`). A UI PR that fixes a flow bug (setup wizard, Settings, sign-in) adds or extends a test there. Tests run against the real binary; stub only what cannot run in CI (the provider connection check) or what the test is about (an injected failed save), never `/api` to make a UI bug pass.
 
 ### Fuzzing
 

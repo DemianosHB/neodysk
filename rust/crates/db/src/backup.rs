@@ -168,7 +168,7 @@ async fn inspect(
         let why = if tables.iter().any(|t| t == "__EFMigrationsHistory") {
             "This is an infinidysk 1.x database. 2.x imports 1.x data on first start, not from a backup."
         } else {
-            "This is not an infinidysk database."
+            "This is not a neodysk database."
         };
         return Ok(FileCheck::incompatible(0, why.to_owned()));
     }

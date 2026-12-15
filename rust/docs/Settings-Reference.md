@@ -34,13 +34,27 @@ Forwards NZBs the streaming import cannot handle to another SABnzbd ([Everyday u
 | `sab_fallback.completed_dir_local` | Empty | `INFINIDYSK__SAB_FALLBACK__COMPLETED_DIR_LOCAL` | The same folder as this host sees it (an absolute path). It is also served read-only under `/forwarded`. |  |
 | `sab_fallback.poll_interval_s` | `30` | `INFINIDYSK__SAB_FALLBACK__POLL_INTERVAL_S` | Seconds between polls of the external SABnzbd, 10 to 300. | [Configuration](Configuration#settings-recommendations) |
 
+## `feeds`
+
+A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-Feeds)). Edited on the **Feeds** page; at most 50 entries, none by default. Each entry:
+
+| Key | Default | What it does |
+|---|---|---|
+| `feeds[].id` | Made by the server | Names the feed, so a save that sends the URL masked keeps the stored one. |
+| `feeds[].category` | Required | One of the SAB categories. A release enqueued from the feed goes into it. |
+| `feeds[].url` | Required | The http(s) address of the feed; it can carry the indexer's API key, so it is masked like the other secrets. |
+| `feeds[].poll_interval_minutes` | `15` | Minutes between polls, 5–1440. |
+| `feeds[].include_regex` | Empty | Only titles matching this regular expression are listed. Empty lists all. Case is ignored. |
+| `feeds[].exclude_regex` | Empty | Titles matching this regular expression are never listed. |
+
 ## `auth`
 
 | Key | Default | Environment variable | What it does | More |
 |---|---|---|---|---|
 | `auth.api_key` | Empty | `INFINIDYSK__AUTH__API_KEY` | `X-Api-Key` for scripts calling the admin API; separate from the SAB key. | [Stremio Addons](Stremio-Addons) |
 | `auth.session_key` | Empty | `INFINIDYSK__AUTH__SESSION_KEY` | Signs UI session cookies; changing it logs everyone out. |  |
-| `auth.mode` | `required` | `INFINIDYSK__AUTH__MODE` | Who must sign in to the web UI and admin API. |  |
+| `auth.mode` | `required` | `INFINIDYSK__AUTH__MODE` | Who must sign in to the web UI and admin API. `local` lets clients on loopback, private and link-local addresses skip sign-in; **in Docker, every container on the same bridge network counts as local** and gets admin access without a login, so pin `auth.local_networks` or keep `required`. |  |
+| `auth.local_networks` | List (see UI) | `INFINIDYSK__AUTH__LOCAL_NETWORKS` | With `auth.mode = local`: the addresses or CIDR ranges that skip sign-in. Empty means every loopback, private and link-local address. |  |
 | `auth.local_login` | On | `INFINIDYSK__AUTH__LOCAL_LOGIN` | Sign in with the admin username and password. Turning it off takes effect only while SSO is set up. |  |
 | `auth.oidc` | Object (see UI) | `INFINIDYSK__AUTH__OIDC` | Single sign-on through one OIDC provider. | [Configuration](Configuration) |
 

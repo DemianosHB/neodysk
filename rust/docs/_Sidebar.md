@@ -23,6 +23,7 @@
 - [Remote access](Remote-Access)
 - [HTTPS and certificates](HTTPS-and-Certificates)
 - [Notifications](Notifications)
+- [Indexer feeds](Indexer-Feeds)
 - [NNTP access](NNTP-Access)
 - [Updates and backups](Updates-and-Backups)
 - [Features](Features)

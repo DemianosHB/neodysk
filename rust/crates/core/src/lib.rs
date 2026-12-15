@@ -9,6 +9,8 @@ pub mod matroska;
 pub mod media;
 mod meta;
 pub mod name;
+pub mod password;
+pub mod proxy;
 pub mod redact;
 pub mod repair;
 pub mod secret;

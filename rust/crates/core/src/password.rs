@@ -1,5 +1,6 @@
-//! C# password hashes (ASP.NET Identity v3: PBKDF2-HMAC), accepted at the first sign-in
-//! after an upgrade and then replaced by our own.
+//! Password hashes outside the argon2 admin login: C# hashes (ASP.NET Identity v3:
+//! PBKDF2-HMAC), accepted at the first sign-in after an upgrade and then replaced by our own,
+//! and the keyed HMAC the `WebDAV` Basic credentials are stored as.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -91,6 +92,46 @@ fn pbkdf2<M: Mac + KeyInit + Clone>(
         }
     }
     t.iter().zip(want).fold(0, |acc, (a, b)| acc | (a ^ b)) == 0
+}
+
+/// Marks a stored password that is an HMAC instead of the password itself.
+pub const HASH_PREFIX: &str = "hmac-sha256:";
+
+/// The HMAC-SHA-256 of `plain` under the install's `key`, as [`HASH_PREFIX`] plus hex.
+/// A keyed hash keeps Basic auth cheap for clients that send the password on every request,
+/// which a slow password hash would not.
+#[must_use]
+pub fn hash_password(key: &str, plain: &str) -> String {
+    hash_bytes(key, plain.as_bytes())
+}
+
+/// [`hash_password`] for the bytes a client sent, which need not be UTF-8: decoding them
+/// lossily would let different byte strings share one hash.
+pub fn hash_bytes(key: &str, plain: &[u8]) -> String {
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key.as_bytes())
+        .unwrap_or_else(|_| unreachable!("HMAC accepts keys of any length"));
+    mac.update(plain);
+    format!("{HASH_PREFIX}{}", hex(&mac.finalize().into_bytes()))
+}
+
+/// Whether `stored` is a [`hash_password`] value.
+#[must_use]
+pub fn is_hashed(stored: &str) -> bool {
+    stored.strip_prefix(HASH_PREFIX).is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Hex digits of `bytes`, lowercase.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
 }
 
 #[cfg(test)]

@@ -87,6 +87,8 @@ pub struct Admin {
     pub backups: Arc<crate::backup::Backups>,
     /// Delivers outbound notification webhooks; emitters publish on its bus.
     pub notifier: Arc<crate::notifications::Notifier>,
+    /// The indexer feed poller and its latest results (#580).
+    pub feeds: Arc<crate::feeds::Feeds>,
     pub updates: Arc<crate::update::Updates>,
     pub database: Arc<crate::database::Migrator>,
     /// `INFINIDYSK_API_DOCS`: serve the API browser at `/api/v1/docs`.
@@ -169,6 +171,9 @@ pub struct Admin {
         get_events,
         crate::tls::get_certificate,
         crate::tls::get_certificate_pem,
+        crate::feeds::get_feeds,
+        crate::feeds::get_matches,
+        crate::feeds::post_enqueue,
         crate::nntp_tokens::get_tokens,
         crate::nntp_tokens::post_token,
         crate::nntp_tokens::put_token,
@@ -413,6 +418,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/links", post(files::post_link))
         .route("/api/v1/events", get(get_events))
         .merge(crate::notifications::router())
+        .merge(crate::feeds::router())
         .merge(crate::nntp_tokens::router())
         .merge(crate::tls::router())
         .route("/api/v1/status", get(get_status))
@@ -1307,9 +1313,9 @@ struct Upload {
 }
 
 #[derive(Serialize, ToSchema)]
-struct Queued {
+pub struct Queued {
     /// The jobs the upload queued: one per NZB it carried, so an archive holding several queues several.
-    ids: Vec<Uuid>,
+    pub ids: Vec<Uuid>,
     /// The members the upload carried that were recorded as failed instead of queued.
     rejected: Vec<Uuid>,
     /// Why the upload stopped before it was done, when it did: the ids above still queued.
@@ -1413,7 +1419,23 @@ async fn post_queue_from_url(
     State(admin): State<Arc<Admin>>,
     Form(form): Form<FromUrl>,
 ) -> Result<(StatusCode, Json<Queued>), Fail> {
-    let url = form.url.trim();
+    let queued = queue_from_url(&admin, &form.url, form.nzbname, form.category, true).await?;
+    Ok((StatusCode::CREATED, Json(queued)))
+}
+
+/// Fetches an NZB from `url` and queues it: the import path behind `POST /api/v1/queue/from-url`,
+/// shared with the feed list (#580), so an enqueue from a feed gets the same network safety
+/// rules, indexer attribution and queue checks as any other URL. When the NZB cannot be
+/// fetched, `record_failure` decides: the job is recorded as failed, as `addurl` does, or
+/// nothing is recorded and the call fails, so a retry from a list adds no failed jobs.
+pub(crate) async fn queue_from_url(
+    admin: &Admin,
+    url: &str,
+    nzbname: Option<String>,
+    category: Option<String>,
+    record_failure: bool,
+) -> Result<Queued, Fail> {
+    let url = url.trim();
     if url.is_empty() || !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(Fail::Bad("A http(s) NZB URL is required".to_owned()));
     }
@@ -1428,13 +1450,18 @@ async fn post_queue_from_url(
         drop(store);
         out
     };
-    let category = match form.category.filter(|c| !c.trim().is_empty()) {
+    let category = match category.filter(|c| !c.trim().is_empty()) {
         None => sab.manual_category,
         Some(c) if sab.categories().any(|known| known == c) => c,
         Some(c) => return Err(Fail::Bad(format!("unknown category {c:?}"))),
     };
     let fetcher = crate::fetch::Fetcher::new().map_err(|_| Fail::Internal)?;
     let fetched = fetcher.fetch(url, &fetch_policy).await;
+    if !record_failure && fetched.is_err() {
+        return Err(Fail::Failed(
+            "The NZB could not be fetched from the indexer".to_owned(),
+        ));
+    }
     let fallback = format!(
         "Unnamed NZB {}",
         SystemTime::now()
@@ -1443,8 +1470,7 @@ async fn post_queue_from_url(
             .and_then(|d| i64::try_from(d.as_millis()).ok())
             .unwrap_or(0)
     );
-    let name = form
-        .nzbname
+    let name = nzbname
         .filter(|n| !n.trim().is_empty())
         .or_else(|| fetched.as_ref().ok().and_then(|f| f.names.first().cloned()))
         .unwrap_or(fallback);
@@ -1476,14 +1502,11 @@ async fn post_queue_from_url(
     };
     drop(writing);
     match queued {
-        Ok(id) => Ok((
-            StatusCode::CREATED,
-            Json(Queued {
-                ids: vec![id.0],
-                rejected: Vec::new(),
-                error: None,
-            }),
-        )),
+        Ok(id) => Ok(Queued {
+            ids: vec![id.0],
+            rejected: Vec::new(),
+            error: None,
+        }),
         Err(error @ (service::Error::Nzb(_) | service::Error::Invalid { .. })) => {
             Err(Fail::Bad(error.to_string()))
         }
@@ -2161,7 +2184,7 @@ async fn get_action_needed(
 #[derive(Serialize, ToSchema)]
 pub struct ActionNeededIds {
     /// Every file that needs action, newest first, in the order of the list.
-    ids: Vec<Uuid>,
+    pub ids: Vec<Uuid>,
 }
 
 /// The ids of every file that needs action, read at once for "Select all".
@@ -2196,7 +2219,7 @@ pub struct ActionNeededRequest {
     action: ActionNeededAction,
     /// The files the user confirmed, 1 to 1000. Each one is acted on only while it still
     /// needs action; the others are skipped and counted.
-    ids: Vec<Uuid>,
+    pub ids: Vec<Uuid>,
 }
 
 /// Why a file was left alone.

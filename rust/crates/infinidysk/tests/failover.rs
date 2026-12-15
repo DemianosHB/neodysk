@@ -10,6 +10,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
 use infinidysk::auth::Auth;
 use infinidysk::config::ConfigStore;
 use infinidysk::forkctx::AppForkContext;
@@ -30,12 +34,13 @@ use infinidysk_profiles::cache::Candidate;
 use infinidysk_queue::Queue;
 use infinidysk_queue::import::{self, Output, Verifier};
 use infinidysk_stream::{Budget, Fault};
-use infinidysk_testkit::{Article, LoopbackServer, post};
+use infinidysk_testkit::{Article, LoopbackServer, mkv_with_cues, post};
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 use jiff::Timestamp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
+use tower::ServiceExt;
 
 const ARTICLE: usize = 16 << 10;
 
@@ -230,6 +235,11 @@ async fn build(
             "signing".to_owned(),
         ),
         ("INFINIDYSK__SAB__API_KEY".to_owned(), "sabkey".to_owned()),
+        // The play route fetches the NZBs from the loopback indexer.
+        (
+            "INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE".to_owned(),
+            "true".to_owned(),
+        ),
         (
             "INFINIDYSK__SEARCH__RESOLVERS_ENABLED".to_owned(),
             "false".to_owned(),
@@ -997,8 +1007,15 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
             direct: true,
         },
     );
-    let watch = failover.watch_session(Arc::clone(&session), item, Duration::from_secs(60));
-    // Nothing reads the handle and nothing reaps it. The watch keeps polling far past the
+    // One task per session does the stall watch and the head-only abandonment marking
+    // (#727); it sleeps on the session's events, so nothing here is a timer.
+    let watch = failover.watch(
+        Arc::clone(&session),
+        item,
+        Some(Duration::from_secs(60)),
+        Some((format!("http://{indexer}/a.nzb"), 1_000)),
+    );
+    // Nothing reads the handle and nothing reaps it. The watch keeps sleeping far past the
     // 2 s play budget it used to end at.
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(
@@ -1006,10 +1023,12 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
         "the watch ended with the play budget instead of with the session"
     );
 
+    // Closing the session is the event the watch ends on, well inside the old 250 ms poll
+    // plus slack.
     drop(handle);
-    tokio::time::timeout(Duration::from_secs(8), watch)
+    tokio::time::timeout(Duration::from_secs(1), watch)
         .await
-        .expect("the stall watch did not end with its session")
+        .expect("the watch did not end with its session")
         .unwrap();
 }
 
@@ -1031,4 +1050,242 @@ async fn next_swap(
     .await
     .ok()
     .flatten()
+}
+
+/// What a direct play of release A left behind after a stall swapped its stream to B, a
+/// different encode (#742).
+struct Swapped {
+    /// The providers stay up as long as the test runs.
+    _server: LoopbackServer,
+    app: Router,
+    uri: String,
+    etag_a: String,
+    etag_b: String,
+    /// Where A's reader stood when the swap happened.
+    position: usize,
+    data_b: Vec<u8>,
+    /// B's cluster that starts at or before the time of `position` in A.
+    resume_at: usize,
+}
+
+struct Reply {
+    code: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: Vec<u8>,
+}
+
+async fn get(app: &Router, uri: &str, headers: &[(&str, &str)]) -> Reply {
+    let mut req = Request::builder().method("GET").uri(uri);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let (code, headers) = (res.status(), res.headers().clone());
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    Reply {
+        code,
+        headers,
+        body,
+    }
+}
+
+fn etag(reply: &Reply) -> String {
+    reply
+        .headers
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Plays A through the play route (which pins the token to it), reads into its second
+/// cluster on a handle of the same stream, and lets a stall swap that stream to B: another
+/// length, other cluster boundaries. Returns once the token streams B.
+async fn swapped_stream(name: &str) -> Swapped {
+    // A: four clusters of 20 000 bytes at 0, 4, 8 and 12 s. B: six of 30 000 at 0, 3, 6, 9,
+    // 12 and 15 s.
+    let (data_a, _) = mkv_with_cues(&[
+        (0, 20_000),
+        (4_000, 20_000),
+        (8_000, 20_000),
+        (12_000, 20_000),
+    ]);
+    let (data_b, points_b) = mkv_with_cues(&[
+        (0, 30_000),
+        (3_000, 30_000),
+        (6_000, 30_000),
+        (9_000, 30_000),
+        (12_000, 30_000),
+        (15_000, 30_000),
+    ]);
+    let arts_a = post("a", "rel-a", &data_a, ARTICLE);
+    let arts_b = post("b", "rel-b", &data_b, ARTICLE);
+    let server = LoopbackServer::start(arts_a.iter().chain(&arts_b).cloned())
+        .await
+        .unwrap();
+    let indexer = nzb_server(&[
+        ("/a.nzb", nzb_xml_exact(&arts_a, data_a.len(), "a.mkv")),
+        ("/b.nzb", nzb_xml_exact(&arts_b, data_b.len(), "b.mkv")),
+    ])
+    .await;
+    let path = std::env::temp_dir().join(format!(
+        "infinidysk-failover-{name}-{}.sqlite",
+        ItemId::new()
+    ));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let (play, vfs, failover, _queue, _preflight) =
+        build(db.clone(), client(&server), format!("http://{indexer}")).await;
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate(
+                "Release A 2026 1080p",
+                &format!("http://{indexer}/a.nzb"),
+                i64::try_from(data_a.len()).unwrap(),
+            ),
+            candidate(
+                "Release B 2026 1080p",
+                &format!("http://{indexer}/b.nzb"),
+                i64::try_from(data_b.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt0000742",
+        Timestamp::now(),
+    );
+    let app = play::router(Arc::clone(&play));
+    let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+
+    // The first request pins the token to A.
+    let first = get(&app, &uri, &[("range", "bytes=0-0")]).await;
+    assert_eq!(first.code, StatusCode::PARTIAL_CONTENT);
+    let etag_a = etag(&first);
+
+    // A second stream of A, read into its second cluster, is the one the stall swaps.
+    let meta_a = FileMeta::Nzb(NzbFile {
+        segments: segments(&arts_a, data_a.len()),
+        proof: None,
+    });
+    let mut handle = vfs
+        .open_adhoc(
+            &Arc::new(meta_a),
+            "a.mkv",
+            Origin {
+                delivery: Delivery::Play,
+                client: "test".into(),
+                player: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let item = handle.session().unwrap().item;
+    failover.track(
+        item,
+        failover::DirectLink {
+            content_group_key: "movie:tt0000742".to_owned(),
+            file_name: infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p"),
+            nzb_url: format!("http://{indexer}/a.nzb"),
+            click_id: "click".to_owned(),
+            content_type: "movie".to_owned(),
+            requested_title: "<release-name>".to_owned(),
+            profile_token: "tok".to_owned(),
+            nzb_token: tokens[0].clone(),
+            direct: true,
+        },
+    );
+    let position = 2 * ARTICLE;
+    let mut read = vec![0; position];
+    handle.read_exact(&mut read).await.unwrap();
+    assert_eq!(read, data_a[..position]);
+
+    let mut swapped = vfs.failover_inbox(item);
+    failover.observe(item, &[1, 2, 3, 4], &[]);
+    assert!(
+        next_swap(&mut swapped, Duration::from_secs(15))
+            .await
+            .is_some(),
+        "the fallback release was not committed in time"
+    );
+    // B has another length: this response ends.
+    let mut rest = Vec::new();
+    assert!(handle.read_to_end(&mut rest).await.is_err());
+
+    // The swap moves the pin onto B once its seek indexes are built.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let etag_b = loop {
+        let probe = get(&app, &uri, &[("range", "bytes=0-0")]).await;
+        if etag(&probe) != etag_a {
+            break etag(&probe);
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the token was not moved to B"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    // The position is in A's second cluster (4 to 8 s), about 6.5 s: B's cluster at 6 s.
+    let resume_at = usize::try_from(points_b[2].1).unwrap();
+    Swapped {
+        _server: server,
+        app,
+        uri,
+        etag_a,
+        etag_b,
+        position,
+        data_b,
+        resume_at,
+    }
+}
+
+/// A player that reconnects after the swap ended its response, with the `ETag` of the
+/// release it read, continues at the same scene of B instead of the head (#742).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_after_a_swap_to_another_encode_continues_at_the_same_time() {
+    let s = swapped_stream("resume-etag").await;
+    let range = format!("bytes={}-", s.position);
+    let reply = get(
+        &s.app,
+        &s.uri,
+        &[("range", &range), ("if-range", &s.etag_a)],
+    )
+    .await;
+    assert_eq!(
+        reply.code,
+        StatusCode::PARTIAL_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(etag(&reply), s.etag_b);
+    let total = s.data_b.len();
+    assert_eq!(
+        reply.headers.get(header::CONTENT_RANGE).unwrap(),
+        &format!("bytes {}-{}/{total}", s.resume_at, total - 1)
+    );
+    assert_eq!(reply.body, s.data_b[s.resume_at..]);
+
+    // Without a range the client asked for the whole entity: B from its head, as before.
+    let whole = get(&s.app, &s.uri, &[("if-range", &s.etag_a)]).await;
+    assert_eq!(whole.code, StatusCode::OK);
+    assert_eq!(whole.body, s.data_b);
+}
+
+/// A reconnect without validator at the byte the ended response stopped is taken for its
+/// continuation once; the next request is a seek into B (#742).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_without_validator_at_the_stop_continues_once() {
+    let s = swapped_stream("resume-plain").await;
+    let range = format!("bytes={}-", s.position);
+    let reply = get(&s.app, &s.uri, &[("range", &range)]).await;
+    assert_eq!(reply.code, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(reply.body, s.data_b[s.resume_at..]);
+    let again = get(&s.app, &s.uri, &[("range", &range)]).await;
+    assert_eq!(again.body, s.data_b[s.position..]);
 }

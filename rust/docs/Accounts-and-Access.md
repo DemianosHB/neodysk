@@ -6,6 +6,9 @@ How to manage who can use neodysk — for families, shared servers or stricter s
 
 Every person gets their own account under **Settings → System → Access**:
 
+![Settings, Access: accounts, API keys and single sign-on](https://neodysk.stream/screenshots/settings-access.png)
+
+
 - **admin** — full access, including settings. The first account you create is admin; existing accounts become admins when upgrading.
 - **read-only** — can browse and stream, but gets "forbidden" on anything that changes data (and on API-key management).
 

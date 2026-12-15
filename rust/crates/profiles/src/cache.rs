@@ -88,7 +88,7 @@ impl ResolutionCache {
         self.db.read().expect("lock").clone()
     }
 
-    /// v1 `AddGroupAsync` (in-memory part): one random 16-hex-char token per candidate.
+    /// v1 `AddGroupAsync` (in-memory part): one random 32-hex-char token per candidate.
     pub fn add_group(
         &self,
         candidates: Vec<Candidate>,
@@ -243,13 +243,15 @@ impl ResolutionCache {
     }
 }
 
-/// v1 `GenerateToken`: 8 random bytes as lowercase hex (16 chars).
+/// A play token: all 16 bytes of a random `UUIDv4` as lowercase hex (32 chars, 128 bits). The play URL
+/// is the only authentication on its route, so the token is long enough to be unguessable. v1 used
+/// the first 8 bytes (16 chars); those entries still resolve until the cache drops them.
 fn generate_token() -> String {
     use std::fmt::Write as _;
     let bytes = uuid::Uuid::new_v4();
     let b = bytes.as_bytes();
-    let mut s = String::with_capacity(16);
-    for byte in &b[..8] {
+    let mut s = String::with_capacity(32);
+    for byte in b {
         write!(s, "{byte:02x}").expect("writing to a String is infallible");
     }
     s
@@ -296,7 +298,7 @@ mod tests {
         );
         assert_eq!(tokens.len(), 3);
         for t in &tokens {
-            assert_eq!(t.len(), 16);
+            assert_eq!(t.len(), 32);
             assert!(
                 t.chars()
                     .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
@@ -314,6 +316,28 @@ mod tests {
             assert_eq!(e.candidates.len(), 3);
         }
         assert!(cache.get("nope").is_none());
+    }
+
+    #[test]
+    fn a_token_from_before_the_widening_still_resolves() {
+        let cache = ResolutionCache::default();
+        let legacy = "0123456789abcdef";
+        cache.entries.write().expect("lock").insert(
+            legacy.to_owned(),
+            Entry {
+                candidates: Arc::new(vec![candidate("u1")]),
+                start_index: 0,
+                r#type: "movie".to_owned(),
+                profile_token: "tok".to_owned(),
+                id: "tt1".to_owned(),
+                created_at: now(),
+            },
+        );
+        assert_eq!(cache.get(legacy).map(|e| e.id), Some("tt1".to_owned()));
+        let fresh = cache.add_group(vec![candidate("u2")], "movie", "tok", "tt2", now());
+        assert_eq!(fresh[0].len(), 32);
+        assert!(cache.get(&fresh[0]).is_some());
+        assert!(cache.get(legacy).is_some(), "old and new tokens coexist");
     }
 
     #[test]

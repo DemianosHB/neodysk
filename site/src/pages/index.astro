@@ -55,6 +55,11 @@ const jsonLd = {
         </p>
       </aside>
 
+      <figure class="shot">
+        <img src="/screenshots/overview.png" alt="The neodysk Overview page: two files being read right now and a day of playback, imports and health checks" width="1440" height="900" loading="lazy" />
+        <figcaption>The Overview page, with made-up data.</figcaption>
+      </figure>
+
       <div class="flowwrap"><svg class="flow" viewBox="0 0 960 220" role="img" aria-label="Sonarr and Radarr request a file. neodysk makes it appear in a folder. Plex, Jellyfin or Emby read the folder. Data streams from the Usenet provider on demand.">
         <defs>
           <linearGradient id="fg" x1="0" x2="1"><stop offset="0" stop-color="#0194f7" /><stop offset="1" stop-color="#23a336" /></linearGradient>
@@ -99,6 +104,7 @@ const jsonLd = {
         <div class="card"><h3>Drop-in SABnzbd client</h3><p>Sonarr, Radarr, Lidarr and other Arr apps add it as a SABnzbd download client. No plugin is needed.</p></div>
         <div class="card"><h3>Files stay playable</h3><p>Health checks and PAR2 repair find and fix damaged files over time.</p></div>
         <div class="card"><h3>Playback first</h3><p>Throughput and prefetch have priority over memory usage, so a stream starts and keeps going.</p></div>
+        <div class="card"><h3>Stream without Arr apps</h3><p>Add the addon to a Stremio-based player, search, press play. No Sonarr, Radarr or media server needed. <a href="/docs/streaming-only/">Read the guide</a>.</p></div>
         <div class="card"><h3>Problems you can fix</h3><p>A failure shows one clear reason and a next step, and a read trace shows where playback stalled.</p></div>
       </div>
       <p style="margin-top:1.5rem"><a href="/how-it-works/">See how it works →</a></p>
@@ -143,8 +149,8 @@ const jsonLd = {
         neodysk is a fork of <a href="https://github.com/infinidysk/infinidysk">infinidysk</a>.
         The streaming core, the SABnzbd-compatible API and the Rust 2.x base come from the
         infinidysk team. Thank you for building it and for releasing it as open source.
-        This fork adds indexer search, search profiles, a Stremio-compatible addon and a
-        wanted list on top. See <a href="/neodysk-vs-infinidysk/">neodysk vs infinidysk</a> for
+        This fork adds indexer search, search profiles, a Stremio-compatible addon, a wanted
+        list, direct play, pinning to disk, subtitles and more on top. See <a href="/neodysk-vs-infinidysk/">neodysk vs infinidysk</a> for
         what differs, and visit the <a href="https://www.infinidysk.com/">infinidysk website</a>{" "}
         for the original project.
       </p>

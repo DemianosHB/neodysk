@@ -434,6 +434,7 @@ Pick the width by content, not by page type (Supabase).
 - Side nav: groups (Platform, Automation, System) with meta-label headings (`px-2 pb-1`) and 20px between groups; items `h-8 rounded-md px-2`, active `bg-accent text-accent-foreground font-medium`, inactive `text-muted-foreground hover:bg-accent/60 hover:text-foreground`. Below `md` it becomes a full-width `Select` with the same groups.
 - Each category renders a `Section`: header (`section-title` and description, `border-b pb-5 mb-6`), then its groups (`space-y-6`). A group is a `SettingsPanel`: an optional meta-label title, then a `bg-card` bordered panel with one field per row, rows split by 1px dividers and padded 16px. Short controls (inputs, selects, sliders) sit beside their label (`Field layout="row"`); long ones (lists, tag inputs, option cards, paths with previews) sit below it. Forms › Saving covers the save bar.
 - The parent stays compact (Supabase): the page header says "Settings" in one line; each category carries its own descriptive header.
+- Code layout: `ui/src/pages/settings/index.tsx` owns the draft, the save and discard logic, the restart banner and the leave-page guard, and shares them through `useSettingsForm()` (`form.tsx`). Each category is one component in its own file (`webdav.tsx`, `network.tsx`, …) that reads the draft and `patch()` from that hook; a new category adds its slug to `model.ts`, its component to the folder and one line to `index.tsx`. Keep every file in the folder under about 500 lines.
 
 ### Where actions go
 
@@ -525,9 +526,9 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 | Pagination | `Pagination` | `Pager` (`PAGE` = 50 rows); `pageWithin` moves to the last page when the current one empties |
 | Row selection | Data table row selection | `SelectionBar`, `PageCheckbox` (`ui/src/ui.tsx`), `Checkbox` per row; the page keeps the selected ids in a `Set` (Health › Needs action) |
 | Segmented control | `ToggleGroup` (segmented) | `ToggleGroup type="single"` |
-| Copy and reveal a value | Data Input | `SecretField` (`pages/settings.tsx`) |
+| Copy and reveal a value | Data Input | `SecretField` (`components/secret-field.tsx`) |
 | Repeated values | `SingleValueFieldArray`, `MultiSelect` | `TextList` (`ui.tsx`), `TagInput` (`components/ui/tag-input.tsx`) |
-| Navigation | `Sidebar`, `InnerSideMenu` | `Nav` (`layout.tsx`), `CategoryNav` (`pages/settings.tsx`) |
+| Navigation | `Sidebar`, `InnerSideMenu` | `Nav` (`layout.tsx`), `CategoryNav` (`pages/settings/nav.tsx`) |
 | Skip link | `SkipToContent` | The first child of the shell (`layout.tsx`) |
 | Browser title | Page titles | `useTitle`; `PageHeader` sets it from `title` or `tab` (`ui/src/ui.tsx`) |
 | Formatting | — | `bytes`, `ago`, `stamp`, `day`, `duration` (`ui/src/format.ts`) |

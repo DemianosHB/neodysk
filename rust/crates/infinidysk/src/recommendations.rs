@@ -217,6 +217,19 @@ pub fn analyze(settings: &Settings, probes: &Probes) -> Vec<Recommendation> {
     out
 }
 
+/// Whether the local-sign-in bypass reaches Docker bridge networks: no networks pinned, or a
+/// pinned range that overlaps `172.16.0.0/12`, where Docker puts the default bridge and the
+/// networks Compose creates (or that matches every address). A LAN inside that range gets the
+/// finding too: it cannot be told apart from a bridge by its address alone.
+fn covers_docker_bridge(pinned: &[String]) -> bool {
+    let pool = infinidysk_core::proxy::parse_proxy("172.16.0.0/12").expect("literal CIDR range");
+    pinned.is_empty()
+        || pinned
+            .iter()
+            .filter_map(|n| infinidysk_core::proxy::parse_proxy(n))
+            .any(|net| net.prefix_len() == 0 || net.contains(&pool) || pool.contains(&net))
+}
+
 /// The settings `changes` would alter, with their saved and new values. A list of objects
 /// with ids (the providers) is compared entry by entry.
 fn preview(current: &Value, changes: &Map<String, Value>) -> Vec<Change> {
@@ -420,6 +433,25 @@ fn security(settings: &Settings, out: &mut Vec<Recommendation>) {
                     Map::from_iter([("auth".to_owned(), json!({ "mode": AuthMode::Required }))]),
                 )
                 .param("recommended", json!(AuthMode::Required)),
+        );
+    }
+    if settings.auth.mode == AuthMode::Local && covers_docker_bridge(&settings.auth.local_networks)
+    {
+        // In Docker the peers come from the bridge network, so every sibling container is
+        // admin without signing in (#732). Pinned networks that still take in the default
+        // bridge do not fix that.
+        out.push(
+            Recommendation::new(
+                "security.auth_mode.local",
+                Severity::Warning,
+                Area::Security,
+            )
+            .section("access")
+            .apply(
+                Action::Set,
+                Map::from_iter([("auth".to_owned(), json!({ "mode": AuthMode::Required }))]),
+            )
+            .param("recommended", json!(AuthMode::Required)),
         );
     }
     if !settings.auth.local_login && !settings.auth.oidc.enabled() {
@@ -1027,6 +1059,39 @@ mod tests {
         }
         s.notifications.media_servers = vec![server("http://plex:32400", "t")];
         assert!(!ids(&analyze(&s, &Probes::default())).contains(&"media_servers.incomplete"));
+    }
+
+    #[test]
+    fn local_sign_in_bypass_is_flagged_until_its_networks_are_pinned() {
+        let mut s = complete();
+        assert!(!ids(&analyze(&s, &Probes::default())).contains(&"security.auth_mode.local"));
+        s.auth.mode = AuthMode::Local;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "security.auth_mode.local");
+        assert_eq!(rec.severity, Severity::Warning);
+        assert_eq!(rec.area, Area::Security);
+        assert_eq!(rec.section, Some("access"));
+        assert_eq!(
+            rec.changes,
+            Map::from_iter([("auth".to_owned(), json!({ "mode": "required" }))])
+        );
+        // Pinning a range that still takes in the Docker bridge keeps the finding.
+        for covering in [
+            "172.16.0.0/12",
+            "0.0.0.0/0",
+            "::/0",
+            "172.17.0.1",
+            "172.18.0.0/16",
+            "172.16.0.0/13",
+        ] {
+            s.auth.local_networks = vec![covering.into()];
+            assert!(
+                ids(&analyze(&s, &Probes::default())).contains(&"security.auth_mode.local"),
+                "{covering}"
+            );
+        }
+        s.auth.local_networks = vec!["192.168.1.0/24".into(), "::1".into()];
+        assert!(!ids(&analyze(&s, &Probes::default())).contains(&"security.auth_mode.local"));
     }
 
     #[test]

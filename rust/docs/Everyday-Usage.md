@@ -30,6 +30,9 @@ To keep a whole category (music, audiobooks) on disk, use **Pin everything insid
 
 ## Keep an eye on the library
 
+![The Overview page: what is being read right now and a day of activity](https://neodysk.stream/screenshots/overview.png)
+
+
 - **Health page:** the **Needs action** list of files automatic repair gave up on — with its count, a pager over all of them, why each needs action, and live updates as files change; re-check, replace or remove them one by one or in bulk — plus files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything.
 - **Watchtower:** upgrades it found and grabbed for you; the **Watchdog** log lists recent play attempts. See [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight).
 - **System page:** version, mount, disk cache (including the pinned size), support pack (for bug reports), backups, maintenance.

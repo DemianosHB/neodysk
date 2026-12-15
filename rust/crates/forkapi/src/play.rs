@@ -48,7 +48,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::SeekFrom;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -84,6 +84,7 @@ use infinidysk_vfs::{Delivery, Origin, Vfs};
 use crate::failover::DirectLink;
 use crate::play_cache::{Coalescer, Inspections, NzbStore, Pins, StoredNzb};
 use crate::search::{self, Search};
+use crate::timeline;
 use crate::watchtower::Watchtower;
 use crate::{ForkContext, NzbFetchRequest, PlayView, VerdictDto as Verdict};
 
@@ -1020,7 +1021,7 @@ async fn play_sidecar(
     name: &str,
     req: &DirectReq<'_>,
 ) -> Response {
-    state.search.sync_settings().await;
+    // `play()` already synced the settings for this request (#729).
     if state.search.service.get_profile(token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2428,6 +2429,17 @@ async fn run_batch(
     BatchOutcome::AllFailed
 }
 
+/// Where the last-resort candidates (a verify that timed out but fetched its NZB) start in
+/// the `ready` order: the upper half of the `i32` range, which no real rank reaches, so a
+/// fallback never outranks an available candidate however large the pool grows (#729).
+const FALLBACK_RANK_BASE: i32 = i32::MAX / 2;
+
+/// The `ready` key of a fallback candidate: after every real rank, in rank order among
+/// fallbacks.
+fn fallback_rank(rank: i32) -> i32 {
+    FALLBACK_RANK_BASE.saturating_add(rank.max(0))
+}
+
 /// Folds one settled pre-verify into `ready` or records a Dead outcome (v1 `RunBatchAsync`).
 #[expect(clippy::too_many_arguments, reason = "v1 RunBatchAsync bookkeeping")]
 fn absorb(
@@ -2486,7 +2498,7 @@ fn absorb(
         Verdict::Timeout => {
             // Don't poison on timeout; try it as a last resort only when the NZB was fetched.
             if res.nzb_bytes.is_some() {
-                ready.insert(rank + 10_000, res);
+                ready.insert(fallback_rank(rank), res);
             } else {
                 // The indexer did not deliver the NZB, or the batch was cancelled: the
                 // candidate stays unmarked, in the failed cache and in Warden (#658).
@@ -3113,6 +3125,103 @@ pub(crate) struct Resolved {
     measure_key: Option<String>,
     /// The release's title, for the play history of the session that streams it (#633).
     title: String,
+    /// How to continue a player of the release this one replaced mid-stream (#742).
+    resume: Option<Arc<Resume>>,
+}
+
+/// How long after a swap a reconnect without validator may still be taken for the
+/// continuation of the response the swap ended (#742).
+const RESUME_WINDOW: Duration = Duration::from_secs(120);
+/// How far behind the reader's position a player may resume: what it buffered and had
+/// not played when the response ended.
+const RESUME_BEHIND: u64 = 256_000_000;
+/// How long building the two seek indexes of a swap may take before the swap goes without
+/// a mapping.
+const RESUME_BUDGET: Duration = Duration::from_secs(10);
+
+/// What a failover swap knows about the releases a token streamed before the current one,
+/// so a player that reconnects with their offsets continues at the same time (#742).
+pub(crate) struct Resume {
+    /// The seek index of the release the token serves now.
+    to: Arc<timeline::SeekIndex>,
+    from: Vec<Arc<Predecessor>>,
+}
+
+/// A release the token streamed before.
+struct Predecessor {
+    etag: Option<HeaderValue>,
+    index: Arc<timeline::SeekIndex>,
+    /// Where the reader stood when the swap ended its response; only the last swap has one.
+    anchor: Option<u64>,
+    until: Instant,
+    /// A reconnect without validator is taken for the continuation once.
+    taken: AtomicBool,
+}
+
+impl Resume {
+    /// The start offset in the current release for a request that continues a predecessor:
+    /// one whose `If-Range` names its `ETag`, or, once, a reconnect without validator at
+    /// the byte its response ended at.
+    fn start_for(&self, headers: &HeaderMap) -> Option<u64> {
+        let validator = headers
+            .get(header::IF_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim);
+        for predecessor in self.from.iter().rev() {
+            let start = |from: &timeline::SeekIndex| {
+                // Only an open-ended `bytes=N-` is a resume; the end of a bounded or suffix
+                // range belongs to the old entity.
+                let open_ended = headers
+                    .get(header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.trim_end().ends_with('-') && !v.contains(','));
+                let (start, _) = infinidysk_webdav::range(headers, from.size())
+                    .ok()
+                    .flatten()
+                    .filter(|_| open_ended)?;
+                Some(start)
+            };
+            let named = validator.is_some_and(|v| {
+                predecessor.etag.as_ref().is_some_and(|etag| {
+                    etag.as_bytes() == v.as_bytes()
+                        || etag
+                            .to_str()
+                            .ok()
+                            .and_then(|e| e.strip_prefix('"')?.strip_suffix('"'))
+                            .is_some_and(|e| e == v)
+                })
+            });
+            let offset = if named {
+                start(&predecessor.index)
+            } else if validator.is_none()
+                && let Some(anchor) = predecessor.anchor
+                && Instant::now() < predecessor.until
+                && !predecessor.taken.load(Ordering::Relaxed)
+            {
+                start(&predecessor.index).filter(|&start| {
+                    start <= anchor
+                        && anchor - start <= RESUME_BEHIND
+                        && !predecessor.taken.swap(true, Ordering::Relaxed)
+                })
+            } else {
+                None
+            };
+            if let Some(offset) = offset
+                && let Some(mapped) = self.to.map_from(&predecessor.index, offset)
+            {
+                return Some(mapped);
+            }
+        }
+        None
+    }
+}
+
+/// The seek indexes a swap onto another encode needs to map a position (#742).
+pub(crate) struct ResumePlan {
+    old: Arc<timeline::SeekIndex>,
+    new: Arc<timeline::SeekIndex>,
+    old_etag: Option<HeaderValue>,
+    carried: Vec<Arc<Predecessor>>,
 }
 
 impl Resolved {
@@ -3329,6 +3438,7 @@ async fn resolve_stream(
         link,
         measure_key,
         title: pv.candidate.title.clone(),
+        resume: None,
     })
 }
 
@@ -3374,7 +3484,21 @@ async fn serve_resolved(
     // A validator that no longer matches means the client asked for a resume of bytes
     // this response does not continue: the Range is ignored and the whole file served
     // (RFC 9110 §13.1.5) instead of handing it a slice of another entity.
-    let requested = if if_range_holds(req.headers, etag.as_ref(), modified.as_ref()) {
+    //
+    // A player of the release a failover swap replaced continues at the same time here
+    // instead (#742).
+    let resumed = resolved
+        .resume
+        .as_ref()
+        .and_then(|resume| resume.start_for(req.headers));
+    let requested = if let Some(start) = resumed {
+        debug!(
+            url = %redact::credentials(nzb_url),
+            start,
+            "play direct stream: a reconnect of the release a failover replaced continues at the same time"
+        );
+        Ok(Some((start, size)))
+    } else if if_range_holds(req.headers, etag.as_ref(), modified.as_ref()) {
         infinidysk_webdav::range(req.headers, size)
     } else {
         Ok(None)
@@ -3458,16 +3582,17 @@ async fn serve_resolved(
     {
         let item = session.item;
         failover.track(item, link.clone());
-        if settings.play.abandon_marking_enabled && settings.play.watchdog_enabled {
-            failover.watch_abandonment(Arc::clone(session), nzb_url.clone(), remaining);
-        }
-        if settings.stall_failover_enabled && settings.play.watchdog_enabled {
-            let window = Duration::from_secs(u64::from(settings.stall_failover_window_seconds));
-            // Armed per session (not per item id) and bounded by the play budget: a
-            // mid-stream swap re-arms the watch on the release the session serves now
-            // (#382), and the watch ends with the budget even when the idle reaper is
-            // off and the session stays open (#305, #383).
-            failover.watch_session(Arc::clone(session), item, window);
+        let watched = settings.play.watchdog_enabled;
+        let abandon = (watched && settings.play.abandon_marking_enabled)
+            .then(|| (nzb_url.clone(), remaining));
+        // Armed per session (not per item id) and ended by the session, not by the play
+        // budget: a mid-stream swap re-arms the watch on the release the session serves
+        // now (#382), and the watch lives on when the idle reaper is off and the session
+        // stays open (#305, #383).
+        let stall = (watched && settings.stall_failover_enabled)
+            .then(|| Duration::from_secs(u64::from(settings.stall_failover_window_seconds)));
+        if abandon.is_some() || stall.is_some() {
+            failover.watch(Arc::clone(session), item, stall, abandon);
         }
     }
     // Early returns below serve no body, so no idle guard wraps the session: close it
@@ -3580,10 +3705,76 @@ async fn serve_pinned(
     }
 }
 
+/// Builds what mapping a player's position onto `next` needs, before the swap runs: the
+/// seek index of `next` and of the release the token streams now. `None` when the swap
+/// keeps the stream byte-continuous (same length), when `next` cannot be resumed
+/// mid-file, when either file has no index or when it takes longer than the budget. The
+/// swap itself never waits on more than the budget and never fails on this (#742).
+pub(crate) async fn plan_resume(
+    state: &Play,
+    old: &DirectLink,
+    next: &Resolved,
+) -> Option<ResumePlan> {
+    let pinned = state.pins.get(&old.profile_token, &old.nzb_token)?;
+    if pinned.size == next.size {
+        return None;
+    }
+    let build = async {
+        let new = index_of(&state.vfs, &next.meta).await?;
+        let (old_index, carried) = match &pinned.resume {
+            Some(resume) => (Arc::clone(&resume.to), resume.from.clone()),
+            None => (index_of(&state.vfs, &pinned.meta).await?, Vec::new()),
+        };
+        Some(ResumePlan {
+            old: old_index,
+            new,
+            old_etag: pinned.etag.clone(),
+            carried,
+        })
+    };
+    let plan = tokio::time::timeout(RESUME_BUDGET, build)
+        .await
+        .ok()
+        .flatten();
+    if plan.is_none() {
+        debug!(
+            url = %redact::credentials(&next.nzb_url),
+            "failover swap: no seek index to map the position onto the new release"
+        );
+    }
+    plan
+}
+
+async fn index_of(vfs: &Vfs, meta: &Arc<FileMeta>) -> Option<Arc<timeline::SeekIndex>> {
+    let mut reader = vfs.open_meta(meta).ok()?;
+    let index = timeline::build(&mut reader, meta.size()).await.ok()??;
+    Some(Arc::new(index))
+}
+
 /// Moves the pin of a play token onto the release a mid-stream failover swapped its stream
 /// to, so the next seek serves what the player is reading now (#656, #660). A token that is
-/// not pinned stays unpinned.
-pub(crate) fn follow_swap(state: &Play, link: &DirectLink, resolved: Resolved) {
+/// not pinned stays unpinned. With a `plan`, a player that reconnects with an offset of the
+/// release it read before continues at the same time in this one (#742); `position` is the
+/// byte its reader stood at.
+pub(crate) fn follow_swap(
+    state: &Play,
+    link: &DirectLink,
+    mut resolved: Resolved,
+    plan: Option<ResumePlan>,
+    position: Option<u64>,
+) {
+    resolved.resume = plan.map(|plan| {
+        let mut from = plan.carried;
+        // Only the newest predecessor knows where the reader stood.
+        from.push(Arc::new(Predecessor {
+            etag: plan.old_etag,
+            index: plan.old,
+            anchor: position,
+            until: Instant::now() + RESUME_WINDOW,
+            taken: AtomicBool::new(false),
+        }));
+        Arc::new(Resume { to: plan.new, from })
+    });
     state
         .pins
         .replace(&link.profile_token, &link.nzb_token, resolved);
@@ -4100,11 +4291,37 @@ async fn fallback_candidates(
     };
     // An abandonment mark only excludes a candidate while an unmarked one is left (#646).
     let unmarked_left = fallback_queue.iter().any(|c| usable(c) && !abandoned(c));
-    fallback_queue
+    let usable_queue: Vec<Candidate> = fallback_queue
         .into_iter()
         .filter(|c| usable(c) && !(unmarked_left && abandoned(c)))
-        .collect()
+        .collect();
+    let current_size = entry
+        .candidates
+        .iter()
+        .find(|c| c.nzb_url == current_nzb_url)
+        .map_or(0, |c| c.size);
+    prefer_byte_compatible(usable_queue, current_size)
 }
+
+/// A candidate of the same size as the release a stream reads now (within
+/// [`SAME_SIZE_PERMILLE`]) can take the open reader over byte for byte: the swap keeps the
+/// response and the reader's offset, and the player plays on at the same scene. Any other
+/// encode ends the response, and the player returns to a new one. So the compatible
+/// candidates go first, each group in its own order; nothing is dropped (#742).
+fn prefer_byte_compatible(queue: Vec<Candidate>, current_size: i64) -> Vec<Candidate> {
+    if current_size <= 0 {
+        return queue;
+    }
+    let tolerance = current_size / 1000 * SAME_SIZE_PERMILLE;
+    let (same, other): (Vec<_>, Vec<_>) = queue
+        .into_iter()
+        .partition(|c| c.size > 0 && (c.size - current_size).abs() <= tolerance);
+    same.into_iter().chain(other).collect()
+}
+
+/// How far the size of an indexer's report may differ from the running release's for the
+/// two to count as one file, in permille.
+const SAME_SIZE_PERMILLE: i64 = 5;
 
 /// Commits the first not-yet-tried, not negative-marked fallback candidate of `entry`
 /// after `current_nzb_url` and returns its job, best video item and the candidate itself
@@ -4644,6 +4861,19 @@ fn is_video_file(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fallback_ranks_sort_after_every_real_rank() {
+        use super::{FALLBACK_RANK_BASE, fallback_rank};
+        // A pool far past the old fixed offset of 10_000 still keeps the order.
+        assert!(fallback_rank(0) > 1_000_000);
+        assert!(fallback_rank(0) >= FALLBACK_RANK_BASE);
+        assert!(
+            fallback_rank(3) < fallback_rank(4),
+            "rank order among fallbacks"
+        );
+        assert_eq!(fallback_rank(i32::MAX), i32::MAX, "saturates, never wraps");
+    }
+
     use super::*;
     use infinidysk_core::{ByteRange, FilePart, ItemId, MultipartFile};
     use infinidysk_profiles::cache::Candidate;
@@ -5015,6 +5245,115 @@ mod tests {
         let q = build_fallback_queue(&e, None, false, &[], QualitySortMode::Off);
         let urls: Vec<&str> = q.iter().map(|c| c.nzb_url.as_str()).collect();
         assert_eq!(urls, ["u1", "u2", "u4", "u3"]);
+    }
+
+    fn resume(anchor: Option<u64>, until: Instant) -> Resume {
+        let old = timeline::SeekIndex::new(
+            vec![(0, 1000), (10_000, 500_000_000), (20_000, 1_000_000_000)],
+            1_500_000_000,
+            false,
+        )
+        .unwrap();
+        let new = timeline::SeekIndex::new(
+            vec![(0, 100), (5_000, 2_000), (15_000, 9_000)],
+            20_000,
+            true,
+        )
+        .unwrap();
+        Resume {
+            to: Arc::new(new),
+            from: vec![Arc::new(Predecessor {
+                etag: Some(HeaderValue::from_static("\"old\"")),
+                index: Arc::new(old),
+                anchor,
+                until,
+                taken: AtomicBool::new(false),
+            })],
+        }
+    }
+
+    fn request(range: Option<&str>, if_range: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(range) = range {
+            headers.insert(header::RANGE, HeaderValue::from_str(range).unwrap());
+        }
+        if let Some(if_range) = if_range {
+            headers.insert(header::IF_RANGE, HeaderValue::from_str(if_range).unwrap());
+        }
+        headers
+    }
+
+    #[test]
+    fn a_reconnect_with_the_old_etag_continues_at_the_same_time() {
+        let resume = resume(None, Instant::now());
+        // 500 MB into the old file is ten seconds: the keyframe at five seconds is the
+        // last one before it in the new file.
+        let headers = request(Some("bytes=500000000-"), Some("\"old\""));
+        assert_eq!(resume.start_for(&headers), Some(2_000));
+        // As often as the player asks, and with the tag unquoted: 750 MB is 15 s.
+        let headers = request(Some("bytes=750000000-"), Some("old"));
+        assert_eq!(resume.start_for(&headers), Some(9_000));
+        // A tag the swap does not know, no range and a bounded range map nothing.
+        assert_eq!(
+            resume.start_for(&request(Some("bytes=5-"), Some("\"x\""))),
+            None
+        );
+        assert_eq!(resume.start_for(&request(None, Some("\"old\""))), None);
+        assert_eq!(
+            resume.start_for(&request(Some("bytes=0-99"), Some("\"old\""))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_reconnect_without_validator_is_taken_for_the_continuation_once() {
+        let window = Instant::now() + Duration::from_secs(60);
+        let resume = resume(Some(600_000_000), window);
+        let headers = request(Some("bytes=500000000-"), None);
+        assert_eq!(resume.start_for(&headers), Some(2_000));
+        // A second request is a seek into the new file, whatever its offset.
+        assert_eq!(resume.start_for(&headers), None);
+    }
+
+    #[test]
+    fn a_request_far_from_where_the_reader_stood_is_a_seek_into_the_new_file() {
+        let window = Instant::now() + Duration::from_secs(60);
+        let resume = resume(Some(900_000_000), window);
+        // Ahead of the reader, or more than what a player buffers behind it.
+        assert_eq!(
+            resume.start_for(&request(Some("bytes=950000000-"), None)),
+            None
+        );
+        assert_eq!(resume.start_for(&request(Some("bytes=1000-"), None)), None);
+        assert_eq!(resume.start_for(&request(Some("bytes=-5000"), None)), None);
+        // Past the window, the same request maps nothing.
+        let late = self::resume(Some(900_000_000), Instant::now());
+        assert_eq!(
+            late.start_for(&request(Some("bytes=800000000-"), None)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_swap_prefers_candidates_the_open_reader_can_take_over_byte_for_byte() {
+        let queue = vec![
+            candidate("small", 800_000_000, "u1"),
+            candidate("same", 6_200_000_000, "u2"),
+            candidate("big", 9_000_000_000, "u3"),
+            candidate("nearly", 6_201_000_000, "u4"),
+            candidate("unknown", 0, "u5"),
+        ];
+        let urls = |q: Vec<Candidate>| q.into_iter().map(|c| c.nzb_url).collect::<Vec<_>>();
+        // Compatible ones first; the rest keeps its order and nothing is dropped.
+        assert_eq!(
+            urls(prefer_byte_compatible(queue.clone(), 6_200_000_000)),
+            ["u2", "u4", "u1", "u3", "u5"]
+        );
+        // Nothing is known about the running release: the order stands.
+        assert_eq!(
+            urls(prefer_byte_compatible(queue, 0)),
+            ["u1", "u2", "u3", "u4", "u5"]
+        );
     }
 
     #[test]

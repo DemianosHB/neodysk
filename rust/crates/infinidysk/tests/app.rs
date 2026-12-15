@@ -4030,3 +4030,125 @@ async fn the_monitoring_payload_is_versioned_authenticated_and_has_the_documente
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// A feed server for the feed routes: an RSS feed of one release whose guid holds slashes,
+/// and the NZB it links to.
+async fn serve_feed() -> SocketAddr {
+    use axum::routing::get;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let rss = move || async move {
+        format!(
+            "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel><title>t</title>\
+             <item><title>Feed.Release.2160p</title><guid>urn:feed/item/1</guid>\
+             <link>http://{addr}/getnzb/1.nzb</link></item>\
+             <item><title>Feed.Release.720p</title><guid>urn:feed/item/2</guid>\
+             <link>http://{addr}/getnzb/2.nzb</link></item></channel></rss>"
+        )
+    };
+    let app = axum::Router::new()
+        .route("/rss", get(rss))
+        .route("/getnzb/1.nzb", get(|| async { NZB }));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    addr
+}
+
+#[tokio::test]
+async fn feed_routes_list_matches_and_enqueue_through_the_import_path() {
+    let feed = serve_feed().await;
+    let (addr, cancel, server, _) = start().await;
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].take();
+    settings["network"]["fetch_allow_private"] = true.into();
+    settings["feeds"] = json!([{
+        "category": "tv", "url": format!("http://{feed}/rss"),
+        "poll_interval_minutes": 5, "include_regex": "Feed.Release", "exclude_regex": "",
+    }]);
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    assert_eq!(status(addr, &put).await, "HTTP/1.1 200 OK");
+
+    // Saving the settings wakes the poller; the first list shows once the poll finished.
+    let mut items = Value::Null;
+    for _ in 0..50 {
+        let (code, body) = send(
+            addr,
+            &admin_request("GET", "/api/v1/feeds/matches?category=tv", ""),
+        )
+        .await;
+        assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+        items = serde_json::from_str::<Value>(&body).unwrap()["items"].clone();
+        if !items.as_array().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(items.as_array().unwrap().len(), 2, "{items}");
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["guid"] == "urn:feed/item/1")
+    );
+
+    // The settings document never carries the feed URL (it can hold an API key), and saving
+    // it back unchanged keeps the stored one.
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    assert!(!body.contains("/rss"), "the feed URL is masked: {body}");
+    let mut view = serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(view["settings"]["feeds"][0]["url"], "********");
+    assert_ne!(view["settings"]["feeds"][0]["id"], "");
+    let again = view["settings"].take();
+    let put = admin_request("PUT", "/api/v1/settings", &again.to_string());
+    assert_eq!(status(addr, &put).await, "HTTP/1.1 200 OK");
+
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds", "")).await;
+    let view = serde_json::from_str::<Value>(&body).unwrap();
+    assert_eq!(view["feeds"][0]["include_regex"], "Feed.Release");
+    assert_eq!(view["feeds"][0]["error"], Value::Null);
+    assert!(!body.contains("/rss"), "the feed URL is not shown: {body}");
+
+    // Enqueueing goes through the queue and takes the release off the list.
+    // The category may be spelled differently from the configured one.
+    let enqueue = "/api/v1/feeds/urn%3Afeed%2Fitem%2F1/enqueue?category=TV";
+    let (code, body) = send(addr, &admin_request("POST", enqueue, "")).await;
+    assert_eq!(code, "HTTP/1.1 201 Created", "{body}");
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/queue", "")).await;
+    assert!(body.contains("Feed.Release.2160p"), "{body}");
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds/matches", "")).await;
+    let rest = serde_json::from_str::<Value>(&body).unwrap()["items"].clone();
+    assert_eq!(rest.as_array().unwrap().len(), 1, "{rest}");
+    assert_eq!(rest[0]["guid"], "urn:feed/item/2");
+    // An NZB that cannot be fetched is an error and the release stays listed.
+    let broken = "/api/v1/feeds/urn%3Afeed%2Fitem%2F2/enqueue?category=tv";
+    assert_eq!(
+        status(addr, &admin_request("POST", broken, "")).await,
+        "HTTP/1.1 500 Internal Server Error"
+    );
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds/matches", "")).await;
+    let rest = serde_json::from_str::<Value>(&body).unwrap()["items"].clone();
+    assert_eq!(rest.as_array().unwrap().len(), 1, "{rest}");
+    // ... and no failed job piles up in the history from retrying it.
+    for _ in 0..2 {
+        status(addr, &admin_request("POST", broken, "")).await;
+    }
+    let (_, history) = send(addr, &admin_request("GET", "/api/v1/history", "")).await;
+    assert!(!history.contains("Feed.Release.720p"), "{history}");
+    // Twice is refused, and an item the list never showed is unknown.
+    assert_eq!(
+        status(addr, &admin_request("POST", enqueue, "")).await,
+        "HTTP/1.1 409 Conflict"
+    );
+    let unknown = "/api/v1/feeds/nope/enqueue?category=tv";
+    assert_eq!(
+        status(addr, &admin_request("POST", unknown, "")).await,
+        "HTTP/1.1 404 Not Found"
+    );
+
+    // The routes need the admin key.
+    let anonymous = "GET /api/v1/feeds HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(status(addr, anonymous).await, "HTTP/1.1 401 Unauthorized");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}

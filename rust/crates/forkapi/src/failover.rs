@@ -31,7 +31,8 @@ use crate::play::{self, Play};
 /// segment is repair territory, not a failover.
 const FAULT_MIN_SEGMENTS: usize = 2;
 
-/// Poll interval of the per-session stall watch ([`Failover::watch_session`]).
+/// How soon a session whose read stays stalled past the window is looked at again
+/// ([`Failover::watch`]).
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A direct-play session that served fewer bytes than this and ended without a seek read
@@ -215,63 +216,77 @@ impl Failover {
         current
     }
 
-    /// Arms the stall watch of one direct-play session: while the session's read waits
-    /// longer than `window`, stall the release the stream currently serves
-    /// (`grab.stall-failover-*`). Watched per session, not per item id, so a mid-stream
-    /// swap re-arms the watch on the swapped-to release and a second stall fails over
-    /// again (#382). The watch ends with the session, which is the response body's
-    /// lifetime: a stream that plays for an hour is watched for an hour (#526).
+    /// Watches one direct-play session until it ends, as one task that sleeps on the
+    /// session's events ([`Session::changed`]) instead of polling it (#727).
+    ///
+    /// With `stall_window` it runs the stall watch (`grab.stall-failover-*`): while the
+    /// session's read waits longer than the window, it stalls the release the stream
+    /// currently serves. Watched per session, not per item id, so a mid-stream swap
+    /// re-arms the watch on the swapped-to release and a second stall fails over again
+    /// (#382). The watch ends with the session, which is the response body's lifetime: a
+    /// stream that plays for an hour is watched for an hour (#526).
     ///
     /// It used to end with the play budget token too, to keep a session nobody reads from
     /// leaking a task (#305, #383). That bound is `play.total_budget_seconds`, 30 s by
     /// default, so it disarmed the watch for all but the first half minute of playback.
     /// A body nobody polls is the idle guard's job (`webdav.idle_timeout_seconds`, which
-    /// logs when it fires); with reaping off, the open session is the leak, and this loop
-    /// costs one atomic read per poll.
-    pub fn watch_session(
+    /// logs when it fires); with reaping off, the open session is the leak, and a task
+    /// that sleeps until the session changes costs nothing while it idles.
+    ///
+    /// With `abandon` (the release URL and the number of bytes the request asked for) it
+    /// records what the session says about the release it streamed (#646): a player that
+    /// reads only the head and gives up, [`ABANDON_SESSIONS`] times in a row, marks the
+    /// release so the next click serves the next candidate. A session that made progress
+    /// clears the count.
+    pub fn watch(
         self: &Arc<Self>,
         session: Arc<Session>,
         stream: ItemId,
-        window: Duration,
-    ) -> tokio::task::JoinHandle<()> {
-        let this = Arc::clone(self);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(POLL_INTERVAL).await;
-                if session.closed_at().is_some() {
-                    return;
-                }
-                if session.waiting().is_some_and(|w| w >= window) {
-                    this.stall(stream);
-                }
-            }
-        })
-    }
-
-    /// Watches one direct-play session until it ends and records what it says about the
-    /// release it streamed (#646): a player that reads only the head and gives up,
-    /// [`ABANDON_SESSIONS`] times in a row, marks the release so the next click serves the
-    /// next candidate. A session that made progress clears the count. `expected` is the
-    /// number of bytes the request asked for.
-    pub fn watch_abandonment(
-        self: &Arc<Self>,
-        session: Arc<Session>,
-        nzb_url: String,
-        expected: u64,
+        stall_window: Option<Duration>,
+        abandon: Option<(String, u64)>,
     ) -> tokio::task::JoinHandle<()> {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             let ctx = &this.play.ctx;
+            let mut abandon = abandon;
+            if abandon.is_some() {
+                session.notify_when_served(ABANDON_HEAD_BYTES);
+            }
             while session.closed_at().is_none() {
                 // Progress counts the moment it happens, not when the session ends: a
                 // tail read that seeks may stay open while a later head-only request of
                 // the same release ends.
-                if session.seeks() > 0 || session.served() >= ABANDON_HEAD_BYTES {
-                    ctx.preflight_clear_abandoned(&nzb_url);
-                    return;
+                if let Some((url, _)) = &abandon
+                    && (session.seeks() > 0 || session.served() >= ABANDON_HEAD_BYTES)
+                {
+                    ctx.preflight_clear_abandoned(url);
+                    abandon = None;
                 }
-                tokio::time::sleep(POLL_INTERVAL).await;
+                // How long until the stall window can run out: the wait is re-read on
+                // every event, and a read that ends its wait is an event. A read that
+                // stays stalled is looked at again, because the swap it started may have
+                // re-armed `engaged` on a release that stalls too.
+                let timer = match (stall_window, session.waiting()) {
+                    (Some(window), Some(waited)) if waited >= window => {
+                        this.stall(stream);
+                        Some(POLL_INTERVAL)
+                    }
+                    (Some(window), Some(waited)) => Some(window.saturating_sub(waited)),
+                    _ => None,
+                };
+                match timer {
+                    Some(left) => {
+                        tokio::select! {
+                            () = session.changed() => {}
+                            () = tokio::time::sleep(left) => {}
+                        }
+                    }
+                    None => session.changed().await,
+                }
             }
+            let Some((nzb_url, expected)) = abandon else {
+                return;
+            };
             match classify_abandon(
                 session.served(),
                 session.seeks(),
@@ -512,6 +527,15 @@ impl Failover {
             }
             drop(items);
         }
+        // A swap onto another encode ends the open response: the player reconnects with a
+        // byte offset of the old file. The seek indexes that map it to the same time in the
+        // new file are built before the swap, so the pin knows them when the player
+        // returns; without them the swap goes on as before (#742).
+        let plan = match (&direct_link, &resolved) {
+            (Some(direct), Some(resolved)) => play::plan_resume(&self.play, direct, resolved).await,
+            _ => None,
+        };
+        let position = self.vfs.read_position(root);
         // The open reader subscribed the root's inbox when the stream was opened; every
         // swap of the chain delivers there.
         if self.vfs.failover_to(root, next_id) {
@@ -519,7 +543,7 @@ impl Failover {
             // seek serves what the player reads (#656).
             if let (Some(direct), Some(resolved)) = (&direct_link, resolved) {
                 let swapped_link = resolved.link().cloned().unwrap_or_else(|| direct.clone());
-                play::follow_swap(&self.play, &swapped_link, resolved);
+                play::follow_swap(&self.play, &swapped_link, resolved, plan, position);
             }
             // The swap served this click from another release: the watchdog trail of the
             // click that opened the stream keeps that attempt (#388).

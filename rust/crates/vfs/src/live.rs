@@ -5,6 +5,7 @@ use std::future::Future;
 use std::io::{self, SeekFrom};
 use std::pin::Pin;
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 
@@ -36,6 +37,44 @@ pub(crate) struct Swap {
 pub(crate) struct FailoverInbox {
     pub rx: watch::Receiver<Option<ItemId>>,
     pub reload: ReloadItem,
+    /// Where the reader stands; shared with [`crate::Vfs::read_position`] (#742).
+    pub position: Arc<AtomicU64>,
+}
+
+/// What a reader holds of its failover registration: the inbox and the shared read position.
+#[derive(Clone)]
+pub struct FailoverTap {
+    pub(crate) rx: watch::Receiver<Option<ItemId>>,
+    pub(crate) position: Arc<AtomicU64>,
+}
+
+impl std::ops::Deref for FailoverTap {
+    type Target = watch::Receiver<Option<ItemId>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rx
+    }
+}
+
+impl std::ops::DerefMut for FailoverTap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.rx
+    }
+}
+
+/// The registry side of a [`FailoverTap`]: the sender swap targets go through.
+pub(crate) struct FailoverSlot {
+    pub tx: watch::Sender<Option<ItemId>>,
+    pub position: Arc<AtomicU64>,
+}
+
+impl FailoverSlot {
+    pub(crate) fn new() -> Self {
+        Self {
+            tx: watch::channel(None).0,
+            position: Arc::new(AtomicU64::new(0)),
+        }
+    }
 }
 
 /// A release a direct-play failover swaps an open adhoc stream to: its metadata is held in
@@ -76,7 +115,7 @@ pub(crate) struct Opened {
     pub geometry: Option<(Arc<GeometryCache>, String)>,
     pub watch: Option<Arc<Watch>>,
     pub fences: crate::fence::Fences,
-    pub failover: Option<watch::Receiver<Option<ItemId>>>,
+    pub failover: Option<FailoverTap>,
     /// The in-memory swap targets a failover may name instead of a database item; only
     /// adhoc opens set it (#660).
     pub swaps: Option<AdhocSwaps>,
@@ -252,7 +291,8 @@ impl Opened {
                 })
             })
         };
-        let failover = opened.failover.clone().map(|rx| {
+        let failover = opened.failover.as_ref().map(|tap| {
+            let (rx, position) = (tap.rx.clone(), Arc::clone(&tap.position));
             let reload: ReloadItem = {
                 let opened = Arc::clone(&opened);
                 let current = Arc::clone(&current);
@@ -325,7 +365,11 @@ impl Opened {
                     })
                 })
             };
-            FailoverInbox { rx, reload }
+            FailoverInbox {
+                rx,
+                reload,
+                position,
+            }
         });
         Ok(Reader::Live(Box::new(
             LiveReader::new(reader, version, size, reload).with_failover(failover),
@@ -387,6 +431,8 @@ pub struct LiveReader {
     failover: Option<FailoverInbox>,
     swapping: Option<Pin<Box<dyn Future<Output = io::Result<Swap>> + Send>>>,
     pos: u64,
+    /// Mirrors `pos` for [`crate::Vfs::read_position`] (#742).
+    shared_pos: Option<Arc<AtomicU64>>,
     size: u64,
     positioned: bool,
     end: Option<u64>,
@@ -409,6 +455,7 @@ impl LiveReader {
             failover: None,
             swapping: None,
             pos: 0,
+            shared_pos: None,
             size,
             positioned: true,
             end: None,
@@ -420,6 +467,7 @@ impl LiveReader {
 
     /// Listens for a mid-stream release failover swap (#61).
     pub(crate) fn with_failover(mut self, failover: Option<FailoverInbox>) -> Self {
+        self.shared_pos = failover.as_ref().map(|f| Arc::clone(&f.position));
         self.failover = failover;
         self
     }
@@ -428,6 +476,12 @@ impl LiveReader {
     /// for its active publication to end before failing.
     pub(crate) fn settle_publications(&mut self) {
         self.settle = true;
+    }
+
+    fn publish_pos(&self) {
+        if let Some(shared) = &self.shared_pos {
+            shared.store(self.pos, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn set_end(&mut self, end: u64) {
@@ -465,6 +519,7 @@ impl LiveReader {
             return Poll::Pending;
         }
         self.pos += (buf.filled().len() - before) as u64;
+        self.publish_pos();
         result
     }
 
@@ -603,6 +658,7 @@ impl AsyncSeek for LiveReader {
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file seek"))?;
         this.pos = pos;
+        this.publish_pos();
         this.positioned = false;
         Ok(())
     }

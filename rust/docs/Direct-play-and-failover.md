@@ -24,7 +24,8 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
 - An encrypted archive is opened with the same password resolution the queue import uses: the `{{password}}` in the candidate's NZB file name wins, then the NZB's own `<meta type="password">`. A password the inspection validates means the stream starts instead of falling back; with no password anywhere the members stay hidden and the click falls back.
 - A successful inspection is kept in memory per NZB (for `play.geometry_cache_ttl_seconds`, at most 32 releases), so a HEAD, a seek on another play token or a failover swap onto a release already inspected reads no archive header from the provider again.
 - An inspection that times out or fails, or finds no video member, is negative-cached per NZB (`play.candidate_negative_cache_minutes`), so repeat clicks (player probes, followers, retries) skip the re-inspection and fall straight to the queue path.
-- A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it from the start, under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them.
+- A swap continues the same response only while the new release has the same length as the one it replaced. A release of another length ends the response: the client's next request serves it under its own `ETag`, instead of bytes cut off at a length that no longer belongs to them. Where the player returns to is described in [A swap to another encode keeps the position](#a-swap-to-another-encode-keeps-the-position).
+- A swap prefers a candidate of the same size as the running release (within 0.5 %) over any other: only that one takes the open response over byte for byte, so playback goes on at the same scene without a reconnect. The other candidates keep their order behind it, and none is dropped.
 
 ## A play token keeps its release
 
@@ -36,6 +37,18 @@ Now the first served response pins the token to what it streams: the release, it
 - It is not a new click. The watchdog trail keeps the one click the playback started with; a seek adds no row. `infinidysk_play_direct_total` still counts every request.
 - A mid-stream failover swap moves the pin to the release the stream swapped to, so the next seek serves what the player is reading now, under that release's `ETag`.
 - A pinned release that proves unservable (the first read fails) drops its pin, and the token resolves the click again.
+
+## A swap to another encode keeps the position
+
+When a stall swaps a stream to another encode (another size, other container), byte offsets of the old file mean nothing in the new one. The swap ends the open response, and the player reconnects on the same play token. Before the swap, infinidysk reads the seek index of both files (the `Cues` of a Matroska file, the sample tables of an MP4) and maps the byte the reader stood at to a playback time and from there to the keyframe of the new file at or before it. A reconnect then continues at that scene:
+
+- A request with `If-Range` set to the `ETag` of the release the player read before, and an open-ended `Range: bytes=N-`, is answered with `206` from the mapped offset of the new file, under the new `ETag` and `Content-Range`. This holds for every offset the player asks, so a seek that still carries the old `ETag` lands on the same time too.
+- A reconnect with an open-ended `Range` and no `If-Range` is taken for the continuation once, if it starts at most 256 MB before the byte the reader stood at (what the player buffered and had not played) and within two minutes of the swap. Any other request, and every request after that one, is a seek into the new file.
+- A request without `Range` gets the whole new release from its start, as before.
+- The new release has to be a Matroska or WebM file: a cluster is self-contained, so the player can continue at a cluster boundary with the tracks it already knows. An MP4 cannot be continued mid-file (its `moov` is missing), so a swap onto an MP4 keeps the old behavior: the reconnect serves the new release from the start. The old release may be Matroska or MP4.
+- Without a usable index in either file, or when reading them takes more than 10 seconds, the swap goes on without a mapping. It never waits longer for this, and never serves a guessed position.
+- The mapping lives in memory with the play token's pin and applies to direct play. A stream from the library has no play token, so its player reconnects on the file path, as before.
+- A player that does not reconnect on its own, or ignores the new `Content-Range`, restarts from the head: the server cannot make a client seek.
 
 ## A fetch that fails is not a dead release
 
@@ -137,6 +150,81 @@ Releases whose NZB segment sizes are wrong ("untrusted layout") are healed once 
 ## Validators and resume
 
 Direct-play responses carry `ETag` (content hash of the streamed segments), `Last-Modified` (release date) and `Content-Disposition: inline` with the release name, so a player can validate and resume. An `If-Range` whose validator no longer matches the served release is ignored and the whole file served; the same holds for a client that sends the entity tag without its quotes, which RFC 9110 asks for but some players omit. A click resolves a finished or running job by its play content group as well as by release file name, so a re-import under another name still plays from what you have — and every click, the coalesced follower too, lands in the watchdog trail with its own click id.
+
+## Tuning click-to-play for streaming clients
+
+The parts of a click that cost time are known, and each has a setting or a background feature
+that removes it. This is the recipe for the streaming chain — Nuvio behind AIOStreams, Streamio
+or plain Stremio — in the order that pays off most.
+
+### 1. Warm the candidates before the click
+
+With everything left at its defaults, the most expensive step of a click happens inside it: the
+NZB download from the indexer, which can take over 10 s for a large release and is capped at the
+click's budget. Two features move it into the background, and both are **off by default**:
+
+- **Preflight** (**Settings → Extras → Preflight**, see [Watchtower, Warden and
+  Preflight](Watchtower-Warden-and-Preflight)) verifies the top candidates of a search in the
+  background: it fetches each candidate's NZB — with a 60 s budget of its own, so large
+  releases are prefetched too — and probes sample segments on your providers. A click on a
+  preflighted candidate takes the NZB from the cache and skips the verification it already
+  did; the stream list also shows it as `Verified` and its `Ready`/`availability` markers come
+  from the same cache. `preflight.mode = light` verifies the best candidate only, `standard`
+  verifies more — either turns the dominant cost of the click into a cache hit. The log line
+  `preflight readied candidate(s)` confirms the mode is active.
+- **Watchtower** (same page) goes further for content you watch regularly: it keeps a wanted
+  list, resolves and verifies its releases in the background and pre-measures their geometry,
+  so the first byte of the first play needs no measurement either. It is the heavier option —
+  a background loop with grab caps — and suits a household that always plays the same new
+  episodes.
+
+A release neither feature has warmed still plays; its click just pays the NZB download.
+
+### 2. Raise the budget for large releases
+
+`play.total_budget_seconds` (default 30, clamp 3–180) bounds the whole click: NZB fetch,
+verification, archive inspection and the first byte. The NZB fetch alone is capped at the
+budget minus a 5 s reserve, and the archive header inspection (`play.archive_inspect_timeout_seconds`,
+default 20, plus 2 s per declared GB) eats from the same budget — so a remux, a UHD or a packed
+season can exhaust the defaults before the first byte.
+
+- **Recommendation for large content:** `play.total_budget_seconds = 60` (up to 90 for
+  remuxes and packs), and with it `play.nzb_fetch_timeout_seconds` above its default so the
+  fetch setting, not the total budget, is what limits the download.
+- **The diagnostic is one log line:** a failed fetch warns with `reason`, `elapsed_ms` (the
+  transfer alone), `budget_seconds`, and `raise_setting` — the name of the setting to raise:
+  `play.total_budget_seconds` while the fetch setting is at its cap, else
+  `play.nzb_fetch_timeout_seconds`. If `elapsed_ms` sits near `budget_seconds`, the budget was
+  the problem.
+- Warming (above) makes most clicks independent of this budget; raise it for the uncached
+  tail — a first click on a release nobody searched for before.
+
+### 3. Behind a reverse proxy: the play URL must be the player's URL
+
+The stream list hands the player absolute play URLs, built from `network.public_url` first,
+then the play-scoped `play.base_url` (env `INFINIDYSK__PLAY__BASE_URL`), then the request's
+own host — or `X-Forwarded-Host`/`X-Forwarded-Proto` when a proxy sets them. A wrong base URL
+does not fail the manifest or the stream list; it hands the player links that fail only at
+click time, which is the most confusing way to notice. The checklist:
+
+- Set **one** of `network.public_url` or `play.base_url` — the play host as the player sees
+  it, scheme included. A value left empty only works when every request already arrives under
+  that host and the proxy forwards the `X-Forwarded-*` headers.
+- The play host must be **reachable from the player**, not only from AIOStreams: a hosted
+  AIOStreams instance proxies the manifest and the stream list, but the play URL is fetched by
+  the player itself.
+- Turn **response buffering off** on the play route (`/adapters/addon/…`) and pass
+  `Range`/`If-Range` and `206 Partial Content` through untouched — seek and resume live on
+  exact range answers (see [Stremio addons](Stremio-Addons) › Stable play URLs).
+
+### 4. What "Link expired" means
+
+A play token lives for `play.resolution_cache_ttl_hours` (default 168, env
+`INFINIDYSK__PLAY__RESOLUTION_CACHE_TTL_HOURS`); the token's group survives a restart, but
+after the TTL the play URL answers `404 Link expired. Re-search in your client.` A player or
+addon that cached an old stream list shows exactly that — the release has not vanished, only
+the token. Searching the title again produces a fresh list with fresh tokens; keeping
+`AIOStreams`/player caches shorter than the TTL avoids the round trip.
 
 ## Metrics
 

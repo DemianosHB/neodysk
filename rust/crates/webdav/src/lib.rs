@@ -42,7 +42,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-pub use ipnet::IpNet;
+pub use infinidysk_core::proxy::{IpNet, client_ip, forwarded, parse_proxy};
 
 const LINK_SUFFIX: &str = ".rclonelink";
 const LINKS: &str = "/completed-symlinks";
@@ -59,9 +59,6 @@ const RETRY_AFTER: HeaderValue = HeaderValue::from_static("5");
 /// The `403` body of a refused write, so a client sees why it was refused.
 const READ_ONLY: &str = "This WebDAV share is read-only; writes are refused.";
 const ALLOW: &str = "OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE";
-/// Longer `X-Forwarded-For` headers are ignored as malformed.
-const MAX_FORWARDED_BYTES: usize = 4096;
-const MAX_FORWARDED_HOPS: usize = 32;
 /// Characters of a user agent kept in read history.
 const MAX_USER_AGENT: usize = 200;
 /// Unreserved characters (RFC 3986) and `/` stay literal in hrefs.
@@ -71,8 +68,7 @@ const PATH: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-/// Marks a stored password that is an HMAC instead of the password itself.
-pub const HASH_PREFIX: &str = "hmac-sha256:";
+pub use infinidysk_core::password::{HASH_PREFIX, hash_bytes, hash_password, is_hashed};
 
 /// One Basic credential.
 pub struct Credential {
@@ -81,34 +77,6 @@ pub struct Credential {
     pub password: String,
     /// The install key of a hashed `password`; unused for a plain one.
     pub hash_key: String,
-}
-
-/// The HMAC-SHA-256 of `plain` under the install's `key`, as [`HASH_PREFIX`] plus hex.
-/// A keyed hash keeps Basic auth cheap for clients that send the password on every request,
-/// which a slow password hash would not.
-#[must_use]
-pub fn hash_password(key: &str, plain: &str) -> String {
-    hash_bytes(key, plain.as_bytes())
-}
-
-/// [`hash_password`] for the bytes a client sent, which need not be UTF-8: decoding them
-/// lossily would let different byte strings share one hash.
-fn hash_bytes(key: &str, plain: &[u8]) -> String {
-    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key.as_bytes())
-        .unwrap_or_else(|_| unreachable!("HMAC accepts keys of any length"));
-    mac.update(plain);
-    format!("{HASH_PREFIX}{}", hex(&mac.finalize().into_bytes()))
-}
-
-/// Whether `stored` is a [`hash_password`] value.
-#[must_use]
-pub fn is_hashed(stored: &str) -> bool {
-    stored.strip_prefix(HASH_PREFIX).is_some_and(|digest| {
-        digest.len() == 64
-            && digest
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
 }
 
 /// The credentials accepted on the router.
@@ -189,16 +157,6 @@ pub struct Access {
     pub altmount_strm: Option<AltmountStrm>,
     /// Peers whose `X-Forwarded-For` names the client in read history.
     pub trusted_proxies: Vec<IpNet>,
-}
-
-/// A trusted proxy entry: a CIDR range or a single address.
-pub fn parse_proxy(entry: &str) -> Option<IpNet> {
-    let entry = entry.trim();
-    entry
-        .parse::<IpNet>()
-        .map(|net| net.trunc())
-        .ok()
-        .or_else(|| entry.parse::<IpAddr>().ok().map(IpNet::from))
 }
 
 /// A `token` for `/view/<path>` alone, valid until `expires` (Unix seconds).
@@ -762,55 +720,6 @@ fn client(headers: &HeaderMap, peer: Option<IpAddr>, trusted: &[IpNet]) -> Strin
     }
 }
 
-/// The client's address, or `None` when it cannot be trusted: an untrusted peer sent
-/// proxy headers, or a trusted proxy sent them without a valid `X-Forwarded-For`.
-pub fn client_ip(headers: &HeaderMap, peer: IpAddr, trusted: &[IpNet]) -> Option<IpAddr> {
-    let peer = peer.to_canonical();
-    let proxied = ["x-forwarded-for", "forwarded", "x-real-ip"]
-        .iter()
-        .any(|h| headers.contains_key(*h));
-    if !proxied {
-        return Some(peer);
-    }
-    if trusted.iter().any(|net| net.contains(&peer)) {
-        return forwarded(headers, peer, trusted);
-    }
-    None
-}
-
-/// The client a trusted `peer` forwarded for: the rightmost `X-Forwarded-For` hop that is
-/// not itself a trusted proxy. `None` when the peer is untrusted or the header is missing
-/// or malformed.
-fn forwarded(headers: &HeaderMap, peer: IpAddr, trusted: &[IpNet]) -> Option<IpAddr> {
-    let is_trusted = |ip: &IpAddr| trusted.iter().any(|net| net.contains(ip));
-    if !is_trusted(&peer) {
-        return None;
-    }
-    let mut hops = Vec::new();
-    let mut bytes = 0;
-    for value in &headers.get_all("x-forwarded-for") {
-        let value = value.to_str().ok()?;
-        bytes += value.len();
-        if bytes > MAX_FORWARDED_BYTES {
-            return None;
-        }
-        for hop in value.split(',') {
-            hops.push(hop.trim().parse::<IpAddr>().ok()?.to_canonical());
-            if hops.len() > MAX_FORWARDED_HOPS {
-                return None;
-            }
-        }
-    }
-    let mut client = None;
-    for hop in hops.into_iter().rev() {
-        client = Some(hop);
-        if !is_trusted(&hop) {
-            break;
-        }
-    }
-    client
-}
-
 /// The address failed logins are counted under: IPv6 clients by their /64 network, since
 /// one host usually holds a whole /64 and could otherwise rotate through it.
 fn throttle_key(ip: IpAddr) -> IpAddr {
@@ -1062,7 +971,9 @@ fn http_date(ms: i64) -> String {
 }
 
 /// One satisfiable `bytes` range as `start..end`; `Err` when unsatisfiable. Anything
-/// else (missing, malformed, several ranges) serves the whole file.
+/// else (missing, malformed, several ranges) serves the whole file. Several ranges are a
+/// decision, not an oversight: RFC 9110 §14.2 lets a server ignore a multi-range request and
+/// answer `200 OK` with the full body, and no media player asks for a multipart response (#729).
 ///
 /// # Errors
 ///
@@ -1676,8 +1587,6 @@ mod tests {
             .iter()
             .filter_map(|p| parse_proxy(p))
             .collect();
-        assert_eq!(parse_proxy("10.1.2.3/8"), parse_proxy("10.0.0.0/8"));
-        assert_eq!(parse_proxy("nope"), None);
         let ip = |s: &str| Some(s.parse::<IpAddr>().unwrap());
         let label = |agent: &str, forwarded: &[&'static str], peer: Option<IpAddr>| {
             let mut h = HeaderMap::new();
@@ -1718,20 +1627,5 @@ mod tests {
         for bad in ["", "198.51.100.7:80", "unknown, 198.51.100.7"] {
             assert_eq!(label("", &[bad], ip("10.0.0.2")), "10.0.0.2", "{bad:?}");
         }
-        let long = "1.1.1.1,".repeat(MAX_FORWARDED_HOPS) + "1.1.1.1";
-        let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", HeaderValue::from_str(&long).unwrap());
-        assert_eq!(forwarded(&h, "10.0.0.2".parse().unwrap(), &trusted), None);
-
-        let peer: IpAddr = "127.0.0.1".parse().unwrap();
-        assert_eq!(client_ip(&HeaderMap::new(), peer, &trusted), Some(peer));
-        let mut h = HeaderMap::new();
-        h.insert("x-real-ip", HeaderValue::from_static("127.0.0.1"));
-        assert_eq!(client_ip(&h, peer, &trusted), None, "untrusted proxy");
-        let proxy = "10.0.0.2".parse().unwrap();
-        assert_eq!(client_ip(&HeaderMap::new(), proxy, &trusted), Some(proxy));
-        assert_eq!(client_ip(&h, proxy, &trusted), None, "no X-Forwarded-For");
-        h.insert("x-forwarded-for", HeaderValue::from_static("192.168.1.5"));
-        assert_eq!(client_ip(&h, proxy, &trusted), ip("192.168.1.5"));
     }
 }

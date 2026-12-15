@@ -135,6 +135,7 @@ impl Search {
 async fn require_api_key(State(state): State<Arc<Search>>, req: Request, next: Next) -> Response {
     let allowed = state
         .ctx
+        .auth()
         .api_key_allowed(req.headers(), req.extensions(), req.uri().query())
         .await;
     if allowed {

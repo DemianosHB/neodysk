@@ -671,7 +671,9 @@ pub async fn serve(
     });
     let idle_timeout = dav.idle_timeout_handle();
     let tls = crate::tls::Tls::new(&boot.config_dir, &settings).context("setting up TLS")?;
+    let feeds = Arc::new(crate::feeds::Feeds::new(db.clone()));
     let live = Live {
+        feeds: Arc::clone(&feeds),
         client: Arc::clone(&client),
         dav: Arc::clone(&dav),
         cache: Arc::clone(&cache),
@@ -696,6 +698,7 @@ pub async fn serve(
         nntp_listener: settings.nntp_listener.clone(),
     };
     let config = Arc::new(RwLock::new(store));
+    tokio::spawn(Arc::clone(&feeds).run(Arc::clone(&config), cancel.clone()));
     let notifier = Arc::new(
         crate::notifications::Notifier::new(Arc::clone(&config), db.clone())
             .context("setting up notifications")?,
@@ -1111,6 +1114,7 @@ pub async fn serve(
         backups,
         updates,
         notifier,
+        feeds: Arc::clone(&feeds),
         database: Arc::clone(&database),
         api_docs: boot.api_docs,
         leftovers: Arc::new(crate::upgrade::leftovers::Leftovers::new(
@@ -1430,6 +1434,8 @@ where
 
 /// Settings a save applies without a restart.
 pub struct Live {
+    /// Polls a feed a save added without waiting for the next tick.
+    feeds: Arc<crate::feeds::Feeds>,
     client: Arc<Client>,
     dav: Arc<WebDav>,
     cache: Arc<Cache>,
@@ -1520,6 +1526,7 @@ impl Live {
         self.arr
             .send_replace(arr_instances(&settings.arr_instances));
         self.health.send_replace(health_settings(&settings.health));
+        self.feeds.wake();
         self.sab_fallback.send_if_modified(|current| {
             let changed = *current != settings.sab_fallback;
             if changed {
@@ -1703,7 +1710,7 @@ pub(crate) fn access(settings: &Settings) -> Access {
             .network
             .trusted_proxies
             .iter()
-            .filter_map(|p| infinidysk_webdav::parse_proxy(p))
+            .filter_map(|p| infinidysk_core::proxy::parse_proxy(p))
             .collect(),
     }
 }

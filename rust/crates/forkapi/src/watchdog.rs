@@ -45,6 +45,7 @@ pub fn router(state: Arc<Watchdog>) -> Router {
 async fn require_api_key(State(state): State<Arc<Watchdog>>, req: Request, next: Next) -> Response {
     let allowed = state
         .ctx
+        .auth()
         .api_key_allowed(req.headers(), req.extensions(), req.uri().query())
         .await;
     if allowed {
