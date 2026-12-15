@@ -65,7 +65,7 @@ Players ask for the same stream list several times: opening the detail view, re-
 
 Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV-style entries, so clients can show meaningful labels and sort/filter like they do for debrid streams:
 
-- `name` (`[NZB] <indexer>`), `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer, and `Ready`/`Verified` markers plus language flags
+- `name` (`[NZB] <indexer> · <resolution>`, e.g. `[NZB] nzbgeek · 1080p`; the resolution tier is `2160p`, `1080p`, `720p`, `576p` or `480p`, parsed from the release title, and left out when the title names none), so a client can sort and filter on quality from `name` alone like it does for debrid addons. `title`/`description`: release name, size, parsed quality (e.g. `1080p WEB-DL`), age, indexer, and `Ready`/`Verified` markers plus language flags
 - `url`: the absolute play URL, ending in the release's own container (`…/adapters/addon/<token>/play/<nzbToken>.mkv`, `.mp4`, `.ts`, …) so a player that sniffs by extension picks the right demuxer; a release whose video only shows up inside an archive keeps `.mkv`
 - `nzbUrl` instead of `url`: the native variant ([native NZB streams](#native-nzb-streams-nzburl)) that a player with its own Usenet engine plays, only listed when `play.emit_nzb_url` is on
 - `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
@@ -92,7 +92,7 @@ Some players bring their own Usenet engine and read a release straight from the 
 
 The extra entry carries:
 
-- `name` `[NZB] <indexer> · native` and a 📡 `Native NNTP` marker in `description`, so it stays distinguishable from the play-URL entry of the same release
+- `name` `[NZB] <indexer> · <resolution> · native` (the play-URL entry's `name` plus ` · native`) and a 📡 `Native NNTP` marker in `description`, so it stays distinguishable from the play-URL entry of the same release
 - `nzbUrl`: the NZB to play, as described above
 - `fileIdx` and `fileMustInclude`, when the release is preflight-verified and its NZB is cached: the index of the streamed video file and a case-insensitive regex (`/<file>|<release>/i`) that matches it, so the player picks the same file neodysk would have streamed
 - no `url`: the entry is a source of its own, and a stream object names exactly one source

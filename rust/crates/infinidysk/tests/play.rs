@@ -386,6 +386,29 @@ async fn stream_route_gates_token_adapter_and_cors() {
 }
 
 #[tokio::test]
+async fn stream_name_has_no_tier_when_the_title_names_no_resolution() {
+    const NO_RESOLUTION: &str = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>"#,
+        r#"<item><title>Dune.1984.German.DL</title><guid>g3</guid><link>http://nzb.example/dune-de.nzb</link><pubDate>Thu, 08 Jan 2026 12:00:00 +0000</pubDate><enclosure url="http://nzb.example/dune-de.nzb" length="3000"/></item>"#,
+        r#"</channel></rss>"#
+    );
+    let (addr, _t) = http_server(200, NO_RESOLUTION).await;
+    let (app, _play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let v = r.json();
+    let streams = v["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0]["name"], "[NZB] a");
+}
+
+#[tokio::test]
 async fn stream_route_lists_candidates_with_play_urls() {
     let (addr, _t) = http_server(200, RSS).await;
     let (app, _play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
@@ -406,7 +429,9 @@ async fn stream_route_lists_candidates_with_play_urls() {
     let streams = v["streams"].as_array().unwrap();
     assert_eq!(streams.len(), 2);
     let s = &streams[0];
-    assert_eq!(s["name"], "[NZB] a");
+    // The resolution tier is part of `name`, so clients can sort and filter on it (#762).
+    assert_eq!(s["name"], "[NZB] a · 2160p");
+    assert_eq!(streams[1]["name"], "[NZB] a · 1080p");
     assert_eq!(s["behaviorHints"]["filename"], "Dune.2024.2160p.WEB-DL");
     assert_eq!(s["behaviorHints"]["videoSize"], 5000);
     assert_eq!(s["behaviorHints"]["bingeGroup"], "nzbdav|a|movie");
@@ -2828,6 +2853,8 @@ async fn stream_native_variant_points_at_the_nzb_route_with_the_play_token() {
         r"/release-name\.mkv|Dune\.2024\.2160p\.WEB-DL/i"
     );
     // Labelled apart from the play entry, so both are pickable in the client's list.
+    assert_eq!(play["name"], "[NZB] a · 2160p");
+    assert_eq!(native["name"], "[NZB] a · 2160p · native");
     assert_ne!(native["name"], play["name"]);
     assert!(
         native["description"]
