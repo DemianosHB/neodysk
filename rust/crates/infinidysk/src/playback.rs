@@ -113,10 +113,12 @@ impl Playback {
             .notifications
             .media_servers
             .clone();
+        // All servers at once: a slow one delays the answer by its own timeout, not by the sum.
+        let answers = futures_util::future::join_all(servers.iter().map(|s| self.fetch(s))).await;
         let mut snapshot = Snapshot::default();
-        for server in &servers {
+        for (server, answer) in servers.iter().zip(answers) {
             let name = label(server).to_owned();
-            match self.fetch(server).await {
+            match answer {
                 Ok(list) => snapshot
                     .sessions
                     .extend(list.into_iter().map(|playing| Session {
@@ -164,26 +166,28 @@ impl Playback {
             .request(call.method, call.url)
             .header(call.header, call.value)
             .header("Accept", "application/json");
+        // The body is read in chunks and refused past `MAX_BODY`, never buffered whole.
         let answer = async {
-            let response = request.send().await?;
+            let mut response = request.send().await.map_err(|e| delivery_reason(&e))?;
             let status = response.status();
-            if !status.is_success() {
-                return Ok(Err(status));
-            }
-            response.bytes().await.map(Ok)
-        };
-        let bytes = match tokio::time::timeout(TIMEOUT, answer).await {
-            Ok(Ok(Ok(bytes))) => bytes,
-            Ok(Ok(Err(status))) if matches!(status.as_u16(), 401 | 403) => {
+            if matches!(status.as_u16(), 401 | 403) {
                 return Err("The media server refused the token.".to_owned());
             }
-            Ok(Ok(Err(status))) => return Err(format!("The media server answered {status}.")),
-            Ok(Err(error)) => return Err(delivery_reason(&error)),
-            Err(_) => return Err("The media server did not answer within 10 seconds.".to_owned()),
+            if !status.is_success() {
+                return Err(format!("The media server answered {status}."));
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|e| delivery_reason(&e))? {
+                if bytes.len() + chunk.len() > MAX_BODY {
+                    return Err("The media server's answer is too large.".to_owned());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(bytes)
         };
-        if bytes.len() > MAX_BODY {
-            return Err("The media server's answer is too large.".to_owned());
-        }
+        let bytes = tokio::time::timeout(TIMEOUT, answer)
+            .await
+            .map_err(|_| "The media server did not answer within 10 seconds.".to_owned())??;
         let json: Value = serde_json::from_slice(&bytes)
             .map_err(|_| "The media server did not answer with JSON.".to_owned())?;
         let mut list = match server.kind {

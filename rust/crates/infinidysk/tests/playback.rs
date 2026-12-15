@@ -123,6 +123,21 @@ async fn a_refused_token_leaves_the_sessions_unknown_without_leaking_it() {
 }
 
 #[tokio::test]
+async fn an_oversized_answer_is_refused() {
+    // Leaked once for the test: the mock takes a `'static` body.
+    let big: &'static str = Box::leak(format!("[{}]", " ".repeat(5 << 20)).into_boxed_str());
+    let (port, _) = mock(200, big).await;
+    let notifier = notifier(vec![jellyfin(port)]).await;
+    let snapshot = notifier.playback().snapshot().await;
+    assert_eq!(snapshot.sessions, []);
+    assert_eq!(snapshot.unknown.len(), 1);
+    assert_eq!(
+        snapshot.unknown[0].reason,
+        "The media server's answer is too large."
+    );
+}
+
+#[tokio::test]
 async fn with_no_media_server_nothing_is_asked() {
     let notifier = notifier(Vec::new()).await;
     let snapshot = notifier.playback().snapshot().await;
