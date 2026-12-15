@@ -197,14 +197,30 @@ impl Feeds {
         feeds: &[FeedSource],
         category: &str,
     ) -> Result<Vec<MatchView>, infinidysk_db::Error> {
-        let seen = self.db.feed_item_states(category).await?;
-        let queued: HashSet<String> = self
+        let queued = self.queued_names().await?;
+        self.matches_in(feeds, category, &queued).await
+    }
+
+    /// The lowercase job names in the queue now. A caller listing several categories reads
+    /// them once and passes them to [`Self::matches_in`].
+    pub async fn queued_names(&self) -> Result<HashSet<String>, infinidysk_db::Error> {
+        Ok(self
             .db
             .queue()
             .await?
             .into_iter()
             .map(|entry| entry.job_name.to_lowercase())
-            .collect();
+            .collect())
+    }
+
+    /// Like [`Self::matches`], against `queued` names already read.
+    pub async fn matches_in(
+        &self,
+        feeds: &[FeedSource],
+        category: &str,
+        queued: &HashSet<String>,
+    ) -> Result<Vec<MatchView>, infinidysk_db::Error> {
+        let seen = self.db.feed_item_states(category).await?;
         let state = self.lock();
         let mut listed = HashSet::new();
         let mut out = Vec::new();
@@ -369,9 +385,10 @@ pub async fn get_matches(
     if let Some(wanted) = query.category.filter(|c| !c.trim().is_empty()) {
         categories.retain(|c| c.eq_ignore_ascii_case(wanted.trim()));
     }
+    let queued = admin.feeds.queued_names().await?;
     let mut items = Vec::new();
     for category in categories {
-        items.extend(admin.feeds.matches(&feeds, &category).await?);
+        items.extend(admin.feeds.matches_in(&feeds, &category, &queued).await?);
     }
     Ok(Json(MatchesView { items }))
 }
