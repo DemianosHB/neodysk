@@ -112,7 +112,7 @@ pub enum Error {
         expected: &'static str,
         found: String,
     },
-    #[error("its API {0} is newer than this version of infinidysk supports")]
+    #[error("its API {0} is newer than this version of neodysk supports")]
     Unsupported(String),
     /// Its search of the media still ran when repair stopped waiting.
     #[error("its own search for a replacement is still running")]
