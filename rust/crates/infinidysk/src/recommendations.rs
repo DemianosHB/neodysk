@@ -1082,6 +1082,7 @@ mod tests {
             "::/0",
             "172.17.0.1",
             "172.18.0.0/16",
+            "172.16.0.0/13",
         ] {
             s.auth.local_networks = vec![covering.into()];
             assert!(
