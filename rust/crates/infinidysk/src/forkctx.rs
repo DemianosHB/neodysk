@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use infinidysk_forkapi::{
     BoxFuture, CommitOk, CommitSync, ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest,
-    PlayView, PreflightCacheHitDto, ProviderDay, ProwlarrSnapshot, SabFetch, SabFetched,
+    PlayView, PreflightCacheHitDto, ProviderUsage, ProwlarrSnapshot, SabFetch, SabFetched,
     SabProvider, SabStatsError, SabView, SabWarning, SearchView, SyncFailure, SyncStatus,
     VerdictDto, VerifyOutcomeDto, WardenView, WatchtowerView,
 };
@@ -718,16 +718,16 @@ impl ForkContext for AppForkContext {
         })
     }
 
-    fn sab_provider_days(
+    fn sab_provider_usage(
         &self,
         since_ms: i64,
-    ) -> BoxFuture<'_, Result<Vec<ProviderDay>, SabStatsError>> {
+    ) -> BoxFuture<'_, Result<ProviderUsage, SabStatsError>> {
         let metrics = self.metrics_handle();
         Box::pin(async move {
             let Some(metrics) = metrics else {
-                return Ok(Vec::new());
+                return Ok(ProviderUsage::default());
             };
-            metrics.provider_days(since_ms).await.map_err(|error| {
+            metrics.provider_usage(since_ms).await.map_err(|error| {
                 warn!(reason = %error, "SAB API request failed");
                 SabStatsError
             })

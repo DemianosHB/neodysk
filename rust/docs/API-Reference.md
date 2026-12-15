@@ -19,8 +19,10 @@ neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The 
 
 `mode=addfile` and `POST /api/v1/queue` take one NZB, a gzip or bzip2 one, or a ZIP, RAR or 7z archive holding NZBs: every `.nzb` member becomes its own job, named after the member, and the answer carries one entry per queued job (`nzo_ids` for the SAB route, `ids` for the admin route). A member that does not parse is recorded as failed in the history and listed separately in the admin answer's `rejected`, never among the queued `ids`. An upload that stops part-way after queuing some NZBs keeps those ids in the answer and carries the reason in the admin answer's `error` (and in the SAB answer's `error` beside its `nzo_ids`); one NZB that health asked an Arr to replace answers its id, as before archives were accepted.
 
-`mode=server_stats` answers bytes per provider for today, the last 7 and the last 30 UTC days
-from the metrics history, and `mode=warnings` the newest health, repair, import and provider events
+`mode=server_stats` answers bytes per provider for today, this week (from Monday) and this month,
+counted like SABnzbd in the server's local time (`TZ`; a container without it runs in UTC), with
+an all-time `total` and per-day bytes and article counts for the last 30 days, all from the
+metrics history, and `mode=warnings` the newest health, repair, import and provider events
 (see [Notifications](Notifications)). Set `INFINIDYSK_API_DOCS=true` and open `/api/v1/docs` for
 the field-by-field reference of every mode.
 

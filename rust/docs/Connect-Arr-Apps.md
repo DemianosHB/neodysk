@@ -67,9 +67,13 @@ SABnzbd clients that are not Arrs work too, including mobile apps such as Sable.
 and history they probe, the API answers the provider and warning calls those apps refuse to start
 without:
 
-- `mode=server_stats` — bytes per provider for today, the last 7 and the last 30 UTC days from the
-  metrics history, plus the articles each provider was asked for. Without that history the
-  windows are `0`; nothing is invented. `total` and the article counts run since neodysk started.
+- `mode=server_stats` — bytes per provider for today, this week (from Monday) and this month, as
+  SABnzbd counts them: in the server's local time. Set `TZ` on the container for your time zone;
+  without it the days are UTC days. `total` is all-time and survives a restart. `daily` and the
+  article maps (`articles_tried`, `articles_success`, `articles_failed`) are keyed by local date,
+  for the last 30 days. Everything comes from the metrics history, so without it the windows and
+  maps are empty; nothing is invented, and `total` then counts since neodysk started. The last
+  minute of traffic is added once it is written to the history.
 - `mode=warnings` — the newest health, repair, import and provider events, newest first. The list
   is empty when nothing happened, and `mode=warnings&name=clear` empties it.
 - `mode=status` lists every provider as SABnzbd's `servers` array does, with its open connections,
