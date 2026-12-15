@@ -328,10 +328,10 @@ mod tests {
 
     #[test]
     fn a_guid_that_is_an_address_with_a_query_is_hashed() {
-        let feed = r#"<rss><channel>
+        let feed = r"<rss><channel>
             <item><title>A</title><guid>http://h/getnzb/1.nzb?apikey=SECRET</guid><link>http://h/x</link></item>
             <item><title>B</title><guid>http://h/details/2</guid><link>http://h/y</link></item>
-            </channel></rss>"#;
+            </channel></rss>";
         let items = parse(feed.as_bytes()).unwrap();
         assert!(items[0].guid.starts_with("link:") && !items[0].guid.contains("SECRET"));
         assert_eq!(items[1].guid, "http://h/details/2", "a plain guid is kept");
