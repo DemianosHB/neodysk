@@ -51,7 +51,7 @@ Add the manifest URL as a **custom addon** in the respective addon:
 - **Nuvio** / **Streamio**: in the addon's settings, add the manifest URL as a custom addon / custom source.
 - **Plain Stremio**: add the manifest URL directly as an addon URL.
 
-Once added, searching a movie or series in the addon returns neodysk streams — either from another addon's metadata id or from neodysk's own catalog search ([searchable catalog](#searchable-catalog-search-from-inside-the-player)); clicking one starts playback immediately via the play URL (`play.stream_mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first).
+Once added, searching a movie or series in the addon returns neodysk streams — either from another addon's metadata id or from neodysk's own catalog search ([searchable catalog](#searchable-catalog-search-from-inside-the-player)); clicking one starts playback immediately via the play URL (`play.stream_mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first). How to keep that click fast — warming candidates in the background, budget settings for large releases, and the reverse-proxy checklist for stable play URLs — is the recipe in [Direct play and failover](Direct-play-and-failover) › Tuning click-to-play for streaming clients.
 
 ## Stream entries and labels (AIOStreams / Nuvio)
 
