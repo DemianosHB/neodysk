@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -127,9 +128,9 @@ const RESULT_CACHE_MAX_ENTRIES: usize = 256;
 
 struct CachedSearch {
     stored_at: std::time::Instant,
-    outcome: SearchOutcome,
+    outcome: Arc<SearchOutcome>,
     /// Whether the preflight hook already ran for this result's candidates.
-    preflight_started: bool,
+    preflight_started: Arc<AtomicBool>,
 }
 
 impl SearchService {
@@ -672,27 +673,27 @@ impl SearchService {
             cache
                 .get_mut(&key)
                 .filter(|c| c.stored_at.elapsed() < ttl)
-                .map(|c| {
-                    let run_preflight = start_preflight && !c.preflight_started;
-                    c.preflight_started |= start_preflight;
-                    (c.outcome.clone(), run_preflight)
-                })
+                .map(|c| (Arc::clone(&c.outcome), Arc::clone(&c.preflight_started)))
         };
-        if let Some((outcome, run_preflight)) = hit {
+        if let Some((outcome, preflight_started)) = hit {
             tracing::debug!(
                 "Search result cache hit {}/{} for profile {profile_token} ({} candidate(s))",
                 r#type,
                 id,
                 outcome.candidates.len()
             );
-            if run_preflight
+            // The flag is set only when the hook ran, so a hook installed later still gets
+            // its turn on the next hit.
+            if start_preflight
                 && !outcome.candidates.is_empty()
+                && !preflight_started.load(Ordering::Relaxed)
                 && let Ok(g) = self.on_preflight.read()
                 && let Some(on_preflight) = g.as_ref()
             {
                 on_preflight(profile_token, r#type, id, &outcome.candidates);
+                preflight_started.store(true, Ordering::Relaxed);
             }
-            return Some(outcome);
+            return Some(outcome.as_ref().clone());
         }
         let outcome = self
             .search_uncached(
@@ -706,6 +707,7 @@ impl SearchService {
                 start_preflight,
             )
             .await?;
+        let preflight_hook_installed = self.on_preflight.read().is_ok_and(|g| g.is_some());
         // A cancelled search degrades to partial results; do not keep those.
         if !ct.is_cancelled() {
             let mut cache = self
@@ -727,8 +729,10 @@ impl SearchService {
                 key,
                 CachedSearch {
                     stored_at: std::time::Instant::now(),
-                    outcome: outcome.clone(),
-                    preflight_started: start_preflight,
+                    outcome: Arc::new(outcome.clone()),
+                    preflight_started: Arc::new(AtomicBool::new(
+                        start_preflight && preflight_hook_installed,
+                    )),
                 },
             );
         }
