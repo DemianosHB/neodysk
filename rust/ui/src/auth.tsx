@@ -25,7 +25,7 @@ export function Wordmark() {
   return (
     <span translate="no">
       {/* The product name is the same in every language. i18next-instrument-ignore-next-line */}
-      infini<span className="text-primary">dysk</span>
+      neo<span className="text-primary">dysk</span>
     </span>
   );
 }
