@@ -597,8 +597,9 @@ impl Kept {
 #[derive(Default)]
 pub struct Reader {
     /// Unscanned input, plus scanned input not yet dropped; starts at stream offset `discarded`.
-    // Known limit: a recovery packet waits here whole even when it will be dropped, so a read
+    // ponytail: a recovery packet waits here whole even when it will be dropped, so a read
     // briefly holds up to two slices. Hash skipped packets as they stream if slices outgrow that.
+    // (#108)
     window: Vec<u8>,
     discarded: usize,
     scan: Scan,
