@@ -697,16 +697,21 @@ fn webhooks(settings: &Settings, out: &mut Vec<Recommendation>) {
     use crate::config::WebhookFormat;
     for w in settings.notifications.webhooks.iter().filter(|w| w.enabled) {
         let mut missing = Vec::new();
-        if w.url.trim().is_empty() {
+        // The mask is what a switched format is left with when its secret URL was not retyped.
+        if w.url.trim().is_empty() || w.url == crate::config::MASK {
             missing.push("URL");
         }
         match w.format {
-            WebhookFormat::Telegram if w.recipient.trim().is_empty() => missing.push("chat id"),
+            WebhookFormat::Telegram
+                if w.recipient.trim().is_empty() || w.recipient == crate::config::MASK =>
+            {
+                missing.push("chat id");
+            }
             WebhookFormat::Pushover => {
                 if w.secret.as_ref().is_none_or(|s| s.0.is_empty()) {
                     missing.push("application token");
                 }
-                if w.recipient.trim().is_empty() {
+                if w.recipient.trim().is_empty() || w.recipient == crate::config::MASK {
                     missing.push("user key");
                 }
             }
@@ -1146,6 +1151,11 @@ mod tests {
         assert_eq!(
             missing(hook(WebhookFormat::Pushover, url, Some("t"), "u")),
             None
+        );
+        assert_eq!(
+            missing(hook(WebhookFormat::Slack, crate::config::MASK, None, "")),
+            Some((Severity::Warning, "URL".to_owned())),
+            "a URL that is only the mask cannot deliver"
         );
         let mut off = hook(WebhookFormat::Telegram, url, None, "");
         off.enabled = false;
