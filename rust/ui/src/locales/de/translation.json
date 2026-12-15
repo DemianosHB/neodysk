@@ -2519,7 +2519,7 @@
           "empty": "Der Admin-API-Schlüssel ist leer. Skripte können sich dann nicht sicher anmelden; erzeuge einen Schlüssel, bevor du die Admin-API nutzt."
         },
         "auth_mode": {
-          "local": "Die Anmeldung entfällt für jede private Adresse. In Docker gehört dazu jeder Container im selben Bridge-Netzwerk, ein kompromittierter Container steuert also diesen Server. Verlange eine Anmeldung oder begrenze die lokalen Netzwerke.",
+          "local": "Die Anmeldung entfällt für Adressen, zu denen das Docker-Bridge-Netzwerk gehört, ein kompromittierter Container dort steuert also diesen Server. Verlange eine Anmeldung oder begrenze die lokalen Netzwerke auf dein eigenes Netzwerk.",
           "open": "Die Anmeldung ist aus, daher steuert jeder, der diesen Server erreicht, ihn. Verlange eine Anmeldung."
         },
         "local_login": {

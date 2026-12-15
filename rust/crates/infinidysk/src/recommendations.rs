@@ -219,6 +219,17 @@ pub fn analyze(settings: &Settings, probes: &Probes) -> Vec<Recommendation> {
 
 /// The settings `changes` would alter, with their saved and new values. A list of objects
 /// with ids (the providers) is compared entry by entry.
+/// Whether the local-sign-in bypass reaches the default Docker bridge: no networks pinned, or
+/// a pinned range that holds its gateway `172.17.0.1` (or matches every address).
+fn covers_docker_bridge(pinned: &[String]) -> bool {
+    let bridge = std::net::IpAddr::from([172, 17, 0, 1]);
+    pinned.is_empty()
+        || pinned
+            .iter()
+            .filter_map(|n| infinidysk_core::proxy::parse_proxy(n))
+            .any(|net| net.prefix_len() == 0 || net.contains(&bridge))
+}
+
 fn preview(current: &Value, changes: &Map<String, Value>) -> Vec<Change> {
     fn walk(now: &Value, change: &Value, path: &str, out: &mut Vec<Change>) {
         match (now, change) {
@@ -422,9 +433,11 @@ fn security(settings: &Settings, out: &mut Vec<Recommendation>) {
                 .param("recommended", json!(AuthMode::Required)),
         );
     }
-    if settings.auth.mode == AuthMode::Local && settings.auth.local_networks.is_empty() {
+    if settings.auth.mode == AuthMode::Local && covers_docker_bridge(&settings.auth.local_networks)
+    {
         // In Docker the peers come from the bridge network, so every sibling container is
-        // admin without signing in (#732).
+        // admin without signing in (#732). Pinned networks that still take in the default
+        // bridge do not fix that.
         out.push(
             Recommendation::new(
                 "security.auth_mode.local",
@@ -1060,7 +1073,15 @@ mod tests {
             rec.changes,
             Map::from_iter([("auth".to_owned(), json!({ "mode": "required" }))])
         );
-        s.auth.local_networks = vec!["192.168.1.0/24".into()];
+        // Pinning a range that still takes in the Docker bridge keeps the finding.
+        for covering in ["172.16.0.0/12", "0.0.0.0/0", "::/0", "172.17.0.1"] {
+            s.auth.local_networks = vec![covering.into()];
+            assert!(
+                ids(&analyze(&s, &Probes::default())).contains(&"security.auth_mode.local"),
+                "{covering}"
+            );
+        }
+        s.auth.local_networks = vec!["192.168.1.0/24".into(), "::1".into()];
         assert!(!ids(&analyze(&s, &Probes::default())).contains(&"security.auth_mode.local"));
     }
 

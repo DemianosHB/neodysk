@@ -2461,7 +2461,7 @@
           "empty": "The admin API key is empty. Scripts then cannot sign in safely; generate a key before you use the admin API."
         },
         "auth_mode": {
-          "local": "Sign-in is skipped for every private address. In Docker that includes every container on the same bridge network, so a compromised container controls this server. Require sign-in, or limit the local networks.",
+          "local": "Sign-in is skipped for addresses that include the Docker bridge network, so a compromised container there controls this server. Require sign-in, or limit the local networks to your own network.",
           "open": "Sign-in is off, so anyone who reaches this server controls it. Require sign-in."
         },
         "local_login": {
