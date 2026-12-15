@@ -9,6 +9,7 @@
 //! (`item`), never secrets.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -86,6 +87,8 @@ pub struct Notifier {
     recent: Mutex<VecDeque<Event>>,
     /// Tells media servers to rescan after an import (#568).
     scanner: crate::media_scan::MediaScanner,
+    /// Taken while one task waits for follow-up scans.
+    scan_timer: AtomicBool,
 }
 
 /// Remembers when each (surface, path, client) last fired a `write.rejected` event.
@@ -109,6 +112,19 @@ impl Throttle {
         seen.insert(key.to_owned(), now);
         true
     }
+
+    /// How long until `key` is due again at `now`; `None` when it is due already.
+    pub(crate) fn remaining(&self, key: &str, now: Instant) -> Option<Duration> {
+        let last = *self
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)?;
+        let elapsed = now.saturating_duration_since(last);
+        REJECTION_WINDOW
+            .checked_sub(elapsed)
+            .filter(|left| !left.is_zero())
+    }
 }
 
 fn now_ms() -> i64 {
@@ -126,6 +142,7 @@ impl Notifier {
                 ..Policy::default()
             })?,
             scanner: crate::media_scan::MediaScanner::new(Arc::clone(&config))?,
+            scan_timer: AtomicBool::new(false),
             config,
             db,
             rejected: Throttle::default(),
@@ -210,15 +227,43 @@ impl Notifier {
             };
             if event.kind == EventKind::QueueImportCompleted {
                 let this = Arc::clone(&self);
-                tokio::spawn(async move { this.scan_media().await });
+                let cancel = cancel.clone();
+                tokio::spawn(async move { this.scan_media(cancel).await });
             }
             self.dispatch(&event).await;
         }
     }
 
-    /// Asks the media servers to rescan and reports each failure as a warning event.
-    async fn scan_media(&self) {
-        for failure in self.scanner.scan_all().await {
+    /// Asks the media servers to rescan and reports each failure as a warning event. A server
+    /// still inside its scan window is not dropped: it gets one follow-up scan when the window
+    /// ends, so the last imports of a burst (a season pack) still reach the library. One task
+    /// at a time waits for those follow-ups; the others return after their own round.
+    async fn scan_media(&self, cancel: CancellationToken) {
+        let mut wait = self.scan_round(self.scanner.scan_all().await);
+        loop {
+            if wait.is_none() || self.scan_timer.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            while let Some(left) = wait {
+                tokio::select! {
+                    () = cancel.cancelled() => {
+                        self.scan_timer.store(false, Ordering::Release);
+                        return;
+                    }
+                    () = tokio::time::sleep(left + crate::media_scan::FOLLOW_UP_MARGIN) => {}
+                }
+                wait = self.scan_round(self.scanner.scan_pending().await);
+            }
+            self.scan_timer.store(false, Ordering::Release);
+            // An import may have queued a follow-up after the last round and seen the timer
+            // still taken; look once more so it is not left waiting for the next import.
+            wait = self.scanner.next_follow_up(Instant::now());
+        }
+    }
+
+    /// Reports the failures of one scan round and passes on its wait for the next.
+    fn scan_round(&self, round: crate::media_scan::Round) -> Option<Duration> {
+        for failure in round.failures {
             self.emit(
                 EventKind::MediaScanFailed,
                 format!(
@@ -228,6 +273,7 @@ impl Notifier {
                 None,
             );
         }
+        round.follow_up
     }
 
     /// Checks one configured media server without scanning (`Err` carries the reason).
