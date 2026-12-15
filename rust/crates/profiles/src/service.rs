@@ -649,9 +649,19 @@ impl SearchService {
                 )
                 .await;
         }
-        let key = result_cache_key(profile_token, r#type, id, query_params, verify_identity);
+        let key = result_cache_key(
+            profile_token,
+            r#type,
+            id,
+            query_params,
+            client_query,
+            verify_identity,
+        );
         let hit = {
-            let mut cache = self.result_cache.lock().expect("lock");
+            let mut cache = self
+                .result_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             cache
                 .get_mut(&key)
                 .filter(|c| c.stored_at.elapsed() < ttl)
@@ -691,7 +701,10 @@ impl SearchService {
             .await?;
         // A cancelled search degrades to partial results; do not keep those.
         if !ct.is_cancelled() {
-            let mut cache = self.result_cache.lock().expect("lock");
+            let mut cache = self
+                .result_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if cache.len() >= RESULT_CACHE_MAX_ENTRIES {
                 cache.retain(|_, c| c.stored_at.elapsed() < ttl);
                 if cache.len() >= RESULT_CACHE_MAX_ENTRIES
@@ -1410,9 +1423,13 @@ fn result_cache_key(
     r#type: &str,
     id: &str,
     query_params: &[(String, String)],
+    client_query: Option<&str>,
     verify_identity: bool,
 ) -> String {
-    let mut key = format!("{profile_token}\u{1f}{type}\u{1f}{id}\u{1f}{verify_identity}");
+    let mut key = format!(
+        "{profile_token}\u{1f}{type}\u{1f}{id}\u{1f}{verify_identity}\u{1f}{}",
+        client_query.unwrap_or_default()
+    );
     for (k, v) in query_params {
         key.push('\u{1f}');
         key.push_str(k);
