@@ -263,12 +263,15 @@ function Account() {
         >
           <span
             aria-hidden
+            // The initial is drawn by CSS: as text it would count as visible text that the accessible name
+            // ("admin, theme and language") does not start with.
+            data-initial={user ? user[0] : undefined}
             className={cn(
               "grid size-5 shrink-0 place-items-center rounded-full text-[0.65rem] font-medium uppercase",
-              user ? "bg-primary/15 text-primary" : "bg-foreground/10 text-muted-foreground",
+              user ? "bg-primary/15 text-primary before:content-[attr(data-initial)]" : "bg-foreground/10 text-muted-foreground",
             )}
           >
-            {user ? user[0] : <User className="size-3.5" />}
+            {!user && <User className="size-3.5" />}
           </span>
           <span className="truncate">{name}</span>
           <ChevronsUpDown aria-hidden className="text-muted-foreground ml-auto size-4 shrink-0" />

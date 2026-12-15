@@ -112,7 +112,7 @@ npx playwright install chromium           # once; CHROMIUM_PATH=<chrome binary> 
 npm run test:e2e                          # add `-- e2e/auth.spec.ts` for one file, `--ui` to debug
 ```
 
-A UI PR that fixes a flow bug adds or extends a test here. An accessibility finding that is not fixed in the same PR is excluded in `e2e/a11y.spec.ts` with a comment and gets an issue labelled `accessibility`.
+A UI PR that fixes a flow bug adds or extends a test here. An accessibility finding the axe check reports is fixed in the same PR.
 
 UI changes follow [`rust/DESIGN.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/DESIGN.md) (amend it in the same commit when the design changes) and every page must stay usable on mobile.
 
