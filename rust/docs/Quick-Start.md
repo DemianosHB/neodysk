@@ -43,6 +43,9 @@ Available tags: `latest` (the newest published tag — pre-releases move it too)
 
 Open `http://<host>:3000` and create the admin account. A fresh install then opens the **setup wizard**: provider login with a live connection test, an optional indexer, the performance preset, and the addon manifest URL with a copy button. Every step saves on its own, **Skip setup** leaves it for later (the pages under **Settings** do the same thing), and an install that already has a provider or a search profile never shows the wizard — a restore goes straight to the app.
 
+![The setup wizard's provider step, filled in and tested](https://neodysk.stream/screenshots/setup-provider.png)
+
+
 > [!WARNING]
 > Create the admin account **before** exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one.
 

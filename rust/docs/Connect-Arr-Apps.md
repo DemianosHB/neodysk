@@ -28,6 +28,9 @@ Add each Arr under **Settings → Automation → Arr instances** with its URL an
 
 neodysk then reads which categories each Arr owns from its download clients — you do not map categories by hand. The instance shows what was found.
 
+![Settings, Download client: how neodysk looks to the Arr apps](https://neodysk.stream/screenshots/settings-download-client.png)
+
+
 With an Arr connected, neodysk:
 
 - tells the Arr to check its queue as soon as a job completes or fails;

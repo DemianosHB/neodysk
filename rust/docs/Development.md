@@ -112,6 +112,8 @@ npx playwright install chromium           # once; CHROMIUM_PATH=<chrome binary> 
 npm run test:e2e                          # add `-- e2e/auth.spec.ts` for one file, `--ui` to debug
 ```
 
+The screenshots on the docs and the website come from the same harness: `npm run screenshots` (in `rust/ui`, same prerequisites) starts a throw-away instance, fills it with made-up providers and activity, and writes dark-theme PNGs to `site/public/screenshots/`. The docs reference them by their `https://neodysk.stream/screenshots/<name>.png` URL, so they render in the wiki and on the site alike. Regenerate them when a page they show changes visibly, and keep real media or release names out of the made-up data.
+
 A UI PR that fixes a flow bug adds or extends a test here. An accessibility finding the axe check reports is fixed in the same PR.
 
 UI changes follow [`rust/DESIGN.md`](https://github.com/DemianosHB/neodysk/blob/rust/rust/DESIGN.md) (amend it in the same commit when the design changes) and every page must stay usable on mobile.

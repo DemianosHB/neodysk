@@ -13,6 +13,8 @@ neodysk hands every finished download to your library in one of two ways. Pick t
 
 Players on other machines that can open a network share can also browse the library over **WebDAV** at `http://<host>:3000` ([Quick start](Quick-Start#4-point-your-media-server-at-the-library)).
 
+![Settings, WebDAV: the read-only share and its credential](https://neodysk.stream/screenshots/settings-webdav.png)
+
 ## Symlink mode (Plex and apps on the mount host)
 
 - The media server needs the FUSE mount at the **same path** neodysk uses, normally `/mnt/infinidysk`. In Docker, mount `/mnt:/mnt:rshared` into the media server's container too, so the symlinks resolve.
