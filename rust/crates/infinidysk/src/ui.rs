@@ -85,6 +85,16 @@ fn webdav_client(headers: &HeaderMap) -> bool {
     basic && !html
 }
 
+/// The type a file is served as. A web app manifest needs its own type before a browser offers
+/// "Add to Home Screen"; the guessed one for `.webmanifest` varies with the guessing table.
+fn mime_for(name: &str, guessed: &str) -> String {
+    if name.ends_with(".webmanifest") {
+        "application/manifest+json".to_owned()
+    } else {
+        guessed.to_owned()
+    }
+}
+
 /// The page the UI is served as under the URL base `base` (without a trailing slash; empty
 /// at the root). The build refers to its files as `./…`, which a page at a deep route
 /// would resolve against its own path, so they become absolute under the base; the
@@ -127,7 +137,7 @@ pub async fn serve(request: Request, next: Next) -> Response {
             None => return StatusCode::NOT_FOUND.into_response(),
         },
     };
-    let mime = file.metadata.mimetype().to_owned();
+    let mime = mime_for(name, file.metadata.mimetype());
     let data = if mime.starts_with("text/html") {
         page(&file.data, &base)
     } else {
@@ -159,6 +169,8 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue, header};
 
     const INDEX: &str = "<head><link rel=\"icon\" href=\"./logo.svg\">\
+        <link rel=\"manifest\" href=\"./manifest.webmanifest\">\
+        <link rel=\"apple-touch-icon\" href=\"./apple-touch-icon.png\">\
         <meta name=\"neodysk-base\" content=\"/\">\
         <script type=\"module\" src=\"./assets/index-a1.js\"></script></head>";
 
@@ -180,6 +192,35 @@ mod tests {
             "{under}"
         );
         assert!(!under.contains("\"./"), "{under}");
+    }
+
+    #[test]
+    fn the_install_links_carry_the_base() {
+        // #797: under a subfolder the manifest and the home screen icon must load from it,
+        // or the browser offers no install, or installs a page that opens outside the base.
+        let under = String::from_utf8(super::page(INDEX.as_bytes(), "/neodysk")).unwrap();
+        assert!(
+            under.contains("rel=\"manifest\" href=\"/neodysk/manifest.webmanifest\""),
+            "{under}"
+        );
+        assert!(
+            under.contains("rel=\"apple-touch-icon\" href=\"/neodysk/apple-touch-icon.png\""),
+            "{under}"
+        );
+        let root = String::from_utf8(super::page(INDEX.as_bytes(), "")).unwrap();
+        assert!(root.contains("href=\"/manifest.webmanifest\""), "{root}");
+    }
+
+    #[test]
+    fn a_web_app_manifest_is_served_with_its_own_type() {
+        assert_eq!(
+            super::mime_for("manifest.webmanifest", "text/plain"),
+            "application/manifest+json"
+        );
+        assert_eq!(
+            super::mime_for("logo.svg", "image/svg+xml"),
+            "image/svg+xml"
+        );
     }
 
     #[test]

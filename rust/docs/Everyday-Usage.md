@@ -54,6 +54,12 @@ A few releases cannot be streamed: full disc images (ISO, BDMV, VIDEO_TS) and re
 
 An unreachable SABnzbd, a refused key or a folder that is not mounted is retried with growing pauses (1 to 30 minutes) and the reason shows on the job; nothing is dropped. Removing a queued job also deletes it, and its files, at the external SABnzbd. Removing a history entry deletes the external files only when the Arr asks for it (`del_files=1`). Deletes the external SABnzbd has not confirmed show as a notice on the Queue page and at `GET /api/v1/queue/forward-deletes`. Pause, resume and priority changes are not forwarded.
 
+## On your phone
+
+neodysk can be put on a phone's home screen like an app. Open the web UI in Chrome on Android and choose **Install app** (or **Add to Home screen**), or in Safari on iOS choose **Share → Add to Home Screen**. The icon opens neodysk full screen, without the browser bar, and the status bar takes the theme's color. It also works under a subfolder (`network.url_base`).
+
+This is a shortcut, not an offline app: neodysk has no service worker, so nothing is cached for offline use and the page always shows live data. Sign-in works as in the browser. If you changed the address neodysk is reached at, remove the icon and add it again.
+
 ## Get notified about problems
 
 Set up notifications (Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).
