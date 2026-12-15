@@ -743,6 +743,8 @@ function Sessions() {
   // The list is paged here: the server sends every session, the table shows `SESSIONS_PAGE` rows.
   const [offset, setOffset] = useState(0);
   const start = pageWithin(offset, rows.length, SESSIONS_PAGE);
+  // A list that shrank leaves the last page; keep that page when the list grows again.
+  if (start !== offset) setOffset(start);
   const pageRows = rows.slice(start, start + SESSIONS_PAGE);
   return (
     <section className="mb-6">
