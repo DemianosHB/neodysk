@@ -36,6 +36,7 @@ Port upstream features and bugfixes **idiomatically, never 1:1**. After the 2.x 
 When porting an upstream-check issue (label `upstream`):
 
 - Port the **behavior** per file, adapted to the fork's structures; every fork change in a touched region stays.
+- The db crate's modules are named like upstream's (`arr`, `files`, `handoffs`, `health`, `history`, `items`, `library`, `maintenance`, `media_probe`, `queue`), so an upstream `db/src/<module>.rs` change lands in the same file here; fork-only code lives in the fork's own modules (`watchtower`, `warden`, `unlinked`, …).
 - Migrations take the fork's next free number (upstream's are taken), and new tables go into `transfer.rs`'s `TABLES`/`PARENTS`.
 - Keep the fork's tests for touched code and port upstream tests where they fit the fork's helpers; upstream tests are a specification, not a file to copy.
 - Verify locally with `cargo fmt --all --check` and the affected crates' tests before pushing.
