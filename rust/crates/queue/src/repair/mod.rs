@@ -7,7 +7,81 @@ mod metadata;
 
 pub use execute::{Execution, check_release_size, execute};
 pub use infinidysk_par2::MAX_PADDING_BYTES;
-pub use metadata::{VerifiedSource, refresh_metadata};
+pub use metadata::{VerifiedSource, refresh_metadata, refresh_metadata_bounded};
+
+/// PAR2 classification recorded during discovery so supplemental recovery skips
+/// positively non-PAR2 postings and tries target-set volumes before unknown or other sets.
+#[derive(Default)]
+pub struct ParityFiles {
+    non_parity: HashSet<usize>,
+    sets: std::collections::HashMap<usize, Id>,
+}
+
+impl ParityFiles {
+    /// Estimated heap bytes held by the discovery classification maps.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.non_parity
+            .capacity()
+            .saturating_mul(size_of::<usize>() + 1)
+            .saturating_add(
+                self.sets
+                    .capacity()
+                    .saturating_mul(size_of::<(usize, Id)>() + 1),
+            )
+    }
+
+    fn insert_non_parity(
+        &mut self,
+        file: usize,
+        budget: &mut Budget,
+        charged: &mut usize,
+    ) -> Result<(), Error> {
+        if !self.non_parity.contains(&file) && self.non_parity.len() == self.non_parity.capacity() {
+            let need = self
+                .non_parity
+                .capacity()
+                .max(4)
+                .saturating_mul(size_of::<usize>() + 1);
+            if need > budget.available() {
+                return Err(Error::Memory {
+                    required: need,
+                    available: budget.available(),
+                });
+            }
+            self.non_parity
+                .try_reserve(1)
+                .map_err(|_| Error::Allocation)?;
+        }
+        self.non_parity.insert(file);
+        settle_bytes(self.retained_bytes(), budget, charged)
+    }
+
+    fn insert_set(
+        &mut self,
+        file: usize,
+        set: Id,
+        budget: &mut Budget,
+        charged: &mut usize,
+    ) -> Result<(), Error> {
+        if !self.sets.contains_key(&file) && self.sets.len() == self.sets.capacity() {
+            let need = self
+                .sets
+                .capacity()
+                .max(4)
+                .saturating_mul(size_of::<(usize, Id)>() + 1);
+            if need > budget.available() {
+                return Err(Error::Memory {
+                    required: need,
+                    available: budget.available(),
+                });
+            }
+            self.sets.try_reserve(1).map_err(|_| Error::Allocation)?;
+        }
+        self.sets.insert(file, set);
+        settle_bytes(self.retained_bytes(), budget, charged)
+    }
+}
 
 /// Discover verified PAR2 packets without depending on displayed NZB filenames.
 /// Caller runs this on its admitted blocking worker; buffers count against memory.
@@ -27,6 +101,19 @@ pub async fn discover_with_context(
     context: Context,
     cancel: &CancellationToken,
 ) -> Result<(infinidysk_par2::Reader, Limits, u64), Error> {
+    let (reader, parity, mut limits, bytes) =
+        discover_with_parity(client, nzb, limits, context, cancel).await?;
+    limits.memory_bytes = limits.memory_bytes.saturating_add(parity.retained_bytes());
+    Ok((reader, limits, bytes))
+}
+
+pub async fn discover_with_parity(
+    client: &Client,
+    nzb: &nzb::Nzb,
+    limits: Limits,
+    context: Context,
+    cancel: &CancellationToken,
+) -> Result<(infinidysk_par2::Reader, ParityFiles, Limits, u64), Error> {
     let mut budget = Budget {
         limits,
         scratch: 0,
@@ -40,11 +127,12 @@ pub async fn discover_with_context(
         legacy_bytes: 0,
     };
     budget.scratch(MAX_DECODED_LEN)?;
-    let reader = read_parity(client, nzb, &mut budget, None).await?;
+    let (reader, parity) = read_parity(client, nzb, &mut budget).await?;
+    budget.scratch(0)?;
     if reader.sets().is_empty() {
         return Err(Error::Unavailable("no verified PAR2 packets are available"));
     }
-    Ok((reader, budget.limits, budget.network_bytes))
+    Ok((reader, parity, budget.limits, budget.network_bytes))
 }
 
 fn volume_stem(name: &str) -> Option<&str> {
@@ -57,38 +145,38 @@ async fn read_parity(
     client: &Client,
     nzb: &nzb::Nzb,
     budget: &mut Budget,
-    recovery: Option<(Id, usize, &mut infinidysk_par2::Rank<'_>)>,
-) -> Result<infinidysk_par2::Reader, Error> {
-    let reader = read_sorted(client, nzb, budget, recovery).await?;
-    // Damaged PAR2 data can exhaust the scanner's rescan budget; the packets it skipped
-    // cannot count towards a repair, so say why a repair may come up short.
-    if reader.rescan_limited() {
-        tracing::warn!(reason = RESCAN_LIMITED, "skipped damaged PAR2 packets");
-    }
-    Ok(reader)
-}
-
-const RESCAN_LIMITED: &str = "damaged PAR2 data exhausted the scanner's rescan budget";
-
-async fn read_sorted(
-    client: &Client,
-    nzb: &nzb::Nzb,
-    budget: &mut Budget,
-    recovery: Option<(Id, usize, &mut infinidysk_par2::Rank<'_>)>,
-) -> Result<infinidysk_par2::Reader, Error> {
+) -> Result<(infinidysk_par2::Reader, ParityFiles), Error> {
     let mut order = Vec::new();
     let mut names = 0;
-    for file in &nzb.files {
+    for (index, file) in nzb.files.iter().enumerate() {
         budget.comparison()?;
         let name = file.name().to_ascii_lowercase();
         budget.metadata(name.len() + 64)?;
         names += name.len() + 64;
-        order.push((file, name));
+        order.push((index, file, name));
     }
-    let reader = read_volumes(client, order, budget, recovery).await?;
+    let result = read_volumes(client, order, budget).await?;
     // The sorted names are gone; the reader stays charged for what it keeps.
-    budget.limits.memory_bytes += names;
-    Ok(reader)
+    budget.refund(names);
+    // Damaged PAR2 data can exhaust the scanner's rescan budget; the packets it skipped
+    // cannot count towards a repair, so say why a repair may come up short.
+    if result.0.rescan_limited() {
+        tracing::warn!(reason = RESCAN_LIMITED, "skipped damaged PAR2 packets");
+    }
+    Ok(result)
+}
+
+const RESCAN_LIMITED: &str = "damaged PAR2 data exhausted the scanner's rescan budget";
+
+/// Charges or refunds the change in the bytes `now` held.
+fn settle_bytes(now: usize, budget: &mut Budget, charged: &mut usize) -> Result<(), Error> {
+    if now >= *charged {
+        budget.metadata(now - *charged)?;
+    } else {
+        budget.refund(*charged - now);
+    }
+    *charged = now;
+    Ok(())
 }
 
 /// Charges or refunds the change in the bytes `reader` holds.
@@ -97,14 +185,7 @@ fn settle(
     budget: &mut Budget,
     charged: &mut usize,
 ) -> Result<(), Error> {
-    let now = reader.retained_bytes();
-    if now >= *charged {
-        budget.metadata(now - *charged)?;
-    } else {
-        budget.limits.memory_bytes += *charged - now;
-    }
-    *charged = now;
-    Ok(())
+    settle_bytes(reader.retained_bytes(), budget, charged)
 }
 
 /// Feeds `data` to `reader` without letting it hold more than the budget has left.
@@ -114,7 +195,7 @@ fn feed(
     budget: &mut Budget,
     charged: &mut usize,
 ) -> Result<(), Error> {
-    let available = budget.limits.memory_bytes.saturating_sub(budget.scratch);
+    let available = budget.available();
     let limit = charged.saturating_add(available);
     let result = reader.push_retained(data, limit);
     settle(reader, budget, charged)?;
@@ -137,34 +218,29 @@ fn end_volume(
 
 async fn read_volumes(
     client: &Client,
-    mut order: Vec<(&nzb::File, String)>,
+    mut order: Vec<(usize, &nzb::File, String)>,
     budget: &mut Budget,
-    mut recovery: Option<(Id, usize, &mut infinidysk_par2::Rank<'_>)>,
-) -> Result<infinidysk_par2::Reader, Error> {
+) -> Result<(infinidysk_par2::Reader, ParityFiles), Error> {
     // Discovery keeps some recovery rows, since a provider may not serve them again, but
     // redundant volumes must not crowd out the metadata of a set read later.
-    let mut reader = if recovery.is_none() {
-        infinidysk_par2::Reader::with_recovery_limit(
-            budget.limits.memory_bytes.saturating_sub(budget.scratch) / 4,
-        )
-    } else {
-        infinidysk_par2::Reader::default()
-    };
-    // Bytes of `reader` already charged to the budget.
+    let mut reader = infinidysk_par2::Reader::with_recovery_limit(budget.available() / 4);
+    let mut found_files = ParityFiles::default();
+    // Bytes of `reader` and `found_files` already charged to the budget.
     let mut charged = 0;
-    order.sort_by_key(|(file, name)| (volume_stem(name).is_some(), file.segments.len()));
+    let mut parity_charged = 0;
+    order.sort_by_key(|(_, file, name)| (volume_stem(name).is_some(), file.segments.len()));
     let mut indexes = HashSet::new();
-    // Next packet whose recovery rows have not been added to the rank.
-    let mut counted = 0;
-    for (file, name) in order {
+    for (file_index, file, name) in order {
         // A filename stem is not proof of the volume's set. Probe its first article,
         // and stop at a work limit because the named index already completed.
-        let mut probe =
-            recovery.is_none() && volume_stem(&name).is_some_and(|stem| indexes.contains(stem));
+        let mut probe = volume_stem(&name).is_some_and(|stem| indexes.contains(stem));
         let mut parity = std::path::Path::new(&name)
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("par2"));
         let mut classified = false;
+        let mut mismatched_magic = false;
+        let mut at_file_start = true;
+        let mut probed_set = None;
         // Leading bytes while they are still a prefix of the packet magic.
         let mut head = Vec::new();
         let mut previous = None;
@@ -176,6 +252,7 @@ async fn read_volumes(
             if previous.is_some_and(|number: i64| segment.number != number.saturating_add(1)) {
                 end_volume(&mut reader, budget, &mut charged)?;
                 classified |= !head.is_empty();
+                at_file_start = false;
                 head.clear();
             }
             previous = Some(segment.number);
@@ -184,7 +261,7 @@ async fn read_volumes(
             }
             let body = match budget.body(client, &segment.id).await {
                 Ok(body) => body,
-                Err(Error::Limit(_)) if probe => return Ok(reader),
+                Err(Error::Limit(_)) if probe => return Ok((reader, found_files)),
                 Err(Error::Source(
                     infinidysk_nntp::Error::NotFound
                     | infinidysk_nntp::Error::Yenc(_)
@@ -194,6 +271,7 @@ async fn read_volumes(
                 )) => {
                     end_volume(&mut reader, budget, &mut charged)?;
                     classified |= !head.is_empty();
+                    at_file_start = false;
                     head.clear();
                     continue;
                 }
@@ -201,6 +279,10 @@ async fn read_volumes(
             };
             let data = body.data.as_ref();
             if !parity && !classified {
+                // Only an uninterrupted prefix beginning at byte 0 of the file can prove
+                // the posting is not PAR2; a missing or skipped first article leaves it
+                // uncertain so supplemental recovery may still inspect it later.
+                let contiguous_start = at_file_start && body.offset == head.len() as u64;
                 // The magic may split across consecutive articles; `head` stays shorter than it.
                 let needed = MAGIC.len() - head.len();
                 let take = data.len().min(needed);
@@ -210,9 +292,11 @@ async fn read_volumes(
                     .eq(&MAGIC[..head.len() + take])
                 {
                     classified = true;
+                    mismatched_magic = contiguous_start;
                     continue;
                 }
                 if take < needed {
+                    at_file_start = contiguous_start;
                     head.extend_from_slice(data);
                     continue;
                 }
@@ -230,14 +314,10 @@ async fn read_volumes(
                 {
                     // The volume's first packet names the complete set; its
                     // remaining packets add nothing to discovery.
+                    probed_set = Some(set);
                     break;
                 }
-                if let Some((set, size, rank)) = &mut recovery {
-                    counted = reader.recovery_rank(*set, *size, counted, rank)?;
-                    if rank.full() {
-                        return Ok(reader);
-                    }
-                } else if reader.reached_recovery()
+                if reader.reached_recovery()
                     && reader
                         .volume_set(start)
                         .is_some_and(|set| reader.repair_set(set).is_ok())
@@ -247,8 +327,12 @@ async fn read_volumes(
             }
         }
         end_volume(&mut reader, budget, &mut charged)?;
-        if recovery.is_none()
-            && volume_stem(&name).is_none()
+        if mismatched_magic && !parity {
+            found_files.insert_non_parity(file_index, budget, &mut parity_charged)?;
+        } else if let Some(set) = reader.volume_set(start).or(probed_set) {
+            found_files.insert_set(file_index, set, budget, &mut parity_charged)?;
+        }
+        if volume_stem(&name).is_none()
             && let Some(stem) = name.strip_suffix(".par2")
             && reader
                 .volume_set(start)
@@ -257,7 +341,150 @@ async fn read_volumes(
             indexes.insert(stem.to_owned());
         }
     }
-    Ok(reader)
+    Ok((reader, found_files))
+}
+
+/// Reads supplemental independent recovery slices for `(set, slice_size)`, skipping
+/// resolved source files and non-PAR2 postings and stopping as soon as `rank.full()`.
+/// Returns the collected owned slices and the exact bytes kept charged for their buffers.
+#[allow(clippy::too_many_arguments)] // Independent read inputs for targeted recovery.
+async fn read_recovery(
+    client: &Client,
+    nzb: &nzb::Nzb,
+    layouts: &[Layout],
+    parity_files: Option<&ParityFiles>,
+    seed: &infinidysk_par2::Reader,
+    set: Id,
+    slice_size: usize,
+    rank: &mut infinidysk_par2::Rank<'_>,
+    budget: &mut Budget,
+) -> Result<(Vec<infinidysk_par2::OwnedRecovery>, usize), Error> {
+    let mut order = Vec::new();
+    let mut names = 0;
+    for (index, file) in nzb.files.iter().enumerate() {
+        budget.comparison()?;
+        if layouts.iter().any(|layout| layout.file() == index)
+            || parity_files.is_some_and(|known| known.non_parity.contains(&index))
+        {
+            continue;
+        }
+        let name = file.name().to_ascii_lowercase();
+        budget.metadata(name.len() + 64)?;
+        names += name.len() + 64;
+        order.push((index, file, name));
+    }
+    // Try known target-set volumes first, then unclassified candidates, and known
+    // unrelated-set volumes only if those are exhausted; prefer `.vol` files over indexes.
+    order.sort_by_key(|(index, file, name)| {
+        let bucket = match parity_files.and_then(|known| known.sets.get(index)) {
+            Some(known_set) if *known_set == set => 0u8,
+            None => 1u8,
+            Some(_) => 2u8,
+        };
+        let is_index = volume_stem(name).is_none();
+        (bucket, is_index, file.segments.len())
+    });
+
+    budget.scratch(MAX_DECODED_LEN)?;
+    let mut collector =
+        infinidysk_par2::RecoveryReader::new(set, slice_size, seed, budget.available())?;
+    let mut charged = 0;
+    settle_bytes(collector.retained_bytes(), budget, &mut charged)?;
+    let cancel = budget.cancel.clone();
+    let cancelled = || cancel.is_cancelled();
+
+    'files: for (_, file, name) in order {
+        let mut parity = std::path::Path::new(&name)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("par2"));
+        let mut classified = false;
+        let mut head = Vec::new();
+        let mut previous = None;
+        for segment in &file.segments {
+            if previous.is_some_and(|number: i64| segment.number != number.saturating_add(1)) {
+                let res = collector.end_volume(rank, &cancelled);
+                settle_bytes(collector.retained_bytes(), budget, &mut charged)?;
+                res?;
+                if rank.full() {
+                    break 'files;
+                }
+                classified |= !head.is_empty();
+                head.clear();
+            }
+            previous = Some(segment.number);
+            if classified && !parity {
+                break;
+            }
+            let body = match budget.body(client, &segment.id).await {
+                Ok(body) => body,
+                Err(Error::Source(
+                    infinidysk_nntp::Error::NotFound
+                    | infinidysk_nntp::Error::Yenc(_)
+                    | infinidysk_nntp::Error::TooLarge
+                    | infinidysk_nntp::Error::CrcMismatch { .. }
+                    | infinidysk_nntp::Error::Placement(_),
+                )) => {
+                    let res = collector.end_volume(rank, &cancelled);
+                    settle_bytes(collector.retained_bytes(), budget, &mut charged)?;
+                    res?;
+                    if rank.full() {
+                        break 'files;
+                    }
+                    classified |= !head.is_empty();
+                    head.clear();
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let data = body.data.as_ref();
+            if !parity && !classified {
+                let needed = MAGIC.len() - head.len();
+                let take = data.len().min(needed);
+                if !head
+                    .iter()
+                    .chain(&data[..take])
+                    .eq(&MAGIC[..head.len() + take])
+                {
+                    classified = true;
+                    continue;
+                }
+                if take < needed {
+                    head.extend_from_slice(data);
+                    continue;
+                }
+                parity = true;
+                let limit = charged.saturating_add(budget.available());
+                let res = collector.push_retained(&head, limit, rank, &cancelled);
+                settle_bytes(collector.retained_bytes(), budget, &mut charged)?;
+                res?;
+                head.clear();
+            }
+            classified = true;
+            if parity {
+                let limit = charged.saturating_add(budget.available());
+                let res = collector.push_retained(data, limit, rank, &cancelled);
+                settle_bytes(collector.retained_bytes(), budget, &mut charged)?;
+                res?;
+                if rank.full() {
+                    break 'files;
+                }
+            }
+        }
+        let res = collector.end_volume(rank, &cancelled);
+        settle_bytes(collector.retained_bytes(), budget, &mut charged)?;
+        res?;
+        if rank.full() {
+            break 'files;
+        }
+    }
+
+    let rows_bytes = collector.rows_bytes();
+    let rows = collector.finish()?;
+    // Collector window and exponent digest map are gone; only owned slice buffers stay live.
+    budget.refund(charged.saturating_sub(rows_bytes));
+    budget.refund(names);
+    budget.scratch(0)?;
+    Ok((rows, rows_bytes))
 }
 
 use std::collections::HashSet;
@@ -287,6 +514,8 @@ pub struct Context {
     pub progress: Option<Arc<Progress>>,
     /// Previously observed yEnc ranges and PAR2 identity, captured with the current source.
     pub metadata: Option<Arc<infinidysk_core::FileMeta>>,
+    /// Parity classification recorded during discovery to avoid re-probing non-PAR2 files.
+    pub parity: Option<Arc<ParityFiles>>,
 }
 
 /// Completed provider read requests and definitive misses, including cached misses and repeated reads.
@@ -468,14 +697,24 @@ pub async fn resolve(
     limits: Limits,
     cancel: &CancellationToken,
 ) -> Result<Vec<Layout>, Error> {
-    resolve_budget(client, nzb, set, limits, Context::default(), cancel)
-        .await
-        .map(|(layouts, _)| layouts)
+    resolve_budget(
+        client,
+        Arc::new(nzb::Nzb {
+            files: nzb.files.clone(),
+            meta: Vec::new(),
+        }),
+        set,
+        limits,
+        Context::default(),
+        cancel,
+    )
+    .await
+    .map(|(layouts, _)| layouts)
 }
 
 async fn resolve_budget(
     client: &Arc<Client>,
-    nzb: &nzb::Nzb,
+    nzb: Arc<nzb::Nzb>,
     set: &RepairSet<'_>,
     limits: Limits,
     context: Context,
@@ -489,7 +728,7 @@ async fn resolve_budget(
         permit = Arc::clone(&RESOLUTION).acquire_owned() =>
             permit.expect("source resolution semaphore is never closed"),
     };
-    let (files, sources, mut budget) = snapshot(nzb, set, limits, cancel.clone())?;
+    let (sources, sources_bytes, mut budget) = snapshot(&nzb, set, limits, cancel.clone())?;
     budget.candidates = context.candidates;
     budget.probe = context.probe;
     budget.progress = context.progress;
@@ -503,13 +742,15 @@ async fn resolve_budget(
         let _permit = permit;
         let layouts = runtime.block_on(run(
             &client,
-            files,
+            &nzb.files,
             &sources,
             size,
             set_id,
             metadata.as_deref(),
             &mut budget,
         ))?;
+        drop(sources);
+        budget.refund(sources_bytes);
         Ok((layouts, budget))
     })
     .await?;
@@ -534,37 +775,33 @@ struct Budget {
 }
 
 impl Budget {
-    /// How many bodies to read at once. `posted_parts` is the part count the layout can
-    /// still grow to (0 when it is final); the headroom kept free for that growth is sized
-    /// from it, not from a flat one-body allowance, so huge files do not run out of it.
-    fn admit_reads(
-        &mut self,
-        client: &Client,
-        scratch: usize,
-        posted_parts: usize,
-    ) -> Result<usize, Error> {
-        // Snapshot already admits one maximum-sized body. Additional responses stay bounded,
-        // and enough stays free for a reply that reveals more parts to grow the layout up to
-        // the posted part total; a lone read keeps the whole allowance.
-        let headroom = Slots::BYTES
-            .saturating_mul(posted_parts)
-            .max(MAX_DECODED_LEN);
-        let width = (self
-            .limits
-            .memory_bytes
-            .saturating_sub(scratch)
-            .saturating_sub(headroom)
-            / MAX_DECODED_LEN
-            + 1)
-        .min(client.free_permits().unwrap_or(16).max(1))
-        .min(self.limits.requests.max(1))
-        .min(
-            usize::try_from(self.limits.decoded_bytes / MAX_DECODED_LEN as u64)
-                .unwrap_or(usize::MAX)
-                .max(1),
-        );
-        self.metadata((width - 1) * MAX_DECODED_LEN)?;
-        Ok(width)
+    fn available(&self) -> usize {
+        self.limits.memory_bytes.saturating_sub(self.scratch)
+    }
+
+    fn refund(&mut self, bytes: usize) {
+        self.limits.memory_bytes = self.limits.memory_bytes.saturating_add(bytes);
+    }
+
+    /// Reserves `width * MAX_DECODED_LEN` bytes for concurrent article reads, leaving
+    /// `scratch + headroom` free before scaling `width` above 1. `headroom` is what a reply
+    /// revealing more parts may still need to grow the layout; 0 when layouts are final. Returns `(width, reserved)`.
+    fn admit_reads(&mut self, client: &Client, headroom: usize) -> Result<(usize, usize), Error> {
+        // Reserve the first maximum-sized body explicitly rather than relying on an
+        // unrefunded prior phase. Active `scratch` is already subtracted by `available()`.
+        self.metadata(MAX_DECODED_LEN)?;
+        let extra = self.available().saturating_sub(headroom) / MAX_DECODED_LEN;
+        let width = (extra + 1)
+            .min(client.free_permits().unwrap_or(16).max(1))
+            .min(self.limits.requests.max(1))
+            .min(
+                usize::try_from(self.limits.decoded_bytes / MAX_DECODED_LEN as u64)
+                    .unwrap_or(usize::MAX)
+                    .max(1),
+            );
+        let additional = (width - 1) * MAX_DECODED_LEN;
+        self.metadata(additional)?;
+        Ok((width, width * MAX_DECODED_LEN))
     }
 
     async fn bodies(
@@ -768,12 +1005,23 @@ impl Budget {
     }
 }
 
+fn layout_bytes(articles: &[Article], checked: &[bool]) -> Result<usize, Error> {
+    let mut total = checked.len();
+    for article in articles {
+        total = total
+            .checked_add(size_of::<Article>())
+            .and_then(|bytes| bytes.checked_add(article.id.as_ref().map_or(0, String::len)))
+            .ok_or(Error::Limit("metadata"))?;
+    }
+    Ok(total)
+}
+
 fn snapshot(
     nzb: &nzb::Nzb,
     set: &RepairSet<'_>,
     limits: Limits,
     cancel: CancellationToken,
-) -> Result<(Vec<nzb::File>, Vec<File>, Budget), Error> {
+) -> Result<(Vec<File>, usize, Budget), Error> {
     let mut budget = Budget {
         limits,
         scratch: 0,
@@ -786,24 +1034,20 @@ fn snapshot(
         legacy_ids: std::collections::BTreeSet::new(),
         legacy_bytes: 0,
     };
-    budget.metadata(MAX_DECODED_LEN + PREFIX)?;
-    // Conservatively covers Vec/HashSet capacity and per-source working metadata.
-    budget.metadata(
-        set.sources()
-            .len()
-            .checked_mul(256)
-            .ok_or(Error::Limit("metadata"))?,
-    )?;
+    // Conservatively covers per-source working metadata while resolution runs.
+    let mut sources_bytes = set
+        .sources()
+        .len()
+        .checked_mul(256)
+        .ok_or(Error::Limit("metadata"))?;
+    budget.metadata(sources_bytes)?;
     let mut ids = HashSet::new();
+    let mut ids_bytes = 0usize;
     for file in &nzb.files {
         budget.check()?;
-        budget.metadata(size_of::<nzb::File>() + file.subject.len())?;
         for segment in &file.segments {
-            budget.metadata(
-                256usize
-                    .checked_add(segment.id.len())
-                    .ok_or(Error::Limit("metadata"))?,
-            )?;
+            budget.metadata(32)?;
+            ids_bytes = ids_bytes.checked_add(32).ok_or(Error::Limit("metadata"))?;
             ids.try_reserve(1).map_err(|_| Error::Allocation)?;
             if !ids.insert(segment.id.as_str()) {
                 return Err(Error::Ambiguous(
@@ -812,28 +1056,32 @@ fn snapshot(
             }
         }
     }
+    drop(ids);
+    budget.refund(ids_bytes);
     for source in set.sources() {
-        budget.metadata(source.file.name.len())?;
-        budget.metadata(
-            source
-                .file
-                .slices
-                .len()
-                .checked_mul(size_of::<infinidysk_par2::Slice>())
-                .ok_or(Error::Limit("metadata"))?,
-        )?;
+        let extra = source
+            .file
+            .slices
+            .len()
+            .checked_mul(size_of::<infinidysk_par2::Slice>())
+            .and_then(|bytes| bytes.checked_add(source.file.name.len()))
+            .ok_or(Error::Limit("metadata"))?;
+        budget.metadata(extra)?;
+        sources_bytes = sources_bytes
+            .checked_add(extra)
+            .ok_or(Error::Limit("metadata"))?;
     }
     let sources = set
         .sources()
         .iter()
         .map(|source| source.file.clone())
         .collect();
-    Ok((nzb.files.clone(), sources, budget))
+    Ok((sources, sources_bytes, budget))
 }
 
 async fn run(
     client: &Client,
-    files: Vec<nzb::File>,
+    files: &[nzb::File],
     sources: &[File],
     size: usize,
     set_id: Id,
@@ -842,7 +1090,7 @@ async fn run(
 ) -> Result<Vec<Layout>, Error> {
     let mut resolved: Vec<Option<Layout>> = (0..sources.len()).map(|_| None).collect();
     let mut reason = "a protected source could not be identified; surviving checksums or trusted stored metadata are needed";
-    for (file, candidate) in files.into_iter().enumerate() {
+    for (file, candidate) in files.iter().enumerate() {
         budget.check()?;
         budget.scratch(0)?;
         let memory = budget.limits.memory_bytes;
@@ -866,18 +1114,13 @@ async fn run(
                     }
                     // The replaced layout's charge was admitted, so it cannot overflow.
                     Some(previous) => {
-                        budget.limits.memory_bytes +=
-                            previous.articles.len() * size_of::<Article>() + previous.checked.len();
+                        let old = layout_bytes(&previous.articles, &previous.checked)
+                            .expect("replaced layout was admitted");
+                        budget.refund(old);
                     }
                     None => {}
                 }
-                budget.metadata(
-                    articles
-                        .len()
-                        .checked_mul(size_of::<Article>())
-                        .and_then(|bytes| bytes.checked_add(checked.len()))
-                        .ok_or(Error::Limit("metadata"))?,
-                )?;
+                budget.metadata(layout_bytes(&articles, &checked)?)?;
                 resolved[source] = Some(Layout {
                     source,
                     file,
@@ -905,7 +1148,7 @@ async fn run(
 
 async fn observe(
     client: &Client,
-    file: nzb::File,
+    file: &nzb::File,
     sources: &[File],
     size: usize,
     set_id: Id,
@@ -921,7 +1164,13 @@ async fn observe(
     }
     // The prefix first, so the read width fits what is left.
     budget.metadata(PREFIX)?;
-    let width = budget.admit_reads(client, size, slots.len())?;
+    // Enough stays free for a reply that reveals more parts to grow the layout up to the
+    // posted part total, sized from that count so huge files do not run out of it. Any slice
+    // buffer is already reserved in `budget.scratch` above.
+    let headroom = Slots::BYTES
+        .saturating_mul(slots.len())
+        .max(MAX_DECODED_LEN);
+    let (width, _fetch_reserved) = budget.admit_reads(client, headroom)?;
     let mut prefix = Vec::new();
     let mut verifier = None;
     let mut intact = true;

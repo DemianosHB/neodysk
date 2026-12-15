@@ -23,7 +23,7 @@ impl Slots {
     /// array during finalization.
     pub(super) const BYTES: usize = size_of::<Slot>() + size_of::<Article>();
 
-    pub fn new(file: nzb::File, budget: &mut Budget) -> Result<Self, Error> {
+    pub fn new(file: &nzb::File, budget: &mut Budget) -> Result<Self, Error> {
         let mut slots = Self {
             parts: Vec::new(),
             length: None,
@@ -39,14 +39,19 @@ impl Slots {
             Ok::<_, Error>(count.max(number))
         })?;
         slots.grow(count, budget)?;
-        for segment in file.segments {
+        for segment in &file.segments {
             let number = usize::try_from(segment.number)
                 .ok()
                 .filter(|&n| n > 0)
                 .ok_or(Error::Unavailable(
                     "NZB part numbers cannot place unavailable articles",
                 ))?;
-            if slots.parts[number - 1].id.replace(segment.id).is_some() {
+            budget.metadata(segment.id.len())?;
+            if slots.parts[number - 1]
+                .id
+                .replace(segment.id.clone())
+                .is_some()
+            {
                 return Err(Error::Ambiguous("duplicate NZB part number"));
             }
         }
@@ -262,12 +267,12 @@ mod tests {
     #[test]
     fn an_unavailable_last_article_ends_at_eof_only_with_a_known_part_count() {
         let mut budget = budget();
-        let mut slots = Slots::new(file(2), &mut budget).unwrap();
+        let mut slots = Slots::new(&file(2), &mut budget).unwrap();
         slots.observe(0, &body(1, None, 20), &mut budget).unwrap();
         slots.damage(1, Damage::Missing);
         assert!(matches!(slots.finish(20), Err(Error::Unavailable(_))));
 
-        let mut slots = Slots::new(file(2), &mut budget).unwrap();
+        let mut slots = Slots::new(&file(2), &mut budget).unwrap();
         slots
             .observe(0, &body(1, Some(2), 20), &mut budget)
             .unwrap();
@@ -279,7 +284,7 @@ mod tests {
     #[test]
     fn an_unavailable_interior_article_spans_its_known_neighbours() {
         let mut budget = budget();
-        let mut slots = Slots::new(file(3), &mut budget).unwrap();
+        let mut slots = Slots::new(&file(3), &mut budget).unwrap();
         slots.observe(0, &body(1, None, 30), &mut budget).unwrap();
         slots.observe(2, &body(3, None, 30), &mut budget).unwrap();
         slots.damage(1, Damage::Missing);
@@ -292,10 +297,14 @@ mod tests {
         let client = infinidysk_nntp::Client::new([]);
         let width = |parts: usize| {
             let mut b = budget();
-            b.limits.memory_bytes = 4 * infinidysk_nntp::MAX_DECODED_LEN;
+            // One more body than the batch: the first is reserved before the rest are sized.
+            b.limits.memory_bytes = 5 * infinidysk_nntp::MAX_DECODED_LEN;
             b.limits.requests = 100;
             b.limits.decoded_bytes = 100 * infinidysk_nntp::MAX_DECODED_LEN as u64;
-            b.admit_reads(&client, 0, parts).unwrap()
+            let headroom = Slots::BYTES
+                .saturating_mul(parts)
+                .max(infinidysk_nntp::MAX_DECODED_LEN);
+            b.admit_reads(&client, headroom).unwrap().0
         };
         // One body's worth stays free, so all four bodies fit.
         assert_eq!(width(0), 4);
