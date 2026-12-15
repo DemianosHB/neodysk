@@ -4,6 +4,7 @@
 pub mod altmount;
 mod apply;
 mod csharp;
+pub mod decypharr;
 pub mod legacy_repairs;
 mod memorypack;
 pub mod model;
