@@ -20,6 +20,8 @@ A backup holds your settings as neodysk stores them, so **treat every backup and
    `docker compose up -d` after editing the file, or your usual compose workflow.
 4. Open the UI and check the System page: it shows the running version, and the release notes of what changed.
 
+**How you learn about a new release:** a published image checks this fork's image registry (`ghcr.io/demianoshb/neodysk-rust`) once an hour. When a newer `v2.x.y` release exists, the version box in the sidebar gets a highlighted border and an arrow icon, and the System page shows a "v2.x.y available" link to that release's notes on GitHub. A stable version is only offered stable releases; a pre-release is offered pre-releases too. `rust-dev` builds and images you built yourself do not check.
+
 Your library, history and settings carry over automatically — the config directory is the source of truth.
 
 ## Choosing a version

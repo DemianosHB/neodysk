@@ -28,7 +28,7 @@ Each provider has:
 
 - a **priority level** — providers with the same priority form one pool; the next level is tried only after the current level misses (cascade routing is always on, edited with a drag-and-drop priority editor in the UI). A provider whose last 20 served workloads of a kind were all misses is asked last within its level for that workload for two minutes, so playback stops paying a round trip to a provider that never serves it
 - an optional **download speed limit**
-- optional **per-provider quotas** (hit limits per fixed UTC hour or rolling 24 h)
+- an optional **download quota** in GB (decimal, as providers sell them), for plans with a data cap: **monthly**, reset at 00:00 UTC on a reset day you pick (shorter months reset on their last day), or **block**, a prepaid block that only resets when you press **Reset usage** on the provider. Usage is tracked either way and shows on the Providers page (`GET /api/v1/provider-usage`, reset with `POST /api/v1/providers/{id}/usage/reset`)
 
 A provider whose quota is used up is skipped, not blamed: missing articles are still
 looked for on the other providers, and a provider that answers "not found" or serves a

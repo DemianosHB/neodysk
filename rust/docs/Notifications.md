@@ -41,7 +41,7 @@ Plex, Jellyfin and Emby do not notice an import on their own, because the files 
 | Plex | `GET /library/sections/all/refresh` (all libraries) | `X-Plex-Token: <token>` |
 | Jellyfin, Emby | `POST /Library/Refresh` | `Authorization: MediaBrowser Token="<token>"` |
 
-- **At most one scan per server every 10 minutes**, the same window as the `write.rejected` throttle. An import that finishes inside the window does not start another scan; the next import after the window does.
+- **At most one scan per server every 10 minutes**, the same window as the `write.rejected` throttle. An import that finishes inside the window is not dropped: the server gets **one follow-up scan when the window ends**, however many imports came in meanwhile. A season pack whose episodes finish over a few minutes therefore ends in a scan that sees all of them, without waiting for the next import.
 - **Never affects the import.** The scan runs in the background. A server that is down, refuses the token or answers an error is logged as a warning and reported as a `media.scan.failed` event, so it shows in the SAB `warnings` answer and reaches any webhook subscribed to it. The message names the server, never the URL or token.
 - The URL follows the same SSRF rules as webhooks (private and loopback targets need `network.fetch_allow_private`, link-local and metadata targets are always refused). The token is masked in the API and never logged.
 - A server entry without URL or token cannot be scanned; the [recommendations](Configuration#settings-recommendations) page flags it as `media_servers.incomplete`.
