@@ -2519,6 +2519,7 @@
           "empty": "Der Admin-API-Schlüssel ist leer. Skripte können sich dann nicht sicher anmelden; erzeuge einen Schlüssel, bevor du die Admin-API nutzt."
         },
         "auth_mode": {
+          "local": "Die Anmeldung entfällt für jede private Adresse. In Docker gehört dazu jeder Container im selben Bridge-Netzwerk, ein kompromittierter Container steuert also diesen Server. Verlange eine Anmeldung oder begrenze die lokalen Netzwerke.",
           "open": "Die Anmeldung ist aus, daher steuert jeder, der diesen Server erreicht, ihn. Verlange eine Anmeldung."
         },
         "local_login": {
@@ -2609,13 +2610,21 @@
         "sso_off": "Immer an, solange SSO aus ist.",
         "unproven": "Zum Ausschalten melde dich zuerst mit den gespeicherten Einstellungen per SSO an."
       },
+      "local_networks": {
+        "add": "Netzwerk hinzufügen",
+        "empty": "Keine. Jede private und Link-lokale Adresse gilt als lokal.",
+        "hint": "Nur diese Adressen oder CIDR-Bereiche überspringen die Anmeldung, zum Beispiel <code>192.168.1.0/24</code>. Leer lassen, um jeder privaten Adresse zu vertrauen, auch allen Containern einer Docker-Bridge.",
+        "item": "Lokales Netzwerk {{index, number}}",
+        "label": "Lokale Netzwerke",
+        "remove": "Lokales Netzwerk {{index, number}} entfernen"
+      },
       "mode": {
         "disabled": "Nie",
         "disabled_description": "Jeder, der neodysk erreicht, kann Einstellungen ändern und Schlüssel anzeigen.",
         "disabled_warning": "Nur hinter einer eigenen Authentifizierung verwenden.",
         "label": "Anmeldung verlangen",
         "local": "Außer im lokalen Netzwerk",
-        "local_description": "Jeder in deinem lokalen Netzwerk kann Einstellungen ändern und Schlüssel anzeigen. Ein Reverse-Proxy muss X-Forwarded-For setzen, sonst gilt jeder Besucher als lokal.",
+        "local_description": "Jeder in deinem lokalen Netzwerk kann Einstellungen ändern und Schlüssel anzeigen. In Docker gilt jeder Container im selben Bridge-Netzwerk als lokal. Ein Reverse-Proxy muss X-Forwarded-For setzen, sonst gilt jeder Besucher als lokal.",
         "required": "Immer",
         "required_description": "Alle melden sich an, egal, von wo aus sie sich verbinden."
       },

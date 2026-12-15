@@ -422,6 +422,23 @@ fn security(settings: &Settings, out: &mut Vec<Recommendation>) {
                 .param("recommended", json!(AuthMode::Required)),
         );
     }
+    if settings.auth.mode == AuthMode::Local && settings.auth.local_networks.is_empty() {
+        // In Docker the peers come from the bridge network, so every sibling container is
+        // admin without signing in (#732).
+        out.push(
+            Recommendation::new(
+                "security.auth_mode.local",
+                Severity::Warning,
+                Area::Security,
+            )
+            .section("access")
+            .apply(
+                Action::Set,
+                Map::from_iter([("auth".to_owned(), json!({ "mode": AuthMode::Required }))]),
+            )
+            .param("recommended", json!(AuthMode::Required)),
+        );
+    }
     if !settings.auth.local_login && !settings.auth.oidc.enabled() {
         // Accepted by the server, but password sign-in stays on without SSO.
         out.push(
@@ -1027,6 +1044,24 @@ mod tests {
         }
         s.notifications.media_servers = vec![server("http://plex:32400", "t")];
         assert!(!ids(&analyze(&s, &Probes::default())).contains(&"media_servers.incomplete"));
+    }
+
+    #[test]
+    fn local_sign_in_bypass_is_flagged_until_its_networks_are_pinned() {
+        let mut s = complete();
+        assert!(!ids(&analyze(&s, &Probes::default())).contains(&"security.auth_mode.local"));
+        s.auth.mode = AuthMode::Local;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "security.auth_mode.local");
+        assert_eq!(rec.severity, Severity::Warning);
+        assert_eq!(rec.area, Area::Security);
+        assert_eq!(rec.section, Some("access"));
+        assert_eq!(
+            rec.changes,
+            Map::from_iter([("auth".to_owned(), json!({ "mode": "required" }))])
+        );
+        s.auth.local_networks = vec!["192.168.1.0/24".into()];
+        assert!(!ids(&analyze(&s, &Probes::default())).contains(&"security.auth_mode.local"));
     }
 
     #[test]

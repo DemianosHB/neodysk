@@ -2461,6 +2461,7 @@
           "empty": "The admin API key is empty. Scripts then cannot sign in safely; generate a key before you use the admin API."
         },
         "auth_mode": {
+          "local": "Sign-in is skipped for every private address. In Docker that includes every container on the same bridge network, so a compromised container controls this server. Require sign-in, or limit the local networks.",
           "open": "Sign-in is off, so anyone who reaches this server controls it. Require sign-in."
         },
         "local_login": {
@@ -2551,13 +2552,21 @@
         "sso_off": "Always on while SSO is off.",
         "unproven": "To turn this off, first sign in with SSO using the saved settings."
       },
+      "local_networks": {
+        "add": "Add network",
+        "empty": "None. Every private and link-local address counts as local.",
+        "hint": "Only these addresses or CIDR ranges skip sign-in, such as <code>192.168.1.0/24</code>. Leave it empty to trust every private address, which includes all containers on a Docker bridge.",
+        "item": "Local network {{index, number}}",
+        "label": "Local networks",
+        "remove": "Remove local network {{index, number}}"
+      },
       "mode": {
         "disabled": "Never",
         "disabled_description": "Anyone who can reach neodysk can change settings and reveal keys.",
         "disabled_warning": "Only use this behind your own authentication.",
         "label": "Require sign-in",
         "local": "Except on the local network",
-        "local_description": "Anyone on your local network can change settings and reveal keys. A reverse proxy must set X-Forwarded-For, or every visitor counts as local.",
+        "local_description": "Anyone on your local network can change settings and reveal keys. In Docker, every container on the same bridge network counts as local. A reverse proxy must set X-Forwarded-For, or every visitor counts as local.",
         "required": "Always",
         "required_description": "Everyone signs in, wherever they connect from."
       },

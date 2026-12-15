@@ -1489,6 +1489,10 @@ pub struct Auth {
     pub session_key: Secret,
     /// Who must sign in to the web UI and admin API.
     pub mode: AuthMode,
+    /// With `mode = local`: the address ranges (CIDR or single addresses) that skip sign-in.
+    /// Empty means every loopback, private and link-local address, which in Docker includes
+    /// every container on the same bridge network.
+    pub local_networks: Vec<String>,
     /// Sign in with the admin username and password. Turning it off takes effect only
     /// while SSO is set up.
     pub local_login: bool,
@@ -1502,6 +1506,7 @@ impl Default for Auth {
             api_key: Secret::default(),
             session_key: Secret::default(),
             mode: AuthMode::default(),
+            local_networks: Vec::new(),
             local_login: true,
             oidc: Oidc::default(),
         }
@@ -1656,7 +1661,8 @@ fn redirect_ok(uri: &str) -> bool {
 pub enum AuthMode {
     #[default]
     Required,
-    /// Clients on loopback, private or link-local addresses skip sign-in.
+    /// Clients on loopback, private or link-local addresses skip sign-in; `auth.local_networks`
+    /// narrows that to chosen ranges. In Docker every container on the bridge counts as local.
     Local,
     Disabled,
 }
@@ -2720,6 +2726,16 @@ impl Settings {
                 ));
             }
             *proxy = proxy.trim().to_owned();
+        }
+        self.auth.local_networks.retain(|n| !n.trim().is_empty());
+        for net in &mut self.auth.local_networks {
+            if infinidysk_core::proxy::parse_proxy(net).is_none() {
+                return Err(invalid(
+                    "auth.local_networks",
+                    format!("Local network {net:?} is not an IP address or CIDR range"),
+                ));
+            }
+            *net = net.trim().to_owned();
         }
         self.network
             .fetch_allow_hosts

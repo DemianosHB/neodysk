@@ -2677,6 +2677,12 @@ export interface components {
              */
             local_login: boolean;
             /**
+             * @description With `mode = local`: the address ranges (CIDR or single addresses) that skip sign-in.
+             *     Empty means every loopback, private and link-local address, which in Docker includes
+             *     every container on the same bridge network.
+             */
+            local_networks: string[];
+            /**
              * @description Who must sign in to the web UI and admin API.
              * @default required
              */
