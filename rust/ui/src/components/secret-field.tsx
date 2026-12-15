@@ -1,0 +1,234 @@
+import { type ReactNode, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Copy, Eye, KeyRound } from "lucide-react";
+import { toast } from "sonner";
+import { cn } from "@/lib/utils";
+import { api, body, HttpError } from "../api/client";
+import { copyPending, copyText, MASK, notAPassword } from "../settings";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Field, IconButton, InfoTip, Locked } from "../ui";
+
+export function randomKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The placeholder of a stored secret. Dots read the same in every language. */
+export const MASK_DOTS = "••••••••";
+
+/** A stored secret shows as hidden; typing replaces it, and keys can be revealed or generated. */
+export function SecretField({
+  id,
+  label,
+  value,
+  locked,
+  readOnly,
+  copyLabel,
+  generate,
+  reveal,
+  noAutofill,
+  hint,
+  tip,
+  error,
+  action,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  locked: boolean;
+  /** The label of the Copy button: "Copy API key". */
+  copyLabel: string;
+  /** Shown and copied only; `action` changes it. */
+  readOnly?: boolean;
+  generate?: boolean;
+  /** Settings path of a key the server may reveal, and the label of the Reveal button: "Reveal API key". */
+  reveal?: { path: "sab.api_key" | "sab.unread_api_key" | "auth.api_key" | "webdav.download_key" | "imports.strm_key"; label: string };
+  /** Not a sign-in password, so password managers stay away. */
+  noAutofill?: boolean;
+  hint?: string;
+  /** `about` labels the tip button: "About STRM key". */
+  tip?: { about: string; text: string };
+  error?: ReactNode;
+  action?: ReactNode;
+  onChange: (value: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [shown, setShown] = useState(false);
+  const [revealed, setRevealed] = useState<string>();
+  const [failed, setFailed] = useState<ReactNode>();
+  const stored = value === MASK;
+  const plain = stored ? revealed : value;
+  // A plain password is a short control; keys with buttons need the full width.
+  const short = !generate && !reveal && !action;
+  const loadKey = async (): Promise<string> => {
+    if (!reveal) throw new Error(t("settings.secret.cannot_reveal"));
+    return (await body(api.GET("/api/v1/settings/keys/{name}", { params: { path: { name: reveal.path } } }))).value;
+  };
+  // The server's reason, or the browser's when the request failed, is English; this page's own messages are not.
+  const reason = (e: unknown): ReactNode =>
+    e instanceof HttpError || e instanceof TypeError ? (
+      <span lang="en">{e.message}</span>
+    ) : e instanceof Error ? (
+      e.message
+    ) : (
+      t("settings.secret.reveal_failed")
+    );
+  const show = () => {
+    setFailed(undefined);
+    void loadKey().then(setRevealed, (e: unknown) => setFailed(reason(e)));
+  };
+  // A stored key copies without a Reveal first. Copy fetches it but leaves it masked; only Reveal shows it. The
+  // clipboard write starts inside the click (copyPending), so Safari accepts it.
+  const copy = () => {
+    setFailed(undefined);
+    let keyFailed = false;
+    const copied =
+      plain != null
+        ? copyText(plain)
+        : copyPending(
+            loadKey().catch((e: unknown) => {
+              keyFailed = true;
+              setFailed(reason(e));
+              throw e;
+            }),
+          );
+    void copied
+      .then(() => toast.success(t("common.copied")))
+      // A key that failed to load already shows its reason under the field.
+      .catch((e: Error) => keyFailed || toast.error(e.message));
+  };
+  return (
+    <Field
+      id={id}
+      layout={short ? "row" : undefined}
+      label={
+        <>
+          {label}
+          {tip && <InfoTip label={tip.about}>{tip.text}</InfoTip>}
+          <Locked locked={locked} />
+        </>
+      }
+      hint={!stored && value && generate && !reveal ? t("settings.secret.copy_now") : hint}
+      error={failed ?? error}
+    >
+      <div className="flex flex-wrap gap-2">
+        <Input
+          id={id}
+          type={shown || (stored && revealed) ? "text" : "password"}
+          className={cn("flex-1 font-mono", !short && "min-w-64")}
+          {...(reveal || noAutofill ? notAPassword : { autoComplete: "new-password" })}
+          disabled={locked || readOnly}
+          placeholder={stored ? MASK_DOTS : t("settings.secret.not_set")}
+          value={stored ? (revealed ?? "") : value}
+          onChange={(e) => {
+            setRevealed(undefined);
+            onChange(e.target.value || (stored ? MASK : ""));
+          }}
+        />
+        {reveal && stored && !revealed && (
+          <IconButton variant="outline" size="icon" label={reveal.label} onClick={show}>
+            <Eye />
+          </IconButton>
+        )}
+        {(plain || (reveal && stored)) && (
+          <IconButton variant="outline" size="icon" label={copyLabel} onClick={copy}>
+            <Copy />
+          </IconButton>
+        )}
+        {generate && !locked && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setRevealed(undefined);
+              onChange(randomKey());
+              setShown(true);
+            }}
+          >
+            <KeyRound />
+            {t("settings.secret.generate")}
+          </Button>
+        )}
+        {!locked && action}
+      </div>
+    </Field>
+  );
+}
+
+/** A value to paste elsewhere: shown read-only beside its label, with a Copy button. */
+export function CopyField({
+  id,
+  label,
+  copyLabel,
+  value,
+  placeholder,
+  hint,
+}: {
+  id: string;
+  label: string;
+  /** The label of the Copy button: "Copy host". */
+  copyLabel: string;
+  value: string;
+  placeholder?: string;
+  hint?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Field id={id} layout="row" label={label} hint={hint}>
+      <div className="flex gap-2">
+        <Input id={id} readOnly className="font-mono" placeholder={placeholder} value={value} />
+        {value && (
+          <IconButton
+            variant="outline"
+            size="icon"
+            label={copyLabel}
+            onClick={() =>
+              void copyText(value)
+                .then(() => toast.success(t("common.copied")))
+                .catch((e: Error) => toast.error(e.message))
+            }
+          >
+            <Copy />
+          </IconButton>
+        )}
+      </div>
+    </Field>
+  );
+}
+
+/** A setting that changes library files: saved through a preview, not the Save button. */
+export function PreviewedInput({
+  id,
+  saved,
+  locked,
+  placeholder,
+  onPreview,
+}: {
+  id: string;
+  saved: string;
+  locked: boolean;
+  placeholder?: string;
+  onPreview: (value: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [value, setValue] = useState(saved);
+  useEffect(() => setValue(saved), [saved]);
+  return (
+    <div className="flex gap-2">
+      <Input
+        id={id}
+        className="font-mono"
+        placeholder={placeholder}
+        disabled={locked}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+      />
+      {value.trim() !== saved && (
+        <Button type="button" variant="outline" onClick={() => onPreview(value.trim())}>
+          {t("settings.preview_change")}
+        </Button>
+      )}
+    </div>
+  );
+}
