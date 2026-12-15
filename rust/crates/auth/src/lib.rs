@@ -1267,7 +1267,7 @@ mod tests {
             ..Settings::default()
         })
         .expect("configured");
-        assert!(typo.is_empty());
+        assert_eq!(typo, []);
         assert!(!local(ip("192.168.1.9"), Some(typo.as_slice())));
         assert!(!local(ip("127.0.0.1"), Some(typo.as_slice())));
     }
