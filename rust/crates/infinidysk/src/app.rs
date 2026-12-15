@@ -708,11 +708,17 @@ pub async fn serve(
         let notifier = Arc::clone(&notifier);
         let forwarder = Arc::clone(&forwarder);
         Arc::new(move |event| match event {
-            QueueEvent::ImportCompleted { job } => notifier.emit(
-                crate::notifications::EventKind::QueueImportCompleted,
-                "Import completed.".to_owned(),
-                Some(job.to_string()),
-            ),
+            QueueEvent::ImportCompleted { job, storage } => {
+                // Noted first, so the scan the event starts already knows the folder (#801).
+                if let Some(storage) = storage {
+                    notifier.note_scan_path(&storage);
+                }
+                notifier.emit(
+                    crate::notifications::EventKind::QueueImportCompleted,
+                    "Import completed.".to_owned(),
+                    Some(job.to_string()),
+                );
+            }
             QueueEvent::ImportFailed { job, reason } => notifier.emit(
                 crate::notifications::EventKind::QueueImportFailed,
                 format!("Import failed: {reason}"),
@@ -950,6 +956,11 @@ pub async fn serve(
         )
         .context("building the Arr client")?,
     );
+    {
+        // A file an Arr imported is in the library now: let `paths` media servers look at it (#801).
+        let notifier = Arc::clone(&notifier);
+        discovery.set_import_hook(move |folder| notifier.note_scan_path(folder));
+    }
     if infinidysk_core::experiment(crate::client_delete::EXPERIMENT) {
         vfs.set_remover(crate::client_delete::remover(crate::client_delete::Parts {
             db: db.clone(),
