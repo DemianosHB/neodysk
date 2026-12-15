@@ -69,7 +69,10 @@ Each stream in `stream/{type}/{id}.json` is shaped for AIOStreams' usenet/NzbDAV
 - `url`: the absolute play URL, ending in the release's own container (`…/adapters/addon/<token>/play/<nzbToken>.mkv`, `.mp4`, `.ts`, …) so a player that sniffs by extension picks the right demuxer; a release whose video only shows up inside an archive keeps `.mkv`
 - `nzbUrl` instead of `url`: the native variant ([native NZB streams](#native-nzb-streams-nzburl)) that a player with its own Usenet engine plays, only listed when `play.emit_nzb_url` is on
 - `fileIdx`: index of the streamed video file inside the NZB (present when the NZB is in the preflight cache, i.e. the release was preflight-verified)
-- `behaviorHints`: `filename`, `videoSize`, `bingeGroup` (`nzbdav|<indexer>|<type>`), `notWebReady`
+- `behaviorHints`: `filename`, `videoSize`, `bingeGroup` (`nzbdav|<indexer>|<type>`), `notWebReady` (always `true`: the play URL serves the release's own container, mostly MKV, which is what the Stremio spec marks as not web-ready), plus the hints AIOStreams reads directly instead of guessing from the text:
+  - `indexer`: the indexer that listed the release
+  - `publishDate`: when it was posted (RFC 3339), so AIOStreams can filter and sort by age
+  - `service: "nzbdav"` and `cached`: AIOStreams treats the entry as an NzbDAV stream; `cached` is `true` when the release is in the library or preflight-verified, so a click streams at once. Without `service`, AIOStreams reads `[NZB]` in `name` as its own Usenet engine with nothing cached, and an "exclude uncached" setting hid every neodysk stream. The native `nzbUrl` entry carries no `service`.
 - `meta`: `indexer`, `inLibrary`, `availability` (`available` when preflight-verified), `par2` (whether the NZB carries PAR2 recovery blocks), `languages`, `subtitleLanguages`
 - `failoverId` / `extra.failoverId`: the play token, so AIOStreams can group failover entries
 

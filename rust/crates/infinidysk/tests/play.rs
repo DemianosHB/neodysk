@@ -436,6 +436,12 @@ async fn stream_route_lists_candidates_with_play_urls() {
     assert_eq!(s["behaviorHints"]["videoSize"], 5000);
     assert_eq!(s["behaviorHints"]["bingeGroup"], "nzbdav|a|movie");
     assert_eq!(s["behaviorHints"]["notWebReady"], true);
+    // The hints AIOStreams reads: its service id with the cached flag (no ready or verified
+    // marker here), the indexer and the posting date.
+    assert_eq!(s["behaviorHints"]["service"], "nzbdav");
+    assert_eq!(s["behaviorHints"]["cached"], false);
+    assert_eq!(s["behaviorHints"]["indexer"], "a");
+    assert_eq!(s["behaviorHints"]["publishDate"], "2026-01-09T12:00:00Z");
     assert_eq!(s["meta"]["indexer"], "a");
     let url = s["url"].as_str().unwrap();
     assert!(url.starts_with("http://"), "{url}");
@@ -2868,6 +2874,13 @@ async fn stream_native_variant_points_at_the_nzb_route_with_the_play_token() {
             .unwrap()
             .ends_with("|native")
     );
+    // A preflight-verified release counts as cached for AIOStreams; the native variant names
+    // no service, since the player's own Usenet engine plays it.
+    assert_eq!(play["behaviorHints"]["service"], "nzbdav");
+    assert_eq!(play["behaviorHints"]["cached"], true);
+    assert!(native["behaviorHints"].get("service").is_none(), "{native}");
+    assert!(native["behaviorHints"].get("cached").is_none(), "{native}");
+    assert_eq!(native["behaviorHints"]["indexer"], "a");
     // A candidate without a cached NZB keeps the variant, without the file hints.
     let uncached = &streams[3];
     assert!(uncached.get("fileIdx").is_none(), "{uncached}");
