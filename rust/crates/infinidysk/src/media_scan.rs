@@ -31,6 +31,8 @@ pub(crate) enum Purpose {
     Scan,
     /// Check the URL and token without scanning anything.
     Test,
+    /// List the playback sessions that are running now (#792).
+    Sessions,
 }
 
 /// A request to one media server, before it is sent.
@@ -56,12 +58,17 @@ pub(crate) fn call(
     let (method, path) = match (kind, purpose) {
         (MediaServerKind::Plex, Purpose::Scan) => (Method::GET, "library/sections/all/refresh"),
         (MediaServerKind::Plex, Purpose::Test) => (Method::GET, "identity"),
+        (MediaServerKind::Plex, Purpose::Sessions) => (Method::GET, "status/sessions"),
+        (_, Purpose::Sessions) => (Method::GET, "Sessions"),
         (_, Purpose::Scan) => (Method::POST, "Library/Refresh"),
         (_, Purpose::Test) => (Method::GET, "System/Info"),
     };
     let base = url.path().trim_end_matches('/').to_owned();
     url.set_path(&format!("{base}/{path}"));
     url.set_query(None);
+    if purpose == Purpose::Sessions && kind != MediaServerKind::Plex {
+        url.set_query(Some("ActiveWithinSeconds=60"));
+    }
     let (header, value) = match kind {
         MediaServerKind::Plex => ("X-Plex-Token", token.to_owned()),
         MediaServerKind::Jellyfin | MediaServerKind::Emby => {

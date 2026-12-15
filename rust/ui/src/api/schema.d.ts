@@ -1582,6 +1582,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/playback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Who is watching now, as the configured Plex, Jellyfin and Emby servers report it: user,
+         *     device, playing or paused, and the viewer's position (#792). Asked on request and reused
+         *     for 10 seconds; with no media server configured nothing is sent and the lists are empty.
+         */
+        get: operations["get_playback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/provider-tests": {
         parameters: {
             query?: never;
@@ -5366,6 +5387,50 @@ export interface components {
              * @default true
              */
             watchdogEnabled: boolean;
+        };
+        /**
+         * @description What the viewer's player is doing.
+         * @enum {string}
+         */
+        PlayState: "playing" | "paused" | "buffering";
+        PlaybackReport: {
+            sessions: components["schemas"]["PlaybackView"][];
+            /** @description Servers whose sessions are unknown right now. */
+            unknown: components["schemas"]["PlaybackUnknown"][];
+        };
+        /** @description A media server that could not be asked. */
+        PlaybackUnknown: {
+            /** @description Why, without URL or token. */
+            reason: string;
+            server: string;
+            server_id: string;
+        };
+        /** @description One viewer on a media server (#792). */
+        PlaybackView: {
+            /** @description The player's device name. */
+            device: string;
+            /**
+             * Format: int64
+             * @description Length of the item; 0 when the server does not say.
+             */
+            duration_ms: number;
+            /**
+             * Format: int64
+             * @description Where the viewer is, in milliseconds.
+             */
+            position_ms: number;
+            /**
+             * Format: int64
+             * @description The open read session on the same file, when one matches by the end of its path.
+             */
+            read_session?: number | null;
+            /** @description Its display name. */
+            server: string;
+            /** @description Id of the configured media server. */
+            server_id: string;
+            state: components["schemas"]["PlayState"];
+            /** @description The viewer's account name on the media server. */
+            user: string;
         };
         /** @description Bytes and requests in one bucket starting at `ts`. */
         Point: {
@@ -10948,6 +11013,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PerformanceView"];
+                };
+            };
+        };
+    };
+    get_playback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaybackReport"];
                 };
             };
         };

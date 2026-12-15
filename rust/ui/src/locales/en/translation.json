@@ -1756,6 +1756,14 @@
       "view_on_system": "View on System",
       "view_report": "View report"
     },
+    "viewers": {
+      "buffering": "buffering",
+      "paused": "paused",
+      "playing": "playing",
+      "title": "Viewers",
+      "unavailable": "{{server}} did not report its sessions: {{reason}}",
+      "unknown_user": "Unknown viewer"
+    },
     "window": {
       "all": "All",
       "label": "Window"

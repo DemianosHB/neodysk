@@ -1739,6 +1739,14 @@
       "view_on_system": "Unter System ansehen",
       "view_report": "Bericht ansehen"
     },
+    "viewers": {
+      "buffering": "puffert",
+      "paused": "pausiert",
+      "playing": "spielt",
+      "title": "Zuschauer",
+      "unavailable": "{{server}} hat seine Sitzungen nicht gemeldet: {{reason}}",
+      "unknown_user": "Unbekannter Zuschauer"
+    },
     "window": {
       "all": "Gesamt",
       "label": "Zeitraum"
