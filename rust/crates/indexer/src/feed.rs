@@ -130,7 +130,8 @@ pub async fn fetch(
     policy: &Policy,
     ct: &CancellationToken,
 ) -> Result<Vec<FeedItem>, FeedError> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+    // The scheme is case-insensitive, like in the settings validation.
+    if !reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
         return Err(FeedError::InvalidUrl);
     }
     let body = infinidysk_http::get_policed(
@@ -324,6 +325,18 @@ mod tests {
             "a hash of the link, never the link, is the fallback guid"
         );
         assert_eq!(items[1].size, None);
+    }
+
+    #[tokio::test]
+    async fn the_scheme_check_ignores_case_and_refuses_other_schemes() {
+        let (policy, ct) = (Policy::default(), CancellationToken::new());
+        let upper = fetch("HTTP://127.0.0.1:9/rss", "t", &policy, &ct).await;
+        assert!(
+            !matches!(upper, Err(FeedError::InvalidUrl)),
+            "an upper-case scheme is a valid address (here the policy refuses the host)"
+        );
+        let ftp = fetch("ftp://indexer.example/rss", "t", &policy, &ct).await;
+        assert!(matches!(ftp, Err(FeedError::InvalidUrl)));
     }
 
     #[test]
