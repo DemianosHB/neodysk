@@ -386,6 +386,29 @@ async fn stream_route_gates_token_adapter_and_cors() {
 }
 
 #[tokio::test]
+async fn stream_name_has_no_tier_when_the_title_names_no_resolution() {
+    const NO_RESOLUTION: &str = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>"#,
+        r#"<item><title>Dune.1984.German.DL</title><guid>g3</guid><link>http://nzb.example/dune-de.nzb</link><pubDate>Thu, 08 Jan 2026 12:00:00 +0000</pubDate><enclosure url="http://nzb.example/dune-de.nzb" length="3000"/></item>"#,
+        r#"</channel></rss>"#
+    );
+    let (addr, _t) = http_server(200, NO_RESOLUTION).await;
+    let (app, _play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
+    let r = send(
+        &app,
+        "GET",
+        "/adapters/addon/tok/stream/movie/tt123.json",
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    let v = r.json();
+    let streams = v["streams"].as_array().unwrap();
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0]["name"], "[NZB] a");
+}
+
+#[tokio::test]
 async fn stream_route_lists_candidates_with_play_urls() {
     let (addr, _t) = http_server(200, RSS).await;
     let (app, _play, _db) = build_app(&format!("http://{addr}/api"), PROFILES, &[]).await;
