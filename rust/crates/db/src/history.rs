@@ -1,6 +1,10 @@
 //! History of finished jobs and the indexer scores derived from it.
 
-use super::*;
+use super::{
+    BlobId, Change, DELETE_UNUSED_BLOB, Db, DeleteTarget, Error, Item, ItemId, ItemRow, JobId,
+    JobStatus, ListingChange, Ordering, Pool, RELEASE_NZB, Uuid, fold, like_escape, now_ms,
+    owe_delete,
+};
 
 /// A finished download.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +33,7 @@ pub struct HistoryEntry {
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct HistoryRow {
-    id: Uuid,
+    pub(crate) id: Uuid,
     created_at: i64,
     file_name: String,
     job_name: String,
@@ -147,7 +151,7 @@ impl Db {
 
     /// Announces the output of a job that went to history; a download directory that
     /// already existed now shows in `/completed-symlinks`.
-    fn history_listed(&self, history: &HistoryEntry, items: &[Item]) {
+    pub(crate) fn history_listed(&self, history: &HistoryEntry, items: &[Item]) {
         if items.is_empty() {
             if history.download_dir.is_some() {
                 self.listing_changed(|| ListingChange::Completed);

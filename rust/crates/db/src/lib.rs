@@ -1475,6 +1475,7 @@ mod queue;
 pub use queue::{JobStatus, QueueEntry};
 
 mod history;
+pub(crate) use history::HistoryRow;
 pub use history::{HistoryEntry, HistoryQuery, IndexerScore};
 
 impl Db {
