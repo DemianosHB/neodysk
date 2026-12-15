@@ -37,7 +37,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Empty, Failure, Field, InfoTip, Loading, PageHeader, Panel, Status, Toggle } from "../ui";
+import { Empty, Failure, Field, InfoTip, Loading, PageHeader, Pager, pageWithin, Panel, Status, Toggle } from "../ui";
 import { ImportReportDialog } from "./overview";
 import { Tracing } from "./traces";
 
@@ -720,6 +720,8 @@ async function getJson<T>(path: string): Promise<T> {
 }
 
 /** Live and recent read sessions — FUSE, WebDAV and addon play URLs (#193). */
+const SESSIONS_PAGE = 10;
+
 function Sessions() {
   const { t } = useTranslation();
   const sessions = useQuery({
@@ -738,6 +740,10 @@ function Sessions() {
     ...p.reads.map((s) => ({ s, probe: false, nested: false })),
     ...p.probes.map((s) => ({ s, probe: true, nested: p.reads.length > 0 })),
   ]);
+  // The list is paged here: the server sends every session, the table shows `SESSIONS_PAGE` rows.
+  const [offset, setOffset] = useState(0);
+  const start = pageWithin(offset, rows.length, SESSIONS_PAGE);
+  const pageRows = rows.slice(start, start + SESSIONS_PAGE);
   return (
     <section className="mb-6">
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -766,7 +772,7 @@ function Sessions() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map(({ s, probe, nested }) => (
+              {pageRows.map(({ s, probe, nested }) => (
                 <Fragment key={s.id}>
                   <TableRow className={cn(nested && "bg-muted/30", probe && "text-muted-foreground")}>
                     <TableCell className={cn("w-full max-w-0", nested && "pl-9")}>
@@ -892,6 +898,9 @@ function Sessions() {
             </TableBody>
           </Table>
         </Panel>
+      )}
+      {sessions.data && (
+        <Pager offset={start} more={start + SESSIONS_PAGE < rows.length} onChange={setOffset} size={SESSIONS_PAGE} />
       )}
     </section>
   );
