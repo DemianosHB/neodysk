@@ -3,7 +3,7 @@
   "info": {
     "title": "SABnzbd API",
     "version": "4.5.1",
-    "description": "The SABnzbd-compatible API at `/api` that Sonarr, Radarr and the other Arrs call. It also answers at `/sabnzbd/api`, the path under SABnzbd's default URL base, so an Arr's URL base can be empty or `/sabnzbd`. infinidysk answers the modes listed here; any other `mode` gets `400 Invalid mode`.\n\n- Every mode needs the SABnzbd API key from Settings › Download client, as `apikey` or in an `X-Api-Key` header, except `version`.\n- The optional unread cleanup key from the same page works for `addurl` and for `queue` and `history` listings only. Downloads it adds may be removed by the Remove unread downloads job, even in categories an Arr uses. It must differ from the API key.\n- Parameters come from the query string, then a form body; every mode also accepts `POST`. Names match without regard to case, and empty values count as absent.\n- Every answer is JSON, whatever `output` asks for.\n- Fields keep the meaning and units SABnzbd gives them, so `mb` is in MiB.\n\nFor scripts, the admin API's queue and history calls are easier to use than this one.\n- `server_stats` takes its day, week, month and `daily` traffic from the metrics history and reports `0` for them while that history is off, never numbers it made up. Its `total` and article counts run since infinidysk started."
+    "description": "The SABnzbd-compatible API at `/api` that Sonarr, Radarr and the other Arrs call. It also answers at `/sabnzbd/api`, the path under SABnzbd's default URL base, so an Arr's URL base can be empty or `/sabnzbd`. infinidysk answers the modes listed here; any other `mode` gets `400 Invalid mode`.\n\n- Every mode needs the SABnzbd API key from Settings › Download client, as `apikey` or in an `X-Api-Key` header, except `version`.\n- The optional unread cleanup key from the same page works for `addurl` and for `queue` and `history` listings only. Downloads it adds may be removed by the Remove unread downloads job, even in categories an Arr uses. It must differ from the API key.\n- Parameters come from the query string, then a form body; every mode also accepts `POST`. Names match without regard to case, and empty values count as absent.\n- Every answer is JSON, whatever `output` asks for.\n- Fields keep the meaning and units SABnzbd gives them, so `mb` is in MiB.\n\nFor scripts, the admin API's queue and history calls are easier to use than this one.\n- `server_stats` takes its day, week, month, `daily` and article numbers from the metrics history and reports `0` or empty maps for them while that history is off, never numbers it made up. Days, weeks (from Monday) and months are local to the server (`TZ`), as in SABnzbd. `total` is all-time; without the history it counts since infinidysk started."
   },
   "tags": [
     {
@@ -1153,7 +1153,7 @@
           "Information"
         ],
         "summary": "Bytes and articles per provider",
-        "description": "SABnzbd's download statistics. One entry per configured provider, keyed by its name. `day` is since UTC midnight, `week` the last 7 UTC days, `month` the last 30, and `daily` the days behind those windows. `total` and the article counts run since infinidysk started.",
+        "description": "SABnzbd's download statistics. One entry per configured provider, keyed by its name. `day` is since local midnight, `week` since Monday and `month` since the 1st, all in the server's time zone; `daily` and the article maps cover the last 30 local days. `total` is all-time and survives a restart.",
         "parameters": [
           {
             "name": "mode",
@@ -1790,38 +1790,47 @@
         "properties": {
           "day": {
             "type": "integer",
-            "description": "Bytes since UTC midnight."
+            "description": "Bytes since local midnight."
           },
           "week": {
             "type": "integer",
-            "description": "Bytes in the last 7 UTC days."
+            "description": "Bytes since Monday 00:00 local time."
           },
           "month": {
             "type": "integer",
-            "description": "Bytes in the last 30 UTC days."
+            "description": "Bytes since the 1st of the month, local time."
           },
           "total": {
             "type": "integer",
-            "description": "Bytes since infinidysk started."
+            "description": "Bytes since the metrics history began; survives a restart."
           },
           "daily": {
             "type": "object",
             "additionalProperties": {
               "type": "integer"
             },
-            "description": "Bytes per UTC day (`YYYY-MM-DD`), the last 30 days."
+            "description": "Bytes per local day (`YYYY-MM-DD`), the last 30 days."
           },
           "articles_tried": {
-            "type": "integer",
-            "description": "Articles requested since start."
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Articles requested per local day (`YYYY-MM-DD`), the last 30 days. Requests the caller cancelled are not counted."
           },
           "articles_success": {
-            "type": "integer",
-            "description": "Articles the provider delivered."
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Articles the provider delivered per local day."
           },
           "articles_failed": {
-            "type": "integer",
-            "description": "The rest. SABnzbd 4 answers this where its reference lists `articles_success`, so both are sent."
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "The rest, per local day. SABnzbd 4 answers this where its reference lists `articles_success`, so both are sent."
           }
         }
       },
@@ -1830,19 +1839,19 @@
         "properties": {
           "day": {
             "type": "integer",
-            "description": "Bytes since UTC midnight, over every provider."
+            "description": "Bytes since local midnight, over every provider."
           },
           "week": {
             "type": "integer",
-            "description": "Bytes in the last 7 UTC days."
+            "description": "Bytes since Monday 00:00 local time."
           },
           "month": {
             "type": "integer",
-            "description": "Bytes in the last 30 UTC days."
+            "description": "Bytes since the 1st of the month, local time."
           },
           "total": {
             "type": "integer",
-            "description": "Bytes since infinidysk started."
+            "description": "Bytes since the metrics history began; survives a restart."
           },
           "servers": {
             "type": "object",

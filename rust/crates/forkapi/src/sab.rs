@@ -19,7 +19,6 @@ use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Query, Request, St
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
-use infinidysk_core::trace::Outcome;
 use infinidysk_core::{JobId, name::fold};
 use infinidysk_db::{
     Forward, ForwardState, HistoryEntry, HistoryQuery, JobStatus, QueueEntry, now_ms,
@@ -29,11 +28,13 @@ use infinidysk_profiles::SearchService;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_queue::import::Snapshot;
 use infinidysk_queue::{Queue, Submission, service};
+use jiff::Span;
+use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::{ForkContext, SabView};
+use crate::{ForkContext, ProviderHour, SabView};
 
 /// The SABnzbd version we answer as. `assets/api-docs/sab.json` states it too.
 pub const VERSION: &str = "4.5.1";
@@ -41,8 +42,7 @@ pub const MAX_NZB: usize = infinidysk_queue::nzb::MAX_UPLOAD;
 const MAX_NAME: usize = 255;
 const HISTORY_CAP: usize = 10_000;
 const AUTH_WARN_EVERY_MS: i64 = 5 * 60 * 1000;
-const DAY_MS: i64 = 86_400_000;
-/// UTC days of per-provider traffic the `server_stats` answer reports, today included.
+/// Local days of per-provider traffic the `server_stats` answer lists, today included.
 const STATS_DAYS: i64 = 30;
 /// The modes answered, besides `config`, which is answered only with `name=speedlimit`.
 /// `assets/api-docs/sab.json` documents each one.
@@ -452,91 +452,115 @@ fn round(value: f64, decimals: usize) -> f64 {
     (value * scale).round() / scale
 }
 
-/// A UTC day start as `YYYY-MM-DD`, the key `daily` uses.
-fn utc_date(day_ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(day_ms)
-        .map_or_default(|at| at.strftime("%Y-%m-%d").to_string())
+/// The start of today, of this week (Monday) and of this month in a time zone, and of the
+/// first day `daily` lists, as Unix milliseconds. SABnzbd counts its `day`, `week` and
+/// `month` the same way, in the server's local time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Windows {
+    day: i64,
+    week: i64,
+    month: i64,
+    first: i64,
+}
+
+impl Windows {
+    fn of(now_ms: i64, tz: &TimeZone) -> Option<Self> {
+        let today = jiff::Timestamp::from_millisecond(now_ms)
+            .ok()?
+            .to_zoned_datetime(tz.clone())
+            .date();
+        let start = |date: jiff::civil::Date| {
+            let zoned = date.to_zoned_datetime(tz.clone()).ok()?;
+            Some(zoned.timestamp().as_millisecond())
+        };
+        let back = |days: i64| today.checked_sub(Span::new().days(days)).ok();
+        Some(Self {
+            day: start(today)?,
+            week: start(back(i64::from(today.weekday().to_monday_zero_offset()))?)?,
+            month: start(today.first_of_month())?,
+            first: start(back(STATS_DAYS - 1)?)?,
+        })
+    }
+
+    /// The oldest hour any window reads.
+    fn oldest(&self) -> i64 {
+        self.week.min(self.month).min(self.first)
+    }
+}
+
+/// A local calendar day as `YYYY-MM-DD`, the key of `daily` and the article maps.
+fn local_date(at_ms: i64, tz: &TimeZone) -> String {
+    jiff::Timestamp::from_millisecond(at_ms)
+        .map_or_default(|at| at.to_zoned_datetime(tz.clone()).date().to_string())
 }
 
 /// One provider's numbers in the `server_stats` answer.
+#[derive(Debug, Default, PartialEq, Eq)]
 struct ServerStats {
     day: u64,
     week: u64,
     month: u64,
-    /// Since the process started; the windows above come from the metrics history.
+    /// Since the history began, or since the process started while the history is off.
     total: u64,
-    /// Bytes per UTC day start, Unix milliseconds.
-    daily: BTreeMap<i64, u64>,
-    articles_tried: u64,
-    articles_success: u64,
-    /// Requests that ended in a failure the provider owns. A cancelled request is not one:
+    /// Bytes per local day.
+    daily: BTreeMap<String, u64>,
+    /// Articles asked for per local day.
+    articles_tried: BTreeMap<String, u64>,
+    /// Of those, the ones the provider did not deliver. A cancelled request is not one:
     /// its reply was drained and never failed.
-    articles_failed: u64,
+    articles_failed: BTreeMap<String, u64>,
 }
 
 impl ServerStats {
-    /// `workloads` are the provider's counters since start, none when it never ran one.
-    fn of(workloads: Option<&[WorkloadStats]>, days: &BTreeMap<i64, u64>, today: i64) -> Self {
-        let since = |first: i64| days.range(first..).map(|(_, bytes)| *bytes).sum();
-        let workloads = workloads.unwrap_or(&[]);
-        let summed = |field: fn(&WorkloadStats) -> u64| workloads.iter().map(field).sum();
-        let failed = |workload: &WorkloadStats| -> u64 {
-            workload
-                .attempts
-                .iter()
-                .enumerate()
-                .filter(|(at, _)| {
-                    !matches!(Outcome::ALL[*at], Outcome::Retrieved | Outcome::Cancelled)
-                })
-                .map(|(_, count)| *count)
-                .sum()
+    /// `hours` are one provider's rows of the metrics history, `total` its bytes since the
+    /// history began. Rows from the future (a clock that stepped back) are ignored.
+    fn of(hours: &[&ProviderHour], total: u64, now_ms: i64, win: &Windows, tz: &TimeZone) -> Self {
+        let mut stats = Self {
+            total,
+            ..Self::default()
         };
-        Self {
-            day: days.get(&today).copied().unwrap_or(0),
-            week: since(today - 6 * DAY_MS),
-            month: days.values().sum(),
-            total: summed(|w| w.bytes),
-            daily: days.clone(),
-            articles_tried: summed(|w| w.attempts.iter().sum()),
-            articles_success: summed(|w| w.attempts[Outcome::Retrieved.index()]),
-            articles_failed: summed(failed),
+        for hour in hours.iter().filter(|h| h.hour_ms <= now_ms) {
+            if hour.hour_ms >= win.day {
+                stats.day += hour.bytes;
+            }
+            if hour.hour_ms >= win.week {
+                stats.week += hour.bytes;
+            }
+            if hour.hour_ms >= win.month {
+                stats.month += hour.bytes;
+            }
+            if hour.hour_ms >= win.first {
+                let date = local_date(hour.hour_ms, tz);
+                *stats.daily.entry(date.clone()).or_default() += hour.bytes;
+                *stats.articles_tried.entry(date.clone()).or_default() += hour.tried;
+                *stats.articles_failed.entry(date).or_default() += hour.failed;
+            }
         }
+        stats
     }
 
     fn json(&self) -> Value {
-        let daily: Map<String, Value> = self
-            .daily
+        // SABnzbd 4 answers `articles_failed` where its own reference lists
+        // `articles_success`, so both go out and either client finds its field.
+        let success: BTreeMap<&String, u64> = self
+            .articles_tried
             .iter()
-            .map(|(day, bytes)| (utc_date(*day), json!(bytes)))
+            .map(|(date, tried)| {
+                let failed = self.articles_failed.get(date).copied().unwrap_or(0);
+                (date, tried.saturating_sub(failed))
+            })
             .collect();
         json!({
             "day": self.day,
             "week": self.week,
             "month": self.month,
             "total": self.total,
-            "daily": daily,
+            "daily": self.daily,
             "articles_tried": self.articles_tried,
-            "articles_success": self.articles_success,
-            // SABnzbd 4 answers `articles_failed` where its own reference lists
-            // `articles_success`, so both go out and either client finds its field.
+            "articles_success": success,
             "articles_failed": self.articles_failed,
         })
     }
-}
-
-/// Per provider the bytes of each UTC day in `rows`, dropping days outside the window.
-fn days_by_provider(
-    rows: Vec<(String, i64, u64)>,
-    since: i64,
-    today: i64,
-) -> HashMap<String, BTreeMap<i64, u64>> {
-    let mut days: HashMap<String, BTreeMap<i64, u64>> = HashMap::new();
-    for (provider, day, bytes) in rows {
-        if (since..=today).contains(&day) {
-            *days.entry(provider).or_default().entry(day).or_default() += bytes;
-        }
-    }
-    days
 }
 
 /// One entry of `Settings.providers` with whatever the running pools know about it.
@@ -610,29 +634,49 @@ fn unique_name(taken: &mut HashSet<String>, name: &str, key: &str) -> String {
     }
 }
 
-/// SABnzbd's `server_stats`: per provider the bytes downloaded today, this week, in the
-/// last 30 days and since start, the days behind those windows, and the article counts.
+/// SABnzbd's `server_stats`: per provider the bytes downloaded today, this week and this
+/// month in the server's local time, the bytes since the history began, the days behind
+/// those windows, and the article counts per day.
 async fn server_stats(state: &Sab, view: &SabView) -> Result<Value, Fail> {
+    // ponytail: traffic of the minute that is not flushed to the metrics history yet is
+    // missing, and an hour counts for the local day it starts in, which is off by half an
+    // hour of traffic in time zones with a fractional offset (#353). Ceiling: about one
+    // minute of traffic. Upgrade path: add the unflushed counters like the live panels do.
     let now = now_ms();
-    let today = now - now.rem_euclid(DAY_MS);
-    let since = today - (STATS_DAYS - 1) * DAY_MS;
+    let tz = TimeZone::system();
+    let Some(win) = Windows::of(now, &tz) else {
+        return Err(Fail::Internal);
+    };
     // The binary's metrics history logs its own reason; without it there is no window
     // traffic to report, never zeroes it made up.
-    let days = match state.ctx.sab_provider_days(since).await {
-        Ok(rows) => days_by_provider(rows, since, today),
-        Err(_) => return Err(Fail::Internal),
+    let Ok(usage) = state.ctx.sab_provider_usage(win.oldest()).await else {
+        return Err(Fail::Internal);
     };
-    let none = BTreeMap::new();
+    let mut hours: HashMap<&str, Vec<&ProviderHour>> = HashMap::new();
+    for hour in &usage.hours {
+        hours.entry(hour.provider.as_str()).or_default().push(hour);
+    }
     let mut taken = HashSet::new();
     let mut servers = Map::new();
     let (mut day, mut week, mut month, mut total) = (0_u64, 0_u64, 0_u64, 0_u64);
     for provider in configured(state, view) {
-        let workloads = provider
-            .live
-            .as_ref()
-            .map(|live| live.workloads.as_slice())
-            .or(provider.stored.as_deref());
-        let stats = ServerStats::of(workloads, days.get(&provider.key).unwrap_or(&none), today);
+        // Without the history the counters since start are all there is.
+        let total_bytes = usage
+            .lifetime_bytes
+            .get(&provider.key)
+            .copied()
+            .unwrap_or_else(|| {
+                provider
+                    .live
+                    .as_ref()
+                    .map(|live| live.workloads.as_slice())
+                    .or(provider.stored.as_deref())
+                    .map_or(0, |workloads| workloads.iter().map(|w| w.bytes).sum())
+            });
+        let own = hours
+            .get(provider.key.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let stats = ServerStats::of(own, total_bytes, now, &win, &tz);
         day += stats.day;
         week += stats.week;
         month += stats.month;
@@ -1335,6 +1379,7 @@ async fn retry_one(state: &Sab, id: JobId) -> Result<JobId, Fail> {
 mod tests {
     use super::*;
     use infinidysk_core::BlobId;
+    use infinidysk_core::trace::Outcome;
     use infinidysk_nntp::Workload;
 
     fn entry(name: &str, size: u64, created_at: i64) -> QueueEntry {
@@ -1460,83 +1505,105 @@ mod tests {
         }
     }
 
+    fn at(iso: &str) -> i64 {
+        iso.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+    }
+
+    fn hour(hour: &str, bytes: u64, tried: u64, failed: u64) -> ProviderHour {
+        ProviderHour {
+            provider: "p1".to_owned(),
+            hour_ms: at(hour),
+            bytes,
+            tried,
+            failed,
+        }
+    }
+
     #[test]
-    fn server_stats_fills_every_field_the_reference_documents() {
-        let today = 20_000 * DAY_MS;
-        let days = days_by_provider(
-            vec![
-                ("p1".to_owned(), today, 200),
-                // Two rows for one day add up.
-                ("p1".to_owned(), today, 50),
-                ("p1".to_owned(), today - DAY_MS, 100),
-                ("p1".to_owned(), today - 10 * DAY_MS, 400),
-                // Outside the 30-day window, and another provider.
-                ("p1".to_owned(), today - 31 * DAY_MS, 800),
-                ("p2".to_owned(), today, 1_000),
-            ],
-            today - (STATS_DAYS - 1) * DAY_MS,
-            today,
-        );
-        let live = provider("p1", 5_000, 90, 10);
-        let stats = ServerStats::of(Some(&live.workloads), &days["p1"], today);
+    fn the_windows_start_at_local_midnight_monday_and_the_first_across_dst() {
+        // Tuesday 2026-03-10 15:00 in New York; daylight saving time began on Sunday the 8th.
+        let tz = TimeZone::get("America/New_York").unwrap();
+        let win = Windows::of(at("2026-03-10T19:00:00Z"), &tz).unwrap();
+        assert_eq!(win.day, at("2026-03-10T04:00:00Z"));
+        assert_eq!(win.week, at("2026-03-09T04:00:00Z"));
+        // March the 1st is still standard time.
+        assert_eq!(win.month, at("2026-03-01T05:00:00Z"));
+        // Thirty days with today make February the 9th.
+        assert_eq!(win.first, at("2026-02-09T05:00:00Z"));
+        assert_eq!(win.oldest(), win.first);
+
+        // On a Sunday the week began six days ago, and the month can start before the list.
+        let utc = Windows::of(at("2026-05-31T12:00:00Z"), &TimeZone::UTC).unwrap();
+        assert_eq!(utc.day, at("2026-05-31T00:00:00Z"));
+        assert_eq!(utc.week, at("2026-05-25T00:00:00Z"));
+        assert_eq!(utc.month, at("2026-05-01T00:00:00Z"));
+        assert_eq!(utc.first, at("2026-05-02T00:00:00Z"));
+        assert_eq!(utc.oldest(), utc.month);
+    }
+
+    #[test]
+    fn server_stats_sums_hours_into_local_windows_and_days() {
+        let tz = TimeZone::get("America/New_York").unwrap();
+        let now = at("2026-03-10T19:00:00Z");
+        let win = Windows::of(now, &tz).unwrap();
+        let rows = [
+            // Today, 01:00 local.
+            hour("2026-03-10T05:00:00Z", 100, 10, 1),
+            // Monday 00:00 local: this week, not today.
+            hour("2026-03-09T04:00:00Z", 200, 20, 2),
+            // Sunday 23:00 local, although it is already Monday in UTC: this month only.
+            hour("2026-03-09T03:00:00Z", 300, 30, 3),
+            // March the 1st, 00:00 local.
+            hour("2026-03-01T05:00:00Z", 400, 0, 0),
+            // February the 28th, 23:00 local, already March in UTC: not this month.
+            hour("2026-03-01T04:00:00Z", 500, 0, 0),
+            // A clock that stepped back left a row ahead of now.
+            hour("2026-03-10T21:00:00Z", 9_999, 99, 9),
+            // Older than the 30 listed days: counts nowhere.
+            hour("2026-02-01T12:00:00Z", 7_777, 7, 7),
+        ];
+        let refs: Vec<&ProviderHour> = rows.iter().collect();
+        let stats = ServerStats::of(&refs, 12_345, now, &win, &tz);
         assert_eq!(
             (stats.day, stats.week, stats.month, stats.total),
-            (250, 350, 750, 5_000)
+            (100, 300, 1_000, 12_345)
         );
+        assert_eq!(
+            stats.daily,
+            BTreeMap::from([
+                ("2026-02-28".to_owned(), 500),
+                ("2026-03-01".to_owned(), 400),
+                ("2026-03-08".to_owned(), 300),
+                ("2026-03-09".to_owned(), 200),
+                ("2026-03-10".to_owned(), 100),
+            ])
+        );
+
         let body = stats.json();
-        assert_eq!(body["day"], 250);
-        assert_eq!(body["week"], 350);
-        assert_eq!(body["month"], 750);
-        assert_eq!(body["total"], 5_000);
-        assert_eq!(body["daily"].as_object().unwrap().len(), 3);
-        assert_eq!(utc_date(today), "2024-10-04");
-        assert_eq!(body["daily"]["2024-10-04"], 250);
-        assert_eq!(body["articles_tried"], 100);
-        assert_eq!(body["articles_success"], 90);
-        assert_eq!(body["articles_failed"], 10);
+        assert_eq!(body["total"], 12_345);
+        assert_eq!(body["daily"]["2026-03-08"], 300);
+        // Every day carries its own article counts; the provider delivered the rest.
+        assert_eq!(body["articles_tried"]["2026-03-10"], 10);
+        assert_eq!(body["articles_failed"]["2026-03-09"], 2);
+        assert_eq!(body["articles_success"]["2026-03-08"], 27);
+        assert_eq!(body["articles_success"]["2026-03-10"], 9);
     }
 
     #[test]
     fn server_stats_without_history_reports_no_window_traffic() {
-        let today = 20_000 * DAY_MS;
-        let live = provider("p1", 700, 7, 0);
-        let stats = ServerStats::of(Some(&live.workloads), &BTreeMap::new(), today);
-        // A provider no counter exists for reports nothing at all.
-        let off = ServerStats::of(None, &BTreeMap::new(), today);
-        assert_eq!((off.total, off.articles_tried), (0, 0));
-        assert_eq!(
-            (stats.day, stats.week, stats.month, stats.total),
-            (0, 0, 0, 700)
-        );
+        let now = at("2026-03-10T19:00:00Z");
+        let win = Windows::of(now, &TimeZone::UTC).unwrap();
+        let stats = ServerStats::of(&[], 0, now, &win, &TimeZone::UTC);
+        assert_eq!(stats, ServerStats::default());
         let body = stats.json();
-        assert!(body["daily"].as_object().unwrap().is_empty());
-        assert_eq!(body["articles_failed"], 0);
-    }
-
-    #[test]
-    fn a_disabled_provider_keeps_the_counters_it_already_collected() {
-        let today = 20_000 * DAY_MS;
-        let live = provider("p1", 700, 7, 0);
-        // It runs no pool now, but the client still holds what it downloaded before.
-        let stored = ServerStats::of(Some(&live.workloads), &BTreeMap::new(), today);
-        assert_eq!(
-            (stored.total, stored.articles_tried, stored.articles_success),
-            (700, 7, 7)
-        );
-        assert_eq!(stored.json()["total"], 700);
-    }
-
-    #[test]
-    fn a_cancelled_request_is_not_an_article_failure() {
-        let today = 20_000 * DAY_MS;
-        let mut live = provider("p1", 0, 5, 2);
-        // The caller stopped waiting; the reply itself arrived.
-        live.workloads[Workload::Stream as usize].attempts[Outcome::Cancelled.index()] = 3;
-        let body = ServerStats::of(Some(&live.workloads), &BTreeMap::new(), today).json();
-        assert_eq!(body["articles_tried"], 10);
-        assert_eq!(body["articles_success"], 5);
-        // Only the two missing articles failed; the cancellations are not failures.
-        assert_eq!(body["articles_failed"], 2, "{body}");
+        for field in [
+            "daily",
+            "articles_tried",
+            "articles_success",
+            "articles_failed",
+        ] {
+            assert!(body[field].as_object().unwrap().is_empty(), "{field}");
+        }
     }
 
     #[test]

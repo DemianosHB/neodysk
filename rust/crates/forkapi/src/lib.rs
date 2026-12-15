@@ -203,12 +203,13 @@ pub trait ForkContext: Send + Sync + 'static {
     /// for history and never carries the URL.
     fn sab_fetch_nzb<'a>(&'a self, url: &'a str) -> BoxFuture<'a, SabFetch>;
 
-    /// Bytes each provider fetched per UTC day since `since_ms`, the windows behind
-    /// `mode=server_stats`; empty while the metrics history is off.
-    fn sab_provider_days(
+    /// Each provider's traffic per hour since `since_ms` and its bytes since the history
+    /// began, the numbers behind `mode=server_stats`; empty while the metrics history is
+    /// off.
+    fn sab_provider_usage(
         &self,
         since_ms: i64,
-    ) -> BoxFuture<'_, Result<Vec<ProviderDay>, SabStatsError>>;
+    ) -> BoxFuture<'_, Result<ProviderUsage, SabStatsError>>;
 
     /// Bytes per second each provider delivered at the last sample, by provider key.
     fn sab_provider_rates(&self) -> HashMap<String, u64>;
@@ -455,9 +456,30 @@ pub struct SabFetched {
     pub body: Vec<u8>,
 }
 
-/// One provider's bytes for one UTC day (the day's start in Unix milliseconds), the unit
-/// `mode=server_stats` reports its windows in.
-pub type ProviderDay = (String, i64, u64);
+/// One provider's traffic in one hour of the metrics history. `mode=server_stats` sums
+/// these into its day, week and month windows in the server's local time, so the hour
+/// is the finest unit that stays exact in every time zone with a whole-hour offset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderHour {
+    /// The provider's settings id, as a string.
+    pub provider: String,
+    /// The hour's start in Unix milliseconds.
+    pub hour_ms: i64,
+    pub bytes: u64,
+    /// Articles asked for, not counting requests the caller cancelled.
+    pub tried: u64,
+    /// Of those, the ones the provider did not deliver.
+    pub failed: u64,
+}
+
+/// What the metrics history knows about the providers' traffic.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderUsage {
+    pub hours: Vec<ProviderHour>,
+    /// Bytes per provider since the history began; survives a restart. A provider that
+    /// has no entry has fetched nothing, or the history is off.
+    pub lifetime_bytes: HashMap<String, u64>,
+}
 
 /// The metrics history could not answer `mode=server_stats`. The binary logs the reason
 /// (a known failure, one warning with a `reason` field), so this carries no detail.

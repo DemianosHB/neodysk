@@ -20,6 +20,7 @@ use infinidysk_core::trace::Outcome;
 use infinidysk_db::metrics::{
     BreakerEvent, Grain, Metrics as Store, Records, SessionRecord, Usage,
 };
+use infinidysk_forkapi::{ProviderHour, ProviderUsage};
 use infinidysk_health::Health;
 use infinidysk_nntp::{Client, LATENCY_BUCKETS, Phase, ProviderStats, Workload};
 use infinidysk_profiles::hits::UsageQuery;
@@ -1119,25 +1120,19 @@ impl Metrics {
         self.store.get()
     }
 
-    /// Bytes each provider fetched per UTC day since `since_ms`, oldest first: the
-    /// provider key, the day's start in Unix milliseconds and the bytes. Empty while the
-    /// history is off, which the SAB API reports as no traffic rather than as zeroes it
-    /// made up.
-    pub async fn provider_days(
+    /// Each provider's traffic per hour since `since_ms`, oldest first, and its bytes since
+    /// the history began. Both are empty while the history is off, which the SAB API
+    /// reports as no traffic rather than as zeroes it made up.
+    pub async fn provider_usage(
         &self,
         since_ms: i64,
-    ) -> Result<Vec<(String, i64, u64)>, infinidysk_db::Error> {
+    ) -> Result<ProviderUsage, infinidysk_db::Error> {
         let Some(store) = self.store.get() else {
-            return Ok(Vec::new());
+            return Ok(ProviderUsage::default());
         };
-        let rows = store.series(Grain::Hour, since_ms, DAY_MS).await?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(day, key, bytes)| match provider_field(&key) {
-                Some((provider, Field::Bytes(_))) => Some((provider.to_owned(), day, bytes)),
-                _ => None,
-            })
-            .collect())
+        let rows = store.series(Grain::Hour, since_ms, HOUR_MS).await?;
+        let lifetime = store.lifetime().await?;
+        Ok(provider_usage_from(rows, lifetime))
     }
 
     /// Bytes per second each provider delivered at the last 2 s sample, by provider key.
@@ -2744,6 +2739,51 @@ fn merge(sums: &mut HashMap<String, u64>, key: &str, value: u64) {
     };
 }
 
+/// Folds the history's hourly rows and lifetime totals into per-provider usage. Traffic
+/// counts the bytes of every workload; an article is tried unless the caller cancelled it,
+/// and failed unless the provider delivered it.
+fn provider_usage_from(
+    rows: Vec<(i64, String, u64)>,
+    lifetime: Vec<(String, u64)>,
+) -> ProviderUsage {
+    let mut hours: BTreeMap<(i64, String), ProviderHour> = BTreeMap::new();
+    for (hour_ms, key, value) in rows {
+        let Some((provider, field)) = provider_field(&key) else {
+            continue;
+        };
+        let (bytes, tried, failed) = match field {
+            Field::Bytes(_) => (value, 0, 0),
+            Field::Attempt(_, Outcome::Cancelled) => continue,
+            Field::Attempt(_, Outcome::Retrieved) => (0, value, 0),
+            Field::Attempt(..) => (0, value, value),
+            _ => continue,
+        };
+        let hour = hours
+            .entry((hour_ms, provider.to_owned()))
+            .or_insert_with(|| ProviderHour {
+                provider: provider.to_owned(),
+                hour_ms,
+                bytes: 0,
+                tried: 0,
+                failed: 0,
+            });
+        hour.bytes = hour.bytes.saturating_add(bytes);
+        hour.tried = hour.tried.saturating_add(tried);
+        hour.failed = hour.failed.saturating_add(failed);
+    }
+    let mut lifetime_bytes: HashMap<String, u64> = HashMap::new();
+    for (key, value) in lifetime {
+        if let Some((provider, Field::Bytes(_))) = provider_field(&key) {
+            let total = lifetime_bytes.entry(provider.to_owned()).or_default();
+            *total = total.saturating_add(value);
+        }
+    }
+    ProviderUsage {
+        hours: hours.into_values().collect(),
+        lifetime_bytes,
+    }
+}
+
 /// A provider counter, from keys like `p.<provider>.<workload>.<outcome>`.
 #[derive(Clone, Copy)]
 enum Field {
@@ -4001,6 +4041,54 @@ fn process_memory(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_usage_sums_workloads_and_keeps_cancelled_requests_out_of_the_articles() {
+        const HOUR: i64 = 3_600_000;
+        let rows = vec![
+            (HOUR, "p.a.stream.bytes".to_owned(), 100),
+            (HOUR, "p.a.queue.bytes".to_owned(), 50),
+            (HOUR, "p.a.stream.retrieved".to_owned(), 8),
+            (HOUR, "p.a.stream.not_found".to_owned(), 2),
+            (HOUR, "p.a.stream.timeout".to_owned(), 1),
+            // The caller stopped waiting; the reply was drained and never failed.
+            (HOUR, "p.a.stream.cancelled".to_owned(), 5),
+            (2 * HOUR, "p.b.stream.bytes".to_owned(), 7),
+            // Counters that are no traffic at all.
+            (HOUR, "p.a.trips".to_owned(), 3),
+            (HOUR, "served.fuse".to_owned(), 9),
+        ];
+        let lifetime = vec![
+            ("p.a.stream.bytes".to_owned(), 1_000),
+            ("p.a.health.bytes".to_owned(), 500),
+            ("p.a.stream.retrieved".to_owned(), 99),
+        ];
+        let usage = provider_usage_from(rows, lifetime);
+        assert_eq!(
+            usage.hours,
+            vec![
+                ProviderHour {
+                    provider: "a".to_owned(),
+                    hour_ms: HOUR,
+                    bytes: 150,
+                    tried: 11,
+                    failed: 3,
+                },
+                ProviderHour {
+                    provider: "b".to_owned(),
+                    hour_ms: 2 * HOUR,
+                    bytes: 7,
+                    tried: 0,
+                    failed: 0,
+                },
+            ]
+        );
+        // Only bytes count towards the total; a provider without bytes has no entry.
+        assert_eq!(
+            usage.lifetime_bytes,
+            HashMap::from([("a".to_owned(), 1_500)])
+        );
+    }
 
     #[test]
     fn a_read_is_short_exactly_when_it_does_not_qualify() {
