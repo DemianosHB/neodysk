@@ -4128,6 +4128,12 @@ async fn feed_routes_list_matches_and_enqueue_through_the_import_path() {
     let (_, body) = send(addr, &admin_request("GET", "/api/v1/feeds/matches", "")).await;
     let rest = serde_json::from_str::<Value>(&body).unwrap()["items"].clone();
     assert_eq!(rest.as_array().unwrap().len(), 1, "{rest}");
+    // ... and no failed job piles up in the history from retrying it.
+    for _ in 0..2 {
+        status(addr, &admin_request("POST", broken, "")).await;
+    }
+    let (_, history) = send(addr, &admin_request("GET", "/api/v1/history", "")).await;
+    assert!(!history.contains("Feed.Release.720p"), "{history}");
     // Twice is refused, and an item the list never showed is unknown.
     assert_eq!(
         status(addr, &admin_request("POST", enqueue, "")).await,

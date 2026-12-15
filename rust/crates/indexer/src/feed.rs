@@ -176,6 +176,15 @@ pub fn parse(body: &[u8]) -> Result<Vec<FeedItem>, FeedError> {
         .collect())
 }
 
+/// The item's guid: the feed's own, unless it looks like an address with a query (some feeds
+/// use the download link, which can carry the API key), then a hash of the link.
+fn guid_of(own: Option<String>, link: &str) -> String {
+    match own {
+        Some(guid) if !guid.contains('?') => guid,
+        _ => link_guid(link),
+    }
+}
+
 /// The guid of an item whose feed sends none: a hash of its link, never the link itself,
 /// because the link can carry the indexer's API key and the guid is shown and sent in paths.
 fn link_guid(link: &str) -> String {
@@ -225,7 +234,7 @@ fn rss_item(item: &Element) -> Option<FeedItem> {
             .filter(|&n| n > 0)
     });
     Some(FeedItem {
-        guid: text_of(item, "guid").unwrap_or_else(|| link_guid(&url)),
+        guid: guid_of(text_of(item, "guid"), &url),
         title,
         url,
         published_ms: text_of(item, "pubDate")
@@ -262,7 +271,7 @@ fn atom_entry(entry: &Element) -> Option<FeedItem> {
     });
     let published = text_of(entry, "published").or_else(|| text_of(entry, "updated"));
     Some(FeedItem {
-        guid: text_of(entry, "id").unwrap_or_else(|| link_guid(&url)),
+        guid: guid_of(text_of(entry, "id"), &url),
         title,
         url,
         published_ms: published
@@ -315,6 +324,17 @@ mod tests {
             "a hash of the link, never the link, is the fallback guid"
         );
         assert_eq!(items[1].size, None);
+    }
+
+    #[test]
+    fn a_guid_that_is_an_address_with_a_query_is_hashed() {
+        let feed = r#"<rss><channel>
+            <item><title>A</title><guid>http://h/getnzb/1.nzb?apikey=SECRET</guid><link>http://h/x</link></item>
+            <item><title>B</title><guid>http://h/details/2</guid><link>http://h/y</link></item>
+            </channel></rss>"#;
+        let items = parse(feed.as_bytes()).unwrap();
+        assert!(items[0].guid.starts_with("link:") && !items[0].guid.contains("SECRET"));
+        assert_eq!(items[1].guid, "http://h/details/2", "a plain guid is kept");
     }
 
     #[test]

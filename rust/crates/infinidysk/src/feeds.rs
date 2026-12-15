@@ -183,7 +183,7 @@ impl Feeds {
         match recorded {
             Ok(_) => Ok(items),
             Err(error) => {
-                tracing::debug!(reason = %error, "feed items were not recorded");
+                tracing::warn!(reason = %error, "feed items were not recorded");
                 Err("The listed releases could not be recorded.".to_owned())
             }
         }
@@ -429,19 +429,15 @@ pub async fn post_enqueue(
             "The release was already queued from a feed".to_owned(),
         ));
     }
-    let (queued, fetched) = crate::admin::queue_from_url(
+    let queued = crate::admin::queue_from_url(
         &admin,
         &item.url,
         Some(item.title.clone()),
         Some(category.clone()),
+        // A failed fetch leaves the release listed and records nothing, so retries stay clean.
+        false,
     )
     .await?;
-    if !fetched {
-        // The job is recorded as failed; the release stays listed so it can be tried again.
-        return Err(Fail::Failed(
-            "The NZB could not be fetched from the indexer".to_owned(),
-        ));
-    }
     let hash = match queued.ids.first() {
         Some(id) => admin
             .queue
