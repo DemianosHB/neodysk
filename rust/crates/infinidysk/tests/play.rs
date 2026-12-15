@@ -423,7 +423,7 @@ async fn stream_route_lists_candidates_with_play_urls() {
         "{url}"
     );
     let failover = s["failoverId"].as_str().unwrap();
-    assert_eq!(failover.len(), 16);
+    assert_eq!(failover.len(), 32);
     assert!(url.contains(failover));
     assert_eq!(s["extra"]["failoverId"], failover);
     assert!(
