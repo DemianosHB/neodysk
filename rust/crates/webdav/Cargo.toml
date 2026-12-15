@@ -19,7 +19,6 @@ infinidysk-core.workspace = true
 infinidysk-db.workspace = true
 infinidysk-queue.workspace = true
 infinidysk-vfs.workspace = true
-ipnet.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true
 serde.workspace = true

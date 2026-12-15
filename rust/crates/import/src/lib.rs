@@ -7,7 +7,6 @@ mod csharp;
 pub mod legacy_repairs;
 mod memorypack;
 pub mod model;
-mod password;
 mod pg_copy;
 pub mod postgres;
 mod settings;
@@ -31,9 +30,9 @@ use uuid::Uuid;
 pub use crate::apply::{apply, apply_with_progress, fill_handoff_jobs};
 use crate::csharp::{LongRange, decode};
 pub use crate::model::{ArrInstance, ArrKind, Provider, ProviderKind};
-pub use crate::password::{is_legacy, legacy_hash, verify_legacy};
 pub use crate::settings::Config;
 pub use crate::writer::{Imported, Progress, Stage};
+pub use infinidysk_core::password::{is_legacy, legacy_hash, verify_legacy};
 
 /// Which external app an import reads from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1710,7 +1710,7 @@ pub(crate) fn access(settings: &Settings) -> Access {
             .network
             .trusted_proxies
             .iter()
-            .filter_map(|p| infinidysk_webdav::parse_proxy(p))
+            .filter_map(|p| infinidysk_core::proxy::parse_proxy(p))
             .collect(),
     }
 }
