@@ -971,7 +971,9 @@ fn http_date(ms: i64) -> String {
 }
 
 /// One satisfiable `bytes` range as `start..end`; `Err` when unsatisfiable. Anything
-/// else (missing, malformed, several ranges) serves the whole file.
+/// else (missing, malformed, several ranges) serves the whole file. Several ranges are a
+/// decision, not an oversight: RFC 9110 §14.2 lets a server ignore a multi-range request and
+/// answer `200 OK` with the full body, and no media player asks for a multipart response (#729).
 ///
 /// # Errors
 ///

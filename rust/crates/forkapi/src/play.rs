@@ -1021,7 +1021,7 @@ async fn play_sidecar(
     name: &str,
     req: &DirectReq<'_>,
 ) -> Response {
-    state.search.sync_settings().await;
+    // `play()` already synced the settings for this request (#729).
     if state.search.service.get_profile(token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -2429,6 +2429,17 @@ async fn run_batch(
     BatchOutcome::AllFailed
 }
 
+/// Where the last-resort candidates (a verify that timed out but fetched its NZB) start in
+/// the `ready` order: the upper half of the `i32` range, which no real rank reaches, so a
+/// fallback never outranks an available candidate however large the pool grows (#729).
+const FALLBACK_RANK_BASE: i32 = i32::MAX / 2;
+
+/// The `ready` key of a fallback candidate: after every real rank, in rank order among
+/// fallbacks.
+fn fallback_rank(rank: i32) -> i32 {
+    FALLBACK_RANK_BASE.saturating_add(rank.max(0))
+}
+
 /// Folds one settled pre-verify into `ready` or records a Dead outcome (v1 `RunBatchAsync`).
 #[expect(clippy::too_many_arguments, reason = "v1 RunBatchAsync bookkeeping")]
 fn absorb(
@@ -2487,7 +2498,7 @@ fn absorb(
         Verdict::Timeout => {
             // Don't poison on timeout; try it as a last resort only when the NZB was fetched.
             if res.nzb_bytes.is_some() {
-                ready.insert(rank + 10_000, res);
+                ready.insert(fallback_rank(rank), res);
             } else {
                 // The indexer did not deliver the NZB, or the batch was cancelled: the
                 // candidate stays unmarked, in the failed cache and in Warden (#658).
@@ -4850,6 +4861,19 @@ fn is_video_file(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fallback_ranks_sort_after_every_real_rank() {
+        use super::{FALLBACK_RANK_BASE, fallback_rank};
+        // A pool far past the old fixed offset of 10_000 still keeps the order.
+        assert!(fallback_rank(0) > 1_000_000);
+        assert!(fallback_rank(0) >= FALLBACK_RANK_BASE);
+        assert!(
+            fallback_rank(3) < fallback_rank(4),
+            "rank order among fallbacks"
+        );
+        assert_eq!(fallback_rank(i32::MAX), i32::MAX, "saturates, never wraps");
+    }
+
     use super::*;
     use infinidysk_core::{ByteRange, FilePart, ItemId, MultipartFile};
     use infinidysk_profiles::cache::Candidate;
