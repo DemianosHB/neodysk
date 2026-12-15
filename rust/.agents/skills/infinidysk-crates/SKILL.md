@@ -11,7 +11,7 @@ Dependencies point downward only. Parsers do no I/O. No traits just for mocking.
 
 | Layer | Crate | Owns |
 |-------|-------|------|
-| L0 pure (no tokio) | `core` | ids, byte ranges, metadata types, versioned zstd blob format, and `secret::same` (the constant-time compare the SAB, `WebDAV` and auth gates share) |
+| L0 pure (no tokio) | `core` | ids, byte ranges, metadata types, versioned zstd blob format, `secret::same` (the constant-time compare the SAB, `WebDAV` and auth gates share), `proxy` (trusted-proxy client IP and `parse_proxy`, shared by `webdav`, `auth` and `config`) and `password` (C# legacy hash check and the `WebDAV` HMAC hash, so `auth` and `config` need neither `webdav` nor `import`) |
 | | `settings` | pure settings section structs (`Watchtower`, `Preflight`, `Play`) shared by config and forkapi |
 | | `archive` | stored-member headers for RAR4/RAR5/7z, multipart |
 | | `par2` | PAR2 parse, verify, repair |

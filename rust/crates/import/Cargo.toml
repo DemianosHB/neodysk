@@ -11,7 +11,6 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 futures-util = { workspace = true, features = ["alloc"] }
-hmac.workspace = true
 infinidysk-archive.workspace = true
 infinidysk-core.workspace = true
 infinidysk-db.workspace = true

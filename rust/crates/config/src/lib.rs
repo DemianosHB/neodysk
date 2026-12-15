@@ -2281,7 +2281,7 @@ impl Settings {
             !keep
                 && !secret.0.is_empty()
                 && secret.0 != MASK
-                && !infinidysk_webdav::is_hashed(&secret.0)
+                && !infinidysk_core::password::is_hashed(&secret.0)
         };
         let todo = [
             plain(&dav.password, keep_plain[0]),
@@ -2298,7 +2298,7 @@ impl Settings {
             .zip(todo)
         {
             if todo {
-                secret.0 = infinidysk_webdav::hash_password(&dav.hash_key.0, &secret.0);
+                secret.0 = infinidysk_core::password::hash_password(&dav.hash_key.0, &secret.0);
             }
         }
         true
@@ -2713,7 +2713,7 @@ impl Settings {
             .trusted_proxies
             .retain(|p| !p.trim().is_empty());
         for proxy in &mut self.network.trusted_proxies {
-            if infinidysk_webdav::parse_proxy(proxy).is_none() {
+            if infinidysk_core::proxy::parse_proxy(proxy).is_none() {
                 return Err(invalid(
                     "network.trusted_proxies",
                     format!("Trusted proxy {proxy:?} is not an IP address or CIDR range"),
@@ -3203,12 +3203,11 @@ impl ConfigStore {
             .into_iter()
             .zip(self.webdav_env())
         {
-            let plain = section
-                .get(field)
-                .and_then(Value::as_str)
-                .filter(|v| env && !v.is_empty() && *v != MASK && !infinidysk_webdav::is_hashed(v));
+            let plain = section.get(field).and_then(Value::as_str).filter(|v| {
+                env && !v.is_empty() && *v != MASK && !infinidysk_core::password::is_hashed(v)
+            });
             if let Some(plain) = plain {
-                let hashed = infinidysk_webdav::hash_password(key, plain);
+                let hashed = infinidysk_core::password::hash_password(key, plain);
                 section.insert(field.to_owned(), Value::String(hashed));
                 changed = true;
             }

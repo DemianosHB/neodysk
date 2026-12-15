@@ -10,9 +10,14 @@ publish.workspace = true
 
 [dependencies]
 aes.workspace = true
+base64.workspace = true
+hmac.workspace = true
+http.workspace = true
+ipnet.workspace = true
 postcard.workspace = true
 regex.workspace = true
 serde.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 zstd.workspace = true

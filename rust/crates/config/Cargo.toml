@@ -17,7 +17,6 @@ infinidysk-proxy.workspace = true
 infinidysk-search.workspace = true
 infinidysk-settings.workspace = true
 infinidysk-stream.workspace = true
-infinidysk-webdav.workspace = true
 nix = { workspace = true, features = ["fs"] }
 reqwest.workspace = true
 serde.workspace = true

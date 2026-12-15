@@ -443,7 +443,7 @@ impl Auth {
             AuthMode::Local => extensions
                 .get::<ConnectInfo<SocketAddr>>()
                 .and_then(|ConnectInfo(addr)| {
-                    infinidysk_webdav::client_ip(headers, addr.ip(), &trusted)
+                    infinidysk_core::proxy::client_ip(headers, addr.ip(), &trusted)
                 })
                 .is_some_and(local),
         }
@@ -486,7 +486,7 @@ impl Auth {
     async fn verify(&self, password: String, hash: String) -> Result<bool, Fail> {
         let _permit = self.hashing.acquire().await.map_err(|_| Fail::Internal)?;
         tokio::task::spawn_blocking(move || {
-            infinidysk_import::verify_legacy(&hash, &password).unwrap_or_else(|| {
+            infinidysk_core::password::verify_legacy(&hash, &password).unwrap_or_else(|| {
                 Argon2::default()
                     .verify_password(password.as_bytes(), hash.as_str())
                     .is_ok()
@@ -794,7 +794,7 @@ pub async fn login(
         .success(ip);
     let mut account = account.expect("checked above");
     // A C# admin password is rehashed on first sign-in, ending its other sessions.
-    if account.role == Role::Admin && infinidysk_import::is_legacy(&account.hash) {
+    if account.role == Role::Admin && infinidysk_core::password::is_legacy(&account.hash) {
         account.hash = auth.hash(body.password).await?;
         auth.db.set_admin(&account.username, &account.hash).await?;
         *auth.admin.write().await = Some(account.clone());
@@ -1134,12 +1134,12 @@ pub fn cookie_header(
 }
 
 /// The configured reverse proxies, parsed.
-fn trusted_proxies(settings: &Settings) -> Vec<infinidysk_webdav::IpNet> {
+fn trusted_proxies(settings: &Settings) -> Vec<infinidysk_core::proxy::IpNet> {
     settings
         .network
         .trusted_proxies
         .iter()
-        .filter_map(|p| infinidysk_webdav::parse_proxy(p))
+        .filter_map(|p| infinidysk_core::proxy::parse_proxy(p))
         .collect()
 }
 
@@ -1155,7 +1155,7 @@ fn peer(extensions: &Extensions) -> Option<IpAddr> {
 fn client_ip(headers: &HeaderMap, extensions: &Extensions, settings: &Settings) -> IpAddr {
     let trusted = trusted_proxies(settings);
     peer(extensions).map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |p| {
-        infinidysk_webdav::client_ip(headers, p, &trusted).unwrap_or(p)
+        infinidysk_core::proxy::client_ip(headers, p, &trusted).unwrap_or(p)
     })
 }
 
