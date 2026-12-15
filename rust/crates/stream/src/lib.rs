@@ -2090,20 +2090,35 @@ async fn fetch(
                 .and_then(|gaps| gaps.posted_expect(hole.index))
         })
         .flatten();
-    let expect = healed.or_else(|| {
-        segment.expect.filter(|_| {
-            segment.trusted
-                || hole
-                    .gaps
-                    .as_ref()
-                    .is_none_or(|gaps| gaps.validates(hole.index))
+    // A strict read always enforces the layout, even if earlier playback stopped
+    // checking an untrusted guess: only normal playback may retry without it.
+    let expect = if strict {
+        segment.expect
+    } else {
+        healed.or_else(|| {
+            segment.expect.filter(|_| {
+                segment.trusted
+                    || hole
+                        .gaps
+                        .as_ref()
+                        .is_none_or(|gaps| gaps.validates(hole.index))
+            })
         })
-    });
-    // Placed by offset on trusted runs, as before; the size decides below.
-    let placed = segment.expect.filter(|_| segment.trusted);
+    };
+    let allow_unplaced = !strict && !segment.trusted;
+    // An untrusted layout whose size is a lower bound (`at_least`) vouches only for a
+    // prefix of the article: a strict read keeps those bytes and drops the rest.
+    let strict_prefix = strict
+        && !segment.trusted
+        && expect.is_some_and(|e| {
+            e.min_len != 0 && u64::from(e.min_len) == segment.size && e.max_len == u32::MAX
+        });
     let repaired = match &hole.omitted {
         Some(key) => client.repaired_omitted(key).await,
+        None if strict => client.repaired(id, expect).await,
         None => {
+            // Placed by offset on trusted runs, as before; the size decides below.
+            let placed = segment.expect.filter(|_| segment.trusted);
             client
                 .repaired(id, placed.map(|expect| Expect::at(expect.offset)))
                 .await
@@ -2118,7 +2133,10 @@ async fn fetch(
     // A repair that misses an untrusted guess is a copy as posted: a provider copy that
     // fits is preferred, and the repair plays when no provider has one.
     let mut as_posted = None;
-    if let Some(body) = repaired {
+    if let Some(mut body) = repaired {
+        if strict_prefix {
+            body.data.truncate(size);
+        }
         if body.data.len() == size {
             if let Some(gaps) = &hole.gaps {
                 gaps.repaired(hole.index);
@@ -2163,8 +2181,12 @@ async fn fetch(
             drop(sweep.take());
         }
         match body {
+            Ok(mut data) if strict_prefix => {
+                data.truncate(size);
+                Ok((data, false))
+            }
             // No provider has a copy that fits an untrusted guess: play one as posted.
-            Err(error) if !segment.trusted => match &*error {
+            Err(error) if allow_unplaced => match &*error {
                 Error::Placement(placement) => {
                     // A quorum measured the posted geometry: expect this segment
                     // where it is posted, so the first provider's copy fits at once.
@@ -2215,7 +2237,7 @@ async fn fetch(
                     .await
                 {
                     // As above: no copy fits an untrusted guess, so play one as posted.
-                    Err(Error::Placement(placement)) if !segment.trusted => {
+                    Err(Error::Placement(placement)) if allow_unplaced => {
                         if adopt(hole, &placement) {
                             size = usize::try_from(posted_size(hole)).unwrap_or(usize::MAX);
                             let healed = hole
