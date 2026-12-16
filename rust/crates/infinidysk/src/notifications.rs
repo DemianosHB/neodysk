@@ -558,6 +558,9 @@ fn encode(webhook: &Webhook, event: &Event) -> Result<Encoded, String> {
                     "title": event.kind.title(),
                     "description": clip(&event.message, CHAT_TEXT_MAX),
                     "color": color,
+                    "timestamp": jiff::Timestamp::from_millisecond(event.timestamp_ms)
+                        .unwrap_or_else(|_| jiff::Timestamp::now())
+                        .to_string(),
                 }],
             }))
             .map_err(|_| "The payload could not be serialized.".to_owned())?;

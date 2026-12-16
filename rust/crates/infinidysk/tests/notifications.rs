@@ -266,6 +266,8 @@ async fn discord_sends_one_embed_colored_by_severity() {
         "This is a test notification from neodysk."
     );
     assert_eq!(embed["color"], 0x00F5_A524, "a repair is a warning, amber");
+    let stamp = embed["timestamp"].as_str().expect("ISO timestamp");
+    assert!(stamp.parse::<jiff::Timestamp>().is_ok(), "{stamp}");
 }
 
 #[tokio::test]
@@ -301,7 +303,9 @@ async fn telegram_sends_the_chat_id_and_escaped_html() {
 #[tokio::test]
 async fn telegram_without_a_chat_id_reports_why() {
     let (port, _server) = receiver().await;
-    let notifier = notifier(vec![webhook("t", port, WebhookFormat::Telegram, None, &[])]).await;
+    let mut draft = webhook("t", port, WebhookFormat::Telegram, None, &[]);
+    draft.enabled = false;
+    let notifier = notifier(vec![draft]).await;
     let error = notifier.test("t").await.expect_err("no chat id");
     assert_eq!(error, "This Telegram webhook has no chat id.");
 }
@@ -331,7 +335,10 @@ async fn pushover_without_token_or_user_reports_why() {
     let (port, _server) = receiver().await;
     let mut no_token = webhook("a", port, WebhookFormat::Pushover, None, &[]);
     no_token.recipient = "user-key".to_owned();
-    let no_user = webhook("b", port, WebhookFormat::Pushover, Some("app-token"), &[]);
+    let mut no_user = webhook("b", port, WebhookFormat::Pushover, Some("app-token"), &[]);
+    // Saving an incomplete enabled webhook is refused; a draft is allowed.
+    no_token.enabled = false;
+    no_user.enabled = false;
     let notifier = notifier(vec![no_token, no_user]).await;
     assert_eq!(
         notifier.test("a").await.expect_err("no token"),
@@ -361,6 +368,7 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
             url: "https://api.pushover.net/1/messages.json".to_owned(),
             format: WebhookFormat::Pushover,
             recipient: "user-key-123".to_owned(),
+            secret: Some(Secret("app-token".to_owned())),
             ..Webhook::default()
         },
         Webhook {
@@ -414,6 +422,13 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
     let mut switched = shown.clone();
     switched.notifications.webhooks[0].format = WebhookFormat::Generic;
     switched.notifications.webhooks[1].format = WebhookFormat::Telegram;
+    // Enabled, the Telegram webhook would only hold the mask as its chat id: refused.
+    let refused = store
+        .save(switched.clone())
+        .await
+        .expect_err("mask as chat id");
+    assert!(refused.to_string().contains("chat id"), "{refused}");
+    switched.notifications.webhooks[1].enabled = false;
     store.save(switched).await.expect("save the switch");
     let saved = &store.settings().notifications.webhooks;
     assert_eq!(saved[0].url, "********");
@@ -441,6 +456,7 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
         WebhookFormat::Ntfy
     );
     moved_secret.notifications.webhooks[0].format = WebhookFormat::Pushover;
+    moved_secret.notifications.webhooks[0].enabled = false;
     store2.save(moved_secret).await.expect("save the switch");
     assert_ne!(
         store2.settings().notifications.webhooks[0].secret,
@@ -449,9 +465,12 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
     // Discord to Slack keeps the mask too: the old endpoint does not speak the new format.
     let mut moved = shown.clone();
     moved.notifications.webhooks[0].format = WebhookFormat::Slack;
+    // The earlier switch left the second webhook a Telegram draft; keep it one.
+    moved.notifications.webhooks[1].enabled = false;
     store.save(moved).await.expect("save the move");
     assert_eq!(store.settings().notifications.webhooks[0].url, "********");
     let mut edited = shown;
+    edited.notifications.webhooks[1].enabled = false;
     edited.notifications.webhooks[0].url = "https://discord.com/api/webhooks/456/other".to_owned();
     store.save(edited).await.expect("save the edit");
     assert_eq!(

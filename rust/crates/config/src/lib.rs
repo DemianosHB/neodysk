@@ -797,6 +797,35 @@ impl Default for Webhook {
 }
 
 impl Webhook {
+    /// Rejects an enabled `telegram` webhook without a chat id and an enabled `pushover`
+    /// webhook without its user key or application token, naming the field. A disabled
+    /// webhook may stay a draft. A value that is only [`MASK`] counts as missing: it is what
+    /// a format switch leaves behind when the old secret cannot carry over.
+    pub fn validate(&self) -> Result<(), Error> {
+        const W: &str = "notifications.webhooks";
+        if !self.enabled {
+            return Ok(());
+        }
+        let missing = |v: &str| v.trim().is_empty() || v == MASK;
+        let secret_missing = self.secret.as_ref().is_none_or(|s| missing(&s.0));
+        let label = &self.name;
+        match self.format {
+            WebhookFormat::Telegram if missing(&self.recipient) => Err(invalid(
+                W,
+                format!("Webhook {label}: a Telegram webhook needs a chat id (recipient)"),
+            )),
+            WebhookFormat::Pushover if missing(&self.recipient) => Err(invalid(
+                W,
+                format!("Webhook {label}: a Pushover webhook needs a user key (recipient)"),
+            )),
+            WebhookFormat::Pushover if secret_missing => Err(invalid(
+                W,
+                format!("Webhook {label}: a Pushover webhook needs an application token (secret)"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// The URL as the API shows it: a chat service's URL holds its token, so it is [`MASK`]
     /// like every other secret. Other formats keep their URL.
     #[must_use]
@@ -3013,6 +3042,9 @@ impl Settings {
             }
             a.validate()?;
         }
+        for w in &self.notifications.webhooks {
+            w.validate()?;
+        }
         Ok(())
     }
 }
@@ -3750,5 +3782,54 @@ mod import_strategy_tests {
         assert_eq!(network.public_address(), "https://h.example");
         network.url_base = "/neodysk/".to_owned();
         assert_eq!(network.public_address(), "https://h.example/neodysk");
+    }
+}
+
+#[cfg(test)]
+mod webhook_validation_tests {
+    use super::*;
+
+    fn hook(format: WebhookFormat, recipient: &str, secret: Option<&str>) -> Webhook {
+        Webhook {
+            name: "phone".to_owned(),
+            format,
+            recipient: recipient.to_owned(),
+            secret: secret.map(|s| Secret(s.to_owned())),
+            ..Webhook::default()
+        }
+    }
+
+    #[test]
+    fn an_incomplete_telegram_or_pushover_webhook_is_rejected_naming_the_field() {
+        let e = hook(WebhookFormat::Telegram, " ", None)
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("chat id"), "{e}");
+        let e = hook(WebhookFormat::Pushover, "", Some("tok"))
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("user key"), "{e}");
+        let e = hook(WebhookFormat::Pushover, "user", None)
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("application token"), "{e}");
+        let e = hook(WebhookFormat::Pushover, "user", Some(MASK))
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("application token"), "{e}");
+    }
+
+    #[test]
+    fn a_complete_or_disabled_webhook_passes() {
+        hook(WebhookFormat::Telegram, "42", None)
+            .validate()
+            .unwrap();
+        hook(WebhookFormat::Pushover, "user", Some("tok"))
+            .validate()
+            .unwrap();
+        hook(WebhookFormat::Generic, "", None).validate().unwrap();
+        let mut draft = hook(WebhookFormat::Telegram, "", None);
+        draft.enabled = false;
+        draft.validate().unwrap();
     }
 }
