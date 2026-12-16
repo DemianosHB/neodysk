@@ -72,6 +72,8 @@ struct EntryDto {
     is_winner: bool,
     provider_host: Option<String>,
     provider_nickname: Option<String>,
+    /// Who the click was for: the label of the addon access token it came in on (#794).
+    client_label: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -116,6 +118,7 @@ async fn get_entries(
             is_winner: a.is_winner,
             provider_nickname: resolve_nickname(a.provider_host.as_deref(), &nicknames_by_host),
             provider_host: a.provider_host,
+            client_label: a.client_label,
         })
         .collect();
     Json(GetEntriesResponse {

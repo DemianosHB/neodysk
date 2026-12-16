@@ -21,6 +21,7 @@ use tokio::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, br
 use uuid::Uuid;
 
 pub mod addon;
+pub mod addon_tokens;
 mod backup;
 mod connect;
 pub mod feed_items;
@@ -43,6 +44,7 @@ pub mod warden;
 pub mod watchdog;
 pub mod watchtower;
 
+pub use addon_tokens::AddonToken;
 pub use backup::{FileCheck, check_file, latest_sqlite_schema};
 pub use connect::ConnectFailure;
 pub use feed_items::FeedItemState;

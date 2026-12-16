@@ -307,6 +307,12 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 | `grab.stallFailoverWindowSeconds` | `2` | `INFINIDYSK__GRAB__STALL_FAILOVER_WINDOW_SECONDS` | Default 2, clamp 2..=60. |  |
 | `grab.stallFailoverCeilingSeconds` | `5` | `INFINIDYSK__GRAB__STALL_FAILOVER_CEILING_SECONDS` | Default 5, clamp 5..=120. |  |
 
+## `addon`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `addon.require_access_tokens` | Off | `INFINIDYSK__ADDON__REQUIRE_ACCESS_TOKENS` | Refuse the shared profile token in addon, Newznab and play URLs, so only personal access links open them. Turn it on once every person has their own link. | [Stremio Addons](Stremio-Addons#personal-access-links-one-url-per-person) |
+
 ## `warden`
 
 | Key | Default | Environment variable | What it does | More |

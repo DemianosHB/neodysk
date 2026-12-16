@@ -2534,6 +2534,9 @@
         "same_priority": "Alle aktiven Anbieter haben dieselbe Priorität, bilden also einen Pool, und keiner dient als Ersatz. Gib dem Ersatzanbieter eine höhere Prioritätsnummer."
       },
       "security": {
+        "addon_profile_tokens": {
+          "shared": "Profil-Links öffnen das Add-on für jeden, der sie hat, und lassen sich nicht einzeln widerrufen. Da es jetzt persönliche Zugangslinks gibt, aktiviere „Zugangslinks verlangen“, damit nur diese funktionieren."
+        },
         "auth_api_key": {
           "empty": "Der Admin-API-Schlüssel ist leer. Skripte können sich dann nicht sicher anmelden; erzeuge einen Schlüssel, bevor du die Admin-API nutzt."
         },
@@ -4473,5 +4476,65 @@
       "test_ok": "Der Medienserver hat URL und Token akzeptiert"
     },
     "unnamed": "Unbenannter Server"
+  },
+  "addon_access": {
+    "title": "Addon-Zugang",
+    "description": "Ein Addon-Link pro Person. Widerrufst du einen Link, verliert nur diese Person den Zugang; alle anderen funktionieren weiter.",
+    "add": "Link hinzufügen",
+    "create": "Link erstellen",
+    "require": "Zugangslinks verlangen",
+    "require_hint": "Lehnt die gemeinsamen Profil-Links ab, sodass nur persönliche Zugangslinks das Addon öffnen. Aktiviere das, sobald alle ihren eigenen Link haben.",
+    "revoked": "Widerrufen",
+    "created": "Erstellt {{when}}",
+    "never_used": "Nie benutzt",
+    "profile_missing": "Profil entfernt",
+    "revoke": "Widerrufen",
+    "revoke_named": "{{name}} widerrufen",
+    "delete": "Löschen",
+    "delete_named": "{{name}} löschen",
+    "column": {
+      "label": "Person",
+      "profile": "Profil",
+      "last_used": "Zuletzt benutzt"
+    },
+    "empty": {
+      "title": "Noch keine Zugangslinks",
+      "body": "Erstelle für jede Person einen Link. Ihre Addon-URL funktioniert nicht mehr, sobald du sie widerrufst, und niemand sonst ist betroffen."
+    },
+    "field": {
+      "label": "Für wen?",
+      "profile": "Suchprofil"
+    },
+    "placeholder": {
+      "label": "z. B. Anna"
+    },
+    "hint": {
+      "profile": "Das Profil, mit dem dieser Link sucht."
+    },
+    "add_dialog": {
+      "description": "Erstellt eine Addon-URL für eine Person. Suchen und Wiedergaben darüber erscheinen unter diesem Namen."
+    },
+    "revoke_dialog": {
+      "title": "Diesen Link widerrufen?",
+      "message": "Der Addon-Link von {{name}} funktioniert sofort nicht mehr, auch bereits ausgegebene Wiedergabe-Links nicht. Andere Links sind nicht betroffen.",
+      "confirm": "Widerrufen"
+    },
+    "delete_dialog": {
+      "title": "Diesen Link löschen?",
+      "message": "Entfernt den Link von {{name}} aus der Liste. Ein widerrufener Link ist ohnehin schon unbrauchbar.",
+      "confirm": "Löschen"
+    },
+    "secret": {
+      "title": "Addon-Link erstellt",
+      "description": "Füge diese URL in Stremio für diese Person hinzu.",
+      "warning": "Nur jetzt wird der vollständige Link angezeigt. Kopiere ihn jetzt.",
+      "label": "Addon-URL",
+      "copy": "URL kopieren",
+      "done": "Fertig"
+    },
+    "toast": {
+      "revoked": "Link widerrufen",
+      "deleted": "Link gelöscht"
+    }
   }
 }

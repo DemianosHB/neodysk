@@ -126,6 +126,15 @@ async fn build_app_with_indexers(
     indexers_json: &str,
     profiles_json: &str,
 ) -> (Router, Arc<Search>) {
+    build_app_with_env(indexers_json, profiles_json, &[]).await
+}
+
+/// [`build_app_with_indexers`] with more environment settings.
+async fn build_app_with_env(
+    indexers_json: &str,
+    profiles_json: &str,
+    more_env: &[(&str, &str)],
+) -> (Router, Arc<Search>) {
     let path = std::env::temp_dir().join(format!("infinidysk-search-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
         .await
@@ -153,6 +162,12 @@ async fn build_app_with_indexers(
             profiles_json.to_owned(),
         ),
     ];
+    let mut env = env.to_vec();
+    env.extend(
+        more_env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+    );
     let config = Arc::new(RwLock::new(
         ConfigStore::load(db.clone(), env).await.unwrap(),
     ));
@@ -1085,4 +1100,104 @@ async fn the_pick_decides_which_profile_searches_and_keeps_the_addon_token() {
     // Back on its own profile, whose first search is still in the result cache (#761).
     assert_eq!(second_targets.lock().unwrap().len(), 1);
     assert_eq!(first_targets.lock().unwrap().len(), 1);
+}
+
+/// One person's access token (#794): the adapter and the NZB links it hands out carry that
+/// token, revoking it ends that person alone, and the profile token keeps working by default.
+#[tokio::test]
+async fn an_access_token_opens_the_adapter_and_ends_alone_when_revoked() {
+    let (addr, _t) = nzb_server(rss_pointing_at, NZB_BODY).await;
+    let (app, state) = build_app_with_state(&format!("http://{addr}/api"), PROFILES).await;
+    let access = state.service.access();
+    let (anna, anna_secret) = access.create("Anna", "tok", 1).await.unwrap();
+    let (_, ben_secret) = access.create("Ben", "tok", 2).await.unwrap();
+
+    // The feed Anna fetches links back through her own token, never the profile's.
+    let feed = send(
+        &app,
+        "GET",
+        &format!("/adapters/newznab/{anna_secret}/api?t=movie&imdbid=0133093"),
+        &[],
+    )
+    .await;
+    assert_eq!(feed.code, StatusCode::OK, "{}", feed.text());
+    let xml = feed.text();
+    assert!(
+        xml.contains(&format!("/api/search/{anna_secret}/nzb/")),
+        "{xml}"
+    );
+    assert!(!xml.contains("/api/search/tok/"), "{xml}");
+    let marker = format!("/api/search/{anna_secret}/nzb/");
+    let start = xml.find(&marker).unwrap() + marker.len();
+    let play_token = xml[start..start + xml[start..].find(".nzb<").unwrap()].to_owned();
+    let manifest = format!("/adapters/addon/{anna_secret}/manifest.json");
+    assert_eq!(send(&app, "GET", &manifest, &[]).await.code, StatusCode::OK);
+
+    // Existing installs keep working: the profile token still resolves.
+    let by_profile = format!("/api/search/tok/nzb/{play_token}.nzb");
+    assert_eq!(
+        send(&app, "GET", &by_profile, &[]).await.code,
+        StatusCode::OK
+    );
+    let by_anna = format!("/api/search/{anna_secret}/nzb/{play_token}.nzb");
+    assert_eq!(send(&app, "GET", &by_anna, &[]).await.code, StatusCode::OK);
+
+    // Revoking Anna's token ends her URLs, with the same 404 an unknown token gets.
+    assert!(access.revoke(anna.id, 3).await.unwrap());
+    for uri in [&by_anna, &manifest] {
+        assert_eq!(
+            send(&app, "GET", uri, &[]).await.code,
+            StatusCode::NOT_FOUND,
+            "{uri}"
+        );
+    }
+    let unknown = send(
+        &app,
+        "GET",
+        &by_anna.replace(&anna_secret, "ndaddon_unknown"),
+        &[],
+    )
+    .await;
+    assert_eq!(unknown.code, StatusCode::NOT_FOUND);
+    let revoked = send(&app, "GET", &by_anna, &[]).await;
+    assert_eq!(
+        (revoked.code, revoked.text()),
+        (unknown.code, unknown.text())
+    );
+    // Ben's token and the profile token are untouched.
+    let by_ben = format!("/api/search/{ben_secret}/nzb/{play_token}.nzb");
+    assert_eq!(send(&app, "GET", &by_ben, &[]).await.code, StatusCode::OK);
+    assert_eq!(
+        send(&app, "GET", &by_profile, &[]).await.code,
+        StatusCode::OK
+    );
+}
+
+/// `addon.require_access_tokens` closes the bare profile token on the addon routes and leaves
+/// the access tokens working.
+#[tokio::test]
+async fn requiring_access_tokens_refuses_the_profile_token() {
+    let (addr, _t) = nzb_server(rss_pointing_at, NZB_BODY).await;
+    let (app, state) = build_app_with_env(
+        &format!(r#"[{{"name":"a","url":"http://{addr}/api","apiKey":"k","enabled":true}}]"#),
+        PROFILES,
+        &[("INFINIDYSK__ADDON__REQUIRE_ACCESS_TOKENS", "true")],
+    )
+    .await;
+    let (_, secret) = state
+        .service
+        .access()
+        .create("Anna", "tok", 1)
+        .await
+        .unwrap();
+    let by_profile = send(&app, "GET", "/adapters/addon/tok/manifest.json", &[]).await;
+    assert_eq!(by_profile.code, StatusCode::NOT_FOUND);
+    let by_access = send(
+        &app,
+        "GET",
+        &format!("/adapters/addon/{secret}/manifest.json"),
+        &[],
+    )
+    .await;
+    assert_eq!(by_access.code, StatusCode::OK);
 }

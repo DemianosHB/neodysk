@@ -32,6 +32,7 @@ const rules: Record<string, MessageKey> = {
   "providers.no_backup": "recommendations.rules.providers.no_backup",
   "providers.same_backbone": "recommendations.rules.providers.same_backbone",
   "providers.same_priority": "recommendations.rules.providers.same_priority",
+  "security.addon_profile_tokens.shared": "recommendations.rules.security.addon_profile_tokens.shared",
   "security.auth_api_key.empty": "recommendations.rules.security.auth_api_key.empty",
   "security.auth_mode.local": "recommendations.rules.security.auth_mode.local",
   "security.auth_mode.open": "recommendations.rules.security.auth_mode.open",

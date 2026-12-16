@@ -594,6 +594,16 @@ impl Grab {
     }
 }
 
+/// Fork `addon.*` — how the addon and the Newznab adapter are addressed (#794).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct Addon {
+    /// Refuse a search profile's own token on the addon, Newznab and play routes, so only
+    /// per-person access tokens open them. Off by default: every existing install keeps
+    /// working, and a profile token stays the way to install without creating tokens.
+    pub require_access_tokens: bool,
+}
+
 /// v1 `warden.*` — the dead-release list (Phase 3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
@@ -680,6 +690,8 @@ pub struct Settings {
     pub grab: Grab,
     /// v1 `warden.*` — dead-release list.
     pub warden: Warden,
+    /// Fork `addon.*` — addressing of the addon and the Newznab adapter.
+    pub addon: Addon,
     /// v1 `watchtower.*` — automatic grabs.
     pub watchtower: Watchtower,
     /// Outbound notification webhooks (`notifications.webhooks`), with env overrides

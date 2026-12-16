@@ -77,6 +77,7 @@ fn entry(provider_host: Option<&str>) -> NewWatchdogEntry {
         provider_host: provider_host.map(str::to_owned),
         queue_item_id: Some("job-1".to_owned()),
         content_group_key: Some("movie:tt1160419".to_owned()),
+        client_label: Some("Anna".to_owned()),
     }
 }
 

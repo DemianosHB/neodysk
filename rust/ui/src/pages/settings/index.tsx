@@ -9,6 +9,7 @@ import { useAuth } from "../../auth";
 import { type Settings as Doc, useSaveSettings, useSettings } from "../../settings";
 import { PreviewDialog, previewKind, type PreviewRequest } from "../../library";
 import { DatabasePanel } from "../../database";
+import { AddonAccess } from "../addon-access";
 import { IndexersPanel, ProfilesPanel, ProwlarrPanel, WatchtowerSettings } from "../fork-settings";
 import { GrabSettings, PlaySettings, PreflightSettings, RepairSettings, SearchSettings } from "../v1-behavior-settings";
 import { WardenPanel } from "../warden";
@@ -187,7 +188,10 @@ export function Settings() {
             <IndexersPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
           )}
           {category.slug === "profiles" && (
-            <ProfilesPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+            <div className="flex flex-col gap-6">
+              <ProfilesPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />
+              <AddonAccess />
+            </div>
           )}
           {category.slug === "prowlarr" && (
             <ProwlarrPanel title={t(categoryTitles[category.slug])} description={t(categoryDescriptions[category.slug])} />

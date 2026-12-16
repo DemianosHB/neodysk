@@ -250,7 +250,13 @@ pub struct Play {
     /// The least the head read of a direct stream is given, in milliseconds; see
     /// [`HEAD_READ_MIN`] and [`Play::set_head_read_min`].
     head_read_min_ms: AtomicU64,
+    /// Who each recent click was for (#794): the label of its access token, by click id, so a
+    /// watchdog row can name the person without every recording call carrying the request.
+    click_labels: Mutex<HashMap<String, String>>,
 }
+
+/// The most click labels kept; the oldest are not tracked, so a full map starts over.
+const CLICK_LABELS_MAX: usize = 4096;
 
 /// Builds the play state around the shared search state.
 #[must_use]
@@ -281,6 +287,7 @@ pub fn build(
         head_read_min_ms: AtomicU64::new(
             u64::try_from(HEAD_READ_MIN.as_millis()).unwrap_or(u64::MAX),
         ),
+        click_labels: Mutex::new(HashMap::new()),
     })
 }
 
@@ -395,7 +402,7 @@ async fn stream_options() -> Response {
 
 async fn stream(
     State(state): State<Arc<Play>>,
-    Path((token, r#type, file)): Path<(String, String, String)>,
+    Path((url_token, r#type, file)): Path<(String, String, String)>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
@@ -404,7 +411,10 @@ async fn stream(
         return StatusCode::NOT_FOUND.into_response();
     };
     let id = id.to_owned();
-    state.search.sync_settings().await;
+    let Some(resolved) = search::resolve_url_token(&state.search, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     if state.search.service.get_profile(&token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -457,7 +467,7 @@ async fn stream(
             create_streams(
                 c,
                 &result.r#type,
-                &token,
+                &url_token,
                 play_token,
                 &base_url,
                 &ready,
@@ -603,7 +613,7 @@ async fn subtitles_options() -> Response {
 /// streams the subtitle (original format) without downloading the video (#192, #317).
 async fn subtitles(
     State(state): State<Arc<Play>>,
-    Path((token, r#type, file)): Path<(String, String, String)>,
+    Path((url_token, r#type, file)): Path<(String, String, String)>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
@@ -611,7 +621,10 @@ async fn subtitles(
         return StatusCode::NOT_FOUND.into_response();
     };
     let id = id.to_owned();
-    state.search.sync_settings().await;
+    let Some(resolved) = search::resolve_url_token(&state.search, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     if state.search.service.get_profile(&token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -705,7 +718,7 @@ async fn subtitles(
         &state,
         &result.candidates,
         &result.play_tokens,
-        &result.profile_token,
+        &url_token,
         base,
     ));
     search::cors_headers(Json(SubtitlesResponse { subtitles: subs }).into_response())
@@ -1081,13 +1094,19 @@ async fn play(
     let Some((nzb_token, sidecar)) = play_file_parts(&file) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    state.search.sync_settings().await;
+    // An access token resolves to its profile and a label; a revoked one is a 404, so a play
+    // URL issued under it stops working with the token (#794).
+    let Some(resolved) = search::resolve_url_token(&state.search, &token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     // One read of the settings for the whole request, passed down (#664).
     let settings = state.view().await;
     let prefix = public_path_prefix(&headers, configured_base_url(&settings), &uri);
     let req = DirectReq {
         headers: &headers,
         head: method == Method::HEAD,
+        label: resolved.label.as_deref(),
     };
     let nzb_token = nzb_token.to_owned();
     let mut response = match sidecar {
@@ -1189,7 +1208,8 @@ async fn play_sidecar(
     let origin = Origin {
         delivery: Delivery::Play,
         client,
-        player: None,
+        // Who the play URL's access token is for, so Sessions show who plays (#794).
+        player: req.label.map(str::to_owned),
     };
     // No geometry key and no fill observer: a zero-filled subtitle fails the NUL check below.
     let Ok(mut handle) =
@@ -1238,6 +1258,8 @@ fn unservable() -> Response {
 struct DirectReq<'a> {
     headers: &'a HeaderMap,
     head: bool,
+    /// Who the play URL's access token is for (#794); `None` on a bare profile token.
+    label: Option<&'a str>,
 }
 
 /// v1 `ProfilePlayController.HandleAsync`.
@@ -1441,6 +1463,27 @@ fn published_stream(pv: &PreVerifyResult) -> Published {
 }
 
 impl Play {
+    /// Remembers who a click is for, so its watchdog rows carry the label (#794).
+    fn note_click(&self, click_id: &str, label: Option<&str>) {
+        let Some(label) = label else { return };
+        let mut labels = self
+            .click_labels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if labels.len() >= CLICK_LABELS_MAX {
+            labels.clear();
+        }
+        labels.insert(click_id.to_owned(), label.to_owned());
+    }
+
+    fn click_label(&self, click_id: &str) -> Option<String> {
+        self.click_labels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(click_id)
+            .cloned()
+    }
+
     /// Sets the least the head read of a direct stream is given when the click's budget is
     /// already spent (default [`HEAD_READ_MIN`]). Tests lower it to end a stalled head read
     /// before the provider layer's own watchdog does (#726).
@@ -1613,6 +1656,7 @@ async fn resolve_and_commit(
         // A coalesced click is a click too: it gets its own watchdog row, so the playback
         // stats count it instead of losing it behind the leader (#388).
         let click_id = uuid::Uuid::new_v4().as_simple().to_string();
+        state.note_click(&click_id, req.label);
         if let Some(published) = published {
             match published {
                 Published::Queue(id) => {
@@ -1741,6 +1785,7 @@ async fn leader_body(
     let deadline = Instant::now() + total_budget;
     let total_ct = budget_token(total_budget);
     let click_id = uuid::Uuid::new_v4().as_simple().to_string();
+    state.note_click(&click_id, req.label);
     let requested_title = entry.primary().title.clone();
     let content_type = entry.r#type.clone();
     let cgk = content_group_key(&entry.r#type, &entry.id);
@@ -3651,7 +3696,8 @@ async fn serve_resolved(
     let origin = Origin {
         delivery: Delivery::Play,
         client,
-        player: None,
+        // Who the play URL's access token is for, so Sessions show who plays (#794).
+        player: req.label.map(str::to_owned),
     };
     // A direct stream must not open on filler: the container header sits in the first
     // segment, and a player that decodes zeros starts with a broken file. The observer
@@ -4875,6 +4921,7 @@ pub(crate) fn record_attempt(
         provider_host,
         queue_item_id: nzo.map(|j| j.0.as_simple().to_string()),
         content_group_key: cgk.map(str::to_owned),
+        client_label: state.click_label(click_id),
     };
     let db = state.db.clone();
     tokio::spawn(async move {

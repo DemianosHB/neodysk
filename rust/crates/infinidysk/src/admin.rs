@@ -174,6 +174,10 @@ pub struct Admin {
         crate::feeds::get_feeds,
         crate::feeds::get_matches,
         crate::feeds::post_enqueue,
+        crate::addon_tokens::get_addon_tokens,
+        crate::addon_tokens::post_addon_token,
+        crate::addon_tokens::post_revoke_addon_token,
+        crate::addon_tokens::delete_addon_token,
         crate::nntp_tokens::get_tokens,
         crate::nntp_tokens::post_token,
         crate::nntp_tokens::put_token,
@@ -420,6 +424,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/events", get(get_events))
         .merge(crate::notifications::router())
         .merge(crate::feeds::router())
+        .merge(crate::addon_tokens::router())
         .merge(crate::nntp_tokens::router())
         .merge(crate::tls::router())
         .route("/api/v1/status", get(get_status))
@@ -923,6 +928,7 @@ async fn recommendations_probes(
         memory,
         usage,
         ignored,
+        access_tokens: admin.search.access().any(),
     }
 }
 
