@@ -2474,7 +2474,8 @@ impl Settings {
             if let (Some(secret), Some(c)) = (
                 &mut w.secret,
                 current.notifications.webhooks.iter().find(|c| c.id == w.id),
-            ) && let Some(current) = &c.secret
+            ) && c.format == w.format
+                && let Some(current) = &c.secret
             {
                 secret.restore(current);
             }

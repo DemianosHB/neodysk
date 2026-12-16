@@ -419,6 +419,33 @@ async fn a_chat_webhook_url_is_masked_and_restored() {
     assert_eq!(saved[0].url, "********");
     assert_eq!(saved[1].recipient, "********");
     assert!(!store.settings().secrets().contains(&secret_url.to_owned()));
+    // A secret is not carried into another format either: a ntfy token is no Pushover token.
+    let mut with_secret = Settings::default();
+    with_secret.notifications.webhooks = vec![Webhook {
+        id: "n".to_owned(),
+        url: "https://ntfy.example/topic".to_owned(),
+        format: WebhookFormat::Ntfy,
+        secret: Some(Secret("ntfy-token".to_owned())),
+        ..Webhook::default()
+    }];
+    let mut store2 = ConfigStore::load(
+        Db::connect("sqlite::memory:").await.expect("db"),
+        std::iter::empty(),
+    )
+    .await
+    .expect("store");
+    store2.save(with_secret).await.expect("save");
+    let mut moved_secret = store2.settings().masked();
+    assert_eq!(
+        moved_secret.notifications.webhooks[0].format,
+        WebhookFormat::Ntfy
+    );
+    moved_secret.notifications.webhooks[0].format = WebhookFormat::Pushover;
+    store2.save(moved_secret).await.expect("save the switch");
+    assert_ne!(
+        store2.settings().notifications.webhooks[0].secret,
+        Some(Secret("ntfy-token".to_owned()))
+    );
     // Discord to Slack keeps the mask too: the old endpoint does not speak the new format.
     let mut moved = shown.clone();
     moved.notifications.webhooks[0].format = WebhookFormat::Slack;
