@@ -29,7 +29,9 @@ pub use article::{
     decoding_foreground_article_bytes,
 };
 pub use bandwidth::Bandwidth;
-pub use client::{BodySink, Client, Lease, Provider, RepairKey, RepairLookup};
+pub use client::{
+    BodySink, CheckSlot, Client, ImportChecks, Lease, Provider, RepairKey, RepairLookup,
+};
 pub use connection::{Connection, ConnectionStats, Endpoint, Phase, Progress, Timing, TlsMode};
 pub use connections::Connections;
 pub use downloads::{Demand, Downloads, Lane};

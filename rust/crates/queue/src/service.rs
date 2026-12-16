@@ -1409,6 +1409,8 @@ impl Queue {
             if now != last {
                 last = now;
                 idle = Duration::ZERO;
+            } else if progress.only_waiting_for_check() {
+                // Queued behind other imports for a check slot: nothing of this job is out.
             } else if self.client.free_permits() != Some(0)
                 || self.held_up(id, progress, &before, &seen)
             {

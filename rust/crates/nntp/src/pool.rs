@@ -770,6 +770,11 @@ impl Pool {
         self.config.max_connections
     }
 
+    /// Connections this pool may open now: its limit less any throttle still in force.
+    pub(crate) fn effective_limit(&self) -> usize {
+        self.limit(&self.lock())
+    }
+
     pub(crate) const fn min_connections(&self) -> usize {
         self.config.min_connections
     }
