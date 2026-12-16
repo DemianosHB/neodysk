@@ -262,6 +262,8 @@
       "keep_hint": "Geplante und manuelle Backups. Angeheftete, hochgeladene und hinzugefügte Backups zählen nicht.",
       "need": "Etwa {{each}} pro Kopie, {{total}} insgesamt.",
       "need_free": "Etwa {{each}} pro Kopie, {{total}} insgesamt; {{free}} frei.",
+      "passphrase": "Passphrase für die Verschlüsselung",
+      "passphrase_hint": "Neue Backups werden mit dieser Passphrase verschlüsselt (age). Leer lassen für unverschlüsselte Dateien. Bewahre sie sicher auf: ohne sie lässt sich ein verschlüsseltes Backup nicht wiederherstellen.",
       "title": "Speicher"
     },
     "task": {

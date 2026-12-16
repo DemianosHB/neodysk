@@ -2039,7 +2039,14 @@ pub(crate) async fn flush_altmount_strm(db: &Db, counter: &AtomicU64) {
 /// finishes an import a restart interrupted.
 pub async fn import(db: &Db, config: &Path) -> anyhow::Result<()> {
     let vars: Vec<(String, String)> = std::env::vars().collect();
-    import_with_progress(db, config, &vars, crate::config::DEFAULT_CACHE_DIR, |_| {}).await
+    Box::pin(import_with_progress(
+        db,
+        config,
+        &vars,
+        crate::config::DEFAULT_CACHE_DIR,
+        |_| {},
+    ))
+    .await
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2949,15 +2956,21 @@ pub async fn serve_import(
                     .await
                     .map_err(Into::into),
                 Ok(true) => {
-                    import_with_progress(db, config, &vars, default_cache_dir, |progress| {
-                        let elapsed = clock
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .elapsed(progress, Instant::now());
-                        server.status.send_modify(|status| {
-                            status.progress = Some(UpgradeProgress::new(progress, elapsed));
-                        });
-                    })
+                    Box::pin(import_with_progress(
+                        db,
+                        config,
+                        &vars,
+                        default_cache_dir,
+                        |progress| {
+                            let elapsed = clock
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .elapsed(progress, Instant::now());
+                            server.status.send_modify(|status| {
+                                status.progress = Some(UpgradeProgress::new(progress, elapsed));
+                            });
+                        },
+                    ))
                     .await
                 }
             };

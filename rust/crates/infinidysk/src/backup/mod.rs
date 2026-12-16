@@ -21,6 +21,7 @@ use crate::maintenance::{MaintenanceRun, RunOutcome, Stop, Tracker};
 
 pub mod api;
 pub mod boot;
+pub(super) mod crypt;
 mod files;
 pub(crate) mod pg;
 
@@ -165,6 +166,7 @@ pub struct BackupsView {
 }
 
 #[derive(Serialize, ToSchema)]
+#[allow(clippy::struct_excessive_bools)] // Reason: four independent yes/no facts about one file.
 pub struct BackupView {
     name: String,
     kind: Kind,
@@ -180,6 +182,8 @@ pub struct BackupView {
     sha256: Option<String>,
     app_version: Option<String>,
     pinned: bool,
+    /// Stored as an age file; restoring it asks for the backup passphrase.
+    encrypted: bool,
     note: String,
     verified_ms: Option<i64>,
     verify_error: Option<String>,
@@ -219,6 +223,7 @@ impl BackupView {
             sha256: m.sha256,
             app_version: m.app_version,
             pinned: m.pinned,
+            encrypted: e.encrypted(),
             note: m.note,
             verified_ms: m.verified_ms,
             verify_error: m.verify_error,
@@ -458,6 +463,7 @@ impl Backups {
         dir: &Path,
         entry: Entry,
         attempt: Uuid,
+        passphrase: Option<&str>,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
         let paths = self.paths().ok_or(POSTGRES)?;
@@ -465,29 +471,70 @@ impl Backups {
             return Err(UNFINISHED.to_owned());
         }
         let tracker = &self.parts.tracker;
-        tracker.step("Restoring: copying the backup", Some(entry.size_bytes));
-        let progress = Arc::new(AtomicU64::new(0));
-        let job = {
-            let (src, part, cancel, progress) = (
-                entry.path.clone(),
-                paths.part(),
-                cancel.clone(),
-                Arc::clone(&progress),
+        let (part, sha256) = if entry.encrypted() {
+            let passphrase = match passphrase {
+                Some(pass) if !pass.is_empty() => pass.to_owned(),
+                _ => self.settings().await.maintenance.backup.passphrase.0,
+            };
+            if passphrase.is_empty() {
+                return Err(crypt::Error::NeedPassphrase.to_string());
+            }
+            tracker.step(
+                "Restoring: checking the encrypted backup",
+                Some(entry.size_bytes),
             );
-            files::blocking(move || {
-                files::remove(&part)?;
-                files::copy_to_part(&src, part, &mut |done| {
-                    progress.store(done, Ordering::Relaxed);
-                    !cancel.is_cancelled()
+            let sha256 = match self.hash(&entry.path, cancel).await {
+                Ok(sha) => sha,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    return Err("Cancelled".to_owned());
+                }
+                Err(e) => return Err(format!("Could not read the backup: {e}")),
+            };
+            tracker.step("Restoring: decrypting the backup", Some(entry.size_bytes));
+            let job = {
+                let (src, part) = (entry.path.clone(), paths.part());
+                files::blocking(move || {
+                    files::remove(&part)?;
+                    crypt::decrypt(&src, &part, &passphrase).map_err(io::Error::other)
                 })
-            })
+            };
+            match self.tracked(job, || 0).await {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    return Err("Cancelled".to_owned());
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+            (Part::adopt(paths.part()), sha256)
+        } else {
+            tracker.step("Restoring: copying the backup", Some(entry.size_bytes));
+            let progress = Arc::new(AtomicU64::new(0));
+            let job = {
+                let (src, part, cancel, progress) = (
+                    entry.path.clone(),
+                    paths.part(),
+                    cancel.clone(),
+                    Arc::clone(&progress),
+                );
+                files::blocking(move || {
+                    files::remove(&part)?;
+                    files::copy_to_part(&src, part, &mut |done| {
+                        progress.store(done, Ordering::Relaxed);
+                        !cancel.is_cancelled()
+                    })
+                })
+            };
+            match self.tracked(job, || progress.load(Ordering::Relaxed)).await {
+                Ok(done) => {
+                    let (part, sha) = done;
+                    (part, files::hex(&sha))
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    return Err("Cancelled".to_owned());
+                }
+                Err(e) => return Err(format!("Could not copy the backup: {e}")),
+            }
         };
-        let (part, sha) = match self.tracked(job, || progress.load(Ordering::Relaxed)).await {
-            Ok(done) => done,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err("Cancelled".to_owned()),
-            Err(e) => return Err(format!("Could not copy the backup: {e}")),
-        };
-        let sha256 = files::hex(&sha);
         let saved = entry.manifest.as_ref().and_then(|m| m.sha256.clone());
         if saved.is_some_and(|s| s != sha256) {
             return Err(STAGED_CHANGED.to_owned());
@@ -672,6 +719,39 @@ impl Backups {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(Stop::Cancelled),
             Err(e) => return Err(Stop::Reason(format!("Could not read the new backup: {e}"))),
         };
+        let passphrase = self.settings().await.maintenance.backup.passphrase.0;
+        let encrypted = !passphrase.is_empty();
+        let (part, name, size, sha256) = if passphrase.is_empty() {
+            (part, name, size, sha256)
+        } else {
+            live.step("Encrypting the copy", Some(size));
+            let encrypted_name = format!("{name}{}", crypt::SUFFIX);
+            let encrypted_part = dir.join(format!(".{encrypted_name}.part"));
+            let written = {
+                let (src, dst, pass) = (part.path().to_owned(), encrypted_part.clone(), passphrase);
+                files::blocking(move || {
+                    files::remove(&dst)?;
+                    crypt::encrypt(&src, &dst, &pass, None).map_err(io::Error::other)
+                })
+                .await
+            };
+            let written = match written {
+                Ok(written) => written,
+                Err(_) if cancel.is_cancelled() => return Err(Stop::Cancelled),
+                Err(e) => return Err(Stop::Reason(format!("{e}"))),
+            };
+            drop(part);
+            live.step("Computing the checksum", Some(written));
+            let part = Part::adopt(encrypted_part);
+            let sha = match self.hash(part.path(), cancel).await {
+                Ok(sha) => sha,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(Stop::Cancelled),
+                Err(e) => {
+                    return Err(Stop::Reason(format!("Could not read the new backup: {e}")));
+                }
+            };
+            (part, encrypted_name, written, sha)
+        };
         let created_ms = now_ms();
         let manifest = Manifest {
             format: files::MANIFEST_FORMAT,
@@ -682,6 +762,7 @@ impl Backups {
             items: Some(check.items),
             size_bytes: Some(size),
             sha256: Some(sha256),
+            encrypted,
             verified_ms: Some(created_ms),
             ..Manifest::default()
         };
@@ -738,10 +819,18 @@ impl Backups {
                 let cancel = cancel.clone();
                 move || cancel.is_cancelled()
             };
-            match check_file(&entry.path, stop).await {
-                Ok(check) => (check.failure(), Some(check)),
-                Err(DbError::Interrupted) => return Err("Cancelled".to_owned()),
-                Err(e) => (Some(format!("Could not open the backup: {e}")), None),
+            if entry.encrypted() {
+                let passphrase = self.settings().await.maintenance.backup.passphrase.0;
+                match self.check_encrypted(&entry, &passphrase, stop).await {
+                    Ok(check) => (check.failure(), Some(check)),
+                    Err(reason) => (Some(reason), None),
+                }
+            } else {
+                match check_file(&entry.path, stop).await {
+                    Ok(check) => (check.failure(), Some(check)),
+                    Err(DbError::Interrupted) => return Err("Cancelled".to_owned()),
+                    Err(e) => (Some(format!("Could not open the backup: {e}")), None),
+                }
             }
         };
         let recorded = error.clone();
@@ -759,6 +848,37 @@ impl Backups {
         .await
         .map_err(|e| format!("Could not save the result: {e}"))?;
         error.map_or(Ok(()), Err)
+    }
+
+    /// Decrypts `entry` to a scratch file beside it and checks the plaintext; the scratch
+    /// file is deleted whatever happens. `Err` is the reason to show the user.
+    async fn check_encrypted(
+        &self,
+        entry: &Entry,
+        passphrase: &str,
+        stop: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<infinidysk_db::FileCheck, String> {
+        if passphrase.is_empty() {
+            return Err(crypt::Error::NeedPassphrase.to_string());
+        }
+        let scratch = crypt::plain_path(&entry.path);
+        let job = {
+            let (src, dst, pass) = (entry.path.clone(), scratch.clone(), passphrase.to_owned());
+            files::blocking(move || {
+                files::remove(&dst)?;
+                crypt::decrypt(&src, &dst, &pass).map_err(io::Error::other)
+            })
+        };
+        let decrypted = self.tracked(job, || 0).await;
+        let check = match decrypted {
+            Ok(_) => check_file(&scratch, stop).await.map_err(|e| match e {
+                DbError::Interrupted => "Cancelled".to_owned(),
+                other => format!("Could not open the backup: {other}"),
+            }),
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = files::blocking(move || files::remove(&scratch)).await;
+        check
     }
 
     fn fail_task(&self, action: TaskAction, name: &str, reason: &str) {

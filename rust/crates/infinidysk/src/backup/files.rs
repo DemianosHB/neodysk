@@ -12,6 +12,8 @@ use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 
+use super::crypt::{self, SUFFIX as AGE_SUFFIX};
+
 /// Read and write size for hashing, copying and uploads.
 pub(super) const CHUNK: usize = 8 * 1024 * 1024;
 pub(super) const GB: u64 = 1_000_000_000;
@@ -234,6 +236,8 @@ pub(super) struct Manifest {
     pub repairs_sha256: Option<String>,
     pub repairs_bytes: Option<u64>,
     pub pinned: bool,
+    /// The file on disk is an age file; `sha256` and `size_bytes` describe the ciphertext.
+    pub encrypted: bool,
     pub note: String,
     pub verified_ms: Option<i64>,
     pub verify_error: Option<String>,
@@ -289,14 +293,25 @@ impl Entry {
     pub(super) fn pinned(&self) -> bool {
         self.manifest.as_ref().is_some_and(|m| m.pinned)
     }
+
+    /// Whether the stored file is encrypted; the name decides when no manifest says so.
+    pub(super) fn encrypted(&self) -> bool {
+        self.manifest.as_ref().is_some_and(|m| m.encrypted) || plain_name(&self.name) != self.name
+    }
 }
 
 /// The `repairs/` copy paired with a PostgreSQL dump `<name>.sql`: `<stem>.repairs`.
 pub(super) fn repairs_path(dir: &Path, name: &str) -> PathBuf {
+    let name = plain_name(name);
     dir.join(format!(
         "{}.repairs",
         name.strip_suffix(".sql").unwrap_or(name)
     ))
+}
+
+/// `name` without the `.age` an encrypted backup carries.
+pub(super) fn plain_name(name: &str) -> &str {
+    name.strip_suffix(AGE_SUFFIX).unwrap_or(name)
 }
 
 /// The footer a complete plain `pg_dump` file ends with.
@@ -351,9 +366,10 @@ pub(super) fn is_sqlite(bytes: &[u8]) -> bool {
 /// Whether `name` follows the name rule: a backup file's name, `.sqlite` (SQLite) or
 /// `.sql` (PostgreSQL dump).
 pub(super) fn valid_name(name: &str) -> bool {
-    let suffix = name_backend(name).map(Backend::suffix);
+    let plain = plain_name(name);
+    let suffix = name_backend(plain).map(Backend::suffix);
     name.len() <= NAME_MAX
-        && suffix.is_some_and(|s| name.len() > s.len() && name.ends_with(s))
+        && suffix.is_some_and(|s| plain.len() > s.len() && plain.ends_with(s))
         && !name.starts_with('.')
         && name
             .bytes()
@@ -362,7 +378,7 @@ pub(super) fn valid_name(name: &str) -> bool {
 
 /// The backend a backup file name implies; `None` when the suffix is not a backup's.
 pub(super) fn name_backend(name: &str) -> Option<Backend> {
-    match name.rsplit_once('.') {
+    match plain_name(name).rsplit_once('.') {
         Some((_, "sqlite")) => Some(Backend::Sqlite),
         Some((_, "sql")) => Some(Backend::Postgres),
         _ => None,
@@ -455,14 +471,19 @@ fn entry(dir: &Path, name: &str) -> io::Result<Entry> {
         }
     }
     let size_bytes = meta.len();
-    let incomplete = match name_backend(name) {
-        Some(Backend::Sqlite) => (read == head.len())
-            .then(|| header(&head))
-            .flatten()
-            .is_some_and(|(page, pages)| pages > 0 && size_bytes < page.saturating_mul(pages)),
-        // A dump cut off before its footer is incomplete.
-        Some(Backend::Postgres) => !pg_dump_complete(&path)?,
-        None => true,
+    let encrypted = name.strip_suffix(AGE_SUFFIX).is_some();
+    let incomplete = if encrypted {
+        !crypt::is_age(&head[..read])
+    } else {
+        match name_backend(name) {
+            Some(Backend::Sqlite) => (read == head.len())
+                .then(|| header(&head))
+                .flatten()
+                .is_some_and(|(page, pages)| pages > 0 && size_bytes < page.saturating_mul(pages)),
+            // A dump cut off before its footer is incomplete.
+            Some(Backend::Postgres) => !pg_dump_complete(&path)?,
+            None => true,
+        }
     };
     Ok(Entry {
         name: name.to_owned(),
@@ -520,6 +541,7 @@ pub(super) fn clean_up(dir: &Path) -> io::Result<()> {
         };
         let leftover = (name.starts_with('.') && name.strip_suffix(".part").is_some())
             || name.ends_with(".json.tmp")
+            || name.ends_with(".plain.part")
             || name
                 .strip_suffix(".json")
                 .is_some_and(|file| valid_name(file) && !dir.join(file).exists());
@@ -530,6 +552,7 @@ pub(super) fn clean_up(dir: &Path) -> io::Result<()> {
         let orphan = |stem: &str| {
             let stem = stem.strip_prefix('.').unwrap_or(stem);
             !dir.join(format!("{stem}.sql")).exists()
+                && !dir.join(format!("{stem}.sql{AGE_SUFFIX}")).exists()
         };
         let repairs_leftover = name.strip_suffix(".repairs").is_some_and(&orphan)
             || name.strip_suffix(".repairs.part").is_some_and(&orphan);
