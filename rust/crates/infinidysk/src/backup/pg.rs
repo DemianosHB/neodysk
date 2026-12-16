@@ -1014,9 +1014,10 @@ pub(crate) async fn finish(
     let config_dir = boot.config_dir.clone();
     let staged = staged_dump(boot);
     blk(move || {
-        // The decrypted dump holds provider logins and API keys; it never outlives the restore.
-        files::remove(&staged)?;
+        // The intent goes first so a failure below can never make the restore run again; the
+        // decrypted dump holds provider logins and API keys and never outlives the restore.
         files::remove(&path)?;
+        files::remove(&staged)?;
         files::sync_dir(&config_dir)
     })
     .await
