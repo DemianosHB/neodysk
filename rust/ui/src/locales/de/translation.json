@@ -4660,7 +4660,8 @@
     },
     "kind": {
       "trakt": "Trakt",
-      "mdblist": "MDBList"
+      "mdblist": "MDBList",
+      "plex": "Plex"
     },
     "action": {
       "preflight": "Vorbereiten (Preflight)",
@@ -4676,7 +4677,7 @@
     "remove": "Entfernen",
     "show_titles": "Titel zeigen",
     "hide_titles": "Titel ausblenden",
-    "not_connected": "Noch nicht mit Trakt verbunden",
+    "not_connected": "Noch nicht verbunden",
     "running": "Läuft…",
     "not_run": "Noch nicht gelaufen",
     "last_run": "Zuletzt {{when}}",
@@ -4708,12 +4709,13 @@
       "confirm": "Entfernen"
     },
     "connect_dialog": {
-      "title": "{{name}} mit Trakt verbinden",
+      "title": "{{name}} verbinden",
       "description": "Öffne den Link, melde dich bei Trakt an und gib den Code ein. Dieses Fenster schließt sich von selbst, sobald Trakt zugestimmt hat.",
-      "waiting": "Warte darauf, dass du den Code bei Trakt bestätigst…",
-      "denied": "Trakt hat den Code abgelehnt. Schließe das Fenster und versuche es erneut.",
+      "waiting": "Warte darauf, dass du den Code bestätigst…",
+      "denied": "Der Code wurde abgelehnt. Schließe das Fenster und versuche es erneut.",
       "expired": "Der Code ist abgelaufen. Schließe das Fenster und versuche es erneut.",
-      "done": "{{name}} ist verbunden"
+      "done": "{{name}} ist verbunden",
+      "description_plex": "Öffne plex.tv/link, melde dich bei Plex an und gib den Code ein. Dieses Fenster schließt sich von selbst, sobald Plex zugestimmt hat."
     },
     "add_dialog": {
       "title": "Merkliste hinzufügen",
@@ -4743,7 +4745,8 @@
       "enqueue": "Reiht das beste Release in die Bibliothek ein, wie die Suchseite.",
       "interval": "Mindestens {{min}}.",
       "limit": "Verhindert, dass eine lange Liste die Indexer-Limits aufbraucht.",
-      "backlog": "Aus: nur Titel, die nach dem ersten Lesen der Liste dazukommen. An: die ganze Liste, einige Titel pro Lauf."
+      "backlog": "Aus: nur Titel, die nach dem ersten Lesen der Liste dazukommen. An: die ganze Liste, einige Titel pro Lauf.",
+      "plex": "Liest die Merkliste deines Plex-Kontos. Drücke nach dem Hinzufügen auf Verbinden und bestätige den Code unter plex.tv/link. Mehr ist nicht nötig."
     }
   }
 }

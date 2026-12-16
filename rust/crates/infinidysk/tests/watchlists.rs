@@ -268,3 +268,108 @@ async fn tokens_are_kept_until_disconnected_and_unseen_titles_are_pruned() {
     assert_eq!(db.watchlist_prune("wl", 50).await.unwrap(), 1);
     assert_eq!(db.watchlist_items("wl", 100).await.unwrap().len(), 1);
 }
+
+/// A fake Plex: the PIN is approved on the second check, the watchlist needs the token.
+async fn plex() -> (SocketAddr, Arc<AtomicUsize>) {
+    use axum::Json;
+    use axum::extract::Path;
+    use axum::http::HeaderMap;
+    use axum::routing::post;
+    use serde_json::{Value, json};
+
+    let checks = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&checks);
+    let app = Router::new()
+        .route(
+            "/api/v2/pins",
+            post(|| async { Json(json!({"id": 42, "code": "ABCD", "expiresIn": 600})) }),
+        )
+        .route(
+            "/api/v2/pins/{id}",
+            get(move |Path(id): Path<String>| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    if id != "42" {
+                        return (StatusCode::NOT_FOUND, Json(Value::Null));
+                    }
+                    let token = (seen.fetch_add(1, Ordering::SeqCst) >= 1).then_some("tok");
+                    (StatusCode::OK, Json(json!({"id": 42, "authToken": token})))
+                }
+            }),
+        )
+        .route(
+            "/library/sections/watchlist/all",
+            get(|headers: HeaderMap| async move {
+                if headers.get("x-plex-token").and_then(|v| v.to_str().ok()) != Some("tok") {
+                    return (StatusCode::UNAUTHORIZED, Json(Value::Null));
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({"MediaContainer": {"totalSize": 2, "Metadata": [
+                        {"type": "movie", "title": "Film", "year": 2020,
+                         "Guid": [{"id": "imdb://tt0000009"}]},
+                        {"type": "show", "title": "Show",
+                         "Guid": [{"id": "tvdb://77"}]},
+                    ]}})),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (addr, checks)
+}
+
+#[tokio::test]
+async fn a_plex_login_by_pin_unlocks_the_watchlist() {
+    let (addr, _) = plex().await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::with_endpoints(
+        db.clone(),
+        Endpoints {
+            plex: format!("http://{addr}"),
+            plex_discover: format!("http://{addr}"),
+            ..Endpoints::default()
+        },
+    ));
+    let src = WatchlistSource {
+        kind: WatchlistKind::Plex,
+        ..source(true, 20)
+    };
+    let handler = fake(Handled::Ready);
+    let cancel = CancellationToken::new();
+
+    // Not connected yet: the run says so instead of reading anything.
+    let error = lists
+        .run_source(&src, handler.as_ref(), &cancel)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("reconnect"), "{error}");
+
+    let start = lists.connect_start(&src).await.unwrap();
+    assert_eq!(
+        (start.user_code.as_str(), start.verification_url.as_str()),
+        ("ABCD", "https://plex.tv/link")
+    );
+    assert_eq!(lists.connect_poll(&src).await.unwrap(), "pending");
+    assert_eq!(lists.connect_poll(&src).await.unwrap(), "connected");
+    assert_eq!(
+        db.watchlist_auth("wl").await.unwrap().unwrap().access_token,
+        "tok"
+    );
+
+    lists
+        .run_source(&src, handler.as_ref(), &cancel)
+        .await
+        .unwrap();
+    // The show has no IMDb id; it is remembered by its TVDB id.
+    let rows = states(&db).await;
+    assert!(
+        rows.contains(&("imdb:tt0000009".to_owned(), "ready".to_owned())),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&("tvdb:77".to_owned(), "ready".to_owned())),
+        "{rows:?}"
+    );
+}

@@ -4325,12 +4325,13 @@
     },
     "connect": "Connect",
     "connect_dialog": {
-      "denied": "Trakt refused the code. Close this and try again.",
+      "denied": "The code was refused. Close this and try again.",
       "description": "Open the link, sign in to Trakt and enter the code. This window finishes by itself once Trakt approves it.",
+      "description_plex": "Open plex.tv/link, sign in to Plex and enter the code. This window finishes by itself once Plex approves it.",
       "done": "{{name}} is connected",
       "expired": "The code ran out of time. Close this and try again.",
-      "title": "Connect {{name}} to Trakt",
-      "waiting": "Waiting for you to approve the code at Trakt…"
+      "title": "Connect {{name}}",
+      "waiting": "Waiting for you to approve the code…"
     },
     "counts": "Titles by state",
     "description": "Titles on a Trakt or MDBList list are searched with a search profile, then prepared so the addon shows them as ready, or queued into the library.",
@@ -4364,6 +4365,7 @@
       "interval": "At least {{min}}.",
       "limit": "Keeps a long list from using up indexer limits.",
       "mdblist_list": "user/name of the list, or its id.",
+      "plex": "Reads the watchlist of your Plex account. After adding it, press Connect and approve the code at plex.tv/link. Nothing else is needed.",
       "preflight": "Searches and checks the best releases so the addon shows the title as ready. Needs preflight turned on. Nothing is downloaded.",
       "profile": "The profile whose indexers and filters find the releases.",
       "trakt_app": "Register your own app at trakt.tv/oauth/applications (redirect URI urn:ietf:wg:oauth:2.0:oob) and paste its client id and secret.",
@@ -4378,6 +4380,7 @@
     },
     "kind": {
       "mdblist": "MDBList",
+      "plex": "Plex",
       "trakt": "Trakt"
     },
     "last_run": "Last run {{when}}",
@@ -4386,7 +4389,7 @@
       "body": "A watchlist searches with a search profile. Add one under Settings → Extras → Profiles first.",
       "title": "No search profile yet"
     },
-    "not_connected": "Not connected to Trakt yet",
+    "not_connected": "Not connected yet",
     "not_run": "Has not run yet",
     "on": "On",
     "remove": "Remove",

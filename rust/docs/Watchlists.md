@@ -1,8 +1,8 @@
 # Watchlists
 
-A watchlist watches a list you keep elsewhere, a **Trakt** watchlist or custom list, or an **MDBList** list, and looks for every new title on it. You add a film or show to the list in the service you already use; neodysk finds a release for it, so it is ready to stream when you press play. Nothing needs an Arr app.
+A watchlist watches a list you keep elsewhere, a **Trakt** watchlist or custom list, an **MDBList** list or the **Plex** watchlist of your account, and looks for every new title on it. You add a film or show to the list in the service you already use; neodysk finds a release for it, so it is ready to stream when you press play. Nothing needs an Arr app.
 
-Watchlists are off until you add one. Plex watchlists are not part of this first version.
+Watchlists are off until you add one.
 
 ## What happens to a title
 
@@ -31,6 +31,12 @@ The login is stored in neodysk's database and refreshed before it expires; **Dis
 
 Copy your API key from your MDBList account page and give the list as `user/name` (or its id). MDBList needs no connect step.
 
+## Plex
+
+Add a watchlist of kind **Plex**, press **Connect**, open `plex.tv/link`, sign in and type the code shown. Nothing has to be registered: Plex gives neodysk a login for your account, which is kept in the database and used until Plex refuses it (then **Connect** again). The Plex watchlist is always the whole account watchlist; the **List** field is not used.
+
+> **Not yet verified against a real Plex account.** Plex's account API is only partly documented, so the PIN login at plex.tv, the watchlist address on its discover service and the field names were written from memory and are tested against a local fake only. If connecting or reading fails against your account, please open an issue with what the **Watchlists** page shows.
+
 ## Limits
 
 - Up to 10 watchlists.
@@ -44,4 +50,4 @@ The `watchlists` list in the [settings document](Settings-Reference#watchlists) 
 
 ## API
 
-`GET /api/v1/watchlists`, `POST /api/v1/watchlists/{id}/run`, `GET /api/v1/watchlists/{id}/items`, `POST /api/v1/watchlists/{id}/retry`, `POST /api/v1/watchlists/{id}/connect` (start the Trakt login), `POST /api/v1/watchlists/{id}/connect/poll` and `DELETE /api/v1/watchlists/{id}/connect`. They need the admin key like the rest of the [API](API-Reference).
+`GET /api/v1/watchlists`, `POST /api/v1/watchlists/{id}/run`, `GET /api/v1/watchlists/{id}/items`, `POST /api/v1/watchlists/{id}/retry`, `POST /api/v1/watchlists/{id}/connect` (start the Trakt or Plex login), `POST /api/v1/watchlists/{id}/connect/poll` and `DELETE /api/v1/watchlists/{id}/connect`. They need the admin key like the rest of the [API](API-Reference).

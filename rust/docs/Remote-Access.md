@@ -1,6 +1,6 @@
 # Remote access (using neodysk from outside your home)
 
-By default neodysk listens on port `3000` and is meant for your **local network**. This page explains how to reach it safely from the internet — or how to keep it local-only.
+By default neodysk listens on port `3000` and is meant for your **local network**. This page explains how to reach it safely from the internet — or how to keep it local-only. On a managed app platform that provides the subdomain, TLS and proxy for you (Elfhosted, …), see [Elfhosted and managed hosting](Elfhosted) instead.
 
 > [!WARNING]
 > Until you create the admin account, **anyone who can reach port 3000 can create it**. Set up the admin account first, and do not expose the port before that. See [Quick start](Quick-Start).
