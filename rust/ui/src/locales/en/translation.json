@@ -293,6 +293,8 @@
     "restore": {
       "confirm": "Restore",
       "message": "Restore {{name}} from {{date}}? neodysk restarts into this backup. Settings, logins, downloads and history go back to how they were then; anything added since is gone, and imports queued then start again. You sign in with the password you had then. The current database is kept as an undo copy and replaces any earlier undo copy. Afterwards, run Remove dead links to clean up library links to downloads added since the backup.",
+      "passphrase": "Backup passphrase",
+      "passphrase_hint": "Leave empty to use the passphrase saved in the settings. Needed when this backup was encrypted with another one.",
       "title": "Restore this backup?",
       "word": "restore"
     },
