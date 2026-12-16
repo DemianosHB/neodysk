@@ -3964,6 +3964,18 @@ mod backup_settings_tests {
     }
 
     #[test]
+    fn the_remote_kinds_are_spelled_off_s3_and_webdav() {
+        for (kind, text) in [
+            (RemoteKind::Off, "off"),
+            (RemoteKind::S3, "s3"),
+            (RemoteKind::WebDav, "webdav"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), text);
+            assert_eq!(serde_json::from_value::<RemoteKind>(text.into()).unwrap(), kind);
+        }
+    }
+
+    #[test]
     fn a_short_passphrase_is_refused_naming_the_field() {
         let error = with_passphrase("short")
             .maintenance
