@@ -408,10 +408,15 @@ impl Backups {
             let encrypted_name = format!("{name}{}", super::crypt::SUFFIX);
             let encrypted_part = dir.join(format!(".{encrypted_name}.part"));
             let written = {
-                let (src, dst) = (part.path().to_owned(), encrypted_part.clone());
+                let (src, dst, cancel) = (
+                    part.path().to_owned(),
+                    encrypted_part.clone(),
+                    cancel.clone(),
+                );
                 blk(move || {
                     files::remove(&dst)?;
-                    super::crypt::encrypt(&src, &dst, &passphrase, None).map_err(io::Error::other)
+                    super::crypt::encrypt(&src, &dst, &passphrase, None, &cancel)
+                        .map_err(super::crypt::into_io)
                 })
                 .await
             };
@@ -525,13 +530,15 @@ impl Backups {
         }
         if error.is_none() {
             let checked = if entry.encrypted() {
-                self.check_encrypted_dump(&entry).await
+                self.check_encrypted_dump(&entry, cancel).await
             } else {
                 dump_looks_complete(entry.path.clone()).await
             };
             match checked {
                 Ok(true) => {}
                 Ok(false) => error = Some(DUMP_INCOMPLETE.to_owned()),
+                // A cancel is not a verdict on the backup; leave its manifest alone.
+                Err(reason) if reason == "Cancelled" => return Err(reason),
                 Err(reason) => error = Some(reason),
             }
         }
@@ -565,22 +572,31 @@ async fn dump_looks_complete(path: PathBuf) -> Result<bool, String> {
 impl Backups {
     /// Decrypts an encrypted dump with the saved passphrase to a scratch file, checks it and
     /// deletes the scratch file again.
-    async fn check_encrypted_dump(&self, entry: &Entry) -> Result<bool, String> {
+    async fn check_encrypted_dump(
+        &self,
+        entry: &Entry,
+        cancel: &CancellationToken,
+    ) -> Result<bool, String> {
         let passphrase = self.settings().await.maintenance.backup.passphrase.0;
         if passphrase.is_empty() {
             return Err(super::crypt::Error::NeedPassphrase.to_string());
         }
-        let scratch = super::crypt::plain_path(&entry.path);
+        // A private folder in the config folder: the backup folder may be a NAS share.
+        let scratch = self
+            .scratch_path(entry)
+            .map_err(|e| format!("Could not prepare a private scratch folder: {e}"))?;
         let decrypted = blk({
-            let (src, dst) = (entry.path.clone(), scratch.clone());
+            let (src, dst, cancel) = (entry.path.clone(), scratch.clone(), cancel.clone());
             move || {
                 files::remove(&dst)?;
-                super::crypt::decrypt(&src, &dst, &passphrase).map_err(io::Error::other)
+                super::crypt::decrypt(&src, &dst, &passphrase, &cancel)
+                    .map_err(super::crypt::into_io)
             }
         })
         .await;
         let result = match decrypted {
             Ok(_) => dump_looks_complete(scratch.clone()).await,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err("Cancelled".to_owned()),
             Err(e) => Err(e.to_string()),
         };
         if let Err(e) = blk(move || files::remove(&scratch)).await {
@@ -1031,6 +1047,7 @@ pub(super) async fn stage(
     action: boot::Action,
     attempt: Uuid,
     passphrase: Option<&str>,
+    cancel: &CancellationToken,
 ) -> Result<(), String> {
     if backups.parts.live.is_some() {
         return Err(NOT_PG_LIVE.to_owned());
@@ -1051,7 +1068,7 @@ pub(super) async fn stage(
         return Err(MISSING_PSQL.to_owned());
     }
     if let Some(entry) = entry.as_ref().filter(|e| e.encrypted()) {
-        stage_decrypted(backups, entry, passphrase).await?;
+        stage_decrypted(backups, entry, passphrase, cancel).await?;
     }
     let (backup, backup_created_ms) = match &entry {
         Some(e) => (Some(e.name.clone()), Some(e.created_ms())),
@@ -1088,6 +1105,7 @@ async fn stage_decrypted(
     backups: &Backups,
     entry: &Entry,
     passphrase: Option<&str>,
+    cancel: &CancellationToken,
 ) -> Result<(), String> {
     let passphrase = match passphrase {
         Some(pass) if !pass.is_empty() => pass.to_owned(),
@@ -1102,10 +1120,10 @@ async fn stage_decrypted(
         .tracker
         .step("Restoring: decrypting the dump", Some(entry.size_bytes));
     let decrypted = blk({
-        let (src, dst) = (entry.path.clone(), staged.clone());
+        let (src, dst, cancel) = (entry.path.clone(), staged.clone(), cancel.clone());
         move || {
             files::remove(&dst)?;
-            super::crypt::decrypt(&src, &dst, &passphrase).map_err(io::Error::other)
+            super::crypt::decrypt(&src, &dst, &passphrase, &cancel).map_err(super::crypt::into_io)
         }
     })
     .await;
@@ -1115,6 +1133,7 @@ async fn stage_decrypted(
             Ok(false) => Err(DUMP_INCOMPLETE.to_owned()),
             Err(reason) => Err(reason),
         },
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Err("Cancelled".to_owned()),
         Err(e) => Err(e.to_string()),
     };
     if outcome.is_err() {
@@ -1142,7 +1161,14 @@ mod tests {
                 let _ = fs::remove_file(old);
             }
             fs::write(&plain, text).unwrap();
-            super::super::crypt::encrypt(&plain, &sealed, "correct horse", None).unwrap();
+            super::super::crypt::encrypt(
+                &plain,
+                &sealed,
+                "correct horse",
+                None,
+                &CancellationToken::new(),
+            )
+            .unwrap();
             assert!(
                 !fs::read(&sealed)
                     .unwrap()
@@ -1150,9 +1176,23 @@ mod tests {
                     .any(|w| w == b"CREATE"),
                 "the sealed dump is not readable"
             );
-            super::super::crypt::decrypt(&sealed, &opened, "correct horse").unwrap();
+            super::super::crypt::decrypt(
+                &sealed,
+                &opened,
+                "correct horse",
+                &CancellationToken::new(),
+            )
+            .unwrap();
             assert_eq!(dump_looks_complete(opened.clone()).await, Ok(expected));
-            assert!(super::super::crypt::decrypt(&sealed, &dir.join("w.sql"), "wrong").is_err());
+            assert!(
+                super::super::crypt::decrypt(
+                    &sealed,
+                    &dir.join("w.sql"),
+                    "wrong",
+                    &CancellationToken::new()
+                )
+                .is_err()
+            );
         }
         fs::remove_dir_all(dir).unwrap();
     }
