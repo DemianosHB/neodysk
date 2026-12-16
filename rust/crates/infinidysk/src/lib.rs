@@ -32,6 +32,7 @@ pub mod nntp_listener;
 pub mod nntp_tokens;
 pub mod notifications;
 pub mod nzb_fetch;
+pub mod playback;
 pub use infinidysk_auth::oidc;
 mod monitoring;
 mod pin;

@@ -88,6 +88,8 @@ pub struct Notifier {
     recent: Mutex<VecDeque<Event>>,
     /// Tells media servers to rescan after an import (#568).
     scanner: crate::media_scan::MediaScanner,
+    /// Who is watching on those servers (#792).
+    playback: crate::playback::Playback,
     /// Taken while one task waits for follow-up scans.
     scan_timer: AtomicBool,
     /// Wakes the loop for a scan of folders an Arr imported into (#801).
@@ -167,6 +169,7 @@ impl Notifier {
                 ..Policy::default()
             })?,
             scanner: crate::media_scan::MediaScanner::new(Arc::clone(&config))?,
+            playback: crate::playback::Playback::new(Arc::clone(&config))?,
             scan_timer: AtomicBool::new(false),
             scan_wake: Notify::new(),
             config,
@@ -174,6 +177,11 @@ impl Notifier {
             rejected: Throttle::default(),
             recent: Mutex::new(VecDeque::new()),
         })
+    }
+
+    /// The playback sessions of the configured media servers.
+    pub fn playback(&self) -> &crate::playback::Playback {
+        &self.playback
     }
 
     /// The bus emitters publish on. Sending never fails an emitter: with no receiver

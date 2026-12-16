@@ -197,6 +197,7 @@ pub struct Admin {
         support::post_support_pack,
         get_reads,
         get_sessions,
+        get_playback,
         get_session,
         get_tracing,
         put_tracing,
@@ -449,6 +450,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/support-pack", post(support::post_support_pack))
         .route("/api/v1/reads", get(get_reads))
         .route("/api/v1/sessions", get(get_sessions))
+        .route("/api/v1/playback", get(get_playback))
         .route("/api/v1/sessions/{id}", get(get_session))
         .route("/api/v1/tracing", get(get_tracing).put(put_tracing))
         .route("/api/v1/traces", get(get_traces))
@@ -2950,6 +2952,82 @@ async fn get_sessions(
             .map(|s| session_view(s, now))
             .collect(),
     )
+}
+
+/// One viewer on a media server (#792).
+#[derive(Serialize, ToSchema)]
+struct PlaybackView {
+    /// Id of the configured media server.
+    server_id: String,
+    /// Its display name.
+    server: String,
+    state: crate::playback::PlayState,
+    /// The viewer's account name on the media server.
+    user: String,
+    /// The player's device name.
+    device: String,
+    /// Where the viewer is, in milliseconds.
+    position_ms: u64,
+    /// Length of the item; 0 when the server does not say.
+    duration_ms: u64,
+    /// The open read session on the same file, when one matches by the end of its path.
+    read_session: Option<u64>,
+}
+
+/// A media server that could not be asked.
+#[derive(Serialize, ToSchema)]
+struct PlaybackUnknown {
+    server_id: String,
+    server: String,
+    /// Why, without URL or token.
+    reason: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct PlaybackReport {
+    sessions: Vec<PlaybackView>,
+    /// Servers whose sessions are unknown right now.
+    unknown: Vec<PlaybackUnknown>,
+}
+
+/// Who is watching now, as the configured Plex, Jellyfin and Emby servers report it: user,
+/// device, playing or paused, and the viewer's position (#792). Asked on request and reused
+/// for 10 seconds; with no media server configured nothing is sent and the lists are empty.
+#[utoipa::path(get, path = "/api/v1/playback", tag = "sessions",
+    responses((status = 200, body = PlaybackReport)))]
+async fn get_playback(State(admin): State<Arc<Admin>>) -> Json<PlaybackReport> {
+    let snapshot = admin.notifier.playback().snapshot().await;
+    let open = admin.vfs.sessions().open();
+    let reads: Vec<(u64, &str)> = open.iter().map(|s| (s.id, s.path.as_str())).collect();
+    Json(PlaybackReport {
+        sessions: snapshot
+            .sessions
+            .iter()
+            .map(|s| PlaybackView {
+                server_id: s.server_id.clone(),
+                server: s.server.clone(),
+                state: s.playing.state,
+                user: s.playing.user.clone(),
+                device: s.playing.device.clone(),
+                position_ms: s.playing.position_ms,
+                duration_ms: s.playing.duration_ms,
+                read_session: s
+                    .playing
+                    .path
+                    .as_deref()
+                    .and_then(|p| crate::playback::best_read(p, reads.iter().copied())),
+            })
+            .collect(),
+        unknown: snapshot
+            .unknown
+            .into_iter()
+            .map(|u| PlaybackUnknown {
+                server_id: u.server_id,
+                server: u.server,
+                reason: u.reason,
+            })
+            .collect(),
+    })
 }
 
 #[derive(Serialize, ToSchema)]

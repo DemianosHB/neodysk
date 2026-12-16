@@ -61,6 +61,8 @@ pub(crate) enum Purpose<'a> {
     Scan,
     /// Check the URL and token without scanning anything.
     Test,
+    /// List the playback sessions that are running now (#792).
+    Sessions,
     /// Plex only: list the library sections and the folders they hold.
     Sections,
     /// Rescan one folder. Plex needs the id of the section that holds it.
@@ -99,6 +101,8 @@ pub(crate) fn call(
     let (method, path) = match (plex, purpose) {
         (true, Purpose::Scan) => (Method::GET, "library/sections/all/refresh".to_owned()),
         (true, Purpose::Test) => (Method::GET, "identity".to_owned()),
+        (true, Purpose::Sessions) => (Method::GET, "status/sessions".to_owned()),
+        (false, Purpose::Sessions) => (Method::GET, "Sessions".to_owned()),
         (true, Purpose::Sections) => (Method::GET, "library/sections".to_owned()),
         (true, Purpose::Folder { path, section }) => {
             query = Some(path);
@@ -123,6 +127,9 @@ pub(crate) fn call(
     url.set_query(None);
     if let Some(path) = query {
         url.query_pairs_mut().append_pair("path", path);
+    }
+    if purpose == Purpose::Sessions && !plex {
+        url.set_query(Some("ActiveWithinSeconds=60"));
     }
     let (header, value) = match kind {
         MediaServerKind::Plex => ("X-Plex-Token", token.to_owned()),

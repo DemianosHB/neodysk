@@ -554,6 +554,7 @@ function Now({ live }: { live: Live }) {
           ],
         ]}
       />
+      <Viewers />
       {live.reads.length === 0 ? (
         <p className="text-muted-foreground mt-4 border-t pt-4">{t("overview.now.empty")}</p>
       ) : (
@@ -602,6 +603,68 @@ function Now({ live }: { live: Live }) {
         </Table>
       )}
     </Card>
+  );
+}
+
+/** "2:03" or "1:02:03" for a position in milliseconds. */
+const hms = (ms: number) => {
+  const total = Math.floor(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const mm = String(Math.floor((total % 3600) / 60)).padStart(h > 0 ? 2 : 1, "0");
+  const ss = String(total % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+/**
+ * Who is watching on the configured Plex, Jellyfin and Emby servers: viewer, device, playing or
+ * paused, and where the viewer is (#792). The server asks the media servers on request, at most
+ * every 10 seconds, so the page asks only while it is open; with no media server it shows nothing.
+ */
+function Viewers() {
+  const { t } = useTranslation();
+  const report = useQuery({
+    queryKey: ["playback"],
+    queryFn: () => body(api.GET("/api/v1/playback")),
+    refetchInterval: 10_000,
+  }).data;
+  if (!report || (report.sessions.length === 0 && report.unknown.length === 0)) return null;
+  return (
+    <div className="mt-4 border-t pt-4">
+      <h3 className="text-muted-foreground mb-2 text-sm font-medium">{t("overview.viewers.title")}</h3>
+      <ul className="space-y-2">
+        {report.sessions.map((v, i) => {
+          const done = v.duration_ms > 0 ? Math.min(100, (v.position_ms / v.duration_ms) * 100) : 0;
+          return (
+            <li key={`${v.server_id}-${i}`} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Status tone={v.state === "paused" ? "warning" : v.state === "buffering" ? "muted" : "success"}>
+                <span className="font-medium">{v.user || t("overview.viewers.unknown_user")}</span>
+              </Status>
+              <span className="text-muted-foreground text-xs">
+                {v.state === "paused" ? t("overview.viewers.paused") : v.state === "buffering" ? t("overview.viewers.buffering") : t("overview.viewers.playing")}
+                {" · "}
+                {v.device} · {v.server}
+              </span>
+              <span className="flex items-center gap-2">
+                {v.duration_ms > 0 && (
+                  <span className="bg-muted h-1.5 w-28 flex-none overflow-hidden rounded-full">
+                    <span className="bg-primary block h-full" style={{ width: `${done}%` }} />
+                  </span>
+                )}
+                <span className="text-muted-foreground text-xs tabular-nums">
+                  {hms(v.position_ms)}
+                  {v.duration_ms > 0 && ` / ${hms(v.duration_ms)}`}
+                </span>
+              </span>
+            </li>
+          );
+        })}
+        {report.unknown.map((u) => (
+          <li key={u.server_id} className="text-warning-text text-xs">
+            {t("overview.viewers.unavailable", { server: u.server, reason: u.reason })}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

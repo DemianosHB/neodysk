@@ -32,6 +32,12 @@ Players on other machines that can open a network share can also browse the libr
 
 The files appear behind the mount, so your media server does not see a new import by itself. Add the server under **Settings → Extras → Notifications → Media servers** (type, URL, token) and neodysk asks it to rescan when an import completes. By default that rescans everything, at most once per server in 10 minutes; set the server's **scan mode** to **Only the imported folder** to refresh just the folders your Arr apps import into, within 30 seconds. A failed scan is a warning and never fails the import. Details: [Notifications → Media server scans](Notifications#media-server-scans).
 
+## Who is watching
+
+The media servers you configure under Settings → Extras → Notifications also tell neodysk who is watching. The Overview's **Right now** card lists each viewer with their device, whether the player is playing or paused, and the position in the item, next to the reads neodysk serves. Plex, Jellyfin and Emby are asked only while a page that shows them is open, at most every 10 seconds, so an idle install sends nothing. A server that is down or refuses the token shows as "did not report its sessions" and never raises a notification. The same data is at `GET /api/v1/playback`.
+
+Plex shows a viewer as soon as the player reports it. Jellyfin and Emby list a client only while it plays something. Direct play through the Stremio addon has no media server in between, so those streams appear as reads only (System → Sessions).
+
 ## Season packs
 
 A release that holds several episodes is handed off one episode at a time, as `<series>/Season NN/<series> SxxEyy`, in both modes — the layout Sonarr and the media servers expect. Turn it off with `imports.season_pack_split` ([Features](Features)).
