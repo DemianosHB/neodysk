@@ -39,6 +39,10 @@ const DUMP_INCOMPLETE: &str =
     "The dump has no completion footer; it is cut off or not a pg_dump file.";
 const REPAIRS_MISSING: &str = "The repairs folder beside this dump is missing. Copy the matching .repairs folder back next to the dump, or delete the pair.";
 const REPAIRS_CHANGED: &str = "The repairs folder beside this dump changed since the backup (checksum differs). Copy the matching .repairs folder back, or delete the pair.";
+/// Why a passphrase refuses a PostgreSQL backup: its dump is not encrypted yet, and a
+/// readable dump must not leave the machine.
+pub(super) const ENCRYPTION_NEEDS_SQLITE: &str = "Backup encryption works with the SQLite database only. Clear the backup passphrase, or back up PostgreSQL without it: a dump that leaves this machine unencrypted holds provider logins and API keys.";
+
 pub(super) const NOT_A_PG_BACKUP: &str =
     "This backup holds a SQLite database file; on PostgreSQL only a dump backup can be restored.";
 pub(super) const NOT_PG_LIVE: &str =
@@ -337,6 +341,17 @@ impl Backups {
         cancel: &CancellationToken,
     ) -> Result<BackupReport, Stop> {
         let started = Instant::now();
+        if !self
+            .settings()
+            .await
+            .maintenance
+            .backup
+            .passphrase
+            .0
+            .is_empty()
+        {
+            return Err(Stop::Reason(ENCRYPTION_NEEDS_SQLITE.to_owned()));
+        }
         let tracker = &self.parts.tracker;
         tracker.step("Checking free space", None);
         let tool = find_tool(PG_DUMP).ok_or_else(|| Stop::Reason(MISSING_PG_DUMP.to_owned()))?;

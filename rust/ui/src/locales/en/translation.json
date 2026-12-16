@@ -297,6 +297,8 @@
       "keep_hint": "Scheduled and manual backups. Pinned, uploaded and added backups do not count.",
       "need": "About {{each}} each, {{total}} in all.",
       "need_free": "About {{each}} each, {{total}} in all; {{free}} free.",
+      "passphrase": "Encryption passphrase",
+      "passphrase_hint": "New backups are encrypted with this passphrase (age). Leave it empty for plain files. Keep it somewhere safe: without it an encrypted backup cannot be restored.",
       "title": "Storage"
     },
     "task": {

@@ -751,7 +751,7 @@ async fn put_settings(
         ));
     }
     let mut store = admin.config.write().await;
-    let view = save_settings(&admin, &mut store, settings, probed).await?;
+    let view = Box::pin(save_settings(&admin, &mut store, settings, probed)).await?;
     drop(store);
     Ok(Json(view))
 }
@@ -815,7 +815,7 @@ async fn patch_settings(
     let merged = store
         .merged(&patch.changes)
         .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
-    let view = save_settings(&admin, &mut store, merged, probed).await?;
+    let view = Box::pin(save_settings(&admin, &mut store, merged, probed)).await?;
     drop(store);
     Ok(Json(view))
 }

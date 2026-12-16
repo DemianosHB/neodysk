@@ -342,6 +342,20 @@ export function BackupsPanel({
                 onChange={(e) => setBackup({ dir: e.target.value })}
               />
             </Field>
+            <Field
+              id="backup-passphrase"
+              label={t("backups.storage.passphrase")}
+              hint={t("backups.storage.passphrase_hint")}
+            >
+              <Input
+                id="backup-passphrase"
+                type="password"
+                autoComplete="new-password"
+                disabled={locked("maintenance.backup.passphrase")}
+                value={value.passphrase}
+                onChange={(e) => setBackup({ passphrase: e.target.value })}
+              />
+            </Field>
           </SettingsPanel>
         </>
       )}
