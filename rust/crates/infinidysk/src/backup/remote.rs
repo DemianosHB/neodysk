@@ -575,12 +575,11 @@ mod tests {
                     let prefix = query
                         .split('&')
                         .find_map(|pair| pair.strip_prefix("prefix="))
-                        .map(|p| {
+                        .map_or_else(String::new, |p| {
                             percent_encoding::percent_decode_str(p)
                                 .decode_utf8_lossy()
                                 .into_owned()
-                        })
-                        .unwrap_or_default();
+                        });
                     let keys = s
                         .files
                         .keys()
