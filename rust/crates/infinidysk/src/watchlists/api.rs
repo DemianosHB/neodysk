@@ -271,7 +271,7 @@ pub async fn post_watchlist_run(
     Ok(StatusCode::ACCEPTED)
 }
 
-/// What became of each title of a watchlist, newest first.
+/// What became of each title of a watchlist, newest first (the newest 500).
 #[utoipa::path(get, path = "/api/v1/watchlists/{id}/items", tag = "watchlists",
     params(("id" = String, Path, description = "The watchlist's id")),
     responses((status = 200, body = WatchlistItemsView), (status = 404, body = crate::admin::ApiError)))]
@@ -283,7 +283,7 @@ pub async fn get_watchlist_items(
     let items = admin
         .watchlists
         .db
-        .watchlist_items(&source.id)
+        .watchlist_items(&source.id, 500)
         .await?
         .into_iter()
         .map(|row| WatchlistItemView {

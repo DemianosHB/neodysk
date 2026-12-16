@@ -2665,7 +2665,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** What became of each title of a watchlist, newest first. */
+        /** What became of each title of a watchlist, newest first (the newest 500). */
         get: operations["get_watchlist_items"];
         put?: never;
         post?: never;
@@ -6317,7 +6317,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27f1f-0b7d-7546-9fe7-07d72c49dfbf
+             * @default 01a27f40-b438-7590-86a6-0c2ea1940689
              */
             id: string;
             /**

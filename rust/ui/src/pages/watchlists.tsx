@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2, Loader2, Play, Plus, RotateCcw, Trash2, Unlink } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -294,6 +294,12 @@ function Connect({ id, name, onClose }: { id: string; name: string; onClose: () 
   });
   const [state, setState] = useState<string>("pending");
   const interval = Math.max(5, start.data?.interval ?? 5);
+  // The parent passes a new `onClose` on every render (it re-renders on each poll); keeping it
+  // in a ref stops that from resetting the timer before it fires.
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
   useEffect(() => {
     if (!start.data || state !== "pending") return;
     const timer = window.setInterval(() => {
@@ -303,14 +309,14 @@ function Connect({ id, name, onClose }: { id: string; name: string; onClose: () 
           if (answer.state === "connected") {
             void client.invalidateQueries({ queryKey: ["watchlists"] });
             toast.success(t("watchlists.connect_dialog.done", { name }));
-            onClose();
+            close.current();
           }
         },
         () => undefined,
       );
     }, interval * 1000);
     return () => window.clearInterval(timer);
-  }, [start.data, state, id, interval, client, onClose, name, t]);
+  }, [start.data, state, id, interval, client, name, t]);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent>

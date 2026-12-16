@@ -114,7 +114,7 @@ async fn setup() -> (Arc<Watchlists>, Db, Served) {
 
 async fn states(db: &Db) -> Vec<(String, String)> {
     let mut rows: Vec<_> = db
-        .watchlist_items("wl")
+        .watchlist_items("wl", 100)
         .await
         .unwrap()
         .into_iter()
@@ -235,7 +235,7 @@ async fn a_refused_key_fails_the_run_and_a_removed_source_is_forgotten() {
     }
     cancel.cancel();
     run.await.unwrap();
-    assert_eq!(db.watchlist_items("wl").await.unwrap().len(), 0);
+    assert_eq!(db.watchlist_items("wl", 100).await.unwrap().len(), 0);
 }
 
 #[tokio::test]
@@ -266,5 +266,5 @@ async fn tokens_are_kept_until_disconnected_and_unseen_titles_are_pruned() {
         .await
         .unwrap();
     assert_eq!(db.watchlist_prune("wl", 50).await.unwrap(), 1);
-    assert_eq!(db.watchlist_items("wl").await.unwrap().len(), 1);
+    assert_eq!(db.watchlist_items("wl", 100).await.unwrap().len(), 1);
 }

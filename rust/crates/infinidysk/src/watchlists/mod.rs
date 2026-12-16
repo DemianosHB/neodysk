@@ -290,7 +290,7 @@ impl Watchlists {
             .map_err(|e| db_error(&e))?;
         let rows = self
             .db
-            .watchlist_items(&source.id)
+            .watchlist_items(&source.id, i64::MAX)
             .await
             .map_err(|e| db_error(&e))?;
         let by_key: HashMap<String, &ListItem> = items

@@ -83,13 +83,18 @@ impl Db {
         Ok(())
     }
 
-    /// Every row of one source, newest first.
-    pub async fn watchlist_items(&self, source_id: &str) -> Result<Vec<WatchlistItemRow>, Error> {
+    /// The newest `limit` rows of one source.
+    pub async fn watchlist_items(
+        &self,
+        source_id: &str,
+        limit: i64,
+    ) -> Result<Vec<WatchlistItemRow>, Error> {
         let sql = "SELECT source_id, item_key, title, media_type, state, detail, attempts, \
                    first_seen, last_seen, last_attempt FROM watchlist_items \
-                   WHERE source_id = $1 ORDER BY first_seen DESC, item_key";
+                   WHERE source_id = $1 ORDER BY first_seen DESC, item_key LIMIT $2";
         Ok(on!(self, pool => sqlx::query_as(sql)
             .bind(source_id)
+            .bind(limit)
             .fetch_all(pool)
             .await?))
     }
