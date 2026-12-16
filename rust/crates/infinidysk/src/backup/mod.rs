@@ -719,7 +719,7 @@ impl Backups {
             .ok_or_else(|| "No remote target is set.".to_owned())?;
         if self.parts.live.is_none() {
             return Err(
-                "Off-site copies work with the SQLite database only: a PostgreSQL backup is a dump plus a repairs folder, and the dump is not encrypted."
+                "Off-site copies work with the SQLite database only: a PostgreSQL backup is a dump plus a repairs folder, which does not fit one uploaded file."
                     .to_owned(),
             );
         }

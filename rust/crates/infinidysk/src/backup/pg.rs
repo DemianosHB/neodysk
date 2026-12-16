@@ -39,10 +39,6 @@ const DUMP_INCOMPLETE: &str =
     "The dump has no completion footer; it is cut off or not a pg_dump file.";
 const REPAIRS_MISSING: &str = "The repairs folder beside this dump is missing. Copy the matching .repairs folder back next to the dump, or delete the pair.";
 const REPAIRS_CHANGED: &str = "The repairs folder beside this dump changed since the backup (checksum differs). Copy the matching .repairs folder back, or delete the pair.";
-/// Why a passphrase refuses a PostgreSQL backup: its dump is not encrypted yet, and a
-/// readable dump must not leave the machine.
-pub(super) const ENCRYPTION_NEEDS_SQLITE: &str = "Backup encryption works with the SQLite database only. Clear the backup passphrase, or back up PostgreSQL without it: a dump that leaves this machine unencrypted holds provider logins and API keys.";
-
 pub(super) const NOT_A_PG_BACKUP: &str =
     "This backup holds a SQLite database file; on PostgreSQL only a dump backup can be restored.";
 pub(super) const NOT_PG_LIVE: &str =
@@ -51,6 +47,8 @@ pub(super) const NOT_PG_LIVE: &str =
 const INTENT_FILE: &str = "pg-restore.json";
 const UNDO_DUMP: &str = "pg-undo.sql";
 const UNDO_REPAIRS: &str = "pg-undo.repairs";
+/// The decrypted dump of an encrypted backup, staged for the restart and deleted after it.
+const STAGED_DUMP: &str = "pg-restore.sql";
 const FORMAT: u32 = 1;
 
 /// The intent file `<config dir>/pg-restore.json`.
@@ -107,6 +105,10 @@ pub(super) fn intent_pending(config_dir: &Path) -> bool {
 
 fn undo_dump(boot: &Boot) -> PathBuf {
     boot.config_dir.join(UNDO_DUMP)
+}
+
+fn staged_dump(boot: &Boot) -> PathBuf {
+    boot.config_dir.join(STAGED_DUMP)
 }
 
 fn undo_repairs(boot: &Boot) -> PathBuf {
@@ -341,17 +343,6 @@ impl Backups {
         cancel: &CancellationToken,
     ) -> Result<BackupReport, Stop> {
         let started = Instant::now();
-        if !self
-            .settings()
-            .await
-            .maintenance
-            .backup
-            .passphrase
-            .0
-            .is_empty()
-        {
-            return Err(Stop::Reason(ENCRYPTION_NEEDS_SQLITE.to_owned()));
-        }
         let tracker = &self.parts.tracker;
         tracker.step("Checking free space", None);
         let tool = find_tool(PG_DUMP).ok_or_else(|| Stop::Reason(MISSING_PG_DUMP.to_owned()))?;
@@ -408,6 +399,32 @@ impl Backups {
         })
         .await
         .map_err(|e| Stop::Reason(format!("Could not copy the repair files: {e}")))?;
+        // The dump holds provider logins and API keys. The repairs folder holds repair bytes
+        // of media files, not secrets, so only the dump is encrypted.
+        let passphrase = self.settings().await.maintenance.backup.passphrase.0;
+        let encrypted = !passphrase.is_empty();
+        let (part, name, size) = if encrypted {
+            tracker.step("Encrypting the dump", Some(size));
+            let encrypted_name = format!("{name}{}", super::crypt::SUFFIX);
+            let encrypted_part = dir.join(format!(".{encrypted_name}.part"));
+            let written = {
+                let (src, dst) = (part.path().to_owned(), encrypted_part.clone());
+                blk(move || {
+                    files::remove(&dst)?;
+                    super::crypt::encrypt(&src, &dst, &passphrase, None).map_err(io::Error::other)
+                })
+                .await
+            };
+            let written = match written {
+                Ok(written) => written,
+                Err(_) if cancel.is_cancelled() => return Err(Stop::Cancelled),
+                Err(e) => return Err(Stop::Reason(format!("{e}"))),
+            };
+            drop(part);
+            (Part::adopt(encrypted_part), encrypted_name, written)
+        } else {
+            (part, name, size)
+        };
         tracker.step("Computing the checksum", Some(size));
         let sha256 = match self.hash(part.path(), cancel).await {
             Ok(sha) => sha,
@@ -425,6 +442,7 @@ impl Backups {
             sha256: Some(sha256),
             repairs_sha256: Some(files::hex(&repairs_sha)),
             repairs_bytes: Some(repairs_size),
+            encrypted,
             verified_ms: Some(created_ms),
             ..Manifest::default()
         };
@@ -506,23 +524,15 @@ impl Backups {
             _ => {}
         }
         if error.is_none() {
-            let (head_ok, complete) = blk({
-                let path = entry.path.clone();
-                move || {
-                    use std::io::Read as _;
-                    let mut head = [0u8; 100];
-                    let mut file = std::fs::File::open(&path)?;
-                    let n = file.read(&mut head)?;
-                    Ok((
-                        files::is_pg_dump(&head[..n]),
-                        files::pg_dump_complete(&path)?,
-                    ))
-                }
-            })
-            .await
-            .map_err(|e| format!("Could not read the backup: {e}"))?;
-            if !head_ok || !complete {
-                error = Some(DUMP_INCOMPLETE.to_owned());
+            let checked = if entry.encrypted() {
+                self.check_encrypted_dump(&entry).await
+            } else {
+                dump_looks_complete(entry.path.clone()).await
+            };
+            match checked {
+                Ok(true) => {}
+                Ok(false) => error = Some(DUMP_INCOMPLETE.to_owned()),
+                Err(reason) => error = Some(reason),
             }
         }
         let recorded = error.clone();
@@ -536,6 +546,47 @@ impl Backups {
         .await
         .map_err(|e| format!("Could not save the result: {e}"))?;
         error.map_or(Ok(()), Err)
+    }
+}
+
+/// Whether the file starts like a `pg_dump` and ends with its completion footer.
+async fn dump_looks_complete(path: PathBuf) -> Result<bool, String> {
+    blk(move || {
+        use std::io::Read as _;
+        let mut head = [0u8; 100];
+        let mut file = std::fs::File::open(&path)?;
+        let n = file.read(&mut head)?;
+        Ok(files::is_pg_dump(&head[..n]) && files::pg_dump_complete(&path)?)
+    })
+    .await
+    .map_err(|e| format!("Could not read the backup: {e}"))
+}
+
+impl Backups {
+    /// Decrypts an encrypted dump with the saved passphrase to a scratch file, checks it and
+    /// deletes the scratch file again.
+    async fn check_encrypted_dump(&self, entry: &Entry) -> Result<bool, String> {
+        let passphrase = self.settings().await.maintenance.backup.passphrase.0;
+        if passphrase.is_empty() {
+            return Err(super::crypt::Error::NeedPassphrase.to_string());
+        }
+        let scratch = super::crypt::plain_path(&entry.path);
+        let decrypted = blk({
+            let (src, dst) = (entry.path.clone(), scratch.clone());
+            move || {
+                files::remove(&dst)?;
+                super::crypt::decrypt(&src, &dst, &passphrase).map_err(io::Error::other)
+            }
+        })
+        .await;
+        let result = match decrypted {
+            Ok(_) => dump_looks_complete(scratch.clone()).await,
+            Err(e) => Err(e.to_string()),
+        };
+        if let Err(e) = blk(move || files::remove(&scratch)).await {
+            warn!(reason = %e, "could not remove the decrypted scratch file");
+        }
+        result
     }
 }
 
@@ -656,7 +707,19 @@ async fn apply(boot: &Boot, intent: &mut PgIntent, undo_saved: bool) -> Result<(
                 intent.phase = Phase::UndoSaved;
                 write_phase(boot, intent)?;
             }
-            let dump = entry.path.clone();
+            // An encrypted dump was decrypted when the restore was requested; the restart
+            // has no passphrase.
+            let dump = if entry.encrypted() {
+                staged_dump(boot)
+            } else {
+                entry.path.clone()
+            };
+            if !dump.is_file() {
+                return refuse(
+                    intent,
+                    "The decrypted dump is gone. Start the restore again.".to_owned(),
+                );
+            }
             let repairs = files::repairs_path(&dir, &entry.name);
             match load_and_swap(boot, &url, &psql, &dump, &repairs, &cancel).await {
                 Ok(()) => {
@@ -933,7 +996,10 @@ pub(crate) async fn finish(
     let path = intent_path(boot);
     let shown = path.display().to_string();
     let config_dir = boot.config_dir.clone();
+    let staged = staged_dump(boot);
     blk(move || {
+        // The decrypted dump holds provider logins and API keys; it never outlives the restore.
+        files::remove(&staged)?;
         files::remove(&path)?;
         files::sync_dir(&config_dir)
     })
@@ -964,6 +1030,7 @@ pub(super) async fn stage(
     entry: Option<Entry>,
     action: boot::Action,
     attempt: Uuid,
+    passphrase: Option<&str>,
 ) -> Result<(), String> {
     if backups.parts.live.is_some() {
         return Err(NOT_PG_LIVE.to_owned());
@@ -983,6 +1050,9 @@ pub(super) async fn stage(
     if find_tool(PSQL).is_none() {
         return Err(MISSING_PSQL.to_owned());
     }
+    if let Some(entry) = entry.as_ref().filter(|e| e.encrypted()) {
+        stage_decrypted(backups, entry, passphrase).await?;
+    }
     let (backup, backup_created_ms) = match &entry {
         Some(e) => (Some(e.name.clone()), Some(e.created_ms())),
         None => (None, None),
@@ -1000,16 +1070,92 @@ pub(super) async fn stage(
     let boot_dir = backups.parts.config_dir.clone();
     let path = boot_dir.join(INTENT_FILE);
     let bytes = serde_json::to_vec_pretty(&intent).map_err(|e| format!("{e}"))?;
-    blk(move || {
+    let written = blk(move || {
         files::write_atomic(&path, &bytes, &mut files::Steps::default()).map_err(io::Error::from)
     })
-    .await
-    .map_err(|e| format!("Could not save the restore request: {e}"))
+    .await;
+    if let Err(e) = written {
+        let staged = boot_dir.join(STAGED_DUMP);
+        let _ = blk(move || files::remove(&staged)).await;
+        return Err(format!("Could not save the restore request: {e}"));
+    }
+    Ok(())
+}
+
+/// Decrypts the dump of an encrypted backup to `<config dir>/pg-restore.sql` and checks that
+/// it is a whole dump, so a wrong passphrase fails now and not after the restart.
+async fn stage_decrypted(
+    backups: &Backups,
+    entry: &Entry,
+    passphrase: Option<&str>,
+) -> Result<(), String> {
+    let passphrase = match passphrase {
+        Some(pass) if !pass.is_empty() => pass.to_owned(),
+        _ => backups.settings().await.maintenance.backup.passphrase.0,
+    };
+    if passphrase.is_empty() {
+        return Err(super::crypt::Error::NeedPassphrase.to_string());
+    }
+    let staged = backups.parts.config_dir.join(STAGED_DUMP);
+    backups
+        .parts
+        .tracker
+        .step("Restoring: decrypting the dump", Some(entry.size_bytes));
+    let decrypted = blk({
+        let (src, dst) = (entry.path.clone(), staged.clone());
+        move || {
+            files::remove(&dst)?;
+            super::crypt::decrypt(&src, &dst, &passphrase).map_err(io::Error::other)
+        }
+    })
+    .await;
+    let outcome = match decrypted {
+        Ok(_) => match dump_looks_complete(staged.clone()).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(DUMP_INCOMPLETE.to_owned()),
+            Err(reason) => Err(reason),
+        },
+        Err(e) => Err(e.to_string()),
+    };
+    if outcome.is_err() {
+        let _ = blk(move || files::remove(&staged)).await;
+    }
+    outcome
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_encrypted_dump_is_checked_after_decrypting_and_a_cut_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("infinidysk-pgcrypt-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let whole = "-- PostgreSQL database dump\nCREATE TABLE a ();\n-- PostgreSQL database dump complete\n";
+        for (text, expected) in [
+            (whole, true),
+            ("-- PostgreSQL database dump\nCREATE TABLE a", false),
+        ] {
+            let (plain, sealed, opened) =
+                (dir.join("d.sql"), dir.join("d.sql.age"), dir.join("o.sql"));
+            for old in [&sealed, &opened] {
+                let _ = fs::remove_file(old);
+            }
+            fs::write(&plain, text).unwrap();
+            super::super::crypt::encrypt(&plain, &sealed, "correct horse", None).unwrap();
+            assert!(
+                !fs::read(&sealed)
+                    .unwrap()
+                    .windows(6)
+                    .any(|w| w == b"CREATE"),
+                "the sealed dump is not readable"
+            );
+            super::super::crypt::decrypt(&sealed, &opened, "correct horse").unwrap();
+            assert_eq!(dump_looks_complete(opened.clone()).await, Ok(expected));
+            assert!(super::super::crypt::decrypt(&sealed, &dir.join("w.sql"), "wrong").is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn tool_lookup_uses_the_given_path_only() {
