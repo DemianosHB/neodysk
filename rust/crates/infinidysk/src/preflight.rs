@@ -436,10 +436,28 @@ impl PreflightCache {
 }
 
 /// v1 `PreflightSessionRegistry`: one live session per (token, type, id); a new session
-/// cancels the previous one.
+/// cancels the previous one. Each session also carries a `done` signal, so a stream list
+/// can wait for the verification it started before it answers.
 #[derive(Default)]
 pub struct SessionRegistry {
-    sessions: Mutex<HashMap<String, CancellationToken>>,
+    sessions: Mutex<HashMap<String, Session>>,
+}
+
+struct Session {
+    cancel: CancellationToken,
+    /// Fired when the session ends: completed, cancelled or replaced by a newer one.
+    done: CancellationToken,
+}
+
+impl Session {
+    fn end(&self) {
+        self.cancel.cancel();
+        self.done.cancel();
+    }
+}
+
+fn session_key(profile_token: &str, r#type: &str, id: &str) -> String {
+    format!("{profile_token}\x1f{type}\x1f{id}")
 }
 
 impl SessionRegistry {
@@ -454,26 +472,56 @@ impl SessionRegistry {
         reason = "the guard is used by insert at the end"
     )]
     pub fn begin(&self, profile_token: &str, r#type: &str, id: &str) -> CancellationToken {
-        let key = format!("{profile_token}\x1f{type}\x1f{id}");
+        let key = session_key(profile_token, r#type, id);
         let ct = CancellationToken::new();
         let mut sessions = self.sessions.lock().expect("lock");
-        if let Some(prior) = sessions.insert(key, ct.clone()) {
-            prior.cancel();
+        let session = Session {
+            cancel: ct.clone(),
+            done: CancellationToken::new(),
+        };
+        if let Some(prior) = sessions.insert(key, session) {
+            prior.end();
         }
         ct
     }
 
     pub fn cancel(&self, profile_token: &str, r#type: &str, id: &str) {
-        let key = format!("{profile_token}\x1f{type}\x1f{id}");
-        if let Some(ct) = self.sessions.lock().expect("lock").remove(&key) {
-            ct.cancel();
+        let key = session_key(profile_token, r#type, id);
+        if let Some(session) = self.sessions.lock().expect("lock").remove(&key) {
+            session.end();
+        }
+    }
+
+    /// Waits at most `timeout` for the running session of this key to end. `true` when no
+    /// session runs or it ended in time; `false` when the wait ran out first. The session
+    /// itself keeps running either way.
+    pub async fn wait(
+        &self,
+        profile_token: &str,
+        r#type: &str,
+        id: &str,
+        timeout: Duration,
+    ) -> bool {
+        let done = {
+            let key = session_key(profile_token, r#type, id);
+            let sessions = self.sessions.lock().expect("lock");
+            match sessions.get(&key) {
+                Some(session) => session.done.clone(),
+                None => return true,
+            }
+        };
+        tokio::select! {
+            () = done.cancelled() => true,
+            () = tokio::time::sleep(timeout) => false,
         }
     }
 
     fn complete_if_owned(&self, key: &str, owned: &CancellationToken) {
         let mut sessions = self.sessions.lock().expect("lock");
-        if sessions.get(key) == Some(owned) {
-            sessions.remove(key);
+        if sessions.get(key).is_some_and(|s| s.cancel == *owned)
+            && let Some(session) = sessions.remove(key)
+        {
+            session.done.cancel();
         }
     }
 }
@@ -710,6 +758,7 @@ impl Orchestrator {
             snapshot: std::sync::RwLock::new(Snapshot {
                 mode: "off".to_owned(),
                 max_attempts: 20,
+                parallel: 3,
                 ttl: Duration::from_secs(120),
                 max_wait: Duration::from_secs(5),
             }),
@@ -743,6 +792,7 @@ impl Orchestrator {
         let Snapshot {
             mode,
             max_attempts,
+            parallel,
             ttl,
             max_wait,
         } = snap;
@@ -751,13 +801,23 @@ impl Orchestrator {
         }
         let this = Arc::clone(self);
         let token = self.sessions.begin(profile_token, r#type, id);
-        let key = format!("{profile_token}\x1f{type}\x1f{id}");
+        let key = session_key(profile_token, r#type, id);
         let ty = r#type.to_owned();
         let idd = id.to_owned();
         let candidates = candidates.to_vec();
         tokio::spawn(async move {
             let prepared = this
-                .preflight(&mode, &candidates, max_attempts, ttl, max_wait, &token)
+                .preflight(
+                    &mode,
+                    &candidates,
+                    Rounds {
+                        max_attempts,
+                        parallel,
+                    },
+                    ttl,
+                    max_wait,
+                    &token,
+                )
                 .await;
             if prepared > 0 {
                 debug!(
@@ -772,16 +832,19 @@ impl Orchestrator {
         });
     }
 
+    /// Verifies the top candidates in rounds of `rounds.parallel`, side by side. The first
+    /// round with an available candidate ends the session; dead ones of every finished
+    /// round are already marked by then. Returns how many candidates the last round readied.
     async fn preflight(
         &self,
         mode: &str,
         candidates: &[Candidate],
-        max_attempts: u32,
+        rounds: Rounds,
         ttl: Duration,
         max_wait: Duration,
         ct: &CancellationToken,
     ) -> usize {
-        let max_attempts = (max_attempts as usize).min(candidates.len());
+        let max_attempts = (rounds.max_attempts as usize).min(candidates.len());
         let indexers: HashMap<String, infinidysk_indexer::models::ConnectionDetails> = {
             let store = self.config.read().await;
             store
@@ -796,15 +859,19 @@ impl Orchestrator {
             let store = self.config.read().await;
             store.settings().play.verify_sample_count()
         };
-        for (i, c) in candidates.iter().take(max_attempts).enumerate() {
+        for round in candidates[..max_attempts].chunks(rounds.parallel.max(1) as usize) {
             if ct.is_cancelled() {
                 return 0;
             }
-            let ok = self
-                .preflight_candidate(mode, c, &indexers, max_wait, sample_count, ttl, ct)
-                .await;
-            if ok {
-                return i + 1;
+            let readied = futures_util::future::join_all(round.iter().map(|c| {
+                self.preflight_candidate(mode, c, &indexers, max_wait, sample_count, ttl, ct)
+            }))
+            .await
+            .into_iter()
+            .filter(|ok| *ok)
+            .count();
+            if readied > 0 {
+                return readied;
             }
         }
         0
@@ -961,11 +1028,20 @@ impl Orchestrator {
     }
 }
 
+/// How many candidates one preflight session verifies, and how many side by side.
+#[derive(Clone, Copy)]
+struct Rounds {
+    max_attempts: u32,
+    parallel: u32,
+}
+
 /// Owned Phase-3 preflight knobs (v1 getters with their clamps).
 #[derive(Clone)]
 pub struct Snapshot {
     pub mode: String,
     pub max_attempts: u32,
+    /// Candidates verified side by side per round (`preflight.parallel_checks`).
+    pub parallel: u32,
     pub ttl: Duration,
     pub max_wait: Duration,
 }
@@ -981,6 +1057,7 @@ impl Orchestrator {
             Snapshot {
                 mode: p.mode().to_owned(),
                 max_attempts: p.max_attempts(),
+                parallel: p.parallel_checks(),
                 ttl: Duration::from_secs(u64::from(p.ttl_seconds())),
                 max_wait: Duration::from_secs(u64::from(p.indexer_max_wait_seconds())),
             }
@@ -1299,5 +1376,55 @@ mod tests {
             );
         });
         assert_eq!(warnings.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn session_wait_returns_at_once_without_a_session() {
+        let reg = SessionRegistry::new();
+        assert!(
+            reg.wait("tok", "movie", "tt1", Duration::from_secs(5))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn session_wait_ends_when_the_session_completes() {
+        let reg = Arc::new(SessionRegistry::new());
+        let ct = reg.begin("tok", "movie", "tt1");
+        let done = Arc::clone(&reg);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            done.complete_if_owned(&session_key("tok", "movie", "tt1"), &ct);
+        });
+        assert!(
+            reg.wait("tok", "movie", "tt1", Duration::from_secs(5))
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn session_wait_gives_up_at_the_timeout_and_the_session_keeps_running() {
+        let reg = SessionRegistry::new();
+        let ct = reg.begin("tok", "movie", "tt1");
+        assert!(
+            !reg.wait("tok", "movie", "tt1", Duration::from_millis(20))
+                .await
+        );
+        assert!(!ct.is_cancelled(), "the wait must not cancel the preflight");
+    }
+
+    #[tokio::test]
+    async fn session_wait_ends_when_a_newer_session_replaces_it() {
+        let reg = Arc::new(SessionRegistry::new());
+        reg.begin("tok", "movie", "tt1");
+        let waiter = Arc::clone(&reg);
+        let wait = tokio::spawn(async move {
+            waiter
+                .wait("tok", "movie", "tt1", Duration::from_secs(5))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        reg.begin("tok", "movie", "tt1");
+        assert!(wait.await.expect("join"));
     }
 }

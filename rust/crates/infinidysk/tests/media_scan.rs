@@ -1,4 +1,4 @@
-//! Media server library scans (#568) against loopback mocks: the trigger on
+//! Media server library scans (#568, #801) against loopback mocks: the trigger on
 //! `queue.import.completed`, the per-server throttle, the auth headers per server type,
 //! failures as warnings, and the opt-in webhook kind. These live under `tests/` so the
 //! `CodeQL` test-fixture exclusions apply (loopback URLs and test tokens are intentional).
@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use infinidysk::config::{
-    ConfigStore, MediaServer, MediaServerKind, Notifications, Secret, Settings, Webhook,
+    ConfigStore, MediaServer, MediaServerKind, Notifications, PathMap, ScanMode, Secret, Settings,
+    Webhook,
 };
 use infinidysk::notifications::{EventKind, Notifier};
 use infinidysk_db::Db;
@@ -21,6 +22,12 @@ type Heads = Arc<Mutex<Vec<String>>>;
 /// A loopback server answering every request with `status`; returns its port and the
 /// request heads it saw.
 async fn mock(status: u16) -> (u16, Heads) {
+    mock_with(status, None).await
+}
+
+/// Like [`mock`]; a `GET /library/sections` is answered with `sections` as JSON when given,
+/// and every recorded entry is the request head, then the body after `BODY:`.
+async fn mock_with(status: u16, sections: Option<&'static str>) -> (u16, Heads) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let port = listener.local_addr().expect("addr").port();
     let heads: Heads = Arc::default();
@@ -40,12 +47,27 @@ async fn mock(status: u16) -> (u16, Heads) {
                     }
                     head.push(byte[0]);
                 }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let length = header(&head, "content-length")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                if socket.read_exact(&mut body).await.is_err() {
+                    return;
+                }
+                let listing = head.starts_with("GET /library/sections HTTP");
                 seen.lock()
                     .expect("heads")
-                    .push(String::from_utf8_lossy(&head).into_owned());
-                let reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-                );
+                    .push(format!("{head}BODY:{}", String::from_utf8_lossy(&body)));
+                let reply = match sections.filter(|_| listing) {
+                    Some(json) => format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+                        json.len()
+                    ),
+                    None => format!(
+                        "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                    ),
+                };
                 let _ = socket.write_all(reply.as_bytes()).await;
             });
         }
@@ -60,6 +82,22 @@ fn server(id: &str, kind: MediaServerKind, port: u16, token: &str) -> MediaServe
         kind,
         url: format!("http://127.0.0.1:{port}"),
         token: Secret(token.to_owned()),
+        ..MediaServer::default()
+    }
+}
+
+/// `server` scanning only the folders an import touched, with `map` between our paths and its.
+fn paths_server(id: &str, kind: MediaServerKind, port: u16, map: &[(&str, &str)]) -> MediaServer {
+    MediaServer {
+        scan_mode: ScanMode::Paths,
+        path_map: map
+            .iter()
+            .map(|&(from, to)| PathMap {
+                from: from.to_owned(),
+                to: to.to_owned(),
+            })
+            .collect(),
+        ..server(id, kind, port, "tok")
     }
 }
 
@@ -260,4 +298,118 @@ async fn import_completed_is_opt_in_for_webhooks() {
     cancel.cancel();
     assert!(all.lock().expect("heads").is_empty());
     assert_eq!(named.lock().expect("heads").len(), 1);
+}
+
+/// A `paths` Jellyfin gets the mapped folder an Arr imported into, and no full scan.
+#[tokio::test]
+async fn a_paths_server_is_told_the_folder_as_it_sees_it() {
+    let (port, heads) = mock(204).await;
+    let notifier = notifier(
+        vec![paths_server(
+            "jf",
+            MediaServerKind::Jellyfin,
+            port,
+            &[("/data/media", "/media")],
+        )],
+        vec![],
+    )
+    .await;
+    let cancel = running(&notifier).await;
+    notifier.note_scan_path("/data/media/tv/Show/Season 01");
+    settle().await;
+    cancel.cancel();
+
+    let heads = heads.lock().expect("heads").clone();
+    assert_eq!(heads.len(), 1, "{heads:?}");
+    assert!(
+        heads[0].starts_with("POST /Library/Media/Updated "),
+        "{}",
+        heads[0]
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(heads[0].split("BODY:").nth(1).expect("body")).expect("json");
+    assert_eq!(body["Updates"][0]["Path"], "/media/tv/Show/Season 01");
+}
+
+/// A queue import alone does not scan a `paths` server that has no folder; a `full` server
+/// ignores noted folders.
+#[tokio::test]
+async fn modes_react_only_to_their_own_triggers() {
+    let (paths_port, paths) = mock(204).await;
+    let (full_port, full) = mock(200).await;
+    let notifier = notifier(
+        vec![
+            paths_server("jf", MediaServerKind::Jellyfin, paths_port, &[]),
+            server("plex", MediaServerKind::Plex, full_port, "t"),
+        ],
+        vec![],
+    )
+    .await;
+    let cancel = running(&notifier).await;
+    notifier.note_scan_path("/data/tv/Show");
+    settle().await;
+    assert!(
+        full.lock().expect("heads").is_empty(),
+        "an Arr import does not start a full scan"
+    );
+    assert_eq!(paths.lock().expect("heads").len(), 1);
+
+    notifier.emit(
+        EventKind::QueueImportCompleted,
+        "Import completed.",
+        Some("1".into()),
+    );
+    settle().await;
+    cancel.cancel();
+    assert_eq!(
+        full.lock().expect("heads").len(),
+        1,
+        "the queue import still scans fully"
+    );
+    assert_eq!(
+        paths.lock().expect("heads").len(),
+        1,
+        "a paths server with nothing noted is left alone"
+    );
+}
+
+/// A `paths` Plex looks up the section holding the folder and refreshes only that, and a
+/// folder no section holds becomes one full refresh.
+#[tokio::test]
+async fn a_paths_plex_refreshes_the_section_that_holds_the_folder() {
+    let (port, heads) = mock_with(
+        200,
+        Some(r#"{"MediaContainer":{"Directory":[{"key":"3","Location":[{"path":"/media/tv"}]}]}}"#),
+    )
+    .await;
+    let notifier = notifier(
+        vec![paths_server("plex", MediaServerKind::Plex, port, &[])],
+        vec![],
+    )
+    .await;
+    let cancel = running(&notifier).await;
+    notifier.note_scan_path("/media/tv/Show");
+    notifier.note_scan_path("/downloads/unsorted");
+    settle().await;
+    cancel.cancel();
+
+    let heads = heads.lock().expect("heads");
+    let lines: Vec<&str> = heads
+        .iter()
+        .map(|h| h.lines().next().expect("request line"))
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines[0].starts_with("GET /library/sections HTTP"),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("GET /library/sections/3/refresh?path=%2Fmedia%2Ftv%2FShow "),
+        "{lines:?}"
+    );
+    assert!(
+        lines[2].starts_with("GET /library/sections/all/refresh "),
+        "{lines:?}"
+    );
+    assert_eq!(header(&heads[1], "x-plex-token").as_deref(), Some("tok"));
 }

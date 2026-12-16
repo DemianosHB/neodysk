@@ -688,6 +688,19 @@ fn media_servers(settings: &Settings, out: &mut Vec<Recommendation>) {
                 .section("notifications"),
         );
     }
+    // With an Arr, its import webhook names the folder that changed, so a scan of everything
+    // is more work than the media server needs (#801).
+    let full = settings
+        .notifications
+        .media_servers
+        .iter()
+        .any(|m| m.scan_mode == crate::config::ScanMode::Full);
+    if full && settings.arr_instances.iter().any(|a| a.enabled) {
+        out.push(
+            Recommendation::new("media_servers.full_scan", Severity::Info, Area::Other)
+                .section("notifications"),
+        );
+    }
 }
 
 /// A webhook that cannot deliver: Telegram needs a chat id, Pushover an application token and a
@@ -786,6 +799,12 @@ const LIMITS: &[Limit] = &[
     // A cap above this is no cap for any real provider total; 0 (unlimited) is inside.
     limit("play.maxConnectionsPerStream", None, Some(100.0)),
     limit("preflight.maxAttempts", None, Some(100.0)),
+    // Each parallel check downloads an NZB: more than this burns the indexers' limits.
+    limit("preflight.parallelChecks", None, Some(5.0)),
+    // A stream list that answers later than this misses the 6 s limit of addon hosts
+    // such as AIOStreams once the network and the host's own work are added.
+    limit("preflight.streamWaitMs", None, Some(3000.0)),
+    limit("preflight.streamDeadlineMs", None, Some(5000.0)),
     limit("watchtower.resolveConcurrency", None, Some(10.0)),
     limit("watchtower.dailyResolveBudget", None, Some(600.0)),
     limit("watchtower.activeSetCap", None, Some(1000.0)),
@@ -1167,6 +1186,41 @@ mod tests {
     }
 
     #[test]
+    fn a_full_scan_with_an_arr_suggests_scanning_only_the_folder() {
+        use crate::config::{MediaServer, ScanMode};
+        let mut s = complete();
+        let full = MediaServer {
+            id: "m".to_owned(),
+            url: "http://plex:32400".to_owned(),
+            token: crate::config::Secret("t".to_owned()),
+            ..MediaServer::default()
+        };
+        s.notifications.media_servers = vec![full.clone()];
+        assert!(
+            !ids(&analyze(&s, &Probes::default())).contains(&"media_servers.full_scan"),
+            "without an Arr there is no folder to name"
+        );
+        s.arr_instances = vec![crate::config::ArrInstance {
+            id: uuid::Uuid::now_v7(),
+            name: "tv".to_owned(),
+            profile: crate::config::ArrProfile::Sonarr,
+            url: "http://sonarr:8989".to_owned(),
+            api_key: crate::config::Secret("k".to_owned()),
+            enabled: true,
+        }];
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "media_servers.full_scan");
+        assert_eq!(rec.severity, Severity::Info);
+        assert_eq!(rec.section, Some("notifications"));
+        assert!(rec.changes.is_empty());
+        s.notifications.media_servers = vec![MediaServer {
+            scan_mode: ScanMode::Paths,
+            ..full
+        }];
+        assert!(!ids(&analyze(&s, &Probes::default())).contains(&"media_servers.full_scan"));
+    }
+
+    #[test]
     fn local_sign_in_bypass_is_flagged_until_its_networks_are_pinned() {
         let mut s = complete();
         assert!(!ids(&analyze(&s, &Probes::default())).contains(&"security.auth_mode.local"));
@@ -1511,6 +1565,37 @@ mod tests {
             s.play.max_connections_per_stream = ok;
             assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
         }
+    }
+
+    #[test]
+    fn preflight_stream_wait_settings_are_flagged_past_the_addon_host_limit() {
+        let mut s = complete();
+        s.preflight.stream_deadline_ms = 5500;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "numeric.value_too_high");
+        assert_eq!(rec.params["path"], json!("preflight.streamDeadlineMs"));
+        assert_eq!(rec.section, Some("preflight"));
+        assert_eq!(rec.changes["preflight"]["streamDeadlineMs"], json!(4000));
+
+        let mut s = complete();
+        s.preflight.stream_wait_ms = 5000;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "numeric.value_too_high");
+        assert_eq!(rec.params["path"], json!("preflight.streamWaitMs"));
+        assert_eq!(rec.changes["preflight"]["streamWaitMs"], json!(2000));
+
+        let mut s = complete();
+        s.preflight.parallel_checks = 8;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "numeric.value_too_high");
+        assert_eq!(rec.params["path"], json!("preflight.parallelChecks"));
+        assert_eq!(rec.changes["preflight"]["parallelChecks"], json!(3));
+
+        let mut s = complete();
+        s.preflight.stream_wait_ms = 0;
+        s.preflight.stream_deadline_ms = 5000;
+        s.preflight.parallel_checks = 5;
+        assert_eq!(open(&analyze(&s, &Probes::default())), Vec::<&str>::new());
     }
 
     #[test]

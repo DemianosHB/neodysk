@@ -716,6 +716,33 @@ pub struct MediaServer {
     pub url: String,
     /// Plex token or Jellyfin/Emby API key. Never logged.
     pub token: Secret,
+    /// What an import makes this server scan: everything, or only the folder it wrote.
+    pub scan_mode: ScanMode,
+    /// How this server sees our folders, for `scan_mode = paths`: the first entry whose
+    /// `from` is a folder prefix of a path rewrites that prefix to `to`. Empty: paths go
+    /// to the server as they are.
+    pub path_map: Vec<PathMap>,
+}
+
+/// What an import makes a media server scan (#801).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanMode {
+    /// Every library, once per import window of 10 minutes; the behavior before #801.
+    #[default]
+    Full,
+    /// Only the folders an Arr imported into (and the folder we handed off), within 30 seconds.
+    Paths,
+}
+
+/// One folder prefix as we see it and as a media server sees it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct PathMap {
+    /// The prefix in our paths, like `/data/media`.
+    pub from: String,
+    /// The same folder as the media server sees it, like `/media`.
+    pub to: String,
 }
 
 /// Which media server software a [`MediaServer`] runs; it decides the scan request.

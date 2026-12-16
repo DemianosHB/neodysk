@@ -399,6 +399,7 @@ async fn stream(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
+    let arrived = Instant::now();
     let Some(id) = file.strip_suffix(".json") else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -416,10 +417,21 @@ async fn stream(
         return StatusCode::NOT_FOUND.into_response();
     }
     let ct = CancellationToken::new();
-    let Some(result) = stream_outcome(&state, &token, &r#type, &id, &ct).await else {
+    let Some(mut result) = stream_outcome(&state, &token, &r#type, &id, &ct).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let settings = state.view().await;
+    wait_for_preflight(&state, &result, &settings, arrived).await;
+    let hidden = hide_known_dead(&mut result, |c| is_known_dead(&state, &settings, c));
+    if hidden > 0 {
+        debug!(
+            hidden,
+            shown = result.candidates.len(),
+            r#type = %result.r#type,
+            id = %result.id,
+            "stream list: left out releases known to be dead"
+        );
+    }
     let broken = state.ctx.preflight_broken_history(negative_ttl(&settings));
     let names: Vec<String> = result
         .candidates
@@ -455,6 +467,85 @@ async fn stream(
         })
         .collect();
     search::cors_headers(Json(StreamResponse { streams }).into_response())
+}
+
+/// How long a stream list may still wait for the preflight its search started: at most
+/// `wait`, and never past `deadline` counted from the request's arrival (`elapsed` ago).
+/// `None` when nothing is left to wait.
+fn stream_wait_budget(wait: Duration, deadline: Duration, elapsed: Duration) -> Option<Duration> {
+    let budget = wait.min(deadline.saturating_sub(elapsed));
+    (!budget.is_zero()).then_some(budget)
+}
+
+/// Gives the preflight of this search a short, bounded time to finish before the stream
+/// list answers, so the releases it finds dead are left out of the first answer already.
+/// The preflight keeps running after the wait; a later request sees its result.
+async fn wait_for_preflight(
+    state: &Play,
+    result: &infinidysk_profiles::SearchOutcome,
+    settings: &PlayView,
+    arrived: Instant,
+) {
+    if result.candidates.is_empty() {
+        return;
+    }
+    let Some(budget) = stream_wait_budget(
+        settings.preflight_stream_wait,
+        settings.preflight_stream_deadline,
+        arrived.elapsed(),
+    ) else {
+        return;
+    };
+    let started = Instant::now();
+    let finished = state
+        .ctx
+        .preflight_wait_session(&result.profile_token, &result.r#type, &result.id, budget)
+        .await;
+    debug!(
+        finished,
+        waited_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        budget_ms = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
+        "stream list: waited for preflight"
+    );
+}
+
+/// Whether a candidate is known to be dead right now: preflight or a click found its
+/// articles missing, a click found its file broken, or Warden lists its fingerprint
+/// (when `warden.hide_dead` is on). Only in-memory lookups; no provider or indexer traffic.
+fn is_known_dead(state: &Play, settings: &PlayView, c: &Candidate) -> bool {
+    let ttl = negative_ttl(settings);
+    if state.ctx.preflight_is_failed(&c.nzb_url, ttl)
+        || state
+            .ctx
+            .preflight_is_file_name_broken(&search::to_nzb_file_name(&c.title), ttl)
+    {
+        return true;
+    }
+    settings.warden_hide_dead
+        && state.ctx.warden().is_some_and(|w| {
+            let fp = preferred::warden_fingerprint(c.size, c.poster.as_deref(), c.usenet_date);
+            w.is_dead_cached(fp.as_deref())
+        })
+}
+
+/// Leaves the candidates `is_dead` names out of a stream list, with their play tokens.
+/// When every candidate is dead the list stays as it is, like the search-time Warden
+/// filter, so a player never gets an empty answer for content that exists. Returns how
+/// many were left out.
+fn hide_known_dead(
+    result: &mut infinidysk_profiles::SearchOutcome,
+    is_dead: impl Fn(&Candidate) -> bool,
+) -> usize {
+    let dead: Vec<bool> = result.candidates.iter().map(&is_dead).collect();
+    let hidden = dead.iter().filter(|d| **d).count();
+    if hidden == 0 || hidden == dead.len() {
+        return 0;
+    }
+    let mut keep = dead.iter().map(|d| !*d);
+    result.candidates.retain(|_| keep.next().unwrap_or(true));
+    let mut keep = dead.iter().map(|d| !*d);
+    result.play_tokens.retain(|_| keep.next().unwrap_or(true));
+    hidden
 }
 
 /// The search outcome behind an addon content id: a catalog tile's `search:` id (#318) is
@@ -5293,6 +5384,64 @@ mod tests {
             info_hash: None,
             verified_available: false,
         }
+    }
+
+    fn outcome(urls: &[&str]) -> infinidysk_profiles::SearchOutcome {
+        infinidysk_profiles::SearchOutcome {
+            profile_token: "tok".into(),
+            r#type: "movie".into(),
+            id: "tt1".into(),
+            candidates: urls.iter().map(|u| candidate(u, 1, u)).collect(),
+            play_tokens: urls.iter().map(|u| format!("pt-{u}")).collect(),
+        }
+    }
+
+    #[test]
+    fn hide_known_dead_drops_dead_candidates_with_their_play_tokens() {
+        let mut result = outcome(&["a", "b", "c", "d"]);
+        let hidden = hide_known_dead(&mut result, |c| c.nzb_url == "b" || c.nzb_url == "d");
+        assert_eq!(hidden, 2);
+        let urls: Vec<&str> = result
+            .candidates
+            .iter()
+            .map(|c| c.nzb_url.as_str())
+            .collect();
+        assert_eq!(urls, ["a", "c"]);
+        assert_eq!(result.play_tokens, ["pt-a", "pt-c"]);
+    }
+
+    #[test]
+    fn hide_known_dead_keeps_the_list_when_every_candidate_is_dead() {
+        let mut result = outcome(&["a", "b"]);
+        assert_eq!(hide_known_dead(&mut result, |_| true), 0);
+        assert_eq!(result.candidates.len(), 2);
+        assert_eq!(result.play_tokens, ["pt-a", "pt-b"]);
+    }
+
+    #[test]
+    fn hide_known_dead_leaves_a_clean_list_alone() {
+        let mut result = outcome(&["a", "b"]);
+        assert_eq!(hide_known_dead(&mut result, |_| false), 0);
+        assert_eq!(result.candidates.len(), 2);
+    }
+
+    #[test]
+    fn stream_wait_budget_stays_inside_the_deadline() {
+        let ms = Duration::from_millis;
+        // Search was quick: the full wait fits.
+        assert_eq!(
+            stream_wait_budget(ms(2000), ms(4000), ms(500)),
+            Some(ms(2000))
+        );
+        // Search was slow: only what is left before the deadline.
+        assert_eq!(
+            stream_wait_budget(ms(2000), ms(4000), ms(3200)),
+            Some(ms(800))
+        );
+        // Deadline already passed, or waiting is off: no wait.
+        assert_eq!(stream_wait_budget(ms(2000), ms(4000), ms(4000)), None);
+        assert_eq!(stream_wait_budget(ms(2000), ms(4000), ms(6000)), None);
+        assert_eq!(stream_wait_budget(Duration::ZERO, ms(4000), ms(0)), None);
     }
 
     fn entry(candidates: Vec<Candidate>, start_index: usize) -> Entry {

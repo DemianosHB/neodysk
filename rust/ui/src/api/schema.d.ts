@@ -4581,6 +4581,18 @@ export interface components {
              */
             name: string;
             /**
+             * @description How this server sees our folders, for `scan_mode = paths`: the first entry whose
+             *     `from` is a folder prefix of a path rewrites that prefix to `to`. Empty: paths go
+             *     to the server as they are.
+             * @default []
+             */
+            path_map: components["schemas"]["PathMap"][];
+            /**
+             * @description What an import makes this server scan: everything, or only the folder it wrote.
+             * @default full
+             */
+            scan_mode: components["schemas"]["ScanMode"];
+            /**
              * @description Plex token or Jellyfin/Emby API key. Never logged.
              * @default
              */
@@ -5072,6 +5084,19 @@ export interface components {
             repair?: components["schemas"]["Par2Job"] | null;
             verification?: components["schemas"]["Par2Job"] | null;
         };
+        /** @description One folder prefix as we see it and as a media server sees it. */
+        PathMap: {
+            /**
+             * @description The prefix in our paths, like `/data/media`.
+             * @default
+             */
+            from: string;
+            /**
+             * @description The same folder as the media server sees it, like `/media`.
+             * @default
+             */
+            to: string;
+        };
         Paused: {
             paused: boolean;
         };
@@ -5463,6 +5488,29 @@ export interface components {
              * @default off
              */
             mode: string;
+            /**
+             * Format: int32
+             * @description Candidates verified side by side per round (default 3, clamp 1..=10). A round
+             *     with no available candidate moves on to the next one, so dead releases near the
+             *     top are found in one round instead of one after another.
+             * @default 3
+             */
+            parallelChecks: number;
+            /**
+             * Format: int32
+             * @description The latest a stream list answers, counted from the request's arrival, in
+             *     milliseconds (default 4000, clamp 1000..=5500). It keeps the wait inside the
+             *     time limit of addon hosts such as `AIOStreams` (6 s).
+             * @default 4000
+             */
+            streamDeadlineMs: number;
+            /**
+             * Format: int32
+             * @description How long a stream list waits for the running verification before it answers, in
+             *     milliseconds (default 2000, clamp 0..=5000; `0` answers at once).
+             * @default 2000
+             */
+            streamWaitMs: number;
             /**
              * Format: int32
              * @description v1 default 120, clamp 10..=1800.
@@ -6617,6 +6665,11 @@ export interface components {
             /** @description Still warming up; `mb_per_s` is then the rate since the start. */
             warming: boolean;
         };
+        /**
+         * @description What an import makes a media server scan (#801).
+         * @enum {string}
+         */
+        ScanMode: "full" | "paths";
         /** @enum {string} */
         ScanState: "running" | "done" | "cancelled" | "failed";
         /** @description The running or last library-wide availability scan. */
@@ -6956,6 +7009,9 @@ export interface components {
              *       "indexerMaxWaitSeconds": 5,
              *       "maxAttempts": 20,
              *       "mode": "off",
+             *       "parallelChecks": 3,
+             *       "streamDeadlineMs": 4000,
+             *       "streamWaitMs": 2000,
              *       "ttlSeconds": 120
              *     }
              */
