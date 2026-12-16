@@ -77,6 +77,11 @@ same release never helps, so the server remembers it:
   and the skipped candidate shows in the watchdog trail as skipped for that reason.
 - **Settings → Play → Mark releases the player abandons** (`play.abandon_marking_enabled`,
   default on) turns this off. It needs the watchdog (`play.watchdog_enabled`).
+- Stall and abandon marks also feed back into Watchtower (when it is enabled): a release so
+  marked is demoted in every wanted shortlist that holds it, a demoted winner gets a backup
+  promoted at its next keep-fresh, and new resolves skip play-marked candidates. The marks
+  stay advisory — a play mark never adds a release to Warden's dead list (see
+  [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
 
 This works for every client of the play URL, including Nuvio behind AIOStreams: the addon
 lists the candidates and the server picks among them on each click, so no client has to
