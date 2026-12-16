@@ -61,6 +61,7 @@ Once the UI is reachable from outside (a public URL or HTTPS), the admin account
 
 - [Accounts and access](Accounts-and-Access): give each person their own account; use read-only accounts where possible; turn on two-factor sign-in.
 - Admin logins are rate-limited and repeat offenders are blocked for a day (`auth.ip_block`); a read-only WebDAV credential can serve your media server without full access.
+- neodysk sends baseline [security headers](Security-and-Responsible-Use#http-security-headers) itself (`network.security_headers`). If your proxy adds the same headers, set it to `off` so they are not sent twice. HSTS is only sent when the request came in over HTTPS, so the proxy has to send `X-Forwarded-Proto: https` and be listed in `network.trusted_proxies`.
 - Check that `network.trusted_proxies` lists your reverse proxy. Rate limits and address blocks then apply to the real client from `X-Forwarded-For`; without it they hit the proxy's address and one bad client would block everyone behind it.
 
 ### Ban repeat offenders at the firewall

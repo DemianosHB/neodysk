@@ -2013,14 +2013,20 @@ pub struct SecureTransport;
 /// `network.public_url` is https, or a trusted proxy's `X-Forwarded-Proto` says so. The
 /// header from any other peer is not trusted.
 pub fn secure_cookie(settings: &Settings, headers: &HeaderMap, extensions: &Extensions) -> bool {
+    https_request(settings, headers, extensions)
+        || settings
+            .network
+            .public_url
+            .trim()
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+/// Whether this request itself came in over TLS: the HTTPS listener's connection, or a
+/// trusted proxy's `X-Forwarded-Proto: https`. Unlike [`secure_cookie`] it ignores
+/// `network.public_url`, so a plain-HTTP request to the app's own port is never one.
+pub fn https_request(settings: &Settings, headers: &HeaderMap, extensions: &Extensions) -> bool {
     if extensions.get::<SecureTransport>().is_some() {
-        return true;
-    }
-    let public = settings.network.public_url.trim();
-    if public
-        .get(..8)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
-    {
         return true;
     }
     let https = headers

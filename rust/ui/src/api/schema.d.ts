@@ -5454,6 +5454,12 @@ export interface components {
              */
             public_url: string;
             /**
+             * @description The HTTP security headers every response carries (#829): `off`, `baseline` or
+             *     `strict`. Applies at once.
+             * @default baseline
+             */
+            security_headers: components["schemas"]["SecurityHeaders"];
+            /**
              * @description Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For` names the
              *     client; every local range by default.
              * @default [
@@ -6476,7 +6482,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2800c-f439-7000-a9fd-96d6d57b8edd
+             * @default 01a2805b-9788-7468-a3a5-499b5e2eec09
              */
             id: string;
             /**
@@ -7543,6 +7549,12 @@ export interface components {
         };
         /** @description A password or key. `Debug` never prints it. */
         Secret: string;
+        /**
+         * @description How many HTTP security headers the server adds itself, for setups without a hardened
+         *     reverse proxy.
+         * @enum {string}
+         */
+        SecurityHeaders: "off" | "baseline" | "strict";
         SegmentStats: {
             /** Format: int64 */
             corrupt: number;
@@ -7744,6 +7756,7 @@ export interface components {
              *       "fetch_allowlist_enabled": false,
              *       "max_connections": null,
              *       "public_url": "",
+             *       "security_headers": "baseline",
              *       "trusted_proxies": [
              *         "127.0.0.0/8",
              *         "10.0.0.0/8",

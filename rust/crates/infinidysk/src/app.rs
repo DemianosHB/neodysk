@@ -1231,6 +1231,11 @@ pub async fn serve(
         crate::url_base::strip,
     )
     .layer(app);
+    // The very outside, so answers of the layers above carry the headers too. Read per
+    // request from the settings: a change applies at once.
+    let app =
+        axum::middleware::from_fn_with_state(Arc::clone(&config), crate::security_headers::apply)
+            .layer(app);
 
     if !fuse {
         unread

@@ -1694,6 +1694,26 @@ pub struct Network {
     /// pasted URL is reduced to its host. Hosts of enabled indexers are added on top and
     /// are not stored here.
     pub fetch_allow_hosts: Vec<String>,
+    /// The HTTP security headers every response carries (#829): `off`, `baseline` or
+    /// `strict`. Applies at once.
+    pub security_headers: SecurityHeaders,
+}
+
+/// How many HTTP security headers the server adds itself, for setups without a hardened
+/// reverse proxy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityHeaders {
+    /// None; the reverse proxy sets them. The UI keeps its own `Content-Security-Policy`.
+    Off,
+    /// `X-Content-Type-Options`, `Referrer-Policy`, `Cross-Origin-Opener-Policy` and
+    /// `Permissions-Policy` on every response; a `Content-Security-Policy` and
+    /// `X-Frame-Options` on pages and JSON answers; `Strict-Transport-Security` on HTTPS.
+    #[default]
+    Baseline,
+    /// Baseline, plus `Cross-Origin-Resource-Policy` on pages and JSON answers and the
+    /// `preload` flag on `Strict-Transport-Security`.
+    Strict,
 }
 
 impl Network {
@@ -1733,6 +1753,7 @@ impl Default for Network {
             fetch_allow_private: false,
             fetch_allowlist_enabled: false,
             fetch_allow_hosts: Vec::new(),
+            security_headers: SecurityHeaders::default(),
         }
     }
 }

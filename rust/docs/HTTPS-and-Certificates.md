@@ -35,6 +35,10 @@ Set **Certificate file** and **Key file** to PEM files, for example the `fullcha
 
 See [Settings reference](Settings-Reference#tls) for the keys and the `INFINIDYSK__TLS__…` variables, and [Remote access](Remote-Access) for putting neodysk on the internet.
 
+## Security headers
+
+Responses on the HTTPS port carry `Strict-Transport-Security` (a year, with subdomains; `preload` in `strict` mode), next to the other [security headers](Security-and-Responsible-Use#http-security-headers) every response gets. The plain HTTP port never sends it. A self-signed certificate is fine for this, but a browser that has seen HSTS for your host refuses to let you click through a certificate warning, so use a certificate your devices trust before you rely on it.
+
 ## API
 
 `GET /api/v1/tls` answers `{ source, names, fingerprint_sha256, not_after_ms, error }` and `GET /api/v1/tls/certificate` the certificate as PEM.

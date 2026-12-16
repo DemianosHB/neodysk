@@ -1,6 +1,6 @@
 import { Trans, useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
-import { Field, SettingsPanel, TextList, Toggle } from "../../ui";
+import { Field, OptionCards, SettingsPanel, TextList, Toggle } from "../../ui";
 import { Section } from "./nav";
 import { PreviewedInput } from "../../components/secret-field";
 import { useSettingsForm } from "./form";
@@ -132,6 +132,35 @@ export function NetworkSettings() {
           checked={draft.network.fetch_allow_private}
           onChange={(on) => patch("network", { fetch_allow_private: on })}
         />
+        <Field
+          label={label(t("settings.network.security_headers.label"), "network.security_headers")}
+          hint={t("settings.network.security_headers.hint")}
+          error={fieldError("network.security_headers")}
+        >
+          <OptionCards
+            label={t("settings.network.security_headers.label")}
+            value={draft.network.security_headers}
+            disabled={locked("network.security_headers")}
+            onChange={(security_headers) => patch("network", { security_headers })}
+            options={[
+              {
+                value: "off",
+                title: t("settings.network.security_headers.off"),
+                description: t("settings.network.security_headers.off_description"),
+              },
+              {
+                value: "baseline",
+                title: t("settings.network.security_headers.baseline"),
+                description: t("settings.network.security_headers.baseline_description"),
+              },
+              {
+                value: "strict",
+                title: t("settings.network.security_headers.strict"),
+                description: t("settings.network.security_headers.strict_description"),
+              },
+            ]}
+          />
+        </Field>
         <Toggle
           id="fetch-allowlist"
           label={label(t("settings.network.fetch_allowlist"), "network.fetch_allowlist_enabled", {
