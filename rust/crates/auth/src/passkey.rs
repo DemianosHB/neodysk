@@ -326,6 +326,12 @@ pub async fn register_finish(
         created_at: infinidysk_db::now_ms(),
         last_used_at: None,
     };
+    // Several ceremonies can be open at once, so the limit is checked again here.
+    if auth.db.passkeys(&account.username).await?.len() >= MAX_PASSKEYS {
+        return Err(Fail::Bad(
+            "an account can hold 10 passkeys; remove one first",
+        ));
+    }
     if !auth.db.add_passkey(&row).await? {
         return Err(Fail::Bad("this passkey is already registered"));
     }
@@ -490,7 +496,9 @@ async fn verify_login(
     let id = URL_SAFE_NO_PAD.encode(result.cred_id());
     let row = rows.iter().find(|row| row.id == id).ok_or(Fail::Passkey)?;
     let mut passkey: Passkey = serde_json::from_str(&row.credential).map_err(|_| Fail::Passkey)?;
-    // The signature counter moves forward; keep it, so a cloned authenticator shows.
+    // `finish_passkey_authentication` already refused a counter that did not advance (a
+    // clone or a replay). Keep the new counter so the next check has it; synced passkeys
+    // report 0 forever, which is why the return value of this call is not a verdict.
     passkey.update_credential(&result);
     let json = serde_json::to_string(&passkey).map_err(|_| Fail::Internal)?;
     auth.db

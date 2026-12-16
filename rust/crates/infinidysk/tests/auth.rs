@@ -1211,3 +1211,53 @@ async fn removing_a_passkey_ends_the_sessions_and_an_admin_reset_clears_them() {
     let me = call(&app, "GET", "/api/v1/auth", Some(&session), &json!(null)).await;
     assert!(me.body["user"].is_null(), "the reset ends the sessions");
 }
+
+#[tokio::test]
+async fn open_registrations_cannot_push_an_account_past_ten_passkeys() {
+    let app = two_step_app().await;
+    let mut first = SoftPasskey::new(true);
+    let (session, _) = add_passkey(&app, &mut first, "key 1").await;
+    for n in 2..=9 {
+        register(
+            &app,
+            &session,
+            &mut SoftPasskey::new(true),
+            &format!("key {n}"),
+        )
+        .await;
+    }
+    // Two ceremonies are started while nine exist; only the first to finish fits.
+    let mut ceremonies = Vec::new();
+    for n in [10, 11] {
+        let start = json!({"label": format!("key {n}"), "password": "password1"});
+        let r = call(
+            &app,
+            "POST",
+            "/api/v1/auth/passkeys/register/start",
+            Some(&session),
+            &start,
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::OK, "{}", r.body);
+        let options: CreationChallengeResponse =
+            serde_json::from_value(r.body["options"].clone()).unwrap();
+        let credential = SoftPasskey::new(true)
+            .do_registration(Url::parse(ORIGIN).unwrap(), options)
+            .unwrap();
+        ceremonies.push(json!({"ceremony": r.body["ceremony"], "credential": credential}));
+    }
+    let uri = "/api/v1/auth/passkeys/register/finish";
+    let ok = call(&app, "POST", uri, Some(&session), &ceremonies[0]).await;
+    assert_eq!(ok.code, StatusCode::OK, "{}", ok.body);
+    let over = call(&app, "POST", uri, Some(&session), &ceremonies[1]).await;
+    assert_eq!(over.code, StatusCode::BAD_REQUEST);
+    let r = call(
+        &app,
+        "GET",
+        "/api/v1/auth/passkeys",
+        Some(&session),
+        &json!(null),
+    )
+    .await;
+    assert_eq!(r.body["passkeys"].as_array().unwrap().len(), 10);
+}
