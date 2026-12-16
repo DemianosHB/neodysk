@@ -10,7 +10,10 @@ Every person gets their own account under **Settings → System → Access**:
 
 
 - **admin** — full access, including settings. The first account you create is admin; existing accounts become admins when upgrading.
+- **user** — for family members and shared servers. Can browse and stream, **search and queue** releases (add by URL or NZB upload, pause, resume or delete a queue entry), **re-check or replace** a broken file, retry a failed download, and pin or unpin files. Gets "forbidden" on everything else: settings, API keys, providers, accounts, backups, maintenance and removing files from the library. The Settings entry is hidden for this role.
 - **read-only** — can browse and stream, but gets "forbidden" on anything that changes data (and on API-key management).
+
+Pick the role when you add an account. The settings the API returns to a `user` or `read-only` account have every password and key masked.
 
 Deleting an account or changing its password immediately ends all of its sessions.
 
@@ -25,7 +28,7 @@ If your media server should only read (recommended), create a dedicated credenti
 
 ## Single sign-on (optional)
 
-neodysk supports **OIDC SSO**: map a role claim from your identity provider to admin or read-only (`auth.oidc.role_claim` / `auth.oidc.admin_role`). If the claim matches nothing, the user fails closed to read-only. There is also an optional local-network sign-in bypass — admin-only.
+neodysk supports **OIDC SSO**: map a role claim from your identity provider to admin, user or read-only (`auth.oidc.role_claim`, `auth.oidc.admin_role` and the optional `auth.oidc.user_role`). The claim may be a string or a list. If it holds the admin value the person signs in as admin; else, if it holds the user value, as a user; if it matches nothing, the person fails closed to read-only. Leave `user_role` empty to keep the old two-role mapping. Use a different value for each role: if `user_role` equals `admin_role`, the admin match wins and Recommendations shows a warning. There is also an optional local-network sign-in bypass — admin-only.
 
 ## Related
 

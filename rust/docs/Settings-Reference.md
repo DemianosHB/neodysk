@@ -56,7 +56,7 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 | `auth.mode` | `required` | `INFINIDYSK__AUTH__MODE` | Who must sign in to the web UI and admin API. `local` lets clients on loopback, private and link-local addresses skip sign-in; **in Docker, every container on the same bridge network counts as local** and gets admin access without a login, so pin `auth.local_networks` or keep `required`. |  |
 | `auth.local_networks` | List (see UI) | `INFINIDYSK__AUTH__LOCAL_NETWORKS` | With `auth.mode = local`: the addresses or CIDR ranges that skip sign-in. Empty means every loopback, private and link-local address. |  |
 | `auth.local_login` | On | `INFINIDYSK__AUTH__LOCAL_LOGIN` | Sign in with the admin username and password. Turning it off takes effect only while SSO is set up. |  |
-| `auth.oidc` | Object (see UI) | `INFINIDYSK__AUTH__OIDC` | Single sign-on through one OIDC provider. | [Configuration](Configuration) |
+| `auth.oidc` | Object (see UI) | `INFINIDYSK__AUTH__OIDC` | Single sign-on through one OIDC provider. `role_claim` names the ID-token claim; its value `admin_role` signs in as admin and the optional `user_role` as a user (search, queue and fix content, no settings); anything else is read-only. | [Configuration](Configuration) |
 
 ## `webdav`
 

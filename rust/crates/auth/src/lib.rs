@@ -63,6 +63,8 @@ struct Account {
 pub enum Role {
     Admin,
     ReadOnly,
+    /// May search, queue and fix content, but not change settings, keys, providers or users.
+    User,
 }
 
 impl From<infinidysk_db::Role> for Role {
@@ -70,6 +72,18 @@ impl From<infinidysk_db::Role> for Role {
         match role {
             infinidysk_db::Role::Admin => Self::Admin,
             infinidysk_db::Role::ReadOnly => Self::ReadOnly,
+            infinidysk_db::Role::User => Self::User,
+        }
+    }
+}
+
+impl Role {
+    /// The name in session cookies and logs.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Admin => "admin",
+            Self::ReadOnly => "read_only",
+            Self::User => "user",
         }
     }
 }
@@ -79,6 +93,7 @@ impl From<Role> for infinidysk_db::Role {
         match role {
             Role::Admin => Self::Admin,
             Role::ReadOnly => Self::ReadOnly,
+            Role::User => Self::User,
         }
     }
 }
@@ -299,6 +314,7 @@ impl Auth {
                 // A pre-roles cookie was issued when every SSO user was admin.
                 Some("admin") | None => Role::Admin,
                 Some("read_only") => Role::ReadOnly,
+                Some("user") => Role::User,
                 _ => return None,
             };
             let mac = URL_SAFE_NO_PAD.decode(mac).ok()?;
@@ -498,18 +514,82 @@ impl Auth {
     }
 }
 
-/// Gates routes on a valid credential. Safe methods and read paths accept any role
-/// (read-only accounts browse the UI); mutating methods and the secret-revealing
-/// `/api/v1/settings/keys/` are admin only.
-pub async fn require(State(auth): State<Arc<Auth>>, request: Request, next: Next) -> Response {
-    let mutating = !matches!(request.method().as_str(), "GET" | "HEAD" | "OPTIONS");
-    let admin_only_path = request.uri().path().starts_with("/api/v1/settings/keys/");
+/// Mutating routes a [`Role::User`] may use: `(method, path)`, where `*` matches one path
+/// segment. Everything else that mutates stays admin only, so a new route is closed to users
+/// until it is listed here. Removing a file is not here: the bulk action route lets a user
+/// check or replace, and refuses `remove` in its handler (see [`Role`] in the request extensions).
+const USER_MAY: &[(&str, &str)] = &[
+    // Queue: add by NZB upload or by URL (the Search page), pause or resume and delete one entry.
+    ("POST", "/api/v1/queue"),
+    ("POST", "/api/v1/queue/from-url"),
+    ("PUT", "/api/v1/queue/*/paused"),
+    ("DELETE", "/api/v1/queue/*"),
+    // Look at an NZB before queuing it.
+    ("POST", "/api/v1/nzb/inspect"),
+    ("POST", "/api/v1/nzb/preview"),
+    // Retry a failed download.
+    ("POST", "/api/v1/history/*/retry"),
+    // Health: re-check or replace one file, or many; PAR2 verify and repair.
+    ("POST", "/api/v1/files/*/check"),
+    ("POST", "/api/v1/files/*/repair"),
+    ("POST", "/api/v1/files/*/par2"),
+    ("DELETE", "/api/v1/files/*/par2"),
+    ("POST", "/api/v1/files/*/verify"),
+    ("DELETE", "/api/v1/files/*/verify"),
+    ("POST", "/api/v1/health/action-needed"),
+    // Pin and unpin a file or a folder.
+    ("POST", "/api/v1/files/*/pin"),
+    ("DELETE", "/api/v1/files/*/pin"),
+    ("POST", "/api/v1/files/*/pin-folder"),
+    ("DELETE", "/api/v1/files/*/pin-folder"),
+];
+
+/// Whether `path` is `pattern`, where a `*` segment matches any one segment.
+fn matches_path(pattern: &str, path: &str) -> bool {
+    let mut want = pattern.split('/');
+    let mut got = path.trim_end_matches('/').split('/');
+    loop {
+        match (want.next(), got.next()) {
+            (None, None) => return true,
+            (Some("*"), Some(g)) => {
+                if g.is_empty() {
+                    return false;
+                }
+            }
+            (Some(w), Some(g)) if w == g => {}
+            _ => return false,
+        }
+    }
+}
+
+/// Whether `role` may call `method` on `path`. Reading is open to every role except for the
+/// secret-revealing `/api/v1/settings/keys/`; writing is admin only, plus [`USER_MAY`] for users.
+fn permitted(role: Role, method: &str, path: &str) -> bool {
+    if role == Role::Admin {
+        return true;
+    }
+    if matches!(method, "GET" | "HEAD" | "OPTIONS") {
+        return !path.starts_with("/api/v1/settings/keys/");
+    }
+    role == Role::User
+        && USER_MAY
+            .iter()
+            .any(|(m, pattern)| *m == method && matches_path(pattern, path))
+}
+
+/// Gates routes on a valid credential. Safe methods accept any role (read-only accounts
+/// browse the UI); mutating methods are admin only except for the [`USER_MAY`] allow-list a
+/// user account may use. The secret-revealing `/api/v1/settings/keys/` is admin only.
+pub async fn require(State(auth): State<Arc<Auth>>, mut request: Request, next: Next) -> Response {
     match auth
         .clearance(request.headers(), request.extensions())
         .await
     {
-        Some(_) if !mutating && !admin_only_path => next.run(request).await,
-        Some(Role::Admin) => next.run(request).await,
+        Some(role) if permitted(role, request.method().as_str(), request.uri().path()) => {
+            // Handlers that split one route by action (bulk health) read the caller's role.
+            request.extensions_mut().insert(role);
+            next.run(request).await
+        }
         Some(_) => Fail::Forbidden("this needs an admin account").into_response(),
         None => Fail::Unauthorized.into_response(),
     }
@@ -892,7 +972,7 @@ pub struct NewUser {
     username: String,
     /// At least 8 characters.
     password: String,
-    /// Only `read_only` can be created; the single admin account is not.
+    /// `read_only` (the default) or `user`; the single admin account cannot be created.
     role: Option<Role>,
 }
 
@@ -910,7 +990,7 @@ async fn create_user(
     let role = body.role.unwrap_or(Role::ReadOnly);
     if role == Role::Admin {
         return Err(Fail::Bad(
-            "only read-only accounts can be added; the admin account changes through its password",
+            "only read-only and user accounts can be added; the admin account changes through its password",
         ));
     }
     if auth.account(&body.username).await.is_some() {
@@ -925,7 +1005,7 @@ async fn create_user(
         return Err(Fail::Conflict);
     }
     auth.reload_users().await?;
-    tracing::info!(user = %body.username, "read-only account created");
+    tracing::info!(user = %body.username, role = role.as_str(), "account created");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1004,10 +1084,7 @@ fn sign_sso(
     issuer: &str,
     client_id: &str,
 ) -> Hmac<Sha256> {
-    let role = match role {
-        Role::Admin => "admin",
-        Role::ReadOnly => "read_only",
-    };
+    let role = role.as_str();
     let mut mac =
         Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC accepts keys of any length");
     for part in [
@@ -1050,6 +1127,8 @@ pub fn sso_settings(key: &str, settings: &Settings) -> String {
         &oidc.role_claim,
         "\0",
         &oidc.admin_role,
+        "\0",
+        &oidc.user_role,
     ] {
         mac.update(part.as_bytes());
     }
@@ -1069,10 +1148,7 @@ pub fn sso_session(
     let key = &auth.session_key.0;
     let expiry = (now() + SESSION_SECS).to_string();
     let user = URL_SAFE_NO_PAD.encode(user);
-    let role_str = match role {
-        Role::Admin => "admin",
-        Role::ReadOnly => "read_only",
-    };
+    let role_str = role.as_str();
     let mac = sign_sso(
         key,
         &expiry,
@@ -1227,6 +1303,96 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roles_may_call_only_their_routes() {
+        use Role::{Admin, ReadOnly, User};
+        let id = "0b0f2f0e-7c1e-4a35-9a7a-2f6f3a8a7c11";
+        // (method, path, admin, user, read-only)
+        let table = [
+            ("GET", "/api/v1/queue", true, true, true),
+            ("GET", "/api/v1/settings", true, true, true),
+            (
+                "GET",
+                "/api/v1/settings/keys/auth.api_key",
+                true,
+                false,
+                false,
+            ),
+            ("PUT", "/api/v1/settings", true, false, false),
+            ("PATCH", "/api/v1/settings", true, false, false),
+            (
+                "POST",
+                "/api/v1/settings/recommendations/ignore",
+                true,
+                false,
+                false,
+            ),
+            ("POST", "/api/v1/providers/check", true, false, false),
+            ("POST", "/api/v1/providers/x/speed-test", true, false, false),
+            ("POST", "/api/v1/auth/users", true, false, false),
+            ("PUT", "/api/v1/auth/users/someone", true, false, false),
+            ("DELETE", "/api/v1/auth/users/someone", true, false, false),
+            ("POST", "/api/v1/backups/x/restore", true, false, false),
+            ("POST", "/api/v1/maintenance/x/run", true, false, false),
+            ("POST", "/api/v1/restart", true, false, false),
+            ("POST", "/api/v1/health/scan", true, false, false),
+            ("DELETE", "/api/v1/history/x", true, false, false),
+            ("PUT", "/api/v1/queue/paused", true, false, false),
+            ("POST", "/api/v1/queue", true, true, false),
+            ("POST", "/api/v1/queue/from-url", true, true, false),
+            ("PUT", "/api/v1/queue/x/paused", true, true, false),
+            ("DELETE", "/api/v1/queue/x", true, true, false),
+            ("POST", "/api/v1/nzb/inspect", true, true, false),
+            ("POST", "/api/v1/history/x/retry", true, true, false),
+            ("POST", "/api/v1/health/action-needed", true, true, false),
+            ("DELETE", "/api/v1/files/x", true, false, false),
+            ("POST", "/api/v1/links", true, false, false),
+        ];
+        for (method, path, admin, user, read_only) in table {
+            assert_eq!(
+                permitted(Admin, method, path),
+                admin,
+                "admin {method} {path}"
+            );
+            assert_eq!(permitted(User, method, path), user, "user {method} {path}");
+            assert_eq!(
+                permitted(ReadOnly, method, path),
+                read_only,
+                "read-only {method} {path}"
+            );
+        }
+        for (method, tail) in [
+            ("POST", "check"),
+            ("POST", "repair"),
+            ("POST", "par2"),
+            ("DELETE", "par2"),
+            ("POST", "verify"),
+            ("POST", "pin"),
+            ("DELETE", "pin"),
+            ("POST", "pin-folder"),
+            ("DELETE", "pin-folder"),
+        ] {
+            let path = format!("/api/v1/files/{id}/{tail}");
+            assert!(permitted(User, method, &path), "user {method} {path}");
+            assert!(
+                !permitted(ReadOnly, method, &path),
+                "read-only {method} {path}"
+            );
+        }
+        // The prefix match is by whole segment: a longer name or a deeper path is not listed.
+        for path in [
+            "/api/v1/queue/x/y/paused",
+            "/api/v1/queueing",
+            "/api/v1/files//check",
+            "/api/v1/files/x/analyze",
+        ] {
+            assert!(
+                !permitted(User, "POST", path) && !permitted(User, "PUT", path),
+                "{path}"
+            );
+        }
+    }
 
     #[test]
     fn local_defaults_to_every_private_address_and_pins_to_the_chosen_ranges() {

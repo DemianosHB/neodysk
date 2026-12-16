@@ -2701,6 +2701,7 @@ export interface components {
              * @description With `mode = local`: the address ranges (CIDR or single addresses) that skip sign-in.
              *     Empty means every loopback, private and link-local address, which in Docker includes
              *     every container on the same bridge network.
+             * @default []
              */
             local_networks: string[];
             /**
@@ -2719,6 +2720,7 @@ export interface components {
              *       "redirect_uri": "",
              *       "role_claim": "",
              *       "scopes": "openid profile email",
+             *       "user_role": "",
              *       "username_claim": "preferred_username"
              *     }
              */
@@ -5013,6 +5015,13 @@ export interface components {
              */
             scopes: string;
             /**
+             * @description The `role_claim` value that means a `user` account: it may search, queue and fix
+             *     content but not change settings. Empty turns the mapping off. `admin_role` wins when
+             *     both match.
+             * @default
+             */
+            user_role: string;
+            /**
              * @description ID-token claim shown as the username; then `preferred_username`, `email`, `sub`.
              * @default preferred_username
              */
@@ -6621,7 +6630,7 @@ export interface components {
          * @description An account's role, as sessions and the API see it. Mirrors `infinidysk_db::Role`.
          * @enum {string}
          */
-        Role: "admin" | "read_only";
+        Role: "admin" | "read_only" | "user";
         /** @description One provider's part of a job. */
         Run: {
             /** @description Whether `recommended_depth` was saved. */
@@ -6803,6 +6812,7 @@ export interface components {
              */
             resolvers_enabled: boolean;
             /**
+             * Format: int32
              * @description Seconds a stream-route search result is reused for the same profile, type and id
              *     (#761), default 30, clamp 0..=300; 0 turns the cache off. Server-side only.
              * @default 30
@@ -6871,6 +6881,7 @@ export interface components {
              * @default {
              *       "api_key": "",
              *       "local_login": true,
+             *       "local_networks": [],
              *       "mode": "required",
              *       "oidc": {
              *         "admin_role": "",
@@ -6881,6 +6892,7 @@ export interface components {
              *         "redirect_uri": "",
              *         "role_claim": "",
              *         "scopes": "openid profile email",
+             *         "user_role": "",
              *         "username_claim": "preferred_username"
              *       },
              *       "session_key": ""

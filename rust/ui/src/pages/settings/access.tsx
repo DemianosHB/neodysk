@@ -202,6 +202,20 @@ export function AccessSettings() {
             onChange={(e) => oidc({ admin_role: e.target.value })}
           />
         </Field>
+        <Field
+          id="oidc-user-role"
+          label={label(t("settings.access.sso.user_role"), "auth.oidc.user_role")}
+          hint={t("settings.access.sso.user_role_hint")}
+          error={fieldError("auth.oidc.user_role")}
+        >
+          <Input
+            id="oidc-user-role"
+            className="font-mono"
+            disabled={locked("auth.oidc.user_role")}
+            value={draft.auth.oidc.user_role}
+            onChange={(e) => oidc({ user_role: e.target.value })}
+          />
+        </Field>
         {auth.data?.account && (
           <div className="space-y-2">
             <Toggle
