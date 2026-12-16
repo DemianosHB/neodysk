@@ -145,7 +145,7 @@ The change applies to files opened after it is saved.
 
 ## Healed geometry
 
-Releases whose NZB segment sizes are wrong ("untrusted layout") are healed once per file: a provider quorum measures the posted geometry (parallel probe, no sequential provider sweep) and caches it per content hash — a plain video file by its own segment ids, a stored archive member by the ids covering its volumes, so members of the same volumes share the measurement (`play.geometry_cache_ttl_seconds`, default 3600, clamp 60–86400, env `INFINIDYSK__PLAY__GEOMETRY_CACHE_TTL_SECONDS`). Every later direct play of the same file starts with the first byte immediately; Watchtower pre-measures it in the background when it warms a verified release.
+Releases whose NZB segment sizes are wrong ("untrusted layout") are healed once per file: a provider quorum measures the posted geometry (parallel probe, no sequential provider sweep) and caches it per content hash — a plain video file by its own segment ids, a stored archive member by the ids covering its volumes, so members of the same volumes share the measurement (`play.geometry_cache_ttl_seconds`, default 3600, clamp 60–86400, env `INFINIDYSK__PLAY__GEOMETRY_CACHE_TTL_SECONDS`). Every later direct play of the same file starts with the first byte immediately; Watchtower pre-measures it in the background for every verified release in a wanted item's shortlist, not just the winner.
 
 ## Validators and resume
 
@@ -174,9 +174,11 @@ click's budget. Two features move it into the background, and both are **off by 
   `preflight readied candidate(s)` confirms the mode is active.
 - **Watchtower** (same page) goes further for content you watch regularly: it keeps a wanted
   list, resolves and verifies its releases in the background and pre-measures their geometry,
-  so the first byte of the first play needs no measurement either. It is the heavier option —
-  a background loop with grab caps — and suits a household that always plays the same new
-  episodes.
+  so the first byte of the first play needs no measurement either. Every release in the
+  item's shortlist is warmed this way — NZB cached, verification recorded, geometry
+  pre-measured — so a stall failover that swaps to a backup mid-stream starts pre-healed too,
+  not only the first play of the winner. It is the heavier option — a background loop with
+  grab caps — and suits a household that always plays the same new episodes.
 
 A release neither feature has warmed still plays; its click just pays the NZB download.
 

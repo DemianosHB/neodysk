@@ -2032,6 +2032,11 @@ impl Watchtower {
         let verify_timeout = Duration::from_secs(u64::from(wt.verify_timeout_seconds()));
 
         let mut shortlist: Vec<WtPointer> = Vec::new();
+        // NZB bytes and responder host per shortlist entry, so every shortlisted release
+        // can be pre-healed for direct play, not just the winner: a stall failover swaps
+        // to a backup mid-stream, and that swap should start with the NZB cached, the
+        // verification done and the geometry measured.
+        let mut shortlist_warm: Vec<(Arc<Vec<u8>>, Option<String>)> = Vec::new();
         let mut winner_bytes: Option<Vec<u8>> = None;
         let mut responder_host: Option<String> = None;
         let mut grabs = 0usize;
@@ -2096,6 +2101,7 @@ impl Watchtower {
                 winner_bytes = Some(bytes.as_ref().clone());
                 responder_host = outcome.responder_host.clone();
             }
+            shortlist_warm.push((Arc::clone(&bytes), outcome.responder_host.clone()));
             shortlist.push(ptr);
         }
 
@@ -2151,16 +2157,17 @@ impl Watchtower {
                 .update_wanted(&item)
                 .await
                 .map_err(|e| e.to_string())?;
-            if let Some(bytes) = &winner_bytes {
+            let verified_ttl = Duration::from_secs(u64::from(s.preflight.ttl_seconds()));
+            for (ptr, (bytes, host)) in shortlist.iter().zip(&shortlist_warm) {
                 self.spawn_geometry_measure(bytes, verify_timeout, ct);
+                self.ctx.preflight_set_verified(
+                    &ptr.nzb_url,
+                    Some(bytes.as_ref().clone()),
+                    VerdictDto::Available,
+                    host.clone(),
+                    verified_ttl,
+                );
             }
-            self.ctx.preflight_set_verified(
-                &shortlist[0].nzb_url,
-                winner_bytes,
-                VerdictDto::Available,
-                responder_host,
-                Duration::from_secs(u64::from(s.preflight.ttl_seconds())),
-            );
             info!(key = %item.key, title = %shortlist[0].title, size = shortlist[0].size, count = shortlist.len(), "watchtower: ready");
             self.ctx.notify(
                 NotifyKind::WatchtowerFound,
@@ -2376,6 +2383,7 @@ impl Watchtower {
                         outcome.responder_host,
                         Duration::from_secs(u64::from(s.preflight.ttl_seconds())),
                     );
+                    self.spawn_geometry_measure(&bytes, verify_timeout, ct);
                     info!(key = %item.key, title = %ptr.title, "watchtower: promoted backup");
                     return Ok(());
                 }
@@ -2533,30 +2541,50 @@ impl Watchtower {
         let Ok(Some(item)) = self.db.wanted_by_key(key).await else {
             return false;
         };
-        if item.state != STATE_READY || item.winner_nzb.is_none() {
+        if item.state != STATE_READY {
             return false;
         }
-        let Some(winner) = read_pointers(&item.shortlist).into_iter().next() else {
-            return false;
-        };
-        if winner.verdict != "available" {
-            return false;
+        let pointers = read_pointers(&item.shortlist);
+        let mut warmed = false;
+        for (i, ptr) in pointers.iter().enumerate() {
+            if ptr.verdict != "available" {
+                continue;
+            }
+            // Only the winner's NZB is stored on the item; the other pointers warm
+            // verdict-only, and never overwrite a cache entry that already carries bytes.
+            // A winner without stored bytes is skipped entirely: setting it verified with
+            // `None` would clobber a cache entry that still holds the NZB.
+            let bytes = if i == 0 {
+                if item.winner_nzb.is_none() {
+                    continue;
+                }
+                item.winner_nzb.clone()
+            } else if self.ctx.preflight_cache_get(&ptr.nzb_url).is_some() {
+                continue;
+            } else {
+                None
+            };
+            if i == 0
+                && let Some(winner_bytes) = &item.winner_nzb
+            {
+                let timeout = Duration::from_secs(u64::from(
+                    self.view().await.watchtower.verify_timeout_seconds(),
+                ));
+                self.spawn_geometry_measure(winner_bytes, timeout, &CancellationToken::new());
+            }
+            self.ctx.preflight_set_verified(
+                &ptr.nzb_url,
+                bytes,
+                VerdictDto::Available,
+                item.responder_host.clone(),
+                ttl,
+            );
+            warmed = true;
         }
-        if let Some(bytes) = &item.winner_nzb {
-            let timeout = Duration::from_secs(u64::from(
-                self.view().await.watchtower.verify_timeout_seconds(),
-            ));
-            self.spawn_geometry_measure(bytes, timeout, &CancellationToken::new());
+        if warmed {
+            debug!(key, "watchtower: warmed cache");
         }
-        self.ctx.preflight_set_verified(
-            &winner.nzb_url,
-            item.winner_nzb,
-            VerdictDto::Available,
-            item.responder_host,
-            ttl,
-        );
-        debug!(key, title = %winner.title, "watchtower: warmed cache");
-        true
+        warmed
     }
 }
 
