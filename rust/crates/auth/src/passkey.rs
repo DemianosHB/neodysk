@@ -457,6 +457,14 @@ pub async fn login_finish(
             auth.login_ok(ip);
             auth.code_accepted(&account.username);
             tracing::info!(user = %account.username, "signed in with a passkey");
+            auth.signed_in(
+                &headers,
+                &extensions,
+                &account.username,
+                account.role,
+                "passkey",
+            )
+            .await;
             Ok((
                 StatusCode::NO_CONTENT,
                 auth.issue(&headers, &extensions, &account).await,

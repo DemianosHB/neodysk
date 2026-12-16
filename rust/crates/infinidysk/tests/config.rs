@@ -782,6 +782,13 @@ fn validation_rejects_unknown_catalog_entries_and_bad_arr_urls() {
         );
     }
 
+    // The new-device alert takes a pause of at most a day (#830).
+    let mut alert = Settings::default();
+    for (seconds, ok) in [(0, true), (300, true), (86_400, true), (86_401, false)] {
+        alert.auth.login_alert.min_interval_seconds = seconds;
+        assert_eq!(alert.validate().is_ok(), ok, "{seconds}");
+    }
+
     let mut local = Settings::default();
     local.auth.local_networks = vec![" 192.168.1.0/24 ".into(), String::new(), "::1".into()];
     assert!(local.validate().is_ok());

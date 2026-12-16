@@ -1604,6 +1604,7 @@
       "import_failed": "Import failed",
       "ip_blocked": "Address blocked after failed sign-ins",
       "ip_unblocked": "Address unblocked",
+      "login_new_device": "Sign-in from a new device",
       "media_scan_failed": "Media server scan failed",
       "par2_failed": "PAR2 repair failed",
       "par2_succeeded": "PAR2 repair succeeded",
@@ -2623,6 +2624,9 @@
         "local_login": {
           "off": "Password sign-in is turned off, but no SSO is set up, so it stays on anyway. Turn it on, or set up SSO first."
         },
+        "login_alert": {
+          "off": "The alert for sign-ins from a new device or address is off, so a stolen password is only noticed when its owner looks. Turn it on."
+        },
         "nntp_plaintext": {
           "on": "The NNTP listener lets clients sign in without encryption, so their token crosses the network in clear text. Turn this off and use STARTTLS or the encrypted port."
         },
@@ -2742,6 +2746,17 @@
         "item": "Local network {{index, number}}",
         "label": "Local networks",
         "remove": "Remove local network {{index, number}}"
+      },
+      "login_alert": {
+        "admins_only": "Watch the admin account only",
+        "admins_only_hint": "Turn this off to watch the other accounts too.",
+        "enabled": "Alert on a sign-in from a new device",
+        "enabled_hint": "Sends a notification when an account signs in from an address or browser it has not used before. Needs a notification channel under Notifications; subscribe it to the “Sign-in from a new device” event. Failed sign-ins never trigger it.",
+        "known_ip_only": "Only alert for a new address",
+        "known_ip_only_hint": "Stay silent when a known address signs in with a new browser.",
+        "min_interval_hint": "At most one alert per account in this time, so a scanner with a valid password cannot flood your channels. 0 sends every alert.",
+        "min_interval_seconds": "Pause between alerts (seconds)",
+        "panel": "Sign-in alerts"
       },
       "mode": {
         "disabled": "Never",

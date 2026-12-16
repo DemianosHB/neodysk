@@ -822,6 +822,16 @@ pub async fn serve(
             .await
             .context("loading the admin account")?,
     );
+    auth.set_login_events({
+        let notifier = Arc::clone(&notifier);
+        Arc::new(move |message| {
+            notifier.emit(
+                crate::notifications::EventKind::LoginNewDevice,
+                message,
+                None,
+            );
+        })
+    });
     let search_service = Arc::new(crate::search::service_from_settings(&settings));
     // #63: persist the search hit tracker and the play-token cache; hydrate both from the
     // database so hit counters and play URLs survive a restart.

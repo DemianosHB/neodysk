@@ -1995,6 +1995,37 @@ pub struct Auth {
     pub oidc: Oidc,
     /// The persistent block list behind the sign-in throttle (#828).
     pub ip_block: IpBlock,
+    /// The alert for a sign-in from a new address or browser (#830).
+    pub login_alert: LoginAlert,
+}
+
+/// Tells the admin when an account signs in from an address or browser it has not used
+/// before. The alert is a `login.new_device` notification event; failed sign-ins never
+/// raise it (the address block list covers those).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct LoginAlert {
+    /// Turns the alert off; devices are then not remembered either.
+    pub enabled: bool,
+    /// Alert only for an address the account has not used before, not for a new browser
+    /// on a known address.
+    pub known_ip_only: bool,
+    /// Watch the admin account only; off also watches the other accounts.
+    pub admins_only: bool,
+    /// At most one alert per account in this many seconds (0..=86400; `0` is no limit), so
+    /// a scanner with a valid password cannot flood the channels.
+    pub min_interval_seconds: u32,
+}
+
+impl Default for LoginAlert {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            known_ip_only: false,
+            admins_only: true,
+            min_interval_seconds: 300,
+        }
+    }
 }
 
 /// Addresses that keep failing to sign in are blocked for a while, across restarts. The
@@ -2034,6 +2065,7 @@ impl Default for Auth {
             local_login: true,
             oidc: Oidc::default(),
             ip_block: IpBlock::default(),
+            login_alert: LoginAlert::default(),
         }
     }
 }
@@ -3332,6 +3364,12 @@ impl Settings {
             return Err(invalid(
                 "auth.ip_block.duration_minutes",
                 "Must be at most 5256000 (ten years); 0 blocks until an admin lifts it".to_owned(),
+            ));
+        }
+        if self.auth.login_alert.min_interval_seconds > 86_400 {
+            return Err(invalid(
+                "auth.login_alert.min_interval_seconds",
+                "Must be at most 86400 (one day); 0 sends every alert".to_owned(),
             ));
         }
         self.auth.local_networks.retain(|n| !n.trim().is_empty());

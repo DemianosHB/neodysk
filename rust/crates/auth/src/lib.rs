@@ -31,7 +31,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use infinidysk_core::secret::same;
 use infinidysk_core::throttle::LoginThrottle;
-use infinidysk_db::{Db, IpBlockPolicy, IpBlocker};
+use infinidysk_db::{Db, DeviceSeen, IpBlockPolicy, IpBlocker, ua_hash};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
@@ -149,6 +149,17 @@ pub struct ApiError {
     pub path: Option<String>,
 }
 
+/// Receives the text of an alert for a sign-in from a new device (#830); the binary turns
+/// it into a `login.new_device` notification.
+pub type LoginAlertHook = Arc<dyn Fn(String) + Send + Sync>;
+
+/// Devices remembered per account; the least recently used go first.
+const KNOWN_DEVICES: usize = 10;
+/// Accounts whose last alert is remembered, so the map cannot grow without bound.
+const ALERTED_ACCOUNTS: usize = 1024;
+/// How much of a `User-Agent` an alert shows.
+const ALERT_UA_CHARS: usize = 120;
+
 pub struct Auth {
     db: Db,
     config: Arc<RwLock<ConfigStore>>,
@@ -164,6 +175,10 @@ pub struct Auth {
     /// Failed second-factor codes per account, so a guesser who knows the password and
     /// switches address still runs into a lockout.
     codes: Mutex<CodeThrottle>,
+    /// When each account last raised a new-device alert (#830).
+    alerted: Mutex<HashMap<String, Instant>>,
+    /// Receives the text of a new-device alert; set by the binary.
+    login_events: Mutex<Option<LoginAlertHook>>,
     /// Passkey challenges waiting for the browser's answer.
     ceremonies: passkey::Ceremonies,
     pub sso: crate::oidc::Sso,
@@ -221,6 +236,8 @@ impl Auth {
             throttle: Mutex::new(LoginThrottle::default()),
             blocker,
             codes: Mutex::new(CodeThrottle::default()),
+            alerted: Mutex::new(HashMap::new()),
+            login_events: Mutex::new(None),
             ceremonies: passkey::Ceremonies::default(),
             sso: crate::oidc::Sso::new()?,
         };
@@ -541,6 +558,118 @@ impl Auth {
                 })
                 .is_some_and(|ip| local(ip, pinned.as_deref())),
         }
+    }
+
+    /// Receives the text of every new-device alert.
+    pub fn set_login_events(&self, hook: LoginAlertHook) {
+        *self
+            .login_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+    }
+
+    /// Records the device of a successful sign-in of `username` and, when it is new,
+    /// raises the alert. Never fails a sign-in: a database error is only logged. A failed
+    /// sign-in never gets here (the address block list covers those). `method` says how
+    /// the account proved itself, for the alert text.
+    async fn signed_in(
+        &self,
+        headers: &HeaderMap,
+        extensions: &Extensions,
+        username: &str,
+        role: Role,
+        method: &str,
+    ) {
+        let settings = self.settings().await;
+        let rule = &settings.auth.login_alert;
+        if !rule.enabled || (rule.admins_only && role != Role::Admin) {
+            return;
+        }
+        let ip = client_ip(headers, extensions, &settings);
+        let agent = user_agent(headers);
+        let seen = match self
+            .db
+            .note_login_device(
+                username,
+                ip,
+                &ua_hash(agent),
+                infinidysk_db::ip_blocks::now_ms(),
+                KNOWN_DEVICES,
+            )
+            .await
+        {
+            Ok(seen) => seen,
+            Err(error) => {
+                tracing::warn!(reason = %error, "could not record a sign-in device");
+                return;
+            }
+        };
+        let what = match seen {
+            DeviceSeen::Known => return,
+            DeviceSeen::NewBrowser if rule.known_ip_only => return,
+            DeviceSeen::NewBrowser => "browser",
+            DeviceSeen::NewAddress => "address",
+        };
+        if !self.alert_due(
+            username,
+            Duration::from_secs(u64::from(rule.min_interval_seconds)),
+        ) {
+            tracing::debug!(user = %username, "new-device alert held back");
+            return;
+        }
+        tracing::info!(user = %username, %ip, what, "sign-in from a new device");
+        let hook = self
+            .login_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(alert_text(username, what, method, ip, agent));
+        }
+    }
+
+    /// Records the device of the account that was just created, without an alert: the
+    /// admin who sets the instance up is not a stranger.
+    async fn learn_device(&self, headers: &HeaderMap, extensions: &Extensions, username: &str) {
+        let settings = self.settings().await;
+        if !settings.auth.login_alert.enabled {
+            return;
+        }
+        let ip = client_ip(headers, extensions, &settings);
+        if let Err(error) = self
+            .db
+            .note_login_device(
+                username,
+                ip,
+                &ua_hash(user_agent(headers)),
+                infinidysk_db::ip_blocks::now_ms(),
+                KNOWN_DEVICES,
+            )
+            .await
+        {
+            tracing::warn!(reason = %error, "could not record a sign-in device");
+        }
+    }
+
+    /// Whether `username` may raise an alert now, i.e. `window` has passed since its last one;
+    /// records the moment when it may.
+    fn alert_due(&self, username: &str, window: Duration) -> bool {
+        if window.is_zero() {
+            return true;
+        }
+        let now = Instant::now();
+        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
+        if alerted
+            .get(username)
+            .is_some_and(|last| now.saturating_duration_since(*last) < window)
+        {
+            return false;
+        }
+        if alerted.len() >= ALERTED_ACCOUNTS {
+            alerted.retain(|_, last| now.saturating_duration_since(*last) < window);
+        }
+        alerted.insert(username.to_owned(), now);
+        true
     }
 
     async fn issue(
@@ -967,6 +1096,8 @@ pub async fn setup(
     *current = Some(admin.clone());
     drop(current);
     tracing::info!("admin account created");
+    auth.learn_device(&headers, &extensions, &admin.username)
+        .await;
     Ok((
         StatusCode::NO_CONTENT,
         auth.issue(&headers, &extensions, &admin).await,
@@ -1047,6 +1178,14 @@ pub async fn login(
         );
         return Err(Fail::SecondFactor(pending));
     }
+    auth.signed_in(
+        &headers,
+        &extensions,
+        &account.username,
+        account.role,
+        "password",
+    )
+    .await;
     Ok((
         StatusCode::NO_CONTENT,
         auth.issue(&headers, &extensions, &account).await,
@@ -1262,6 +1401,9 @@ pub async fn delete_user(
         return Err(Fail::NotFound("no such account"));
     }
     auth.reload_users().await?;
+    if let Err(error) = auth.db.forget_login_devices(&username).await {
+        tracing::warn!(reason = %error, "could not forget a deleted account's devices");
+    }
     tracing::info!(user = %username, "account deleted; its sessions end with the hash");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1553,6 +1695,14 @@ pub async fn login_totp(
         .success(ip);
     auth.blocker.success(ip);
     auth.code_accepted(&account.username);
+    auth.signed_in(
+        &headers,
+        &extensions,
+        &account.username,
+        account.role,
+        "password and code",
+    )
+    .await;
     Ok((
         StatusCode::NO_CONTENT,
         auth.issue(&headers, &extensions, &account).await,
@@ -1964,6 +2114,36 @@ pub fn cookie_header(
     format!(
         "{name}={value}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite={same_site}{secure}"
     )
+}
+
+/// The `User-Agent` of a request; empty when it sends none or sends bytes that are not text.
+fn user_agent(headers: &HeaderMap) -> &str {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+}
+
+/// The text of a new-device alert: who, from where and with what, never a credential. The
+/// `User-Agent` is client-supplied, so control characters are dropped and it is cut short.
+fn alert_text(username: &str, what: &str, method: &str, ip: IpAddr, agent: &str) -> String {
+    let shown: String = agent
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(ALERT_UA_CHARS)
+        .collect();
+    let cut = if agent.chars().filter(|c| !c.is_control()).count() > ALERT_UA_CHARS {
+        "…"
+    } else {
+        ""
+    };
+    let browser = if shown.is_empty() {
+        "no User-Agent".to_owned()
+    } else {
+        format!("{shown}{cut}")
+    };
+    let user: String = username.chars().filter(|c| !c.is_control()).collect();
+    format!("{user} signed in from a new {what} ({method}): {ip}, {browser}.")
 }
 
 /// The configured reverse proxies, parsed.

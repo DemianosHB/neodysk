@@ -1515,6 +1515,7 @@
       "import_failed": "Import fehlgeschlagen",
       "ip_blocked": "Adresse nach Fehlversuchen gesperrt",
       "ip_unblocked": "Adresse entsperrt",
+      "login_new_device": "Anmeldung von einem neuen Gerät",
       "media_scan_failed": "Scan des Medienservers fehlgeschlagen",
       "par2_failed": "PAR2-Reparatur fehlgeschlagen",
       "par2_succeeded": "PAR2-Reparatur erfolgreich",
@@ -2604,6 +2605,9 @@
         "local_login": {
           "off": "Die Anmeldung mit Passwort ist ausgeschaltet, aber es ist kein SSO eingerichtet, sie bleibt also trotzdem an. Schalte sie ein oder richte zuerst SSO ein."
         },
+        "login_alert": {
+          "off": "Der Alarm für Anmeldungen von einem neuen Gerät oder einer neuen Adresse ist aus, ein gestohlenes Passwort fällt daher erst auf, wenn sein Besitzer nachsieht. Schalte ihn ein."
+        },
         "nntp_plaintext": {
           "on": "Der NNTP-Listener erlaubt die Anmeldung ohne Verschlüsselung, dadurch läuft das Token im Klartext über das Netzwerk. Schalte das aus und nutze STARTTLS oder den verschlüsselten Port."
         },
@@ -2729,6 +2733,17 @@
         "item": "Lokales Netzwerk {{index, number}}",
         "label": "Lokale Netzwerke",
         "remove": "Lokales Netzwerk {{index, number}} entfernen"
+      },
+      "login_alert": {
+        "admins_only": "Nur das Admin-Konto überwachen",
+        "admins_only_hint": "Schalte das aus, um auch die anderen Konten zu überwachen.",
+        "enabled": "Bei Anmeldung von einem neuen Gerät alarmieren",
+        "enabled_hint": "Sendet eine Benachrichtigung, wenn sich ein Konto von einer Adresse oder einem Browser anmeldet, den es noch nicht benutzt hat. Braucht einen Benachrichtigungskanal unter Benachrichtigungen; abonniere dort das Ereignis „Anmeldung von einem neuen Gerät“. Fehlgeschlagene Anmeldungen lösen ihn nie aus.",
+        "known_ip_only": "Nur bei neuer Adresse alarmieren",
+        "known_ip_only_hint": "Bleibt still, wenn eine bekannte Adresse sich mit einem neuen Browser anmeldet.",
+        "min_interval_hint": "Höchstens ein Alarm pro Konto in dieser Zeit, damit ein Scanner mit gültigem Passwort deine Kanäle nicht überflutet. 0 sendet jeden Alarm.",
+        "min_interval_seconds": "Pause zwischen Alarmen (Sekunden)",
+        "panel": "Anmelde-Alarme"
       },
       "mode": {
         "disabled": "Nie",

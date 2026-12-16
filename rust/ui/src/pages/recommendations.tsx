@@ -40,6 +40,7 @@ const rules: Record<string, MessageKey> = {
   "security.auth_mode.open": "recommendations.rules.security.auth_mode.open",
   "security.headers.off": "recommendations.rules.security.headers.off",
   "security.ip_block.off": "recommendations.rules.security.ip_block.off",
+  "security.login_alert.off": "recommendations.rules.security.login_alert.off",
   "security.local_login.off": "recommendations.rules.security.local_login.off",
   "security.oidc_user_role.same": "recommendations.rules.security.oidc_user_role.same",
   "security.nntp_plaintext.on": "recommendations.rules.security.nntp_plaintext.on",

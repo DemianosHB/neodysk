@@ -125,6 +125,63 @@ export function AccessSettings() {
         )}
         {auth.data?.role === "admin" && <IpBlocks />}
       </SettingsPanel>
+      <SettingsPanel title={t("settings.access.login_alert.panel")}>
+        <Toggle
+          id="login-alert-enabled"
+          label={label(t("settings.access.login_alert.enabled"), "auth.login_alert.enabled")}
+          hint={t("settings.access.login_alert.enabled_hint")}
+          disabled={locked("auth.login_alert.enabled")}
+          checked={draft.auth.login_alert.enabled}
+          onChange={(enabled) => patch("auth", { login_alert: { ...draft.auth.login_alert, enabled } })}
+        />
+        {draft.auth.login_alert.enabled && (
+          <>
+            <Toggle
+              id="login-alert-known-ip-only"
+              label={label(t("settings.access.login_alert.known_ip_only"), "auth.login_alert.known_ip_only")}
+              hint={t("settings.access.login_alert.known_ip_only_hint")}
+              disabled={locked("auth.login_alert.known_ip_only")}
+              checked={draft.auth.login_alert.known_ip_only}
+              onChange={(known_ip_only) =>
+                patch("auth", { login_alert: { ...draft.auth.login_alert, known_ip_only } })
+              }
+            />
+            <Toggle
+              id="login-alert-admins-only"
+              label={label(t("settings.access.login_alert.admins_only"), "auth.login_alert.admins_only")}
+              hint={t("settings.access.login_alert.admins_only_hint")}
+              disabled={locked("auth.login_alert.admins_only")}
+              checked={draft.auth.login_alert.admins_only}
+              onChange={(admins_only) =>
+                patch("auth", { login_alert: { ...draft.auth.login_alert, admins_only } })
+              }
+            />
+            <Field
+              id="login-alert-interval"
+              layout="row"
+              label={label(t("settings.access.login_alert.min_interval_seconds"), "auth.login_alert.min_interval_seconds")}
+              hint={t("settings.access.login_alert.min_interval_hint")}
+              error={fieldError("auth.login_alert.min_interval_seconds")}
+            >
+              <Input
+                id="login-alert-interval"
+                type="number"
+                className="w-28"
+                min={0}
+                max={86400}
+                required
+                disabled={locked("auth.login_alert.min_interval_seconds")}
+                value={draft.auth.login_alert.min_interval_seconds}
+                onChange={(e) =>
+                  patch("auth", {
+                    login_alert: { ...draft.auth.login_alert, min_interval_seconds: Number(e.target.value) },
+                  })
+                }
+              />
+            </Field>
+          </>
+        )}
+      </SettingsPanel>
       <SettingsPanel title={t("settings.access.sso.panel")}>
         <Field
           id="oidc-display-name"
