@@ -65,10 +65,18 @@ impl Mdblist<'_> {
             let value: Value = serde_json::from_slice(&reply.body).map_err(|_| {
                 SourceError::Failed("MDBList answered with something unexpected".to_owned())
             })?;
-            let before = out.len();
+            let raw = match &value {
+                Value::Array(all) => all.len(),
+                Value::Object(map) => ["movies", "shows"]
+                    .iter()
+                    .filter_map(|field| map.get(*field).and_then(Value::as_array))
+                    .map(Vec::len)
+                    .sum(),
+                _ => 0,
+            };
             out.extend(items(&value));
-            // A short or empty page is the last one.
-            if out.len() - before < PAGE as usize {
+            // A short or empty page is the last one; rows we drop still count as rows.
+            if raw < PAGE as usize {
                 break;
             }
         }

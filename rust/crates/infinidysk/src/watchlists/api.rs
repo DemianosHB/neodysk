@@ -97,10 +97,10 @@ impl Watchlists {
     pub async fn views(&self, sources: &[WatchlistSource]) -> Result<Vec<WatchlistView>, Fail> {
         let mut out = Vec::new();
         for source in sources {
-            let rows = self.db.watchlist_items(&source.id).await?;
+            let rows = self.db.watchlist_counts(&source.id).await?;
             let mut counts = WatchlistCounts::default();
-            for row in &rows {
-                let slot = match row.state.as_str() {
+            for (state, count) in rows {
+                let slot = match state.as_str() {
                     "pending" => &mut counts.pending,
                     "ready" => &mut counts.ready,
                     "queued" => &mut counts.queued,
@@ -109,7 +109,7 @@ impl Watchlists {
                     "error" => &mut counts.error,
                     _ => &mut counts.skipped,
                 };
-                *slot += 1;
+                *slot += count;
             }
             let connected = match source.kind {
                 WatchlistKind::Mdblist => true,

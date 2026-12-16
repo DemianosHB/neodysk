@@ -477,7 +477,18 @@ impl Handler for AdminHandler {
                 .await
                 {
                     Ok(_) => Handled::Queued,
-                    Err(_) => Handled::Failed("Queueing the best release failed".to_owned()),
+                    Err(fail) => {
+                        use crate::admin::Fail;
+                        let reason = match fail {
+                            Fail::Bad(m)
+                            | Fail::Conflict(m)
+                            | Fail::Unavailable(m)
+                            | Fail::Failed(m) => m,
+                            _ => "an internal error".to_owned(),
+                        };
+                        tracing::warn!(source = %source.name, %reason, "watchlist could not queue a release");
+                        Handled::Failed(format!("Queueing the best release failed: {reason}"))
+                    }
                 };
             }
             Handled::NotFound

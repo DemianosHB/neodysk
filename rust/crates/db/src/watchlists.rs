@@ -94,6 +94,15 @@ impl Db {
             .await?))
     }
 
+    /// How many items of one source are in each state.
+    pub async fn watchlist_counts(&self, source_id: &str) -> Result<Vec<(String, i64)>, Error> {
+        let sql = "SELECT state, COUNT(*) FROM watchlist_items WHERE source_id = $1 GROUP BY state";
+        Ok(on!(self, pool => sqlx::query_as(sql)
+            .bind(source_id)
+            .fetch_all(pool)
+            .await?))
+    }
+
     /// Puts a `gave_up` or `error` item back to `pending`, so the next run tries it again.
     pub async fn watchlist_retry(&self, source_id: &str, item_key: &str) -> Result<bool, Error> {
         let sql = "UPDATE watchlist_items SET state = 'pending', attempts = 0, detail = '' \
