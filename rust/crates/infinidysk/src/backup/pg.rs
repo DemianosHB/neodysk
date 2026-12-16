@@ -612,7 +612,15 @@ pub(crate) async fn apply_pending(boot: &Boot) -> Result<Option<PgPending>, Unre
     let path = intent_path(boot);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // No restore is pending, so a decrypted dump left behind (a crash between staging
+            // and the restart, or a failed clean-up) is plaintext with no use; it holds logins.
+            let staged = staged_dump(boot);
+            if let Err(e) = files::remove(&staged) {
+                warn!(reason = %e, "could not remove a leftover decrypted dump");
+            }
+            return Ok(None);
+        }
         Err(e) => {
             return Err(Unresolved(format!(
                 "Could not read the PostgreSQL restore request {}: {e}",
@@ -1298,6 +1306,41 @@ mod tests {
             Err(Unresolved(message)) => assert!(message.contains("SQLite"), "{message}"),
             other => panic!("expected unresolved, got ok={}", other.is_ok()),
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_decrypted_dump_without_a_pending_restore_is_removed_at_start() {
+        let dir =
+            std::env::temp_dir().join(format!("infinidysk-pg-stale-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(STAGED_DUMP), b"select 1;").unwrap();
+        let boot = Boot {
+            listen: "127.0.0.1:3000".parse().unwrap(),
+            database_url: format!("sqlite:{}", dir.join("live.sqlite").display()),
+            database_source: crate::database::Source::Env,
+            uid: 0,
+            gid: 0,
+            trace_minutes: 0,
+            metrics_path: dir.join("metrics.sqlite"),
+            log_dir: dir.join("logs"),
+            home: dir.clone(),
+            config_dir: dir.clone(),
+            ffprobe: "ffprobe".to_owned(),
+            api_docs: false,
+            arr_timing: crate::arr::Timing::default(),
+        };
+        let result = futures_executor_block_on(apply_pending(&boot));
+        assert!(matches!(result, Ok(None)));
+        assert!(
+            !dir.join(STAGED_DUMP).exists(),
+            "the plaintext dump is gone"
+        );
+        // A second start with nothing left over is fine too.
+        assert!(matches!(
+            futures_executor_block_on(apply_pending(&boot)),
+            Ok(None)
+        ));
         fs::remove_dir_all(dir).unwrap();
     }
 
