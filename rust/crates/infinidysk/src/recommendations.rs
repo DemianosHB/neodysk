@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::config::{AuthMode, Provider, Settings};
+use crate::config::{AuthMode, Provider, SecurityHeaders, Settings};
 use crate::metrics::MemoryBudgetWarning;
 
 /// How strongly a recommendation asks for attention.
@@ -520,6 +520,20 @@ fn security(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>)
                 .apply(
                     Action::Enable,
                     Map::from_iter([("auth".to_owned(), json!({ "local_login": true }))]),
+                ),
+        );
+    }
+    if settings.network.security_headers == SecurityHeaders::Off {
+        // No headers from the server; fine behind a hardened proxy, unsafe without one (#829).
+        out.push(
+            Recommendation::new("security.headers.off", Severity::Info, Area::Security)
+                .section("network")
+                .apply(
+                    Action::Enable,
+                    Map::from_iter([(
+                        "network".to_owned(),
+                        json!({ "security_headers": "baseline" }),
+                    )]),
                 ),
         );
     }
@@ -1408,6 +1422,27 @@ mod tests {
             &analyze(&s, &Probes::default()),
             "security.nntp_plaintext.on"
         ));
+    }
+
+    #[test]
+    fn security_headers_off_is_a_tip_that_turns_the_baseline_on() {
+        let mut s = complete();
+        assert!(
+            !analyze(&s, &Probes::default())
+                .iter()
+                .any(|r| r.id == "security.headers.off")
+        );
+        s.network.security_headers = SecurityHeaders::Off;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "security.headers.off");
+        assert_eq!(rec.severity, Severity::Info);
+        assert_eq!(
+            rec.changes,
+            Map::from_iter([(
+                "network".to_owned(),
+                json!({ "security_headers": "baseline" })
+            )])
+        );
     }
 
     #[test]

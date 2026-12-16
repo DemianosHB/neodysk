@@ -2595,6 +2595,9 @@
           "local": "Die Anmeldung entfällt für Adressen, zu denen das Docker-Bridge-Netzwerk gehört, ein kompromittierter Container dort steuert also diesen Server. Verlange eine Anmeldung oder begrenze die lokalen Netzwerke auf dein eigenes Netzwerk.",
           "open": "Die Anmeldung ist aus, daher steuert jeder, der diesen Server erreicht, ihn. Verlange eine Anmeldung."
         },
+        "headers": {
+          "off": "Der Server sendet keine Sicherheits-Header, und der Reverse-Proxy davor vielleicht auch nicht. Schalte sie ein oder setze sie am Proxy."
+        },
         "ip_block": {
           "off": "Die Adress-Sperrliste ist aus, deshalb wird eine Adresse, die ständig Passwörter errät, nie gesperrt, sondern nur gebremst. Schalte sie ein."
         },
@@ -3223,6 +3226,16 @@
       "public_url_about": "Info zu öffentlicher URL",
       "public_url_hint": "Die Adresse, über die Arrs und Browser neodysk erreichen, etwa die HTTPS-Adresse deines Reverse-Proxys. STRM-Dateien brauchen sie.",
       "public_url_tip": "Wird für Arr-Webhooks und in STRM-Wiedergabelinks verwendet. Wenn leer, nutzen Webhooks die Adresse, die jedes Arr bereits für seinen SABnzbd-Client verwendet.",
+      "security_headers": {
+        "baseline": "Standard",
+        "baseline_description": "Kein Sniffing, kein Einbetten, ein strenger Referrer und HSTS bei HTTPS-Verbindungen.",
+        "hint": "HTTP-Header, die der Server jeder Antwort hinzufügt, für Setups ohne gehärteten Reverse-Proxy. Ein Header, den dein Proxy oder eine Seite schon setzt, bleibt erhalten. Gilt sofort.",
+        "label": "Sicherheits-Header",
+        "off": "Aus",
+        "off_description": "Keine hinzufügen. Dein Reverse-Proxy setzt sie.",
+        "strict": "Streng",
+        "strict_description": "Standard, dazu Same-Origin-Ressourcenfreigabe und HSTS-Preload."
+      },
       "url_base": "URL-Basis",
       "url_base_about": "Info zur URL-Basis",
       "url_base_hint": "Nur für einen Reverse-Proxy, der neodysk in einem Unterordner bereitstellt, etwa /neodysk/. Beginnt und endet mit einem Schrägstrich; / bedient die Wurzel. Eine Änderung gilt nach einem Neustart.",

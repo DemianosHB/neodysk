@@ -2614,6 +2614,9 @@
         "backup_remote": {
           "unencrypted": "Backups are copied off-site, but no backup passphrase is set. A backup holds provider logins and API keys, so a readable copy leaves this machine. Set a passphrase under Settings → System → Maintenance → Backups."
         },
+        "headers": {
+          "off": "The server sends no security headers, and the reverse proxy in front of it may not either. Turn them on, or set them at the proxy."
+        },
         "ip_block": {
           "off": "The address block list is off, so an address that keeps guessing passwords is never banned, only slowed down. Turn it on."
         },
@@ -3227,6 +3230,16 @@
       "public_url_about": "About public URL",
       "public_url_hint": "The address Arrs and browsers use to reach neodysk, such as your HTTPS reverse-proxy address. STRM files need it set.",
       "public_url_tip": "Used for Arr webhooks and in STRM playback links. When empty, webhooks use the address each Arr already uses for its SABnzbd client.",
+      "security_headers": {
+        "baseline": "Baseline",
+        "baseline_description": "No sniffing, no framing, a strict referrer, and HSTS on HTTPS connections.",
+        "hint": "HTTP headers the server adds to every response, for setups without a hardened reverse proxy. A header your proxy or a page already sets is kept. Applies at once.",
+        "label": "Security headers",
+        "off": "Off",
+        "off_description": "Add none. Your reverse proxy sets them.",
+        "strict": "Strict",
+        "strict_description": "Baseline, plus same-origin resource sharing and HSTS preload."
+      },
       "socks5": "Outbound SOCKS5 proxy",
       "socks5_about": "About outbound SOCKS5 proxy",
       "socks5_bypass": "Proxy bypass",

@@ -48,6 +48,7 @@ mod release_notes;
 pub mod repair;
 pub mod sab_forward;
 pub mod search;
+mod security_headers;
 pub mod tls;
 mod ui;
 pub mod update;

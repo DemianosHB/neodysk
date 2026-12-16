@@ -4497,3 +4497,94 @@ async fn unrelated_slow_http_request_past_drain_still_keeps_unread_window() {
     );
     db.close().await;
 }
+
+#[tokio::test]
+async fn every_answer_carries_the_baseline_security_headers() {
+    let (addr, cancel, server, _) = start().await;
+    let get = |path: &str, extra: &str| {
+        format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}\r\n")
+    };
+    let admin = "X-Api-Key: adminkey\r\n";
+    let baseline = [
+        "\r\nx-content-type-options: nosniff",
+        "\r\nreferrer-policy: ",
+        "\r\ncross-origin-opener-policy: same-origin",
+        "\r\npermissions-policy: camera=()",
+    ];
+    // The page, an API answer, a refused play route and the SAB API.
+    for (path, extra) in [
+        ("/", ""),
+        ("/api/v1/status", admin),
+        ("/api/v1/status", ""),
+        ("/adapters/addon/none/play/none.mkv", ""),
+        ("/api?mode=version&apikey=sabkey", ""),
+    ] {
+        let (head, _) = exchange(addr, &get(path, extra)).await;
+        for want in baseline {
+            assert!(head.contains(want), "{path}: {want}\n{head}");
+        }
+    }
+    // Pages and JSON answers also carry a policy and refuse framing.
+    let (head, _) = exchange(addr, &get("/api/v1/status", admin)).await;
+    assert!(head.contains("\r\ncontent-security-policy: "), "{head}");
+    assert!(head.contains("\r\nx-frame-options: deny"), "{head}");
+    let (page, _) = exchange(addr, &get("/", "")).await;
+    if page.contains("content-type: text/html") {
+        assert!(page.contains("\r\ncontent-security-policy: "), "{page}");
+        assert!(page.contains("\r\nx-frame-options: deny"), "{page}");
+    }
+    // The SAB API answers Arr apps, not pages: no document policy.
+    let (head, _) = exchange(addr, &get("/api?mode=version&apikey=sabkey", "")).await;
+    assert!(!head.contains("content-security-policy"), "{head}");
+    assert!(!head.contains("x-frame-options"), "{head}");
+
+    // HSTS only when the request came in over TLS: a trusted proxy says so.
+    let (plain, _) = exchange(addr, &get("/api/v1/status", admin)).await;
+    assert!(!plain.contains("strict-transport-security"), "{plain}");
+    let forwarded = format!("{admin}X-Forwarded-Proto: https\r\n");
+    let (tls, _) = exchange(addr, &get("/api/v1/status", &forwarded)).await;
+    assert!(
+        tls.contains("\r\nstrict-transport-security: max-age=31536000; includesubdomains\r\n"),
+        "{tls}"
+    );
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn the_security_headers_can_be_switched_off_and_made_strict() {
+    let get = "GET /api/v1/status HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-Api-Key: adminkey\r\nX-Forwarded-Proto: https\r\n\r\n";
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [("INFINIDYSK__NETWORK__SECURITY_HEADERS", "off".to_owned())],
+    )
+    .await;
+    let (head, _) = exchange(addr, get).await;
+    for name in [
+        "x-content-type-options",
+        "strict-transport-security",
+        "permissions-policy",
+        "content-security-policy",
+    ] {
+        assert!(!head.contains(name), "{name}\n{head}");
+    }
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [("INFINIDYSK__NETWORK__SECURITY_HEADERS", "strict".to_owned())],
+    )
+    .await;
+    let (head, _) = exchange(addr, get).await;
+    assert!(
+        head.contains("max-age=31536000; includesubdomains; preload"),
+        "{head}"
+    );
+    assert!(
+        head.contains("\r\ncross-origin-resource-policy: same-origin"),
+        "{head}"
+    );
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
