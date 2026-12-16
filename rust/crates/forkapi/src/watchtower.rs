@@ -2030,6 +2030,8 @@ impl Watchtower {
         let grab_cap = wt.grab_cap_per_resolve() as usize;
         let sample = wt.verify_sample_count();
         let verify_timeout = Duration::from_secs(u64::from(wt.verify_timeout_seconds()));
+        let play_mark_ttl =
+            Duration::from_secs(u64::from(s.play.stall_negative_marking_ttl_minutes()) * 60);
 
         let mut shortlist: Vec<WtPointer> = Vec::new();
         // NZB bytes and responder host per shortlist entry, so every shortlisted release
@@ -2043,18 +2045,29 @@ impl Watchtower {
         let mut known_dead = 0usize;
         let mut verified_dead = 0usize;
         let mut timed_out = 0usize;
+        let mut play_marked = 0usize;
 
         for c in &filtered {
             if shortlist.len() >= depth || grabs >= grab_cap || ct.is_cancelled() {
                 break;
             }
             let fp = preferred::warden_fingerprint(c.size, c.poster.as_deref(), c.usenet_date);
+            // Play-path marks are advisory, but a release the player keeps stalling on or
+            // abandoning after its head is not worth a grab either (#382, #646).
             if self.ctx.preflight_is_failed(
                 &c.nzb_url,
                 Duration::from_secs(u64::from(s.play.candidate_negative_cache_ttl_minutes()) * 60),
             ) || self.warden.is_dead_anywhere(fp.as_deref()).await
             {
                 known_dead += 1;
+                continue;
+            }
+            if (s.play.stall_negative_marking_enabled
+                && self.ctx.preflight_is_stalled(&c.nzb_url, play_mark_ttl))
+                || (s.play.abandon_marking_enabled
+                    && self.ctx.preflight_is_abandoned(&c.nzb_url, play_mark_ttl))
+            {
+                play_marked += 1;
                 continue;
             }
             let Some(bytes) = self.fetch_nzb(&s, c, ct).await else {
@@ -2138,7 +2151,7 @@ impl Watchtower {
             }
             item.next_check_at = Some(now + i64::from(wt.unavailable_retry_seconds()));
             item.updated_at = now;
-            debug!(key = %item.key, candidates = filtered.len(), known_dead, verified_dead, timed_out, "watchtower: unavailable");
+            debug!(key = %item.key, candidates = filtered.len(), known_dead, verified_dead, timed_out, play_marked, "watchtower: unavailable");
             self.db
                 .update_wanted(&item)
                 .await
@@ -2301,6 +2314,26 @@ impl Watchtower {
         }
         let sample = wt.verify_sample_count();
         let verify_timeout = Duration::from_secs(u64::from(wt.verify_timeout_seconds()));
+        // A play-path mark on the winner (stall or head-only abandonment, #382/#646) is
+        // advisory, not a dead verdict: skip straight to promoting a backup instead of
+        // re-verifying a release the player already gave up on. Only a provider answer
+        // may mark a release dead (#658).
+        let play_mark_ttl =
+            Duration::from_secs(u64::from(s.play.stall_negative_marking_ttl_minutes()) * 60);
+        let winner_marked = (s.play.stall_negative_marking_enabled
+            && self
+                .ctx
+                .preflight_is_stalled(&shortlist[0].nzb_url, play_mark_ttl))
+            || (s.play.abandon_marking_enabled
+                && self
+                    .ctx
+                    .preflight_is_abandoned(&shortlist[0].nzb_url, play_mark_ttl));
+        if winner_marked {
+            debug!(key = %item.key, title = %shortlist[0].title, "watchtower: keep-fresh found the winner play-marked; promoting backup");
+            shortlist.remove(0);
+            self.promote_backup(item, &mut shortlist, now, ct).await?;
+            return Ok(());
+        }
         let outcome = self
             .ctx
             .preflight_verify(&winner_nzb, "stat", sample, verify_timeout, ct)
@@ -2585,6 +2618,80 @@ impl Watchtower {
             debug!(key, "watchtower: warmed cache");
         }
         warmed
+    }
+}
+
+/// A play-path mark on a release, fed back into the wanted list: a serving stall (#382)
+/// or a head-only abandonment (#646). Advisory only — never a dead verdict (#658).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayMark {
+    Stalled,
+    Abandoned,
+}
+
+impl PlayMark {
+    fn verdict_label(self) -> &'static str {
+        match self {
+            Self::Stalled => "stalled",
+            Self::Abandoned => "abandoned",
+        }
+    }
+}
+
+/// Sets `verdict` on the shortlist pointer with `nzb_url`; returns its position, so the
+/// caller knows whether the winner (index 0) was demoted.
+fn demote_pointer(shortlist: &mut [WtPointer], nzb_url: &str, verdict: &str) -> Option<usize> {
+    let pos = shortlist.iter().position(|p| p.nzb_url == nzb_url)?;
+    verdict.clone_into(&mut shortlist[pos].verdict);
+    Some(pos)
+}
+
+impl Watchtower {
+    /// Play feedback: the play path just marked `nzb_url` stalled or head-only-abandoned.
+    /// Demote it in every wanted shortlist that holds it and nudge a demoted winner to its
+    /// next check now, so keep-fresh promotes a backup. Advisory only: the release is
+    /// never marked dead or failed here — only a provider answer may do that (#658).
+    pub async fn note_play_mark(&self, nzb_url: &str, mark: PlayMark) {
+        if !self.view().await.watchtower.enabled {
+            return;
+        }
+        let items = match self.db.wanted_shortlist_contains(nzb_url).await {
+            Ok(items) => items,
+            Err(e) => {
+                warn!(
+                    reason = "wanted_shortlist_lookup_failed",
+                    error = %e,
+                    "watchtower: play-mark demotion skipped"
+                );
+                return;
+            }
+        };
+        let now = now();
+        for mut item in items {
+            let mut shortlist = read_pointers(&item.shortlist);
+            let Some(pos) = demote_pointer(&mut shortlist, nzb_url, mark.verdict_label()) else {
+                continue;
+            };
+            item.shortlist = write_pointers(&shortlist);
+            item.updated_at = now;
+            if pos == 0 {
+                item.next_check_at = Some(now);
+            }
+            let _permit = self.db.write_permit().await;
+            match self.db.update_wanted(&item).await {
+                Ok(()) => {
+                    debug!(key = %item.key, mark = mark.verdict_label(), winner = pos == 0, "watchtower: demoted a release after a play mark");
+                }
+                Err(e) => {
+                    warn!(
+                        reason = "wanted_update_failed",
+                        error = %e,
+                        key = %item.key,
+                        "watchtower: play-mark demotion skipped"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -3781,6 +3888,39 @@ mod tests {
             read_strings("[\"a\",\"b\"]"),
             vec!["a".to_owned(), "b".to_owned()]
         );
+    }
+
+    fn ptr(url: &str) -> WtPointer {
+        WtPointer {
+            nzb_url: url.to_owned(),
+            indexer_name: "idx".to_owned(),
+            indexer_user_agent: "ua".to_owned(),
+            proxy_url: None,
+            title: "Release".to_owned(),
+            size: 42,
+            grabs: None,
+            poster: None,
+            usenet_date: None,
+            verdict: "available".to_owned(),
+            last_verified_at_unix: None,
+        }
+    }
+
+    #[test]
+    fn demote_pointer_marks_only_the_matching_entry_and_reports_its_position() {
+        let mut list = vec![ptr("https://nzb/1"), ptr("https://nzb/2")];
+        assert_eq!(
+            demote_pointer(&mut list, "https://nzb/2", "stalled"),
+            Some(1)
+        );
+        assert_eq!(list[0].verdict, "available");
+        assert_eq!(list[1].verdict, "stalled");
+        assert_eq!(
+            demote_pointer(&mut list, "https://nzb/1", "abandoned"),
+            Some(0)
+        );
+        assert_eq!(list[0].verdict, "abandoned");
+        assert_eq!(demote_pointer(&mut list, "https://nzb/3", "stalled"), None);
     }
 
     #[test]

@@ -61,3 +61,5 @@ Every play click lands in the **Watchdog** log with its own click id and outcome
 ## How they work together
 
 A search returns candidates → Preflight verifies the top ones and marks them `Verified` → Warden hides the ones known dead → Watchtower grabs only verified candidates for its wanted list → the Watchdog log records what each play attempt did. Every piece can run without the others; none of them is required for normal playback.
+
+Play marks also feed back into Watchtower: when the play path marks a release as stalled or as head-only-abandoned (see [Direct play and failover](Direct-play-and-failover)), Watchtower demotes it in every wanted shortlist that holds it and promotes a backup at the item's next keep-fresh, and it skips play-marked candidates on new resolves. These marks stay advisory — only a provider answer may call a release dead — so the release is never added to Warden from a play mark.

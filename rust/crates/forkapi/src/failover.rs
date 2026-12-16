@@ -304,6 +304,10 @@ impl Failover {
                             "the player read only the head of a release and gave up again; \
                              the next play of this content tries the next candidate"
                         );
+                        if let Some(wt) = &this.play.watchtower {
+                            wt.note_play_mark(&nzb_url, crate::watchtower::PlayMark::Abandoned)
+                                .await;
+                        }
                     }
                 }
                 Abandon::Unknown => {}
@@ -327,6 +331,16 @@ impl Failover {
         // The stalled release must not be picked again on the next click.
         if let Some(link) = &state.link {
             self.play.ctx.preflight_mark_stalled(&link.nzb_url);
+            // Feed the mark back into the watchtower's shortlists, so a wanted item whose
+            // winner stalled gets a backup promoted at its next keep-fresh.
+            if let Some(wt) = &self.play.watchtower {
+                let wt = Arc::clone(wt);
+                let nzb_url = link.nzb_url.clone();
+                tokio::spawn(async move {
+                    wt.note_play_mark(&nzb_url, crate::watchtower::PlayMark::Stalled)
+                        .await;
+                });
+            }
         }
         drop(items);
         let this = Arc::clone(self);

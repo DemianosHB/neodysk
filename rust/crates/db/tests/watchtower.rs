@@ -316,6 +316,54 @@ async fn claimed_by_matches_the_provenance_and_escapes_its_wildcards() {
 }
 
 #[tokio::test]
+async fn shortlist_contains_matches_the_nzb_url_and_escapes_wildcards() {
+    let db = db().await;
+    for (key, shortlist) in [
+        ("a", "[{\"NzbUrl\":\"https://nzb/winner\"}]"),
+        ("b", "[{\"NzbUrl\":\"https://nzb/100%\"}]"),
+        ("c", "[{\"NzbUrl\":\"https://nzb/a_b\"}]"),
+        ("d", "[{\"NzbUrl\":\"https://nzb/axb\"}]"),
+    ] {
+        let mut row = wanted(key, STATE_READY, 10);
+        row.shortlist = shortlist.to_owned();
+        db.insert_wanted(&row).await.unwrap();
+    }
+
+    assert_eq!(
+        sorted_keys(
+            db.wanted_shortlist_contains("https://nzb/winner")
+                .await
+                .unwrap()
+        ),
+        ["a"]
+    );
+    assert_eq!(
+        sorted_keys(
+            db.wanted_shortlist_contains("https://nzb/100%")
+                .await
+                .unwrap()
+        ),
+        ["b"],
+        "a percent sign in the needle is literal"
+    );
+    assert_eq!(
+        sorted_keys(
+            db.wanted_shortlist_contains("https://nzb/a_b")
+                .await
+                .unwrap()
+        ),
+        ["c"],
+        "an underscore in the needle is literal"
+    );
+    assert_eq!(
+        db.wanted_shortlist_contains("https://nzb/nope")
+            .await
+            .unwrap(),
+        [] as [infinidysk_db::watchtower::WantedItemRow; 0]
+    );
+}
+
+#[tokio::test]
 async fn season_ids_with_prefix_filter_the_type_the_state_and_the_wildcards() {
     let db = db().await;
     for (key, state, content_id) in [
