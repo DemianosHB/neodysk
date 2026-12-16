@@ -403,11 +403,17 @@ fn sign_s3(
     let mut path = endpoint.path().trim_end_matches('/').to_owned();
     path.push('/');
     path.push_str(&encode(&s3.bucket));
-    let key: Vec<&str> = [s3.prefix.as_str(), name]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .flat_map(|s| s.split('/'))
-        .collect();
+    // An empty name addresses the bucket itself (a list request); the prefix then goes
+    // in the query, not in the path.
+    let key: Vec<&str> = if name.is_empty() {
+        Vec::new()
+    } else {
+        [s3.prefix.as_str(), name]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .flat_map(|s| s.split('/'))
+            .collect()
+    };
     for segment in &key {
         path.push('/');
         path.push_str(&encode(segment));
@@ -563,11 +569,23 @@ mod tests {
                     )
                         .into_response()
                 }
-                "GET" if query.contains("list-type=2") => {
+                "GET"
+                    if query.contains("list-type=2") && path.trim_end_matches('/') == "/bucket" =>
+                {
+                    let prefix = query
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix("prefix="))
+                        .map(|p| {
+                            percent_encoding::percent_decode_str(p)
+                                .decode_utf8_lossy()
+                                .into_owned()
+                        })
+                        .unwrap_or_default();
                     let keys = s
                         .files
                         .keys()
                         .filter_map(|k| k.strip_prefix("/bucket/"))
+                        .filter(|k| k.starts_with(&prefix))
                         .fold(String::new(), |mut out, k| {
                             let _ = write!(out, "<Contents><Key>{k}</Key></Contents>");
                             out
@@ -681,6 +699,39 @@ mod tests {
             s.auth
                 .iter()
                 .all(|a| a.starts_with("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/"))
+        );
+    }
+
+    #[tokio::test]
+    async fn s3_with_a_prefix_lists_the_bucket_and_rotates_inside_the_prefix() {
+        let store = Shared::default();
+        let base = serve(Arc::clone(&store)).await;
+        let mut settings = s3(&base);
+        settings.s3.prefix = "nas/backups".to_owned();
+        let remote = Remote::new(&settings).unwrap().unwrap();
+        for old in [
+            "/bucket/nas/backups/infinidysk-20260101T000000Z-scheduled.sqlite",
+            "/bucket/other/infinidysk-20260101T000000Z-scheduled.sqlite",
+        ] {
+            store
+                .lock()
+                .unwrap()
+                .files
+                .insert(old.to_owned(), b"old".to_vec());
+        }
+        let name = "infinidysk-20260103T000000Z-manual.sqlite";
+        remote
+            .upload(&file(name, b"new"), name, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(remote.rotate(1, name).await.unwrap(), 1);
+        let keys: Vec<String> = store.lock().unwrap().files.keys().cloned().collect();
+        assert_eq!(
+            keys,
+            [
+                format!("/bucket/nas/backups/{name}"),
+                "/bucket/other/infinidysk-20260101T000000Z-scheduled.sqlite".to_owned(),
+            ]
         );
     }
 
