@@ -37,6 +37,8 @@ pub const POSTGRES: &str = "PostgreSQL backups are off. To back up, stop infinid
 const CHANGED: &str = "The file changed since it was made (checksum differs); it may be damaged.";
 const STAGED_CHANGED: &str =
     "The backup file changed since it was made (checksum differs); it may be damaged.";
+/// Shown in the off-site panel for a PostgreSQL database.
+const PG_NOT_UPLOADED: &str = "Off-site copies work with the SQLite database only: a PostgreSQL backup is a dump plus a repairs folder, which does not fit one uploaded file.";
 const UNFINISHED: &str = "A restore or undo has not finished; restart infinidysk.";
 
 pub struct Parts {
@@ -684,6 +686,12 @@ impl Backups {
         if backup.remote.kind == crate::config::RemoteKind::Off {
             return;
         }
+        if self.parts.live.is_none() {
+            // A PostgreSQL backup is a dump plus a repairs folder: not one file to upload.
+            // Say so in the panel, but send no event: nothing failed, it is not supported.
+            lock(&self.remote).last_error = Some(PG_NOT_UPLOADED.to_owned());
+            return;
+        }
         let outcome = self.upload_and_rotate(&settings, name, cancel).await;
         let mut status = lock(&self.remote);
         match outcome {
@@ -717,12 +725,6 @@ impl Backups {
         let remote = remote::Remote::new(&backup.remote)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "No remote target is set.".to_owned())?;
-        if self.parts.live.is_none() {
-            return Err(
-                "Off-site copies work with the SQLite database only: a PostgreSQL backup is a dump plus a repairs folder, which does not fit one uploaded file."
-                    .to_owned(),
-            );
-        }
         let dir = self.dir().await?;
         self.parts.tracker.step("Copying off-site", None);
         remote
