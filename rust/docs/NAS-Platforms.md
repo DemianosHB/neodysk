@@ -52,7 +52,7 @@ From Windows or macOS you can also copy the XML to the Unraid flash share, at `\
 | Repository | `ghcr.io/demianoshb/neodysk-rust:latest` | The neodysk image; pin a release by changing the tag, e.g. `:v2.8.0` |
 | WebUI | `http://[IP]:[PORT:3000]/` | Opens the web interface |
 | Config | `/mnt/user/appdata/neodysk` → `/config` | Settings and database; back this folder up ([Updates and backups](Updates-and-Backups)) |
-| Library | host `/mnt` → `/mnt`, Access Mode **Read/Write:Shared** | Shared propagation, so the mount at `/mnt/infinidysk` reaches the host and other containers |
+| Library | host `/mnt/infinidysk` → `/mnt/infinidysk`, Access Mode **Read/Write:Shared** | Shared propagation, so the mount neodysk creates in that folder reaches the host and other containers. Nothing else of the host is mapped into the container |
 | Kernel read-ahead | `/sys/devices/virtual/bdi` | Read-write, so neodysk can tune read-ahead per disk |
 | PUID / PGID | `99` / `100` | Unraid's `nobody` and `users`; the owner of the files on the mount |
 | TZ | `Etc/UTC` | Your time zone; the maintenance window follows it |
@@ -61,7 +61,13 @@ From Windows or macOS you can also copy the XML to the Unraid flash share, at `\
 
 ### Other containers must read the mount as a slave
 
-The mount is created by neodysk and handed to the host through the shared library path. Every other container that reads the library, Plex, Jellyfin, Sonarr or Radarr, adds the path `/mnt/infinidysk` with Access Mode **Read/Write:Slave**. With plain **Read/Write** (a private mount) that container sees an empty folder, and its library scan finds nothing.
+The mount is created by neodysk in the library folder and handed to the host through the shared access mode. Every other container that reads the library, Plex, Jellyfin, Sonarr or Radarr, adds the host folder `/mnt/infinidysk` as a path (to whatever path it wants inside) with Access Mode **Read/Write:Slave**. With plain **Read/Write** (a private mount) that container sees an empty folder, and its library scan finds nothing.
+
+The folder is a plain directory on the Unraid root filesystem, and Docker creates it on the next start if it is missing; create it yourself before the first start so Unraid shows it right away:
+
+```bash
+mkdir -p /mnt/infinidysk
+```
 
 Check it from the host after the first import:
 

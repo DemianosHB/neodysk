@@ -62,14 +62,21 @@ fn compose_image<'a>(lines: &[&'a str]) -> &'a str {
 /// The repository of an image reference, without its tag: `ghcr.io/x/y:${TAG}` keeps the
 /// tag's own colon, so the split happens after the last path separator only.
 fn image_repository(image: &str) -> &str {
-    match image.rfind('/') {
-        Some(slash) => {
-            let rest = &image[slash..];
-            rest.find(':')
-                .map_or(image, |offset| &image[..slash + offset])
-        }
+    let after_last_slash = image.rfind('/').map_or(0, |slash| slash + 1);
+    match image[after_last_slash..].find(':') {
+        Some(offset) => &image[..after_last_slash + offset],
         None => image,
     }
+}
+
+#[test]
+fn the_image_repository_drops_the_tag() {
+    assert_eq!(
+        image_repository("ghcr.io/demianoshb/neodysk-rust:${NEODYSK_TAG:-latest}"),
+        "ghcr.io/demianoshb/neodysk-rust"
+    );
+    assert_eq!(image_repository("neodysk:latest"), "neodysk");
+    assert_eq!(image_repository("neodysk"), "neodysk");
 }
 
 /// The container side of the compose template's first published port, so the Unraid
@@ -88,6 +95,24 @@ fn compose_container_port<'a>(lines: &[&'a str]) -> &'a str {
         Some((_, container)) => container,
         None => panic!("the published port {mapping} is not written host:container"),
     }
+}
+
+/// The value of an Unraid template `Config` entry, found by its `Target` attribute.
+fn xml_config_value<'a>(xml: &'a str, target: &str) -> &'a str {
+    let needle = format!("Target=\"{target}\"");
+    let start = xml
+        .find(&needle)
+        .unwrap_or_else(|| panic!("the Unraid template has no Config entry for {target}"));
+    let open = xml[start..]
+        .find('>')
+        .unwrap_or_else(|| panic!("the Config entry for {target} has no value"))
+        + start
+        + 1;
+    let rest = &xml[open..];
+    let end = rest
+        .find("</Config>")
+        .unwrap_or_else(|| panic!("the Config entry for {target} is not closed"));
+    rest[..end].trim()
 }
 
 /// The text of an Unraid template element, e.g. `Repository`.
@@ -150,7 +175,7 @@ fn the_unraid_template_agrees_with_the_compose_template() {
     }
     for target in [
         "/config",
-        "/mnt",
+        "/mnt/infinidysk",
         "/sys/devices/virtual/bdi",
         "PUID",
         "PGID",
@@ -165,9 +190,16 @@ fn the_unraid_template_agrees_with_the_compose_template() {
         xml.contains("Mode=\"rw,shared\""),
         "the Unraid library path must keep the shared propagation the mount needs"
     );
+    // The library folder is the mount point itself, and the only host folder outside the
+    // config: handing the container the bare /mnt would expose every Unraid share.
     assert!(
-        xml.contains("Target=\"INFINIDYSK__MOUNT__DIR\""),
-        "the Unraid template no longer sets the mount path"
+        !xml.contains("Target=\"/mnt\""),
+        "the Unraid template maps the whole host /mnt instead of the library folder"
+    );
+    assert_eq!(
+        xml_config_value(&xml, "/mnt/infinidysk"),
+        xml_config_value(&xml, "INFINIDYSK__MOUNT__DIR"),
+        "the Unraid library path and the mount path setting disagree"
     );
     assert!(
         xml_field(&xml, "Overview").contains("/mnt/infinidysk"),
