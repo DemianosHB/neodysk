@@ -67,6 +67,7 @@ Files are streamed from your providers on first read; playback starts without wa
 ## Next steps
 
 - Day-to-day use (watching, requesting, searching): [Everyday usage](Everyday-Usage)
+- Keeping the container current: [Updates and backups](Updates-and-Backups) — back up `/config`, pin a release tag, or let Diun or Watchtower do the update
 - Providers and priorities: [Configuration](Configuration) and the upstream [provider docs](https://www.infinidysk.com/v2/install/providers/)
 - Set up Plex, Jellyfin, Emby or Kodi: [Media servers](Media-Servers)
 - Connect Arr apps: [Connect Arr apps](Connect-Arr-Apps) and the upstream [connect-arr docs](https://www.infinidysk.com/v2/install/connect-arr/)

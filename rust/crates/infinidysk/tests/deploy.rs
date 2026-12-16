@@ -2,7 +2,8 @@
 //! needs. A file-level test instead of a YAML dependency: the template is small and stays
 //! plain, and only *active* lines count — commenting a volume out must fail the test. The
 //! Unraid template mirrors the same image, port and permissions, so the two files are
-//! compared instead of restating the values twice.
+//! compared instead of restating the values twice. The update overlay may not lose the
+//! labels or the profiles that keep its sidecars opt-in (#832).
 
 /// The template's active lines: blank lines and comments (commented-out settings included)
 /// are dropped, so a disabled volume or device cannot pass as configured.
@@ -245,6 +246,87 @@ fn the_elfhosted_compose_template_keeps_what_a_managed_app_needs() {
         assert!(
             text.contains(note),
             "the Elfhosted template no longer explains {note}"
+        );
+    }
+}
+
+/// The update overlay is unusable without the labels the sidecars filter on and without a
+/// profile per sidecar: without them both sidecars start at once, or neither finds
+/// neodysk (#832).
+#[test]
+fn the_update_overlay_keeps_its_labels_and_profiles() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../deploy/docker-compose.updates.yml"
+    );
+    let text = std::fs::read_to_string(path).expect("the update overlay ships with the repo");
+    let lines = active(&text);
+    for entry in [
+        "diun.enable: \"true\"",
+        "com.centurylinklabs.watchtower.enable: \"true\"",
+        "crazymax/diun:latest",
+        "containrrr/watchtower:latest",
+        "profiles:",
+        "- diun",
+        "- watchtower",
+        "DIUN_PROVIDERS_DOCKER_WATCHBYDEFAULT: \"false\"",
+        "DIUN_NOTIF_WEBHOOK_ENDPOINT: ${DIUN_WEBHOOK_URL}",
+        "WATCHTOWER_LABEL_ENABLE: \"true\"",
+        "WATCHTOWER_CLEANUP: \"true\"",
+        "WATCHTOWER_SCHEDULE:",
+    ] {
+        assert!(
+            lines.iter().any(|line| line.contains(entry)),
+            "deploy/docker-compose.updates.yml lost an active {entry}"
+        );
+    }
+    // Both sidecars read the Docker socket; one of them only reads it.
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("/var/run/docker.sock:/var/run/docker.sock"))
+            .count(),
+        2,
+        "each sidecar mounts the Docker socket exactly once"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.ends_with("/var/run/docker.sock:ro")),
+        "the notifying sidecar reads the Docker socket read-only"
+    );
+    // The overlay only adds to the stack: the neodysk service it labels names no image of
+    // its own, so `-f docker-compose.yml -f docker-compose.updates.yml` keeps the tag.
+    let neodysk = text
+        .split("  neodysk:")
+        .nth(1)
+        .expect("the overlay labels the neodysk service");
+    let neodysk = neodysk.split("\n  diun:").next().unwrap_or(neodysk);
+    assert!(
+        !active(neodysk)
+            .iter()
+            .any(|line| line.starts_with("image:")),
+        "the overlay redefines the neodysk image instead of adding labels"
+    );
+    // The backup rule and the pin recommendation are the point of the file, and no webhook
+    // URL is written into it.
+    for note in [
+        "Back up ./config before",
+        "NEODYSK_TAG=v",
+        "docker compose -f docker-compose.yml -f docker-compose.updates.yml",
+    ] {
+        assert!(
+            text.contains(note),
+            "the update overlay no longer explains {note}"
+        );
+    }
+    for secret in [
+        "https://discord.com/api/webhooks/",
+        "hooks.slack.com/services/",
+    ] {
+        assert!(
+            !text.contains(secret),
+            "the update overlay carries a webhook URL in the file"
         );
     }
 }

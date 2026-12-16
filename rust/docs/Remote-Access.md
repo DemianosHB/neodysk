@@ -63,6 +63,7 @@ Once the UI is reachable from outside (a public URL or HTTPS), the admin account
 - Admin logins are rate-limited and repeat offenders are blocked for a day (`auth.ip_block`); a read-only WebDAV credential can serve your media server without full access.
 - neodysk sends baseline [security headers](Security-and-Responsible-Use#http-security-headers) itself (`network.security_headers`). If your proxy adds the same headers, set it to `off` so they are not sent twice. HSTS is only sent when the request came in over HTTPS, so the proxy has to send `X-Forwarded-Proto: https` and be listed in `network.trusted_proxies`.
 - Check that `network.trusted_proxies` lists your reverse proxy. Rate limits and address blocks then apply to the real client from `X-Forwarded-For`; without it they hit the proxy's address and one bad client would block everyone behind it.
+- Keep the image current: a public instance must not lag behind a security fix. Back up `/config` first, pin a release tag, and automate the check or the update with Diun or Watchtower — see [Updates and backups → Automatic updates](Updates-and-Backups#automatic-updates).
 
 ### Ban repeat offenders at the firewall
 

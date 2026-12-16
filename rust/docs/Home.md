@@ -43,7 +43,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Watchlists](Watchlists) — find releases for the titles on a Trakt, MDBList or Plex watchlist
 - [NNTP access](NNTP-Access) — the NNTP listener and scoped, revocable tokens for external Usenet clients
 - [Notifications](Notifications) — Discord, Slack, Telegram, Pushover, Gotify, ntfy and webhook alerts for health/repair/grab events
-- [Updates and backups](Updates-and-Backups) — upgrading safely, backups, restore
+- [Updates and backups](Updates-and-Backups) — upgrading safely, automatic updates (Diun, Watchtower), backups, restore
 - [Features](Features) — what the fork adds on top of upstream 2.x
 - [Metrics and dashboards](Metrics-and-Dashboards) — Prometheus metrics, Grafana queries and alert rules
 

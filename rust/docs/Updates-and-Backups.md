@@ -47,6 +47,63 @@ Your library, history and settings carry over automatically — the config direc
 
 See [What's new](Whats-New) for the plain-language highlights of each release.
 
+## Automatic updates
+
+A public instance should not lag behind a security fix, and `docker compose pull && docker compose up -d` at 3 a.m. is the wrong tool. Two sidecars can do it for you: **Diun** only tells you about a newer image, **Watchtower** (`containrrr/watchtower`, not neodysk's own [Watchtower](Watchtower-Warden-and-Preflight) feature) pulls it and restarts the container.
+
+Both live in [`rust/deploy/docker-compose.updates.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.updates.yml). That file is an **overlay**: it adds the sidecars to the stack and labels the neodysk container, so your existing `docker-compose.yml` stays the template you edit. Each sidecar is behind a profile, so exactly one of them runs.
+
+**Back up `/config` first.** An update runs new code against your database. Copy the folder or take a [built-in backup](#back-up-before-every-upgrade) before the first automatic update, and check that restore works — that backup is the only way back.
+
+### Option A — Diun (notify only)
+
+```bash
+# set DIUN_WEBHOOK_URL in .env or your shell first
+docker compose -f docker-compose.yml -f docker-compose.updates.yml --profile diun up -d
+```
+
+Diun asks the registry once a day whether `ghcr.io/demianoshb/neodysk-rust:latest` (or your pinned tag) moved. It downloads nothing and restarts nothing, so it is safe to leave running.
+
+- `diun.enable=true` on the neodysk service is the opt-in marker; with `DIUN_PROVIDERS_DOCKER_WATCHBYDEFAULT=false` other containers stay quiet.
+- The notification is a plain JSON `POST` to `${DIUN_WEBHOOK_URL}`: a Discord/Slack/Gotify/ntfy webhook or your own endpoint. **Keep the URL out of the compose file** — put it in `.env` (which stays on the host) or your shell, and remember the URL itself is a credential. neodysk's own [notifications](Notifications) only send messages out, so they cannot receive Diun's; give Diun its own endpoint.
+- The schedule is `DIUN_WATCH_SCHEDULE`, six fields with seconds first (`0 30 4 * * *` is 04:30 daily). Diun's state lives in `./diun`.
+- neodysk already checks the registry itself once an hour and shows **"v2.x.y available"** in the sidebar and on the System page ([Updating the container](#updating-the-container)), so Diun adds a push notification, not the information.
+
+### Option B — Watchtower (updates for you)
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.updates.yml --profile watchtower up -d
+```
+
+Watchtower pulls the newer image and recreates the container on a schedule.
+
+- `com.centurylinklabs.watchtower.enable=true` plus `WATCHTOWER_LABEL_ENABLE=true` limits it to neodysk, so it never touches your other stacks.
+- `WATCHTOWER_SCHEDULE` is six fields with seconds first (`0 0 4 * * *` is 04:00 daily). Put it in your quiet hours: the update **restarts the container**, which interrupts playback in progress, and the database starts under the new version's migrations.
+- `WATCHTOWER_CLEANUP=true` removes the replaced image, and `WATCHTOWER_ROLLING_RESTART=true` updates one container at a time.
+- Watchtower does **not** roll back a broken release. That is what the `/config` backup is for: restore it and pin the previous `v2.x.y` tag.
+
+### Pin a release tag on a public instance
+
+- **Recommended for production:** `NEODYSK_TAG=v2.x.y` in `.env`, and move the pin deliberately after reading the [release notes](Whats-New). `latest` follows every release, **pre-releases included**, so an automatic updater on `latest` installs betas while you sleep. Pinning turns "updates itself to something" into "tells me, and I decide".
+- `rust-dev` is never for production.
+- With a pin, Diun still tells you when a newer release exists; Watchtower finds nothing to do until you move the pin and update once.
+
+### Healthcheck-gated rollout
+
+The image declares a `HEALTHCHECK` (`infinidysk healthcheck`, which reads `GET /healthz`), so Docker knows whether the new container actually came up: the database answers, the FUSE mount answers (when `/dev/fuse` is there, otherwise it does not count), and the import worker runs.
+
+- The services that need neodysk can declare `depends_on` on it with `condition: service_healthy`, so they start only once the new container is healthy — that is the part of a rollout Docker will actually hold back.
+- Docker marks a container **unhealthy** and keeps it running; neither sidecar rolls back. Watch `docker compose ps` and the container log after the first automatic update.
+- Smoke test after every update: open the UI, check `/healthz` answers `200` with `"status": "healthy"`, and start one stream.
+
+### What an automatic update never touches
+
+Your settings, history and library files live in `./config` and in the library/STRM folders, not in the container, so they carry over. Symlink and STRM files already written stay valid; a change to the playback URL format is announced in the release notes.
+
+The sidecars mount the Docker socket, which is root-equivalent access on the host. Run them only on a host you control, never publish them, and do not put the same labels on other containers unless you want them watched or updated too.
+
+**Not automated: the pinning hint.** Recommendations does not warn about `latest` on a public instance: the process knows the version it was built from, not the tag it was started from, so it cannot tell the two apart. The advice stays a checklist item here, and a rule would need the tag handed in as an environment variable first ([#832](https://github.com/DemianosHB/neodysk/issues/832)).
+
 ## Off-site copy
 
 Under **Settings → System → Maintenance → Backups → Off-site copy** (`maintenance.backup.remote`) you can pick one remote target. After every successful local backup, neodysk uploads the same file there and removes the oldest copies beyond **Copies to keep** (`maintenance.backup.keep`). Only files named like neodysk's own backups (`infinidysk-…-scheduled` or `…-manual`) are removed; other files in the bucket or folder stay.
