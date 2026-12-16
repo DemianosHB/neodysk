@@ -222,6 +222,12 @@ pub struct Admin {
         auth::create_user,
         auth::delete_user,
         auth::reset_user_password,
+        auth::login_totp,
+        auth::totp_status,
+        auth::totp_setup,
+        auth::totp_confirm,
+        auth::totp_disable,
+        auth::reset_user_totp,
         upgrade::get_upgrade_status,
         upgrade::get_upgrade_report,
         upgrade::post_upgrade_report_seen,
@@ -922,6 +928,7 @@ async fn recommendations_probes(
         .filter_map(|(id, u)| Some((id, (u.used, u.cap?))))
         .collect();
     let ignored = ignored_keys(admin).await.into_keys().collect();
+    let admin_without_totp = admin_without_totp(admin).await;
     Probes {
         providers,
         cache,
@@ -929,7 +936,21 @@ async fn recommendations_probes(
         usage,
         ignored,
         access_tokens: admin.search.access().any(),
+        admin_without_totp,
     }
+}
+
+/// Whether a local admin account exists that has no two-factor sign-in. A failed read
+/// counts as no, so a database hiccup never produces a warning.
+async fn admin_without_totp(admin: &Admin) -> bool {
+    let db = admin.queue.db();
+    let (accounts, totp) = (db.accounts().await, db.totp_secrets().await);
+    let (Ok(accounts), Ok(totp)) = (accounts, totp) else {
+        return false;
+    };
+    accounts.iter().any(|(name, _, role)| {
+        *role == infinidysk_db::Role::Admin && !totp.iter().any(|(user, _)| user == name)
+    })
 }
 
 /// Config key of the findings the user ignored: finding key to the Unix ms the snooze ends

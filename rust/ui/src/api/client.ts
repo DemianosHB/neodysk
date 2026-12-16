@@ -12,6 +12,8 @@ export class HttpError extends Error {
     message: string,
     /** The dotted setting path a validation error is about, like `mount.dir`. */
     readonly path?: string,
+    /** The whole error body, for the few answers that carry more than a message. */
+    readonly details?: unknown,
   ) {
     super(message);
   }
@@ -24,7 +26,7 @@ export async function body<T>(
   const { data, error, response } = await request;
   if (!response.ok) {
     const fail = error as { error?: string; path?: string | null } | undefined;
-    throw new HttpError(response.status, fail?.error ?? response.statusText, fail?.path ?? undefined);
+    throw new HttpError(response.status, fail?.error ?? response.statusText, fail?.path ?? undefined, error);
   }
   return data as T;
 }

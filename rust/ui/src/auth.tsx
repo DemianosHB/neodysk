@@ -301,8 +301,9 @@ function UpgradeFailed({ status }: { status: Schemas["UpgradeStatus"] }) {
   );
 }
 
-function credentialsError(t: TFunction, error: Error, setup: boolean): ReactNode {
+function credentialsError(t: TFunction, error: Error, setup: boolean, secondStep = false): ReactNode {
   if (!(error instanceof HttpError)) return t("auth.error.unreachable");
+  if (error.status === 401 && secondStep) return t(expiredCode(error) ? "auth.error.expired" : "auth.error.wrong_code");
   if (error.status === 401 && !setup) return t("auth.error.wrong");
   if (error.status === 409) return t("auth.error.exists");
   // The server's own message, in English, so it is marked as English on a translated page.
@@ -313,6 +314,18 @@ function credentialsError(t: TFunction, error: Error, setup: boolean): ReactNode
   ) : (
     <Trans i18nKey="auth.error.server_log" values={{ message }} components={{ server }} />
   );
+}
+
+/** The `pending` token of a `401` that asks for a second factor, if this is one. */
+function pendingOf(error: unknown): string | null {
+  if (!(error instanceof HttpError) || error.status !== 401) return null;
+  const details = error.details as { second_factor?: string; pending?: string } | undefined;
+  return details?.second_factor === "totp" && details.pending ? details.pending : null;
+}
+
+/** Whether the pending token ran out, so the password has to be entered again. */
+function expiredCode(error: HttpError): boolean {
+  return error.message.startsWith("the sign-in expired");
 }
 
 function Credentials({ setup, status }: { setup: boolean; status?: Schemas["AuthStatus"] }) {
@@ -339,20 +352,39 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
   const [username, setUsername] = useState(setup ? "admin" : "");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  // Set once the password was right and the account wants a code from its authenticator app.
+  const [pending, setPending] = useState<string | null>(null);
+  const [code, setCode] = useState("");
   const mismatch = setup && confirm !== "" && confirm !== password;
   const submit = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      if (pending) return body(api.POST("/api/v1/auth/login/totp", { body: { pending, code } }));
       const login = { body: { username, password } };
-      return body(setup ? api.POST("/api/v1/auth/setup", login) : api.POST("/api/v1/auth/login", login));
+      try {
+        return await body(setup ? api.POST("/api/v1/auth/setup", login) : api.POST("/api/v1/auth/login", login));
+      } catch (error) {
+        const token = pendingOf(error);
+        if (!token) throw error;
+        // Not an error: the password was right, the second step comes next.
+        setPending(token);
+        setCode("");
+        return null;
+      }
     },
-    onSuccess: () => client.invalidateQueries(),
+    onSuccess: (done) => {
+      if (done !== null) return client.invalidateQueries();
+    },
     // The disabled submit button drops focus; hand it back to the field most likely to need fixing.
-    onError: () => {
+    onError: (error) => {
+      if (pending && error instanceof HttpError && expiredCode(error)) {
+        setPending(null);
+        setPassword("");
+      }
       passwordRef.current?.focus();
       passwordRef.current?.select();
     },
   });
-  const wrong = !setup && submit.error instanceof HttpError && submit.error.status === 401;
+  const wrong = !setup && !pending && submit.error instanceof HttpError && submit.error.status === 401;
   useTitle(setup ? t("auth.tab.setup") : t("auth.tab.sign_in"));
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -376,7 +408,9 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
             <p className="text-muted-foreground mt-1">
               {setup
                 ? t("auth.description.setup")
-                : sso && passwordLogin
+                : pending
+                  ? t("auth.description.totp")
+                  : sso && passwordLogin
                   ? t("auth.description.sso_or_password", { name: ssoName })
                   : sso
                     ? t("auth.description.sso")
@@ -401,7 +435,53 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
               <AlertDescription>{t("auth.sso.off")}</AlertDescription>
             </Alert>
           )}
-          {passwordLogin && (
+          {passwordLogin && pending && (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="totp-code">{t("auth.totp.code")}</Label>
+                <Input
+                  id="totp-code"
+                  autoComplete="one-time-code"
+                  inputMode="text"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  required
+                  autoFocus
+                  aria-invalid={submit.isError || undefined}
+                  aria-describedby="totp-hint"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+                <p id="totp-hint" className="text-muted-foreground text-xs">
+                  {t("auth.totp.hint")}
+                </p>
+              </div>
+              <Button className="w-full" disabled={submit.isPending || code.trim() === ""}>
+                {submit.isPending && <Loader2 className="animate-spin" />}
+                {submit.isPending ? t("auth.submit.sign_in_pending") : t("auth.totp.submit")}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="w-full"
+                onClick={() => {
+                  setPending(null);
+                  setCode("");
+                  submit.reset();
+                }}
+              >
+                {t("auth.totp.back")}
+              </Button>
+              {submit.isError && (
+                <Alert variant="destructive">
+                  <CircleAlert />
+                  <AlertDescription>{credentialsError(t, submit.error, false, true)}</AlertDescription>
+                </Alert>
+              )}
+            </>
+          )}
+          {passwordLogin && !pending && (
             <>
               <div className="space-y-2">
                 <Label htmlFor="username">{t("auth.username")}</Label>
@@ -475,7 +555,7 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
               )}
             </>
           )}
-          {sso && (
+          {sso && !pending && (
             <>
               {passwordLogin && (
                 <div className="text-muted-foreground flex items-center gap-3 text-xs">

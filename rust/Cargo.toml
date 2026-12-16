@@ -27,6 +27,7 @@ encoding_rs = "0.8.42"
 fancy-regex = "0.20" # v1 language/quality parsing uses lookaround; `regex` cannot
 flate2 = "1.1.10"
 futures-util = { version = "0.3.34", default-features = false }
+getrandom = "0.4.3"
 hmac = "0.13.0"
 http = "1.5.0"
 http-body-util = "0.1.5"

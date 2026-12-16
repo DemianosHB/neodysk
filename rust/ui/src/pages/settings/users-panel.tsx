@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus, Trash2 } from "lucide-react";
+import { Loader2, Plus, ShieldOff, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, body } from "../../api/client";
 import { Badge } from "@/components/ui/badge";
@@ -46,6 +46,14 @@ export function UsersPanel() {
       invalidate();
     },
   });
+  const resetTotp = useMutation({
+    mutationFn: (name: string) =>
+      body(api.DELETE("/api/v1/auth/users/{username}/totp", { params: { path: { username: name } } })),
+    onSuccess: () => {
+      toast.success(t("settings.access.users.totp_reset_done"));
+      invalidate();
+    },
+  });
   return (
     <div className="space-y-4">
       {users.isPending && <Loading />}
@@ -58,6 +66,19 @@ export function UsersPanel() {
               <Badge variant={u.role === "admin" ? "default" : "secondary"}>
                 {t(roleLabels[u.role])}
               </Badge>
+              {u.totp && <Badge variant="outline">{t("settings.access.users.totp")}</Badge>}
+              {u.totp && (
+                <ConfirmButton
+                  label={t("settings.access.users.totp_reset", { name: u.username })}
+                  icon={<ShieldOff />}
+                  variant="outline"
+                  size="icon-sm"
+                  title={t("settings.access.users.totp_reset_title", { name: u.username })}
+                  message={t("settings.access.users.totp_reset_message")}
+                  confirm={t("settings.access.users.totp_reset_confirm")}
+                  onConfirm={() => resetTotp.mutate(u.username)}
+                />
+              )}
               {u.role !== "admin" && (
                 <ConfirmButton
                   label={t("settings.access.users.delete", { name: u.username })}
@@ -126,7 +147,9 @@ export function UsersPanel() {
           </Button>
         </div>
       </form>
-      {(add.isError || remove.isError) && <Failure error={(add.error ?? remove.error) as Error} />}
+      {(add.isError || remove.isError || resetTotp.isError) && (
+        <Failure error={(add.error ?? remove.error ?? resetTotp.error) as Error} />
+      )}
       <p className="text-muted-foreground text-xs">{t("settings.access.users.hint")}</p>
     </div>
   );

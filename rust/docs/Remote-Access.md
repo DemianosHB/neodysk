@@ -47,6 +47,10 @@ Set the **public URL** to the address *without* the base (`https://example.org`)
 
 Limits: the temporary upgrade and database-cutover screens answer at the root only; STRM files already written keep their old address after a base change (rewrite the library to refresh them); and a change applies after a restart.
 
+## Turn on two-factor sign-in
+
+Once the UI is reachable from outside (a public URL or HTTPS), the admin account is the way to your provider logins and API keys, so give it a second factor: **Settings → System → Access → Two-factor authentication** (an authenticator app, see [Accounts and access](Accounts-and-Access#two-factor-sign-in-authenticator-app)). Recommendations warns about an admin account without it while a public URL or HTTPS is set. A reverse proxy in front does not replace this, and SSO through your identity provider is the other way to get a second factor.
+
 ## What NOT to do
 
 - Do not forward port `3000` directly to the internet with plain HTTP.
@@ -55,6 +59,6 @@ Limits: the temporary upgrade and database-cutover screens answer at the root on
 
 ## Extra hardening
 
-- [Accounts and access](Accounts-and-Access): give each person their own account; use read-only accounts where possible.
+- [Accounts and access](Accounts-and-Access): give each person their own account; use read-only accounts where possible; turn on two-factor sign-in.
 - Admin logins are rate-limited; a read-only WebDAV credential can serve your media server without full access.
 - See [Security and responsible use](Security-and-Responsible-Use) for the operational-security notes.

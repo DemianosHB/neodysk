@@ -89,14 +89,17 @@
       "password": "Melde dich mit dem Admin-Konto aus der Einrichtung an.",
       "setup": "Lege das Admin-Konto an, um die Einrichtung abzuschließen.",
       "sso": "Melde dich über deinen Identitätsanbieter an.",
-      "sso_or_password": "Melde dich mit {{name}} oder dem Admin-Konto an."
+      "sso_or_password": "Melde dich mit {{name}} oder dem Admin-Konto an.",
+      "totp": "Gib den Code aus deiner Authenticator-App ein."
     },
     "error": {
       "exists": "Es gibt bereits ein Admin-Konto. Lade die Seite neu, um dich anzumelden.",
+      "expired": "Die Anmeldung ist abgelaufen. Gib dein Passwort noch einmal ein.",
       "server": "<server>{{message}}</server>.",
       "server_log": "<server>{{message}}</server>. Details stehen im Serverprotokoll.",
       "unreachable": "Server nicht erreichbar. Prüfe, ob neodysk läuft, und versuche es dann erneut.",
-      "wrong": "Benutzername oder Passwort falsch. Beim Benutzernamen wird zwischen Groß- und Kleinschreibung unterschieden."
+      "wrong": "Benutzername oder Passwort falsch. Beim Benutzernamen wird zwischen Groß- und Kleinschreibung unterschieden.",
+      "wrong_code": "Falscher oder schon benutzter Code. Codes wechseln alle 30 Sekunden."
     },
     "failed": {
       "cause": "Fehlerursache",
@@ -166,7 +169,13 @@
         "nzbs": "NZBs insgesamt"
       }
     },
-    "username": "Benutzername"
+    "username": "Benutzername",
+    "totp": {
+      "back": "Anderes Konto verwenden",
+      "code": "Code",
+      "hint": "Der 6-stellige Code aus deiner Authenticator-App oder einer deiner Wiederherstellungscodes.",
+      "submit": "Bestätigen"
+    }
   },
   "backups": {
     "action": {
@@ -2558,6 +2567,9 @@
         },
         "webdav_password": {
           "empty": "Das WebDAV-Passwort ist leer, daher kann jeder, der den Server erreicht, deine Bibliothek lesen. Lege ein Passwort fest."
+        },
+        "admin_totp": {
+          "off": "Das Admin-Konto hat keine Zwei-Faktor-Anmeldung, und neodysk ist für den Zugriff über HTTPS oder eine öffentliche URL eingerichtet. Schalte die Zwei-Faktor-Anmeldung unter Einstellungen → Zugang → Passwort ein."
         }
       },
       "setup": {
@@ -2707,7 +2719,33 @@
         "role": "Rolle",
         "role_read_only": "Schreibgeschützt",
         "role_user": "Benutzer",
+        "totp": "2FA",
+        "totp_reset": "Zwei-Faktor-Anmeldung von {{name}} zurücksetzen",
+        "totp_reset_confirm": "Zurücksetzen",
+        "totp_reset_done": "Zwei-Faktor-Anmeldung entfernt; die Sitzungen des Kontos enden",
+        "totp_reset_message": "Das Konto meldet sich nur mit dem Passwort an, bis es die Zwei-Faktor-Anmeldung wieder einschaltet. Seine Sitzungen enden.",
+        "totp_reset_title": "Zwei-Faktor-Anmeldung von {{name}} zurücksetzen?",
         "username": "Benutzername"
+      },
+      "totp": {
+        "code": "Code",
+        "code_hint": "Der 6-stellige Code, den die App gerade zeigt.",
+        "confirm": "Einschalten",
+        "enrol_description": "Scanne den QR-Code mit einer Authenticator-App oder tippe den Schlüssel dort ein. Gib dann den Code ein, den die App zeigt.",
+        "hint": "Fragt nach dem Passwort einen Code aus einer Authenticator-App ab. Gilt nicht für SSO, API-Schlüssel und die Anmeldung im lokalen Netz.",
+        "label": "Zwei-Faktor-Authentifizierung",
+        "off_code_hint": "Ein aktueller Code aus der App oder ein unbenutzter Wiederherstellungscode.",
+        "off_description": "Zur Anmeldung genügt danach wieder das Passwort. Alle anderen Sitzungen dieses Kontos werden abgemeldet.",
+        "on_one": "Eingeschaltet. Noch 1 Wiederherstellungscode.",
+        "on_other": "Eingeschaltet. Noch {{count}} Wiederherstellungscodes.",
+        "qr": "QR-Code für deine Authenticator-App",
+        "recovery_description": "Bewahre sie sicher auf. Jeder meldet dich einmal an, falls du deinen Authenticator verlierst. Sie werden nicht noch einmal angezeigt.",
+        "recovery_saved": "Ich habe sie gespeichert",
+        "recovery_title": "Wiederherstellungscodes",
+        "secret": "Oder tippe diesen Schlüssel in die App ein:",
+        "turn_off": "Ausschalten",
+        "turn_on": "Zwei-Faktor-Anmeldung einschalten",
+        "turned_off": "Zwei-Faktor-Anmeldung ist aus"
       }
     },
     "address": {

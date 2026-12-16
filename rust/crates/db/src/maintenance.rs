@@ -739,4 +739,134 @@ impl Db {
             .rows_affected());
         Ok(done == 1)
     }
+
+    /// Starts two-factor enrollment for an account: stores a fresh `secret` that does
+    /// nothing until [`Db::totp_enable`]. `false` when the account is missing or already
+    /// has two-factor on.
+    pub async fn totp_start(&self, username: &str, secret: &str) -> Result<bool, Error> {
+        let sql = "UPDATE accounts SET totp_secret = $1, totp_last_step = 0, totp_recovery = '' \
+                   WHERE username = $2 AND totp_enabled = FALSE";
+        let done = on!(self, pool => sqlx::query(sql)
+            .bind(secret)
+            .bind(username)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(done == 1)
+    }
+
+    /// The secret of an enrollment that is not confirmed yet.
+    pub async fn totp_pending(&self, username: &str) -> Result<Option<String>, Error> {
+        let sql = "SELECT totp_secret FROM accounts \
+                   WHERE username = $1 AND totp_enabled = FALSE AND totp_secret IS NOT NULL";
+        let row: Option<(String,)> = on!(self, pool => sqlx::query_as(sql)
+            .bind(username)
+            .fetch_optional(pool)
+            .await?);
+        Ok(row.map(|(secret,)| secret))
+    }
+
+    /// Turns two-factor on for the enrollment holding `secret`, with the hashed recovery
+    /// codes and the step of the code that confirmed it. `false` when the enrollment is gone.
+    pub async fn totp_enable(
+        &self,
+        username: &str,
+        secret: &str,
+        recovery: &[String],
+        step: i64,
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE accounts SET totp_enabled = TRUE, totp_recovery = $1, totp_last_step = $2 \
+                   WHERE username = $3 AND totp_secret = $4 AND totp_enabled = FALSE";
+        let done = on!(self, pool => sqlx::query(sql)
+            .bind(recovery.join(","))
+            .bind(step)
+            .bind(username)
+            .bind(secret)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(done == 1)
+    }
+
+    /// `(username, secret)` of every account with two-factor on.
+    pub async fn totp_secrets(&self) -> Result<Vec<(String, String)>, Error> {
+        let sql = "SELECT username, totp_secret FROM accounts \
+                   WHERE totp_enabled = TRUE AND totp_secret IS NOT NULL";
+        Ok(on!(self, pool => sqlx::query_as(sql).fetch_all(pool).await?))
+    }
+
+    /// The hashed recovery codes an account has left; empty when it has none or no two-factor.
+    pub async fn totp_recovery(&self, username: &str) -> Result<Vec<String>, Error> {
+        let sql = "SELECT totp_recovery FROM accounts WHERE username = $1 AND totp_enabled = TRUE";
+        let row: Option<(String,)> = on!(self, pool => sqlx::query_as(sql)
+            .bind(username)
+            .fetch_optional(pool)
+            .await?);
+        Ok(row.map_or_else(Vec::new, |(codes,)| {
+            codes
+                .split(',')
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned)
+                .collect()
+        }))
+    }
+
+    /// Accepts a code for `step` unless that step, or a later one, was used already.
+    /// The check and the write are one statement, so two requests with the same code
+    /// cannot both win.
+    pub async fn totp_use_step(&self, username: &str, step: i64) -> Result<bool, Error> {
+        let sql = "UPDATE accounts SET totp_last_step = $1 \
+                   WHERE username = $2 AND totp_enabled = TRUE AND totp_last_step < $1";
+        let done = on!(self, pool => sqlx::query(sql)
+            .bind(step)
+            .bind(username)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(done == 1)
+    }
+
+    /// The step of the last accepted code.
+    pub async fn totp_last_step(&self, username: &str) -> Result<i64, Error> {
+        let sql = "SELECT totp_last_step FROM accounts WHERE username = $1";
+        let row: Option<(i64,)> = on!(self, pool => sqlx::query_as(sql)
+            .bind(username)
+            .fetch_optional(pool)
+            .await?);
+        Ok(row.map_or(0, |(step,)| step))
+    }
+
+    /// Replaces the recovery codes `old` with `new` only if they are still `old`, so a
+    /// recovery code works once even when two requests race.
+    pub async fn totp_spend_recovery(
+        &self,
+        username: &str,
+        old: &[String],
+        new: &[String],
+    ) -> Result<bool, Error> {
+        let sql = "UPDATE accounts SET totp_recovery = $1 \
+                   WHERE username = $2 AND totp_enabled = TRUE AND totp_recovery = $3";
+        let done = on!(self, pool => sqlx::query(sql)
+            .bind(new.join(","))
+            .bind(username)
+            .bind(old.join(","))
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(done == 1)
+    }
+
+    /// Removes two-factor, or an unconfirmed enrollment, from an account. `false` when
+    /// the account has neither.
+    pub async fn totp_clear(&self, username: &str) -> Result<bool, Error> {
+        let sql = "UPDATE accounts SET totp_secret = NULL, totp_enabled = FALSE, \
+                   totp_last_step = 0, totp_recovery = '' \
+                   WHERE username = $1 AND totp_secret IS NOT NULL";
+        let done = on!(self, pool => sqlx::query(sql)
+            .bind(username)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(done == 1)
+    }
 }

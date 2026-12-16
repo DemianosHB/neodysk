@@ -15,7 +15,34 @@ Every person gets their own account under **Settings → System → Access**:
 
 Pick the role when you add an account. The settings the API returns to a `user` or `read-only` account have every password and key masked.
 
-Deleting an account or changing its password immediately ends all of its sessions.
+Deleting an account or changing its password immediately ends all of its sessions. So does turning two-factor sign-in on or off, or resetting it.
+
+## Two-factor sign-in (authenticator app)
+
+Any local account, whatever its role, can ask for a code from an authenticator app after the password (TOTP, RFC 6238: 6 digits, a new code every 30 seconds). SSO accounts use their identity provider's own second factor instead.
+
+**Turn it on** under **Settings → System → Access → Two-factor authentication**:
+
+1. Select **Turn on two-factor sign-in**. neodysk shows a QR code and the same key as text. Scan it with an app such as Aegis, 2FAS, Google Authenticator or a password manager. The QR code is drawn in your browser; the secret is not sent to anything else.
+2. Enter the code the app shows. neodysk turns two-factor on and shows **10 recovery codes** once. Store them somewhere safe: each one signs in once if you lose the app, and they are not shown again.
+
+Turning it on signs the account out of its other sessions; the one you are using stays signed in.
+
+**Signing in** then takes two steps. After the right password the sign-in form asks for the code. You can enter a recovery code instead. Details:
+
+- A code is accepted from the previous, current and next 30-second step, so a clock that is a few seconds off still works.
+- A code works **once**: using the same code again is refused, even inside its window. Wait for the next one.
+- A recovery code works once too and is then gone. The Access page counts the ones left.
+- The step after the password has 5 minutes. After that you enter the password again.
+- Wrong codes are rate-limited like wrong passwords: 5 failures within 10 minutes lock the sign-in for a minute, doubling per further failure up to 15 minutes. The lockout counts per address and per account, so changing address does not help someone who knows the password.
+
+**Turn it off** in the same place. It asks for the password and a code (or a recovery code), then ends the account's other sessions.
+
+**Lost the app and the recovery codes?** An admin resets the account under **Settings → System → Access → Users** (the shield button next to the **2FA** badge), or with `DELETE /api/v1/auth/users/{username}/totp`. The account's sessions end and it signs in with its password alone until it turns two-factor on again. If the admin is the one locked out, the same call works with the admin API key, or from the local network when the [local-network sign-in bypass](#single-sign-on-optional) is on, because those never go through the login form.
+
+Not affected: API keys (the admin API key, the SAB key, WebDAV credentials), SSO sign-in and the local-network bypass. They skip the form, so they skip the second step.
+
+The secret is stored readable in the database, like the other secrets neodysk has to use, so [treat backups as secrets](Updates-and-Backups). The recovery codes are stored only as hashes. Passkeys (WebAuthn) are not part of this; they are planned as a follow-up.
 
 ## API keys (for apps, not people)
 

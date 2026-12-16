@@ -5537,3 +5537,71 @@ async fn a_write_that_changes_nothing_releases_the_write_lock() {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
 }
+
+#[tokio::test]
+async fn totp_enrollment_replay_and_recovery_codes_are_claimed_once() {
+    use infinidysk_db::Role;
+    let path = temp_sqlite();
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    assert!(
+        db.create_user("ann", "hash", Role::User)
+            .await
+            .expect("create")
+    );
+    // Enrollment is pending until confirmed, and a pending secret is not a second factor.
+    assert!(db.totp_start("ann", "SECRET").await.expect("start"));
+    assert_eq!(
+        db.totp_pending("ann").await.expect("pending").as_deref(),
+        Some("SECRET")
+    );
+    assert_eq!(db.totp_secrets().await.expect("secrets").len(), 0);
+    assert!(!db.totp_start("nobody", "X").await.expect("start"));
+    // A different secret cannot confirm.
+    let codes = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+    assert!(
+        !db.totp_enable("ann", "OTHER", &codes, 10)
+            .await
+            .expect("enable")
+    );
+    assert!(
+        db.totp_enable("ann", "SECRET", &codes, 10)
+            .await
+            .expect("enable")
+    );
+    assert_eq!(
+        db.totp_secrets().await.expect("secrets"),
+        [("ann".to_owned(), "SECRET".to_owned())]
+    );
+    assert!(
+        !db.totp_start("ann", "NEW").await.expect("start"),
+        "already on"
+    );
+    // A step is accepted once, and only forward.
+    assert!(!db.totp_use_step("ann", 10).await.expect("step"));
+    assert!(db.totp_use_step("ann", 11).await.expect("step"));
+    assert!(!db.totp_use_step("ann", 11).await.expect("replay"));
+    assert!(!db.totp_use_step("ann", 9).await.expect("older"));
+    assert_eq!(db.totp_last_step("ann").await.expect("last"), 11);
+    // A recovery code is spent by the first writer; the second sees the list changed.
+    let left = vec!["a".to_owned(), "c".to_owned()];
+    assert!(
+        db.totp_spend_recovery("ann", &codes, &left)
+            .await
+            .expect("spend")
+    );
+    assert!(
+        !db.totp_spend_recovery("ann", &codes, &left)
+            .await
+            .expect("race")
+    );
+    assert_eq!(db.totp_recovery("ann").await.expect("recovery"), left);
+    // Clearing removes everything, so the next enrollment starts clean.
+    assert!(db.totp_clear("ann").await.expect("clear"));
+    assert!(!db.totp_clear("ann").await.expect("clear"));
+    assert_eq!(db.totp_secrets().await.expect("secrets").len(), 0);
+    assert_eq!(db.totp_recovery("ann").await.expect("recovery").len(), 0);
+    assert_eq!(db.totp_last_step("ann").await.expect("last"), 0);
+    db.close().await;
+}
