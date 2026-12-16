@@ -2606,6 +2606,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/watchlists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The watchlists and how their last runs went. */
+        get: operations["get_watchlists"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts connecting a Trakt watchlist: shows a code to approve at Trakt. */
+        post: operations["post_watchlist_connect"];
+        /** Forgets the stored Trakt login of a watchlist. */
+        delete: operations["delete_watchlist_connect"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/connect/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Asks whether the code was approved at Trakt yet. */
+        post: operations["post_watchlist_connect_poll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What became of each title of a watchlist, newest first. */
+        get: operations["get_watchlist_items"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Puts a title that was given up, failed or found nothing back to be tried again. */
+        post: operations["post_watchlist_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/watchlists/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Runs a watchlist now instead of at its next turn. */
+        post: operations["post_watchlist_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/metrics": {
         parameters: {
             query?: never;
@@ -3313,6 +3416,22 @@ export interface components {
             /** Format: int32 */
             port: number;
             tls: boolean;
+        };
+        ConnectStart: {
+            /** Format: int64 */
+            expires_in: number;
+            /**
+             * Format: int64
+             * @description Seconds between polls.
+             */
+            interval: number;
+            /** @description The code the person types at `verification_url`. */
+            user_code: string;
+            verification_url: string;
+        };
+        ConnectState: {
+            /** @description `pending`, `connected`, `denied`, `expired` or `no_code` (none was started). */
+            state: string;
         };
         /** @description Ported from `IndexerConfig.ConnectionDetails`. */
         ConnectionDetails: {
@@ -6198,7 +6317,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27edd-f3f9-76c7-95a2-5b1bf9fbd36d
+             * @default 01a27f1f-0b7d-7546-9fe7-07d72c49dfbf
              */
             id: string;
             /**
@@ -6970,6 +7089,9 @@ export interface components {
              */
             skipPassworded: boolean;
         };
+        RetryBody: {
+            key: string;
+        };
         RevealedKey: {
             value: string;
         };
@@ -7572,6 +7694,12 @@ export interface components {
              */
             warden: components["schemas"]["Warden"];
             /**
+             * @description Watchlists (Trakt, `MDBList`) whose new titles are prepared or queued (#800);
+             *     fork-only, no v1 mapping.
+             * @default []
+             */
+            watchlists: components["schemas"]["WatchlistSource"][];
+            /**
              * @description v1 `watchtower.*` — automatic grabs.
              * @default {
              *       "activeSetCap": 100,
@@ -8103,6 +8231,143 @@ export interface components {
              * @default 2
              */
             quorum: number;
+        };
+        /**
+         * @description What a watchlist source does with each new item.
+         * @enum {string}
+         */
+        WatchlistAction: "preflight" | "enqueue";
+        WatchlistCounts: {
+            /** Format: int64 */
+            error: number;
+            /** Format: int64 */
+            gave_up: number;
+            /** Format: int64 */
+            not_found: number;
+            /** Format: int64 */
+            pending: number;
+            /** Format: int64 */
+            queued: number;
+            /** Format: int64 */
+            ready: number;
+            /** Format: int64 */
+            skipped: number;
+        };
+        WatchlistItemView: {
+            /** Format: int32 */
+            attempts: number;
+            detail: string;
+            /** Format: int64 */
+            first_seen_ms: number;
+            key: string;
+            /** Format: int64 */
+            last_attempt_ms?: number | null;
+            /** @description `movie` or `show`. */
+            media_type: string;
+            /** @description `pending`, `ready`, `queued`, `not_found`, `gave_up`, `error` or `skipped`. */
+            state: string;
+            title: string;
+        };
+        WatchlistItemsView: {
+            items: components["schemas"]["WatchlistItemView"][];
+        };
+        /**
+         * @description Where a watchlist source reads its list from (#800).
+         * @enum {string}
+         */
+        WatchlistKind: "trakt" | "mdblist";
+        /** @description A list watched for titles to prepare or queue (#800). Fork-only, no v1 mapping. */
+        WatchlistSource: {
+            /** @default preflight */
+            action: components["schemas"]["WatchlistAction"];
+            /**
+             * @description Also handle the titles already on the list when it is first read. Off: only titles
+             *     added afterwards, so connecting a long list does not start work unannounced.
+             * @default false
+             */
+            backlog: boolean;
+            /**
+             * @description The SAB category an `enqueue` goes into; empty is the manual category.
+             * @default
+             */
+            category: string;
+            /** @default true */
+            enabled: boolean;
+            /**
+             * @description Stable identity, made by the server when empty.
+             * @default
+             */
+            id: string;
+            /** @default trakt */
+            kind: components["schemas"]["WatchlistKind"];
+            /**
+             * Format: int32
+             * @description The most items looked at per run; [`WATCHLIST_LIMIT`].
+             * @default 20
+             */
+            limit_per_run: number;
+            /**
+             * @description The list: Trakt `watchlist` (or empty) or a user list slug; `MDBList` `user/slug` or
+             *     a list id.
+             * @default
+             */
+            list: string;
+            /**
+             * @description `MDBList`: the account's API key. Masked like the other secrets.
+             * @default
+             */
+            mdblist_api_key: components["schemas"]["Secret"];
+            /**
+             * @description What the list is called in the UI.
+             * @default
+             */
+            name: string;
+            /**
+             * Format: int32
+             * @description Minutes between runs; [`WATCHLIST_INTERVAL_MINUTES`].
+             * @default 30
+             */
+            poll_interval_minutes: number;
+            /**
+             * @description The search profile (its URL token) used to find releases.
+             * @default
+             */
+            profile_token: string;
+            /**
+             * @description Trakt: the client id of the user's own Trakt app.
+             * @default
+             */
+            trakt_client_id: string;
+            /**
+             * @description Trakt: the client secret of that app. Masked like the other secrets.
+             * @default
+             */
+            trakt_client_secret: components["schemas"]["Secret"];
+        };
+        WatchlistView: {
+            action: components["schemas"]["WatchlistAction"];
+            /** @description Trakt: a login is stored. `MDBList`: always true (the key is in the settings). */
+            connected: boolean;
+            counts: components["schemas"]["WatchlistCounts"];
+            enabled: boolean;
+            /** @description Why the last run failed, without keys; `null` after a good run. */
+            error?: string | null;
+            id: string;
+            kind: components["schemas"]["WatchlistKind"];
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            last_run_ms?: number | null;
+            name: string;
+            /** Format: int64 */
+            next_run_ms?: number | null;
+            /** Format: int32 */
+            poll_interval_minutes: number;
+            running: boolean;
+        };
+        WatchlistsView: {
+            watchlists: components["schemas"]["WatchlistView"][];
         };
         /** @description v1 `watchtower.*` — automatic series/movie grabs (Phase 3). */
         Watchtower: {
@@ -13179,6 +13444,219 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpgradeStatus"];
+                };
+            };
+        };
+    };
+    get_watchlists: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchlistsView"];
+                };
+            };
+        };
+    };
+    post_watchlist_connect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectStart"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_watchlist_connect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_connect_poll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectState"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_watchlist_items: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchlistItemsView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryBody"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

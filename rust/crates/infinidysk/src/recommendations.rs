@@ -210,6 +210,7 @@ pub fn analyze(settings: &Settings, probes: &Probes) -> Vec<Recommendation> {
     media_servers(settings, &mut out);
     webhooks(settings, &mut out);
     recommended_toggles(settings, &mut out);
+    watchlist_rules(settings, &mut out);
     numeric_thresholds(settings, &mut out);
     let current = serde_json::to_value(settings).expect("settings serialize");
     for rec in &mut out {
@@ -821,6 +822,24 @@ fn recommended_toggles(settings: &Settings, out: &mut Vec<Recommendation>) {
     }
 }
 
+/// A watchlist that prepares titles does nothing while preflight is off (#800).
+fn watchlist_rules(settings: &Settings, out: &mut Vec<Recommendation>) {
+    let waiting = settings
+        .watchlists
+        .iter()
+        .any(|w| w.enabled && w.action == crate::config::WatchlistAction::Preflight);
+    if waiting && settings.preflight.mode() == "off" {
+        out.push(
+            Recommendation::new("watchlists.preflight.off", Severity::Warning, Area::Other)
+                .section("preflight")
+                .apply(
+                    Action::Set,
+                    Map::from_iter([("preflight".to_owned(), json!({ "mode": "standard" }))]),
+                ),
+        );
+    }
+}
+
 /// A numeric setting with a range that makes sense. Anything outside it gets a finding
 /// that offers the default back; a setting that is not listed gets none.
 struct Limit {
@@ -1420,6 +1439,33 @@ mod tests {
         // HTTPS alone is enough.
         s.tls.https_enabled = true;
         assert!(analyze(&s, &open).iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn a_preparing_watchlist_needs_preflight_on() {
+        let id = "watchlists.preflight.off";
+        let mut s = complete();
+        let source = crate::config::WatchlistSource::default();
+        assert_eq!(source.action, crate::config::WatchlistAction::Preflight);
+        // No watchlist: nothing to say.
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.watchlists.push(source);
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, id);
+        assert_eq!(
+            (rec.severity, rec.section),
+            (Severity::Warning, Some("preflight"))
+        );
+        assert_eq!(rec.changes["preflight"]["mode"], json!("standard"));
+        // Preflight on, or the source paused or queueing: nothing to fix.
+        s.preflight.mode = "light".to_owned();
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.preflight.mode = "off".to_owned();
+        s.watchlists[0].enabled = false;
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.watchlists[0].enabled = true;
+        s.watchlists[0].action = crate::config::WatchlistAction::Enqueue;
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
     }
 
     #[test]
