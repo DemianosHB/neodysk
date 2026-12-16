@@ -52,3 +52,22 @@ test("without a search profile the page says so", async ({ page }) => {
   await page.goto("/watchlists");
   await expect(page.getByText("No search profile yet")).toBeVisible();
 });
+
+test("a Plex watchlist that is not connected offers Connect", async ({ page }) => {
+  await createAdmin(page);
+  await page.getByRole("button", { name: "Skip setup" }).click();
+  await page.waitForURL(/overview/);
+  const counts = { pending: 0, ready: 0, queued: 0, not_found: 0, gave_up: 0, error: 0, skipped: 0 };
+  await page.route("**/api/v1/watchlists", (route) =>
+    route.fulfill({
+      json: {
+        watchlists: [
+          { id: "pl", name: "Plex list", kind: "plex", action: "preflight", enabled: true, poll_interval_minutes: 30, connected: false, running: false, error: null, last_run_ms: null, next_run_ms: null, counts },
+        ],
+      },
+    }),
+  );
+  await page.goto("/watchlists");
+  await expect(page.getByText("Plex list")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Connect" })).toBeVisible();
+});

@@ -63,7 +63,7 @@ A direct stream is not in the library, so it has no library health. You can stil
 
 ## Optional: watchlists
 
-If you keep a Trakt or MDBList list, [Watchlists](Watchlists) prepare every new title on it, so it is ready when you open it in the app. Nothing is downloaded unless you choose the queue action.
+If you keep a Trakt, MDBList or Plex watchlist, [Watchlists](Watchlists) prepare every new title on it, so it is ready when you open it in the app. Nothing is downloaded unless you choose the queue action.
 
 ## How fast is the first play?
 

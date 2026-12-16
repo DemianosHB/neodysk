@@ -210,3 +210,41 @@ fn the_unraid_template_agrees_with_the_compose_template() {
         "the Unraid template's Overview no longer tells other containers to use a slave mount"
     );
 }
+
+#[test]
+fn the_elfhosted_compose_template_keeps_what_a_managed_app_needs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../deploy/docker-compose.elfhosted.yml"
+    );
+    let text = std::fs::read_to_string(path).expect("the Elfhosted template ships with the repo");
+    let lines = active(&text);
+    for entry in [
+        "ghcr.io/demianoshb/neodysk-rust:${NEODYSK_TAG:-latest}",
+        "container_name: neodysk",
+        "restart: unless-stopped",
+        "PUID: 1000",
+        "PGID: 1000",
+        "TZ: Etc/UTC",
+        "\"${NEODYSK_PORT:-3000}:3000\"",
+        "./config:/config",
+    ] {
+        assert!(
+            lines.iter().any(|line| line.contains(entry)),
+            "deploy/docker-compose.elfhosted.yml lost an active {entry}"
+        );
+    }
+    // The pin example, the run command and the platform settings are guidance, so they
+    // live in the comments.
+    for note in [
+        "NEODYSK_TAG=v",
+        "docker compose -f docker-compose.elfhosted.yml up -d",
+        "public URL",
+        "trusted_proxies",
+    ] {
+        assert!(
+            text.contains(note),
+            "the Elfhosted template no longer explains {note}"
+        );
+    }
+}

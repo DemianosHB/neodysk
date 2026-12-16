@@ -21,6 +21,8 @@ The ready-to-run template [`rust/deploy/docker-compose.yml`](https://github.com/
 
 Available tags: `latest` (the newest published tag — pre-releases move it too), `v2.x.y` (pin a specific version; the way to stay on stable releases), `v2.x.y-beta.N` (pre-releases), `rust-dev` (manual workflow run on `rust`). Linux x64 and arm64. How versions are cut: [What's new → Versioning](Whats-New#versioning).
 
+Hosting on a managed platform such as Elfhosted instead of your own Docker host? Use the template [`rust/deploy/docker-compose.elfhosted.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.elfhosted.yml) and follow [Elfhosted and managed hosting](Elfhosted).
+
 ### What each part of the template does
 
 | Line | What it means in plain words |

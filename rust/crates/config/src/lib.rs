@@ -532,6 +532,8 @@ pub enum WatchlistKind {
     Trakt,
     /// An `MDBList` list, with the user's API key.
     Mdblist,
+    /// The watchlist of a Plex account, after a PIN login at plex.tv.
+    Plex,
 }
 
 /// What a watchlist source does with each new item.
@@ -683,6 +685,8 @@ impl WatchlistSource {
                     ));
                 }
             }
+            // Nothing to enter: the PIN login on the page does the rest.
+            WatchlistKind::Plex => {}
             WatchlistKind::Mdblist => {
                 if self.mdblist_api_key.0.is_empty() {
                     return Err(invalid(

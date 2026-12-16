@@ -2649,9 +2649,9 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Starts connecting a Trakt watchlist: shows a code to approve at Trakt. */
+        /** Starts connecting a Trakt or Plex watchlist: shows a code to approve there. */
         post: operations["post_watchlist_connect"];
-        /** Forgets the stored Trakt login of a watchlist. */
+        /** Forgets the stored login of a watchlist. */
         delete: operations["delete_watchlist_connect"];
         options?: never;
         head?: never;
@@ -2667,7 +2667,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Asks whether the code was approved at Trakt yet. */
+        /** Asks whether the code was approved yet. */
         post: operations["post_watchlist_connect_poll"];
         delete?: never;
         options?: never;
@@ -6381,7 +6381,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27f40-b438-7590-86a6-0c2ea1940689
+             * @default 01a27f87-4037-72f7-8db5-d9ffe7dcf91b
              */
             id: string;
             /**
@@ -8434,7 +8434,7 @@ export interface components {
          * @description Where a watchlist source reads its list from (#800).
          * @enum {string}
          */
-        WatchlistKind: "trakt" | "mdblist";
+        WatchlistKind: "trakt" | "mdblist" | "plex";
         /** @description A list watched for titles to prepare or queue (#800). Fork-only, no v1 mapping. */
         WatchlistSource: {
             /** @default preflight */
@@ -8505,7 +8505,7 @@ export interface components {
         };
         WatchlistView: {
             action: components["schemas"]["WatchlistAction"];
-            /** @description Trakt: a login is stored. `MDBList`: always true (the key is in the settings). */
+            /** @description Trakt and Plex: a login is stored. `MDBList`: always true (the key is in the settings). */
             connected: boolean;
             counts: components["schemas"]["WatchlistCounts"];
             enabled: boolean;
