@@ -693,6 +693,7 @@ pub async fn serve(
     let idle_timeout = dav.idle_timeout_handle();
     let tls = crate::tls::Tls::new(&boot.config_dir, &settings).context("setting up TLS")?;
     let feeds = Arc::new(crate::feeds::Feeds::new(db.clone()));
+    let watchlists = Arc::new(crate::watchlists::Watchlists::new(db.clone()));
     let live = Live {
         feeds: Arc::clone(&feeds),
         client: Arc::clone(&client),
@@ -1149,6 +1150,7 @@ pub async fn serve(
         updates,
         notifier,
         feeds: Arc::clone(&feeds),
+        watchlists: Arc::clone(&watchlists),
         database: Arc::clone(&database),
         api_docs: boot.api_docs,
         leftovers: Arc::new(crate::upgrade::leftovers::Leftovers::new(
@@ -1161,6 +1163,11 @@ pub async fn serve(
         restart: Arc::clone(&restart),
     });
     tokio::spawn(admin::watch_recommendation_warnings(Arc::clone(&admin)));
+    tokio::spawn(Arc::clone(&watchlists).run(
+        Arc::clone(&config),
+        Arc::new(crate::watchlists::AdminHandler(Arc::clone(&admin))),
+        cancel.clone(),
+    ));
     let hooks = crate::arr::router(Arc::clone(&admin.arr));
     let adoption = Arc::new(crate::upgrade::WebDavAdoption::load(Arc::clone(&admin)).await);
     let webdav_stop = infinidysk_webdav::Shutdown::new();

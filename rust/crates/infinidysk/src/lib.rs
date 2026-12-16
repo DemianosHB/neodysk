@@ -53,3 +53,4 @@ mod ui;
 pub mod update;
 pub mod upgrade;
 mod url_base;
+pub mod watchlists;

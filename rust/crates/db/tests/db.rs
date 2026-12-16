@@ -3982,7 +3982,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
         "ALTER TABLE accounts DROP COLUMN totp_secret; ALTER TABLE accounts DROP COLUMN totp_enabled; \
          ALTER TABLE accounts DROP COLUMN totp_last_step; ALTER TABLE accounts DROP COLUMN totp_recovery; \
          ALTER TABLE accounts DROP COLUMN totp_epoch; \
-         DROP TABLE passkeys; DROP TABLE addon_tokens; ALTER TABLE watchdog_entries DROP COLUMN client_label; DROP TABLE feed_items; DROP TABLE nntp_tokens; DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
+         DROP TABLE watchlist_items; DROP TABLE watchlist_sources; DROP TABLE passkeys; DROP TABLE addon_tokens; ALTER TABLE watchdog_entries DROP COLUMN client_label; DROP TABLE feed_items; DROP TABLE nntp_tokens; DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
          ALTER TABLE history DROP COLUMN external_id; \
          DROP TABLE legacy_job_ids; DROP TABLE legacy_paths; \
          DROP TABLE replacement_reports; DROP TABLE replacement_deleted; \

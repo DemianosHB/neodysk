@@ -820,6 +820,11 @@ mod tests {
             url: seed(),
             ..crate::config::FeedSource::default()
         });
+        s.watchlists.push(crate::config::WatchlistSource {
+            trakt_client_secret: seed(),
+            mdblist_api_key: seed(),
+            ..crate::config::WatchlistSource::default()
+        });
         s.sab.unread_api_key = seed();
         s.auth.api_key = seed();
         s.auth.session_key = seed();
