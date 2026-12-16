@@ -455,6 +455,18 @@ fn security(settings: &Settings, out: &mut Vec<Recommendation>) {
             .param("recommended", json!(AuthMode::Required)),
         );
     }
+    let oidc = &settings.auth.oidc;
+    if oidc.enabled() && !oidc.admin_role.is_empty() && oidc.user_role == oidc.admin_role {
+        // The admin match wins, so nobody could ever sign in as a plain user.
+        out.push(
+            Recommendation::new(
+                "security.oidc_user_role.same",
+                Severity::Warning,
+                Area::Security,
+            )
+            .section("access"),
+        );
+    }
     if !settings.auth.local_login && !settings.auth.oidc.enabled() {
         // Accepted by the server, but password sign-in stays on without SSO.
         out.push(
@@ -1332,6 +1344,24 @@ mod tests {
             rec.changes,
             Map::from_iter([("auth".to_owned(), json!({ "local_login": true }))])
         );
+    }
+
+    #[test]
+    fn an_sso_user_role_equal_to_the_admin_role_is_a_warning() {
+        let mut s = complete();
+        s.auth.oidc.issuer = "https://id.example".to_owned();
+        s.auth.oidc.admin_role = "admins".to_owned();
+        let id = "security.oidc_user_role.same";
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.auth.oidc.user_role = "family".to_owned();
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.auth.oidc.user_role = "admins".to_owned();
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, id);
+        assert_eq!(rec.severity, Severity::Warning);
+        // SSO off: the mapping is not in use.
+        s.auth.oidc.issuer.clear();
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
     }
 
     #[test]

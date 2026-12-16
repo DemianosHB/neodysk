@@ -354,43 +354,48 @@ function useNavCounts(): Record<string, NavCount[]> {
 export function Nav() {
   const { t } = useTranslation();
   const counts = useNavCounts();
+  // A `user` account cannot open Settings, so its entry is left out.
+  const hidden = useAuth().data?.role === "user" ? "/settings" : "";
   return (
     <nav aria-label={t("layout.main_nav")} className="flex flex-col gap-0.5">
-      {pages.map(({ to, label, icon: Icon }) => (
-        <NavLink
-          key={to}
-          to={to}
-          className={({ isActive }) =>
-            cn(
-              "flex h-8 items-center gap-2.5 rounded-md px-2 transition-colors",
-              isActive
-                ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
-            )
-          }
-        >
-          {({ isActive }) => (
-            <>
-              <Icon className={cn("size-4", isActive && "text-primary")} />
-              <span className="flex-1">{t(label)}</span>
-              {counts[to]?.map((c) => (
-                <span key={c.label} className="contents">
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "min-w-5 rounded-full px-1.5 text-center text-xs leading-5 tabular-nums",
-                      c.warning ? "bg-warning/10 text-warning-text" : "bg-foreground/10 text-muted-foreground",
-                    )}
-                  >
-                    {num(c.count)}
+      {pages.map(({ to, label, icon: Icon }) => {
+        if (to === hidden) return null;
+        return (
+          <NavLink
+            key={to}
+            to={to}
+            className={({ isActive }) =>
+              cn(
+                "flex h-8 items-center gap-2.5 rounded-md px-2 transition-colors",
+                isActive
+                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                  : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
+              )
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <Icon className={cn("size-4", isActive && "text-primary")} />
+                <span className="flex-1">{t(label)}</span>
+                {counts[to]?.map((c) => (
+                  <span key={c.label} className="contents">
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "min-w-5 rounded-full px-1.5 text-center text-xs leading-5 tabular-nums",
+                        c.warning ? "bg-warning/10 text-warning-text" : "bg-foreground/10 text-muted-foreground",
+                      )}
+                    >
+                      {num(c.count)}
+                    </span>
+                    <span className="sr-only">, {c.label}</span>
                   </span>
-                  <span className="sr-only">, {c.label}</span>
-                </span>
-              ))}
-            </>
-          )}
-        </NavLink>
-      ))}
+                ))}
+              </>
+            )}
+          </NavLink>
+        );
+      })}
     </nav>
   );
 }

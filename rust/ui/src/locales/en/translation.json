@@ -2500,6 +2500,9 @@
         "nntp_plaintext": {
           "on": "The NNTP listener lets clients sign in without encryption, so their token crosses the network in clear text. Turn this off and use STARTTLS or the encrypted port."
         },
+        "oidc_user_role": {
+          "same": "The SSO user role is the same as the admin role, and admin wins, so nobody can sign in as a plain user. Give the user role its own value."
+        },
         "sab_api_key": {
           "empty": "The download client API key is empty, so anything that reaches this server can add downloads. Generate a key."
         },
@@ -2633,23 +2636,27 @@
         "role_claim": "Role claim",
         "role_claim_hint": "ID-token claim that decides the role: a string or a list of strings. Empty signs everyone in read-only.",
         "scopes": "Scopes",
+        "user_role": "User role",
+        "user_role_hint": "The role claim value that signs in as a user, who can search, queue and fix content but not change settings. Empty turns this off; the admin role wins if both match.",
         "username_claim": "Username claim",
         "username_claim_hint": "Falls back to preferred_username, email, then sub."
       },
       "users": {
-        "add": "Add read-only user",
-        "created": "Read-only account created",
+        "add": "Add user",
+        "created": "Account created",
         "delete": "Delete {{name}}",
         "delete_confirm": "Delete",
         "delete_message": "Its sessions end immediately; it cannot be undone.",
         "delete_title": "Delete {{name}}?",
         "deleted": "Account deleted; its sessions end",
-        "hint": "Read-only accounts browse the UI and stream over WebDAV, but cannot change settings, the queue, health or users.",
-        "new": "New read-only user",
+        "hint": "Read-only accounts browse the UI and stream over WebDAV, but cannot change anything. Users can also search, queue and re-check or replace files, but cannot see or change settings, keys, providers or accounts.",
+        "new": "New user",
         "panel": "Users",
         "password": "Password",
+        "role": "Role",
         "role_admin": "Admin",
         "role_read_only": "Read-only",
+        "role_user": "User",
         "username": "Username"
       }
     },

@@ -1,10 +1,10 @@
 import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type ComponentType, lazy, StrictMode, Suspense } from "react";
+import { type ComponentType, lazy, type ReactNode, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, createRoutesFromElements, Navigate, Outlet, Route, RouterProvider } from "react-router";
 import { HttpError } from "./api/client";
 import { BASE_PATH } from "./base";
-import { authKey, Gate, Spinner } from "./auth";
+import { authKey, Gate, Spinner, useAuth } from "./auth";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ready } from "./i18n";
@@ -30,6 +30,13 @@ const Search = named(() => import("./pages/search"), "Search");
 const Recommendations = named(() => import("./pages/recommendations"), "Recommendations");
 const Setup = named(() => import("./pages/setup"), "Setup");
 const AddonConfigure = named(() => import("./pages/addon-configure"), "AddonConfigure");
+
+/** A `user` account has no Settings page: its navigation entry is hidden and the address leads back home. */
+function AdminOnly({ children }: { children: ReactNode }) {
+  const auth = useAuth();
+  if (auth.data?.role === "user") return <Navigate to="/overview" replace />;
+  return children;
+}
 
 // A tab from an older build asks for page chunks the server no longer has.
 addEventListener("vite:preloadError", () => window.location.reload());
@@ -72,7 +79,14 @@ const router = createBrowserRouter(
           <Route path="health" element={<Health />} />
           <Route path="stats" element={<Stats />} />
           <Route path="providers" element={<Navigate to="/settings/providers" replace />} />
-          <Route path="settings/:category?" element={<Settings />} />
+          <Route
+            path="settings/:category?"
+            element={
+              <AdminOnly>
+                <Settings />
+              </AdminOnly>
+            }
+          />
           <Route path="system" element={<System />} />
           <Route path="system/traces/:id" element={<TracePage />} />
           <Route path="watchtower" element={<Watchtower />} />

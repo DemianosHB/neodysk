@@ -36,6 +36,7 @@ const rules: Record<string, MessageKey> = {
   "security.auth_mode.local": "recommendations.rules.security.auth_mode.local",
   "security.auth_mode.open": "recommendations.rules.security.auth_mode.open",
   "security.local_login.off": "recommendations.rules.security.local_login.off",
+  "security.oidc_user_role.same": "recommendations.rules.security.oidc_user_role.same",
   "security.nntp_plaintext.on": "recommendations.rules.security.nntp_plaintext.on",
   "security.sab_api_key.empty": "recommendations.rules.security.sab_api_key.empty",
   "security.webdav_password.empty": "recommendations.rules.security.webdav_password.empty",

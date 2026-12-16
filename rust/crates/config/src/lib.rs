@@ -1668,6 +1668,10 @@ pub struct Oidc {
     pub role_claim: String,
     /// The `role_claim` value that means admin.
     pub admin_role: String,
+    /// The `role_claim` value that means a `user` account: it may search, queue and fix
+    /// content but not change settings. Empty turns the mapping off. `admin_role` wins when
+    /// both match.
+    pub user_role: String,
     /// Shown on the sign-in page as "Sign in with <name>"; empty shows `SSO`.
     pub display_name: String,
 }
@@ -1683,6 +1687,7 @@ impl Default for Oidc {
             username_claim: "preferred_username".to_owned(),
             role_claim: String::new(),
             admin_role: String::new(),
+            user_role: String::new(),
             display_name: String::new(),
         }
     }
@@ -1713,6 +1718,7 @@ impl Oidc {
         self.username_claim = self.username_claim.trim().to_owned();
         self.role_claim = self.role_claim.trim().to_owned();
         self.admin_role = self.admin_role.trim().to_owned();
+        self.user_role = self.user_role.trim().to_owned();
         self.display_name = self
             .display_name
             .split_whitespace()

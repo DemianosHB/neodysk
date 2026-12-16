@@ -2547,6 +2547,9 @@
         "nntp_plaintext": {
           "on": "Der NNTP-Listener erlaubt die Anmeldung ohne Verschlüsselung, dadurch läuft das Token im Klartext über das Netzwerk. Schalte das aus und nutze STARTTLS oder den verschlüsselten Port."
         },
+        "oidc_user_role": {
+          "same": "Die SSO-Benutzerrolle ist dieselbe wie die Admin-Rolle, und Admin hat Vorrang, daher kann sich niemand als einfacher Benutzer anmelden. Gib der Benutzerrolle einen eigenen Wert."
+        },
         "sab_api_key": {
           "empty": "Der API-Schlüssel des Download-Clients ist leer, daher kann jeder, der diesen Server erreicht, Downloads hinzufügen. Erzeuge einen Schlüssel."
         },
@@ -2679,24 +2682,28 @@
         "redirect_uri_hint": "Trage genau diese Adresse bei deinem Identitätsanbieter ein. Bleibt das Feld leer, wird <code>{{callback}}</code> verwendet, wenn der Server dieselbe Adresse sieht; hinter einem TLS-Proxy setze die öffentliche URL oder trage den Proxy unter „Vertrauenswürdige Proxys“ ein.",
         "role_claim": "Claim für die Rolle",
         "role_claim_hint": "Claim im ID-Token, der die Rolle bestimmt: ein String oder eine Liste von Strings. Leer meldet alle schreibgeschützt an.",
+        "user_role": "Benutzerrolle",
+        "user_role_hint": "Der Wert im Rollen-Claim, der als Benutzer anmeldet. Benutzer können suchen, einreihen und Dateien reparieren, aber keine Einstellungen ändern. Leer schaltet das aus; passen beide, gewinnt die Admin-Rolle.",
         "scopes": "Scopes",
         "username_claim": "Claim für den Benutzernamen",
         "username_claim_hint": "Ersatzweise werden preferred_username, email und dann sub verwendet."
       },
       "users": {
-        "add": "Schreibgeschützten Benutzer hinzufügen",
-        "created": "Schreibgeschütztes Konto erstellt",
+        "add": "Benutzer hinzufügen",
+        "created": "Konto erstellt",
         "delete": "{{name}} löschen",
         "delete_confirm": "Löschen",
         "delete_message": "Seine Sitzungen enden sofort; das lässt sich nicht rückgängig machen.",
         "delete_title": "{{name}} löschen?",
         "deleted": "Konto gelöscht; seine Sitzungen enden",
-        "hint": "Schreibgeschützte Konten durchsuchen die Oberfläche und streamen über WebDAV, können aber weder Einstellungen noch Warteschlange, Integrität oder Benutzer ändern.",
-        "new": "Neuer schreibgeschützter Benutzer",
+        "hint": "Schreibgeschützte Konten durchsuchen die Oberfläche und streamen über WebDAV, können aber nichts ändern. Benutzer können zusätzlich suchen, einreihen und Dateien neu prüfen oder ersetzen, sehen und ändern aber weder Einstellungen, Schlüssel, Anbieter noch Konten.",
+        "new": "Neuer Benutzer",
         "panel": "Benutzer",
         "password": "Passwort",
         "role_admin": "Admin",
+        "role": "Rolle",
         "role_read_only": "Schreibgeschützt",
+        "role_user": "Benutzer",
         "username": "Benutzername"
       }
     },

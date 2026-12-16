@@ -3689,6 +3689,35 @@ async fn unlinked(db: &Db) {
 }
 
 #[tokio::test]
+async fn every_account_role_round_trips_and_an_unknown_value_is_corrupt() {
+    use infinidysk_db::Role;
+    let path = temp_sqlite();
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    for (name, role, value) in [("reader", Role::ReadOnly, 1), ("family", Role::User, 2)] {
+        assert_eq!(role as i16, value);
+        assert!(db.create_user(name, "hash", role).await.expect("create"));
+    }
+    let roles: Vec<_> = db
+        .accounts()
+        .await
+        .expect("accounts")
+        .into_iter()
+        .map(|(name, _, role)| (name, role))
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            ("family".to_owned(), Role::User),
+            ("reader".to_owned(), Role::ReadOnly)
+        ]
+    );
+    assert!(matches!(Role::try_from(3), Err(Error::Corrupt(_))));
+    db.close().await;
+}
+
+#[tokio::test]
 async fn mark_read_stamps_an_item_at_most_once_a_day() {
     const DAY_MS: i64 = 86_400_000;
     let path = std::env::temp_dir().join(format!("infinidysk-db-{}.sqlite", ItemId::new()));

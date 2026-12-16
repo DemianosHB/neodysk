@@ -1418,6 +1418,8 @@ pub enum Role {
     Admin = 0,
     /// Browses the UI and the read-only `WebDAV` paths; mutating routes are refused.
     ReadOnly = 1,
+    /// Searches, queues and fixes content; settings, keys, providers and users stay admin only.
+    User = 2,
 }
 
 impl TryFrom<i16> for Role {
@@ -1427,6 +1429,7 @@ impl TryFrom<i16> for Role {
         match v {
             0 => Ok(Self::Admin),
             1 => Ok(Self::ReadOnly),
+            2 => Ok(Self::User),
             _ => Err(Error::Corrupt("unknown account role")),
         }
     }

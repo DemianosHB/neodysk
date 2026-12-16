@@ -7,7 +7,15 @@ import { api, body } from "../../api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ConfirmButton, Failure, Field, Loading } from "../../ui";
+
+const roleLabels = {
+  admin: "settings.access.users.role_admin",
+  user: "settings.access.users.role_user",
+  read_only: "settings.access.users.role_read_only",
+} as const;
 
 /** The sign-in accounts and their roles. Admin-only: read-only accounts cannot list or change users. */
 export function UsersPanel() {
@@ -19,9 +27,10 @@ export function UsersPanel() {
   });
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [role, setRole] = useState<"read_only" | "user">("read_only");
   const invalidate = () => void client.invalidateQueries({ queryKey: ["auth", "users"] });
   const add = useMutation({
-    mutationFn: () => body(api.POST("/api/v1/auth/users", { body: { username, password } })),
+    mutationFn: () => body(api.POST("/api/v1/auth/users", { body: { username, password, role } })),
     onSuccess: () => {
       setUsername("");
       setPassword("");
@@ -47,7 +56,7 @@ export function UsersPanel() {
             <li key={u.username} className="flex items-center gap-3 py-2">
               <span className="min-w-0 flex-1 truncate font-mono text-sm">{u.username}</span>
               <Badge variant={u.role === "admin" ? "default" : "secondary"}>
-                {u.role === "admin" ? t("settings.access.users.role_admin") : t("settings.access.users.role_read_only")}
+                {t(roleLabels[u.role])}
               </Badge>
               {u.role !== "admin" && (
                 <ConfirmButton
@@ -66,7 +75,7 @@ export function UsersPanel() {
         </ul>
       )}
       <form
-        className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]"
+        className="grid gap-3 sm:grid-cols-[1fr_1fr_auto_auto]"
         onSubmit={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -98,6 +107,18 @@ export function UsersPanel() {
             onChange={(e) => setPassword(e.target.value)}
           />
         </Field>
+        <div className="space-y-1.5">
+          <Label htmlFor="new-user-role">{t("settings.access.users.role")}</Label>
+          <Select value={role} onValueChange={(v) => setRole(v as typeof role)}>
+            <SelectTrigger id="new-user-role" className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="read_only">{t("settings.access.users.role_read_only")}</SelectItem>
+              <SelectItem value="user">{t("settings.access.users.role_user")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         <div className="flex items-end">
           <Button type="submit" variant="outline" disabled={add.isPending}>
             {add.isPending ? <Loader2 className="animate-spin" /> : <Plus />}

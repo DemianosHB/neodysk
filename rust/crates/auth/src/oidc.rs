@@ -394,18 +394,23 @@ impl Sso {
 }
 
 /// The role the ID token's claims grant: `admin` when `role_claim` (a string or a list of
-/// strings) holds `admin_role`; read-only otherwise — including when no mapping is
-/// configured, so SSO fails closed.
+/// strings) holds `admin_role`, `user` when it holds `user_role`; read-only otherwise —
+/// including when no mapping is configured, so SSO fails closed.
 fn role(claims: &Map<String, Value>, oidc: &config::Oidc) -> crate::Role {
-    if oidc.role_claim.is_empty() || oidc.admin_role.is_empty() {
+    if oidc.role_claim.is_empty() {
         return crate::Role::ReadOnly;
     }
-    let is_admin = |value: &Value| value.as_str().is_some_and(|v| v.trim() == oidc.admin_role);
-    let granted = claims
-        .get(&oidc.role_claim)
-        .is_some_and(|v| is_admin(v) || v.as_array().is_some_and(|a| a.iter().any(is_admin)));
-    if granted {
+    let Some(claim) = claims.get(&oidc.role_claim) else {
+        return crate::Role::ReadOnly;
+    };
+    let holds = |wanted: &str| {
+        let is = |value: &Value| value.as_str().is_some_and(|v| v.trim() == wanted);
+        !wanted.is_empty() && (is(claim) || claim.as_array().is_some_and(|a| a.iter().any(is)))
+    };
+    if holds(&oidc.admin_role) {
         crate::Role::Admin
+    } else if holds(&oidc.user_role) {
+        crate::Role::User
     } else {
         crate::Role::ReadOnly
     }
@@ -745,6 +750,22 @@ mod tests {
             ),
             Role::Admin
         );
+        // user_role maps to a user account; admin wins when both name the same value.
+        oidc.user_role = "family".to_owned();
+        let family =
+            |oidc: &config::Oidc, v: Value| role(&claims(serde_json::json!({ "roles": v })), oidc);
+        assert_eq!(family(&oidc, serde_json::json!(["family"])), Role::User);
+        assert_eq!(family(&oidc, serde_json::json!("family")), Role::User);
+        assert_eq!(
+            family(&oidc, serde_json::json!(["family", "admins"])),
+            Role::Admin
+        );
+        assert_eq!(family(&oidc, serde_json::json!(["guests"])), Role::ReadOnly);
+        oidc.user_role = "admins".to_owned();
+        assert_eq!(family(&oidc, serde_json::json!(["admins"])), Role::Admin);
+        // An empty user_role never matches an empty claim value.
+        oidc.user_role = String::new();
+        assert_eq!(family(&oidc, serde_json::json!([""])), Role::ReadOnly);
         // Empty admin_role: fail closed even on a textual match.
         oidc.admin_role = String::new();
         assert_eq!(

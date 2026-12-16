@@ -581,6 +581,8 @@ pub enum Fail {
     /// A bad request about the setting at a dotted path.
     Setting(String, String),
     NotFound,
+    /// The account's role does not allow this action.
+    Forbidden,
     Conflict(String),
     Unavailable(String),
     /// A server-side failure the caller should read.
@@ -625,6 +627,10 @@ impl IntoResponse for Fail {
                     .into_response();
             }
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".to_owned()),
+            Self::Forbidden => (
+                StatusCode::FORBIDDEN,
+                "this needs an admin account".to_owned(),
+            ),
             Self::Conflict(msg) => (StatusCode::CONFLICT, msg),
             Self::Unavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg),
             Self::Failed(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
@@ -2263,8 +2269,15 @@ pub struct ActionNeededResult {
     responses((status = 200, body = ActionNeededResult), (status = 400, body = ApiError)))]
 async fn post_action_needed(
     State(admin): State<Arc<Admin>>,
+    role: Option<axum::Extension<auth::Role>>,
     Json(req): Json<ActionNeededRequest>,
 ) -> Result<Json<ActionNeededResult>, Fail> {
+    // A `user` account re-checks or replaces; deleting from the library is for admins.
+    if matches!(req.action, ActionNeededAction::Remove)
+        && role.is_some_and(|axum::Extension(r)| r != auth::Role::Admin)
+    {
+        return Err(Fail::Forbidden);
+    }
     if req.ids.is_empty() || req.ids.len() > ACTION_NEEDED_MAX as usize {
         return Err(Fail::Bad(format!("send 1 to {ACTION_NEEDED_MAX} file ids")));
     }

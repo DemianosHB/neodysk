@@ -385,6 +385,7 @@ async fn read_only_account_browses_but_never_mutates() {
             "/api/v1/settings/keys/x",
             axum::routing::get(|| async { "secret" }),
         )
+        .route("/api/v1/queue", axum::routing::post(|| async { "queued" }))
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&auth),
             infinidysk::auth::require,
@@ -542,4 +543,64 @@ async fn read_only_account_browses_but_never_mutates() {
         .code,
         StatusCode::CONFLICT
     );
+
+    // A `user` account can be created, signs in as `user` and may queue, but still cannot
+    // touch anything that is not on the allow-list.
+    let family = r#"{"username":"family","password":"password4","role":"user"}"#;
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/auth/users",
+        Some(("cookie", &admin)),
+        family,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let login = r#"{"username":"family","password":"password4"}"#;
+    let r = send(&app, "POST", "/api/v1/auth/login", None, login).await;
+    let member = r.cookie.unwrap();
+    let r = send(&app, "GET", "/api/v1/auth", Some(("cookie", &member)), "").await;
+    assert_eq!(r.body["role"], "user");
+    let r = send(
+        &guarded,
+        "POST",
+        "/api/v1/queue",
+        Some(("cookie", &member)),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK);
+    // The first reader was deleted and recreated, so its old cookie is gone.
+    let relogin = r#"{"username":"reader","password":"password2"}"#;
+    let r = send(&app, "POST", "/api/v1/auth/login", None, relogin).await;
+    let reader = r.cookie.unwrap();
+    let r = send(
+        &guarded,
+        "POST",
+        "/api/v1/queue",
+        Some(("cookie", &reader)),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::FORBIDDEN, "read-only cannot queue");
+    for (method, uri) in [
+        ("PUT", "/write"),
+        ("GET", "/api/v1/settings/keys/x"),
+        ("POST", "/api/v1/auth/users"),
+        ("GET", "/api/v1/auth/users"),
+        ("DELETE", "/api/v1/auth/users/family"),
+    ] {
+        let app = if uri.starts_with("/api/v1/auth") {
+            app.clone()
+        } else {
+            guarded.clone()
+        };
+        let body = if uri == "/api/v1/auth/users" {
+            create
+        } else {
+            ""
+        };
+        let r = send(&app, method, uri, Some(("cookie", &member)), body).await;
+        assert_eq!(r.code, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
 }
