@@ -355,4 +355,4 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 | Key | Default | Environment variable | What it does | More |
 |---|---|---|---|---|
 | `notifications.webhooks` | Empty list | `INFINIDYSK__NOTIFICATIONS__WEBHOOKS` | The notification webhooks (JSON list as the env value). | [Configuration](Configuration) |
-| `notifications.media_servers` | Empty list | `INFINIDYSK__NOTIFICATIONS__MEDIA_SERVERS` | Plex, Jellyfin and Emby servers (`type`, `url`, `token`) asked to rescan after an import, at most once per server in 10 minutes. | [Notifications](Notifications#media-server-scans) |
+| `notifications.media_servers` | Empty list | `INFINIDYSK__NOTIFICATIONS__MEDIA_SERVERS` | Plex, Jellyfin and Emby servers (`type`, `url`, `token`, `scan_mode`, `path_map`) asked to rescan after an import: everything at most every 10 minutes (`full`, default), or only the imported folder within 30 seconds (`paths`). | [Notifications](Notifications#media-server-scans) |
