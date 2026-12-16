@@ -259,6 +259,17 @@ impl IpBlocker {
             state
                 .failures
                 .retain(|_, q| q.back().is_some_and(|t| now_ms - t < window));
+            // A scan from many addresses leaves nothing to expire: drop the address whose
+            // last failure is oldest, so the map never outgrows the cap.
+            if state.failures.len() >= MAX_REMEMBERED
+                && let Some(oldest) = state
+                    .failures
+                    .iter()
+                    .min_by_key(|(_, q)| q.back().copied())
+                    .map(|(k, _)| *k)
+            {
+                state.failures.remove(&oldest);
+            }
         }
         let queue = state.failures.entry(key).or_default();
         while queue.front().is_some_and(|t| now_ms - t >= window) {
@@ -500,6 +511,22 @@ mod tests {
         assert_eq!(log_token("a b\nroute=x"), "a_b_route_x");
         assert_eq!(log_token(""), "-");
         assert_eq!(log_token(&"x".repeat(200)).len(), 64);
+    }
+
+    #[tokio::test]
+    async fn a_scan_from_many_addresses_cannot_outgrow_the_cap() {
+        let b = blocker().await;
+        let p = policy(None);
+        for i in 0..(MAX_REMEMBERED + 50) {
+            let ip = IpAddr::V4(std::net::Ipv4Addr::from(
+                u32::try_from(i).unwrap() + 0x0a00_0000,
+            ));
+            b.failure_at(ip, p, "web", i64::try_from(i).unwrap())
+                .await
+                .unwrap();
+        }
+        let len = b.state.lock().unwrap().failures.len();
+        assert_eq!(len, MAX_REMEMBERED);
     }
 
     #[tokio::test]

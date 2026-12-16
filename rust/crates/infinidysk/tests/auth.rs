@@ -1382,6 +1382,30 @@ async fn repeated_failures_block_the_real_client_until_an_admin_unblocks_it() {
 }
 
 #[tokio::test]
+async fn an_ipv6_network_is_unblocked_with_its_slash_encoded() {
+    let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let app = blocking_app(&db).await;
+    for host in ["2001:db8:0:1::1", "2001:db8:0:1::2", "2001:db8:0:1::3"] {
+        login_from(&app, host, None, "wrong-password").await;
+    }
+    let key = ("x-api-key", "adminkey");
+    let list = send(&app, "GET", "/api/v1/security/ip-blocks", Some(key), "").await;
+    assert_eq!(list.body[0]["address"], "2001:db8:0:1::/64");
+    let r = send(
+        &app,
+        "DELETE",
+        "/api/v1/security/ip-blocks/2001:db8:0:1::%2F64",
+        Some(key),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
 async fn an_ended_block_is_ignored_after_a_restart() {
     let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
     let db = Db::connect(&format!("sqlite:{}", path.display()))
