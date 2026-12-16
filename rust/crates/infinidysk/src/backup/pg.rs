@@ -739,10 +739,12 @@ async fn apply(boot: &Boot, intent: &mut PgIntent, undo_saved: bool) -> Result<(
                 entry.path.clone()
             };
             if !dump.is_file() {
-                return refuse(
-                    intent,
-                    "The decrypted dump is gone. Start the restore again.".to_owned(),
-                );
+                let reason = if entry.encrypted() {
+                    "The decrypted dump is gone. Start the restore again."
+                } else {
+                    "The backup file is gone. Start the restore again."
+                };
+                return refuse(intent, reason.to_owned());
             }
             let repairs = files::repairs_path(&dir, &entry.name);
             match load_and_swap(boot, &url, &psql, &dump, &repairs, &cancel).await {
