@@ -1022,10 +1022,13 @@ pub(crate) async fn finish(
     let config_dir = boot.config_dir.clone();
     let staged = staged_dump(boot);
     blk(move || {
-        // The intent goes first so a failure below can never make the restore run again; the
-        // decrypted dump holds provider logins and API keys and never outlives the restore.
+        // The intent goes first so a failure below can never make the restore run again. The
+        // decrypted dump holds provider logins and API keys; if it cannot be removed now, the
+        // next start removes it (see `apply_pending`), so this must not stop the app.
         files::remove(&path)?;
-        files::remove(&staged)?;
+        if let Err(e) = files::remove(&staged) {
+            warn!(reason = %e, "could not remove the decrypted dump; it is removed at the next start");
+        }
         files::sync_dir(&config_dir)
     })
     .await
