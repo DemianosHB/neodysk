@@ -3100,16 +3100,44 @@ export interface components {
              */
             keep: number;
             /**
+             * @description Encrypts every new backup with this passphrase (`age`, scrypt). Empty writes them
+             *     as plain files. The passphrase itself is never stored in a backup.
+             * @default
+             */
+            passphrase: components["schemas"]["Secret"];
+            /**
              * @description How PostgreSQL backups are taken; only PostgreSQL reads this.
              * @default pg_dump
              */
             postgres: components["schemas"]["PostgresBackupMode"];
+            /**
+             * @description The one remote target every backup is also copied to.
+             * @default {
+             *       "kind": "off",
+             *       "s3": {
+             *         "access_key": "",
+             *         "bucket": "",
+             *         "endpoint": "",
+             *         "prefix": "",
+             *         "region": "",
+             *         "secret_key": ""
+             *       },
+             *       "webdav": {
+             *         "password": "",
+             *         "url": "",
+             *         "username": ""
+             *       }
+             *     }
+             */
+            remote: components["schemas"]["RemoteBackup"];
         };
         BackupView: {
             app_version?: string | null;
             backend: components["schemas"]["BackupBackend"];
             /** Format: int64 */
             created_ms: number;
+            /** @description Stored as an age file; restoring it asks for the backup passphrase. */
+            encrypted: boolean;
             /** @description Shorter than its header says: still being copied, or cut off. */
             incomplete: boolean;
             /** Format: int64 */
@@ -4667,7 +4695,24 @@ export interface components {
              * @default {
              *       "dir": "",
              *       "keep": 3,
-             *       "postgres": "pg_dump"
+             *       "passphrase": "",
+             *       "postgres": "pg_dump",
+             *       "remote": {
+             *         "kind": "off",
+             *         "s3": {
+             *           "access_key": "",
+             *           "bucket": "",
+             *           "endpoint": "",
+             *           "prefix": "",
+             *           "region": "",
+             *           "secret_key": ""
+             *         },
+             *         "webdav": {
+             *           "password": "",
+             *           "url": "",
+             *           "username": ""
+             *         }
+             *       }
              *     }
              */
             backup: components["schemas"]["BackupSettings"];
@@ -6198,7 +6243,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27edd-f3f9-76c7-95a2-5b1bf9fbd36d
+             * @default 01a27f09-2a9d-7099-979f-161a143135f7
              */
             id: string;
             /**
@@ -6792,6 +6837,37 @@ export interface components {
             /** @description Such as "Features" or "Bug Fixes". */
             title: string;
         };
+        /** @description Where a copy of every backup is sent besides the backup folder. */
+        RemoteBackup: {
+            /**
+             * @description `off` keeps the copy local only.
+             * @default off
+             */
+            kind: components["schemas"]["RemoteKind"];
+            /**
+             * @description Read only when `kind` is `s3`.
+             * @default {
+             *       "access_key": "",
+             *       "bucket": "",
+             *       "endpoint": "",
+             *       "prefix": "",
+             *       "region": "",
+             *       "secret_key": ""
+             *     }
+             */
+            s3: components["schemas"]["S3Backup"];
+            /**
+             * @description Read only when `kind` is `webdav`.
+             * @default {
+             *       "password": "",
+             *       "url": "",
+             *       "username": ""
+             *     }
+             */
+            webdav: components["schemas"]["WebDavBackup"];
+        };
+        /** @enum {string} */
+        RemoteKind: "off" | "s3" | "web_dav";
         RemovalPreview: {
             /** Format: int64 */
             bytes: number;
@@ -7008,6 +7084,36 @@ export interface components {
         RunState: "pending" | "running" | "done" | "failed" | "cancelled";
         /** @enum {string} */
         RunTrigger: "manual" | "window" | "review";
+        /** @description An S3-compatible bucket (`s3`, `minio`, `backblaze`, …) reached with `SigV4`. */
+        S3Backup: {
+            /**
+             * @description Access key id; not a secret on its own.
+             * @default
+             */
+            access_key: string;
+            /** @default  */
+            bucket: string;
+            /**
+             * @description Base URL of the service, e.g. `https://s3.eu-central-1.amazonaws.com`.
+             * @default
+             */
+            endpoint: string;
+            /**
+             * @description Folder inside the bucket; empty puts the files at its root.
+             * @default
+             */
+            prefix: string;
+            /**
+             * @description Signing region, e.g. `eu-central-1`; `us-east-1` for most compatible services.
+             * @default
+             */
+            region: string;
+            /**
+             * @description Secret access key.
+             * @default
+             */
+            secret_key: components["schemas"]["Secret"];
+        };
         Sab: {
             /** @default  */
             api_key: components["schemas"]["Secret"];
@@ -7326,7 +7432,24 @@ export interface components {
              *       "backup": {
              *         "dir": "",
              *         "keep": 3,
-             *         "postgres": "pg_dump"
+             *         "passphrase": "",
+             *         "postgres": "pg_dump",
+             *         "remote": {
+             *           "kind": "off",
+             *           "s3": {
+             *             "access_key": "",
+             *             "bucket": "",
+             *             "endpoint": "",
+             *             "prefix": "",
+             *             "region": "",
+             *             "secret_key": ""
+             *           },
+             *           "webdav": {
+             *             "password": "",
+             *             "url": "",
+             *             "username": ""
+             *           }
+             *         }
              *       },
              *       "scheduled": [
              *         "remove-dead-links"
@@ -8280,6 +8403,18 @@ export interface components {
             read_only_user: string;
             /** @default admin */
             user: string;
+        };
+        /** @description A `WebDAV` folder (`PUT` and `PROPFIND`), for a NAS share or a hosted DAV service. */
+        WebDavBackup: {
+            /** @default  */
+            password: components["schemas"]["Secret"];
+            /**
+             * @description The folder that receives the files, e.g. `https://nas.example/backups`.
+             * @default
+             */
+            url: string;
+            /** @default  */
+            username: string;
         };
         /** @description One outbound notification endpoint and the events it is subscribed to. */
         Webhook: {
@@ -9663,7 +9798,14 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Opens an encrypted backup. Empty or absent uses the saved backup passphrase. */
+                    passphrase?: string | null;
+                };
+            };
+        };
         responses: {
             202: {
                 headers: {
