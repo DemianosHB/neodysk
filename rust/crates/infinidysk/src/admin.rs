@@ -228,6 +228,12 @@ pub struct Admin {
         auth::totp_confirm,
         auth::totp_disable,
         auth::reset_user_totp,
+        auth::passkey::list,
+        auth::passkey::register_start,
+        auth::passkey::register_finish,
+        auth::passkey::remove,
+        auth::passkey::login_start,
+        auth::passkey::login_finish,
         upgrade::get_upgrade_status,
         upgrade::get_upgrade_report,
         upgrade::post_upgrade_report_seen,
@@ -940,16 +946,22 @@ async fn recommendations_probes(
     }
 }
 
-/// Whether a local admin account exists that has no two-factor sign-in. A failed read
-/// counts as no, so a database hiccup never produces a warning.
+/// Whether a local admin account exists that has neither an authenticator app nor a
+/// passkey. A failed read counts as no, so a database hiccup never produces a warning.
 async fn admin_without_totp(admin: &Admin) -> bool {
     let db = admin.queue.db();
-    let (accounts, totp) = (db.accounts().await, db.totp_secrets().await);
-    let (Ok(accounts), Ok(totp)) = (accounts, totp) else {
+    let (accounts, totp, passkeys) = (
+        db.accounts().await,
+        db.totp_secrets().await,
+        db.passkey_counts().await,
+    );
+    let (Ok(accounts), Ok(totp), Ok(passkeys)) = (accounts, totp, passkeys) else {
         return false;
     };
     accounts.iter().any(|(name, _, role)| {
-        *role == infinidysk_db::Role::Admin && !totp.iter().any(|(user, _)| user == name)
+        *role == infinidysk_db::Role::Admin
+            && !totp.iter().any(|(user, _)| user == name)
+            && !passkeys.iter().any(|(user, _)| user == name)
     })
 }
 

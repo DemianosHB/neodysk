@@ -221,6 +221,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/login/passkey/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finishes signing in with the browser's signed challenge. */
+        post: operations["login_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/login/passkey/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts signing in with a passkey. An unknown account, or one without a passkey, gets the
+         *     same answer as a wrong password.
+         */
+        post: operations["login_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login/totp": {
         parameters: {
             query?: never;
@@ -249,6 +286,77 @@ export interface paths {
         put?: never;
         post: operations["logout"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/passkeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The signed-in local account's passkeys. */
+        get: operations["list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/passkeys/register/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Finishes adding a passkey with the browser's answer. */
+        post: operations["register_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/passkeys/register/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts adding a passkey. */
+        post: operations["register_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/passkeys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes one of the signed-in account's passkeys. The account's other sessions end; this
+         *     one gets a fresh cookie.
+         */
+        delete: operations["remove"];
         options?: never;
         head?: never;
         patch?: never;
@@ -396,8 +504,8 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Removes two-factor from any account, for someone who lost their device and their
-         *     recovery codes. The account's sessions end. An admin who is locked out can call this
+         * Removes two-factor and every passkey from any account, for someone who lost their device
+         *     and their recovery codes. The account's sessions end. An admin who is locked out can call this
          *     with the admin API key or from the local network.
          */
         delete: operations["reset_user_totp"];
@@ -3178,6 +3286,12 @@ export interface components {
             /** @description `generated` or `files`. */
             source: string;
         };
+        Challenge: {
+            /** @description Send it back with the browser's answer. */
+            ceremony: string;
+            /** @description The options for `navigator.credentials.create` or `.get`, as the WebAuthn JSON. */
+            options: Record<string, never>;
+        };
         /** @description One setting a recommendation would change. */
         Change: {
             after: unknown;
@@ -3643,6 +3757,16 @@ export interface components {
              * @description Matching entries across all pages.
              */
             total: number;
+        };
+        FinishLogin: {
+            ceremony: string;
+            /** @description The browser's `PublicKeyCredential` from `navigator.credentials.get`, as WebAuthn JSON. */
+            credential: Record<string, never>;
+        };
+        FinishRegistration: {
+            ceremony: string;
+            /** @description The browser's `PublicKeyCredential` for the new passkey, as WebAuthn JSON. */
+            credential: Record<string, never>;
         };
         FolderCheck: {
             arr_path: string;
@@ -5326,6 +5450,23 @@ export interface components {
             repair?: components["schemas"]["Par2Job"] | null;
             verification?: components["schemas"]["Par2Job"] | null;
         };
+        PasskeyInfo: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            /** @description The credential id; what `DELETE /api/v1/auth/passkeys/{id}` takes. */
+            id: string;
+            label: string;
+            /** Format: int64 */
+            last_used_at?: number | null;
+        };
+        PasskeyList: {
+            passkeys: components["schemas"]["PasskeyInfo"][];
+            /** @description The host passkeys are bound to; `null` when none can be used on this address. */
+            rp_id?: string | null;
+        };
         /** @description One folder prefix as we see it and as a media server sees it. */
         PathMap: {
             /**
@@ -6057,7 +6198,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27e8d-5977-745f-b176-4910a6c464ef
+             * @default 01a27edd-f3f9-76c7-95a2-5b1bf9fbd36d
              */
             id: string;
             /**
@@ -7537,6 +7678,15 @@ export interface components {
              */
             mb_per_s: number;
         };
+        StartLogin: {
+            username: string;
+        };
+        StartRegistration: {
+            /** @description What to call it, 1-64 characters. */
+            label: string;
+            /** @description The account's password; a stolen session alone cannot add a way back in. */
+            password: string;
+        };
         Started: {
             /** Format: uuid */
             id: string;
@@ -7902,6 +8052,11 @@ export interface components {
         };
         /** @description An account as the user list reports it; never the hash. */
         UserInfo: {
+            /**
+             * Format: int64
+             * @description Passkeys registered for this account.
+             */
+            passkeys: number;
             role: components["schemas"]["Role"];
             /** @description Two-factor sign-in (TOTP) is on for this account. */
             totp: boolean;
@@ -8566,6 +8721,83 @@ export interface operations {
             };
         };
     };
+    login_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FinishLogin"];
+            };
+        };
+        responses: {
+            /** @description Signed in; sets the session cookie */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    login_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartLogin"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Challenge"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     login_totp: {
         parameters: {
             query?: never;
@@ -8621,6 +8853,141 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    register_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FinishRegistration"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyInfo"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    register_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRegistration"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Challenge"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Wrong password */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The credential id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed; sets a fresh session cookie */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };
@@ -9001,7 +9368,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description No such account, or it has no two-factor */
+            /** @description No such account, or it has neither two-factor nor a passkey */
             404: {
                 headers: {
                     [name: string]: unknown;

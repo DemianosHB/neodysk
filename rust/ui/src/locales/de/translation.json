@@ -99,7 +99,9 @@
       "server_log": "<server>{{message}}</server>. Details stehen im Serverprotokoll.",
       "unreachable": "Server nicht erreichbar. Prüfe, ob neodysk läuft, und versuche es dann erneut.",
       "wrong": "Benutzername oder Passwort falsch. Beim Benutzernamen wird zwischen Groß- und Kleinschreibung unterschieden.",
-      "wrong_code": "Falscher oder schon benutzter Code. Codes wechseln alle 30 Sekunden."
+      "wrong_code": "Falscher oder schon benutzter Code. Codes wechseln alle 30 Sekunden.",
+      "passkey": "Der Passkey wurde nicht akzeptiert.",
+      "passkey_browser": "Der Browser konnte keinen Passkey verwenden."
     },
     "failed": {
       "cause": "Fehlerursache",
@@ -175,6 +177,10 @@
       "code": "Code",
       "hint": "Der 6-stellige Code aus deiner Authenticator-App oder einer deiner Wiederherstellungscodes.",
       "submit": "Bestätigen"
+    },
+    "passkey": {
+      "hint": "Nutzt den Benutzernamen oben. Ein Passkey ersetzt Passwort und Code.",
+      "sign_in": "Passkey verwenden"
     }
   },
   "backups": {
@@ -2569,7 +2575,7 @@
           "empty": "Das WebDAV-Passwort ist leer, daher kann jeder, der den Server erreicht, deine Bibliothek lesen. Lege ein Passwort fest."
         },
         "admin_totp": {
-          "off": "Das Admin-Konto hat keine Zwei-Faktor-Anmeldung, und neodysk ist für den Zugriff über HTTPS oder eine öffentliche URL eingerichtet. Schalte die Zwei-Faktor-Anmeldung unter Einstellungen → Zugang → Passwort ein."
+          "off": "Das Admin-Konto hat weder eine Authenticator-App noch einen Passkey, und neodysk ist für den Zugriff über HTTPS oder eine öffentliche URL eingerichtet. Lege einen Passkey an oder schalte die Zwei-Faktor-Anmeldung unter Einstellungen → Zugang ein."
         }
       },
       "setup": {
@@ -2720,12 +2726,14 @@
         "role_read_only": "Schreibgeschützt",
         "role_user": "Benutzer",
         "totp": "2FA",
-        "totp_reset": "Zwei-Faktor-Anmeldung von {{name}} zurücksetzen",
+        "totp_reset": "Zwei-Faktor-Anmeldung und Passkeys von {{name}} zurücksetzen",
         "totp_reset_confirm": "Zurücksetzen",
-        "totp_reset_done": "Zwei-Faktor-Anmeldung entfernt; die Sitzungen des Kontos enden",
-        "totp_reset_message": "Das Konto meldet sich nur mit dem Passwort an, bis es die Zwei-Faktor-Anmeldung wieder einschaltet. Seine Sitzungen enden.",
-        "totp_reset_title": "Zwei-Faktor-Anmeldung von {{name}} zurücksetzen?",
-        "username": "Benutzername"
+        "totp_reset_done": "Zwei-Faktor-Anmeldung und Passkeys entfernt; die Sitzungen des Kontos enden",
+        "totp_reset_message": "Das Konto meldet sich nur mit dem Passwort an, bis es Zwei-Faktor-Anmeldung oder einen Passkey wieder einrichtet. Seine Sitzungen enden.",
+        "totp_reset_title": "Zwei-Faktor-Anmeldung und Passkeys von {{name}} zurücksetzen?",
+        "username": "Benutzername",
+        "passkeys_one": "{{count}} Passkey",
+        "passkeys_other": "{{count}} Passkeys"
       },
       "totp": {
         "code": "Code",
@@ -2746,6 +2754,27 @@
         "turn_off": "Ausschalten",
         "turn_on": "Zwei-Faktor-Anmeldung einschalten",
         "turned_off": "Zwei-Faktor-Anmeldung ist aus"
+      },
+      "passkeys": {
+        "add": "Passkey hinzufügen",
+        "add_description": "Gib ihm einen Namen, damit du deine Geräte unterscheiden kannst, und bestätige mit deinem Passwort. Danach fordert dich der Browser auf, den Passkey zu erstellen.",
+        "added": "Passkey hinzugefügt",
+        "browser_failed": "Der Browser konnte den Passkey nicht erstellen.",
+        "create": "Passkey erstellen",
+        "created": "Hinzugefügt {{when}}",
+        "hint": "Melde dich mit Fingerabdruck, Gesicht, Geräte-PIN oder Sicherheitsschlüssel an. Ein Passkey ersetzt Passwort und Zwei-Faktor-Code. Passkeys gehören zum Hostnamen {{host}}; ändert sich die Adresse, funktionieren sie nicht mehr, und das Passwort meldet weiterhin an.",
+        "insecure": "Passkeys brauchen eine sichere Adresse: HTTPS oder localhost. Öffne neodysk über eine davon, um einen Passkey anzulegen oder zu verwenden.",
+        "label": "Passkeys",
+        "last_used": "Zuletzt verwendet {{when}}",
+        "name": "Name",
+        "name_hint": "Zum Beispiel das Gerät, auf dem er liegt.",
+        "never_used": "Nie verwendet",
+        "no_host": "Passkeys brauchen einen Hostnamen, keine IP-Adresse. Lege die öffentliche URL unter Netzwerk fest oder öffne neodysk über seinen Namen.",
+        "remove": "{{name}} entfernen",
+        "remove_confirm": "Entfernen",
+        "remove_message": "Er kann sich nicht mehr anmelden. Alle anderen Sitzungen dieses Kontos werden abgemeldet.",
+        "remove_title": "{{name}} entfernen?",
+        "removed": "Passkey entfernt"
       }
     },
     "address": {

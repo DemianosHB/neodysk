@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { withBase } from "./base";
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { CircleAlert, Loader2, RotateCcw } from "lucide-react";
+import { CircleAlert, KeyRound, Loader2, RotateCcw } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
 import { api, body, HttpError, type Schemas } from "./api/client";
@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Failure, useTitle } from "./ui";
 import { duration, num, pct } from "./format";
+import { cancelled, getPasskey, passkeysSupported } from "./passkey";
 import { switching, useSwitching } from "./database";
 import type { MessageKey } from "./i18n";
 import type { TFunction } from "i18next";
@@ -316,6 +317,12 @@ function credentialsError(t: TFunction, error: Error, setup: boolean, secondStep
   );
 }
 
+function passkeyError(t: TFunction, error: Error): ReactNode {
+  if (error instanceof HttpError && error.status === 401) return t("auth.error.passkey");
+  if (error instanceof HttpError) return credentialsError(t, error, false);
+  return error.message;
+}
+
 /** The `pending` token of a `401` that asks for a second factor, if this is one. */
 function pendingOf(error: unknown): string | null {
   if (!(error instanceof HttpError) || error.status !== 401) return null;
@@ -382,6 +389,26 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
       }
       passwordRef.current?.focus();
       passwordRef.current?.select();
+    },
+  });
+  // Signing in with a passkey needs the username first; the passkey replaces password and code.
+  const passkey = useMutation({
+    mutationFn: async () => {
+      const start = await body(api.POST("/api/v1/auth/login/passkey/start", { body: { username } }));
+      let credential: unknown;
+      try {
+        credential = await getPasskey(start.options);
+      } catch (error) {
+        if (cancelled(error)) return false;
+        throw new Error(t("auth.error.passkey_browser"));
+      }
+      await body(
+        api.POST("/api/v1/auth/login/passkey/finish", { body: { ceremony: start.ceremony, credential: credential as Record<string, never> } }),
+      );
+      return true;
+    },
+    onSuccess: (done) => {
+      if (done) return client.invalidateQueries();
     },
   });
   const wrong = !setup && !pending && submit.error instanceof HttpError && submit.error.status === 401;
@@ -552,6 +579,27 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
                     <AlertDescription>{credentialsError(t, submit.error, setup)}</AlertDescription>
                   </Alert>
                 </div>
+              )}
+            </>
+          )}
+          {passwordLogin && !setup && !pending && passkeysSupported() && (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={passkey.isPending || username.trim() === ""}
+                onClick={() => passkey.mutate()}
+              >
+                {passkey.isPending ? <Loader2 className="animate-spin" /> : <KeyRound />}
+                {t("auth.passkey.sign_in")}
+              </Button>
+              <p className="text-muted-foreground text-xs">{t("auth.passkey.hint")}</p>
+              {passkey.isError && (
+                <Alert variant="destructive">
+                  <CircleAlert />
+                  <AlertDescription>{passkeyError(t, passkey.error)}</AlertDescription>
+                </Alert>
               )}
             </>
           )}

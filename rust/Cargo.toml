@@ -83,6 +83,8 @@ unicode-normalization = "0.1" # v1 language folding strips accents via NFD
 url = "2.5.9"
 utoipa = { version = "6.0.0", features = ["uuid"] }
 uuid = { version = "1.28.0", features = ["serde", "v4", "v7"] }
+webauthn-rs = { version = "0.6.3", default-features = false } # passkeys; RustCrypto based, no OpenSSL
+webauthn-authenticator-rs = { version = "0.6.3", default-features = false, features = ["softpasskey"] } # test-only software authenticator
 webpki-roots = "1.0.9"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 zstd = "0.14.2"

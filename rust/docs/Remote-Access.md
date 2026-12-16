@@ -47,9 +47,9 @@ Set the **public URL** to the address *without* the base (`https://example.org`)
 
 Limits: the temporary upgrade and database-cutover screens answer at the root only; STRM files already written keep their old address after a base change (rewrite the library to refresh them); and a change applies after a restart.
 
-## Turn on two-factor sign-in
+## Turn on two-factor sign-in or add a passkey
 
-Once the UI is reachable from outside (a public URL or HTTPS), the admin account is the way to your provider logins and API keys, so give it a second factor: **Settings → System → Access → Two-factor authentication** (an authenticator app, see [Accounts and access](Accounts-and-Access#two-factor-sign-in-authenticator-app)). Recommendations warns about an admin account without it while a public URL or HTTPS is set. A reverse proxy in front does not replace this, and SSO through your identity provider is the other way to get a second factor.
+Once the UI is reachable from outside (a public URL or HTTPS), the admin account is the way to your provider logins and API keys, so give it a second factor: **Settings → System → Access → Two-factor authentication** (an authenticator app, see [Accounts and access](Accounts-and-Access#two-factor-sign-in-authenticator-app)). Recommendations warns about an admin account without it while a public URL or HTTPS is set. A reverse proxy in front does not replace this, and SSO through your identity provider is the other way to get a second factor. A [passkey](Accounts-and-Access#passkeys) does the same job in one step and counts as protection too; it is bound to the host name of your public URL, so set the URL first.
 
 ## What NOT to do
 

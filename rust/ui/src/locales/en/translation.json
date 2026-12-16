@@ -136,6 +136,8 @@
     "error": {
       "exists": "An admin account already exists. Reload the page to sign in.",
       "expired": "The sign-in ran out of time. Enter your password again.",
+      "passkey": "The passkey was not accepted.",
+      "passkey_browser": "Your browser could not use a passkey.",
       "server": "<server>{{message}}</server>.",
       "server_log": "<server>{{message}}</server>. Check the server log for details.",
       "unreachable": "Cannot reach the server. Check that neodysk is running, then try again.",
@@ -153,6 +155,10 @@
     },
     "mismatch": "Passwords do not match.",
     "or": "or",
+    "passkey": {
+      "hint": "Uses the username above. A passkey replaces the password and the code.",
+      "sign_in": "Use a passkey"
+    },
     "password": "Password",
     "password_hint": "At least 8 characters.",
     "sso": {
@@ -2560,7 +2566,7 @@
           "shared": "Profile links open the add-on for anyone who has them and cannot be revoked one by one. Now that personal access links exist, turn on “Require access links” so only those work."
         },
         "admin_totp": {
-          "off": "The admin account has no two-factor sign-in, and neodysk is set up to be reached over HTTPS or a public URL. Turn on two-factor sign-in under Settings → Access → Password."
+          "off": "The admin account has neither an authenticator app nor a passkey, and neodysk is set up to be reached over HTTPS or a public URL. Add a passkey or turn on two-factor sign-in under Settings → Access."
         },
         "auth_api_key": {
           "empty": "The admin API key is empty. Scripts then cannot sign in safely; generate a key before you use the admin API."
@@ -2678,6 +2684,27 @@
         "required": "Always",
         "required_description": "Everyone signs in, wherever they connect from."
       },
+      "passkeys": {
+        "add": "Add a passkey",
+        "add_description": "Name it so you can tell your devices apart, and confirm with your password. Your browser then asks you to create the passkey.",
+        "added": "Passkey added",
+        "browser_failed": "Your browser could not create the passkey.",
+        "create": "Create passkey",
+        "created": "Added {{when}}",
+        "hint": "Sign in with a fingerprint, face, device PIN or security key. A passkey replaces the password and the two-factor code. Passkeys belong to the host name {{host}}; if the address changes they stop working, and the password still signs in.",
+        "insecure": "Passkeys need a secure address: HTTPS, or localhost. Open neodysk through one of those to add or use a passkey.",
+        "label": "Passkeys",
+        "last_used": "Last used {{when}}",
+        "name": "Name",
+        "name_hint": "For example the device it lives on.",
+        "never_used": "Never used",
+        "no_host": "Passkeys need a host name, not an IP address. Set the public URL under Network, or open neodysk by its name.",
+        "remove": "Remove {{name}}",
+        "remove_confirm": "Remove",
+        "remove_message": "It can no longer sign in. Every other session of this account is signed out.",
+        "remove_title": "Remove {{name}}?",
+        "removed": "Passkey removed"
+      },
       "password": {
         "change": "Change password",
         "changed": "Password changed",
@@ -2747,17 +2774,19 @@
         "hint": "Read-only accounts browse the UI and stream over WebDAV, but cannot change anything. Users can also search, queue and re-check or replace files, but cannot see or change settings, keys, providers or accounts.",
         "new": "New user",
         "panel": "Users",
+        "passkeys_one": "{{count}} passkey",
+        "passkeys_other": "{{count}} passkeys",
         "password": "Password",
         "role": "Role",
         "role_admin": "Admin",
         "role_read_only": "Read-only",
         "role_user": "User",
         "totp": "2FA",
-        "totp_reset": "Reset two-factor sign-in of {{name}}",
+        "totp_reset": "Reset two-factor sign-in and passkeys of {{name}}",
         "totp_reset_confirm": "Reset",
-        "totp_reset_done": "Two-factor sign-in removed; the account's sessions end",
-        "totp_reset_message": "The account signs in with its password alone until it turns two-factor on again. Its sessions end.",
-        "totp_reset_title": "Reset two-factor sign-in of {{name}}?",
+        "totp_reset_done": "Two-factor sign-in and passkeys removed; the account's sessions end",
+        "totp_reset_message": "The account signs in with its password alone until it sets up two-factor sign-in or a passkey again. Its sessions end.",
+        "totp_reset_title": "Reset two-factor sign-in and passkeys of {{name}}?",
         "username": "Username"
       }
     },

@@ -67,7 +67,8 @@ export function UsersPanel() {
                 {t(roleLabels[u.role])}
               </Badge>
               {u.totp && <Badge variant="outline">{t("settings.access.users.totp")}</Badge>}
-              {u.totp && (
+              {u.passkeys > 0 && <Badge variant="outline">{t("settings.access.users.passkeys", { count: u.passkeys })}</Badge>}
+              {(u.totp || u.passkeys > 0) && (
                 <ConfirmButton
                   label={t("settings.access.users.totp_reset", { name: u.username })}
                   icon={<ShieldOff />}
