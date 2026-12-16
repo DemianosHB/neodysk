@@ -16,7 +16,7 @@ use infinidysk_core::ItemId;
 use infinidysk_db::Db;
 use infinidysk_forkapi::sab::{self, Sab};
 use infinidysk_health::{
-    Arr, Health, Profile, Settings as HealthSettings, UnownedAction, Unverified,
+    Arr, CategoryMatch, Health, Profile, Settings as HealthSettings, UnownedAction, Unverified,
 };
 use infinidysk_nntp::{
     Articles, Bandwidth, Client, Connections, Credentials, Downloads, Endpoint, Pool, PoolConfig,
@@ -539,8 +539,19 @@ pub async fn serve(
         let vfs = Arc::clone(&vfs);
         move |id| vfs.sessions().open().iter().any(|s| s.item == id)
     };
+    // Health starts before the Arr discovery exists. Until it is set, a Sportarr download
+    // answers "pending" instead of being taken for an unowned one.
+    let category_owner: Arc<std::sync::OnceLock<Arc<Discovery>>> = Arc::default();
     let mut health = Health::new(db.clone(), Arc::clone(&client), arr_rx, health_rx)
         .context("setting up health checks")?
+        .with_category_owner({
+            let cell = Arc::clone(&category_owner);
+            move |arr, folder| {
+                cell.get().map_or(CategoryMatch::Pending, |discovery| {
+                    discovery.owns_folder(arr, folder)
+                })
+            }
+        })
         .with_gates(importing.clone(), streaming.clone())
         .with_in_use(in_use)
         .with_benchmark_gate(benchmark.clone());
@@ -956,6 +967,8 @@ pub async fn serve(
         )
         .context("building the Arr client")?,
     );
+    // The set only fails when it was set before, and nothing else sets it.
+    let _ = category_owner.set(Arc::clone(&discovery));
     {
         // A file an Arr imported is in the library now: let `paths` media servers look at it (#801).
         let notifier = Arc::clone(&notifier);
