@@ -1206,6 +1206,7 @@ where
 }
 
 #[allow(clippy::significant_drop_tightening)] // False positive: the reader moves into the body.
+#[allow(clippy::too_many_arguments)] // One request: the open, its limits and the shutdown signal.
 async fn get(
     vfs: &Vfs,
     node: &Node,
