@@ -8,6 +8,7 @@ import { Section } from "./nav";
 import { SecretField } from "../../components/secret-field";
 import { ApiReference } from "./api-reference";
 import { Password } from "./password";
+import { TwoFactor } from "./two-factor";
 import { UsersPanel } from "./users-panel";
 import { useSettingsForm } from "./form";
 
@@ -69,6 +70,7 @@ export function AccessSettings() {
           )}
         </div>
         <Password />
+        <TwoFactor />
       </SettingsPanel>
       {auth.data?.role === "admin" && (
         <SettingsPanel title={t("settings.access.users.panel")}>

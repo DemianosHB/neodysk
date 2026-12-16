@@ -604,3 +604,311 @@ async fn read_only_account_browses_but_never_mutates() {
         assert_eq!(r.code, StatusCode::FORBIDDEN, "{method} {uri}");
     }
 }
+
+fn code_for(secret: &str, step_offset: i64) -> String {
+    use infinidysk::auth::totp;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let step = totp::step_of(now).checked_add_signed(step_offset).unwrap();
+    totp::code_at(&totp::unbase32(secret).unwrap(), step)
+}
+
+fn login_code(pending: &str, code: &str) -> String {
+    format!(r#"{{"pending":"{pending}","code":"{code}"}}"#)
+}
+
+/// Signs in `admin` and turns two-factor on; returns the session, secret and recovery codes.
+async fn enrol(app: &Router) -> (String, String, Vec<String>, String) {
+    let setup = r#"{"username":"admin","password":"password1"}"#;
+    let r = send(app, "POST", "/api/v1/auth/setup", None, setup).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let session = r.cookie.unwrap();
+    let before = session.clone();
+    let cookie = Some(("cookie", session.as_str()));
+    let r = send(app, "GET", "/api/v1/auth/totp", cookie, "").await;
+    assert_eq!(r.body["enabled"], false);
+    let r = send(app, "POST", "/api/v1/auth/totp/setup", cookie, "").await;
+    assert_eq!(r.code, StatusCode::OK);
+    let secret = r.body["secret"].as_str().unwrap().to_owned();
+    let uri = r.body["uri"].as_str().unwrap();
+    assert!(
+        uri.starts_with("otpauth://totp/neodysk:admin?secret="),
+        "{uri}"
+    );
+    // A wrong code leaves two-factor off.
+    let r = send(
+        app,
+        "POST",
+        "/api/v1/auth/totp/confirm",
+        cookie,
+        r#"{"code":"000000"}"#,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+    let r = send(app, "GET", "/api/v1/auth/totp", cookie, "").await;
+    assert_eq!(r.body["enabled"], false);
+    let confirm = format!(r#"{{"code":"{}"}}"#, code_for(&secret, 0));
+    let r = send(app, "POST", "/api/v1/auth/totp/confirm", cookie, &confirm).await;
+    assert_eq!(r.code, StatusCode::OK);
+    let codes: Vec<String> = r.body["recovery_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(codes.len(), 10);
+    // Turning it on ends the other sessions of the account; the caller gets a fresh cookie.
+    let r2 = send(app, "GET", "/api/v1/auth", cookie, "").await;
+    assert!(r2.body["user"].is_null(), "the old session ends");
+    (r.cookie.unwrap(), secret, codes, before)
+}
+
+async fn two_step_app() -> Router {
+    app_with_env([
+        ("INFINIDYSK__AUTH__SESSION_KEY", "signing"),
+        ("INFINIDYSK__AUTH__API_KEY", "adminkey"),
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn totp_sign_in_needs_a_code_that_works_once() {
+    let app = two_step_app().await;
+    let (session, secret, _, _) = enrol(&app).await;
+    let r = send(&app, "GET", "/api/v1/auth", Some(("cookie", &session)), "").await;
+    assert_eq!(
+        (r.body["user"].as_str(), r.body["totp"].as_bool()),
+        (Some("admin"), Some(true))
+    );
+
+    // Password only: no session, a second factor is asked for.
+    let password = r#"{"username":"admin","password":"password1"}"#;
+    let r = send(&app, "POST", "/api/v1/auth/login", None, password).await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.body["second_factor"], "totp");
+    assert!(r.cookie.is_none());
+    let pending = r.body["pending"].as_str().unwrap().to_owned();
+
+    // A wrong code, a forged token and a replay of the enrollment code all fail.
+    let wrong = send(
+        &app,
+        "POST",
+        "/api/v1/auth/login/totp",
+        None,
+        &login_code(&pending, "000000"),
+    )
+    .await;
+    assert_eq!((wrong.code, wrong.cookie), (StatusCode::UNAUTHORIZED, None));
+    let forged = login_code(&format!("{pending}x"), &code_for(&secret, 1));
+    let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &forged).await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+    let replay = login_code(&pending, &code_for(&secret, 0));
+    let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &replay).await;
+    assert_eq!(
+        r.code,
+        StatusCode::UNAUTHORIZED,
+        "the code that confirmed the setup is used"
+    );
+
+    // The next step is inside the skew window and works once.
+    let next = login_code(&pending, &code_for(&secret, 1));
+    let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &next).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let cookie = r.cookie.unwrap();
+    let r = send(&app, "GET", "/api/v1/auth", Some(("cookie", &cookie)), "").await;
+    assert_eq!(r.body["user"], "admin");
+    let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &next).await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED, "a code is used once");
+}
+
+#[tokio::test]
+async fn a_recovery_code_signs_in_once() {
+    let app = two_step_app().await;
+    let (_, _, codes, _) = enrol(&app).await;
+    let password = r#"{"username":"admin","password":"password1"}"#;
+    let pending = send(&app, "POST", "/api/v1/auth/login", None, password)
+        .await
+        .body["pending"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = login_code(&pending, &codes[3].to_uppercase());
+    let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &body).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &body).await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+    // The others still work.
+    let body = login_code(&pending, &codes[4]);
+    let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &body).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn failed_codes_are_counted_and_lock_the_sign_in() {
+    let app = two_step_app().await;
+    let (_, secret, _, _) = enrol(&app).await;
+    let password = r#"{"username":"admin","password":"password1"}"#;
+    let pending = send(&app, "POST", "/api/v1/auth/login", None, password)
+        .await
+        .body["pending"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for _ in 0..5 {
+        let r = send(
+            &app,
+            "POST",
+            "/api/v1/auth/login/totp",
+            None,
+            &login_code(&pending, "000000"),
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+    }
+    let good = login_code(&pending, &code_for(&secret, 1));
+    let r = send(&app, "POST", "/api/v1/auth/login/totp", None, &good).await;
+    assert_eq!(
+        r.code,
+        StatusCode::TOO_MANY_REQUESTS,
+        "even the right code waits"
+    );
+}
+
+#[tokio::test]
+async fn an_admin_reset_removes_two_factor_and_ends_the_sessions() {
+    let app = two_step_app().await;
+    let (session, _, _, before) = enrol(&app).await;
+    let key = Some(("x-api-key", "adminkey"));
+    // A session of a read-only role may not reset; the API key may.
+    let r = send(&app, "DELETE", "/api/v1/auth/users/nobody/totp", key, "").await;
+    assert_eq!(r.code, StatusCode::NOT_FOUND);
+    let r = send(&app, "DELETE", "/api/v1/auth/users/Admin/totp", key, "").await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let r = send(&app, "GET", "/api/v1/auth", Some(("cookie", &session)), "").await;
+    assert!(r.body["user"].is_null(), "its sessions end");
+    // A cookie from before the enrollment does not come back to life with the reset.
+    let r = send(&app, "GET", "/api/v1/auth", Some(("cookie", &before)), "").await;
+    assert!(
+        r.body["user"].is_null(),
+        "a pre-enrollment session stays dead"
+    );
+    let password = r#"{"username":"admin","password":"password1"}"#;
+    let r = send(&app, "POST", "/api/v1/auth/login", None, password).await;
+    assert_eq!(
+        r.code,
+        StatusCode::NO_CONTENT,
+        "password alone signs in again"
+    );
+    let r = send(&app, "DELETE", "/api/v1/auth/users/admin/totp", key, "").await;
+    assert_eq!(r.code, StatusCode::NOT_FOUND, "nothing left to reset");
+}
+
+#[tokio::test]
+async fn turning_two_factor_off_needs_the_password_and_a_code() {
+    let app = two_step_app().await;
+    let (session, secret, codes, _) = enrol(&app).await;
+    let cookie = Some(("cookie", session.as_str()));
+    let off =
+        |password: &str, code: &str| format!(r#"{{"password":"{password}","code":"{code}"}}"#);
+    let r = send(
+        &app,
+        "DELETE",
+        "/api/v1/auth/totp",
+        cookie,
+        &off("wrong-password", &codes[0]),
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+    let r = send(
+        &app,
+        "DELETE",
+        "/api/v1/auth/totp",
+        cookie,
+        &off("password1", &code_for(&secret, 1)),
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let fresh = r.cookie.unwrap();
+    let r = send(&app, "GET", "/api/v1/auth", Some(("cookie", &fresh)), "").await;
+    assert_eq!(
+        (r.body["user"].as_str(), r.body["totp"].as_bool()),
+        (Some("admin"), Some(false))
+    );
+    let password = r#"{"username":"admin","password":"password1"}"#;
+    assert_eq!(
+        send(&app, "POST", "/api/v1/auth/login", None, password)
+            .await
+            .code,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_account_can_turn_two_factor_on() {
+    let app = two_step_app().await;
+    let setup = r#"{"username":"admin","password":"password1"}"#;
+    let admin = send(&app, "POST", "/api/v1/auth/setup", None, setup)
+        .await
+        .cookie
+        .unwrap();
+    let user = r#"{"username":"reader","password":"password2"}"#;
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/auth/users",
+        Some(("cookie", &admin)),
+        user,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let reader = send(&app, "POST", "/api/v1/auth/login", None, user)
+        .await
+        .cookie
+        .unwrap();
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/auth/totp/setup",
+        Some(("cookie", &reader)),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK);
+    let secret = r.body["secret"].as_str().unwrap().to_owned();
+    let confirm = format!(r#"{{"code":"{}"}}"#, code_for(&secret, 0));
+    let r = send(
+        &app,
+        "POST",
+        "/api/v1/auth/totp/confirm",
+        Some(("cookie", &reader)),
+        &confirm,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK);
+    let r = send(
+        &app,
+        "GET",
+        "/api/v1/auth/users",
+        Some(("cookie", &admin)),
+        "",
+    )
+    .await;
+    let totp: Vec<_> = r
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| {
+            (
+                u["username"].as_str().unwrap(),
+                u["totp"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(totp, [("admin", false), ("reader", true)]);
+    // No session, no enrollment.
+    let r = send(&app, "POST", "/api/v1/auth/totp/setup", None, "").await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+}

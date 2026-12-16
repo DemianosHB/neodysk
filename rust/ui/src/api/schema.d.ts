@@ -221,6 +221,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/login/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Completes a sign-in that answered `401` with `second_factor`. */
+        post: operations["login_totp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/logout": {
         parameters: {
             query?: never;
@@ -275,6 +292,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the signed-in local account has two-factor sign-in on. */
+        get: operations["totp_status"];
+        put?: never;
+        post?: never;
+        /**
+         * Turns two-factor off for the signed-in account. Needs the password and a code. The
+         *     account's other sessions end; this one gets a fresh cookie.
+         */
+        delete: operations["totp_disable"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/totp/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turns two-factor on once the code from the app matches. The account's other sessions
+         *     end; this one gets a fresh cookie.
+         */
+        post: operations["totp_confirm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts enrollment: a new secret that does nothing until `confirm` gets a code from it.
+         *     Calling it again replaces an unconfirmed secret.
+         */
+        post: operations["totp_setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/users": {
         parameters: {
             query?: never;
@@ -302,6 +380,27 @@ export interface paths {
         put: operations["reset_user_password"];
         post?: never;
         delete: operations["delete_user"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/users/{username}/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes two-factor from any account, for someone who lost their device and their
+         *     recovery codes. The account's sessions end. An admin who is locked out can call this
+         *     with the admin API key or from the local network.
+         */
+        delete: operations["reset_user_totp"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2840,6 +2939,8 @@ export interface components {
             sso_current: boolean;
             /** @description Identity provider name for the SSO button; `SSO` unless `auth.oidc.display_name` is set. */
             sso_name: string;
+            /** @description The signed-in local account has two-factor sign-in (TOTP) on. */
+            totp: boolean;
             /** @description The signed-in username. */
             user?: string | null;
         };
@@ -5956,7 +6057,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a278b5-c5d2-74c6-9565-e89b19145412
+             * @default 01a27e8d-5977-745f-b176-4910a6c464ef
              */
             id: string;
             /**
@@ -6934,6 +7035,12 @@ export interface components {
              */
             user_agent: string;
         };
+        SecondFactor: {
+            /** @description The 6-digit code from the authenticator app, or an unused recovery code. */
+            code: string;
+            /** @description The token the `401` of `POST /api/v1/auth/login` carried. */
+            pending: string;
+        };
         /** @description A password or key. `Debug` never prints it. */
         Secret: string;
         SegmentStats: {
@@ -7637,6 +7744,32 @@ export interface components {
             /** Format: int64 */
             unhealthy: number;
         };
+        TotpCode: {
+            /** @description The 6-digit code from the authenticator app. */
+            code: string;
+        };
+        TotpEnabled: {
+            /** @description One-time recovery codes. They are shown only this once. */
+            recovery_codes: string[];
+        };
+        TotpOff: {
+            /** @description A current code, or an unused recovery code. */
+            code: string;
+            /** @description The account's password. */
+            password: string;
+        };
+        TotpSetup: {
+            /** @description The secret in base32, for typing into an authenticator app. */
+            secret: string;
+            /** @description The `otpauth://` link the UI draws as a QR code. */
+            uri: string;
+        };
+        TotpStatus: {
+            /** @description Sign-in asks this account for a code. */
+            enabled: boolean;
+            /** @description Unused recovery codes left. */
+            recovery_codes_left: number;
+        };
         TraceView: components["schemas"]["ReadView"] & {
             /** @description Stall totals and their causes; see the trace viewer. */
             summary: Record<string, never>;
@@ -7770,6 +7903,8 @@ export interface components {
         /** @description An account as the user list reports it; never the hash. */
         UserInfo: {
             role: components["schemas"]["Role"];
+            /** @description Two-factor sign-in (TOTP) is on for this account. */
+            totp: boolean;
             username: string;
         };
         UserPassword: {
@@ -8431,6 +8566,46 @@ export interface operations {
             };
         };
     };
+    login_totp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecondFactor"];
+            };
+        };
+        responses: {
+            /** @description Signed in; sets the session cookie */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Wrong or used code, or the pending token ran out */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many failed attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     logout: {
         parameters: {
             query?: never;
@@ -8518,6 +8693,152 @@ export interface operations {
             };
             /** @description An admin account already exists */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    totp_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpStatus"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    totp_disable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpOff"];
+            };
+        };
+        responses: {
+            /** @description Off; sets a fresh session cookie */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Wrong password or code */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many failed attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    totp_confirm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpCode"];
+            };
+        };
+        responses: {
+            /** @description On; sets a fresh session cookie */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpEnabled"];
+                };
+            };
+            /** @description No enrollment is open */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Wrong code */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Too many failed attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    totp_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpSetup"];
+                };
+            };
+            /** @description Two-factor is already on, or the account is an SSO one */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8652,6 +8973,35 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    reset_user_totp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                username: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Two-factor removed; the account's sessions end */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such account, or it has no two-factor */
             404: {
                 headers: {
                     [name: string]: unknown;

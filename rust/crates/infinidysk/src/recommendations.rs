@@ -171,6 +171,8 @@ pub struct Probes {
     pub ignored: HashSet<String>,
     /// At least one usable per-person addon access token exists (#794).
     pub access_tokens: bool,
+    /// The admin signs in with a local password and has no two-factor sign-in (#795).
+    pub admin_without_totp: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -455,6 +457,16 @@ fn security(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>)
                 Map::from_iter([("auth".to_owned(), json!({ "mode": AuthMode::Required }))]),
             )
             .param("recommended", json!(AuthMode::Required)),
+        );
+    }
+    if probes.admin_without_totp
+        && (!settings.network.public_url.trim().is_empty() || settings.tls.https_enabled)
+    {
+        // The interface is meant to be reached from outside the host, and the admin account
+        // holds the provider logins and API keys. A second factor is the cheap defence.
+        out.push(
+            Recommendation::new("security.admin_totp.off", Severity::Warning, Area::Security)
+                .section("access"),
         );
     }
     if probes.access_tokens && !settings.addon.require_access_tokens {
@@ -1386,6 +1398,28 @@ mod tests {
         // Already required: the tip is gone.
         s.addon.require_access_tokens = true;
         assert!(!analyze(&s, &some).iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn an_admin_without_two_factor_is_flagged_once_the_interface_is_public() {
+        let id = "security.admin_totp.off";
+        let mut s = complete();
+        let none = Probes::default();
+        let open = Probes {
+            admin_without_totp: true,
+            ..Probes::default()
+        };
+        // `complete()` has a public URL: the warning needs the probe, and not otherwise.
+        assert!(!analyze(&s, &none).iter().any(|r| r.id == id));
+        let recs = analyze(&s, &open);
+        let rec = find(&recs, id);
+        assert_eq!((rec.severity, rec.satisfied), (Severity::Warning, false));
+        // Neither a public URL nor HTTPS: a LAN-only install is not nagged.
+        s.network.public_url.clear();
+        assert!(!analyze(&s, &open).iter().any(|r| r.id == id));
+        // HTTPS alone is enough.
+        s.tls.https_enabled = true;
+        assert!(analyze(&s, &open).iter().any(|r| r.id == id));
     }
 
     #[test]

@@ -130,14 +130,17 @@
       "password": "Use the admin account created during setup.",
       "setup": "Create the admin account to finish setting up.",
       "sso": "Use your identity provider.",
-      "sso_or_password": "Use {{name}} or the admin account."
+      "sso_or_password": "Use {{name}} or the admin account.",
+      "totp": "Enter the code from your authenticator app."
     },
     "error": {
       "exists": "An admin account already exists. Reload the page to sign in.",
+      "expired": "The sign-in ran out of time. Enter your password again.",
       "server": "<server>{{message}}</server>.",
       "server_log": "<server>{{message}}</server>. Check the server log for details.",
       "unreachable": "Cannot reach the server. Check that neodysk is running, then try again.",
-      "wrong": "Wrong username or password. The username is case-sensitive."
+      "wrong": "Wrong username or password. The username is case-sensitive.",
+      "wrong_code": "Wrong or already used code. Codes change every 30 seconds."
     },
     "failed": {
       "cause": "What went wrong",
@@ -171,6 +174,12 @@
     "title": {
       "setup": "Welcome to <wordmark />",
       "sign_in": "Sign in to <wordmark />"
+    },
+    "totp": {
+      "back": "Use another account",
+      "code": "Code",
+      "hint": "The 6-digit code from your authenticator app, or one of your recovery codes.",
+      "submit": "Verify"
     },
     "unreachable": "Cannot reach the server: <server>{{error}}</server>",
     "upgrade": {
@@ -2550,6 +2559,9 @@
         "addon_profile_tokens": {
           "shared": "Profile links open the add-on for anyone who has them and cannot be revoked one by one. Now that personal access links exist, turn on “Require access links” so only those work."
         },
+        "admin_totp": {
+          "off": "The admin account has no two-factor sign-in, and neodysk is set up to be reached over HTTPS or a public URL. Turn on two-factor sign-in under Settings → Access → Password."
+        },
         "auth_api_key": {
           "empty": "The admin API key is empty. Scripts then cannot sign in safely; generate a key before you use the admin API."
         },
@@ -2704,6 +2716,26 @@
         "username_claim": "Username claim",
         "username_claim_hint": "Falls back to preferred_username, email, then sub."
       },
+      "totp": {
+        "code": "Code",
+        "code_hint": "The 6-digit code the app shows now.",
+        "confirm": "Turn on",
+        "enrol_description": "Scan the QR code with an authenticator app, or type the key into it. Then enter the code it shows.",
+        "hint": "Ask for a code from an authenticator app after the password. Does not apply to SSO, API keys or the local-network bypass.",
+        "label": "Two-factor authentication",
+        "off_code_hint": "A current code from the app, or an unused recovery code.",
+        "off_description": "Sign-in will need only the password again. Every other session of this account is signed out.",
+        "on_one": "On. 1 recovery code left.",
+        "on_other": "On. {{count}} recovery codes left.",
+        "qr": "QR code for your authenticator app",
+        "recovery_description": "Keep these somewhere safe. Each one signs in once if you lose your authenticator. They are not shown again.",
+        "recovery_saved": "I saved them",
+        "recovery_title": "Recovery codes",
+        "secret": "Or type this key into the app:",
+        "turn_off": "Turn off",
+        "turn_on": "Turn on two-factor sign-in",
+        "turned_off": "Two-factor sign-in is off"
+      },
       "users": {
         "add": "Add user",
         "created": "Account created",
@@ -2720,6 +2752,12 @@
         "role_admin": "Admin",
         "role_read_only": "Read-only",
         "role_user": "User",
+        "totp": "2FA",
+        "totp_reset": "Reset two-factor sign-in of {{name}}",
+        "totp_reset_confirm": "Reset",
+        "totp_reset_done": "Two-factor sign-in removed; the account's sessions end",
+        "totp_reset_message": "The account signs in with its password alone until it turns two-factor on again. Its sessions end.",
+        "totp_reset_title": "Reset two-factor sign-in of {{name}}?",
         "username": "Username"
       }
     },
