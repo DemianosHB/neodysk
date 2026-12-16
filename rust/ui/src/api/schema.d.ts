@@ -6867,7 +6867,7 @@ export interface components {
             webdav: components["schemas"]["WebDavBackup"];
         };
         /** @enum {string} */
-        RemoteKind: "off" | "s3" | "web_dav";
+        RemoteKind: "off" | "s3" | "webdav";
         RemovalPreview: {
             /** Format: int64 */
             bytes: number;

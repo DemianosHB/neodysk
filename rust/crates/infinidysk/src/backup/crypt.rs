@@ -3,7 +3,7 @@
 //! and never becomes readable to another user, whatever the umask.
 
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use age::scrypt;
@@ -99,8 +99,8 @@ pub(super) fn decrypt(src: &Path, dst: &Path, passphrase: &str) -> Result<u64, E
         })?;
     let (part, file) = Part::create(dst.to_owned()).map_err(Error::Decrypt)?;
     let mut writer = BufWriter::new(file);
-    let written = io::copy(&mut reader, &mut writer)
-        .map_err(|_| Error::Damaged("the encrypted data stops early".to_owned()))?;
+    // Reading the age stream fails on damaged data; a failed write is the disk's fault.
+    let written = copy_decrypted(&mut reader, &mut writer)?;
     let file = writer
         .into_inner()
         .map_err(|e| Error::Decrypt(e.into_error()))?;
@@ -129,10 +129,25 @@ pub(super) fn plain_path(path: &Path) -> PathBuf {
     files::with(path, ".plain.part")
 }
 
+/// Copies the decrypted stream; a read error means damaged data, a write error is a disk error.
+fn copy_decrypted(reader: &mut impl Read, writer: &mut impl Write) -> Result<u64, Error> {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Error::Damaged("the encrypted data stops early".to_owned())),
+        };
+        writer.write_all(&buf[..n]).map_err(Error::Decrypt)?;
+        total += n as u64;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read as _;
 
     /// A cheap scrypt cost, so the tests do not spend a second per file.
     const FAST: Option<u8> = Some(10);

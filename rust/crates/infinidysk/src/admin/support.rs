@@ -830,6 +830,9 @@ mod tests {
         s.webdav.download_key = seed();
         s.rclone_rc.password = seed();
         s.imports.strm_key = seed();
+        s.maintenance.backup.passphrase = seed();
+        s.maintenance.backup.remote.s3.secret_key = seed();
+        s.maintenance.backup.remote.webdav.password = seed();
         s.prowlarr.api_key = seed();
         s.providers.push(Provider {
             password: seed(),

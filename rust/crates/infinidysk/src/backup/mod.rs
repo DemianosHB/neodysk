@@ -877,7 +877,9 @@ impl Backups {
             }),
             Err(e) => Err(e.to_string()),
         };
-        let _ = files::blocking(move || files::remove(&scratch)).await;
+        if let Err(e) = files::blocking(move || files::remove(&scratch)).await {
+            warn!(reason = %e, "could not remove the decrypted scratch file");
+        }
         check
     }
 

@@ -1009,7 +1009,7 @@ pub struct RemoteBackup {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "lowercase")]
 pub enum RemoteKind {
     #[default]
     Off,
@@ -1057,13 +1057,13 @@ pub enum PostgresBackupMode {
 }
 
 impl BackupSettings {
-    /// Trims the text fields, fills the S3 signing region and checks the passphrase and the
+    /// Trims the text fields (not the passphrase), fills the S3 signing region and checks the passphrase and the
     /// remote target. A remote target without a passphrase is allowed: the recommendations
     /// page warns about it instead of refusing the save.
     fn validate(&mut self) -> Result<(), Error> {
-        self.passphrase.0 = self.passphrase.0.trim().to_owned();
-        let passphrase = self.passphrase.0.clone();
-        if !passphrase.is_empty() && passphrase.len() < PASSPHRASE_MIN {
+        // The passphrase is used exactly as typed: spaces may be part of it.
+        let passphrase = &self.passphrase.0;
+        if !passphrase.is_empty() && passphrase.chars().count() < PASSPHRASE_MIN {
             return Err(invalid(
                 "maintenance.backup.passphrase",
                 format!("The backup passphrase needs at least {PASSPHRASE_MIN} characters"),

@@ -123,7 +123,7 @@ export function BackupsPanel({
     }
   };
   const restore = (name: string) =>
-    void restart("restore", () => body(api.POST("/api/v1/backups/{name}/restore", { params: { path: { name } } })));
+    void restart("restore", () => body(api.POST("/api/v1/backups/{name}/restore", { params: { path: { name } }, body: {} })));
   const undo = () => void restart("undo", () => body(api.POST("/api/v1/backups/undo")));
   const dropUndo = useMutation({ mutationFn: () => body(api.DELETE("/api/v1/backups/undo")), onSettled: done });
   const dismiss = useMutation({ mutationFn: () => body(api.DELETE("/api/v1/backups/last-restore")), onSettled: done });

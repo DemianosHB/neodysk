@@ -259,10 +259,17 @@ pub struct RestoreRequest {
 pub async fn post_restore(
     State(admin): State<Arc<Admin>>,
     UrlPath(name): UrlPath<String>,
-    body: Option<Json<RestoreRequest>>,
+    body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<AttemptId>), Fail> {
     check_name(&name)?;
-    let passphrase = body.and_then(|Json(body)| body.passphrase);
+    // The body is optional: an empty one (as older clients send) means "no passphrase".
+    let passphrase = if body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        serde_json::from_slice::<RestoreRequest>(&body)
+            .map_err(|e| Fail::Bad(format!("The restore request is not valid JSON: {e}")))?
+            .passphrase
+    };
     let backups = &admin.backups;
     if backups.parts.live.is_none() {
         return post_restore_pg(admin, name).await;

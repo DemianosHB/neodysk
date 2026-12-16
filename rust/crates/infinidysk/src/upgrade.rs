@@ -3960,9 +3960,15 @@ mod tests {
             .unwrap();
         assert!(import_needed(&db, &dir, &[]).await.unwrap());
         assert!(
-            import_with_progress(&db, &dir, &[], crate::config::DEFAULT_CACHE_DIR, |_| {})
-                .await
-                .is_err()
+            Box::pin(Box::pin(import_with_progress(
+                &db,
+                &dir,
+                &[],
+                crate::config::DEFAULT_CACHE_DIR,
+                |_| {}
+            )))
+            .await
+            .is_err()
         );
         db.close().await;
         std::fs::remove_dir_all(dir).unwrap();
@@ -3974,9 +3980,15 @@ mod tests {
         std::fs::write(dir.join("db-contract.json"), r#"{"provider":"postgres"}"#).unwrap();
         let db = Db::connect("sqlite::memory:").await.unwrap();
         assert!(import_needed(&db, &dir, &[]).await.unwrap());
-        let error = import_with_progress(&db, &dir, &[], crate::config::DEFAULT_CACHE_DIR, |_| {})
-            .await
-            .unwrap_err();
+        let error = Box::pin(Box::pin(import_with_progress(
+            &db,
+            &dir,
+            &[],
+            crate::config::DEFAULT_CACHE_DIR,
+            |_| {},
+        )))
+        .await
+        .unwrap_err();
         assert!(
             format!("{error:#}").contains("DATABASE_CONNECTION_STRING"),
             "{error:#}"
@@ -3989,10 +4001,15 @@ mod tests {
                 "Host=127.0.0.1;Port=1;Username=u;Password=hunter2",
             ),
         ]);
-        let error =
-            import_with_progress(&db, &dir, &vars, crate::config::DEFAULT_CACHE_DIR, |_| {})
-                .await
-                .unwrap_err();
+        let error = Box::pin(Box::pin(import_with_progress(
+            &db,
+            &dir,
+            &vars,
+            crate::config::DEFAULT_CACHE_DIR,
+            |_| {},
+        )))
+        .await
+        .unwrap_err();
         let error = format!("{error:#}");
         assert!(error.contains("PostgreSQL"), "{error}");
         assert!(!error.contains("hunter2"), "{error}");
@@ -4057,9 +4074,15 @@ mod tests {
         let staged = dir.join(infinidysk_import::postgres::STAGED);
         std::fs::write(&staged, "left over").unwrap();
         let db = Db::connect("sqlite::memory:").await.unwrap();
-        import_with_progress(&db, &dir, &[], crate::config::DEFAULT_CACHE_DIR, |_| {})
-            .await
-            .unwrap_err();
+        Box::pin(Box::pin(import_with_progress(
+            &db,
+            &dir,
+            &[],
+            crate::config::DEFAULT_CACHE_DIR,
+            |_| {},
+        )))
+        .await
+        .unwrap_err();
         assert!(!staged.exists());
         db.close().await;
         std::fs::remove_dir_all(dir).unwrap();
@@ -4174,9 +4197,9 @@ mod tests {
         for destination in ["sqlite::memory:".to_owned(), format!("{base}/{target}")] {
             let db = Db::connect(&destination).await.unwrap();
             let stages = std::sync::Mutex::new(Vec::new());
-            import_with_progress(&db, &dir, &vars, &cache, |p| {
+            Box::pin(import_with_progress(&db, &dir, &vars, &cache, |p| {
                 stages.lock().unwrap().push(p.stage);
-            })
+            }))
             .await
             .unwrap();
             let stages = stages.into_inner().unwrap();
@@ -4261,9 +4284,15 @@ mod tests {
             };
             let expected = skipped.then(|| "true".to_owned());
 
-            import_with_progress(&db, &dir, &vars, &cache, |_| {})
-                .await
-                .unwrap();
+            Box::pin(Box::pin(import_with_progress(
+                &db,
+                &dir,
+                &vars,
+                &cache,
+                |_| {},
+            )))
+            .await
+            .unwrap();
             assert_eq!(review().await, expected, "fresh import, skipped: {skipped}");
 
             // Interrupted after it wrote the files: the resumed import writes nothing
@@ -4274,9 +4303,15 @@ mod tests {
             )
             .await
             .unwrap();
-            import_with_progress(&db, &dir, &vars, &cache, |_| {})
-                .await
-                .unwrap();
+            Box::pin(Box::pin(import_with_progress(
+                &db,
+                &dir,
+                &vars,
+                &cache,
+                |_| {},
+            )))
+            .await
+            .unwrap();
             assert_eq!(
                 review().await,
                 expected,
@@ -4721,9 +4756,15 @@ providers:
         // before the import is done, so a start without it can still finish the import.
         let mut clashing = vars.clone();
         clashing.push(("INFINIDYSK__MOUNT__DIR".to_owned(), "/library".to_owned()));
-        let error = import_with_progress(&db, &config_dir, &clashing, &cache, |_| {})
-            .await
-            .unwrap_err();
+        let error = Box::pin(import_with_progress(
+            &db,
+            &config_dir,
+            &clashing,
+            &cache,
+            |_| {},
+        ))
+        .await
+        .unwrap_err();
         assert!(
             error.to_string().contains("is inside the mount"),
             "{error:#}"
@@ -4734,9 +4775,15 @@ providers:
             Some("\"done\"")
         );
 
-        import_with_progress(&db, &config_dir, &vars, &cache, |_| {})
-            .await
-            .unwrap();
+        Box::pin(import_with_progress(
+            &db,
+            &config_dir,
+            &vars,
+            &cache,
+            |_| {},
+        ))
+        .await
+        .unwrap();
 
         let cfg: HashMap<String, String> = db.config().await.unwrap().into_iter().collect();
         assert_eq!(
@@ -4761,9 +4808,15 @@ providers:
         assert!(db.legacy_path("tv/1/1.mkv").await.unwrap().is_some());
 
         // Second start with INFINIDYSK_IMPORT_FROM still set is a clean no-op.
-        import_with_progress(&db, &config_dir, &vars, &cache, |_| {})
-            .await
-            .unwrap();
+        Box::pin(import_with_progress(
+            &db,
+            &config_dir,
+            &vars,
+            &cache,
+            |_| {},
+        ))
+        .await
+        .unwrap();
 
         std::fs::remove_dir_all(work).unwrap();
     }
@@ -4851,9 +4904,15 @@ providers:
                 vars.push(("INFINIDYSK__NETWORK__PUBLIC_URL".to_owned(), url.to_owned()));
             }
             let cache = work.join("cache").to_string_lossy().into_owned();
-            import_with_progress(&db, &config_dir, &vars, &cache, |_| {})
-                .await
-                .unwrap();
+            Box::pin(import_with_progress(
+                &db,
+                &config_dir,
+                &vars,
+                &cache,
+                |_| {},
+            ))
+            .await
+            .unwrap();
 
             // Loading with env vars active must validate cleanly and apply the override.
             let effective = ConfigStore::load_in(db.clone(), vars.clone(), cache.clone())
@@ -4950,9 +5009,15 @@ providers:
             ),
         ];
         let cache = work.join("cache").to_string_lossy().into_owned();
-        import_with_progress(&db, &config_dir, &vars, &cache, |_| {})
-            .await
-            .unwrap();
+        Box::pin(import_with_progress(
+            &db,
+            &config_dir,
+            &vars,
+            &cache,
+            |_| {},
+        ))
+        .await
+        .unwrap();
         let store = ConfigStore::load_in(db.clone(), std::iter::empty(), cache)
             .await
             .unwrap();
@@ -5041,10 +5106,16 @@ providers:
             IMPORT_FROM_VAR.to_owned(),
             format!("altmount:{}", src_a.display()),
         )];
-        let err = import_with_progress(&db, &config_dir, &vars_a, &cache, |_| {})
-            .await
-            .unwrap_err()
-            .to_string();
+        let err = Box::pin(import_with_progress(
+            &db,
+            &config_dir,
+            &vars_a,
+            &cache,
+            |_| {},
+        ))
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("retryable failure"), "{err}");
         let cfg: HashMap<String, String> = db.config().await.unwrap().into_iter().collect();
         assert_eq!(
@@ -5070,10 +5141,16 @@ providers:
             IMPORT_FROM_VAR.to_owned(),
             format!("altmount:{}", src_b.display()),
         )];
-        let mismatch = import_with_progress(&db, &config_dir, &vars_b, &cache, |_| {})
-            .await
-            .unwrap_err()
-            .to_string();
+        let mismatch = Box::pin(import_with_progress(
+            &db,
+            &config_dir,
+            &vars_b,
+            &cache,
+            |_| {},
+        ))
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(
             mismatch.contains("does not match the installation"),
             "{mismatch}"
@@ -5093,9 +5170,15 @@ providers:
             IMPORT_FROM_VAR.to_owned(),
             format!("altmount:{}", src_a_remounted.display()),
         )];
-        import_with_progress(&db, &config_dir, &vars_remounted, &cache, |_| {})
-            .await
-            .unwrap();
+        Box::pin(import_with_progress(
+            &db,
+            &config_dir,
+            &vars_remounted,
+            &cache,
+            |_| {},
+        ))
+        .await
+        .unwrap();
 
         let cfg: HashMap<String, String> = db.config().await.unwrap().into_iter().collect();
         assert_eq!(
@@ -5202,9 +5285,15 @@ providers:
             ("INFINIDYSK__PROVIDERS".to_owned(), override_providers),
         ];
         let cache = work.join("cache").to_string_lossy().into_owned();
-        import_with_progress(&db, &config_dir, &vars, &cache, |_| {})
-            .await
-            .unwrap();
+        Box::pin(import_with_progress(
+            &db,
+            &config_dir,
+            &vars,
+            &cache,
+            |_| {},
+        ))
+        .await
+        .unwrap();
 
         // Both Probe files imported via the overridden loopback provider.
         assert!(
@@ -5338,9 +5427,15 @@ providers:
             IMPORT_FROM_VAR.to_owned(),
             format!("altmount:{}", src.display()),
         )];
-        import_with_progress(&db, &config_dir, &vars, &cache, |_| {})
-            .await
-            .unwrap();
+        Box::pin(import_with_progress(
+            &db,
+            &config_dir,
+            &vars,
+            &cache,
+            |_| {},
+        ))
+        .await
+        .unwrap();
 
         let store = ConfigStore::load_in(db.clone(), std::iter::empty(), cache)
             .await
