@@ -565,6 +565,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/backups/remote/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Uploads and removes a small probe file with the saved off-site settings. */
+        post: operations["post_remote_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/backups/undo": {
         parameters: {
             query?: never;
@@ -3282,6 +3299,8 @@ export interface components {
             keep: number;
             last_restore?: components["schemas"]["LastRestore"] | null;
             legacy?: components["schemas"]["LegacyBackups"] | null;
+            /** @description The off-site copy target and how its last upload went. */
+            remote: components["schemas"]["RemoteView"];
             task?: components["schemas"]["TaskResult"] | null;
             /**
              * @description Why backups are unavailable (PostgreSQL with `pg_dump` backups off); the rest is
@@ -3770,7 +3789,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -6362,7 +6381,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27f55-58b2-76b4-a0a7-5269e60b1a13
+             * @default 01a27f87-4037-72f7-8db5-d9ffe7dcf91b
              */
             id: string;
             /**
@@ -6987,6 +7006,23 @@ export interface components {
         };
         /** @enum {string} */
         RemoteKind: "off" | "s3" | "webdav";
+        /** @description How a remote test went. */
+        RemoteTest: {
+            /** @description Why the test failed; names no address or credential. */
+            error?: string | null;
+            ok: boolean;
+        };
+        /** @description The off-site copy, for the panel. */
+        RemoteView: {
+            kind: components["schemas"]["RemoteKind"];
+            /** @description Why the last upload or rotation failed; cleared by the next success. */
+            last_error?: string | null;
+            /**
+             * Format: int64
+             * @description When the last upload since startup finished.
+             */
+            last_ok_at?: number | null;
+        };
         RemovalPreview: {
             /** Format: int64 */
             bytes: number;
@@ -9829,6 +9865,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    post_remote_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoteTest"];
+                };
             };
         };
     };

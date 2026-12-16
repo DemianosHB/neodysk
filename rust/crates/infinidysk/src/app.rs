@@ -1071,6 +1071,7 @@ pub async fn serve(
             config_dir: boot.config_dir.clone(),
             owner: (boot.uid, boot.gid),
             tracker: Arc::clone(&maintenance_live),
+            notifier: Arc::clone(&notifier),
         })
         .await,
     );

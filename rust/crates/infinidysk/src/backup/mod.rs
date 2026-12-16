@@ -24,6 +24,7 @@ pub mod boot;
 pub(super) mod crypt;
 mod files;
 pub(crate) mod pg;
+mod remote;
 
 pub use files::{Backend, Kind, LegacyView};
 use files::{Entry, Manifest, Part};
@@ -36,6 +37,8 @@ pub const POSTGRES: &str = "PostgreSQL backups are off. To back up, stop infinid
 const CHANGED: &str = "The file changed since it was made (checksum differs); it may be damaged.";
 const STAGED_CHANGED: &str =
     "The backup file changed since it was made (checksum differs); it may be damaged.";
+/// Shown in the off-site panel for a PostgreSQL database.
+const PG_NOT_UPLOADED: &str = "Off-site copies work with the SQLite database only: a PostgreSQL backup is a dump plus a repairs folder, which does not fit one uploaded file.";
 /// The private folder in the config folder that decrypted scratch copies live in.
 const SCRATCH_DIR: &str = "backup-scratch";
 const UNFINISHED: &str = "A restore or undo has not finished; restart infinidysk.";
@@ -51,6 +54,8 @@ pub struct Parts {
     pub owner: (u32, u32),
     /// The maintenance live view; backup work shows there.
     pub tracker: Arc<Tracker>,
+    /// Where `backup.remote.failed` goes.
+    pub notifier: Arc<crate::notifications::Notifier>,
 }
 
 pub struct Backups {
@@ -65,6 +70,25 @@ pub struct Backups {
     uploading: AtomicBool,
     /// The restore or undo of this run.
     attempt: Mutex<Option<Attempt>>,
+    /// The last off-site upload since startup.
+    remote: Mutex<RemoteStatus>,
+}
+
+/// The result of the last off-site copy.
+#[derive(Clone, Default)]
+struct RemoteStatus {
+    last_ok_at: Option<i64>,
+    last_error: Option<String>,
+}
+
+/// The off-site copy, for the panel.
+#[derive(Serialize, ToSchema)]
+pub struct RemoteView {
+    kind: crate::config::RemoteKind,
+    /// When the last upload since startup finished.
+    last_ok_at: Option<i64>,
+    /// Why the last upload or rotation failed; cleared by the next success.
+    last_error: Option<String>,
 }
 
 /// Clears [`Backups::uploading`] on drop.
@@ -165,6 +189,8 @@ pub struct BackupsView {
     last_restore: Option<LastRestore>,
     /// The restore or undo of this run.
     attempt: Option<Attempt>,
+    /// The off-site copy target and how its last upload went.
+    remote: RemoteView,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -261,6 +287,7 @@ impl Backups {
             task: Mutex::new(None),
             uploading: AtomicBool::new(false),
             attempt: Mutex::new(None),
+            remote: Mutex::new(RemoteStatus::default()),
         };
         // A crash can leave a decrypted scratch copy behind; it never outlives a start.
         let _ = std::fs::remove_dir_all(this.parts.config_dir.join(SCRATCH_DIR));
@@ -377,6 +404,7 @@ impl Backups {
                 undo: None,
                 last_restore: None,
                 attempt: None,
+                remote: self.remote_view(settings.maintenance.backup.remote.kind),
             };
         }
         let (dir, mut dir_error) = match self.dir().await {
@@ -429,6 +457,16 @@ impl Backups {
             undo: undo.map(|size_bytes| UndoView { size_bytes }),
             last_restore,
             attempt: lock(&self.attempt).clone(),
+            remote: self.remote_view(settings.maintenance.backup.remote.kind),
+        }
+    }
+
+    fn remote_view(&self, kind: crate::config::RemoteKind) -> RemoteView {
+        let status = lock(&self.remote).clone();
+        RemoteView {
+            kind,
+            last_ok_at: status.last_ok_at,
+            last_error: status.last_error,
         }
     }
 
@@ -634,6 +672,89 @@ impl Backups {
 
     /// Writes, checks, hashes and keeps one backup, then prunes.
     pub async fn create(
+        &self,
+        kind: Kind,
+        cancel: &CancellationToken,
+    ) -> Result<BackupReport, Stop> {
+        let report = self.create_local(kind, cancel).await?;
+        self.copy_off_site(&report.name, cancel).await;
+        Ok(report)
+    }
+
+    /// Sends the new backup to the remote target, when one is set, and applies `keep` there.
+    /// The local backup is already safe, so a failure here is a status and an event, never
+    /// a failed job.
+    async fn copy_off_site(&self, name: &str, cancel: &CancellationToken) {
+        let settings = self.settings().await;
+        let backup = &settings.maintenance.backup;
+        if backup.remote.kind == crate::config::RemoteKind::Off {
+            return;
+        }
+        if self.parts.live.is_none() {
+            // A PostgreSQL backup is a dump plus a repairs folder: not one file to upload.
+            // Say so in the panel, but send no event: nothing failed, it is not supported.
+            lock(&self.remote).last_error = Some(PG_NOT_UPLOADED.to_owned());
+            return;
+        }
+        let outcome = self.upload_and_rotate(&settings, name, cancel).await;
+        let mut status = lock(&self.remote);
+        match outcome {
+            Ok(()) => {
+                *status = RemoteStatus {
+                    last_ok_at: Some(now_ms()),
+                    last_error: None,
+                };
+            }
+            Err(reason) if reason == "Cancelled" => {}
+            Err(reason) => {
+                warn!(backup = %name, reason = %reason, "off-site backup copy failed");
+                status.last_error = Some(reason.clone());
+                drop(status);
+                self.parts.notifier.emit(
+                    crate::notifications::EventKind::BackupRemoteFailed,
+                    format!("The off-site copy of {name} failed: {reason}"),
+                    None,
+                );
+            }
+        }
+    }
+
+    async fn upload_and_rotate(
+        &self,
+        settings: &Settings,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        let backup = &settings.maintenance.backup;
+        let remote = remote::Remote::new(&backup.remote)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "No remote target is set.".to_owned())?;
+        let dir = self.dir().await?;
+        self.parts.tracker.step("Copying off-site", None);
+        remote
+            .upload(&dir.join(name), name, cancel)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.parts
+            .tracker
+            .step("Removing old off-site copies", None);
+        remote
+            .rotate(backup.keep.into(), name)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("The copy was uploaded, but old copies could not be removed: {e}"))
+    }
+
+    /// Uploads and deletes a small probe file with the saved remote settings.
+    pub async fn test_remote(&self) -> Result<(), String> {
+        let settings = self.settings().await;
+        let remote = remote::Remote::new(&settings.maintenance.backup.remote)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Choose a remote target and save first.".to_owned())?;
+        remote.probe().await.map_err(|e| e.to_string())
+    }
+
+    async fn create_local(
         &self,
         kind: Kind,
         cancel: &CancellationToken,

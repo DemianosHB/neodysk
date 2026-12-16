@@ -34,6 +34,7 @@ const rules: Record<string, MessageKey> = {
   "providers.same_priority": "recommendations.rules.providers.same_priority",
   "security.addon_profile_tokens.shared": "recommendations.rules.security.addon_profile_tokens.shared",
   "security.admin_totp.off": "recommendations.rules.security.admin_totp.off",
+  "security.backup_remote.unencrypted": "recommendations.rules.security.backup_remote.unencrypted",
   "security.auth_api_key.empty": "recommendations.rules.security.auth_api_key.empty",
   "security.auth_mode.local": "recommendations.rules.security.auth_mode.local",
   "security.auth_mode.open": "recommendations.rules.security.auth_mode.open",

@@ -16,7 +16,8 @@ export type NotificationEventKind =
   | "provider.unreachable"
   | "takedown"
   | "write.rejected"
-  | "recommendation.warning";
+  | "recommendation.warning"
+  | "backup.remote.failed";
 
 export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "health.failed",
@@ -33,6 +34,7 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "takedown",
   "write.rejected",
   "recommendation.warning",
+  "backup.remote.failed",
 ];
 
 export type WebhookFormat =

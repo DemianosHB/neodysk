@@ -278,6 +278,7 @@ pub struct Admin {
         backup::api::patch_backup,
         backup::api::delete_backup,
         backup::api::post_verify,
+        backup::api::post_remote_test,
         backup::api::delete_legacy,
         backup::api::post_restore,
         backup::api::post_undo,
@@ -557,6 +558,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/database/cutover", post(database::post_cutover))
         .route("/api/v1/backups", get(backup::api::get_backups))
         .route("/api/v1/backups/legacy", delete(backup::api::delete_legacy))
+        .route(
+            "/api/v1/backups/remote/test",
+            post(backup::api::post_remote_test),
+        )
         .route(
             "/api/v1/backups/undo",
             post(backup::api::post_undo).delete(backup::api::delete_undo),

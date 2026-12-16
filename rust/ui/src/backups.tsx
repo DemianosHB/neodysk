@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -359,9 +360,124 @@ export function BackupsPanel({
               />
             </Field>
           </SettingsPanel>
+          <RemotePanel value={value} onChange={setBackup} locked={locked} status={v?.remote} onTested={done} />
         </>
       )}
     </SettingsSection>
+  );
+}
+
+type Remote = Doc["maintenance"]["backup"]["remote"];
+
+/** Settings → Backups → Off-site copy: one S3 or WebDAV target, a connection test and the last upload. */
+function RemotePanel({
+  value,
+  onChange,
+  locked,
+  status,
+  onTested,
+}: {
+  value: Doc["maintenance"]["backup"];
+  onChange: (backup: Partial<Doc["maintenance"]["backup"]>) => void;
+  locked: (path: string) => boolean;
+  status?: Schemas["RemoteView"];
+  onTested: () => void;
+}) {
+  const { t } = useTranslation();
+  const remote = value.remote;
+  const set = (patch: Partial<Remote>) => onChange({ remote: { ...remote, ...patch } });
+  const setS3 = (patch: Partial<Remote["s3"]>) => set({ s3: { ...remote.s3, ...patch } });
+  const setDav = (patch: Partial<Remote["webdav"]>) => set({ webdav: { ...remote.webdav, ...patch } });
+  const lock = (leaf: string) => locked(`maintenance.backup.remote.${leaf}`);
+  const test = useMutation({
+    mutationFn: async () => body(api.POST("/api/v1/backups/remote/test")),
+    onSettled: onTested,
+  });
+  return (
+    <SettingsPanel title={t("backups.remote.title")}>
+      <Field id="backup-remote-kind" label={t("backups.remote.kind")} hint={t("backups.remote.kind_hint")}>
+        <Select value={remote.kind} onValueChange={(kind) => set({ kind: kind as Remote["kind"] })} disabled={lock("kind")}>
+          <SelectTrigger id="backup-remote-kind" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="off">{t("backups.remote.kind_off")}</SelectItem>
+            <SelectItem value="s3">{t("backups.remote.kind_s3")}</SelectItem>
+            <SelectItem value="webdav">{t("backups.remote.kind_webdav")}</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
+      {remote.kind === "s3" && (
+        <>
+          <Field id="backup-s3-endpoint" label={t("backups.remote.s3_endpoint")} hint={t("backups.remote.s3_endpoint_hint")}>
+            <Input id="backup-s3-endpoint" className="font-mono" disabled={lock("s3.endpoint")} value={remote.s3.endpoint} onChange={(e) => setS3({ endpoint: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-region" label={t("backups.remote.s3_region")} hint={t("backups.remote.s3_region_hint")}>
+            <Input id="backup-s3-region" className="font-mono" disabled={lock("s3.region")} value={remote.s3.region} onChange={(e) => setS3({ region: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-bucket" label={t("backups.remote.s3_bucket")}>
+            <Input id="backup-s3-bucket" className="font-mono" disabled={lock("s3.bucket")} value={remote.s3.bucket} onChange={(e) => setS3({ bucket: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-prefix" label={t("backups.remote.s3_prefix")} hint={t("backups.remote.s3_prefix_hint")}>
+            <Input id="backup-s3-prefix" className="font-mono" disabled={lock("s3.prefix")} value={remote.s3.prefix} onChange={(e) => setS3({ prefix: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-access" label={t("backups.remote.s3_access_key")}>
+            <Input id="backup-s3-access" className="font-mono" autoComplete="off" disabled={lock("s3.access_key")} value={remote.s3.access_key} onChange={(e) => setS3({ access_key: e.target.value })} />
+          </Field>
+          <Field id="backup-s3-secret" label={t("backups.remote.s3_secret_key")}>
+            <Input id="backup-s3-secret" type="password" autoComplete="new-password" disabled={lock("s3.secret_key")} value={remote.s3.secret_key} onChange={(e) => setS3({ secret_key: e.target.value })} />
+          </Field>
+        </>
+      )}
+      {remote.kind === "webdav" && (
+        <>
+          <Field id="backup-dav-url" label={t("backups.remote.dav_url")} hint={t("backups.remote.dav_url_hint")}>
+            <Input id="backup-dav-url" className="font-mono" disabled={lock("webdav.url")} value={remote.webdav.url} onChange={(e) => setDav({ url: e.target.value })} />
+          </Field>
+          <Field id="backup-dav-user" label={t("backups.remote.dav_username")}>
+            <Input id="backup-dav-user" autoComplete="off" disabled={lock("webdav.username")} value={remote.webdav.username} onChange={(e) => setDav({ username: e.target.value })} />
+          </Field>
+          <Field id="backup-dav-password" label={t("backups.remote.dav_password")}>
+            <Input id="backup-dav-password" type="password" autoComplete="new-password" disabled={lock("webdav.password")} value={remote.webdav.password} onChange={(e) => setDav({ password: e.target.value })} />
+          </Field>
+        </>
+      )}
+      {remote.kind !== "off" && (
+        <div className="space-y-2">
+          {!value.passphrase && (
+            <Alert>
+              <CircleAlert />
+              <AlertDescription>{t("backups.remote.no_passphrase")}</AlertDescription>
+            </Alert>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={test.isPending} onClick={() => test.mutate()}>
+              {test.isPending && <Loader2 className="animate-spin" />}
+              {t("backups.remote.test")}
+            </Button>
+            <span className="text-muted-foreground text-xs">{t("backups.remote.test_hint")}</span>
+          </div>
+          {test.isError && <Failure error={test.error} />}
+          {test.data &&
+            (test.data.ok ? (
+              <p className="text-success-text text-xs">{t("backups.remote.test_ok")}</p>
+            ) : (
+              <p className="text-destructive text-xs" lang="en">
+                {test.data.error}
+              </p>
+            ))}
+          {status?.last_error ? (
+            <p className="text-destructive text-xs" lang="en">
+              {t("backups.remote.last_failed", { reason: status.last_error })}
+            </p>
+          ) : status?.last_ok_at ? (
+            <p className="text-muted-foreground text-xs">{t("backups.remote.last_ok", { time: ago(status.last_ok_at) })}</p>
+          ) : (
+            <p className="text-muted-foreground text-xs">{t("backups.remote.last_none")}</p>
+          )}
+        </div>
+      )}
+    </SettingsPanel>
   );
 }
 
