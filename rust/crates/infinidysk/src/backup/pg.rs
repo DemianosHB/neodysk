@@ -1093,7 +1093,9 @@ pub(super) async fn stage(
     .await;
     if let Err(e) = written {
         let staged = boot_dir.join(STAGED_DUMP);
-        let _ = blk(move || files::remove(&staged)).await;
+        if let Err(e) = blk(move || files::remove(&staged)).await {
+            warn!(reason = %e, "could not remove the decrypted dump after a failed save");
+        }
         return Err(format!("Could not save the restore request: {e}"));
     }
     Ok(())
@@ -1136,8 +1138,10 @@ async fn stage_decrypted(
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Err("Cancelled".to_owned()),
         Err(e) => Err(e.to_string()),
     };
-    if outcome.is_err() {
-        let _ = blk(move || files::remove(&staged)).await;
+    if outcome.is_err()
+        && let Err(e) = blk(move || files::remove(&staged)).await
+    {
+        warn!(reason = %e, "could not remove the decrypted dump after a failed check");
     }
     outcome
 }
