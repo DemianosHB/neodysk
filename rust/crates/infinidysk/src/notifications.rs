@@ -20,13 +20,14 @@ use hmac::{Hmac, KeyInit as _, Mac as _};
 use infinidysk_db::Db;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{Notify, RwLock, broadcast};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use utoipa::ToSchema;
 
 use crate::config::{ConfigStore, Webhook, WebhookFormat};
 use crate::fetch::{self, Policy};
+use crate::media_scan::Trigger;
 
 /// How many times one event is sent to one webhook before it is given up on.
 const ATTEMPTS: u32 = 3;
@@ -89,6 +90,8 @@ pub struct Notifier {
     scanner: crate::media_scan::MediaScanner,
     /// Taken while one task waits for follow-up scans.
     scan_timer: AtomicBool,
+    /// Wakes the loop for a scan of folders an Arr imported into (#801).
+    scan_wake: Notify,
 }
 
 /// Remembers when each (surface, path, client) last fired a `write.rejected` event.
@@ -100,30 +103,35 @@ pub(crate) struct Throttle {
 impl Throttle {
     /// Whether `key` may fire at `now`; records the moment when it may.
     pub(crate) fn due(&self, key: &str, now: Instant) -> bool {
+        self.due_within(key, now, REJECTION_WINDOW)
+    }
+
+    /// Like [`due`](Self::due) for a window of `window` instead of [`REJECTION_WINDOW`].
+    pub(crate) fn due_within(&self, key: &str, now: Instant, window: Duration) -> bool {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(last) = seen.get(key)
-            && now.saturating_duration_since(*last) < REJECTION_WINDOW
+            && now.saturating_duration_since(*last) < window
         {
             return false;
         }
         if seen.len() >= REJECTION_KEYS {
+            // Windows differ per key, so the longest one decides what is expired.
             seen.retain(|_, last| now.saturating_duration_since(*last) < REJECTION_WINDOW);
         }
         seen.insert(key.to_owned(), now);
         true
     }
 
-    /// How long until `key` is due again at `now`; `None` when it is due already.
-    pub(crate) fn remaining(&self, key: &str, now: Instant) -> Option<Duration> {
+    /// How long until `key` is due again at `now` for a window of `window`; `None` when it
+    /// is due already.
+    pub(crate) fn remaining(&self, key: &str, now: Instant, window: Duration) -> Option<Duration> {
         let last = *self
             .seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(key)?;
         let elapsed = now.saturating_duration_since(last);
-        REJECTION_WINDOW
-            .checked_sub(elapsed)
-            .filter(|left| !left.is_zero())
+        window.checked_sub(elapsed).filter(|left| !left.is_zero())
     }
 }
 
@@ -160,6 +168,7 @@ impl Notifier {
             })?,
             scanner: crate::media_scan::MediaScanner::new(Arc::clone(&config))?,
             scan_timer: AtomicBool::new(false),
+            scan_wake: Notify::new(),
             config,
             db,
             rejected: Throttle::default(),
@@ -233,6 +242,12 @@ impl Notifier {
         loop {
             let event = tokio::select! {
                 () = cancel.cancelled() => return,
+                () = self.scan_wake.notified() => {
+                    let this = Arc::clone(&self);
+                    let cancel = cancel.clone();
+                    tokio::spawn(async move { this.scan_media(cancel, Trigger::Paths).await });
+                    continue;
+                }
                 event = rx.recv() => match event {
                     Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -245,7 +260,7 @@ impl Notifier {
             if event.kind == EventKind::QueueImportCompleted {
                 let this = Arc::clone(&self);
                 let cancel = cancel.clone();
-                tokio::spawn(async move { this.scan_media(cancel).await });
+                tokio::spawn(async move { this.scan_media(cancel, Trigger::Import).await });
             }
             self.dispatch(&event).await;
         }
@@ -255,8 +270,8 @@ impl Notifier {
     /// still inside its scan window is not dropped: it gets one follow-up scan when the window
     /// ends, so the last imports of a burst (a season pack) still reach the library. One task
     /// at a time waits for those follow-ups; the others return after their own round.
-    async fn scan_media(&self, cancel: CancellationToken) {
-        let mut wait = self.scan_round(self.scanner.scan_all().await);
+    async fn scan_media(&self, cancel: CancellationToken, trigger: Trigger) {
+        let mut wait = self.scan_round(self.scanner.scan(trigger).await);
         loop {
             if wait.is_none() {
                 return;
@@ -269,13 +284,20 @@ impl Notifier {
                     () = cancel.cancelled() => return,
                     () = tokio::time::sleep(left + crate::media_scan::FOLLOW_UP_MARGIN) => {}
                 }
-                wait = self.scan_round(self.scanner.scan_pending().await);
+                wait = self.scan_round(self.scanner.scan(Trigger::FollowUp).await);
             }
             drop(timer);
             // An import may have queued a follow-up after the last round and seen the timer
             // still taken; look once more so it is not left waiting for the next import.
             wait = self.scanner.next_follow_up(Instant::now());
         }
+    }
+
+    /// A folder a media server should look at: one an Arr imported into, or one we handed
+    /// off. Servers in `paths` mode scan it within seconds; the others ignore it (#801).
+    pub fn note_scan_path(&self, path: &str) {
+        self.scanner.note_path(path);
+        self.scan_wake.notify_one();
     }
 
     /// Reports the failures of one scan round and passes on its wait for the next.

@@ -1752,6 +1752,7 @@
       "check_title": "Artikelverfügbarkeit prüfen?",
       "label": "Artikelverfügbarkeit und PAR2-Reparatur",
       "needs_nzb": "Die Rekonstruktion braucht die Original-NZB. Verfügbarkeitsprüfungen brauchen keinen PAR2-Nachweis.",
+      "refresh_pending": "Eine gespeicherte Reparatur wartet darauf, dass der FUSE-Mount aktualisiert wird.",
       "repair": "Mit PAR2 reparieren",
       "repair_message": "Dabei kann ein vollständiger Wiederherstellungssatz gelesen werden; verifizierte Ersatzartikel werden in deinem Konfigurationsordner gespeichert. Vorhandene Bibliothekspfade bleiben unverändert.",
       "repair_title": "Originalartikel reparieren?"
@@ -2480,6 +2481,7 @@
         }
       },
       "media_servers": {
+        "full_scan": "Deine Medienserver scannen nach einem Import alles, obwohl deine Arr-Apps neodysk schon melden, welcher Ordner sich geändert hat. Stelle den Scan-Modus des Servers auf „Nur der importierte Ordner“, dann wird nur dieser Ordner innerhalb von Sekunden aktualisiert.",
         "incomplete": "Bei einem Medienserver in den Benachrichtigungen fehlt die URL oder der Token, daher kann er nach einem Import nicht zum Scannen aufgefordert werden. Trage beides ein oder entferne ihn."
       },
       "network": {
@@ -4399,6 +4401,7 @@
   "media_servers": {
     "add": "Medienserver hinzufügen",
     "column": {
+      "scan": "Scan",
       "server": "Server",
       "type": "Typ"
     },
@@ -4407,7 +4410,7 @@
       "message": "Dieser Server wird nach Importen nicht mehr zum Scannen aufgefordert.",
       "title": "Medienserver entfernen?"
     },
-    "description": "Plex, Jellyfin und Emby bemerken Importe nicht von selbst, weil die Dateien hinter dem Mount liegen. Die hier eingetragenen Server werden nach einem Import zum Scannen aufgefordert, pro Server höchstens alle 10 Minuten.",
+    "description": "Plex, Jellyfin und Emby bemerken Importe nicht von selbst, weil die Dateien hinter dem Mount liegen. Die hier eingetragenen Server werden nach einem Import zum Scannen aufgefordert, entweder alles höchstens alle 10 Minuten oder nur der importierte Ordner innerhalb von 30 Sekunden.",
     "dialog": {
       "description": "Der Server wird zum Scannen aufgefordert, wenn ein Import abgeschlossen ist. Fehlgeschlagene Scans erscheinen als Warnung und lassen nie einen Import scheitern.",
       "edit": "{{name}} bearbeiten"
@@ -4422,10 +4425,20 @@
     },
     "field": {
       "name": "Name",
+      "path_map": "Pfadzuordnung",
+      "path_map_hint": "Eine pro Zeile als „unser Pfad => Pfad des Servers“, zum Beispiel /data/media => /media. Nur nötig, wenn der Server die Ordner unter einem anderen Pfad sieht.",
+      "scan_mode": "Scan nach einem Import",
+      "scan_mode_hint": "„Nur der importierte Ordner“ aktualisiert die Ordner, in die deine Arr-Apps importieren, und braucht deshalb den Arr-Webhook, den neodysk einrichtet. Ein Plex-Ordner, den keine Bibliothek enthält, löst einen vollständigen Scan aus.",
       "token": "Token oder API-Schlüssel",
       "token_hint": "Plex: dein X-Plex-Token. Jellyfin und Emby: ein API-Schlüssel aus dem Dashboard. Er wird maskiert gespeichert und nie protokolliert.",
       "type": "Typ",
       "url": "URL"
+    },
+    "scan_mode": {
+      "full": "Alles",
+      "full_option": "Alles (höchstens alle 10 Minuten)",
+      "paths": "Importierter Ordner",
+      "paths_option": "Nur der importierte Ordner (innerhalb von 30 Sekunden)"
     },
     "test": "URL und Token prüfen",
     "title": "Medienserver",

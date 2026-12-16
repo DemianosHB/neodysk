@@ -220,6 +220,9 @@ impl Default for Timing {
     }
 }
 
+/// Told the folder an Arr imported into.
+type ImportHook = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct Discovery {
     timing: Timing,
     http: reqwest::Client,
@@ -245,9 +248,27 @@ pub struct Discovery {
     /// Library paths Arrs imported from us since the library converter last looked, as
     /// the Arrs see them.
     pub imported: Mutex<Vec<String>>,
+    /// Told the folder of each file an Arr imported from us (#801), as the Arr sees it.
+    on_import: std::sync::OnceLock<ImportHook>,
 }
 
 impl Discovery {
+    /// Calls `hook` with the folder of every file an Arr imports from us. Set once, at start.
+    pub fn set_import_hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        // A second hook would double every scan; the first one stays.
+        let _ = self.on_import.set(Box::new(hook));
+    }
+
+    /// Tells the import hook about the folder `file` was imported into.
+    fn imported_into(&self, file: &str) {
+        if let (Some(hook), Some(folder)) =
+            (self.on_import.get(), std::path::Path::new(file).parent())
+            && let Some(folder) = folder.to_str()
+        {
+            hook(folder);
+        }
+    }
+
     #[allow(clippy::disallowed_methods)] // The Arr discovery client is built once, for configured Arr hosts (#630).
     pub fn new(
         config: Arc<RwLock<ConfigStore>>,
@@ -273,6 +294,7 @@ impl Discovery {
             reconcile_wake: Notify::new(),
             rebinds: Mutex::default(),
             imported: Mutex::default(),
+            on_import: std::sync::OnceLock::new(),
         })
     }
 
