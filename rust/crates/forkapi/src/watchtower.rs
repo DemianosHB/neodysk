@@ -2627,8 +2627,16 @@ impl Watchtower {
         if !self.view().await.watchtower.enabled {
             return;
         }
-        let Ok(items) = self.db.wanted_shortlist_contains(nzb_url).await else {
-            return;
+        let items = match self.db.wanted_shortlist_contains(nzb_url).await {
+            Ok(items) => items,
+            Err(e) => {
+                warn!(
+                    reason = "wanted_shortlist_lookup_failed",
+                    error = %e,
+                    "watchtower: play-mark demotion skipped"
+                );
+                return;
+            }
         };
         let now = now();
         for mut item in items {
@@ -2647,7 +2655,12 @@ impl Watchtower {
                     debug!(key = %item.key, mark = mark.verdict_label(), winner = pos == 0, "watchtower: demoted a release after a play mark");
                 }
                 Err(e) => {
-                    debug!(error = %e, key = %item.key, "watchtower: play-mark demotion failed");
+                    warn!(
+                        reason = "wanted_update_failed",
+                        error = %e,
+                        key = %item.key,
+                        "watchtower: play-mark demotion skipped"
+                    );
                 }
             }
         }
