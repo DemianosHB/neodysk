@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use super::item::SourceError;
+use super::plex::{self, Checked};
 use super::trakt::{Poll, Trakt};
 use super::{Device, Watchlists};
 use crate::admin::{Admin, Fail};
@@ -36,7 +37,7 @@ pub struct WatchlistView {
     pub action: WatchlistAction,
     pub enabled: bool,
     pub poll_interval_minutes: u32,
-    /// Trakt: a login is stored. `MDBList`: always true (the key is in the settings).
+    /// Trakt and Plex: a login is stored. `MDBList`: always true (the key is in the settings).
     pub connected: bool,
     pub running: bool,
     /// Why the last run failed, without keys; `null` after a good run.
@@ -113,7 +114,9 @@ impl Watchlists {
             }
             let connected = match source.kind {
                 WatchlistKind::Mdblist => true,
-                WatchlistKind::Trakt => self.db.watchlist_auth(&source.id).await?.is_some(),
+                WatchlistKind::Trakt | WatchlistKind::Plex => {
+                    self.db.watchlist_auth(&source.id).await?.is_some()
+                }
             };
             let state = self.lock();
             let entry = state.get(&source.id);
@@ -137,11 +140,24 @@ impl Watchlists {
         Ok(out)
     }
 
-    /// Starts the Trakt device flow for the source.
+    /// Starts the login of the source: Trakt's device flow or a Plex PIN.
     pub async fn connect_start(
         &self,
         source: &WatchlistSource,
     ) -> Result<ConnectStart, SourceError> {
+        if source.kind == WatchlistKind::Plex {
+            let pin = self.plex(source).pin().await?;
+            self.lock().entry(source.id.clone()).or_default().device = Some(Device {
+                code: pin.id,
+                until: Instant::now() + Duration::from_secs(pin.expires_in),
+            });
+            return Ok(ConnectStart {
+                user_code: pin.code,
+                verification_url: plex::LINK_URL.to_owned(),
+                expires_in: pin.expires_in,
+                interval: 5,
+            });
+        }
         let code = Trakt {
             base: &self.endpoints.trakt,
             client_id: &source.trakt_client_id,
@@ -184,6 +200,29 @@ impl Watchlists {
             }
         };
         let at = now_ms();
+        if source.kind == WatchlistKind::Plex {
+            return Ok(match self.plex(source).check(&code).await? {
+                Checked::Pending => "pending",
+                Checked::Expired => {
+                    self.lock().entry(source.id.clone()).or_default().device = None;
+                    "expired"
+                }
+                Checked::Approved(token) => {
+                    let auth = WatchlistAuthRow {
+                        access_token: token,
+                        refresh_token: String::new(),
+                        expires_at: i64::MAX,
+                    };
+                    self.db
+                        .set_watchlist_auth(&source.id, &auth, at)
+                        .await
+                        .map_err(|e| super::db_error(&e))?;
+                    self.lock().entry(source.id.clone()).or_default().device = None;
+                    self.run_soon(&source.id);
+                    "connected"
+                }
+            });
+        }
         let trakt = Trakt {
             base: &self.endpoints.trakt,
             client_id: &source.trakt_client_id,
@@ -237,13 +276,13 @@ async fn source(admin: &Admin, id: &str) -> Result<WatchlistSource, Fail> {
         .ok_or(Fail::NotFound)
 }
 
-async fn trakt_source(admin: &Admin, id: &str) -> Result<WatchlistSource, Fail> {
+async fn connect_source(admin: &Admin, id: &str) -> Result<WatchlistSource, Fail> {
     let source = source(admin, id).await?;
-    if source.kind == WatchlistKind::Trakt {
+    if matches!(source.kind, WatchlistKind::Trakt | WatchlistKind::Plex) {
         Ok(source)
     } else {
         Err(Fail::Bad(
-            "Only a Trakt watchlist connects this way".to_owned(),
+            "Only a Trakt or Plex watchlist connects this way".to_owned(),
         ))
     }
 }
@@ -322,7 +361,7 @@ pub async fn post_watchlist_retry(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Starts connecting a Trakt watchlist: shows a code to approve at Trakt.
+/// Starts connecting a Trakt or Plex watchlist: shows a code to approve there.
 #[utoipa::path(post, path = "/api/v1/watchlists/{id}/connect", tag = "watchlists",
     params(("id" = String, Path, description = "The watchlist's id")),
     responses((status = 200, body = ConnectStart), (status = 400, body = crate::admin::ApiError),
@@ -331,7 +370,7 @@ pub async fn post_watchlist_connect(
     State(admin): State<Arc<Admin>>,
     Path(id): Path<String>,
 ) -> Result<Json<ConnectStart>, Fail> {
-    let source = trakt_source(&admin, &id).await?;
+    let source = connect_source(&admin, &id).await?;
     let start = admin
         .watchlists
         .connect_start(&source)
@@ -340,7 +379,7 @@ pub async fn post_watchlist_connect(
     Ok(Json(start))
 }
 
-/// Asks whether the code was approved at Trakt yet.
+/// Asks whether the code was approved yet.
 #[utoipa::path(post, path = "/api/v1/watchlists/{id}/connect/poll", tag = "watchlists",
     params(("id" = String, Path, description = "The watchlist's id")),
     responses((status = 200, body = ConnectState), (status = 400, body = crate::admin::ApiError),
@@ -349,7 +388,7 @@ pub async fn post_watchlist_connect_poll(
     State(admin): State<Arc<Admin>>,
     Path(id): Path<String>,
 ) -> Result<Json<ConnectState>, Fail> {
-    let source = trakt_source(&admin, &id).await?;
+    let source = connect_source(&admin, &id).await?;
     let state = admin
         .watchlists
         .connect_poll(&source)
@@ -360,7 +399,7 @@ pub async fn post_watchlist_connect_poll(
     }))
 }
 
-/// Forgets the stored Trakt login of a watchlist.
+/// Forgets the stored login of a watchlist.
 #[utoipa::path(delete, path = "/api/v1/watchlists/{id}/connect", tag = "watchlists",
     params(("id" = String, Path, description = "The watchlist's id")),
     responses((status = 204), (status = 404, body = crate::admin::ApiError)))]
@@ -368,7 +407,7 @@ pub async fn delete_watchlist_connect(
     State(admin): State<Arc<Admin>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Fail> {
-    let source = trakt_source(&admin, &id).await?;
+    let source = connect_source(&admin, &id).await?;
     admin.watchlists.db.clear_watchlist_auth(&source.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

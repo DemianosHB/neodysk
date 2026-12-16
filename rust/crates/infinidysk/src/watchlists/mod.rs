@@ -10,6 +10,7 @@ mod api;
 mod http;
 pub mod item;
 pub mod mdblist;
+pub mod plex;
 pub mod trakt;
 
 use std::collections::{HashMap, HashSet};
@@ -43,6 +44,10 @@ const HOUR_MS: i64 = 3600 * 1000;
 #[derive(Clone, Debug)]
 pub struct Endpoints {
     pub trakt: String,
+    /// plex.tv, for the PIN login.
+    pub plex: String,
+    /// Plex's discover service, which serves the watchlist.
+    pub plex_discover: String,
     pub mdblist: String,
 }
 
@@ -50,6 +55,8 @@ impl Default for Endpoints {
     fn default() -> Self {
         Self {
             trakt: "https://api.trakt.tv".to_owned(),
+            plex: "https://plex.tv".to_owned(),
+            plex_discover: "https://discover.provider.plex.tv".to_owned(),
             mdblist: "https://api.mdblist.com".to_owned(),
         }
     }
@@ -341,6 +348,16 @@ impl Watchlists {
                 .items(&source.list)
                 .await
             }
+            WatchlistKind::Plex => {
+                let auth = self
+                    .db
+                    .watchlist_auth(&source.id)
+                    .await
+                    .map_err(|e| db_error(&e))?
+                    .ok_or(SourceError::NeedsReconnect)?;
+                // The token does not expire; a refused one means connecting again.
+                self.plex(source).items(&auth.access_token).await
+            }
             WatchlistKind::Trakt => {
                 let trakt = self.trakt(source);
                 let mut auth = self
@@ -363,6 +380,14 @@ impl Watchlists {
                     other => other,
                 }
             }
+        }
+    }
+
+    fn plex<'a>(&'a self, source: &WatchlistSource) -> plex::Plex<'a> {
+        plex::Plex {
+            account: &self.endpoints.plex,
+            discover: &self.endpoints.plex_discover,
+            client_id: format!("neodysk-{}", source.id),
         }
     }
 
