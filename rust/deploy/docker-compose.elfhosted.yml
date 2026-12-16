@@ -50,6 +50,10 @@ services:
       # Optional FUSE mount, only if the platform passes /dev/fuse and allows
       # SYS_ADMIN into the container. Without it, use the WebDAV endpoint instead:
       # - /mnt:/mnt:rshared
+    # ponytail: (#353) the FUSE device, SYS_ADMIN and the /mnt:rshared volume stay
+    # commented out: managed platforms often do not pass /dev/fuse into the container.
+    # Upgrade path: document WebDAV-only operation (#833), then enable these lines per
+    # platform once that guide exists.
     # devices:
     #   - /dev/fuse:/dev/fuse
     # cap_add:
