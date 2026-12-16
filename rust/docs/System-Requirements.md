@@ -4,6 +4,7 @@
 
 - **Linux** on x64 or arm64. The Docker image is built for Linux only (no Alpine/musl, no Windows).
 - **Docker** with the ability to pass `/dev/fuse` into the container (for the FUSE mount). If you only use WebDAV, the mount is not needed — but the container still requests the device in the standard compose file.
+- **A NAS** installs through its own template or app catalog: [NAS platforms](NAS-Platforms) (Unraid, TrueNAS SCALE, Synology).
 
 ## Permissions the container needs
 

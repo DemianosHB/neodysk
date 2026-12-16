@@ -21,6 +21,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Prerequisites](Prerequisites) — Docker host, Usenet provider, indexers, typical costs
 - [System requirements](System-Requirements) — hardware, disk, bandwidth, required permissions
 - [Quick start](Quick-Start) — install with Docker, first run, providers, Arr apps
+- [NAS platforms](NAS-Platforms) — install on Unraid, TrueNAS SCALE or Synology
 - [Upgrade from 1.x](Upgrade-from-1x) — migration and the one-time importer
 
 **Using neodysk**
