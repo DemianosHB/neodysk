@@ -6,6 +6,7 @@
 - [Prerequisites](Prerequisites)
 - [System requirements](System-Requirements)
 - [Quick start](Quick-Start)
+- [NAS platforms](NAS-Platforms)
 - [Upgrade from 1.x](Upgrade-from-1x)
 
 **Using neodysk**

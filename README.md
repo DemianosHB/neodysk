@@ -53,6 +53,8 @@ docker compose up -d
 
 The template [rust/deploy/docker-compose.yml](rust/deploy/docker-compose.yml) carries every volume, device and permission the container needs and explains each variable in a comment. Its image tag defaults to `latest`; pin a release with `NEODYSK_TAG`, for example `NEODYSK_TAG=v2.7.0 docker compose up -d` — the current version is in [rust/version.txt](rust/version.txt).
 
+On **Unraid**, **TrueNAS SCALE** or **Synology** the install goes through the platform's own template or app catalog instead of compose: see [wiki: NAS platforms](https://github.com/DemianosHB/neodysk/wiki/NAS-Platforms).
+
 Open `http://<host>:3000`, create the admin account and follow the setup wizard (providers, an optional indexer, the performance preset). Do this before exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one. Everything the container stores lives in `./config`, so recreating the container keeps settings, database and history.
 
 | | |
@@ -95,7 +97,7 @@ All user and contributor guides live in the [wiki](https://github.com/DemianosHB
 | Page | Content |
 |---|---|
 | [What is neodysk?](https://github.com/DemianosHB/neodysk/wiki/What-is-neodysk) · [Prerequisites](https://github.com/DemianosHB/neodysk/wiki/Prerequisites) · [System requirements](https://github.com/DemianosHB/neodysk/wiki/System-Requirements) | The idea, what you need, what it costs |
-| [Quick start](https://github.com/DemianosHB/neodysk/wiki/Quick-Start) · [Upgrade from 1.x](https://github.com/DemianosHB/neodysk/wiki/Upgrade-from-1x) | Install, first run, migration |
+| [Quick start](https://github.com/DemianosHB/neodysk/wiki/Quick-Start) · [NAS platforms](https://github.com/DemianosHB/neodysk/wiki/NAS-Platforms) · [Upgrade from 1.x](https://github.com/DemianosHB/neodysk/wiki/Upgrade-from-1x) | Install, first run on a NAS, migration |
 | [Connect Arr apps](https://github.com/DemianosHB/neodysk/wiki/Connect-Arr-Apps) · [Media servers](https://github.com/DemianosHB/neodysk/wiki/Media-Servers) | Sonarr, Radarr & Co.; Plex, Jellyfin, Emby, Kodi |
 | [Search and profiles](https://github.com/DemianosHB/neodysk/wiki/Search-and-Profiles) · [Stremio addons](https://github.com/DemianosHB/neodysk/wiki/Stremio-Addons) · [Watchtower, Warden and Preflight](https://github.com/DemianosHB/neodysk/wiki/Watchtower-Warden-and-Preflight) | The fork's search and automation features |
 | [Configuration](https://github.com/DemianosHB/neodysk/wiki/Configuration) · [Settings reference](https://github.com/DemianosHB/neodysk/wiki/Settings-Reference) | Config directory, env vars, every fork setting |
@@ -111,7 +113,7 @@ Upstream's own docs: [infinidysk.com](https://www.infinidysk.com/). The wiki pag
 | [rust/crates/](rust/crates/) | The workspace: `infinidysk` (product binary) plus libraries — NNTP, yEnc, streaming, archives, PAR2, queue, health, Arr client, VFS, FUSE mount, WebDAV, database, search, indexer, profiles, proxy, 1.x importer ([Architecture](https://github.com/DemianosHB/neodysk/wiki/Architecture)) |
 | [rust/ui/](rust/ui/) | The web UI |
 | [rust/docs/](rust/docs/) | The wiki pages |
-| [rust/deploy/](rust/deploy/) | The ready-to-run compose template |
+| [rust/deploy/](rust/deploy/) | The ready-to-run compose template and the Unraid template |
 | [rust/AGENTS.md](rust/AGENTS.md) | Rules for AI agents and humans working in `rust/` |
 | [rust/PORTING.md](rust/PORTING.md) | Port plan and per-feature status of the v1 → Rust port |
 | [rust/DESIGN.md](rust/DESIGN.md) · [rust/PRODUCT.md](rust/PRODUCT.md) | UI design rules · product definition |

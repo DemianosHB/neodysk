@@ -4,6 +4,8 @@ A new install of the Rust 2.x line (branch `rust`). Coming from 1.x? See [Upgrad
 
 Only want to press play in a Stremio-based app, without Sonarr, Radarr or a media server? Follow [Streaming only](Streaming-Only) instead of steps 3 and 4 below.
 
+On **Unraid**, **TrueNAS SCALE** or **Synology**? Those boxes install from a template or an app catalog instead of a compose file — follow [NAS platforms](NAS-Platforms), then come back at step 2.
+
 Not sure what you need first (accounts, hardware, costs)? See [Prerequisites](Prerequisites) and [System requirements](System-Requirements). New to the terms? The [Glossary](Glossary) explains them.
 
 ## 1. Run the container

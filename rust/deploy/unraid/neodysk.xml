@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>neodysk</Name>
+  <Repository>ghcr.io/demianoshb/neodysk-rust:latest</Repository>
+  <Registry>https://github.com/DemianosHB/neodysk/pkgs/container/neodysk-rust</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/DemianosHB/neodysk/issues</Support>
+  <Project>https://github.com/DemianosHB/neodysk</Project>
+  <Overview>neodysk is a Usenet-backed virtual filesystem. Sonarr and Radarr add it as a SABnzbd download client, and Plex, Jellyfin or Emby read the library it streams from your Usenet providers on demand. Nothing is downloaded to disk.
+
+The web interface, the SABnzbd API and WebDAV all answer on port 3000. Open it after the first start, create the admin account, then follow the setup wizard (provider login with a live connection test, an optional indexer, the performance preset). Create the admin account before you expose the port: until an admin exists, anyone who reaches the page can create one.
+
+The library is mounted at /mnt/infinidysk, and that one folder is mapped with the shared propagation mode, so the mount reaches the host and other containers. Container /mnt itself is not mapped: the container sees only the library folder and its own config. Other containers that need the library (Plex, Jellyfin, Sonarr, Radarr) map the host folder /mnt/infinidysk with Access Mode Read/Write:Slave, never Read/Write, or they will not see the files.
+
+neodysk needs the pass-through settings that are easy to get wrong by hand: /dev/fuse, SYS_ADMIN, apparmor:unconfined (all three in ExtraParams below) and a shared mount. Without them the mount does not start; the UI then shows the mount as missing and WebDAV still works.
+
+If your Unraid build does not offer Read/Write:Shared for the Library path, use the compose file from the wiki Quick start instead, or read the library over WebDAV.
+
+Settings, database, backups and repairs live in the appdata folder. Back it up before an upgrade. The full guide is the wiki page NAS platforms (https://github.com/DemianosHB/neodysk/wiki/NAS-Platforms).</Overview>
+  <Category>MediaServer:Video MediaApp:Video Tools:</Category>
+  <WebUI>http://[IP]:[PORT:3000]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deploy/unraid/neodysk.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/ui/public/logo.svg</Icon>
+  <ExtraParams>--device=/dev/fuse --cap-add=SYS_ADMIN --security-opt=apparmor:unconfined</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <Config Name="WebUI" Target="3000" Default="3000" Mode="tcp" Description="The web interface, the SABnzbd API and WebDAV all answer on this port." Type="Port" Display="always" Required="true" Mask="false">3000</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/neodysk" Mode="rw" Description="Settings, database, backups and repairs. Back this folder up before an upgrade." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/neodysk</Config>
+  <Config Name="Library" Target="/mnt/infinidysk" Default="/mnt/infinidysk" Mode="rw,shared" Description="The library folder. The mount neodysk creates here has to propagate out of the container, so this path is Read/Write:Shared. Other containers map the same host folder with Read/Write:Slave." Type="Path" Display="always" Required="true" Mask="false">/mnt/infinidysk</Config>
+  <Config Name="Kernel read-ahead" Target="/sys/devices/virtual/bdi" Default="/sys/devices/virtual/bdi" Mode="rw" Description="The kernel tunes read-ahead per disk through these attributes; neodysk sets them for smooth streaming." Type="Path" Display="advanced" Required="false" Mask="false">/sys/devices/virtual/bdi</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Owner of the files neodysk writes on the mount. 99 is Unraid's nobody user." Type="Variable" Display="always" Required="true" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group of the files neodysk writes on the mount. 100 is Unraid's users group." Type="Variable" Display="always" Required="true" Mask="false">100</Config>
+  <Config Name="TZ" Target="TZ" Default="Etc/UTC" Mode="" Description="Your time zone, for example Europe/Oslo. The nightly maintenance window and the log timestamps follow it." Type="Variable" Display="always" Required="true" Mask="false">Etc/UTC</Config>
+  <Config Name="Mount path" Target="INFINIDYSK__MOUNT__DIR" Default="/mnt/infinidysk" Mode="" Description="Where the library is mounted inside the container. Leave the default unless you changed the container path of the Library entry." Type="Variable" Display="advanced" Required="false" Mask="false">/mnt/infinidysk</Config>
+</Container>
