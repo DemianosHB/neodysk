@@ -24,7 +24,7 @@ test("the main pages have no detectable accessibility violations", async ({ page
   await createAdmin(page);
   await page.getByRole("button", { name: "Skip setup" }).click();
   await page.waitForURL(/overview/);
-  for (const path of ["/overview", "/settings", "/settings/providers", "/settings/webdav", "/settings/access"]) {
+  for (const path of ["/overview", "/settings", "/settings/providers", "/settings/webdav", "/settings/access", "/watchlists"]) {
     await page.goto(path);
     await page.waitForLoadState("networkidle");
     expect(await violations(page), path).toEqual([]);

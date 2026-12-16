@@ -1011,6 +1011,7 @@
       "stats": "Stats",
       "system": "System",
       "watchdog": "Watchdog",
+      "watchlists": "Watchlists",
       "watchtower": "Watchtower"
     },
     "new_build": {
@@ -2599,7 +2600,12 @@
         "provider_configured": "Add and enable a Usenet provider. Without one nothing can be downloaded or streamed.",
         "provider_reachable": "{{name}} cannot connect: {{error}}. Articles are not fetched from it until this works."
       },
-      "unknown": "The server reported a recommendation this UI does not know yet."
+      "unknown": "The server reported a recommendation this UI does not know yet.",
+      "watchlists": {
+        "preflight": {
+          "off": "A watchlist is set to prepare titles, but preflight is off, so nothing is prepared. Turn preflight on."
+        }
+      }
     },
     "safe": {
       "apply_one": "Apply {{count}} safe change",
@@ -4270,6 +4276,106 @@
       "cleared_other": "Cleared {{count, number}} entries"
     },
     "winner": "winner"
+  },
+  "watchlists": {
+    "action": {
+      "enqueue": "Queue into the library",
+      "preflight": "Prepare (preflight)"
+    },
+    "add": "Add watchlist",
+    "add_dialog": {
+      "description": "New titles on the list are found with the search profile. Nothing is queued unless you pick that action.",
+      "title": "Add a watchlist"
+    },
+    "connect": "Connect",
+    "connect_dialog": {
+      "denied": "Trakt refused the code. Close this and try again.",
+      "description": "Open the link, sign in to Trakt and enter the code. This window finishes by itself once Trakt approves it.",
+      "done": "{{name}} is connected",
+      "expired": "The code ran out of time. Close this and try again.",
+      "title": "Connect {{name}} to Trakt",
+      "waiting": "Waiting for you to approve the code at Trakt…"
+    },
+    "counts": "Titles by state",
+    "description": "Titles on a Trakt or MDBList list are searched with a search profile, then prepared so the addon shows them as ready, or queued into the library.",
+    "disconnect": "Disconnect",
+    "empty": {
+      "body": "Add a Trakt watchlist or an MDBList list and new titles on it are found for you.",
+      "title": "No watchlists"
+    },
+    "enabled": "Turn {{name}} on or off",
+    "every_one": "Every {{count}} minute",
+    "every_other": "Every {{count}} minutes",
+    "field": {
+      "action": "What to do with each title",
+      "api_key": "MDBList API key",
+      "backlog": "Also handle the titles already on the list",
+      "category": "Category",
+      "client_id": "Trakt client id",
+      "client_secret": "Trakt client secret",
+      "interval": "Minutes between runs",
+      "kind": "Service",
+      "limit": "Titles per run",
+      "mdblist_list": "List",
+      "name": "Name",
+      "profile": "Search profile",
+      "trakt_list": "List"
+    },
+    "hide_titles": "Hide titles",
+    "hint": {
+      "backlog": "Off: only titles added after the list is first read. On: the whole list, a few titles per run.",
+      "enqueue": "Queues the best release into the library, like the Search page does.",
+      "interval": "At least {{min}}.",
+      "limit": "Keeps a long list from using up indexer limits.",
+      "mdblist_list": "user/name of the list, or its id.",
+      "preflight": "Searches and checks the best releases so the addon shows the title as ready. Needs preflight turned on. Nothing is downloaded.",
+      "profile": "The profile whose indexers and filters find the releases.",
+      "trakt_app": "Register your own app at trakt.tv/oauth/applications (redirect URI urn:ietf:wg:oauth:2.0:oob) and paste its client id and secret.",
+      "trakt_list": "Empty for your watchlist, or the slug of one of your lists."
+    },
+    "items": {
+      "detail": "Detail",
+      "empty": "No titles yet. They appear after the first run.",
+      "retry": "Try again",
+      "state": "State",
+      "title": "Title"
+    },
+    "kind": {
+      "mdblist": "MDBList",
+      "trakt": "Trakt"
+    },
+    "last_run": "Last run {{when}}",
+    "next": "Next run {{when}}",
+    "no_profile": {
+      "body": "A watchlist searches with a search profile. Add one under Settings → Extras → Profiles first.",
+      "title": "No search profile yet"
+    },
+    "not_connected": "Not connected to Trakt yet",
+    "not_run": "Has not run yet",
+    "on": "On",
+    "remove": "Remove",
+    "remove_dialog": {
+      "confirm": "Remove",
+      "message": "{{name}} and what it remembers about its titles are removed. Releases it already queued stay.",
+      "title": "Remove this watchlist?"
+    },
+    "run": "Run now",
+    "running": "Running…",
+    "show_titles": "Show titles",
+    "state": {
+      "error": "Failed",
+      "gave_up": "Given up",
+      "not_found": "Not found yet",
+      "pending": "Waiting",
+      "queued": "Queued",
+      "ready": "Ready",
+      "skipped": "Skipped"
+    },
+    "title": "Watchlists",
+    "toast": {
+      "retry": "The title is tried again on the next run",
+      "running": "The watchlist runs now"
+    }
   },
   "watchtower": {
     "description": "List sources feed wanted items; the background loop resolves and keeps them fresh",

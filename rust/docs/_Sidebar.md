@@ -25,6 +25,7 @@
 - [HTTPS and certificates](HTTPS-and-Certificates)
 - [Notifications](Notifications)
 - [Indexer feeds](Indexer-Feeds)
+- [Watchlists](Watchlists)
 - [NNTP access](NNTP-Access)
 - [Updates and backups](Updates-and-Backups)
 - [Features](Features)
