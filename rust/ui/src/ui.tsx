@@ -817,6 +817,7 @@ export function TextConfirmDialog({
   expected,
   confirm,
   onConfirm,
+  children,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -825,6 +826,8 @@ export function TextConfirmDialog({
   expected: string;
   confirm: string;
   onConfirm: () => void;
+  /** Extra fields shown above the typed confirmation. */
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [typed, setTyped] = useState("");
@@ -842,6 +845,7 @@ export function TextConfirmDialog({
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription className="break-words">{message}</AlertDialogDescription>
         </AlertDialogHeader>
+        {children}
         <div className="space-y-1.5">
           <Label htmlFor={id}>
             <Trans i18nKey="common.type_to_confirm" values={{ expected }} components={{ code: <span className="font-mono" /> }} />

@@ -123,8 +123,10 @@ export function BackupsPanel({
       setWait(null);
     }
   };
-  const restore = (name: string) =>
-    void restart("restore", () => body(api.POST("/api/v1/backups/{name}/restore", { params: { path: { name } }, body: {} })));
+  const restore = (name: string, passphrase: string) =>
+    void restart("restore", () =>
+      body(api.POST("/api/v1/backups/{name}/restore", { params: { path: { name } }, body: passphrase ? { passphrase } : {} })),
+    );
   const undo = () => void restart("undo", () => body(api.POST("/api/v1/backups/undo")));
   const dropUndo = useMutation({ mutationFn: () => body(api.DELETE("/api/v1/backups/undo")), onSettled: done });
   const dismiss = useMutation({ mutationFn: () => body(api.DELETE("/api/v1/backups/last-restore")), onSettled: done });
@@ -487,11 +489,12 @@ function BackupList({
 }: {
   backups: Backup[];
   busy: boolean;
-  onRestore: (name: string) => void;
+  onRestore: (name: string, passphrase: string) => void;
   onChanged: () => void;
 }) {
   const { t } = useTranslation();
   const [restoring, setRestoring] = useState<Backup | null>(null);
+  const [restorePassphrase, setRestorePassphrase] = useState("");
   const [noting, setNoting] = useState<Backup | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const run = (request: Promise<unknown>) => {
@@ -595,16 +598,34 @@ function BackupList({
       {error && <Failure error={error} />}
       <TextConfirmDialog
         open={!!restoring}
-        onOpenChange={(open) => !open && setRestoring(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRestoring(null);
+            setRestorePassphrase("");
+          }
+        }}
         title={t("backups.restore.title")}
         message={restoring && t("backups.restore.message", { name: restoring.name, date: stamp(restoring.created_ms) })}
         expected={t("backups.restore.word")}
         confirm={t("backups.restore.confirm")}
         onConfirm={() => {
-          if (restoring) onRestore(restoring.name);
+          if (restoring) onRestore(restoring.name, restorePassphrase);
           setRestoring(null);
+          setRestorePassphrase("");
         }}
-      />
+      >
+        {restoring?.encrypted && (
+          <Field id="restore-passphrase" label={t("backups.restore.passphrase")} hint={t("backups.restore.passphrase_hint")}>
+            <Input
+              id="restore-passphrase"
+              type="password"
+              autoComplete="off"
+              value={restorePassphrase}
+              onChange={(e) => setRestorePassphrase(e.target.value)}
+            />
+          </Field>
+        )}
+      </TextConfirmDialog>
       {noting && (
         <NoteDialog
           backup={noting}
