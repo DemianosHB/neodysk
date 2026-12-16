@@ -1349,6 +1349,7 @@
   "media_servers": {
     "add": "Add media server",
     "column": {
+      "scan": "Scan",
       "server": "Server",
       "type": "Type"
     },
@@ -1357,7 +1358,7 @@
       "message": "This server will no longer be told to rescan after imports.",
       "title": "Remove media server?"
     },
-    "description": "Plex, Jellyfin and Emby do not notice imports on their own, because the files live behind the mount. Servers listed here are told to rescan after an import, at most once every 10 minutes per server.",
+    "description": "Plex, Jellyfin and Emby do not notice imports on their own, because the files live behind the mount. Servers listed here are told to rescan after an import: everything at most every 10 minutes, or only the imported folder within 30 seconds.",
     "dialog": {
       "description": "The server is asked to rescan when an import completes. Scan failures show up as warnings and never fail an import.",
       "edit": "Edit {{name}}"
@@ -1372,10 +1373,20 @@
     },
     "field": {
       "name": "Name",
+      "path_map": "Path mapping",
+      "path_map_hint": "One per line as “our path => the server’s path”, for example /data/media => /media. Only needed when the server sees the folders under another path.",
+      "scan_mode": "Scan after an import",
+      "scan_mode_hint": "“Only the imported folder” refreshes the folders your Arr apps import into, so it needs the Arr webhook neodysk sets up. A Plex folder that no library holds falls back to a full scan.",
       "token": "Token or API key",
       "token_hint": "Plex: your X-Plex-Token. Jellyfin and Emby: an API key from the dashboard. It is stored masked and never logged.",
       "type": "Type",
       "url": "URL"
+    },
+    "scan_mode": {
+      "full": "Everything",
+      "full_option": "Everything (at most every 10 minutes)",
+      "paths": "Imported folder",
+      "paths_option": "Only the imported folder (within 30 seconds)"
     },
     "test": "Check URL and token",
     "title": "Media servers",
@@ -2430,6 +2441,7 @@
         }
       },
       "media_servers": {
+        "full_scan": "Your media servers rescan everything after an import, but your Arr apps already tell neodysk which folder changed. Set the scan mode of the server to “Only the imported folder” to refresh just that folder, within seconds.",
         "incomplete": "A media server in Notifications has no URL or token, so it cannot be told to rescan after an import. Fill both in or remove it."
       },
       "network": {

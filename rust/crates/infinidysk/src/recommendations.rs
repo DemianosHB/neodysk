@@ -687,6 +687,19 @@ fn media_servers(settings: &Settings, out: &mut Vec<Recommendation>) {
                 .section("notifications"),
         );
     }
+    // With an Arr, its import webhook names the folder that changed, so a scan of everything
+    // is more work than the media server needs (#801).
+    let full = settings
+        .notifications
+        .media_servers
+        .iter()
+        .any(|m| m.scan_mode == crate::config::ScanMode::Full);
+    if full && settings.arr_instances.iter().any(|a| a.enabled) {
+        out.push(
+            Recommendation::new("media_servers.full_scan", Severity::Info, Area::Other)
+                .section("notifications"),
+        );
+    }
 }
 
 /// Toggles that are off by default but recommended for typical installs.
@@ -1065,6 +1078,41 @@ mod tests {
         }
         s.notifications.media_servers = vec![server("http://plex:32400", "t")];
         assert!(!ids(&analyze(&s, &Probes::default())).contains(&"media_servers.incomplete"));
+    }
+
+    #[test]
+    fn a_full_scan_with_an_arr_suggests_scanning_only_the_folder() {
+        use crate::config::{MediaServer, ScanMode};
+        let mut s = complete();
+        let full = MediaServer {
+            id: "m".to_owned(),
+            url: "http://plex:32400".to_owned(),
+            token: crate::config::Secret("t".to_owned()),
+            ..MediaServer::default()
+        };
+        s.notifications.media_servers = vec![full.clone()];
+        assert!(
+            !ids(&analyze(&s, &Probes::default())).contains(&"media_servers.full_scan"),
+            "without an Arr there is no folder to name"
+        );
+        s.arr_instances = vec![crate::config::ArrInstance {
+            id: uuid::Uuid::now_v7(),
+            name: "tv".to_owned(),
+            profile: crate::config::ArrProfile::Sonarr,
+            url: "http://sonarr:8989".to_owned(),
+            api_key: crate::config::Secret("k".to_owned()),
+            enabled: true,
+        }];
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "media_servers.full_scan");
+        assert_eq!(rec.severity, Severity::Info);
+        assert_eq!(rec.section, Some("notifications"));
+        assert!(rec.changes.is_empty());
+        s.notifications.media_servers = vec![MediaServer {
+            scan_mode: ScanMode::Paths,
+            ..full
+        }];
+        assert!(!ids(&analyze(&s, &Probes::default())).contains(&"media_servers.full_scan"));
     }
 
     #[test]

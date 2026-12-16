@@ -36,16 +36,27 @@ Plex, Jellyfin and Emby do not notice an import on their own, because the files 
 1. Press **Add media server**, pick the type (Plex, Jellyfin or Emby), and enter the base URL (for example `http://plex:32400`) and the token: your `X-Plex-Token` for Plex, an API key from the dashboard for Jellyfin and Emby.
 2. Save, then press **Check URL and token**. It calls Plex `GET /identity` or Jellyfin/Emby `GET /System/Info` and scans nothing.
 
-| Server | Scan request | Auth |
+| Server | Scan request (mode Everything) | Auth |
 |---|---|---|
 | Plex | `GET /library/sections/all/refresh` (all libraries) | `X-Plex-Token: <token>` |
 | Jellyfin, Emby | `POST /Library/Refresh` | `Authorization: MediaBrowser Token="<token>"` |
 
-- **At most one scan per server every 10 minutes**, the same window as the `write.rejected` throttle. An import that finishes inside the window is not dropped: the server gets **one follow-up scan when the window ends**, however many imports came in meanwhile. A season pack whose episodes finish over a few minutes therefore ends in a scan that sees all of them, without waiting for the next import.
+- **Scan mode.** Each server has a scan mode. **Everything** (`full`, the default) rescans every library after a queue import. **Only the imported folder** (`paths`) refreshes just the folders that changed, so a big library is not walked for one episode.
+- **At most one scan per server every 10 minutes** in `full` mode, the same window as the `write.rejected` throttle. An import that finishes inside the window is not dropped: the server gets **one follow-up scan when the window ends**, however many imports came in meanwhile. A season pack whose episodes finish over a few minutes therefore ends in a scan that sees all of them, without waiting for the next import.
 - **Never affects the import.** The scan runs in the background. A server that is down, refuses the token or answers an error is logged as a warning and reported as a `media.scan.failed` event, so it shows in the SAB `warnings` answer and reaches any webhook subscribed to it. The message names the server, never the URL or token.
 - The URL follows the same SSRF rules as webhooks (private and loopback targets need `network.fetch_allow_private`, link-local and metadata targets are always refused). The token is masked in the API and never logged.
 - A server entry without URL or token cannot be scanned; the [recommendations](Configuration#settings-recommendations) page flags it as `media_servers.incomplete`.
-- Not covered: choosing single libraries to scan.
+
+### Only the imported folder
+
+With the scan mode **Only the imported folder** a server is told about folders, not about imports:
+
+- When an Arr reports an import (neodysk registers its webhook on the Arr), the folder of each imported file is noted. The folder we handed off to the Arr or wrote STRM files into is noted too, which is what an STRM library reads.
+- Within 30 seconds the server gets one request per folder (at most 20; more than that becomes one full scan). All folders noted inside the window go in the same round, and a folder noted during the window is sent when it ends.
+- **Plex:** neodysk lists your library sections once every 10 minutes (`GET /library/sections`) and refreshes the section that holds the folder (`GET /library/sections/<id>/refresh?path=…`). A folder that no section holds becomes one full refresh, so an import is never missed.
+- **Jellyfin and Emby:** `POST /Library/Media/Updated` with the folder as a created path. Jellyfin and Emby ignore a folder outside their libraries.
+- **Path mapping.** The folder is sent as the Arr and neodysk see it. When the media server sees the same folder under another path, add a mapping in the server's settings, one per line as `our path => the server's path` (for example `/data/media => /media`); the longest matching prefix wins.
+- A server without an Arr that reports imports gets only the handoff folder. Without a webhook, **Everything** is the safer mode.
 
 ## New recommendation warnings
 

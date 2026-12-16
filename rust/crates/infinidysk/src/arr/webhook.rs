@@ -469,6 +469,7 @@ impl Discovery {
                     .await
                     .map_err(|e| Failure::Retry(e.to_string()))?;
                 }
+                self.imported_into(&file.path);
                 self.imported
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
