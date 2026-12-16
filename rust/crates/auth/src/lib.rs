@@ -64,6 +64,9 @@ struct Account {
     /// The base32 TOTP secret while two-factor sign-in is on. It is part of the session
     /// signature, so turning two-factor on or off ends the account's other sessions.
     totp: Option<String>,
+    /// Counts every time two-factor was turned on or removed. Signed into the session once it
+    /// is above zero, so a session from before an enrollment stays dead after a reset.
+    totp_epoch: i64,
 }
 
 /// An account's role, as sessions and the API see it. Mirrors `infinidysk_db::Role`.
@@ -165,11 +168,18 @@ impl Auth {
     pub async fn load(db: Db, config: Arc<RwLock<ConfigStore>>) -> Result<Self, LoadError> {
         let mut admin = None;
         let mut users = Vec::new();
-        let mut totp: HashMap<String, String> = db.totp_secrets().await?.into_iter().collect();
+        let mut totp: HashMap<String, (Option<String>, i64)> = db
+            .totp_accounts()
+            .await?
+            .into_iter()
+            .map(|(user, secret, epoch)| (user, (secret, epoch)))
+            .collect();
         for (username, hash, role) in db.accounts().await? {
+            let (secret, totp_epoch) = totp.remove(&username).unwrap_or_default();
             let account = Account {
                 role: Role::from(role),
-                totp: totp.remove(&username),
+                totp: secret,
+                totp_epoch,
                 username,
                 hash,
             };
@@ -229,6 +239,7 @@ impl Auth {
                     hash,
                     role: Role::Admin,
                     totp: None,
+                    totp_epoch: 0,
                 });
                 tracing::info!("created the admin account from the environment");
             }
@@ -245,12 +256,14 @@ impl Auth {
     /// Reloads the additional accounts from the store after a change.
     async fn reload_users(&self) -> Result<(), Fail> {
         let mut users = Vec::new();
-        let mut totp: HashMap<String, String> = self.db.totp_secrets().await?.into_iter().collect();
+        let mut totp = self.totp_state().await?;
         for (username, hash, role) in self.db.accounts().await? {
             if role != infinidysk_db::Role::Admin {
+                let (secret, totp_epoch) = totp.remove(&username).unwrap_or_default();
                 users.push(Account {
                     role: Role::from(role),
-                    totp: totp.remove(&username),
+                    totp: secret,
+                    totp_epoch,
                     username,
                     hash,
                 });
@@ -262,15 +275,25 @@ impl Auth {
 
     /// Re-reads which accounts have two-factor on, after a change.
     async fn reload_totp(&self) -> Result<(), Fail> {
-        let mut secrets: HashMap<String, String> =
-            self.db.totp_secrets().await?.into_iter().collect();
+        let mut state = self.totp_state().await?;
         if let Some(admin) = self.admin.write().await.as_mut() {
-            admin.totp = secrets.remove(&admin.username);
+            (admin.totp, admin.totp_epoch) = state.remove(&admin.username).unwrap_or_default();
         }
         for user in self.users.write().await.iter_mut() {
-            user.totp = secrets.remove(&user.username);
+            (user.totp, user.totp_epoch) = state.remove(&user.username).unwrap_or_default();
         }
         Ok(())
+    }
+
+    /// Per username: the TOTP secret while two-factor is on, and the epoch.
+    async fn totp_state(&self) -> Result<HashMap<String, (Option<String>, i64)>, Fail> {
+        Ok(self
+            .db
+            .totp_accounts()
+            .await?
+            .into_iter()
+            .map(|(user, secret, epoch)| (user, (secret, epoch)))
+            .collect())
     }
 
     /// The account with this username, admin or read-only; case-insensitive, as in C#.
@@ -884,6 +907,7 @@ pub async fn setup(
         hash,
         role: Role::Admin,
         totp: None,
+        totp_epoch: 0,
     };
     let mut current = auth.admin.write().await;
     if current.is_some() || !auth.db.create_admin(&admin.username, &admin.hash).await? {
@@ -1008,7 +1032,7 @@ pub async fn change_password(
     };
     // Read before the new hash ends password sessions.
     let caller = auth.session(&headers).await.map(|s| s.method);
-    let totp = current.totp;
+    let (totp, totp_epoch) = (current.totp, current.totp_epoch);
     let username = body.username.unwrap_or(current.username);
     check(&username, &body.password)?;
     if !auth.verify(body.current_password, current.hash).await? {
@@ -1019,6 +1043,7 @@ pub async fn change_password(
         username,
         role: Role::Admin,
         totp,
+        totp_epoch,
     };
     auth.db.set_admin(&admin.username, &admin.hash).await?;
     *auth.admin.write().await = Some(admin.clone());
@@ -1171,39 +1196,49 @@ pub struct SecondFactor {
 /// Failed second-factor codes per account (lowercase username), with the same progressive
 /// lockout the sign-in throttle applies per address.
 #[derive(Default)]
-struct CodeThrottle(HashMap<String, VecDeque<Instant>>);
+struct CodeThrottle(HashMap<String, CodeFailures>);
+
+#[derive(Default)]
+struct CodeFailures {
+    recent: VecDeque<Instant>,
+    /// The end of the running lockout. Kept apart from `recent`, because a lockout (up to
+    /// 15 minutes) outlives the window the failures are remembered for (10 minutes).
+    locked_until: Option<Instant>,
+}
 
 impl CodeThrottle {
     fn check(&mut self, user: &str, now: Instant) -> Option<Duration> {
-        use infinidysk_core::throttle::{
-            LOCKOUT_BASE, LOCKOUT_MAX, LOGIN_MAX_FAILURES, LOGIN_WINDOW,
-        };
-        let failures = self.0.get_mut(user)?;
-        while failures
-            .front()
-            .is_some_and(|t| now.duration_since(*t) >= LOGIN_WINDOW)
-        {
-            failures.pop_front();
-        }
-        if failures.len() < LOGIN_MAX_FAILURES {
-            return None;
-        }
-        let doublings = u32::try_from(failures.len() - LOGIN_MAX_FAILURES).unwrap_or(u32::MAX);
-        let lockout = LOCKOUT_BASE
-            .saturating_mul(2u32.saturating_pow(doublings.min(16)))
-            .min(LOCKOUT_MAX);
-        let until = *failures.back()? + lockout;
+        let until = self.0.get(user)?.locked_until?;
         (now < until).then(|| until - now)
     }
 
     fn failure(&mut self, user: &str, now: Instant) {
-        if self.0.len() >= infinidysk_core::throttle::MAX_REMEMBERED_IPS
-            && !self.0.contains_key(user)
-        {
-            // Accounts are few; this only bounds a flood of made-up names.
-            self.0.clear();
+        use infinidysk_core::throttle::{
+            LOCKOUT_BASE, LOCKOUT_MAX, LOGIN_MAX_FAILURES, LOGIN_WINDOW, MAX_REMEMBERED_IPS,
+        };
+        if self.0.len() >= MAX_REMEMBERED_IPS && !self.0.contains_key(user) {
+            // Accounts are few; this only bounds a flood of made-up names. A lockout that
+            // is still running is kept.
+            self.0
+                .retain(|_, f| f.locked_until.is_some_and(|until| now < until));
         }
-        self.0.entry(user.to_owned()).or_default().push_back(now);
+        let entry = self.0.entry(user.to_owned()).or_default();
+        while entry
+            .recent
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= LOGIN_WINDOW)
+        {
+            entry.recent.pop_front();
+        }
+        entry.recent.push_back(now);
+        if entry.recent.len() >= LOGIN_MAX_FAILURES {
+            let doublings =
+                u32::try_from(entry.recent.len() - LOGIN_MAX_FAILURES).unwrap_or(u32::MAX);
+            let lockout = LOCKOUT_BASE
+                .saturating_mul(2u32.saturating_pow(doublings.min(16)))
+                .min(LOCKOUT_MAX);
+            entry.locked_until = entry.locked_until.max(Some(now + lockout));
+        }
     }
 
     fn success(&mut self, user: &str) {
@@ -1375,6 +1410,12 @@ pub struct TotpStatus {
     recovery_codes_left: usize,
 }
 
+/// Randomness is not available: nothing safe can be made, so the request fails.
+fn rng_failed(error: getrandom::Error) -> Fail {
+    tracing::warn!(reason = %error, "the operating system gave no randomness for two-factor setup");
+    Fail::Internal
+}
+
 /// Whether the signed-in local account has two-factor sign-in on.
 #[utoipa::path(get, path = "/api/v1/auth/totp", tag = "auth",
     responses((status = 200, body = TotpStatus), (status = 400, body = ApiError)))]
@@ -1414,7 +1455,7 @@ pub async fn totp_setup(
             "two-factor sign-in is already on; turn it off first",
         ));
     }
-    let secret = totp::base32(&totp::new_secret());
+    let secret = totp::base32(&totp::new_secret().map_err(rng_failed)?);
     if !auth.db.totp_start(&account.username, &secret).await? {
         return Err(Fail::Bad(
             "two-factor sign-in is already on; turn it off first",
@@ -1463,7 +1504,7 @@ pub async fn totp_confirm(
         return Err(Fail::WrongCode);
     };
     auth.code_accepted(&account.username);
-    let codes = totp::new_recovery_codes();
+    let codes = totp::new_recovery_codes().map_err(rng_failed)?;
     let hashes: Vec<String> = codes.iter().map(|c| totp::hash_recovery(c)).collect();
     if !auth
         .db
@@ -1569,10 +1610,13 @@ fn sign(key: &str, expiry: &str, account: &Account) -> Hmac<Sha256> {
     for part in [expiry, "\0", &account.hash, "\0", &account.username] {
         mac.update(part.as_bytes());
     }
-    // Only with two-factor on, so sessions of accounts without it stay valid.
-    if let Some(secret) = &account.totp {
+    // Only once two-factor was ever used, so sessions of accounts that never had it stay
+    // valid. The epoch keeps a session from before an enrollment dead after a reset.
+    if account.totp_epoch > 0 || account.totp.is_some() {
         mac.update(b"\0totp\0");
-        mac.update(secret.as_bytes());
+        mac.update(account.totp_epoch.to_string().as_bytes());
+        mac.update(b"\0");
+        mac.update(account.totp.as_deref().unwrap_or_default().as_bytes());
     }
     mac
 }
@@ -1848,6 +1892,14 @@ mod tests {
             None,
             "other accounts are unaffected"
         );
+        // Nine quick failures lock for the full 15 minutes, past the 10-minute window.
+        let mut long = CodeThrottle::default();
+        for _ in 0..9 {
+            long.failure("cy", start);
+        }
+        assert_eq!(long.check("cy", start), Some(Duration::from_mins(15)));
+        assert!(long.check("cy", start + Duration::from_mins(11)).is_some());
+        assert_eq!(long.check("cy", start + Duration::from_mins(16)), None);
         // The lockout ends, and the window forgets old failures.
         assert_eq!(throttle.check("ann", start + Duration::from_secs(61)), None);
         throttle.success("ann");
@@ -1861,6 +1913,7 @@ mod tests {
             hash: "hash".to_owned(),
             role: Role::Admin,
             totp: totp.map(str::to_owned),
+            totp_epoch: i64::from(totp.is_some()),
         };
         let mac = |a: &Account| sign("key", "100", a).finalize().into_bytes();
         // Without two-factor the signature is what it was before, so old sessions live on.
@@ -1868,6 +1921,13 @@ mod tests {
         let mut legacy = Hmac::<Sha256>::new_from_slice(b"key").unwrap();
         legacy.update(b"100\0hash\0ann");
         assert_eq!(plain, legacy.finalize().into_bytes());
+        // After a reset the secret is gone but the epoch is not, so a cookie signed before the
+        // enrollment stays dead.
+        let reset = Account {
+            totp_epoch: 2,
+            ..account(None)
+        };
+        assert_ne!(plain, mac(&reset));
         // Turning it on, or resetting to a new secret, ends the old sessions.
         assert_ne!(plain, mac(&account(Some("AAAA"))));
         assert_ne!(mac(&account(Some("AAAA"))), mac(&account(Some("BBBB"))));

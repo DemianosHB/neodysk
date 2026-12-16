@@ -5597,11 +5597,23 @@ async fn totp_enrollment_replay_and_recovery_codes_are_claimed_once() {
             .expect("race")
     );
     assert_eq!(db.totp_recovery("ann").await.expect("recovery"), left);
+    let epochs = |rows: Vec<(String, Option<String>, i64)>| {
+        rows.into_iter().map(|r| (r.1, r.2)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        epochs(db.totp_accounts().await.expect("accounts")),
+        [(Some("SECRET".to_owned()), 1)]
+    );
     // Clearing removes everything, so the next enrollment starts clean.
     assert!(db.totp_clear("ann").await.expect("clear"));
     assert!(!db.totp_clear("ann").await.expect("clear"));
     assert_eq!(db.totp_secrets().await.expect("secrets").len(), 0);
     assert_eq!(db.totp_recovery("ann").await.expect("recovery").len(), 0);
     assert_eq!(db.totp_last_step("ann").await.expect("last"), 0);
+    // The epoch outlives the secret, so a session from before the enrollment stays dead.
+    assert_eq!(
+        epochs(db.totp_accounts().await.expect("accounts")),
+        [(None, 2)]
+    );
     db.close().await;
 }

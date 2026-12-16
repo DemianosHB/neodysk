@@ -775,7 +775,8 @@ impl Db {
         recovery: &[String],
         step: i64,
     ) -> Result<bool, Error> {
-        let sql = "UPDATE accounts SET totp_enabled = TRUE, totp_recovery = $1, totp_last_step = $2 \
+        let sql = "UPDATE accounts SET totp_enabled = TRUE, totp_recovery = $1, totp_last_step = $2, \
+                   totp_epoch = totp_epoch + 1 \
                    WHERE username = $3 AND totp_secret = $4 AND totp_enabled = FALSE";
         let done = on!(self, pool => sqlx::query(sql)
             .bind(recovery.join(","))
@@ -786,6 +787,14 @@ impl Db {
             .await?
             .rows_affected());
         Ok(done == 1)
+    }
+
+    /// `(username, secret if on, epoch)` of every account that has or had two-factor. The
+    /// epoch changes whenever it is turned on or removed, so it keeps old sessions dead.
+    pub async fn totp_accounts(&self) -> Result<Vec<(String, Option<String>, i64)>, Error> {
+        let sql = "SELECT username, CASE WHEN totp_enabled THEN totp_secret END, totp_epoch \
+                   FROM accounts WHERE totp_epoch > 0";
+        Ok(on!(self, pool => sqlx::query_as(sql).fetch_all(pool).await?))
     }
 
     /// `(username, secret)` of every account with two-factor on.
@@ -860,7 +869,7 @@ impl Db {
     /// the account has neither.
     pub async fn totp_clear(&self, username: &str) -> Result<bool, Error> {
         let sql = "UPDATE accounts SET totp_secret = NULL, totp_enabled = FALSE, \
-                   totp_last_step = 0, totp_recovery = '' \
+                   totp_last_step = 0, totp_recovery = '', totp_epoch = totp_epoch + 1 \
                    WHERE username = $1 AND totp_secret IS NOT NULL";
         let done = on!(self, pool => sqlx::query(sql)
             .bind(username)

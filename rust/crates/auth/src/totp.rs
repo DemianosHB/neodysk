@@ -17,8 +17,8 @@ pub const SKEW: u64 = 1;
 pub const RECOVERY_CODES: usize = 10;
 const SECRET_BYTES: usize = 20;
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-/// Recovery codes avoid look-alike characters (no `0 o 1 l i`).
-const RECOVERY_ALPHABET: &[u8; 32] = b"abcdefghjkmnpqrstuvwxyz23456789x";
+/// 32 distinct symbols without the look-alikes `0 1 i o`.
+const RECOVERY_ALPHABET: &[u8; 32] = b"abcdefghjklmnpqrstuvwxyz23456789";
 
 /// The 30-second step a Unix time falls in.
 #[must_use]
@@ -72,13 +72,12 @@ pub fn matching_step(secret: &[u8], code: &str, unix_secs: u64) -> Option<u64> {
 
 /// A fresh random secret.
 ///
-/// # Panics
-/// When the operating system has no randomness, which leaves nothing safe to do.
-#[must_use]
-pub fn new_secret() -> Vec<u8> {
+/// # Errors
+/// When the operating system cannot provide randomness.
+pub fn new_secret() -> Result<Vec<u8>, getrandom::Error> {
     let mut secret = vec![0; SECRET_BYTES];
-    getrandom::fill(&mut secret).expect("the operating system provides randomness");
-    secret
+    getrandom::fill(&mut secret)?;
+    Ok(secret)
 }
 
 /// RFC 4648 base32 without padding, the form authenticator apps take.
@@ -141,14 +140,13 @@ fn escape(text: &str) -> String {
 
 /// [`RECOVERY_CODES`] new recovery codes, each `xxxxx-xxxxx`.
 ///
-/// # Panics
-/// When the operating system has no randomness.
-#[must_use]
-pub fn new_recovery_codes() -> Vec<String> {
+/// # Errors
+/// When the operating system cannot provide randomness.
+pub fn new_recovery_codes() -> Result<Vec<String>, getrandom::Error> {
     (0..RECOVERY_CODES)
         .map(|_| {
             let mut bytes = [0u8; 10];
-            getrandom::fill(&mut bytes).expect("the operating system provides randomness");
+            getrandom::fill(&mut bytes)?;
             let mut code = String::with_capacity(11);
             for (i, byte) in bytes.iter().enumerate() {
                 if i == 5 {
@@ -157,7 +155,7 @@ pub fn new_recovery_codes() -> Vec<String> {
                 // 32 symbols: the low five bits pick one without bias.
                 code.push(char::from(RECOVERY_ALPHABET[usize::from(byte & 31)]));
             }
-            code
+            Ok(code)
         })
         .collect()
 }
@@ -192,6 +190,12 @@ mod tests {
     use super::*;
 
     const RFC_SECRET: &[u8] = b"12345678901234567890";
+
+    #[test]
+    fn the_recovery_alphabet_has_32_distinct_symbols() {
+        let distinct: std::collections::HashSet<_> = RECOVERY_ALPHABET.iter().collect();
+        assert_eq!(distinct.len(), 32);
+    }
 
     #[test]
     fn rfc_6238_test_vectors() {
@@ -262,7 +266,7 @@ mod tests {
         assert_eq!(unbase32("MZXW6YTBOI").as_deref(), Some(&b"foobar"[..]));
         assert_eq!(unbase32("mzxw6ytb").as_deref(), Some(&b"fooba"[..]));
         assert_eq!(unbase32("not base32!"), None);
-        let secret = new_secret();
+        let secret = new_secret().unwrap();
         assert_eq!(secret.len(), 20);
         assert_eq!(unbase32(&base32(&secret)), Some(secret));
     }
@@ -278,7 +282,7 @@ mod tests {
 
     #[test]
     fn recovery_codes_are_unique_and_hash_without_dash_or_case() {
-        let codes = new_recovery_codes();
+        let codes = new_recovery_codes().unwrap();
         assert_eq!(codes.len(), RECOVERY_CODES);
         let mut seen = std::collections::HashSet::new();
         for code in &codes {
