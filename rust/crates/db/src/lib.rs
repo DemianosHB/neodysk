@@ -43,6 +43,7 @@ pub mod subs;
 pub mod transfer;
 pub mod warden;
 pub mod watchdog;
+pub mod watchlists;
 pub mod watchtower;
 
 pub use addon_tokens::AddonToken;
@@ -54,6 +55,7 @@ pub use nntp_tokens::{NntpToken, hash_nntp_token};
 pub use passkeys::PasskeyRow;
 use sab_forward::owe_delete;
 pub use sab_forward::{DeleteTarget, Forward, ForwardDelete, ForwardState, ForwardedResult};
+pub use watchlists::{WatchlistAuthRow, WatchlistItemRow};
 
 /// The SQLite migrations; [`check_file`] compares a backup's history with them.
 static SQLITE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/sqlite");

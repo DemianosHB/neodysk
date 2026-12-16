@@ -89,6 +89,8 @@ pub struct Admin {
     pub notifier: Arc<crate::notifications::Notifier>,
     /// The indexer feed poller and its latest results (#580).
     pub feeds: Arc<crate::feeds::Feeds>,
+    /// The watchlist sync scheduler (#800).
+    pub watchlists: Arc<crate::watchlists::Watchlists>,
     pub updates: Arc<crate::update::Updates>,
     pub database: Arc<crate::database::Migrator>,
     /// `INFINIDYSK_API_DOCS`: serve the API browser at `/api/v1/docs`.
@@ -174,6 +176,13 @@ pub struct Admin {
         crate::feeds::get_feeds,
         crate::feeds::get_matches,
         crate::feeds::post_enqueue,
+        crate::watchlists::get_watchlists,
+        crate::watchlists::post_watchlist_run,
+        crate::watchlists::get_watchlist_items,
+        crate::watchlists::post_watchlist_retry,
+        crate::watchlists::post_watchlist_connect,
+        crate::watchlists::post_watchlist_connect_poll,
+        crate::watchlists::delete_watchlist_connect,
         crate::addon_tokens::get_addon_tokens,
         crate::addon_tokens::post_addon_token,
         crate::addon_tokens::post_revoke_addon_token,
@@ -437,6 +446,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/events", get(get_events))
         .merge(crate::notifications::router())
         .merge(crate::feeds::router())
+        .merge(crate::watchlists::router())
         .merge(crate::addon_tokens::router())
         .merge(crate::nntp_tokens::router())
         .merge(crate::tls::router())

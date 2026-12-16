@@ -25,6 +25,7 @@ const System = named(() => import("./pages/system"), "System");
 const TracePage = named(() => import("./pages/traces"), "TracePage");
 const Watchtower = named(() => import("./pages/watchtower"), "Watchtower");
 const Feeds = named(() => import("./pages/feeds"), "Feeds");
+const Watchlists = named(() => import("./pages/watchlists"), "Watchlists");
 const Watchdog = named(() => import("./pages/watchdog"), "Watchdog");
 const Search = named(() => import("./pages/search"), "Search");
 const Recommendations = named(() => import("./pages/recommendations"), "Recommendations");
@@ -91,6 +92,7 @@ const router = createBrowserRouter(
           <Route path="system/traces/:id" element={<TracePage />} />
           <Route path="watchtower" element={<Watchtower />} />
           <Route path="feeds" element={<Feeds />} />
+          <Route path="watchlists" element={<Watchlists />} />
           <Route path="watchdog" element={<Watchdog />} />
           <Route path="search" element={<Search />} />
           <Route path="recommendations" element={<Recommendations />} />

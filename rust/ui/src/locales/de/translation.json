@@ -1001,7 +1001,8 @@
       "stats": "Statistik",
       "system": "System",
       "watchdog": "Watchdog",
-      "watchtower": "Watchtower"
+      "watchtower": "Watchtower",
+      "watchlists": "Merklisten"
     },
     "new_build": {
       "pending": "In diesem Tab läuft noch die vorherige Version. Beim nächsten Seitenwechsel wird er neu geladen.",
@@ -2620,7 +2621,12 @@
         "provider_configured": "Füge einen Usenet-Anbieter hinzu und aktiviere ihn. Ohne ihn kann nichts geladen oder gestreamt werden.",
         "provider_reachable": "{{name}} kann keine Verbindung aufbauen: {{error}}. Von ihm werden keine Artikel geholt, bis das funktioniert."
       },
-      "unknown": "Der Server hat eine Empfehlung gemeldet, die diese Oberfläche noch nicht kennt."
+      "unknown": "Der Server hat eine Empfehlung gemeldet, die diese Oberfläche noch nicht kennt.",
+      "watchlists": {
+        "preflight": {
+          "off": "Eine Merkliste soll Titel vorbereiten, aber Preflight ist aus, daher wird nichts vorbereitet. Schalte Preflight ein."
+        }
+      }
     },
     "safe": {
       "apply_one": "{{count}} sichere Änderung übernehmen",
@@ -4636,6 +4642,106 @@
     "toast": {
       "revoked": "Link widerrufen",
       "deleted": "Link gelöscht"
+    }
+  },
+  "watchlists": {
+    "title": "Merklisten",
+    "description": "Titel auf einer Trakt- oder MDBList-Liste werden mit einem Suchprofil gesucht und dann vorbereitet, damit das Addon sie als bereit zeigt, oder in die Bibliothek eingereiht.",
+    "add": "Merkliste hinzufügen",
+    "no_profile": {
+      "title": "Noch kein Suchprofil",
+      "body": "Eine Merkliste sucht mit einem Suchprofil. Lege zuerst eines unter Einstellungen → Extras → Profile an."
+    },
+    "empty": {
+      "title": "Keine Merklisten",
+      "body": "Füge eine Trakt-Merkliste oder eine MDBList-Liste hinzu, dann werden neue Titel darauf für dich gefunden."
+    },
+    "kind": {
+      "trakt": "Trakt",
+      "mdblist": "MDBList"
+    },
+    "action": {
+      "preflight": "Vorbereiten (Preflight)",
+      "enqueue": "In die Bibliothek einreihen"
+    },
+    "every_one": "Alle {{count}} Minute",
+    "every_other": "Alle {{count}} Minuten",
+    "enabled": "{{name}} ein- oder ausschalten",
+    "on": "An",
+    "connect": "Verbinden",
+    "disconnect": "Trennen",
+    "run": "Jetzt ausführen",
+    "remove": "Entfernen",
+    "show_titles": "Titel zeigen",
+    "hide_titles": "Titel ausblenden",
+    "not_connected": "Noch nicht mit Trakt verbunden",
+    "running": "Läuft…",
+    "not_run": "Noch nicht gelaufen",
+    "last_run": "Zuletzt {{when}}",
+    "next": "Nächster Lauf {{when}}",
+    "counts": "Titel nach Zustand",
+    "state": {
+      "ready": "Bereit",
+      "queued": "Eingereiht",
+      "pending": "Wartet",
+      "not_found": "Noch nicht gefunden",
+      "error": "Fehlgeschlagen",
+      "gave_up": "Aufgegeben",
+      "skipped": "Übersprungen"
+    },
+    "items": {
+      "empty": "Noch keine Titel. Sie erscheinen nach dem ersten Lauf.",
+      "title": "Titel",
+      "state": "Zustand",
+      "detail": "Details",
+      "retry": "Erneut versuchen"
+    },
+    "toast": {
+      "running": "Die Merkliste läuft jetzt",
+      "retry": "Der Titel wird beim nächsten Lauf erneut versucht"
+    },
+    "remove_dialog": {
+      "title": "Diese Merkliste entfernen?",
+      "message": "{{name}} und was sie über ihre Titel gespeichert hat, werden entfernt. Bereits eingereihte Releases bleiben.",
+      "confirm": "Entfernen"
+    },
+    "connect_dialog": {
+      "title": "{{name}} mit Trakt verbinden",
+      "description": "Öffne den Link, melde dich bei Trakt an und gib den Code ein. Dieses Fenster schließt sich von selbst, sobald Trakt zugestimmt hat.",
+      "waiting": "Warte darauf, dass du den Code bei Trakt bestätigst…",
+      "denied": "Trakt hat den Code abgelehnt. Schließe das Fenster und versuche es erneut.",
+      "expired": "Der Code ist abgelaufen. Schließe das Fenster und versuche es erneut.",
+      "done": "{{name}} ist verbunden"
+    },
+    "add_dialog": {
+      "title": "Merkliste hinzufügen",
+      "description": "Neue Titel auf der Liste werden mit dem Suchprofil gefunden. Es wird nichts eingereiht, solange du diese Aktion nicht wählst."
+    },
+    "field": {
+      "kind": "Dienst",
+      "name": "Name",
+      "client_id": "Trakt-Client-ID",
+      "client_secret": "Trakt-Client-Secret",
+      "trakt_list": "Liste",
+      "api_key": "MDBList-API-Schlüssel",
+      "mdblist_list": "Liste",
+      "profile": "Suchprofil",
+      "action": "Was mit jedem Titel geschieht",
+      "category": "Kategorie",
+      "interval": "Minuten zwischen den Läufen",
+      "limit": "Titel pro Lauf",
+      "backlog": "Auch die Titel bearbeiten, die schon auf der Liste stehen"
+    },
+    "hint": {
+      "trakt_app": "Registriere deine eigene App unter trakt.tv/oauth/applications (Redirect-URI urn:ietf:wg:oauth:2.0:oob) und trage ihre Client-ID und das Secret ein.",
+      "trakt_list": "Leer für deine Merkliste oder der Slug einer deiner Listen.",
+      "mdblist_list": "user/name der Liste oder ihre ID.",
+      "profile": "Das Profil, dessen Indexer und Filter die Releases finden.",
+      "preflight": "Sucht und prüft die besten Releases, damit das Addon den Titel als bereit zeigt. Preflight muss eingeschaltet sein. Es wird nichts heruntergeladen.",
+      "enqueue": "Reiht das beste Release in die Bibliothek ein, wie die Suchseite.",
+      "interval": "Mindestens {{min}}.",
+      "limit": "Verhindert, dass eine lange Liste die Indexer-Limits aufbraucht.",
+      "backlog": "Aus: nur Titel, die nach dem ersten Lesen der Liste dazukommen. An: die ganze Liste, einige Titel pro Lauf."
     }
   }
 }

@@ -61,6 +61,10 @@ A direct stream is not in the library, so it has no library health. You can stil
 - **Health** reports the reads separately from library files.
 - The API has `GET /api/v1/history/plays` (newest 200 of the last 90 days) and the `adhoc` section of `GET /api/v1/health/summary`.
 
+## Optional: watchlists
+
+If you keep a Trakt or MDBList list, [Watchlists](Watchlists) prepare every new title on it, so it is ready when you open it in the app. Nothing is downloaded unless you choose the queue action.
+
 ## How fast is the first play?
 
 There is no fixed number; it depends on your provider, the release and how many candidates a click has to try. What you can expect:
