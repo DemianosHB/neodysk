@@ -371,7 +371,7 @@ impl Discovery {
                             .await
                             .map_err(Failure::Retry)?;
                         // ponytail: a scan finds only events its leagues list; persist the
-                        // unreadable pointers if league-less events must recover too.
+                        // unreadable pointers if league-less events must recover too. (#353)
                         if !adoption.complete(arr) {
                             self.request_reconcile(arr.id);
                         }

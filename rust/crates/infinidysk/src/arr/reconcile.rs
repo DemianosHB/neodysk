@@ -304,7 +304,7 @@ impl Discovery {
         }
         if arr.profile.link_only() {
             // ponytail: a league walk can miss events without a league. Only enable
-            // removal once the API can enumerate the entire library.
+            // removal once the API can enumerate the entire library. (#353)
             if self
                 .config
                 .read()
