@@ -33,12 +33,20 @@ const FORMATS: { value: WebhookFormat; label: string }[] = [
   { value: "generic", label: "Generic JSON" },
   { value: "gotify", label: "Gotify" },
   { value: "ntfy", label: "ntfy" },
+  { value: "discord", label: "Discord" },
+  { value: "slack", label: "Slack" },
+  { value: "telegram", label: "Telegram" },
+  { value: "pushover", label: "Pushover" },
 ];
 
 const formatHints: Record<WebhookFormat, MessageKey> = {
   generic: "notifications.format.generic_hint",
   gotify: "notifications.format.gotify_hint",
   ntfy: "notifications.format.ntfy_hint",
+  discord: "notifications.format.discord_hint",
+  slack: "notifications.format.slack_hint",
+  telegram: "notifications.format.telegram_hint",
+  pushover: "notifications.format.pushover_hint",
 };
 
 /** One whole message per event, so a translator sees the name without the server's identifier. */
@@ -68,6 +76,7 @@ function emptyWebhook(): NotificationWebhook {
     enabled: true,
     events: [],
     secret: null,
+    recipient: "",
   };
 }
 
@@ -313,6 +322,12 @@ function WebhookDialog({
             </Select>
             <p className="text-muted-foreground text-xs">{t(formatHints[current.format])}</p>
           </div>
+          {(current.format === "telegram" || current.format === "pushover") && (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="webhook-recipient">{current.format === "telegram" ? t("notifications.field.recipient_telegram") : t("notifications.field.recipient_pushover")}</Label>
+              <Input id="webhook-recipient" value={current.recipient} onChange={(e) => set({ recipient: e.target.value })} {...notAPassword} />
+            </div>
+          )}
           <div className="flex flex-col gap-1.5">
             <Label>{t("notifications.field.events")}</Label>
             <div className="grid gap-2 sm:grid-cols-2">

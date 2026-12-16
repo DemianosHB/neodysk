@@ -62,4 +62,4 @@ This is a shortcut, not an offline app: neodysk has no service worker, so nothin
 
 ## Get notified about problems
 
-Set up notifications (Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).
+Set up notifications (Discord, Slack, Telegram, Pushover, Gotify, ntfy, or any webhook) so health failures, repairs and grabs reach your phone — see [Notifications](Notifications).

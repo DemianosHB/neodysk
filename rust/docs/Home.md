@@ -39,7 +39,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [HTTPS and certificates](HTTPS-and-Certificates) — serve the web interface over HTTPS with a generated or your own certificate
 - [Indexer feeds](Indexer-Feeds) — watch indexer RSS feeds and enqueue new releases with one click
 - [NNTP access](NNTP-Access) — the NNTP listener and scoped, revocable tokens for external Usenet clients
-- [Notifications](Notifications) — Gotify, ntfy and webhook alerts for health/repair/grab events
+- [Notifications](Notifications) — Discord, Slack, Telegram, Pushover, Gotify, ntfy and webhook alerts for health/repair/grab events
 - [Updates and backups](Updates-and-Backups) — upgrading safely, backups, restore
 - [Features](Features) — what the fork adds on top of upstream 2.x
 - [Metrics and dashboards](Metrics-and-Dashboards) — Prometheus metrics, Grafana queries and alert rules

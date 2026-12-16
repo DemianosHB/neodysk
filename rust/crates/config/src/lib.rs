@@ -764,7 +764,8 @@ pub struct Webhook {
     /// Free-form label shown in the UI.
     pub name: String,
     /// Endpoint URL. For `gotify` the message URL including its token, for `ntfy` the
-    /// topic URL; a `secret` is never put in the URL.
+    /// topic URL; a `secret` is never put in the URL. For `discord`, `slack` and `telegram`
+    /// the URL is the secret (its path holds the token): the API shows it masked.
     pub url: String,
     pub format: WebhookFormat,
     pub enabled: bool,
@@ -772,8 +773,12 @@ pub struct Webhook {
     /// ([`EventKind::in_default_set`]).
     pub events: Vec<EventKind>,
     /// Signs generic payloads as `X-Signature: sha256=HMAC(secret, body)`; for `ntfy`
-    /// it is sent as `Authorization: Bearer`. Never included in payloads or logs.
+    /// it is sent as `Authorization: Bearer`; for `pushover` it is the application token.
+    /// Never included in payloads or logs.
     pub secret: Option<Secret>,
+    /// Who receives the message, for the formats that address one: the chat id for
+    /// `telegram`, the user key for `pushover`. Empty for the others.
+    pub recipient: String,
 }
 
 impl Default for Webhook {
@@ -786,6 +791,60 @@ impl Default for Webhook {
             enabled: true,
             events: Vec::new(),
             secret: None,
+            recipient: String::new(),
+        }
+    }
+}
+
+impl Webhook {
+    /// Rejects an enabled `telegram` webhook without a chat id and an enabled `pushover`
+    /// webhook without its user key or application token, naming the field. A disabled
+    /// webhook may stay a draft. A value that is only [`MASK`] counts as missing: it is what
+    /// a format switch leaves behind when the old secret cannot carry over.
+    pub fn validate(&self) -> Result<(), Error> {
+        const W: &str = "notifications.webhooks";
+        if !self.enabled {
+            return Ok(());
+        }
+        let missing = |v: &str| v.trim().is_empty() || v == MASK;
+        let secret_missing = self.secret.as_ref().is_none_or(|s| missing(&s.0));
+        let label = &self.name;
+        match self.format {
+            WebhookFormat::Telegram if missing(&self.recipient) => Err(invalid(
+                W,
+                format!("Webhook {label}: a Telegram webhook needs a chat id (recipient)"),
+            )),
+            WebhookFormat::Pushover if missing(&self.recipient) => Err(invalid(
+                W,
+                format!("Webhook {label}: a Pushover webhook needs a user key (recipient)"),
+            )),
+            WebhookFormat::Pushover if secret_missing => Err(invalid(
+                W,
+                format!("Webhook {label}: a Pushover webhook needs an application token (secret)"),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The URL as the API shows it: a chat service's URL holds its token, so it is [`MASK`]
+    /// like every other secret. Other formats keep their URL.
+    #[must_use]
+    pub fn masked_url(&self) -> String {
+        if self.format.url_is_secret() && !self.url.is_empty() {
+            MASK.to_owned()
+        } else {
+            self.url.clone()
+        }
+    }
+
+    /// The recipient as the API shows it: a Pushover user key identifies the account that
+    /// receives the messages, so it is [`MASK`]. A Telegram chat id is not a credential.
+    #[must_use]
+    pub fn masked_recipient(&self) -> String {
+        if self.format.recipient_is_secret() && !self.recipient.is_empty() {
+            MASK.to_owned()
+        } else {
+            self.recipient.clone()
         }
     }
 }
@@ -801,6 +860,28 @@ pub enum WebhookFormat {
     Gotify,
     /// An ntfy topic: the message as plain text with a `Title` header.
     Ntfy,
+    /// A Discord webhook: one embed, red for errors and amber otherwise.
+    Discord,
+    /// A Slack (or Mattermost) incoming webhook: `{text}` with the title in bold.
+    Slack,
+    /// A Telegram bot's `sendMessage`: the URL holds the bot token, `recipient` the chat id.
+    Telegram,
+    /// Pushover's messages API: `secret` is the application token, `recipient` the user key.
+    Pushover,
+}
+
+impl WebhookFormat {
+    /// Whether the URL of this format carries the credential, so the API must not show it.
+    #[must_use]
+    pub const fn url_is_secret(self) -> bool {
+        matches!(self, Self::Discord | Self::Slack | Self::Telegram)
+    }
+
+    /// Whether the recipient of this format is a credential: a Pushover user key is.
+    #[must_use]
+    pub const fn recipient_is_secret(self) -> bool {
+        matches!(self, Self::Pushover)
+    }
 }
 
 /// An unfinished change users may switch on while it is measured.
@@ -2278,6 +2359,8 @@ impl Settings {
             if let Some(secret) = &mut w.secret {
                 *secret = secret.masked();
             }
+            w.url = w.masked_url();
+            w.recipient = w.masked_recipient();
         }
         for m in &mut out.notifications.media_servers {
             m.token = m.token.masked();
@@ -2403,10 +2486,25 @@ impl Settings {
             }
         }
         for w in &mut self.notifications.webhooks {
+            if let Some(c) = current.notifications.webhooks.iter().find(|c| c.id == w.id)
+                && c.format == w.format
+                && c.format.url_is_secret()
+                && w.url == c.masked_url()
+            {
+                w.url.clone_from(&c.url);
+            }
+            if let Some(c) = current.notifications.webhooks.iter().find(|c| c.id == w.id)
+                && c.format == w.format
+                && c.format.recipient_is_secret()
+                && w.recipient == c.masked_recipient()
+            {
+                w.recipient.clone_from(&c.recipient);
+            }
             if let (Some(secret), Some(c)) = (
                 &mut w.secret,
                 current.notifications.webhooks.iter().find(|c| c.id == w.id),
-            ) && let Some(current) = &c.secret
+            ) && c.format == w.format
+                && let Some(current) = &c.secret
             {
                 secret.restore(current);
             }
@@ -2943,6 +3041,9 @@ impl Settings {
                 ));
             }
             a.validate()?;
+        }
+        for w in &self.notifications.webhooks {
+            w.validate()?;
         }
         Ok(())
     }
@@ -3681,5 +3782,54 @@ mod import_strategy_tests {
         assert_eq!(network.public_address(), "https://h.example");
         network.url_base = "/neodysk/".to_owned();
         assert_eq!(network.public_address(), "https://h.example/neodysk");
+    }
+}
+
+#[cfg(test)]
+mod webhook_validation_tests {
+    use super::*;
+
+    fn hook(format: WebhookFormat, recipient: &str, secret: Option<&str>) -> Webhook {
+        Webhook {
+            name: "phone".to_owned(),
+            format,
+            recipient: recipient.to_owned(),
+            secret: secret.map(|s| Secret(s.to_owned())),
+            ..Webhook::default()
+        }
+    }
+
+    #[test]
+    fn an_incomplete_telegram_or_pushover_webhook_is_rejected_naming_the_field() {
+        let e = hook(WebhookFormat::Telegram, " ", None)
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("chat id"), "{e}");
+        let e = hook(WebhookFormat::Pushover, "", Some("tok"))
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("user key"), "{e}");
+        let e = hook(WebhookFormat::Pushover, "user", None)
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("application token"), "{e}");
+        let e = hook(WebhookFormat::Pushover, "user", Some(MASK))
+            .validate()
+            .unwrap_err();
+        assert!(e.to_string().contains("application token"), "{e}");
+    }
+
+    #[test]
+    fn a_complete_or_disabled_webhook_passes() {
+        hook(WebhookFormat::Telegram, "42", None)
+            .validate()
+            .unwrap();
+        hook(WebhookFormat::Pushover, "user", Some("tok"))
+            .validate()
+            .unwrap();
+        hook(WebhookFormat::Generic, "", None).validate().unwrap();
+        let mut draft = hook(WebhookFormat::Telegram, "", None);
+        draft.enabled = false;
+        draft.validate().unwrap();
     }
 }

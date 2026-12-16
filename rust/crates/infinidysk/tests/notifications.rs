@@ -84,6 +84,7 @@ fn webhook(
         enabled: true,
         events: events.to_vec(),
         secret: secret.map(|s| Secret(s.to_owned())),
+        recipient: String::new(),
     }
 }
 
@@ -243,6 +244,239 @@ async fn gotify_sends_title_message_priority() {
     );
     assert_eq!(payload["priority"], 5);
     assert!(payload.get("event").is_none());
+}
+
+/// The chat formats and Pushover build the body their service documents.
+#[tokio::test]
+async fn discord_sends_one_embed_colored_by_severity() {
+    let (port, server) = receiver().await;
+    let notifier = notifier(vec![webhook("d", port, WebhookFormat::Discord, None, &[])]).await;
+    notifier.test("d").await.expect("delivery");
+    let (head, body) = server.await.expect("server");
+    assert!(
+        head.to_ascii_lowercase().contains("application/json"),
+        "{head}"
+    );
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
+    assert_eq!(payload["username"], "neodysk");
+    let embed = &payload["embeds"][0];
+    assert_eq!(embed["title"], "File repaired");
+    assert_eq!(
+        embed["description"],
+        "This is a test notification from neodysk."
+    );
+    assert_eq!(embed["color"], 0x00F5_A524, "a repair is a warning, amber");
+    let stamp = embed["timestamp"].as_str().expect("ISO timestamp");
+    assert!(stamp.parse::<jiff::Timestamp>().is_ok(), "{stamp}");
+}
+
+#[tokio::test]
+async fn slack_sends_the_title_in_bold() {
+    let (port, server) = receiver().await;
+    let notifier = notifier(vec![webhook("s", port, WebhookFormat::Slack, None, &[])]).await;
+    notifier.test("s").await.expect("delivery");
+    let (_, body) = server.await.expect("server");
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
+    assert_eq!(
+        payload["text"],
+        "*File repaired*\nThis is a test notification from neodysk."
+    );
+}
+
+#[tokio::test]
+async fn telegram_sends_the_chat_id_and_escaped_html() {
+    let (port, server) = receiver().await;
+    let mut hook = webhook("t", port, WebhookFormat::Telegram, None, &[]);
+    hook.recipient = " -100123 ".to_owned();
+    let notifier = notifier(vec![hook]).await;
+    notifier.test("t").await.expect("delivery");
+    let (_, body) = server.await.expect("server");
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("json payload");
+    assert_eq!(payload["chat_id"], "-100123");
+    assert_eq!(payload["parse_mode"], "HTML");
+    assert_eq!(
+        payload["text"],
+        "<b>File repaired</b>\nThis is a test notification from neodysk."
+    );
+}
+
+#[tokio::test]
+async fn telegram_without_a_chat_id_reports_why() {
+    let (port, _server) = receiver().await;
+    let mut draft = webhook("t", port, WebhookFormat::Telegram, None, &[]);
+    draft.enabled = false;
+    let notifier = notifier(vec![draft]).await;
+    let error = notifier.test("t").await.expect_err("no chat id");
+    assert_eq!(error, "This Telegram webhook has no chat id.");
+}
+
+#[tokio::test]
+async fn pushover_sends_a_form_with_token_user_and_priority() {
+    let (port, server) = receiver().await;
+    let mut hook = webhook("p", port, WebhookFormat::Pushover, Some("app-token"), &[]);
+    hook.recipient = "user-key".to_owned();
+    let notifier = notifier(vec![hook]).await;
+    notifier.test("p").await.expect("delivery");
+    let (head, body) = server.await.expect("server");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("application/x-www-form-urlencoded"),
+        "{head}"
+    );
+    let body = String::from_utf8(body).expect("utf-8");
+    assert!(body.contains("token=app%2Dtoken"), "{body}");
+    assert!(body.contains("user=user%2Dkey"), "{body}");
+    assert!(body.contains("title=File%20repaired"), "{body}");
+    assert!(body.contains("priority=0"), "{body}");
+}
+
+#[tokio::test]
+async fn pushover_without_token_or_user_reports_why() {
+    let (port, _server) = receiver().await;
+    let mut no_token = webhook("a", port, WebhookFormat::Pushover, None, &[]);
+    no_token.recipient = "user-key".to_owned();
+    let mut no_user = webhook("b", port, WebhookFormat::Pushover, Some("app-token"), &[]);
+    // Saving an incomplete enabled webhook is refused; a draft is allowed.
+    no_token.enabled = false;
+    no_user.enabled = false;
+    let notifier = notifier(vec![no_token, no_user]).await;
+    assert_eq!(
+        notifier.test("a").await.expect_err("no token"),
+        "This Pushover webhook has no application token."
+    );
+    assert_eq!(
+        notifier.test("b").await.expect_err("no user"),
+        "This Pushover webhook has no user key."
+    );
+}
+
+/// A chat service's URL holds its token, so the API masks it, and saving the masked value
+/// back keeps the stored URL.
+#[tokio::test]
+async fn a_chat_webhook_url_is_masked_and_restored() {
+    let secret_url = "https://discord.com/api/webhooks/123/secret-token";
+    let mut stored = Settings::default();
+    stored.notifications.webhooks = vec![
+        Webhook {
+            id: "d".to_owned(),
+            url: secret_url.to_owned(),
+            format: WebhookFormat::Discord,
+            ..Webhook::default()
+        },
+        Webhook {
+            id: "p".to_owned(),
+            url: "https://api.pushover.net/1/messages.json".to_owned(),
+            format: WebhookFormat::Pushover,
+            recipient: "user-key-123".to_owned(),
+            secret: Some(Secret("app-token".to_owned())),
+            ..Webhook::default()
+        },
+        Webhook {
+            id: "t".to_owned(),
+            url: "https://api.telegram.org/botX/sendMessage".to_owned(),
+            format: WebhookFormat::Telegram,
+            recipient: "-100123".to_owned(),
+            ..Webhook::default()
+        },
+        Webhook {
+            id: "g".to_owned(),
+            url: "https://gotify.example/message?token=abc".to_owned(),
+            format: WebhookFormat::Gotify,
+            ..Webhook::default()
+        },
+    ];
+    let shown = stored.masked();
+    assert_eq!(shown.notifications.webhooks[0].url, "********");
+    assert_eq!(
+        shown.notifications.webhooks[3].url, "https://gotify.example/message?token=abc",
+        "the formats whose URL is not the credential keep it"
+    );
+    assert_eq!(shown.notifications.webhooks[1].recipient, "********");
+    assert_eq!(
+        shown.notifications.webhooks[2].recipient, "-100123",
+        "a chat id is not a credential"
+    );
+    assert!(stored.secrets().contains(&"user-key-123".to_owned()));
+    assert!(
+        stored.secrets().contains(&secret_url.to_owned()),
+        "the support pack redacts the whole URL"
+    );
+
+    // Saving what the API showed leaves the stored URL alone; a new URL replaces it.
+    let db = Db::connect("sqlite::memory:").await.expect("db");
+    let mut store = ConfigStore::load(db, std::iter::empty())
+        .await
+        .expect("store");
+    store.save(stored).await.expect("save");
+    store
+        .save(shown.clone())
+        .await
+        .expect("save the masked copy");
+    assert_eq!(store.settings().notifications.webhooks[0].url, secret_url);
+    assert_eq!(
+        store.settings().notifications.webhooks[1].recipient,
+        "user-key-123"
+    );
+    // Switching to a format whose URL is shown in clear must not carry the stored secret over:
+    // the mask stays what it is and the credential is gone from the settings.
+    let mut switched = shown.clone();
+    switched.notifications.webhooks[0].format = WebhookFormat::Generic;
+    switched.notifications.webhooks[1].format = WebhookFormat::Telegram;
+    // Enabled, the Telegram webhook would only hold the mask as its chat id: refused.
+    let refused = store
+        .save(switched.clone())
+        .await
+        .expect_err("mask as chat id");
+    assert!(refused.to_string().contains("chat id"), "{refused}");
+    switched.notifications.webhooks[1].enabled = false;
+    store.save(switched).await.expect("save the switch");
+    let saved = &store.settings().notifications.webhooks;
+    assert_eq!(saved[0].url, "********");
+    assert_eq!(saved[1].recipient, "********");
+    assert!(!store.settings().secrets().contains(&secret_url.to_owned()));
+    // A secret is not carried into another format either: a ntfy token is no Pushover token.
+    let mut with_secret = Settings::default();
+    with_secret.notifications.webhooks = vec![Webhook {
+        id: "n".to_owned(),
+        url: "https://ntfy.example/topic".to_owned(),
+        format: WebhookFormat::Ntfy,
+        secret: Some(Secret("ntfy-token".to_owned())),
+        ..Webhook::default()
+    }];
+    let mut store2 = ConfigStore::load(
+        Db::connect("sqlite::memory:").await.expect("db"),
+        std::iter::empty(),
+    )
+    .await
+    .expect("store");
+    store2.save(with_secret).await.expect("save");
+    let mut moved_secret = store2.settings().masked();
+    assert_eq!(
+        moved_secret.notifications.webhooks[0].format,
+        WebhookFormat::Ntfy
+    );
+    moved_secret.notifications.webhooks[0].format = WebhookFormat::Pushover;
+    moved_secret.notifications.webhooks[0].enabled = false;
+    store2.save(moved_secret).await.expect("save the switch");
+    assert_ne!(
+        store2.settings().notifications.webhooks[0].secret,
+        Some(Secret("ntfy-token".to_owned()))
+    );
+    // Discord to Slack keeps the mask too: the old endpoint does not speak the new format.
+    let mut moved = shown.clone();
+    moved.notifications.webhooks[0].format = WebhookFormat::Slack;
+    // The earlier switch left the second webhook a Telegram draft; keep it one.
+    moved.notifications.webhooks[1].enabled = false;
+    store.save(moved).await.expect("save the move");
+    assert_eq!(store.settings().notifications.webhooks[0].url, "********");
+    let mut edited = shown;
+    edited.notifications.webhooks[1].enabled = false;
+    edited.notifications.webhooks[0].url = "https://discord.com/api/webhooks/456/other".to_owned();
+    store.save(edited).await.expect("save the edit");
+    assert_eq!(
+        store.settings().notifications.webhooks[0].url,
+        "https://discord.com/api/webhooks/456/other"
+    );
 }
 
 /// An emitted event reaches the webhooks subscribed to it (empty list = all) and

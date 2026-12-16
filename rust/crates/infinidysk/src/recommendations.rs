@@ -204,6 +204,7 @@ pub fn analyze(settings: &Settings, probes: &Probes) -> Vec<Recommendation> {
     provider_health(settings, probes, &mut out);
     network_cap(settings, &mut out);
     media_servers(settings, &mut out);
+    webhooks(settings, &mut out);
     recommended_toggles(settings, &mut out);
     numeric_thresholds(settings, &mut out);
     let current = serde_json::to_value(settings).expect("settings serialize");
@@ -702,6 +703,57 @@ fn media_servers(settings: &Settings, out: &mut Vec<Recommendation>) {
     }
 }
 
+/// A webhook that cannot deliver: Telegram needs a chat id, Pushover an application token and a
+/// user key, and every format needs a URL. Each shows its own `{format, missing}`; the fix is the
+/// user's to make, so there is nothing to apply.
+fn webhooks(settings: &Settings, out: &mut Vec<Recommendation>) {
+    use crate::config::WebhookFormat;
+    for w in settings.notifications.webhooks.iter().filter(|w| w.enabled) {
+        let mut missing = Vec::new();
+        // The mask is what a switched format is left with when its secret URL was not retyped.
+        if w.url.trim().is_empty() || w.url == crate::config::MASK {
+            missing.push("URL");
+        }
+        match w.format {
+            WebhookFormat::Telegram
+                if w.recipient.trim().is_empty() || w.recipient == crate::config::MASK =>
+            {
+                missing.push("chat id");
+            }
+            WebhookFormat::Pushover => {
+                if w.secret
+                    .as_ref()
+                    .is_none_or(|s| s.0.is_empty() || s.0 == crate::config::MASK)
+                {
+                    missing.push("application token");
+                }
+                if w.recipient.trim().is_empty() || w.recipient == crate::config::MASK {
+                    missing.push("user key");
+                }
+            }
+            _ => {}
+        }
+        if !missing.is_empty() {
+            let format = serde_json::to_value(w.format)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let name = if w.name.is_empty() { &w.id } else { &w.name };
+            out.push(
+                Recommendation::new(
+                    "notifications.webhook_incomplete",
+                    Severity::Warning,
+                    Area::Other,
+                )
+                .section("notifications")
+                .param("name", json!(name))
+                .param("format", json!(format))
+                .param("missing", json!(missing.join(", "))),
+            );
+        }
+    }
+}
+
 /// Toggles that are off by default but recommended for typical installs.
 fn recommended_toggles(settings: &Settings, out: &mut Vec<Recommendation>) {
     if !settings.arr.remove_unimportable {
@@ -1078,6 +1130,72 @@ mod tests {
         }
         s.notifications.media_servers = vec![server("http://plex:32400", "t")];
         assert!(!ids(&analyze(&s, &Probes::default())).contains(&"media_servers.incomplete"));
+    }
+
+    #[test]
+    fn a_webhook_missing_what_its_format_needs_is_a_warning() {
+        use crate::config::{Webhook, WebhookFormat};
+        let hook = |format, url: &str, secret: Option<&str>, recipient: &str| Webhook {
+            id: "w".to_owned(),
+            name: "Phone".to_owned(),
+            url: url.to_owned(),
+            format,
+            secret: secret.map(|s| crate::config::Secret(s.to_owned())),
+            recipient: recipient.to_owned(),
+            ..Webhook::default()
+        };
+        let missing = |w: Webhook| {
+            let mut s = complete();
+            s.notifications.webhooks = vec![w];
+            let recs = analyze(&s, &Probes::default());
+            recs.iter()
+                .find(|r| r.id == "notifications.webhook_incomplete")
+                .map(|r| (r.severity, r.params["missing"].as_str().unwrap().to_owned()))
+        };
+        let url = "https://example.test/hook";
+        assert_eq!(missing(hook(WebhookFormat::Generic, url, None, "")), None);
+        assert_eq!(
+            missing(hook(WebhookFormat::Discord, " ", None, "")),
+            Some((Severity::Warning, "URL".to_owned()))
+        );
+        assert_eq!(
+            missing(hook(WebhookFormat::Telegram, url, None, "")),
+            Some((Severity::Warning, "chat id".to_owned()))
+        );
+        assert_eq!(
+            missing(hook(WebhookFormat::Telegram, url, None, "-100")),
+            None
+        );
+        assert_eq!(
+            missing(hook(WebhookFormat::Pushover, url, None, "")),
+            Some((Severity::Warning, "application token, user key".to_owned()))
+        );
+        assert_eq!(
+            missing(hook(WebhookFormat::Pushover, url, Some("t"), "u")),
+            None
+        );
+        assert_eq!(
+            missing(hook(WebhookFormat::Slack, crate::config::MASK, None, "")),
+            Some((Severity::Warning, "URL".to_owned())),
+            "a URL that is only the mask cannot deliver"
+        );
+        assert_eq!(
+            missing(hook(
+                WebhookFormat::Pushover,
+                url,
+                Some(crate::config::MASK),
+                "u"
+            )),
+            Some((Severity::Warning, "application token".to_owned())),
+            "a token that is only the mask cannot deliver"
+        );
+        let mut off = hook(WebhookFormat::Telegram, url, None, "");
+        off.enabled = false;
+        assert_eq!(
+            missing(off),
+            None,
+            "a switched-off webhook is not nagged about"
+        );
     }
 
     #[test]

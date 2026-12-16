@@ -21,6 +21,7 @@ const rules: Record<string, MessageKey> = {
   "media_servers.incomplete": "recommendations.rules.media_servers.incomplete",
   "network.max_connections.high": "recommendations.rules.network.max_connections.high",
   "network.max_connections.unset": "recommendations.rules.network.max_connections.unset",
+  "notifications.webhook_incomplete": "recommendations.rules.notifications.webhook_incomplete",
   "numeric.value_too_high": "recommendations.rules.numeric.value_too_high",
   "numeric.value_too_low": "recommendations.rules.numeric.value_too_low",
   "performance.memory_budget": "recommendations.rules.performance.memory_budget",

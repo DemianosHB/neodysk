@@ -15,6 +15,10 @@ Get a message on your phone when something happens in neodysk — a damaged file
 |---|---|---|
 | `gotify` | Self-hosted Gotify server | `{title, message, priority}` — create an app in Gotify and use its token URL |
 | `ntfy` | ntfy.sh or self-hosted ntfy | Plain text with a `Title` header — use your topic URL |
+| `discord` | Discord channel | An embed with the event's time (red for errors, amber otherwise) — create a webhook under Server settings → Integrations and paste its URL |
+| `slack` | Slack or Mattermost | `{text}` with a bold title — paste an incoming-webhook URL |
+| `telegram` | Telegram bot | HTML message — use `https://api.telegram.org/bot<token>/sendMessage` as the URL and put your **chat id** in the field below it |
+| `pushover` | Pushover | Form post to `https://api.pushover.net/1/messages.json` — put the **application token** in *Secret* and your **user key** in the field below the URL; errors are sent at priority 1 |
 | `generic` | Any webhook endpoint | JSON `{event, title, message, timestamp, item?}` |
 
 ## Events you can subscribe to
@@ -78,6 +82,8 @@ unaffected. See [Troubleshooting](Troubleshooting) if you expected a write to wo
 
 ## Security notes
 
+- For `discord`, `slack` and `telegram` the URL itself carries the token, and for `pushover` the user key identifies the account, so both are **shown masked** (`********`) after saving and never returned by the API or written to logs; leave the mask in place to keep the stored URL, or paste a new URL to replace it. Saving an **enabled** Telegram webhook without a chat id, or Pushover webhook without a user key or application token, is refused with the field named (a value that is only the mask counts as missing, for example after switching format); a disabled webhook may stay a draft. A webhook with a missing URL raises the recommendation "Webhook is incomplete".
+- Chat messages are shortened to 1000 characters and escaped for the target service.
 - Optionally set a **secret** per webhook: generic payloads are then signed (`X-Signature: sha256=HMAC(secret, body)`), ntfy receives `Authorization: Bearer <secret>`. The secret is never included in payloads or logs.
 - Delivery is best-effort (3 attempts with backoff) and never blocks playback or repair. The last delivery per webhook is shown in the UI.
 - Webhook URLs follow the same SSRF protection as NZB fetches: link-local/cloud-metadata targets are always refused; private/loopback targets need `network.fetch_allow_private` (Settings → System → Network); the NZB-fetch allowlist does not apply to webhook hosts.
