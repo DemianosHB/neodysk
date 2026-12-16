@@ -721,7 +721,10 @@ fn webhooks(settings: &Settings, out: &mut Vec<Recommendation>) {
                 missing.push("chat id");
             }
             WebhookFormat::Pushover => {
-                if w.secret.as_ref().is_none_or(|s| s.0.is_empty()) {
+                if w.secret
+                    .as_ref()
+                    .is_none_or(|s| s.0.is_empty() || s.0 == crate::config::MASK)
+                {
                     missing.push("application token");
                 }
                 if w.recipient.trim().is_empty() || w.recipient == crate::config::MASK {
@@ -1175,6 +1178,16 @@ mod tests {
             missing(hook(WebhookFormat::Slack, crate::config::MASK, None, "")),
             Some((Severity::Warning, "URL".to_owned())),
             "a URL that is only the mask cannot deliver"
+        );
+        assert_eq!(
+            missing(hook(
+                WebhookFormat::Pushover,
+                url,
+                Some(crate::config::MASK),
+                "u"
+            )),
+            Some((Severity::Warning, "application token".to_owned())),
+            "a token that is only the mask cannot deliver"
         );
         let mut off = hook(WebhookFormat::Telegram, url, None, "");
         off.enabled = false;
