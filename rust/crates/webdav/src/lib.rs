@@ -9,6 +9,7 @@
 mod body;
 
 use std::fmt::Write as _;
+use std::future::Future as _;
 use std::io::SeekFrom;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
@@ -25,7 +26,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use futures_util::{Stream, TryStreamExt as _, stream};
+use futures_util::{Stream, stream};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use infinidysk_core::secret::same;
 use infinidysk_core::throttle::SharedThrottle;
@@ -257,6 +258,78 @@ fn strm_allowed(access: &Access, path: &str, got: &str) -> bool {
     false
 }
 
+/// Lock-free shutdown signal for `WebDAV`, `/view` and legacy STRM playback streams.
+///
+/// Hot-path checks read a single atomic boolean with no mutex contention; pending opens,
+/// seeks, fence waits and chunk reads wake asynchronously via [`tokio::sync::Notify`].
+#[derive(Clone, Default)]
+pub struct Shutdown {
+    stopped: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl Shutdown {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Marks shutdown active and wakes every pending open, read or stream wait.
+    pub fn trigger(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    /// Whether shutdown has been triggered (single atomic load, no lock).
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    /// Resolves once [`trigger`](Self::trigger) has been called.
+    pub async fn wait(&self) {
+        if self.is_stopped() {
+            return;
+        }
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.is_stopped() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+/// Response extension set on a `GET` whose body streams a tracked playback read (an item
+/// file under `/content`, `/.ids` or an imported legacy path). Layers use it to tell playback
+/// apart from small fixed bodies such as a queued NZB or a shutdown `503`.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaybackBody;
+
+/// Runs a `GET` path lookup, or gives up with `None` once shutdown starts, so a pending
+/// database lookup cannot hold a playback request past the drain. `HEAD` always finishes.
+async fn unless_stopped<T>(
+    shutdown: &Shutdown,
+    head: bool,
+    lookup: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    if head {
+        return Some(lookup.await);
+    }
+    tokio::select! {
+        biased;
+        () = shutdown.wait() => None,
+        found = lookup => Some(found),
+    }
+}
+
+#[derive(Clone)]
+struct RouterState {
+    dav: Arc<WebDav>,
+    shutdown: Shutdown,
+}
+
 impl WebDav {
     fn access(&self) -> RwLockReadGuard<'_, Access> {
         self.access.read().unwrap_or_else(PoisonError::into_inner)
@@ -316,6 +389,12 @@ impl WebDav {
 }
 
 pub fn router(state: Arc<WebDav>) -> Router {
+    router_with_shutdown(state, Shutdown::new())
+}
+
+/// Like [`router`], ending active playback streams and refusing new ones once `shutdown`
+/// is triggered.
+pub fn router_with_shutdown(state: Arc<WebDav>, shutdown: Shutdown) -> Router {
     Router::new()
         .route("/view/{*path}", axum::routing::get(view).head(view))
         .route(
@@ -323,7 +402,10 @@ pub fn router(state: Arc<WebDav>) -> Router {
             axum::routing::get(altmount_stream).head(altmount_stream),
         )
         .fallback(dav)
-        .with_state(state)
+        .with_state(RouterState {
+            dav: state,
+            shutdown,
+        })
 }
 
 #[derive(Deserialize)]
@@ -337,13 +419,14 @@ struct ViewQuery {
 }
 
 async fn view(
-    State(dav): State<Arc<WebDav>>,
+    State(state): State<RouterState>,
     Query(query): Query<ViewQuery>,
     method: Method,
     headers: HeaderMap,
     extensions: Extensions,
     uri: Uri,
 ) -> Response {
+    let dav = &state.dav;
     let Some(path) = decode(uri.path()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -372,9 +455,13 @@ async fn view(
         .player
         .filter(|p| p.len() <= 64 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let client = client(&headers, peer(&extensions), &dav.access().trusted_proxies);
-    match resolve(&dav.vfs, path).await {
+    let head = method == Method::HEAD;
+    let Some(resolved) = unless_stopped(&state.shutdown, head, resolve(&dav.vfs, path)).await
+    else {
+        return shutting_down_response();
+    };
+    match resolved {
         Ok(Some(node)) => {
-            let head = method == Method::HEAD;
             let origin = Origin {
                 delivery: Delivery::WebDav,
                 client,
@@ -388,6 +475,7 @@ async fn view(
                 origin,
                 dav.idle_timeout(),
                 dav.subtitle_grace(),
+                &state.shutdown,
             )
             .await
         }
@@ -435,12 +523,13 @@ pub fn parse_altmount_stream(query: &str) -> AltmountStream {
 /// Serves altmount's `/api/files/stream?path=<path>&download_key=<sha256>` STRM URLs while
 /// `upgrade.altmount_strm` is on, and answers 404 while it is off.
 async fn altmount_stream(
-    State(dav): State<Arc<WebDav>>,
+    State(state): State<RouterState>,
     method: Method,
     headers: HeaderMap,
     extensions: Extensions,
     uri: Uri,
 ) -> Response {
+    let dav = &state.dav;
     let (strm, trusted) = {
         let access = dav.access();
         (access.altmount_strm.clone(), access.trusted_proxies.clone())
@@ -460,19 +549,22 @@ async fn altmount_stream(
     if paths.is_empty() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let mut resolved = None;
-    for candidate in &paths {
-        match dav.vfs.lookup_legacy_stream(candidate).await {
-            Ok(Some(node)) => {
-                resolved = Some(node);
-                break;
+    let head = method == Method::HEAD;
+    let lookup = async {
+        for candidate in &paths {
+            if let Some(node) = dav.vfs.lookup_legacy_stream(candidate).await? {
+                return Ok(Some(node));
             }
-            Ok(None) => {}
-            Err(error) => return failed(&error),
         }
-    }
-    let Some(node) = resolved else {
-        return StatusCode::NOT_FOUND.into_response();
+        Ok(None)
+    };
+    let Some(resolved) = unless_stopped(&state.shutdown, head, lookup).await else {
+        return shutting_down_response();
+    };
+    let node = match resolved {
+        Ok(Some(node)) => node,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(error) => return failed(&error),
     };
     // A retired route answers like one that is off, also for a request that was in flight.
     if !admit_altmount_use(&strm.uses) {
@@ -487,10 +579,11 @@ async fn altmount_stream(
         &dav.vfs,
         &node,
         &headers,
-        method == Method::HEAD,
+        head,
         origin,
         dav.idle_timeout(),
         dav.subtitle_grace(),
+        &state.shutdown,
     )
     .await
 }
@@ -567,7 +660,8 @@ fn decode_form(value: &str) -> Option<String> {
     }
 }
 
-async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
+async fn dav(State(state): State<RouterState>, request: Request) -> Response {
+    let dav = &state.dav;
     let throttled = matches!(dav.access().auth, Auth::Basic(_));
     let throttle_ip = || {
         let peer = peer(request.extensions()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
@@ -643,14 +737,19 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
                 .extensions()
                 .get::<infinidysk_core::url::UrlBase>()
                 .map_or("", |b| b.0.as_str());
-            propfind(&dav, &path, base, request.headers()).await
+            propfind(dav, &path, base, request.headers()).await
         }
         "GET" | "HEAD" => {
             let head = method == Method::HEAD;
             let headers = request.headers();
             let peer = peer(request.extensions());
             let client = client(headers, peer, &dav.access().trusted_proxies);
-            match resolve(&dav.vfs, &path).await {
+            let Some(resolved) =
+                unless_stopped(&state.shutdown, head, resolve(&dav.vfs, &path)).await
+            else {
+                return shutting_down_response();
+            };
+            match resolved {
                 Ok(Some(node)) => Ok(get(
                     &dav.vfs,
                     &node,
@@ -663,6 +762,7 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
                     },
                     dav.idle_timeout(),
                     dav.subtitle_grace(),
+                    &state.shutdown,
                 )
                 .await),
                 Ok(None) => Ok(StatusCode::NOT_FOUND.into_response()),
@@ -676,7 +776,7 @@ async fn dav(State(dav): State<Arc<WebDav>>, request: Request) -> Response {
                 peer(request.extensions()),
                 &dav.access().trusted_proxies,
             );
-            delete(&dav, &path, &client).await
+            delete(dav, &path, &client).await
         }
         "MKCOL" => match resolve(&dav.vfs, &path).await {
             Ok(Some(_)) => Ok(StatusCode::METHOD_NOT_ALLOWED.into_response()),
@@ -748,7 +848,18 @@ fn read_only() -> Response {
         .into_response()
 }
 
+fn shutting_down_response() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, RETRY_AFTER)],
+    )
+        .into_response()
+}
+
 fn failed(error: &infinidysk_vfs::Error) -> Response {
+    if matches!(error, infinidysk_vfs::Error::ShuttingDown) {
+        return shutting_down_response();
+    }
     tracing::warn!(reason = %error, "webdav request failed");
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
@@ -1023,6 +1134,77 @@ pub fn range(headers: &HeaderMap, size: u64) -> Result<Option<(u64, u64)>, ()> {
     Ok(Some(parsed))
 }
 
+/// Wraps a streaming response body so shutdown interrupts it promptly without rebuilding
+/// a cancellation future on every chunk.
+struct ShutdownStream<S> {
+    inner: Option<Pin<Box<S>>>,
+    shutdown: Shutdown,
+    /// Armed lazily on the first `Poll::Pending` chunk and reused for the stream lifetime.
+    wait: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
+}
+
+impl<S> ShutdownStream<S> {
+    fn new(stream: S, shutdown: Shutdown) -> Self {
+        Self {
+            inner: Some(Box::pin(stream)),
+            shutdown,
+            wait: None,
+        }
+    }
+
+    fn abort(&mut self) -> Poll<Option<std::io::Result<bytes::Bytes>>> {
+        // Release the reader, session guard, read lease and read-ahead budget immediately,
+        // even before hyper drops the Body.
+        self.inner = None;
+        self.wait = None;
+        Poll::Ready(Some(Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "server shutting down",
+        ))))
+    }
+}
+
+impl<S> Stream for ShutdownStream<S>
+where
+    S: Stream<Item = std::io::Result<bytes::Bytes>>,
+{
+    type Item = std::io::Result<bytes::Bytes>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        let Some(inner) = this.inner.as_mut() else {
+            return Poll::Ready(None);
+        };
+        if this.shutdown.is_stopped() {
+            return this.abort();
+        }
+        match inner.as_mut().poll_next(cx) {
+            Poll::Ready(Some(Ok(data))) => Poll::Ready(Some(Ok(data))),
+            Poll::Ready(Some(Err(error))) => {
+                tracing::warn!(reason = %error, "webdav read failed mid-stream");
+                this.inner = None;
+                this.wait = None;
+                Poll::Ready(Some(Err(error)))
+            }
+            Poll::Ready(None) => {
+                this.inner = None;
+                this.wait = None;
+                Poll::Ready(None)
+            }
+            Poll::Pending => {
+                let wait = this.wait.get_or_insert_with(|| {
+                    Box::pin(Arc::clone(&this.shutdown.notify).notified_owned())
+                });
+                wait.as_mut().enable();
+                if this.shutdown.is_stopped() || wait.as_mut().poll(cx).is_ready() {
+                    return this.abort();
+                }
+                Poll::Pending
+            }
+        }
+    }
+}
+
 #[allow(clippy::significant_drop_tightening)] // False positive: the reader moves into the body.
 async fn get(
     vfs: &Vfs,
@@ -1032,10 +1214,20 @@ async fn get(
     origin: Origin,
     idle_timeout: Option<Duration>,
     grace: Option<Duration>,
+    shutdown: &Shutdown,
 ) -> Response {
     if node.kind() == Kind::Dir {
         return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, ALLOW)]).into_response();
     }
+    // Only item files and virtual subtitles open a tracked read. Other files (a queued
+    // NZB, the readme, a completed symlink target) are small memory bodies that keep the
+    // normal HTTP drain, so shutdown neither refuses nor ends them.
+    let playback = matches!(
+        node,
+        Node::Item(_) | Node::IdFile(_) | Node::LegacyFile(_) | Node::Subtitle(_)
+    );
+    let never = Shutdown::new();
+    let shutdown = if playback { shutdown } else { &never };
     let size = node.size_opt();
     let mut out = HeaderMap::new();
     let name = display_name(node);
@@ -1077,17 +1269,30 @@ async fn get(
             }
         },
     };
-    let mut reader = match vfs.open(node, origin).await {
-        Ok(Some(reader)) => reader,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(error) => return failed(&error),
+    if shutdown.is_stopped() {
+        return shutting_down_response();
+    }
+    let mut reader = tokio::select! {
+        biased;
+        () = shutdown.wait() => return shutting_down_response(),
+        opened = vfs.open(node, origin) => match opened {
+            Ok(Some(reader)) => reader,
+            Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+            Err(error) => return failed(&error),
+        },
     };
     reader.set_end(end);
-    if start > 0
-        && let Err(error) = reader.seek(SeekFrom::Start(start)).await
-    {
-        tracing::warn!(reason = %error, "webdav seek failed");
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    if start > 0 {
+        tokio::select! {
+            biased;
+            () = shutdown.wait() => return shutting_down_response(),
+            seeked = reader.seek(SeekFrom::Start(start)) => {
+                if let Err(error) = seeked {
+                    tracing::warn!(reason = %error, "webdav seek failed");
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+            }
+        }
     }
     if end != u64::MAX {
         out.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
@@ -1111,20 +1316,23 @@ async fn get(
     // `Retry-After`, so a media server fails cleanly instead of timing out on silence
     // (#473). The extraction runs on its own: the retry is a cache hit or a live stream.
     let first = match size {
-        Some(_) => match body::chunk(&mut reader, fence.as_ref(), &pool).await {
-            Ok(first) => first,
-            Err(error) => {
-                tracing::warn!(reason = %error, "webdav read failed before the response started");
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    [(header::RETRY_AFTER, RETRY_AFTER)],
-                )
-                    .into_response();
-            }
+        Some(_) => tokio::select! {
+            biased;
+            () = shutdown.wait() => return shutting_down_response(),
+            chunk = body::chunk(&mut reader, fence.as_ref(), &pool) => match chunk {
+                Ok(first) => first,
+                Err(error) => {
+                    tracing::warn!(
+                        reason = %error,
+                        "webdav read failed before the response started"
+                    );
+                    return shutting_down_response();
+                }
+            },
         },
         None => match tokio::time::timeout(
             grace.unwrap_or(Duration::ZERO),
-            first_chunk(&mut reader, fence.as_ref(), &pool),
+            first_chunk(&mut reader, fence.as_ref(), &pool, shutdown),
         )
         .await
         {
@@ -1159,15 +1367,17 @@ async fn get(
             };
             Ok::<_, std::io::Error>(next.map(|data| (data, (reader, fence, None, pool))))
         },
-    )
-    .inspect_err(|error| {
-        tracing::warn!(reason = %error, "webdav read failed mid-stream");
-    });
+    );
+    let chunks = ShutdownStream::new(chunks, shutdown.clone());
     // A shared extraction keeps running whether or not this client consumes it, so an
     // idle subtitle response pins no provider read (#473); sized reads keep the guard.
     let limit = if size.is_none() { None } else { idle_timeout };
     let body = idle_guarded_body(chunks, session, vfs.sessions(), limit);
-    (status, out, body).into_response()
+    let mut response = (status, out, body).into_response();
+    if playback {
+        response.extensions_mut().insert(PlaybackBody);
+    }
+    response
 }
 
 /// The first body chunk of `reader`, for the grace window around it.
@@ -1175,8 +1385,16 @@ async fn first_chunk<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
     fence: Option<&infinidysk_vfs::ReadFence>,
     pool: &Arc<Mutex<Vec<bytes::BytesMut>>>,
+    shutdown: &Shutdown,
 ) -> std::io::Result<Option<Bytes>> {
-    body::chunk(reader, fence, pool).await
+    tokio::select! {
+        biased;
+        () = shutdown.wait() => Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "server shutting down",
+        )),
+        chunk = body::chunk(reader, fence, pool) => chunk,
+    }
 }
 
 /// Wraps a streamed response body so a client that stops consuming it for `limit` is cut

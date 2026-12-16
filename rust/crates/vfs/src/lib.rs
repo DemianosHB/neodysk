@@ -113,6 +113,8 @@ pub enum Error {
     Blob(#[from] blob::Error),
     #[error("stored data is invalid: {0}")]
     Corrupt(&'static str),
+    #[error("server is shutting down")]
+    ShuttingDown,
 }
 
 /// Hex digits of the id prefix that shard `/.ids`.
@@ -1614,9 +1616,12 @@ impl Vfs {
                     version,
                     _lease,
                 } = self.opening(item).await?;
-                let session =
+                let Some(session) =
                     self.sessions
-                        .start(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
+                        .start(item.id, item.path.clone(), item.size.unwrap_or(0), origin)
+                else {
+                    return Err(Error::ShuttingDown);
+                };
                 let reader = live::Opened {
                     db: self.db.clone(),
                     item: current,
@@ -1683,12 +1688,14 @@ impl Vfs {
                 cache.drive(key, extracted, extraction, path).await;
             });
         }
-        let session = self.sessions.start(
+        let Some(session) = self.sessions.start(
             sub.parent.id,
             sub.path(),
             sub.parent.size.unwrap_or(0),
             origin,
-        );
+        ) else {
+            return Err(Error::ShuttingDown);
+        };
         let reader = Reader::Shared(Box::new(subs::Subtitles::follower(&attach.extraction)));
         Ok(Some(Handle::new(reader, Some(session))))
     }
@@ -1707,9 +1714,12 @@ impl Vfs {
             version,
             _lease,
         } = self.opening(&sub.parent).await?;
-        let session =
+        let Some(session) =
             self.sessions
-                .start(current.id, sub.path(), current.size.unwrap_or(0), origin);
+                .start(current.id, sub.path(), current.size.unwrap_or(0), origin)
+        else {
+            return Err(Error::ShuttingDown);
+        };
         let failover_id = current.id;
         let reader = live::Opened {
             db: self.db.clone(),
@@ -1826,9 +1836,12 @@ impl Vfs {
         observer: Option<Report>,
     ) -> Result<Handle, Error> {
         let item = adhoc_item(ItemId::new(), meta, name);
-        let session =
+        let Some(session) =
             self.sessions
-                .start_adhoc(item.id, item.path.clone(), item.size.unwrap_or(0), origin);
+                .start_adhoc(item.id, item.path.clone(), item.size.unwrap_or(0), origin)
+        else {
+            return Err(Error::ShuttingDown);
+        };
         // A fresh fence version keeps the reader a `LiveReader` so a mid-stream release
         // failover (#61) can swap it; nothing ever publishes on an adhoc item's fence.
         let item_id = item.id;
