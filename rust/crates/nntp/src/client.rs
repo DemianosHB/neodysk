@@ -20,6 +20,9 @@ use crate::pool::{Command, Failure, Load, Pool, Tag, join_all};
 use crate::stats::{self, ProviderStats, Rescue, Stats, Workload, WorkloadStats};
 use crate::{ArticleFuture, Error, Progress};
 
+mod checks;
+pub use checks::{CheckSlot, ImportChecks};
+
 /// Sees every body a request returns, with the message-id, who asked, and whether the
 /// caller had already left (the reply was drained to keep the connection in sync).
 pub type BodySink = Box<dyn Fn(&str, Workload, &Body, bool) + Send + Sync>;
@@ -77,6 +80,8 @@ pub struct Client {
     /// Download budgets a [`Client::replace`] swapped out. Requests admitted under them can
     /// still hold their slots, which the current budget does not count.
     retired: Mutex<Vec<Weak<Downloads>>>,
+    /// The shared window of import existence checks.
+    checks: checks::Checks,
 }
 
 /// Exclusive use of the providers for a diagnostic: background requests wait at
@@ -293,6 +298,7 @@ impl Client {
             hedges: std::array::from_fn(|_| AtomicU64::new(0)),
             repairs_served: AtomicU64::new(0),
             retired: Mutex::default(),
+            checks: checks::Checks::default(),
         };
         client.replace(providers);
         client
@@ -344,6 +350,25 @@ impl Client {
                 retired.push(Arc::downgrade(old));
             }
         }
+        // `total_permits` takes this lock.
+        drop(retired);
+        self.refresh_checks();
+    }
+
+    /// Connections the first priority level can use now: each pool's effective limit,
+    /// without the pools that spent their quota or cannot connect. What an import's
+    /// existence checks spread over.
+    fn level_connections(&self) -> usize {
+        let providers = self.snapshot();
+        let Some(level) = providers.iter().map(|e| e.provider.priority).min() else {
+            return 0;
+        };
+        providers
+            .iter()
+            .filter(|e| e.provider.priority == level)
+            .filter(|e| !e.provider.pool.exhausted() && !e.provider.pool.blocked())
+            .map(|e| e.provider.pool.effective_limit())
+            .sum()
     }
 
     /// Sets the [`BodySink`]; only the first call takes effect.

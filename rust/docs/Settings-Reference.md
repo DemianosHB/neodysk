@@ -120,7 +120,7 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 |---|---|---|---|---|
 | `health.enabled` | On | `INFINIDYSK__HEALTH__ENABLED` | Run routine checks. Rechecks, playback reports and repairs run regardless. |  |
 | `health.check_percent` | `5` | `INFINIDYSK__HEALTH__CHECK_PERCENT` | Share of segments each health check probes, 5 to 100; at least 5 segments. |  |
-| `health.import_check_percent` | `5` | `INFINIDYSK__HEALTH__IMPORT_CHECK_PERCENT` | Share of segments an import probes, 5 to 100; at least 5 segments. |  |
+| `health.import_check_percent` | `5` | `INFINIDYSK__HEALTH__IMPORT_CHECK_PERCENT` | Share of segments an import probes, 5 to 100; at least 5 segments. The probes of all imports share one window that grows with the first priority level's connections (less eight left for playback startup) and falls back to 16 per import while a file plays, so a large provider pool checks faster. |  |
 | `health.auto_repair` | On | `INFINIDYSK__HEALTH__AUTO_REPAIR` | Ask the Arr that imported a broken file for a replacement. |  |
 | `health.degraded_tolerance` | On | `INFINIDYSK__HEALTH__DEGRADED_TOLERANCE` | Keep serving files with a few small gaps instead of replacing them. |  |
 | `health.unowned_action` | `delete` | `INFINIDYSK__HEALTH__UNOWNED_ACTION` | What happens to a broken file not imported by an Arr. |  |

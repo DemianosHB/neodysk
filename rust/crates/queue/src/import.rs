@@ -21,7 +21,7 @@ use infinidysk_core::{
     Segment, Segments, Slice, SlicedFile, media, name::fold, repair::Omitted,
 };
 use infinidysk_db::FirstCheck;
-use infinidysk_nntp::{ArticleFuture, Articles, Body, Client, Expect, Workload};
+use infinidysk_nntp::{ArticleFuture, Articles, Body, Client, Expect, ImportChecks, Workload};
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -36,7 +36,8 @@ pub use inspect::{
     Inspector, Level, Timings,
 };
 
-/// Requests in flight per import, across all its steps.
+/// Requests in flight per import for body reads and verification. Existence `STAT`s
+/// share the client's check window instead (#812).
 const CONCURRENCY: usize = 16;
 /// Futures one [`join_all`] runs at once: enough to keep every request slot busy.
 const WINDOW: usize = 4 * CONCURRENCY;
@@ -114,6 +115,8 @@ pub struct Progress {
     issued: AtomicU64,
     /// Global download slots this attempt's requests hold right now.
     held: Arc<AtomicUsize>,
+    /// Existence checks queued for a slot of the client's check window.
+    waiting: AtomicUsize,
     expected: AtomicU64,
     step: AtomicU8,
     /// Highest percent reported, so the shown value never goes back.
@@ -127,6 +130,7 @@ impl Default for Progress {
             answered: AtomicU64::new(0),
             issued: AtomicU64::new(0),
             held: Arc::default(),
+            waiting: AtomicUsize::new(0),
             expected: AtomicU64::new(0),
             step: AtomicU8::new(Step::Starting as u8),
             shown: AtomicU8::new(0),
@@ -161,6 +165,12 @@ impl Progress {
     /// slot holds none.
     pub fn held(&self) -> usize {
         self.held.load(Ordering::Relaxed)
+    }
+
+    /// Whether the import only waits for its turn in the check window: some of its checks
+    /// are queued and none is out at a provider, so no answer is due and none is hung.
+    pub fn only_waiting_for_check(&self) -> bool {
+        self.waiting.load(Ordering::Relaxed) > 0 && self.in_flight() == 0
     }
 
     fn request(&self) {
@@ -1044,8 +1054,12 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
 }
 
 /// Whether any provider has the article; inconclusive answers are retried.
-async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
+async fn stat(job: &Job, checks: &ImportChecks<'_>, id: &str) -> Result<bool, Error> {
     use infinidysk_nntp::Error as E;
+    // Queued before the probe, so the wait is not a request nor a hung one.
+    let queued = Queued::new(&job.progress.waiting);
+    let turn = checks.acquire().await;
+    drop(queued);
     let probe = Job::slot(&job.progress);
     let mut attempt = 0;
     let found = loop {
@@ -1065,7 +1079,24 @@ async fn stat(job: &Job, id: &str) -> Result<bool, Error> {
         }
     };
     job.done(&probe);
+    drop(turn);
     found
+}
+
+/// A check queued for the window; it leaves the count when it is granted or dropped.
+struct Queued<'a>(&'a AtomicUsize);
+
+impl<'a> Queued<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// What [`read_par2`] found: each described file with its set and slice size, and whether
@@ -2861,21 +2892,29 @@ async fn stat_all(
     probes: &[usize],
     fatal: &[bool],
 ) -> Result<HashSet<usize>, Error> {
+    // The window, not this import, bounds the `STAT`s; the bodies an omitted key reads
+    // keep the job limit.
+    let checks = job.client.begin_import_checks();
+    let reads = tokio::sync::Semaphore::new(CONCURRENCY);
+    let (checks, reads) = (&checks, &reads);
     // Owned indices: a closure over `&usize` makes the spawned import future fail `Send`.
     let mut pending = stream::iter(probes.iter().copied().enumerate().map(
         |(position, index)| async move {
             let found = match &ids[index] {
-                Checked::Named(id) => stat(job, id).await,
-                Checked::Omitted(key) => match job.omitted(key).await {
-                    Ok(_) => Ok(true),
-                    Err(infinidysk_nntp::Error::NotFound) => Ok(false),
-                    Err(error) => Err(Error::Retry(error)),
-                },
+                Checked::Named(id) => stat(job, checks, id).await,
+                Checked::Omitted(key) => {
+                    let _read = reads.acquire().await;
+                    match job.omitted(key).await {
+                        Ok(_) => Ok(true),
+                        Err(infinidysk_nntp::Error::NotFound) => Ok(false),
+                        Err(error) => Err(Error::Retry(error)),
+                    }
+                }
             };
             (position, index, found)
         },
     ))
-    .buffer_unordered(CONCURRENCY);
+    .buffer_unordered(ImportChecks::MAX);
     let mut missed = HashSet::new();
     let mut inconclusive: Option<(usize, Error)> = None;
     while let Some((position, index, found)) = pending.next().await {
@@ -3568,6 +3607,22 @@ mod tests {
             .await
             .expect("the abandoned derivation kept its slot");
         drop(all);
+    }
+
+    #[test]
+    fn an_import_queued_for_a_check_slot_with_nothing_out_is_only_waiting() {
+        let progress = Progress::default();
+        assert!(!progress.only_waiting_for_check());
+        let queued = Queued::new(&progress.waiting);
+        assert!(progress.only_waiting_for_check());
+        // A request at a provider is due an answer, so the stall watch applies again.
+        progress.request();
+        assert!(!progress.only_waiting_for_check());
+        progress.answer();
+        assert!(progress.only_waiting_for_check());
+        // A check that left the queue, granted or dropped, no longer counts.
+        drop(queued);
+        assert!(!progress.only_waiting_for_check());
     }
 
     #[test]

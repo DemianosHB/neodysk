@@ -517,6 +517,12 @@ pub async fn serve(
     if infinidysk_core::experiment("par2-repair") {
         queue.enable_par2();
     }
+    // While a file plays, import checks stay at their own limit instead of spreading over
+    // the provider's connections.
+    client.set_check_streaming({
+        let sessions = Arc::clone(vfs.sessions());
+        move || sessions.has_open()
+    });
     let worker = {
         let queue = Arc::clone(&queue);
         tokio::spawn(async move { queue.run().await })
@@ -537,7 +543,7 @@ pub async fn serve(
     };
     let streaming = {
         let vfs = Arc::clone(&vfs);
-        move || !vfs.sessions().open().is_empty()
+        move || vfs.sessions().has_open()
     };
     let in_use = {
         let vfs = Arc::clone(&vfs);
