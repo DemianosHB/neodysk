@@ -1,0 +1,63 @@
+# neodysk on Elfhosted (https://elfhosted.com) — or any managed Docker platform that
+# gives your app its own subdomain and terminates TLS for you.
+#
+# What differs from the home setup in docker-compose.yml:
+#  - the published port is the one the platform assigned to your app (NEODYSK_PORT),
+#  - TLS is terminated by the platform, so neodysk itself stays on plain HTTP inside,
+#  - after the first start set the public URL to https://<your-app>.elfhosted.com
+#    (Settings -> System -> Network), so play, STRM and webhook URLs use it,
+#  - add the platform's proxy addresses to network.trusted_proxies, so login rate
+#    limiting sees the real client IP behind X-Forwarded-For.
+#
+# Copy this file into your app's folder, set NEODYSK_PORT, then (the file name is not
+# auto-discovered, so pass it with -f — or rename it to docker-compose.yml):
+#
+#   NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
+#
+# The image tag defaults to `latest`, which every release moves. Pin a release with
+# NEODYSK_TAG instead — the current version is in rust/version.txt:
+#
+#   NEODYSK_TAG=v2.9.0 NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
+#
+# Data survives container recreation: everything neodysk stores lives in ./config.
+# Put that folder on the platform's persistent storage.
+#
+# If the platform does not allow /dev/fuse or privileged containers, run neodysk
+# WebDAV-only (no FUSE mount) and point your media server at the WebDAV endpoint —
+# see the wiki page "Elfhosted" / "Remote access" for details.
+services:
+  neodysk:
+    image: ghcr.io/demianoshb/neodysk-rust:${NEODYSK_TAG:-latest}
+    container_name: neodysk
+    restart: unless-stopped
+    environment:
+      # Owner of the files neodysk writes on the mount; use the uid/gid your media
+      # server runs as, so it can read them (and delete finished downloads).
+      PUID: 1000
+      PGID: 1000
+      # Your time zone, e.g. Europe/Oslo. The maintenance window and the log
+      # timestamps follow it.
+      TZ: Etc/UTC
+    ports:
+      # The UI, the SABnzbd API and WebDAV all answer on this port. Publish the port
+      # the platform assigned to the app, e.g. "${NEODYSK_PORT:-3000}:3000".
+      - "${NEODYSK_PORT:-3000}:3000"
+    volumes:
+      # Settings, SQLite database, repairs and backups. Put this on persistent
+      # storage — this is the folder to back up before an upgrade.
+      - ./config:/config
+      # Optional: the kernel tunes read-ahead per disk through these attributes.
+      # - /sys/devices/virtual/bdi:/sys/devices/virtual/bdi:rw
+      # Optional FUSE mount, only if the platform passes /dev/fuse and allows
+      # SYS_ADMIN into the container. Without it, use the WebDAV endpoint instead:
+      # - /mnt:/mnt:rshared
+    # ponytail: (#353) the FUSE device, SYS_ADMIN and the /mnt:rshared volume stay
+    # commented out: managed platforms often do not pass /dev/fuse into the container.
+    # Upgrade path: document WebDAV-only operation (#833), then enable these lines per
+    # platform once that guide exists.
+    # devices:
+    #   - /dev/fuse:/dev/fuse
+    # cap_add:
+    #   - SYS_ADMIN
+    # security_opt:
+    #   - apparmor:unconfined

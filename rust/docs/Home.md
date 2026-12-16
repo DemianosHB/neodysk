@@ -37,6 +37,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Settings reference](Settings-Reference) — every setting with its default and environment variable
 - [Accounts and access](Accounts-and-Access) — users, roles, API keys, read-only WebDAV credential
 - [Remote access](Remote-Access) — VPN and HTTPS reverse proxy for safe access from anywhere
+- [Elfhosted and managed hosting](Elfhosted) — run neodysk on a managed app platform with its own subdomain, auth proxy and persistent storage
 - [HTTPS and certificates](HTTPS-and-Certificates) — serve the web interface over HTTPS with a generated or your own certificate
 - [Indexer feeds](Indexer-Feeds) — watch indexer RSS feeds and enqueue new releases with one click
 - [Watchlists](Watchlists) — find releases for the titles on a Trakt, MDBList or Plex watchlist
