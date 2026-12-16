@@ -5,17 +5,26 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { testMediaServer } from "../api/notifications";
 import type { components } from "../api/schema";
+import type { MessageKey } from "../i18n";
+import { formatPathMap, parsePathMap } from "../path-map";
 import { MASK, notAPassword, useSaveSettings, useSettings, uuid } from "../settings";
 import { Empty } from "../ui";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 type MediaServer = components["schemas"]["MediaServer"];
 type Kind = MediaServer["type"];
+type ScanMode = MediaServer["scan_mode"];
+
+const SCAN_MODES: { value: ScanMode; option: MessageKey }[] = [
+  { value: "full", option: "media_servers.scan_mode.full_option" },
+  { value: "paths", option: "media_servers.scan_mode.paths_option" },
+];
 
 /** Product names, not translated. */
 const KINDS: { value: Kind; label: string }[] = [
@@ -25,7 +34,7 @@ const KINDS: { value: Kind; label: string }[] = [
 ];
 
 function emptyServer(): MediaServer {
-  return { id: uuid(), name: "", type: "plex", url: "", token: "" };
+  return { id: uuid(), name: "", type: "plex", url: "", token: "", scan_mode: "full", path_map: [] };
 }
 
 /** Servers told to rescan their libraries after an import completes (#568). */
@@ -85,6 +94,7 @@ export function MediaServers() {
             <TableRow>
               <TableHead>{t("media_servers.column.server")}</TableHead>
               <TableHead>{t("media_servers.column.type")}</TableHead>
+              <TableHead>{t("media_servers.column.scan")}</TableHead>
               <TableHead className="w-0" />
             </TableRow>
           </TableHeader>
@@ -96,6 +106,7 @@ export function MediaServers() {
                   <div className="text-muted-foreground max-w-72 truncate text-xs">{s.url}</div>
                 </TableCell>
                 <TableCell>{KINDS.find((k) => k.value === s.type)?.label ?? s.type}</TableCell>
+                <TableCell>{s.scan_mode === "paths" ? t("media_servers.scan_mode.paths") : t("media_servers.scan_mode.full")}</TableCell>
                 <TableCell className="w-0">
                   <div className="flex items-center gap-1">
                     <Button size="sm" variant="ghost" onClick={() => test.mutate(s.id)} disabled={test.isPending} title={t("media_servers.test")}>
@@ -163,6 +174,7 @@ function ServerDialog({
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(server);
+  const [mapText, setMapText] = useState(formatPathMap(server.path_map));
   const set = (next: Partial<MediaServer>) => setDraft({ ...draft, ...next });
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -194,6 +206,34 @@ function ServerDialog({
             <Input id="media-server-url" value={draft.url} onChange={(e) => set({ url: e.target.value })} placeholder="http://…" {...notAPassword} />
           </div>
           <div className="flex flex-col gap-1.5">
+            <Label htmlFor="media-server-scan-mode">{t("media_servers.field.scan_mode")}</Label>
+            <Select value={draft.scan_mode} onValueChange={(v) => set({ scan_mode: v as ScanMode })}>
+              <SelectTrigger id="media-server-scan-mode" className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SCAN_MODES.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>{t(m.option)}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-muted-foreground text-xs">{t("media_servers.field.scan_mode_hint")}</p>
+          </div>
+          {draft.scan_mode === "paths" && (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="media-server-path-map">{t("media_servers.field.path_map")}</Label>
+              <Textarea
+                id="media-server-path-map"
+                value={mapText}
+                onChange={(e) => setMapText(e.target.value)}
+                placeholder="/data/media => /media"
+                spellCheck={false}
+                className="font-mono"
+              />
+              <p className="text-muted-foreground text-xs">{t("media_servers.field.path_map_hint")}</p>
+            </div>
+          )}
+          <div className="flex flex-col gap-1.5">
             <Label htmlFor="media-server-token">{t("media_servers.field.token")}</Label>
             <Input
               id="media-server-token"
@@ -208,7 +248,7 @@ function ServerDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button onClick={() => onSave(draft, isNew)}>{t("common.save")}</Button>
+          <Button onClick={() => onSave({ ...draft, path_map: parsePathMap(mapText) }, isNew)}>{t("common.save")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

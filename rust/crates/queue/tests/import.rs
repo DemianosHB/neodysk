@@ -4637,7 +4637,7 @@ async fn a_completed_import_emits_import_completed_and_a_failed_one_does_not() {
     let id = process(&queue, "tv", &xml).await;
     assert!(matches!(
         events.lock().unwrap().as_slice(),
-        [infinidysk_queue::QueueEvent::ImportCompleted { job }] if *job == id
+        [infinidysk_queue::QueueEvent::ImportCompleted { job, .. }] if *job == id
     ));
 
     let (xml, _server, queue) = fixture_release(&[("p.7z", "7Zip.LZMA.7z")]).await;

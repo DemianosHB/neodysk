@@ -4581,6 +4581,18 @@ export interface components {
              */
             name: string;
             /**
+             * @description How this server sees our folders, for `scan_mode = paths`: the first entry whose
+             *     `from` is a folder prefix of a path rewrites that prefix to `to`. Empty: paths go
+             *     to the server as they are.
+             * @default []
+             */
+            path_map: components["schemas"]["PathMap"][];
+            /**
+             * @description What an import makes this server scan: everything, or only the folder it wrote.
+             * @default full
+             */
+            scan_mode: components["schemas"]["ScanMode"];
+            /**
              * @description Plex token or Jellyfin/Emby API key. Never logged.
              * @default
              */
@@ -5071,6 +5083,19 @@ export interface components {
             enabled: boolean;
             repair?: components["schemas"]["Par2Job"] | null;
             verification?: components["schemas"]["Par2Job"] | null;
+        };
+        /** @description One folder prefix as we see it and as a media server sees it. */
+        PathMap: {
+            /**
+             * @description The prefix in our paths, like `/data/media`.
+             * @default
+             */
+            from: string;
+            /**
+             * @description The same folder as the media server sees it, like `/media`.
+             * @default
+             */
+            to: string;
         };
         Paused: {
             paused: boolean;
@@ -6640,6 +6665,11 @@ export interface components {
             /** @description Still warming up; `mb_per_s` is then the rate since the start. */
             warming: boolean;
         };
+        /**
+         * @description What an import makes a media server scan (#801).
+         * @enum {string}
+         */
+        ScanMode: "full" | "paths";
         /** @enum {string} */
         ScanState: "running" | "done" | "cancelled" | "failed";
         /** @description The running or last library-wide availability scan. */
