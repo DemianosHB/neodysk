@@ -720,6 +720,14 @@ impl Db {
             .execute(pool)
             .await?
             .rows_affected());
+        if done == 1 {
+            // Its passkeys go with it, so a new account of the same name starts clean.
+            on!(self, pool => sqlx::query("DELETE FROM passkeys WHERE username = $1")
+                .bind(username)
+                .execute(pool)
+                .await?
+                .rows_affected());
+        }
         Ok(done == 1)
     }
 

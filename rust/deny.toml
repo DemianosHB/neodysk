@@ -33,6 +33,9 @@ allow = [
     "Zlib",
     "CDLA-Permissive-2.0",
     "bzip2-1.0.6",
+    # webauthn-rs and crypto-glue (passkeys): file-level copyleft; only changes to
+    # those files themselves must be shared, which we do not modify.
+    "MPL-2.0",
 ]
 confidence-threshold = 0.9
 unused-allowed-license = "allow"

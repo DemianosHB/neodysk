@@ -32,6 +32,7 @@ pub mod legacy_repairs;
 pub mod metrics;
 pub mod nntp_tokens;
 pub mod notifications;
+pub mod passkeys;
 pub mod play;
 pub mod repair;
 pub mod repair_jobs;
@@ -50,6 +51,7 @@ pub use connect::ConnectFailure;
 pub use feed_items::FeedItemState;
 pub use import::LegacyPathItem;
 pub use nntp_tokens::{NntpToken, hash_nntp_token};
+pub use passkeys::PasskeyRow;
 use sab_forward::owe_delete;
 pub use sab_forward::{DeleteTarget, Forward, ForwardDelete, ForwardState, ForwardedResult};
 

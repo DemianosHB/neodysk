@@ -3982,7 +3982,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
         "ALTER TABLE accounts DROP COLUMN totp_secret; ALTER TABLE accounts DROP COLUMN totp_enabled; \
          ALTER TABLE accounts DROP COLUMN totp_last_step; ALTER TABLE accounts DROP COLUMN totp_recovery; \
          ALTER TABLE accounts DROP COLUMN totp_epoch; \
-         DROP TABLE addon_tokens; ALTER TABLE watchdog_entries DROP COLUMN client_label; DROP TABLE feed_items; DROP TABLE nntp_tokens; DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
+         DROP TABLE passkeys; DROP TABLE addon_tokens; ALTER TABLE watchdog_entries DROP COLUMN client_label; DROP TABLE feed_items; DROP TABLE nntp_tokens; DROP TABLE sab_forward_deletes; DROP TABLE sab_forwards; \
          ALTER TABLE history DROP COLUMN external_id; \
          DROP TABLE legacy_job_ids; DROP TABLE legacy_paths; \
          DROP TABLE replacement_reports; DROP TABLE replacement_deleted; \
@@ -5618,5 +5618,64 @@ async fn totp_enrollment_replay_and_recovery_codes_are_claimed_once() {
         epochs(db.totp_accounts().await.expect("accounts")),
         [(None, 2)]
     );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn passkeys_are_stored_per_account_and_removing_one_ends_sessions() {
+    use infinidysk_db::{PasskeyRow, Role};
+    let path = temp_sqlite();
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    assert!(
+        db.create_user("ann", "hash", Role::User)
+            .await
+            .expect("create")
+    );
+    let row = |id: &str, user: &str, at: i64| PasskeyRow {
+        id: id.to_owned(),
+        username: user.to_owned(),
+        label: format!("key {id}"),
+        credential: "{}".to_owned(),
+        created_at: at,
+        last_used_at: None,
+    };
+    assert!(db.add_passkey(&row("a", "ann", 1)).await.expect("add"));
+    assert!(db.add_passkey(&row("b", "ann", 2)).await.expect("add"));
+    assert!(
+        !db.add_passkey(&row("a", "bob", 3)).await.expect("same id"),
+        "a credential id is unique"
+    );
+    db.passkey_used("a", "{\"counter\":5}", 99)
+        .await
+        .expect("used");
+    let mine = db.passkeys("ann").await.expect("list");
+    assert_eq!(
+        mine.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert_eq!(
+        (mine[0].credential.as_str(), mine[0].last_used_at),
+        ("{\"counter\":5}", Some(99))
+    );
+    // Removing bumps the epoch; a wrong owner removes nothing.
+    assert!(!db.remove_passkey("bob", "a").await.expect("other account"));
+    assert_eq!(db.totp_accounts().await.expect("accounts").len(), 0);
+    assert!(db.remove_passkey("ann", "a").await.expect("remove"));
+    assert_eq!(
+        db.totp_accounts().await.expect("accounts"),
+        [("ann".to_owned(), None, 1)]
+    );
+    assert_eq!(db.clear_passkeys("ann").await.expect("clear"), 1);
+    assert_eq!(
+        db.totp_accounts().await.expect("accounts"),
+        [("ann".to_owned(), None, 2)]
+    );
+    assert_eq!(db.clear_passkeys("ann").await.expect("clear"), 0);
+    // Deleting the account deletes its passkeys.
+    assert!(db.add_passkey(&row("c", "ann", 4)).await.expect("add"));
+    assert!(db.delete_user("ann").await.expect("delete"));
+    assert_eq!(db.passkeys("ann").await.expect("list").len(), 0);
     db.close().await;
 }

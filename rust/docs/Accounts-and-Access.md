@@ -15,7 +15,7 @@ Every person gets their own account under **Settings → System → Access**:
 
 Pick the role when you add an account. The settings the API returns to a `user` or `read-only` account have every password and key masked.
 
-Deleting an account or changing its password immediately ends all of its sessions. So does turning two-factor sign-in on or off, or resetting it.
+Deleting an account or changing its password immediately ends all of its sessions. So does turning two-factor sign-in on or off, removing a passkey, or resetting an account.
 
 ## Two-factor sign-in (authenticator app)
 
@@ -38,11 +38,27 @@ Turning it on signs the account out of its other sessions; the one you are using
 
 **Turn it off** in the same place. It asks for the password and a code (or a recovery code), then ends the account's other sessions.
 
-**Lost the app and the recovery codes?** An admin resets the account under **Settings → System → Access → Users** (the shield button next to the **2FA** badge), or with `DELETE /api/v1/auth/users/{username}/totp`. The account's sessions end and it signs in with its password alone until it turns two-factor on again. If the admin is the one locked out, the same call works with the admin API key, or from the local network when the [local-network sign-in bypass](#single-sign-on-optional) is on, because those never go through the login form.
+**Lost the app and the recovery codes?** An admin resets the account under **Settings → System → Access → Users** (the shield button next to the **2FA** or passkey badge), or with `DELETE /api/v1/auth/users/{username}/totp`. That removes the authenticator app **and every passkey**. The account's sessions end and it signs in with its password alone until it sets one up again. If the admin is the one locked out, the same call works with the admin API key, or from the local network when the [local-network sign-in bypass](#single-sign-on-optional) is on, because those never go through the login form.
 
-Not affected: API keys (the admin API key, the SAB key, WebDAV credentials), SSO sign-in and the local-network bypass. They skip the form, so they skip the second step.
+**Passkeys** are the other way to protect a local account, see [below](#passkeys). Not affected: API keys (the admin API key, the SAB key, WebDAV credentials), SSO sign-in and the local-network bypass. They skip the form, so they skip the second step.
 
-The secret is stored readable in the database, like the other secrets neodysk has to use, so [treat backups as secrets](Updates-and-Backups). The recovery codes are stored only as hashes. Passkeys (WebAuthn) are not part of this; they are planned as a follow-up.
+The secret is stored readable in the database, like the other secrets neodysk has to use, so [treat backups as secrets](Updates-and-Backups). The recovery codes are stored only as hashes. 
+
+## Passkeys
+
+A passkey is a key pair your device keeps (fingerprint, face, device PIN, a security key or a password manager). neodysk stores only the public half, so a database or backup leak does not let anyone sign in. Any local account can have up to 10.
+
+**Add one** under **Settings → System → Access → Passkeys**: select **Add a passkey**, name it (for example the device), enter your **current password** and confirm in the browser's own prompt. The password is asked for so a stolen session cannot add a way back in.
+
+**Sign in** by typing the username and selecting **Use a passkey**. A passkey with user verification (PIN, fingerprint, face) is two factors in one, so it **replaces the password and the two-factor code**. The password keeps working next to it, and you need it to add or recover passkeys.
+
+Things to know:
+
+- **Passkeys are bound to a host name.** neodysk uses the host of the [public URL](Remote-Access) if one is set, otherwise the address you opened it with. If you later change the host name, existing passkeys stop working (the password still signs in); remove them and add them again. The settings page shows the host they are bound to.
+- **A host name and a secure address are required.** Browsers allow passkeys only over HTTPS, or on `localhost`, and never for a bare IP address such as `192.168.1.10`. Over plain HTTP on an IP address the settings page explains this and the add button stays off.
+- Removing a passkey ends the account's other sessions; the one you are using stays signed in. A wrong passkey counts toward the same sign-in lockout as a wrong password (per address and per account).
+- Lost every device? An admin resets the account (see above), which removes the passkeys and the authenticator app.
+- SSO sign-in, API keys and the local-network bypass are not affected.
 
 ## API keys (for apps, not people)
 

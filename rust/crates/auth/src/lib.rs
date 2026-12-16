@@ -11,6 +11,7 @@
 //! (#394).
 
 pub mod oidc;
+pub mod passkey;
 pub mod totp;
 
 use std::collections::{HashMap, VecDeque};
@@ -161,6 +162,8 @@ pub struct Auth {
     /// Failed second-factor codes per account, so a guesser who knows the password and
     /// switches address still runs into a lockout.
     codes: Mutex<CodeThrottle>,
+    /// Passkey challenges waiting for the browser's answer.
+    ceremonies: passkey::Ceremonies,
     pub sso: crate::oidc::Sso,
 }
 
@@ -204,6 +207,7 @@ impl Auth {
             hashing: Semaphore::new(1),
             throttle: Mutex::new(LoginThrottle::default()),
             codes: Mutex::new(CodeThrottle::default()),
+            ceremonies: passkey::Ceremonies::default(),
             sso: crate::oidc::Sso::new()?,
         };
         auth.provision_admin_from_env().await?;
@@ -706,12 +710,33 @@ pub fn router(auth: Arc<Auth>) -> Router {
         .route("/api/v1/auth/setup", post(setup))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/login/totp", post(login_totp))
+        .route(
+            "/api/v1/auth/login/passkey/start",
+            post(passkey::login_start),
+        )
+        .route(
+            "/api/v1/auth/login/passkey/finish",
+            post(passkey::login_finish),
+        )
         .route("/api/v1/auth/logout", post(logout))
         // Self-service for the signed-in local account of any role: they check the session
         // themselves, because the role gate would refuse a read-only account's POST.
         .route("/api/v1/auth/totp", get(totp_status).delete(totp_disable))
         .route("/api/v1/auth/totp/setup", post(totp_setup))
         .route("/api/v1/auth/totp/confirm", post(totp_confirm))
+        .route("/api/v1/auth/passkeys", get(passkey::list))
+        .route(
+            "/api/v1/auth/passkeys/register/start",
+            post(passkey::register_start),
+        )
+        .route(
+            "/api/v1/auth/passkeys/register/finish",
+            post(passkey::register_finish),
+        )
+        .route(
+            "/api/v1/auth/passkeys/{id}",
+            axum::routing::delete(passkey::remove),
+        )
         .route(crate::oidc::LOGIN, get(crate::oidc::login))
         .route(crate::oidc::CALLBACK, get(crate::oidc::callback))
         .with_state(auth)
@@ -733,6 +758,8 @@ pub enum Fail {
     WrongCode,
     /// The pending token is missing, forged or older than [`PENDING_SECS`].
     Expired,
+    /// A passkey answer the server did not accept.
+    Passkey,
 }
 
 impl From<infinidysk_db::Error> for Fail {
@@ -762,6 +789,11 @@ impl IntoResponse for Fail {
             ),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal error", None),
             Self::WrongCode => (StatusCode::UNAUTHORIZED, "wrong or used code", None),
+            Self::Passkey => (
+                StatusCode::UNAUTHORIZED,
+                "the passkey was not accepted",
+                None,
+            ),
             Self::Expired => (
                 StatusCode::UNAUTHORIZED,
                 "the sign-in expired; enter your password again",
@@ -1065,15 +1097,19 @@ pub struct UserInfo {
     role: Role,
     /// Two-factor sign-in (TOTP) is on for this account.
     totp: bool,
+    /// Passkeys registered for this account.
+    passkeys: i64,
 }
 
 #[utoipa::path(get, path = "/api/v1/auth/users", tag = "auth",
     responses((status = 200, body = Vec<UserInfo>)))]
 pub async fn list_users(State(auth): State<Arc<Auth>>) -> Result<Json<Vec<UserInfo>>, Fail> {
     let mut users = Vec::new();
+    let passkeys: HashMap<String, i64> = auth.db.passkey_counts().await?.into_iter().collect();
     if let Some(admin) = auth.admin.read().await.clone() {
         users.push(UserInfo {
             totp: admin.totp.is_some(),
+            passkeys: passkeys.get(&admin.username).copied().unwrap_or(0),
             username: admin.username,
             role: admin.role,
         });
@@ -1082,6 +1118,7 @@ pub async fn list_users(State(auth): State<Arc<Auth>>) -> Result<Json<Vec<UserIn
         username: u.username.clone(),
         role: u.role,
         totp: u.totp.is_some(),
+        passkeys: passkeys.get(&u.username).copied().unwrap_or(0),
     }));
     Ok(Json(users))
 }
@@ -1247,6 +1284,46 @@ impl CodeThrottle {
 }
 
 impl Auth {
+    /// The gate every sign-in step passes first: password sign-in must be on, and the
+    /// client address must not be locked out. The address, for counting what follows.
+    async fn login_gate(
+        &self,
+        headers: &HeaderMap,
+        extensions: &Extensions,
+    ) -> Result<IpAddr, Fail> {
+        let settings = self.settings().await;
+        if !settings.auth.password_login() {
+            return Err(Fail::Forbidden(
+                "password sign-in is turned off; sign in with SSO",
+            ));
+        }
+        let ip = client_ip(headers, extensions, &settings);
+        let retry = self
+            .throttle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .check(ip, Instant::now());
+        if let Some(retry) = retry {
+            tracing::warn!(%ip, retry_after = retry.as_secs(), "admin login throttled");
+            return Err(Fail::TooMany(retry));
+        }
+        Ok(ip)
+    }
+
+    fn login_failed(&self, ip: IpAddr) {
+        self.throttle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .failure(ip, Instant::now());
+    }
+
+    fn login_ok(&self, ip: IpAddr) {
+        self.throttle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .success(ip);
+    }
+
     /// The local account of a password session, for the two-factor self-service routes.
     async fn local_account(&self, headers: &HeaderMap) -> Result<Account, Fail> {
         let session = self.session(headers).await.ok_or(Fail::Unauthorized)?;
@@ -1579,14 +1656,14 @@ pub async fn totp_disable(
         .into_response())
 }
 
-/// Removes two-factor from any account, for someone who lost their device and their
-/// recovery codes. The account's sessions end. An admin who is locked out can call this
+/// Removes two-factor and every passkey from any account, for someone who lost their device
+/// and their recovery codes. The account's sessions end. An admin who is locked out can call this
 /// with the admin API key or from the local network.
 #[utoipa::path(delete, path = "/api/v1/auth/users/{username}/totp", tag = "auth",
     params(("username" = String, Path)),
     responses(
         (status = 204, description = "Two-factor removed; the account's sessions end"),
-        (status = 404, body = ApiError, description = "No such account, or it has no two-factor"),
+        (status = 404, body = ApiError, description = "No such account, or it has neither two-factor nor a passkey"),
     ))]
 pub async fn reset_user_totp(
     State(auth): State<Arc<Auth>>,
@@ -1596,11 +1673,15 @@ pub async fn reset_user_totp(
         .account(&username)
         .await
         .ok_or(Fail::NotFound("no such account"))?;
-    if !auth.db.totp_clear(&account.username).await? {
-        return Err(Fail::NotFound("that account has no two-factor sign-in"));
+    let had_totp = auth.db.totp_clear(&account.username).await?;
+    let passkeys = auth.db.clear_passkeys(&account.username).await?;
+    if !had_totp && passkeys == 0 {
+        return Err(Fail::NotFound(
+            "that account has no authenticator app or passkey",
+        ));
     }
     auth.reload_totp().await?;
-    tracing::info!(user = %account.username, "two-factor sign-in reset by an admin; its sessions end");
+    tracing::info!(user = %account.username, passkeys, "two-factor sign-in and passkeys reset by an admin; its sessions end");
     Ok(StatusCode::NO_CONTENT)
 }
 

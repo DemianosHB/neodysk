@@ -13,9 +13,14 @@ use infinidysk::auth::{Auth, router};
 use infinidysk::config::ConfigStore;
 use infinidysk_core::ItemId;
 use infinidysk_db::Db;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tower::ServiceExt;
+use webauthn_authenticator_rs::WebauthnAuthenticator;
+use webauthn_authenticator_rs::prelude::{
+    CreationChallengeResponse, RequestChallengeResponse, Url,
+};
+use webauthn_authenticator_rs::softpasskey::SoftPasskey;
 
 struct Reply {
     code: StatusCode,
@@ -911,4 +916,348 @@ async fn a_read_only_account_can_turn_two_factor_on() {
     // No session, no enrollment.
     let r = send(&app, "POST", "/api/v1/auth/totp/setup", None, "").await;
     assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+}
+
+// ---- passkeys ----
+
+const ORIGIN: &str = "https://neodysk.example";
+
+async fn call(app: &Router, method: &str, uri: &str, cookie: Option<&str>, body: &Value) -> Reply {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, ORIGIN);
+    if let Some(cookie) = cookie {
+        req = req.header(header::COOKIE, cookie);
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let code = res.status();
+    let set_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .map(|v| v.to_str().unwrap().to_owned());
+    let cookie = set_cookie
+        .as_deref()
+        .map(|v| v.split(';').next().unwrap().to_owned());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    Reply {
+        code,
+        cookie,
+        set_cookie,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    }
+}
+
+/// Signs `admin` up and adds a passkey on `key`; returns the session that did it.
+async fn add_passkey(app: &Router, key: &mut SoftPasskey, label: &str) -> (String, Value) {
+    let setup = json!({"username": "admin", "password": "password1"});
+    let r = call(app, "POST", "/api/v1/auth/setup", None, &setup).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let session = r.cookie.unwrap();
+    let info = register(app, &session, key, label).await;
+    (session, info)
+}
+
+async fn register(app: &Router, session: &str, key: &mut SoftPasskey, label: &str) -> Value {
+    let start = json!({"label": label, "password": "password1"});
+    let r = call(
+        app,
+        "POST",
+        "/api/v1/auth/passkeys/register/start",
+        Some(session),
+        &start,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.body);
+    let options: CreationChallengeResponse =
+        serde_json::from_value(r.body["options"].clone()).unwrap();
+    let credential = key
+        .do_registration(Url::parse(ORIGIN).unwrap(), options)
+        .unwrap();
+    let finish = json!({"ceremony": r.body["ceremony"], "credential": credential});
+    let r = call(
+        app,
+        "POST",
+        "/api/v1/auth/passkeys/register/finish",
+        Some(session),
+        &finish,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.body);
+    r.body
+}
+
+async fn sign_in(app: &Router, key: &mut SoftPasskey) -> Reply {
+    let (reply, _) = sign_in_with(app, key).await;
+    reply
+}
+
+/// Returns the finish reply and the finish body, so a test can replay it.
+async fn sign_in_with(app: &Router, key: &mut SoftPasskey) -> (Reply, Value) {
+    let start = json!({"username": "admin"});
+    let r = call(
+        app,
+        "POST",
+        "/api/v1/auth/login/passkey/start",
+        None,
+        &start,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.body);
+    let options: RequestChallengeResponse =
+        serde_json::from_value(r.body["options"].clone()).unwrap();
+    let credential = key
+        .do_authentication(Url::parse(ORIGIN).unwrap(), options)
+        .unwrap();
+    let finish = json!({"ceremony": r.body["ceremony"], "credential": credential});
+    let reply = call(
+        app,
+        "POST",
+        "/api/v1/auth/login/passkey/finish",
+        None,
+        &finish,
+    )
+    .await;
+    (reply, finish)
+}
+
+#[tokio::test]
+async fn a_passkey_signs_in_without_password_or_code_and_works_with_a_counter() {
+    let app = two_step_app().await;
+    let mut key = SoftPasskey::new(true);
+    let (session, info) = add_passkey(&app, &mut key, "Laptop").await;
+    assert_eq!(info["label"], "Laptop");
+
+    let r = call(
+        &app,
+        "GET",
+        "/api/v1/auth/passkeys",
+        Some(&session),
+        &json!(null),
+    )
+    .await;
+    assert_eq!(r.body["rp_id"], "neodysk.example");
+    assert_eq!(r.body["passkeys"].as_array().unwrap().len(), 1);
+
+    // Twice in a row: the signature counter advances and is stored.
+    for _ in 0..2 {
+        let r = sign_in(&app, &mut key).await;
+        assert_eq!(r.code, StatusCode::NO_CONTENT);
+        let cookie = r.cookie.unwrap();
+        let me = call(&app, "GET", "/api/v1/auth", Some(&cookie), &json!(null)).await;
+        assert_eq!(me.body["user"], "admin");
+    }
+    let r = call(
+        &app,
+        "GET",
+        "/api/v1/auth/passkeys",
+        Some(&session),
+        &json!(null),
+    )
+    .await;
+    assert!(r.body["passkeys"][0]["last_used_at"].is_i64());
+}
+
+#[tokio::test]
+async fn a_passkey_ceremony_works_once_and_a_foreign_key_is_refused() {
+    let app = two_step_app().await;
+    let mut key = SoftPasskey::new(true);
+    add_passkey(&app, &mut key, "Laptop").await;
+
+    // The finished answer cannot be replayed.
+    let (first, finish) = sign_in_with(&app, &mut key).await;
+    assert_eq!(first.code, StatusCode::NO_CONTENT);
+    let replay = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login/passkey/finish",
+        None,
+        &finish,
+    )
+    .await;
+    assert_eq!(replay.code, StatusCode::UNAUTHORIZED);
+
+    // Another authenticator that was never registered does not get in.
+    let mut stranger = SoftPasskey::new(true);
+    let start = json!({"username": "admin"});
+    let r = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login/passkey/start",
+        None,
+        &start,
+    )
+    .await;
+    let options: RequestChallengeResponse =
+        serde_json::from_value(r.body["options"].clone()).unwrap();
+    // The stranger holds no key for the allowed credential id.
+    assert!(
+        stranger
+            .do_authentication(Url::parse(ORIGIN).unwrap(), options)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn unknown_accounts_and_accounts_without_passkeys_answer_like_a_wrong_password() {
+    let app = two_step_app().await;
+    let setup = json!({"username": "admin", "password": "password1"});
+    call(&app, "POST", "/api/v1/auth/setup", None, &setup).await;
+    for name in ["admin", "nobody"] {
+        let r = call(
+            &app,
+            "POST",
+            "/api/v1/auth/login/passkey/start",
+            None,
+            &json!({"username": name}),
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::UNAUTHORIZED, "{name}");
+        assert_eq!(r.body["error"], "wrong username or password", "{name}");
+    }
+}
+
+#[tokio::test]
+async fn adding_a_passkey_needs_the_password() {
+    let app = two_step_app().await;
+    let setup = json!({"username": "admin", "password": "password1"});
+    let session = call(&app, "POST", "/api/v1/auth/setup", None, &setup)
+        .await
+        .cookie
+        .unwrap();
+    let start = json!({"label": "Laptop", "password": "wrong password"});
+    let r = call(
+        &app,
+        "POST",
+        "/api/v1/auth/passkeys/register/start",
+        Some(&session),
+        &start,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+    let r = call(
+        &app,
+        "GET",
+        "/api/v1/auth/passkeys",
+        Some(&session),
+        &json!(null),
+    )
+    .await;
+    assert_eq!(r.body["passkeys"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn removing_a_passkey_ends_the_sessions_and_an_admin_reset_clears_them() {
+    let app = two_step_app().await;
+    let mut key = SoftPasskey::new(true);
+    let (session, info) = add_passkey(&app, &mut key, "Laptop").await;
+    let other = sign_in(&app, &mut key).await.cookie.unwrap();
+
+    let id = info["id"].as_str().unwrap();
+    let r = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/auth/passkeys/{id}"),
+        Some(&session),
+        &json!(null),
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let fresh = r.cookie.unwrap();
+    // Every other session ended; the caller keeps one.
+    let me = call(&app, "GET", "/api/v1/auth", Some(&other), &json!(null)).await;
+    assert!(me.body["user"].is_null());
+    let me = call(&app, "GET", "/api/v1/auth", Some(&fresh), &json!(null)).await;
+    assert_eq!(me.body["user"], "admin");
+    // The credential is gone, so signing in with it starts nothing.
+    let start = json!({"username": "admin"});
+    let r = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login/passkey/start",
+        None,
+        &start,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+
+    // A passkey added again is cleared by the admin reset, which also ends sessions.
+    let session = fresh;
+    register(&app, &session, &mut key, "Second").await;
+    let reset = call(
+        &app,
+        "DELETE",
+        "/api/v1/auth/users/admin/totp",
+        Some(session.as_str()),
+        &json!(null),
+    )
+    .await;
+    assert_eq!(reset.code, StatusCode::NO_CONTENT, "{}", reset.body);
+    let start = json!({"username": "admin"});
+    let r = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login/passkey/start",
+        None,
+        &start,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+    let me = call(&app, "GET", "/api/v1/auth", Some(&session), &json!(null)).await;
+    assert!(me.body["user"].is_null(), "the reset ends the sessions");
+}
+
+#[tokio::test]
+async fn open_registrations_cannot_push_an_account_past_ten_passkeys() {
+    let app = two_step_app().await;
+    let mut first = SoftPasskey::new(true);
+    let (session, _) = add_passkey(&app, &mut first, "key 1").await;
+    for n in 2..=9 {
+        register(
+            &app,
+            &session,
+            &mut SoftPasskey::new(true),
+            &format!("key {n}"),
+        )
+        .await;
+    }
+    // Two ceremonies are started while nine exist; only the first to finish fits.
+    let mut ceremonies = Vec::new();
+    for n in [10, 11] {
+        let start = json!({"label": format!("key {n}"), "password": "password1"});
+        let r = call(
+            &app,
+            "POST",
+            "/api/v1/auth/passkeys/register/start",
+            Some(&session),
+            &start,
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::OK, "{}", r.body);
+        let options: CreationChallengeResponse =
+            serde_json::from_value(r.body["options"].clone()).unwrap();
+        let credential = SoftPasskey::new(true)
+            .do_registration(Url::parse(ORIGIN).unwrap(), options)
+            .unwrap();
+        ceremonies.push(json!({"ceremony": r.body["ceremony"], "credential": credential}));
+    }
+    let uri = "/api/v1/auth/passkeys/register/finish";
+    let ok = call(&app, "POST", uri, Some(&session), &ceremonies[0]).await;
+    assert_eq!(ok.code, StatusCode::OK, "{}", ok.body);
+    let over = call(&app, "POST", uri, Some(&session), &ceremonies[1]).await;
+    assert_eq!(over.code, StatusCode::BAD_REQUEST);
+    let r = call(
+        &app,
+        "GET",
+        "/api/v1/auth/passkeys",
+        Some(&session),
+        &json!(null),
+    )
+    .await;
+    assert_eq!(r.body["passkeys"].as_array().unwrap().len(), 10);
 }

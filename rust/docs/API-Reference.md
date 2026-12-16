@@ -33,7 +33,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | Group | Routes |
 |---|---|
 | Status & system | `/status`, `/overview`, `/restart`, `/support-pack`, `/release-notes`, `/openapi.json`, `/events`, `/live`, `/catalog` |
-| Auth & users | `/auth`, `/auth/login`, `/auth/login/totp`, `/auth/logout`, `/auth/password`, `/auth/setup`, `/auth/totp`, `/auth/totp/setup`, `/auth/totp/confirm`, `/auth/users`, `/auth/users/{username}`, `/auth/users/{username}/totp` |
+| Auth & users | `/auth`, `/auth/login`, `/auth/login/passkey/start`, `/auth/login/passkey/finish`, `/auth/login/totp`, `/auth/logout`, `/auth/passkeys`, `/auth/passkeys/register/start`, `/auth/passkeys/register/finish`, `/auth/passkeys/{id}`, `/auth/password`, `/auth/setup`, `/auth/totp`, `/auth/totp/setup`, `/auth/totp/confirm`, `/auth/users`, `/auth/users/{username}`, `/auth/users/{username}/totp` |
 | Settings | `/settings` (GET/PATCH), `/settings/recommendations` (GET, optional `?severity=warning` or `info`), `/settings/recommendations/ignore`, `/settings/recommendations/unignore`, `/settings/keys/{name}` |
 | Files & pinning | `/files`, `/files/{id}`, `/files/{id}/pin` (POST/DELETE), `/files/{id}/analyze`, `/files/{id}/check`, `/files/{id}/verify`, `/files/{id}/repair`, `/files/{id}/par2`, `/files/{id}/removal`, `/files/{id}/reads`, `/files/{id}/nzb` |
 | Queue & history | `/queue`, `/queue/{id}`, `/queue/from-url`, `/queue/paused`, `/queue/forward-deletes`, `/queue/{id}/paused`, `/queue/{id}/nzb`, `/history`, `/history/plays`, `/history/{id}`, `/history/{id}/retry`, `/history/{id}/nzb` |

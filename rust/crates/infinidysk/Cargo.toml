@@ -77,6 +77,7 @@ infinidysk-testkit.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util"] }
 tower.workspace = true
+webauthn-authenticator-rs.workspace = true
 
 [lints]
 workspace = true
