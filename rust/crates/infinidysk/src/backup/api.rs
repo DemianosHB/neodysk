@@ -629,3 +629,22 @@ pub async fn put_upload(
         .map_err(|e| io_fail(&e))?;
     Ok((StatusCode::CREATED, Json(BackupView::of(&entry))))
 }
+
+/// How a remote test went.
+#[derive(Serialize, ToSchema)]
+pub struct RemoteTest {
+    ok: bool,
+    /// Why the test failed; names no address or credential.
+    error: Option<String>,
+}
+
+/// Uploads and removes a small probe file with the saved off-site settings.
+#[utoipa::path(post, path = "/api/v1/backups/remote/test", tag = "backups",
+    responses((status = 200, body = RemoteTest)))]
+pub async fn post_remote_test(State(admin): State<Arc<Admin>>) -> Json<RemoteTest> {
+    let result = admin.backups.test_remote().await;
+    Json(RemoteTest {
+        ok: result.is_ok(),
+        error: result.err(),
+    })
+}

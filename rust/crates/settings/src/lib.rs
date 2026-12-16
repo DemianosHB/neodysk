@@ -46,6 +46,9 @@ pub enum EventKind {
     /// A recommendation warning that was not open before (see the recommendations page).
     #[serde(rename = "recommendation.warning")]
     RecommendationWarning,
+    /// The off-site copy of a backup could not be uploaded or rotated.
+    #[serde(rename = "backup.remote.failed")]
+    BackupRemoteFailed,
 }
 
 impl EventKind {
@@ -57,7 +60,7 @@ impl EventKind {
         !matches!(self, Self::QueueImportCompleted)
     }
 
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -72,6 +75,7 @@ impl EventKind {
         Self::Takedown,
         Self::WriteRejected,
         Self::RecommendationWarning,
+        Self::BackupRemoteFailed,
     ];
 
     #[must_use]
@@ -91,6 +95,7 @@ impl EventKind {
             Self::Takedown => "takedown",
             Self::WriteRejected => "write.rejected",
             Self::RecommendationWarning => "recommendation.warning",
+            Self::BackupRemoteFailed => "backup.remote.failed",
         }
     }
 
@@ -104,6 +109,7 @@ impl EventKind {
             | Self::WatchtowerGrabFailed
             | Self::QueueImportFailed
             | Self::ProviderUnreachable
+            | Self::BackupRemoteFailed
             | Self::Takedown => "ERROR",
             Self::HealthRepaired
             | Self::Par2RepairSucceeded
@@ -134,6 +140,7 @@ impl EventKind {
             Self::Takedown => "Takedown detected",
             Self::WriteRejected => "Write rejected (read-only)",
             Self::RecommendationWarning => "New recommendation warning",
+            Self::BackupRemoteFailed => "Off-site backup copy failed",
         }
     }
 }

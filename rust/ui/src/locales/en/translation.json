@@ -290,6 +290,34 @@
       "save": "Save note",
       "title": "Edit note"
     },
+    "remote": {
+      "dav_password": "Password",
+      "dav_url": "Folder URL",
+      "dav_url_hint": "The folder has to exist, for example https://nas.example/backups.",
+      "dav_username": "User name",
+      "kind": "Copy backups to",
+      "kind_hint": "Every new backup is uploaded after it is saved here, and the oldest copies beyond “Copies to keep” are removed there. SQLite only.",
+      "kind_off": "Nowhere (keep local only)",
+      "kind_s3": "S3-compatible bucket",
+      "kind_webdav": "WebDAV folder",
+      "last_failed": "The last copy failed: {{reason}}",
+      "last_none": "No copy has been uploaded since startup.",
+      "last_ok": "Last copy uploaded {{time}}.",
+      "no_passphrase": "No passphrase is set, so the copy leaves this machine as a readable file with your provider logins and API keys. Set an encryption passphrase above.",
+      "s3_access_key": "Access key ID",
+      "s3_bucket": "Bucket",
+      "s3_endpoint": "Endpoint",
+      "s3_endpoint_hint": "Base URL of the service, for example https://s3.eu-central-1.amazonaws.com.",
+      "s3_prefix": "Folder in the bucket",
+      "s3_prefix_hint": "Leave empty to use the bucket root.",
+      "s3_region": "Region",
+      "s3_region_hint": "Signing region. Leave empty for us-east-1, which most compatible services accept.",
+      "s3_secret_key": "Secret access key",
+      "test": "Test connection",
+      "test_hint": "Uses the saved settings. Uploads and removes a small file.",
+      "test_ok": "The remote server accepted the test file.",
+      "title": "Off-site copy"
+    },
     "restore": {
       "confirm": "Restore",
       "message": "Restore {{name}} from {{date}}? neodysk restarts into this backup. Settings, logins, downloads and history go back to how they were then; anything added since is gone, and imports queued then start again. You sign in with the password you had then. The current database is kept as an undo copy and replaces any earlier undo copy. Afterwards, run Remove dead links to clean up library links to downloads added since the backup.",
@@ -1566,6 +1594,7 @@
       "url_required": "Enter the endpoint URL"
     },
     "event": {
+      "backup_remote_failed": "Off-site backup copy failed",
       "health_failed": "Health check failed",
       "health_repaired": "File repaired",
       "import_completed": "Import completed (every import)",
@@ -2576,6 +2605,9 @@
         "auth_mode": {
           "local": "Sign-in is skipped for addresses that include the Docker bridge network, so a compromised container there controls this server. Require sign-in, or limit the local networks to your own network.",
           "open": "Sign-in is off, so anyone who reaches this server controls it. Require sign-in."
+        },
+        "backup_remote": {
+          "unencrypted": "Backups are copied off-site, but no backup passphrase is set. A backup holds provider logins and API keys, so a readable copy leaves this machine. Set a passphrase under Settings → System → Maintenance → Backups."
         },
         "local_login": {
           "off": "Password sign-in is turned off, but no SSO is set up, so it stays on anyway. Turn it on, or set up SSO first."

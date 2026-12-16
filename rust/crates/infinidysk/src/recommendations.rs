@@ -409,6 +409,19 @@ fn first_run(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>
 /// Keys, logins and sign-in. An empty key is a warning because anything that can reach the
 /// port can use the API it guards.
 fn security(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>) {
+    let backup = &settings.maintenance.backup;
+    if backup.remote.kind != crate::config::RemoteKind::Off && backup.passphrase.0.is_empty() {
+        // A backup holds provider logins and API keys. Off-site copies leave this machine, so
+        // they must not be readable there.
+        out.push(
+            Recommendation::new(
+                "security.backup_remote.unencrypted",
+                Severity::Warning,
+                Area::Security,
+            )
+            .section("maintenance"),
+        );
+    }
     let empty_secret = |id, area_section, secret_empty: bool| {
         secret_empty.then(|| {
             Recommendation::new(id, Severity::Warning, Area::Security).section(area_section)
@@ -1398,6 +1411,19 @@ mod tests {
         // Already required: the tip is gone.
         s.addon.require_access_tokens = true;
         assert!(!analyze(&s, &some).iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn an_off_site_backup_without_a_passphrase_is_flagged() {
+        let id = "security.backup_remote.unencrypted";
+        let mut s = complete();
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.maintenance.backup.remote.kind = crate::config::RemoteKind::S3;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, id);
+        assert_eq!((rec.severity, rec.satisfied), (Severity::Warning, false));
+        s.maintenance.backup.passphrase = crate::config::Secret("long enough".to_owned());
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
     }
 
     #[test]

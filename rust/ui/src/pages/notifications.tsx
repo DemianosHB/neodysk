@@ -65,6 +65,7 @@ const eventLabels: Record<NotificationEventKind, MessageKey> = {
   takedown: "notifications.event.takedown",
   "write.rejected": "notifications.event.write_rejected",
   "recommendation.warning": "notifications.event.recommendation_warning",
+  "backup.remote.failed": "notifications.event.backup_remote_failed",
 };
 
 function emptyWebhook(): NotificationWebhook {

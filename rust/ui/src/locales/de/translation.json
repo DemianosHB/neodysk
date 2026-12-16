@@ -249,6 +249,34 @@
       "save": "Notiz speichern",
       "title": "Notiz bearbeiten"
     },
+    "remote": {
+      "title": "Externe Kopie",
+      "kind": "Backups kopieren nach",
+      "kind_hint": "Jedes neue Backup wird nach dem Speichern hierher hochgeladen, und die ältesten Kopien über „Aufzubewahrende Kopien“ hinaus werden dort entfernt. Nur SQLite.",
+      "kind_off": "Nirgendwohin (nur lokal)",
+      "kind_s3": "S3-kompatibler Bucket",
+      "kind_webdav": "WebDAV-Ordner",
+      "s3_endpoint": "Endpunkt",
+      "s3_endpoint_hint": "Basis-URL des Dienstes, zum Beispiel https://s3.eu-central-1.amazonaws.com.",
+      "s3_region": "Region",
+      "s3_region_hint": "Signatur-Region. Leer lassen für us-east-1, das die meisten kompatiblen Dienste akzeptieren.",
+      "s3_bucket": "Bucket",
+      "s3_prefix": "Ordner im Bucket",
+      "s3_prefix_hint": "Leer lassen, um das Wurzelverzeichnis des Buckets zu nutzen.",
+      "s3_access_key": "Zugriffsschlüssel-ID",
+      "s3_secret_key": "Geheimer Zugriffsschlüssel",
+      "dav_url": "Ordner-URL",
+      "dav_url_hint": "Der Ordner muss existieren, zum Beispiel https://nas.example/backups.",
+      "dav_username": "Benutzername",
+      "dav_password": "Passwort",
+      "no_passphrase": "Es ist keine Passphrase gesetzt, daher verlässt die Kopie diesen Rechner als lesbare Datei mit deinen Provider-Zugängen und API-Schlüsseln. Lege oben eine Verschlüsselungs-Passphrase fest.",
+      "test": "Verbindung testen",
+      "test_hint": "Nutzt die gespeicherten Einstellungen. Lädt eine kleine Datei hoch und entfernt sie wieder.",
+      "test_ok": "Der Remote-Server hat die Testdatei akzeptiert.",
+      "last_ok": "Letzte Kopie hochgeladen {{time}}.",
+      "last_failed": "Die letzte Kopie ist fehlgeschlagen: {{reason}}",
+      "last_none": "Seit dem Start wurde keine Kopie hochgeladen."
+    },
     "restore": {
       "confirm": "Wiederherstellen",
       "message": "{{name}} vom {{date}} wiederherstellen? neodysk startet mit diesem Backup neu. Einstellungen, Anmeldedaten, Downloads und Verlauf kehren zum damaligen Stand zurück; alles seitdem Hinzugefügte ist weg, und damals eingereihte Importe starten erneut. Du meldest dich mit dem damaligen Passwort an. Die aktuelle Datenbank bleibt als Rückgängig-Kopie erhalten und ersetzt eine frühere Rückgängig-Kopie. Führe danach „Tote Links entfernen“ aus, um Bibliothekslinks zu Downloads zu bereinigen, die seit dem Backup hinzugekommen sind.",
@@ -1487,6 +1515,7 @@
       "par2_succeeded": "PAR2-Reparatur erfolgreich",
       "provider_unreachable": "Anbieter nicht erreichbar",
       "queue_forwarded": "An SABnzbd weitergeleitet",
+      "backup_remote_failed": "Externe Backup-Kopie fehlgeschlagen",
       "recommendation_warning": "Neue Warnung in den Empfehlungen",
       "takedown": "Takedown erkannt",
       "watchtower_found": "Watchtower hat ein Release gefunden",
@@ -2578,6 +2607,9 @@
         },
         "admin_totp": {
           "off": "Das Admin-Konto hat weder eine Authenticator-App noch einen Passkey, und neodysk ist für den Zugriff über HTTPS oder eine öffentliche URL eingerichtet. Lege einen Passkey an oder schalte die Zwei-Faktor-Anmeldung unter Einstellungen → Zugang ein."
+        },
+        "backup_remote": {
+          "unencrypted": "Backups werden extern kopiert, aber es ist keine Backup-Passphrase gesetzt. Ein Backup enthält Provider-Zugänge und API-Schlüssel, daher verlässt eine lesbare Kopie diesen Rechner. Lege eine Passphrase unter Einstellungen → System → Wartung → Backups fest."
         }
       },
       "setup": {

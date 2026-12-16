@@ -47,6 +47,20 @@ Your library, history and settings carry over automatically — the config direc
 
 See [What's new](Whats-New) for the plain-language highlights of each release.
 
+## Off-site copy
+
+Under **Settings → System → Maintenance → Backups → Off-site copy** (`maintenance.backup.remote`) you can pick one remote target. After every successful local backup, neodysk uploads the same file there and removes the oldest copies beyond **Copies to keep** (`maintenance.backup.keep`). Only files named like neodysk's own backups (`infinidysk-…-scheduled` or `…-manual`) are removed; other files in the bucket or folder stay.
+
+- **`s3`**: any S3-compatible service (AWS S3, MinIO, Backblaze B2, …). Set `endpoint`, `bucket`, `access_key` and `secret_key`; `region` defaults to `us-east-1` and `prefix` is an optional folder in the bucket. Requests use path-style addresses and `SigV4` signatures.
+- **`webdav`**: a WebDAV folder (a NAS share or a hosted service). Set `url` (the folder has to exist), and `username` and `password` when it needs them.
+
+Uploads go through the normal outbound HTTP client, so they follow the proxy setting. **Test connection** uploads and removes a small probe file with the saved settings.
+
+- **Encrypt first.** A backup holds provider logins and API keys. Set a passphrase above, or the copy leaves this machine as a readable file; the recommendations page warns about that (`security.backup_remote.unencrypted`).
+- **A failed upload never fails the backup.** The local backup stays. The panel shows the reason, `GET /api/v1/backups` returns it as `remote: { kind, last_ok_at, last_error }` (kept since startup), and a [`backup.remote.failed` notification](Notifications) is sent. Error messages name neither the address nor a credential.
+- **SQLite only.** A PostgreSQL backup is a dump plus a repairs folder, and the dump is not encrypted yet, so it is not uploaded.
+- To restore from an off-site copy, download the file, then use **Upload backup** in the same panel.
+
 ## Manual PostgreSQL backups
 
 With PostgreSQL, copying `/config` does not copy the database. When the built-in PostgreSQL backup is off (`maintenance.backup.postgres = off`, for example because your own image has no `pg_dump`), back up both halves yourself, and keep them together:

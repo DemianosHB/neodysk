@@ -3971,7 +3971,10 @@ mod backup_settings_tests {
             (RemoteKind::WebDav, "webdav"),
         ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), text);
-            assert_eq!(serde_json::from_value::<RemoteKind>(text.into()).unwrap(), kind);
+            assert_eq!(
+                serde_json::from_value::<RemoteKind>(text.into()).unwrap(),
+                kind
+            );
         }
     }
 
