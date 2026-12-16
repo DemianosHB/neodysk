@@ -75,6 +75,7 @@ fn jellyfin(port: u16) -> MediaServer {
         kind: MediaServerKind::Jellyfin,
         url: format!("http://127.0.0.1:{port}"),
         token: Secret("playback-test-token".to_owned()),
+        ..MediaServer::default()
     }
 }
 
