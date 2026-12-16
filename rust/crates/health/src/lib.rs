@@ -161,7 +161,21 @@ pub type Analyzer = Arc<dyn Fn(Item) -> BoxFuture<'static, Analysis> + Send + Sy
 /// stored metadata JSON.
 pub type Sidecar = Arc<dyn Fn(Item, String) -> BoxFuture<'static, ()> + Send + Sync>;
 
+/// Whether a verified client protects a category during health checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CategoryMatch {
+    Owned,
+    Other,
+    /// Discovery or a settings update is in progress, or discovery can retry.
+    Pending,
+    /// A permanent discovery failure spends the normal repair budget.
+    Failed(String),
+}
+
+type CategoryOwner = Box<dyn Fn(&Arr, &str) -> CategoryMatch + Send + Sync>;
+
 pub struct Health {
+    category_owner: CategoryOwner,
     db: Db,
     client: Arc<Client>,
     arr: watch::Receiver<Vec<Arr>>,
@@ -237,6 +251,7 @@ impl Health {
             client,
             arr,
             settings,
+            category_owner: Box::new(|_, _| CategoryMatch::Other),
             importing: Box::new(|| false),
             streaming: Arc::new(|| false),
             in_use: Box::new(|_| false),
@@ -258,6 +273,16 @@ impl Health {
     #[must_use]
     pub fn with_benchmark_gate(mut self, gate: BenchmarkGate) -> Self {
         self.benchmark = gate;
+        self
+    }
+
+    /// Checks whether a verified client uses the given category folder.
+    #[must_use]
+    pub fn with_category_owner(
+        mut self,
+        lookup: impl Fn(&Arr, &str) -> CategoryMatch + Send + Sync + 'static,
+    ) -> Self {
+        self.category_owner = Box::new(lookup);
         self
     }
 
@@ -1970,11 +1995,6 @@ impl Health {
                 a.name
             ))
         });
-        if instances.is_empty() {
-            return Ok(unrepairable.unwrap_or_else(|| {
-                Lookup::Unowned("no Arr instance is configured to replace it".to_owned())
-            }));
-        }
         let dir_name = job_dir.rsplit('/').next().unwrap_or_default();
         // Instances whose webhook told us they own it go first.
         instances.sort_by_key(|a| !recorded.contains(&a.id));
@@ -2024,6 +2044,14 @@ impl Health {
         if let Some(unrepairable) = unrepairable {
             return Ok(unrepairable);
         }
+        if let Some(result) = self.category_fallback(item) {
+            return Ok(result);
+        }
+        if self.arr.borrow().is_empty() {
+            return Ok(Lookup::Unowned(
+                "no Arr instance is configured to replace it".to_owned(),
+            ));
+        }
         if stamped.is_none() && recorded_jobs.is_empty() {
             // The owner backfill may still adopt it.
             let backfilled = self.db.config().await?;
@@ -2040,6 +2068,37 @@ impl Health {
         Ok(Lookup::Unowned(
             "no Arr instance imported this file".to_owned(),
         ))
+    }
+
+    /// Protect a download before its webhook or when the library is not mounted.
+    /// This fallback never records an import.
+    fn category_fallback(&self, item: &Item) -> Option<Lookup> {
+        let folder = item.path.strip_prefix("/content/")?.split_once('/')?.0;
+        let mut failure = None;
+        for arr in self.arr.borrow().iter().filter(|a| a.profile.link_only()) {
+            match (self.category_owner)(arr, folder) {
+                CategoryMatch::Owned => {
+                    return Some(Lookup::Unrepairable(format!(
+                        "{} uses this category but cannot be asked for a replacement",
+                        arr.name
+                    )));
+                }
+                CategoryMatch::Other => {}
+                CategoryMatch::Pending => {
+                    failure.get_or_insert_with(|| Lookup::Failed {
+                        message: format!("waiting to check {} category ownership", arr.name),
+                        transient: true,
+                    });
+                }
+                CategoryMatch::Failed(reason) => {
+                    failure = Some(Lookup::Failed {
+                        message: format!("{} discovery failed: {reason}", arr.name),
+                        transient: false,
+                    });
+                }
+            }
+        }
+        failure
     }
 
     /// Remembers the release so the queue refuses it if the Arr grabs it again.
