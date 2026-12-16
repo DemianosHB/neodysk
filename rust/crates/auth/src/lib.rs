@@ -551,7 +551,7 @@ fn matches_path(pattern: &str, path: &str) -> bool {
     loop {
         match (want.next(), got.next()) {
             (None, None) => return true,
-            (Some(w), Some(g)) if w == "*" => {
+            (Some("*"), Some(g)) => {
                 if g.is_empty() {
                     return false;
                 }
