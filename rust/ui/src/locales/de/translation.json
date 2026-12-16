@@ -280,6 +280,8 @@
     "restore": {
       "confirm": "Wiederherstellen",
       "message": "{{name}} vom {{date}} wiederherstellen? neodysk startet mit diesem Backup neu. Einstellungen, Anmeldedaten, Downloads und Verlauf kehren zum damaligen Stand zurück; alles seitdem Hinzugefügte ist weg, und damals eingereihte Importe starten erneut. Du meldest dich mit dem damaligen Passwort an. Die aktuelle Datenbank bleibt als Rückgängig-Kopie erhalten und ersetzt eine frühere Rückgängig-Kopie. Führe danach „Tote Links entfernen“ aus, um Bibliothekslinks zu Downloads zu bereinigen, die seit dem Backup hinzugekommen sind.",
+      "passphrase": "Backup-Passphrase",
+      "passphrase_hint": "Leer lassen, um die in den Einstellungen gespeicherte Passphrase zu nutzen. Nötig, wenn dieses Backup mit einer anderen verschlüsselt wurde.",
       "title": "Dieses Backup wiederherstellen?",
       "word": "wiederherstellen"
     },

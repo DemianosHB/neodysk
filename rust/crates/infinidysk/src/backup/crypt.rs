@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use age::scrypt;
 use age::secrecy::SecretString;
 
+use tokio_util::sync::CancellationToken;
+
 use super::files::{self, Part};
 
 /// What an encrypted backup's file name ends with.
@@ -30,6 +32,17 @@ pub(super) enum Error {
     Damaged(String),
     #[error("The decrypted copy could not be written: {0}")]
     Decrypt(io::Error),
+    #[error("Cancelled")]
+    Cancelled,
+}
+
+/// `Error` as an `io::Error` for the blocking-job plumbing: a cancel keeps its kind so the
+/// callers can tell it from a failure.
+pub(super) fn into_io(error: Error) -> io::Error {
+    match error {
+        Error::Cancelled => io::ErrorKind::Interrupted.into(),
+        other => io::Error::other(other),
+    }
 }
 
 /// Whether the first bytes are an age header.
@@ -45,6 +58,7 @@ pub(super) fn encrypt(
     dst: &Path,
     passphrase: &str,
     work_factor: Option<u8>,
+    cancel: &CancellationToken,
 ) -> Result<u64, Error> {
     if passphrase.is_empty() {
         return Err(Error::NeedPassphrase);
@@ -62,7 +76,17 @@ pub(super) fn encrypt(
         .map_err(|e| Error::Encrypt(io::Error::other(e)))?;
     {
         let mut reader = BufReader::new(source);
-        io::copy(&mut reader, &mut writer).map_err(Error::Encrypt)?;
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let n = reader.read(&mut buf).map_err(Error::Encrypt)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n]).map_err(Error::Encrypt)?;
+        }
     }
     let file = writer
         .finish()
@@ -78,7 +102,12 @@ pub(super) fn encrypt(
 }
 
 /// Decrypts `src` into a new `0600` file at `dst`, which is removed if anything fails.
-pub(super) fn decrypt(src: &Path, dst: &Path, passphrase: &str) -> Result<u64, Error> {
+pub(super) fn decrypt(
+    src: &Path,
+    dst: &Path,
+    passphrase: &str,
+    cancel: &CancellationToken,
+) -> Result<u64, Error> {
     if passphrase.is_empty() {
         return Err(Error::NeedPassphrase);
     }
@@ -100,7 +129,7 @@ pub(super) fn decrypt(src: &Path, dst: &Path, passphrase: &str) -> Result<u64, E
     let (part, file) = Part::create(dst.to_owned()).map_err(Error::Decrypt)?;
     let mut writer = BufWriter::new(file);
     // Reading the age stream fails on damaged data; a failed write is the disk's fault.
-    let written = copy_decrypted(&mut reader, &mut writer)?;
+    let written = copy_decrypted(&mut reader, &mut writer, cancel)?;
     let file = writer
         .into_inner()
         .map_err(|e| Error::Decrypt(e.into_error()))?;
@@ -123,17 +152,18 @@ fn secret(passphrase: &str) -> SecretString {
     SecretString::from(passphrase.to_owned())
 }
 
-/// The scratch path a decrypted copy is written to: beside the backup, so the bytes never
-/// cross a filesystem boundary, and with a name the listing ignores.
-pub(super) fn plain_path(path: &Path) -> PathBuf {
-    files::with(path, ".plain.part")
-}
-
 /// Copies the decrypted stream; a read error means damaged data, a write error is a disk error.
-fn copy_decrypted(reader: &mut impl Read, writer: &mut impl Write) -> Result<u64, Error> {
+fn copy_decrypted(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    cancel: &CancellationToken,
+) -> Result<u64, Error> {
     let mut buf = vec![0u8; 64 * 1024];
     let mut total = 0u64;
     loop {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let n = match reader.read(&mut buf) {
             Ok(0) => return Ok(total),
             Ok(n) => n,
@@ -164,7 +194,14 @@ mod tests {
         let plain = b"SQLite format 3\0with provider logins inside".to_vec();
         let src = fixture(&dir, &plain);
         let encrypted = dir.join("infinidysk-test.sqlite.age");
-        encrypt(&src, &encrypted, "correct horse", FAST).expect("encrypt");
+        encrypt(
+            &src,
+            &encrypted,
+            "correct horse",
+            FAST,
+            &CancellationToken::new(),
+        )
+        .expect("encrypt");
 
         let mut head = [0u8; 21];
         File::open(&encrypted)
@@ -180,7 +217,7 @@ mod tests {
         );
 
         let out = dir.join("out.sqlite");
-        decrypt(&encrypted, &out, "correct horse").expect("decrypt");
+        decrypt(&encrypted, &out, "correct horse", &CancellationToken::new()).expect("decrypt");
         assert_eq!(std::fs::read(&out).expect("read"), plain);
     }
 
@@ -189,10 +226,18 @@ mod tests {
         let dir = tempfile();
         let src = fixture(&dir, b"payload");
         let encrypted = dir.join("infinidysk-test.sqlite.age");
-        encrypt(&src, &encrypted, "correct horse", FAST).expect("encrypt");
+        encrypt(
+            &src,
+            &encrypted,
+            "correct horse",
+            FAST,
+            &CancellationToken::new(),
+        )
+        .expect("encrypt");
 
         let out = dir.join("out.sqlite");
-        let refused = decrypt(&encrypted, &out, "wrong horse").expect_err("refused");
+        let refused = decrypt(&encrypted, &out, "wrong horse", &CancellationToken::new())
+            .expect_err("refused");
         assert_eq!(refused.to_string(), Error::WrongPassphrase.to_string());
         assert!(!out.exists(), "nothing is written for a wrong passphrase");
     }
@@ -203,14 +248,14 @@ mod tests {
         let src = fixture(&dir, b"payload");
         let encrypted = dir.join("infinidysk-test.sqlite.age");
         assert_eq!(
-            encrypt(&src, &encrypted, "", FAST)
+            encrypt(&src, &encrypted, "", FAST, &CancellationToken::new())
                 .expect_err("refused")
                 .to_string(),
             Error::NeedPassphrase.to_string()
         );
         assert!(!encrypted.exists());
         assert_eq!(
-            decrypt(&src, &dir.join("out"), "")
+            decrypt(&src, &dir.join("out"), "", &CancellationToken::new())
                 .expect_err("refused")
                 .to_string(),
             Error::NeedPassphrase.to_string()
@@ -222,7 +267,13 @@ mod tests {
         let dir = tempfile();
         let broken = dir.join("broken.sqlite.age");
         std::fs::write(&broken, b"not an age file at all").expect("write");
-        let refused = decrypt(&broken, &dir.join("out"), "correct horse").expect_err("refused");
+        let refused = decrypt(
+            &broken,
+            &dir.join("out"),
+            "correct horse",
+            &CancellationToken::new(),
+        )
+        .expect_err("refused");
         assert!(
             refused
                 .to_string()
@@ -235,5 +286,35 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("infinidysk-crypt-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    #[test]
+    fn a_cancelled_encrypt_or_decrypt_stops_and_leaves_no_file() {
+        let dir = tempfile();
+        let src = fixture(&dir, &vec![7u8; 300_000]);
+        let sealed = dir.join("sealed.age");
+        encrypt(
+            &src,
+            &sealed,
+            "correct horse",
+            FAST,
+            &CancellationToken::new(),
+        )
+        .expect("encrypt");
+
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        let out = dir.join("never");
+        let cut = encrypt(&src, &out, "correct horse", FAST, &stopped).expect_err("cancelled");
+        assert!(matches!(cut, Error::Cancelled), "{cut}");
+        assert!(!out.exists(), "no half-written file");
+        let cut = decrypt(&sealed, &out, "correct horse", &stopped).expect_err("cancelled");
+        assert!(matches!(cut, Error::Cancelled), "{cut}");
+        assert!(!out.exists(), "no half-written file");
+        assert_eq!(
+            into_io(Error::Cancelled).kind(),
+            io::ErrorKind::Interrupted,
+            "callers can tell a cancel from a failure"
+        );
     }
 }

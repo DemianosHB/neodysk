@@ -39,6 +39,8 @@ const STAGED_CHANGED: &str =
     "The backup file changed since it was made (checksum differs); it may be damaged.";
 /// Shown in the off-site panel for a PostgreSQL database.
 const PG_NOT_UPLOADED: &str = "Off-site copies work with the SQLite database only: a PostgreSQL backup is a dump plus a repairs folder, which does not fit one uploaded file.";
+/// The private folder in the config folder that decrypted scratch copies live in.
+const SCRATCH_DIR: &str = "backup-scratch";
 const UNFINISHED: &str = "A restore or undo has not finished; restart infinidysk.";
 
 pub struct Parts {
@@ -287,6 +289,8 @@ impl Backups {
             attempt: Mutex::new(None),
             remote: Mutex::new(RemoteStatus::default()),
         };
+        // A crash can leave a decrypted scratch copy behind; it never outlives a start.
+        let _ = std::fs::remove_dir_all(this.parts.config_dir.join(SCRATCH_DIR));
         if let Ok(dir) = this.resolve_dir().await {
             let found = files::blocking(move || {
                 files::clean_up(&dir)?;
@@ -530,10 +534,10 @@ impl Backups {
             };
             tracker.step("Restoring: decrypting the backup", Some(entry.size_bytes));
             let job = {
-                let (src, part) = (entry.path.clone(), paths.part());
+                let (src, part, cancel) = (entry.path.clone(), paths.part(), cancel.clone());
                 files::blocking(move || {
                     files::remove(&part)?;
-                    crypt::decrypt(&src, &part, &passphrase).map_err(io::Error::other)
+                    crypt::decrypt(&src, &part, &passphrase, &cancel).map_err(crypt::into_io)
                 })
             };
             match self.tracked(job, || 0).await {
@@ -849,10 +853,15 @@ impl Backups {
             let encrypted_name = format!("{name}{}", crypt::SUFFIX);
             let encrypted_part = dir.join(format!(".{encrypted_name}.part"));
             let written = {
-                let (src, dst, pass) = (part.path().to_owned(), encrypted_part.clone(), passphrase);
+                let (src, dst, pass, cancel) = (
+                    part.path().to_owned(),
+                    encrypted_part.clone(),
+                    passphrase,
+                    cancel.clone(),
+                );
                 files::blocking(move || {
                     files::remove(&dst)?;
-                    crypt::encrypt(&src, &dst, &pass, None).map_err(io::Error::other)
+                    crypt::encrypt(&src, &dst, &pass, None, &cancel).map_err(crypt::into_io)
                 })
                 .await
             };
@@ -942,8 +951,13 @@ impl Backups {
             };
             if entry.encrypted() {
                 let passphrase = self.settings().await.maintenance.backup.passphrase.0;
-                match self.check_encrypted(&entry, &passphrase, stop).await {
+                match self
+                    .check_encrypted(&entry, &passphrase, cancel, stop)
+                    .await
+                {
                     Ok(check) => (check.failure(), Some(check)),
+                    // A cancel is not a verdict on the backup; leave its manifest alone.
+                    Err(reason) if reason == "Cancelled" => return Err(reason),
                     Err(reason) => (Some(reason), None),
                 }
             } else {
@@ -971,23 +985,43 @@ impl Backups {
         error.map_or(Ok(()), Err)
     }
 
-    /// Decrypts `entry` to a scratch file beside it and checks the plaintext; the scratch
+    /// The private scratch file a decrypted copy of `entry` goes to: a `0700` folder in the
+    /// config folder, never beside the backup, because the backup folder may be a NAS share.
+    fn scratch_path(&self, entry: &Entry) -> io::Result<PathBuf> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let dir = self.parts.config_dir.join(SCRATCH_DIR);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        Ok(dir.join(format!("{}.plain.part", files::plain_name(&entry.name))))
+    }
+
+    /// Decrypts `entry` to a private scratch file and checks the plaintext; the scratch
     /// file is deleted whatever happens. `Err` is the reason to show the user.
     async fn check_encrypted(
         &self,
         entry: &Entry,
         passphrase: &str,
+        cancel: &CancellationToken,
         stop: impl FnMut() -> bool + Send + 'static,
     ) -> Result<infinidysk_db::FileCheck, String> {
         if passphrase.is_empty() {
             return Err(crypt::Error::NeedPassphrase.to_string());
         }
-        let scratch = crypt::plain_path(&entry.path);
+        let scratch = self
+            .scratch_path(entry)
+            .map_err(|e| format!("Could not prepare a private scratch folder: {e}"))?;
         let job = {
-            let (src, dst, pass) = (entry.path.clone(), scratch.clone(), passphrase.to_owned());
+            let (src, dst, pass, cancel) = (
+                entry.path.clone(),
+                scratch.clone(),
+                passphrase.to_owned(),
+                cancel.clone(),
+            );
             files::blocking(move || {
                 files::remove(&dst)?;
-                crypt::decrypt(&src, &dst, &pass).map_err(io::Error::other)
+                crypt::decrypt(&src, &dst, &pass, &cancel).map_err(crypt::into_io)
             })
         };
         let decrypted = self.tracked(job, || 0).await;
@@ -996,6 +1030,7 @@ impl Backups {
                 DbError::Interrupted => "Cancelled".to_owned(),
                 other => format!("Could not open the backup: {other}"),
             }),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err("Cancelled".to_owned()),
             Err(e) => Err(e.to_string()),
         };
         if let Err(e) = files::blocking(move || files::remove(&scratch)).await {
