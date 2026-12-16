@@ -47,6 +47,27 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 | `feeds[].include_regex` | Empty | Only titles matching this regular expression are listed. Empty lists all. Case is ignored. |
 | `feeds[].exclude_regex` | Empty | Titles matching this regular expression are never listed. |
 
+## `watchlists`
+
+A list of Trakt or MDBList lists to watch ([Watchlists](Watchlists)). Edited on the **Watchlists** page; at most 10 entries, none by default. Each entry:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `watchlists[].id` | Made by the server | Names the watchlist, so a save that sends secrets masked keeps the stored ones. |
+| `watchlists[].kind` | Required | `trakt` or `mdblist`. |
+| `watchlists[].name` | Required | A label, 1–64 characters. |
+| `watchlists[].profile_token` | Required | The [search profile](Search-and-Profiles) used to find releases. |
+| `watchlists[].action` | `preflight` | `preflight` prepares the title; `enqueue` queues the best release. |
+| `watchlists[].enabled` | `true` | Turns the watchlist on or off. |
+| `watchlists[].poll_interval_minutes` | `30` | Minutes between runs, 15–1440. |
+| `watchlists[].limit_per_run` | `20` | Titles handled per run, 1–100. |
+| `watchlists[].category` | Empty | A SAB category; used only by `enqueue`. |
+| `watchlists[].backlog` | `false` | Also handle the titles already on the list when it is first read. |
+| `watchlists[].list` | Empty | Trakt: a list slug (empty for the watchlist). MDBList: `user/name` or id. |
+| `watchlists[].trakt_client_id` | Empty | Client id of your own Trakt app. |
+| `watchlists[].trakt_client_secret` | Empty | Client secret of your own Trakt app; masked like the other secrets. |
+| `watchlists[].mdblist_api_key` | Empty | Your MDBList API key; masked like the other secrets. |
+
 ## `auth`
 
 | Key | Default | Environment variable | What it does | More |

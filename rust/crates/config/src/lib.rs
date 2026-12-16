@@ -523,6 +523,206 @@ fn validate_feeds(feeds: &mut Vec<FeedSource>, sab: &Sab) -> Result<(), Error> {
     Ok(())
 }
 
+/// Where a watchlist source reads its list from (#800).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchlistKind {
+    /// A Trakt watchlist or user list, through the user's own Trakt app.
+    #[default]
+    Trakt,
+    /// An `MDBList` list, with the user's API key.
+    Mdblist,
+}
+
+/// What a watchlist source does with each new item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchlistAction {
+    /// Search with the profile and check the best candidates, so the addon shows them as
+    /// ready. Nothing is downloaded or added to the library.
+    #[default]
+    Preflight,
+    /// Queue the best hit into the library, like the Search page does.
+    Enqueue,
+}
+
+/// A list watched for titles to prepare or queue (#800). Fork-only, no v1 mapping.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct WatchlistSource {
+    /// Stable identity, made by the server when empty.
+    pub id: String,
+    pub kind: WatchlistKind,
+    /// What the list is called in the UI.
+    pub name: String,
+    /// The search profile (its URL token) used to find releases.
+    pub profile_token: String,
+    pub action: WatchlistAction,
+    pub enabled: bool,
+    /// Minutes between runs; [`WATCHLIST_INTERVAL_MINUTES`].
+    pub poll_interval_minutes: u32,
+    /// The most items looked at per run; [`WATCHLIST_LIMIT`].
+    pub limit_per_run: u32,
+    /// The SAB category an `enqueue` goes into; empty is the manual category.
+    pub category: String,
+    /// Also handle the titles already on the list when it is first read. Off: only titles
+    /// added afterwards, so connecting a long list does not start work unannounced.
+    pub backlog: bool,
+    /// The list: Trakt `watchlist` (or empty) or a user list slug; `MDBList` `user/slug` or
+    /// a list id.
+    pub list: String,
+    /// Trakt: the client id of the user's own Trakt app.
+    pub trakt_client_id: String,
+    /// Trakt: the client secret of that app. Masked like the other secrets.
+    pub trakt_client_secret: Secret,
+    /// `MDBList`: the account's API key. Masked like the other secrets.
+    pub mdblist_api_key: Secret,
+}
+
+/// Minutes between runs of one watchlist source. Lists change slowly and indexers
+/// rate-limit, so fifteen is the floor.
+pub const WATCHLIST_INTERVAL_MINUTES: RangeInclusive<u32> = 15..=1440;
+pub const DEFAULT_WATCHLIST_INTERVAL_MINUTES: u32 = 30;
+/// Items looked at per run of one source.
+pub const WATCHLIST_LIMIT: RangeInclusive<u32> = 1..=100;
+pub const DEFAULT_WATCHLIST_LIMIT: u32 = 20;
+/// The most watchlist sources that can be configured.
+pub const MAX_WATCHLISTS: usize = 10;
+
+impl Default for WatchlistSource {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            kind: WatchlistKind::default(),
+            name: String::new(),
+            profile_token: String::new(),
+            action: WatchlistAction::default(),
+            enabled: true,
+            poll_interval_minutes: DEFAULT_WATCHLIST_INTERVAL_MINUTES,
+            limit_per_run: DEFAULT_WATCHLIST_LIMIT,
+            category: String::new(),
+            backlog: false,
+            list: String::new(),
+            trakt_client_id: String::new(),
+            trakt_client_secret: Secret::default(),
+            mdblist_api_key: Secret::default(),
+        }
+    }
+}
+
+impl WatchlistSource {
+    /// Trims the fields and checks them. Errors never carry a key or secret.
+    fn validate(&mut self, sab: &Sab) -> Result<(), Error> {
+        if self.id.trim().is_empty() {
+            self.id = uuid::Uuid::new_v4().to_string();
+        }
+        self.name = self.name.trim().to_owned();
+        self.profile_token = self.profile_token.trim().to_owned();
+        self.list = self.list.trim().to_owned();
+        self.trakt_client_id = self.trakt_client_id.trim().to_owned();
+        self.trakt_client_secret = Secret(self.trakt_client_secret.0.trim().to_owned());
+        self.mdblist_api_key = Secret(self.mdblist_api_key.0.trim().to_owned());
+        if self.name.is_empty() || self.name.chars().count() > 64 {
+            return Err(invalid(
+                "watchlists.name",
+                "Name must be 1-64 characters".to_owned(),
+            ));
+        }
+        if self.profile_token.is_empty() {
+            return Err(invalid(
+                "watchlists.profile_token",
+                "Pick the search profile that finds the releases".to_owned(),
+            ));
+        }
+        check(
+            "watchlists.poll_interval_minutes",
+            "Poll interval minutes",
+            self.poll_interval_minutes,
+            &WATCHLIST_INTERVAL_MINUTES,
+        )?;
+        check(
+            "watchlists.limit_per_run",
+            "Items per run",
+            self.limit_per_run,
+            &WATCHLIST_LIMIT,
+        )?;
+        self.category = self.category.trim().to_owned();
+        if !self.category.is_empty() {
+            let Some(known) = sab
+                .categories()
+                .find(|c| c.eq_ignore_ascii_case(&self.category))
+            else {
+                return Err(invalid(
+                    "watchlists.category",
+                    format!(
+                        "Category {:?} is not one of the SAB categories",
+                        self.category
+                    ),
+                ));
+            };
+            self.category = known.to_owned();
+        }
+        if self.list.chars().count() > 128 || self.list.chars().any(char::is_control) {
+            return Err(invalid(
+                "watchlists.list",
+                "List must be at most 128 characters".to_owned(),
+            ));
+        }
+        match self.kind {
+            WatchlistKind::Trakt => {
+                if self.trakt_client_id.is_empty() {
+                    return Err(invalid(
+                        "watchlists.trakt_client_id",
+                        "Trakt needs the client id of your own Trakt app".to_owned(),
+                    ));
+                }
+                if self.trakt_client_secret.0.is_empty() {
+                    return Err(invalid(
+                        "watchlists.trakt_client_secret",
+                        "Trakt needs the client secret of your own Trakt app".to_owned(),
+                    ));
+                }
+            }
+            WatchlistKind::Mdblist => {
+                if self.mdblist_api_key.0.is_empty() {
+                    return Err(invalid(
+                        "watchlists.mdblist_api_key",
+                        "MDBList needs your API key".to_owned(),
+                    ));
+                }
+                if self.list.is_empty() {
+                    return Err(invalid(
+                        "watchlists.list",
+                        "MDBList needs the list, as user/name or its id".to_owned(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks every watchlist source; the ids stay unique.
+fn validate_watchlists(sources: &mut [WatchlistSource], sab: &Sab) -> Result<(), Error> {
+    if sources.len() > MAX_WATCHLISTS {
+        return Err(invalid(
+            "watchlists",
+            format!("At most {MAX_WATCHLISTS} watchlists can be configured"),
+        ));
+    }
+    for source in sources.iter_mut() {
+        source.validate(sab)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    if !sources.iter().all(|s| seen.insert(s.id.clone())) {
+        return Err(invalid(
+            "watchlists",
+            "Two watchlists share one id".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// v1 `prowlarr.sync-status` (persisted last sync outcome).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default)]
@@ -680,6 +880,9 @@ pub struct Settings {
     pub sab_fallback: SabFallback,
     /// Indexer RSS/Atom feeds watched per category (#580); fork-only, no v1 mapping.
     pub feeds: Vec<FeedSource>,
+    /// Watchlists (Trakt, `MDBList`) whose new titles are prepared or queued (#800);
+    /// fork-only, no v1 mapping.
+    pub watchlists: Vec<WatchlistSource>,
     /// v1 `preflight.*` — background candidate verification.
     pub preflight: Preflight,
     /// v1 `play.*` — play/failover path.
@@ -2519,6 +2722,10 @@ impl Settings {
         for f in &mut out.feeds {
             f.url = f.url.masked();
         }
+        for w in &mut out.watchlists {
+            w.trakt_client_secret = w.trakt_client_secret.masked();
+            w.mdblist_api_key = w.mdblist_api_key.masked();
+        }
         out
     }
 
@@ -2640,6 +2847,16 @@ impl Settings {
                 .find(|c| !f.id.is_empty() && c.id == f.id)
             {
                 f.url.restore(&c.url);
+            }
+        }
+        for w in &mut self.watchlists {
+            if let Some(c) = current
+                .watchlists
+                .iter()
+                .find(|c| !w.id.is_empty() && c.id == w.id)
+            {
+                w.trakt_client_secret.restore(&c.trakt_client_secret);
+                w.mdblist_api_key.restore(&c.mdblist_api_key);
             }
         }
         for p in &mut self.providers {
@@ -2876,6 +3093,7 @@ impl Settings {
         }
         self.sab_fallback.validate(&self.sab)?;
         validate_feeds(&mut self.feeds, &self.sab)?;
+        validate_watchlists(&mut self.watchlists, &self.sab)?;
         check(
             "health.check_percent",
             "Check percent",

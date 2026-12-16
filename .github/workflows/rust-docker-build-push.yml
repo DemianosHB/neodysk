@@ -11,11 +11,12 @@ name: Rust Docker build and push
 # Triggers (tag-only: branch pushes to rust do not build, to save runner time):
 #   - push of a tag starting "v2*" -> versioned image named after the tag (plus "latest")
 #   - manual dispatch              -> optional tag/ref inputs (empty tag on a branch = "rust-dev")
-# On tag pushes the manifest job additionally appends a "Docker" section (pull command +
-# image digest) to the GitHub release of that tag, creating the release if it does not
-# exist yet. The section is delimited by an `<!-- docker-image -->` marker and replaced
-# on re-runs, so notes written above the marker are preserved (ported from the v1-line
-# PR DemianosHB/neodysk#269).
+# On tag pushes the manifest job additionally appends a "Docker" section (pull command,
+# image digest, SBOM links) to the GitHub release of that tag, creating the release if it
+# does not exist yet. The section is delimited by an `<!-- docker-image -->` marker and
+# replaced on re-runs, so notes written above the marker are preserved (ported from the
+# v1-line PR DemianosHB/neodysk#269). A CycloneDX SBOM per architecture is generated with
+# Syft and uploaded as a release asset alongside the image digest.
 # A final scan job runs Trivy over each pushed manifest and publishes the report to the
 # Security tab, without --exit-code: a fresh advisory must not fail a release.
 # rust-image-scan.yml re-runs that scan weekly and is where a finding fails a run.
@@ -200,7 +201,35 @@ jobs:
             --annotation "index:org.opencontainers.image.version=${VERSION}" \
             -t "$IMAGE:$TAG" -t "$IMAGE:latest" "${refs[@]}"
 
-      - name: Link the Docker image in the release
+      - name: Generate SBOM (CycloneDX) per architecture
+        env:
+          IMAGE: ${{ steps.vars.outputs.image }}
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          SYFT_VERSION="v1.39.0"
+          curl -sSfL "https://github.com/anchore/syft/releases/download/${SYFT_VERSION}/syft_${SYFT_VERSION#v}_linux_amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin syft
+          for arch in amd64 arm64; do
+            syft "${IMAGE}:${TAG}" \
+              --platform "linux/${arch}" \
+              -o "cyclonedx-json=sbom-${arch}.cdx.json"
+            echo "SBOM for ${arch}: $(wc -c < sbom-${arch}.cdx.json) bytes"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom-*.cdx.json
+          retention-days: 1
+
+      - name: Download SBOM artifact
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: sbom-assets
+
+      - name: Link the Docker image and SBOM in the release
         if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -236,6 +265,17 @@ jobs:
             echo '```'
             echo
             echo "Image digest: \`${image}@${digest}\`"
+            echo
+            if compgen -G "sbom-assets/sbom-*.cdx.json" > /dev/null; then
+              echo "### SBOM (CycloneDX)"
+              echo
+              for f in sbom-assets/sbom-*.cdx.json; do
+                arch="$(basename "$f" | sed 's/^sbom-//; s/\.cdx\.json$//')"
+                asset_name="$(basename "$f")"
+                echo "- [SBOM for ${arch}](./${asset_name})"
+              done
+              echo
+            fi
           } > /tmp/docker-section.md
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -248,6 +288,12 @@ jobs:
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/notes.md
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file /tmp/docker-section.md
+          fi
+
+          if compgen -G "sbom-assets/sbom-*.cdx.json" > /dev/null; then
+            for f in sbom-assets/sbom-*.cdx.json; do
+              gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$f" --clobber
+            done
           fi
 
   scan:

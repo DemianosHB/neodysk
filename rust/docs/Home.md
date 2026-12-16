@@ -39,6 +39,7 @@ The images differ too: the Rust line publishes `ghcr.io/demianoshb/neodysk-rust`
 - [Remote access](Remote-Access) — VPN and HTTPS reverse proxy for safe access from anywhere
 - [HTTPS and certificates](HTTPS-and-Certificates) — serve the web interface over HTTPS with a generated or your own certificate
 - [Indexer feeds](Indexer-Feeds) — watch indexer RSS feeds and enqueue new releases with one click
+- [Watchlists](Watchlists) — find releases for the titles on a Trakt or MDBList list
 - [NNTP access](NNTP-Access) — the NNTP listener and scoped, revocable tokens for external Usenet clients
 - [Notifications](Notifications) — Discord, Slack, Telegram, Pushover, Gotify, ntfy and webhook alerts for health/repair/grab events
 - [Updates and backups](Updates-and-Backups) — upgrading safely, backups, restore

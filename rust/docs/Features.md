@@ -22,6 +22,7 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
 - HTTPS web interface with a generated self-signed certificate or your own (#570) — Settings → System → HTTPS and certificates
 - Reader-only NNTP listener for external clients such as SABnzbd and NZBGet (#570): scoped, revocable tokens, `STARTTLS` with the shared certificate, articles fetched live through your providers — Settings → Extras → NNTP access
 - Indexer RSS/Atom feeds per category with include/exclude filters and one-click enqueue (#580) — Feeds page; see [Indexer feeds](Indexer-Feeds)
+- Watchlist sync (#800): titles on a Trakt or MDBList list are searched and prepared with preflight (or queued on request), each only once — Watchlists page; see [Watchlists](Watchlists)
 - Outbound notifications to Discord, Slack, Telegram, Pushover, Gotify, ntfy or any webhook (health, repair, watchtower, import events) — Settings → Extras → Notifications
 - Library scan on Plex, Jellyfin and Emby after an import (#568): everything at most once per server in 10 minutes, or — per server — only the imported folder within 30 seconds (#801). Settings → Extras → Notifications → Media servers
 
