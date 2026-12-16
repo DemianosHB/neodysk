@@ -49,12 +49,12 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 
 ## `watchlists`
 
-A list of Trakt or MDBList lists to watch ([Watchlists](Watchlists)). Edited on the **Watchlists** page; at most 10 entries, none by default. Each entry:
+A list of Trakt, MDBList or Plex watchlists to watch ([Watchlists](Watchlists)). Edited on the **Watchlists** page; at most 10 entries, none by default. Each entry:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `watchlists[].id` | Made by the server | Names the watchlist, so a save that sends secrets masked keeps the stored ones. |
-| `watchlists[].kind` | Required | `trakt` or `mdblist`. |
+| `watchlists[].kind` | Required | `trakt`, `mdblist` or `plex`. |
 | `watchlists[].name` | Required | A label, 1–64 characters. |
 | `watchlists[].profile_token` | Required | The [search profile](Search-and-Profiles) used to find releases. |
 | `watchlists[].action` | `preflight` | `preflight` prepares the title; `enqueue` queues the best release. |

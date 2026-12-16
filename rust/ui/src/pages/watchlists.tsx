@@ -99,7 +99,7 @@ export function Watchlists() {
                 <div className="min-w-0">
                   <h2 className="truncate font-medium">{view.name}</h2>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-                    <Badge variant="secondary">{view.kind === "trakt" ? t("watchlists.kind.trakt") : t("watchlists.kind.mdblist")}</Badge>
+                    <Badge variant="secondary">{t(kindLabels[view.kind])}</Badge>
                     <Badge variant="outline">{view.action === "preflight" ? t("watchlists.action.preflight") : t("watchlists.action.enqueue")}</Badge>
                     <span className="text-muted-foreground">{t("watchlists.every", { count: view.poll_interval_minutes })}</span>
                   </div>
@@ -114,7 +114,7 @@ export function Watchlists() {
                     />
                     {t("watchlists.on")}
                   </label>
-                  {view.kind === "trakt" &&
+                  {view.kind !== "mdblist" &&
                     (view.connected ? (
                       <Button size="sm" variant="outline" disabled={disconnect.isPending} onClick={() => disconnect.mutate(view.id)}>
                         <Unlink className="size-4" /> {t("watchlists.disconnect")}
@@ -161,7 +161,7 @@ export function Watchlists() {
         confirm={t("watchlists.remove_dialog.confirm")}
         onConfirm={() => removing !== null && save(configured.filter((s) => s.id !== removing), () => setRemoving(null))}
       />
-      {connecting && <Connect id={connecting} name={sourceOf(connecting)?.name ?? ""} onClose={() => setConnecting(null)} />}
+      {connecting && <Connect id={connecting} name={sourceOf(connecting)?.name ?? ""} plex={sourceOf(connecting)?.kind === "plex"} onClose={() => setConnecting(null)} />}
     </div>
   );
 }
@@ -197,6 +197,12 @@ function RunLine({ view }: { view: View }) {
     </div>
   );
 }
+
+const kindLabels = {
+  trakt: "watchlists.kind.trakt",
+  mdblist: "watchlists.kind.mdblist",
+  plex: "watchlists.kind.plex",
+} as const satisfies Record<Source["kind"], MessageKey>;
 
 const stateLabels = {
   ready: "watchlists.state.ready",
@@ -281,7 +287,7 @@ function Items({ id }: { id: string }) {
 }
 
 /** The Trakt device flow: a code to type at Trakt, then waiting for the approval. */
-function Connect({ id, name, onClose }: { id: string; name: string; onClose: () => void }) {
+function Connect({ id, name, plex, onClose }: { id: string; name: string; plex: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const client = useQueryClient();
   const start = useQuery({
@@ -322,7 +328,7 @@ function Connect({ id, name, onClose }: { id: string; name: string; onClose: () 
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{t("watchlists.connect_dialog.title", { name })}</DialogTitle>
-          <DialogDescription>{t("watchlists.connect_dialog.description")}</DialogDescription>
+          <DialogDescription>{plex ? t("watchlists.connect_dialog.description_plex") : t("watchlists.connect_dialog.description")}</DialogDescription>
         </DialogHeader>
         {start.isPending && <Loader2 className="text-muted-foreground mx-auto animate-spin" />}
         {start.isError && <Failure error={start.error} />}
@@ -381,7 +387,7 @@ function AddDialog({
   const complete =
     name.trim() !== "" &&
     chosen !== "" &&
-    (kind === "trakt" ? clientId.trim() !== "" && clientSecret.trim() !== "" : apiKey.trim() !== "" && list.trim() !== "");
+    (kind === "trakt" ? clientId.trim() !== "" && clientSecret.trim() !== "" : kind === "plex" || (apiKey.trim() !== "" && list.trim() !== ""));
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
@@ -398,6 +404,7 @@ function AddDialog({
               <SelectContent>
                 <SelectItem value="trakt">{t("watchlists.kind.trakt")}</SelectItem>
                 <SelectItem value="mdblist">{t("watchlists.kind.mdblist")}</SelectItem>
+                <SelectItem value="plex">{t("watchlists.kind.plex")}</SelectItem>
               </SelectContent>
             </Select>
           </Field>
@@ -423,6 +430,8 @@ function AddDialog({
                 <Input id="wl-list" className="font-mono" value={list} onChange={(e) => setList(e.target.value)} {...notAPassword} />
               </Field>
             </>
+          ) : kind === "plex" ? (
+            <p className="text-muted-foreground text-sm">{t("watchlists.hint.plex")}</p>
           ) : (
             <>
               <Field id="wl-api-key" label={t("watchlists.field.api_key")}>

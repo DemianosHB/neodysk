@@ -24,6 +24,10 @@ A **search profile** is your rule set for search: which indexers to ask, what qu
 
 The same profile serves the **Search page**, the **Stremio addon** ([Stremio addons](Stremio-Addons)), the **Newznab adapter** for Prowlarr, and **Watchtower** ([Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight)).
 
+## Watchlists
+
+A [watchlist](Watchlists) (Trakt, MDBList or Plex) searches every new title on it with one of your search profiles, so the profile's indexers, filters and quality rules decide which release is found. By default the best candidates are only checked ([preflight](Watchtower-Warden-and-Preflight)), so the addon shows the title as ready; the queue action is an explicit choice.
+
 ## Searching without an Arr app
 
 Open the **Search** page, pick a profile, search a title and send a result to the queue — it imports into the library like an Arr download would ([Everyday usage](Everyday-Usage)). This needs at least one indexer ([Prerequisites](Prerequisites)).
