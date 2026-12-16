@@ -242,16 +242,34 @@ fn restart(admin: &Admin) {
     admin.cancel.cancel();
 }
 
+/// What a restore may carry: the passphrase of an encrypted backup.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct RestoreRequest {
+    /// Opens an encrypted backup. Empty or absent uses the saved backup passphrase.
+    #[serde(default)]
+    pub passphrase: Option<String>,
+}
+
 /// Copies and checks a backup, then restarts into it.
 #[utoipa::path(post, path = "/api/v1/backups/{name}/restore", tag = "backups",
     params(("name" = String, Path)),
+    request_body = inline(RestoreRequest),
     responses((status = 202, body = AttemptId), (status = 404, body = ApiError),
         (status = 409, body = ApiError)))]
 pub async fn post_restore(
     State(admin): State<Arc<Admin>>,
     UrlPath(name): UrlPath<String>,
+    body: axum::body::Bytes,
 ) -> Result<(StatusCode, Json<AttemptId>), Fail> {
     check_name(&name)?;
+    // The body is optional: an empty one (as older clients send) means "no passphrase".
+    let passphrase = if body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        serde_json::from_slice::<RestoreRequest>(&body)
+            .map_err(|e| Fail::Bad(format!("The restore request is not valid JSON: {e}")))?
+            .passphrase
+    };
     let backups = &admin.backups;
     if backups.parts.live.is_none() {
         return post_restore_pg(admin, name).await;
@@ -290,7 +308,9 @@ pub async fn post_restore(
     let admin = Arc::clone(&admin);
     tokio::spawn(async move {
         let backups = &admin.backups;
-        let staged = backups.stage_restore(&dir, entry, id, &cancel).await;
+        let staged = backups
+            .stage_restore(&dir, entry, id, passphrase.as_deref(), &cancel)
+            .await;
         drop(slot);
         match staged {
             Ok(()) => {

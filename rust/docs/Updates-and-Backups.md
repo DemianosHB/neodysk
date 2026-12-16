@@ -8,6 +8,17 @@ Everything neodysk stores lives in the **config directory** (`/config` in the co
 
 You can also let neodysk back itself up: scheduled backups are configured under Settings → System → Maintenance and cover the database (SQLite file copy or `pg_dump` for PostgreSQL, each paired with the `repairs/` folder). Restores run from the UI and verify the backup before touching the current data. See [Configuration](Configuration) → Database.
 
+## Encrypted backups
+
+Set a passphrase under **Settings → System → Maintenance → Backups → Storage** (`maintenance.backup.passphrase`, a secret) and every new SQLite backup is written as an `age` file: the file name gains `.age`, the plain copy is deleted once the encrypted one is verified, and the list shows it like any other backup. The passphrase is never stored inside a backup.
+
+- Restoring an encrypted backup asks for the passphrase, unless the same passphrase is still saved, and the check happens before anything in the config folder is touched: a wrong passphrase fails with "The backup passphrase does not open this backup" and leaves the current database alone.
+- Verification of an encrypted backup decrypts it to a private scratch file, checks it, and deletes the scratch file again.
+- Downloading a backup gives you the `age` file itself, which you can open with `age --decrypt` and the passphrase.
+- **Keep the passphrase somewhere else.** Without it an encrypted backup cannot be restored, and neodysk cannot recover it.
+- PostgreSQL dumps are not encrypted yet. With a passphrase set, the PostgreSQL backup job refuses with that reason rather than writing a dump that holds provider logins and API keys in readable form.
+- The off-site copy of the backup is not part of this yet: point `maintenance.backup.dir` at a mounted NAS folder as before.
+
 ## What a backup contains
 
 A backup holds your settings as neodysk stores them, so **treat every backup and every copy of `/config` as a secret**. It contains your Usenet provider logins, the Arr and Prowlarr API keys, the SAB and admin API keys, the single sign-on client secret, notification webhook secrets, the Trakt client secret and the Trakt and Plex logins of [watchlists](Watchlists), the MDBList API key and the two-factor (TOTP) secrets of local accounts, all in a form that can be read back. Passkeys are stored as public keys only, which cannot sign in. These values have to be usable by neodysk, so they cannot be hashed. The two WebDAV passwords are the exception: they are stored as a keyed hash (HMAC-SHA-256), so a backup does not reveal them. Keep backups on storage only you can read, and do not post them in issues. A [support pack](Troubleshooting) never contains these values.

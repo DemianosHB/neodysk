@@ -1181,6 +1181,11 @@ pub struct BackupSettings {
     pub keep: u16,
     /// How PostgreSQL backups are taken; only PostgreSQL reads this.
     pub postgres: PostgresBackupMode,
+    /// Encrypts every new backup with this passphrase (`age`, scrypt). Empty writes them
+    /// as plain files. The passphrase itself is never stored in a backup.
+    pub passphrase: Secret,
+    /// The one remote target every backup is also copied to.
+    pub remote: RemoteBackup,
 }
 
 impl Default for BackupSettings {
@@ -1189,8 +1194,61 @@ impl Default for BackupSettings {
             dir: String::new(),
             keep: 3,
             postgres: PostgresBackupMode::default(),
+            passphrase: Secret::default(),
+            remote: RemoteBackup::default(),
         }
     }
+}
+
+/// The shortest passphrase a backup may be encrypted with.
+pub const PASSPHRASE_MIN: usize = 8;
+
+/// Where a copy of every backup is sent besides the backup folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct RemoteBackup {
+    /// `off` keeps the copy local only.
+    pub kind: RemoteKind,
+    /// Read only when `kind` is `s3`.
+    pub s3: S3Backup,
+    /// Read only when `kind` is `webdav`.
+    pub webdav: WebDavBackup,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteKind {
+    #[default]
+    Off,
+    S3,
+    WebDav,
+}
+
+/// An S3-compatible bucket (`s3`, `minio`, `backblaze`, …) reached with `SigV4`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct S3Backup {
+    /// Base URL of the service, e.g. `https://s3.eu-central-1.amazonaws.com`.
+    pub endpoint: String,
+    /// Signing region, e.g. `eu-central-1`; `us-east-1` for most compatible services.
+    pub region: String,
+    pub bucket: String,
+    /// Folder inside the bucket; empty puts the files at its root.
+    pub prefix: String,
+    /// Access key id; not a secret on its own.
+    pub access_key: String,
+    /// Secret access key.
+    pub secret_key: Secret,
+}
+
+/// A `WebDAV` folder (`PUT` and `PROPFIND`), for a NAS share or a hosted DAV service.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct WebDavBackup {
+    /// The folder that receives the files, e.g. `https://nas.example/backups`.
+    pub url: String,
+    pub username: String,
+    pub password: Secret,
 }
 
 /// How a PostgreSQL database is backed up. SQLite backups are always built in.
@@ -1203,6 +1261,76 @@ pub enum PostgresBackupMode {
     PgDump,
     /// Off: the manual `pg_dump` steps in the wiki's Updates and backups page apply.
     Off,
+}
+
+impl BackupSettings {
+    /// Trims the text fields (not the passphrase), fills the S3 signing region and checks the passphrase and the
+    /// remote target. A remote target without a passphrase is allowed: the recommendations
+    /// page warns about it instead of refusing the save.
+    fn validate(&mut self) -> Result<(), Error> {
+        // The passphrase is used exactly as typed: spaces may be part of it.
+        let passphrase = &self.passphrase.0;
+        if !passphrase.is_empty() && passphrase.chars().count() < PASSPHRASE_MIN {
+            return Err(invalid(
+                "maintenance.backup.passphrase",
+                format!("The backup passphrase needs at least {PASSPHRASE_MIN} characters"),
+            ));
+        }
+        let s3 = &mut self.remote.s3;
+        s3.endpoint = s3.endpoint.trim().trim_end_matches('/').to_owned();
+        s3.region = s3.region.trim().to_owned();
+        s3.bucket = s3.bucket.trim().to_owned();
+        s3.prefix = s3.prefix.trim().trim_matches('/').to_owned();
+        s3.access_key = s3.access_key.trim().to_owned();
+        let webdav = &mut self.remote.webdav;
+        webdav.url = webdav.url.trim().trim_end_matches('/').to_owned();
+        webdav.username = webdav.username.trim().to_owned();
+        match self.remote.kind {
+            RemoteKind::Off => {}
+            RemoteKind::S3 => {
+                if !absolute_http(&s3.endpoint) {
+                    return Err(invalid(
+                        "maintenance.backup.remote.s3.endpoint",
+                        "The S3 endpoint must start with http:// or https://".to_owned(),
+                    ));
+                }
+                if s3.bucket.is_empty() {
+                    return Err(invalid(
+                        "maintenance.backup.remote.s3.bucket",
+                        "An S3 target needs a bucket".to_owned(),
+                    ));
+                }
+                if s3.access_key.is_empty() || s3.secret_key.0.is_empty() {
+                    return Err(invalid(
+                        "maintenance.backup.remote.s3.access_key",
+                        "An S3 target needs an access key and a secret key".to_owned(),
+                    ));
+                }
+                if s3.region.is_empty() {
+                    "us-east-1".clone_into(&mut s3.region);
+                }
+            }
+            RemoteKind::WebDav => {
+                if !absolute_http(&webdav.url) {
+                    return Err(invalid(
+                        "maintenance.backup.remote.webdav.url",
+                        "The WebDAV folder must start with http:// or https://".to_owned(),
+                    ));
+                }
+                if !webdav.username.is_empty() && webdav.password.0.is_empty() {
+                    return Err(invalid(
+                        "maintenance.backup.remote.webdav.password",
+                        "The WebDAV folder needs a password when it has a user name".to_owned(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn absolute_http(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
 }
 
 pub const BACKUP_KEEP: RangeInclusive<u16> = 1..=100;
@@ -2572,6 +2700,11 @@ impl Settings {
         out.webdav.download_key = out.webdav.download_key.masked();
         out.rclone_rc.password = out.rclone_rc.password.masked();
         out.imports.strm_key = out.imports.strm_key.masked();
+        out.maintenance.backup.passphrase = out.maintenance.backup.passphrase.masked();
+        out.maintenance.backup.remote.s3.secret_key =
+            out.maintenance.backup.remote.s3.secret_key.masked();
+        out.maintenance.backup.remote.webdav.password =
+            out.maintenance.backup.remote.webdav.password.masked();
         out.prowlarr.api_key = out.prowlarr.api_key.masked();
         out.sab_fallback.api_key = out.sab_fallback.api_key.masked();
         for p in &mut out.providers {
@@ -2691,6 +2824,22 @@ impl Settings {
             .restore(&current.webdav.download_key);
         self.rclone_rc.password.restore(&current.rclone_rc.password);
         self.imports.strm_key.restore(&current.imports.strm_key);
+        self.maintenance
+            .backup
+            .passphrase
+            .restore(&current.maintenance.backup.passphrase);
+        self.maintenance
+            .backup
+            .remote
+            .s3
+            .secret_key
+            .restore(&current.maintenance.backup.remote.s3.secret_key);
+        self.maintenance
+            .backup
+            .remote
+            .webdav
+            .password
+            .restore(&current.maintenance.backup.remote.webdav.password);
         self.prowlarr.api_key.restore(&current.prowlarr.api_key);
         self.sab_fallback
             .api_key
@@ -3020,6 +3169,7 @@ impl Settings {
             }
         }
         self.maintenance.backup.dir = backup_dir.to_owned();
+        self.maintenance.backup.validate()?;
         check(
             "maintenance.unread_days",
             "Unread for (days)",
@@ -4022,6 +4172,120 @@ mod import_strategy_tests {
         assert_eq!(network.public_address(), "https://h.example");
         network.url_base = "/neodysk/".to_owned();
         assert_eq!(network.public_address(), "https://h.example/neodysk");
+    }
+}
+
+#[cfg(test)]
+mod backup_settings_tests {
+    use super::*;
+
+    fn with_passphrase(pass: &str) -> Settings {
+        let mut s = Settings::default();
+        s.maintenance.backup.passphrase = Secret(pass.to_owned());
+        s
+    }
+
+    #[test]
+    fn the_remote_kinds_are_spelled_off_s3_and_webdav() {
+        for (kind, text) in [
+            (RemoteKind::Off, "off"),
+            (RemoteKind::S3, "s3"),
+            (RemoteKind::WebDav, "webdav"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), text);
+            assert_eq!(
+                serde_json::from_value::<RemoteKind>(text.into()).unwrap(),
+                kind
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_passphrase_is_refused_naming_the_field() {
+        let error = with_passphrase("short")
+            .maintenance
+            .backup
+            .validate()
+            .unwrap_err();
+        assert_eq!(
+            error.path(),
+            Some("maintenance.backup.passphrase"),
+            "{error}"
+        );
+        with_passphrase("12345678")
+            .maintenance
+            .backup
+            .validate()
+            .expect("eight characters are enough");
+    }
+
+    #[test]
+    fn a_remote_target_needs_its_own_fields_but_not_a_passphrase() {
+        let mut s = Settings::default();
+        s.maintenance.backup.remote.kind = RemoteKind::S3;
+        let error = s.maintenance.backup.validate().unwrap_err();
+        assert_eq!(
+            error.path(),
+            Some("maintenance.backup.remote.s3.endpoint"),
+            "{error}"
+        );
+
+        let s3 = &mut s.maintenance.backup.remote.s3;
+        s3.endpoint = "https://s3.example.com/".to_owned();
+        s3.bucket = " backups ".to_owned();
+        s3.access_key = "AKIA".to_owned();
+        s3.secret_key = Secret("secret".to_owned());
+        s.maintenance
+            .backup
+            .validate()
+            .expect("a remote target without a passphrase saves; recommendations warn instead");
+        assert_eq!(
+            s.maintenance.backup.remote.s3.endpoint,
+            "https://s3.example.com"
+        );
+        assert_eq!(s.maintenance.backup.remote.s3.bucket, "backups");
+        assert_eq!(s.maintenance.backup.remote.s3.region, "us-east-1");
+
+        let mut s = Settings::default();
+        s.maintenance.backup.remote.kind = RemoteKind::WebDav;
+        s.maintenance.backup.remote.webdav.username = "me".to_owned();
+        let error = s.maintenance.backup.validate().unwrap_err();
+        assert_eq!(
+            error.path(),
+            Some("maintenance.backup.remote.webdav.url"),
+            "{error}"
+        );
+        s.maintenance.backup.remote.webdav.url = "https://nas.example/backups/".to_owned();
+        let error = s.maintenance.backup.validate().unwrap_err();
+        assert_eq!(
+            error.path(),
+            Some("maintenance.backup.remote.webdav.password"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_passphrase_and_the_remote_keys_are_masked_and_come_back_on_save() {
+        let mut s = with_passphrase("correct horse");
+        s.maintenance.backup.remote.kind = RemoteKind::S3;
+        s.maintenance.backup.remote.s3.secret_key = Secret("s3-secret".to_owned());
+
+        let masked = s.masked();
+        assert_eq!(masked.maintenance.backup.passphrase.0, MASK);
+        assert_eq!(masked.maintenance.backup.remote.s3.secret_key.0, MASK);
+
+        let leaked = s.secrets();
+        for secret in ["correct horse", "s3-secret"] {
+            assert!(
+                leaked.iter().any(|s| s == secret),
+                "the support pack redacts {secret}"
+            );
+        }
+
+        let mut saved = masked;
+        saved.restore_secrets(&s);
+        assert_eq!(saved.maintenance.backup.passphrase.0, "correct horse");
+        assert_eq!(saved.maintenance.backup.remote.s3.secret_key.0, "s3-secret");
     }
 }
 

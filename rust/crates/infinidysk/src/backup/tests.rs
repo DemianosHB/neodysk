@@ -78,6 +78,51 @@ async fn header_reads_page_size_and_count() {
 }
 
 #[test]
+fn an_encrypted_backup_keeps_its_plain_name_and_pair() {
+    assert!(plain_name("infinidysk-20261103T030012Z-manual.sqlite.age").contains(".sqlite"));
+    assert_eq!(
+        plain_name("infinidysk-20261103T030012Z-manual.sqlite.age"),
+        "infinidysk-20261103T030012Z-manual.sqlite"
+    );
+    assert!(valid_name("infinidysk-20261103T030012Z-manual.sqlite.age"));
+    assert!(valid_name("infinidysk-20261103T030012Z-manual.sql.age"));
+    assert!(!valid_name("infinidysk-20261103T030012Z-manual.age"));
+    assert_eq!(
+        name_backend("infinidysk-20261103T030012Z-manual.sqlite.age"),
+        Some(Backend::Sqlite)
+    );
+    let dir = Path::new("/backups");
+    assert_eq!(
+        repairs_path(dir, "infinidysk-20261103T030012Z-manual.sql.age"),
+        dir.join("infinidysk-20261103T030012Z-manual.repairs")
+    );
+    assert!(
+        entry("x.sqlite.age", Kind::Manual, 1).encrypted(),
+        "the suffix alone marks a file encrypted"
+    );
+    assert!(!entry("x.sqlite", Kind::Manual, 1).encrypted());
+}
+
+#[test]
+fn a_ciphertext_is_listed_but_not_called_incomplete() {
+    let dir = scratch();
+    let name = "infinidysk-20261103T030012Z-manual.sqlite.age";
+    let encrypted = dir.join(name);
+    fs::write(&encrypted, b"age-encryption.org/v1\nnot really").unwrap();
+    assert!(!find(&dir, name).unwrap().incomplete);
+
+    let foreign = dir.join("infinidysk-20261103T030013Z-manual.sqlite.age");
+    fs::write(&foreign, b"a plain file someone renamed").unwrap();
+    assert!(
+        find(&dir, "infinidysk-20261103T030013Z-manual.sqlite.age")
+            .unwrap()
+            .incomplete,
+        "a .age file without the age header is incomplete"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn names_follow_the_rule() {
     assert!(valid_name("infinidysk-20261103T030012Z-manual.sqlite"));
     assert!(valid_name("my copy.sqlite"));
