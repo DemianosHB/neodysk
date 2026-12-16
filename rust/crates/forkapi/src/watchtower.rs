@@ -2552,7 +2552,12 @@ impl Watchtower {
             }
             // Only the winner's NZB is stored on the item; the other pointers warm
             // verdict-only, and never overwrite a cache entry that already carries bytes.
+            // A winner without stored bytes is skipped entirely: setting it verified with
+            // `None` would clobber a cache entry that still holds the NZB.
             let bytes = if i == 0 {
+                if item.winner_nzb.is_none() {
+                    continue;
+                }
                 item.winner_nzb.clone()
             } else if self.ctx.preflight_cache_get(&ptr.nzb_url).is_some() {
                 continue;
