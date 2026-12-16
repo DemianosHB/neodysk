@@ -11,6 +11,7 @@ mod backup;
 mod cleanup;
 mod client_delete;
 pub use infinidysk_config as config;
+pub mod addon_tokens;
 mod confined;
 pub mod database;
 pub mod feeds;

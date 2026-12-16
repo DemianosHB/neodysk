@@ -4,6 +4,61 @@
  */
 
 export interface paths {
+    "/api/v1/addon/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists every access token, newest first, revoked ones included. */
+        get: operations["get_addon_tokens"];
+        put?: never;
+        /** Creates a token for a profile and returns its raw value once. */
+        post: operations["post_addon_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/addon/tokens/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Removes a token's row, revoked or not; a usable one stops working. */
+        delete: operations["delete_addon_token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/addon/tokens/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revokes a token for good: its next request answers 404, like an unknown token. Play URLs
+         *     issued under it stop with it; the other tokens of the profile keep working.
+         */
+        post: operations["post_revoke_addon_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/arr/discover": {
         parameters: {
             query?: never;
@@ -2440,6 +2495,41 @@ export interface components {
             /** @description Files not attempted because a write failed; send them again to retry. */
             unfinished: string[];
         };
+        /** @description Fork `addon.*` — how the addon and the Newznab adapter are addressed (#794). */
+        Addon: {
+            /**
+             * @description Refuse a search profile's own token on the addon, Newznab and play routes, so only
+             *     per-person access tokens open them. Off by default: every existing install keeps
+             *     working, and a profile token stays the way to install without creating tokens.
+             * @default false
+             */
+            require_access_tokens: boolean;
+        };
+        /** @description One token as the page shows it. Never carries the token itself. */
+        AddonTokenView: {
+            /**
+             * Format: int64
+             * @description Unix milliseconds.
+             */
+            created_at: number;
+            /** Format: uuid */
+            id: string;
+            /** @description Who the token is for. */
+            label: string;
+            /** Format: int64 */
+            last_used_at?: number | null;
+            /** @description The profile was removed, so the token opens nothing until the profile is back. */
+            profile_missing: boolean;
+            /** @description The profile's name; empty when the profile no longer exists. */
+            profile_name: string;
+            /** @description The `token` of the search profile it searches with. */
+            profile_token: string;
+            /** Format: int64 */
+            revoked_at?: number | null;
+        };
+        AddonTokensView: {
+            tokens: components["schemas"]["AddonTokenView"][];
+        };
         /**
          * @description Direct-play reads and what they did. They have no health check, so their stream is all
          *     the summary can report: how much they served, and whether they stalled (#519).
@@ -3093,6 +3183,12 @@ export interface components {
         };
         /** @enum {string} */
         ConversionState: "idle" | "running" | "waiting" | "cancelled";
+        CreateAddonToken: {
+            /** @description Who the token is for, like "Anna's TV". */
+            label: string;
+            /** @description The `token` of the search profile the person searches with. */
+            profile_token: string;
+        };
         CreateToken: {
             /**
              * Format: int32
@@ -3100,6 +3196,15 @@ export interface components {
              */
             max_connections?: number;
             name: string;
+        };
+        /** @description The answer to creating a token: the only time the raw value is shown. */
+        CreatedAddonToken: {
+            /**
+             * @description The raw token. Put it where the profile token goes in the addon URL
+             *     (`/adapters/addon/{secret}/manifest.json`); it cannot be shown again.
+             */
+            secret: string;
+            token: components["schemas"]["AddonTokenView"];
         };
         /** @description The answer to creating a token: the only time the raw value is shown. */
         CreatedToken: {
@@ -6862,6 +6967,13 @@ export interface components {
         };
         Settings: {
             /**
+             * @description Fork `addon.*` — addressing of the addon and the Newznab adapter.
+             * @default {
+             *       "require_access_tokens": false
+             *     }
+             */
+            addon: components["schemas"]["Addon"];
+            /**
              * @description Fork `archives.*` — streaming of archive-packed releases.
              * @default {
              *       "streamCompressed": true
@@ -7963,6 +8075,110 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_addon_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddonTokensView"];
+                };
+            };
+        };
+    };
+    post_addon_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAddonToken"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedAddonToken"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_addon_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_revoke_addon_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     post_arr_discover: {
         parameters: {
             query?: never;

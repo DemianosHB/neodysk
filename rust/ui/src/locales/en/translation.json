@@ -1,4 +1,64 @@
 {
+  "addon_access": {
+    "add": "Add link",
+    "add_dialog": {
+      "description": "Creates an addon URL for one person. Searches and plays through it are shown under that name."
+    },
+    "column": {
+      "label": "Person",
+      "last_used": "Last used",
+      "profile": "Profile"
+    },
+    "create": "Create link",
+    "created": "Created {{when}}",
+    "delete": "Delete",
+    "delete_dialog": {
+      "confirm": "Delete",
+      "message": "Removes {{name}}'s link from the list. It already cannot be used if it was revoked.",
+      "title": "Delete this link?"
+    },
+    "delete_named": "Delete {{name}}",
+    "description": "One addon link per person. Revoke a link and only that person loses access; everyone else keeps working.",
+    "empty": {
+      "body": "Create a link for each person. Their addon URL stops working the moment you revoke it, and nobody else is affected.",
+      "title": "No access links yet"
+    },
+    "field": {
+      "label": "Who is it for?",
+      "profile": "Search profile"
+    },
+    "hint": {
+      "profile": "The profile this link searches with."
+    },
+    "never_used": "Never used",
+    "placeholder": {
+      "label": "e.g. Anna"
+    },
+    "profile_missing": "Profile removed",
+    "require": "Require access links",
+    "require_hint": "Refuse the shared profile links so only personal access links open the addon. Turn on once everyone has their own link.",
+    "revoke": "Revoke",
+    "revoke_dialog": {
+      "confirm": "Revoke",
+      "message": "{{name}}'s addon link stops working at once, including play links already handed out. Other links are not affected.",
+      "title": "Revoke this link?"
+    },
+    "revoke_named": "Revoke {{name}}",
+    "revoked": "Revoked",
+    "secret": {
+      "copy": "Copy URL",
+      "description": "Add this URL to Stremio for this person.",
+      "done": "Done",
+      "label": "Addon URL",
+      "title": "Addon link created",
+      "warning": "This is the only time the full link is shown. Copy it now."
+    },
+    "title": "Addon access",
+    "toast": {
+      "deleted": "Link deleted",
+      "revoked": "Link revoked"
+    }
+  },
   "addon_configure": {
     "all_indexers": "All enabled indexers",
     "copied": "Addon URL copied",
@@ -2487,6 +2547,9 @@
         "same_priority": "All enabled providers have the same priority, so they form one pool and none acts as a backup. Give the backup a higher priority number."
       },
       "security": {
+        "addon_profile_tokens": {
+          "shared": "Profile links open the add-on for anyone who has them and cannot be revoked one by one. Now that personal access links exist, turn on “Require access links” so only those work."
+        },
         "auth_api_key": {
           "empty": "The admin API key is empty. Scripts then cannot sign in safely; generate a key before you use the admin API."
         },

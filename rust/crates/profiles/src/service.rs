@@ -26,6 +26,7 @@ use infinidysk_search::profile::{FallbackMode, Profile, ProfileConfig};
 use infinidysk_search::result::SearchResult;
 use infinidysk_search::sorter::{self, QualitySortMode};
 
+use crate::access::{Access, AccessTokens};
 use crate::cache::{Candidate, ResolutionCache};
 use crate::exclude::{self, ParsedPattern};
 use crate::filename;
@@ -60,6 +61,9 @@ pub struct SearchSettings {
     /// `search.result_cache_seconds` (#761): how long [`SearchService::search`] reuses a
     /// result for the same profile, type, id and query. 0 turns the cache off.
     pub result_cache_seconds: u32,
+    /// `addon.require_access_tokens` (#794): a search profile's own token no longer opens
+    /// the addon, Newznab and play routes; only per-person access tokens do.
+    pub require_access_tokens: bool,
 }
 
 impl Default for SearchSettings {
@@ -73,8 +77,18 @@ impl Default for SearchSettings {
             watchtower_enabled: false,
             warden_hide_dead: false,
             result_cache_seconds: 0,
+            require_access_tokens: false,
         }
     }
+}
+
+/// What a URL token resolves to: the profile it searches with and, for an access token,
+/// who it is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub profile_token: String,
+    /// The label of the access token; `None` for a bare profile token.
+    pub label: Option<String>,
 }
 
 /// v1 `SearchProfileService.IndexerHit`.
@@ -115,6 +129,8 @@ pub struct SearchService {
     cache: ResolutionCache,
     /// The profile each Stremio addon installation searches with (#316).
     selections: AddonSelections,
+    /// Per-person access tokens that stand for one profile each (#794).
+    access: AccessTokens,
     resolvers: Resolvers,
     is_dead: std::sync::RwLock<Option<IsDeadHook>>,
     on_preflight: std::sync::RwLock<Option<PreflightHook>>,
@@ -144,6 +160,7 @@ impl SearchService {
             hit_tracker: HitTracker::new(),
             cache: ResolutionCache::new(),
             selections: AddonSelections::new(),
+            access: AccessTokens::new(),
             resolvers,
             is_dead: std::sync::RwLock::new(None),
             on_preflight: std::sync::RwLock::new(None),
@@ -222,7 +239,8 @@ impl SearchService {
     pub fn install_db(&self, db: Db, resolution_ttl: Span) {
         self.hit_tracker.set_db(db.clone());
         self.cache.set_db(db.clone(), resolution_ttl);
-        self.selections.set_db(db);
+        self.selections.set_db(db.clone());
+        self.access.set_db(db);
     }
 
     /// Loads the persisted API hits, play-token groups and addon profile picks into memory
@@ -241,6 +259,8 @@ impl SearchService {
             .map(|p| p.token.clone())
             .collect();
         let selections = self.selections.hydrate(&tokens).await;
+        let access = self.access.hydrate().await;
+        tracing::debug!(access, "loaded the addon access tokens");
         (hits, groups, selections)
     }
 
@@ -271,6 +291,47 @@ impl SearchService {
     #[must_use]
     pub fn resolvers(&self) -> &Resolvers {
         &self.resolvers
+    }
+
+    /// The per-person access tokens (#794).
+    #[must_use]
+    pub fn access(&self) -> &AccessTokens {
+        &self.access
+    }
+
+    /// The profile and person a URL token stands for under `settings`.
+    fn pick(
+        settings: &SearchSettings,
+        access: Option<&Access>,
+        url_token: &str,
+    ) -> Option<(String, Option<String>)> {
+        if let Some(access) = access {
+            settings.profiles.find_by_token(&access.profile_token)?;
+            return Some((access.profile_token.clone(), Some(access.label.clone())));
+        }
+        if settings.require_access_tokens {
+            return None;
+        }
+        let profile = settings.profiles.find_by_token(url_token)?;
+        Some((profile.token.clone(), None))
+    }
+
+    /// What a `{token}` URL segment of the addon, Newznab and play routes stands for (#794):
+    /// an access token (its profile and who it is for), else a profile token while
+    /// `addon.require_access_tokens` is off. `None` is an unknown token, a revoked one, a
+    /// profile that no longer exists, or a bare profile token while access tokens are
+    /// required; the route answers all of them with the same 404.
+    pub async fn resolve(&self, url_token: &str) -> Option<Resolved> {
+        let access = self.access.resolve(url_token);
+        let (profile_token, label) =
+            Self::pick(&*self.settings.read().await, access.as_ref(), url_token)?;
+        if let Some(access) = access {
+            self.access.touch(access.id);
+        }
+        Some(Resolved {
+            profile_token,
+            label,
+        })
     }
 
     pub async fn get_profile(&self, token: &str) -> Option<Profile> {
@@ -1672,5 +1733,63 @@ fn strip_imdb_prefix(id: &str) -> Option<String> {
         Some(digits.to_owned())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+
+    fn service(require_access_tokens: bool) -> SearchService {
+        let mut settings = SearchSettings::default();
+        settings.profiles.profiles = vec![Profile {
+            token: "shared".to_owned(),
+            name: "Family".to_owned(),
+            ..Profile::default()
+        }];
+        settings.require_access_tokens = require_access_tokens;
+        SearchService::new(settings, Resolvers::new(crate::ResolverConfig::default()))
+    }
+
+    #[tokio::test]
+    async fn a_url_token_is_an_access_token_first_then_a_profile_token() {
+        let service = service(false);
+        let (_, secret) = service.access().create("Anna", "shared", 1).await.unwrap();
+        assert_eq!(
+            service.resolve(&secret).await,
+            Some(Resolved {
+                profile_token: "shared".to_owned(),
+                label: Some("Anna".to_owned())
+            })
+        );
+        // A bare profile token still works by default, with nobody to attribute it to.
+        assert_eq!(
+            service.resolve("shared").await,
+            Some(Resolved {
+                profile_token: "shared".to_owned(),
+                label: None
+            })
+        );
+        assert_eq!(service.resolve("unknown").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_or_orphaned_access_token_is_unknown() {
+        let service = service(false);
+        let (anna, a) = service.access().create("Anna", "shared", 1).await.unwrap();
+        let (_, b) = service.access().create("Ben", "shared", 2).await.unwrap();
+        let (_, lost) = service.access().create("Cy", "removed", 3).await.unwrap();
+        assert!(service.access().revoke(anna.id, 4).await.unwrap());
+        assert_eq!(service.resolve(&a).await, None);
+        assert!(service.resolve(&b).await.is_some(), "Ben keeps working");
+        assert_eq!(service.resolve(&lost).await, None, "its profile is gone");
+    }
+
+    #[tokio::test]
+    async fn requiring_access_tokens_refuses_the_bare_profile_token_only() {
+        let service = service(true);
+        let (_, secret) = service.access().create("Anna", "shared", 1).await.unwrap();
+        assert_eq!(service.resolve("shared").await, None);
+        assert!(service.resolve(&secret).await.is_some());
     }
 }

@@ -35,11 +35,11 @@ use tokio_util::sync::CancellationToken;
 
 use infinidysk_indexer::NewznabClient;
 use infinidysk_indexer::models::IndexerConfig;
-use infinidysk_profiles::SearchService;
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_profiles::filename;
 use infinidysk_profiles::hits::HitType;
 use infinidysk_profiles::preferred::{self, PreferredOrderStore};
+use infinidysk_profiles::{Resolved, SearchService};
 use infinidysk_search::profile::Profile;
 
 use crate::{ForkContext, NzbFetchError, NzbFetchRequest, VerdictDto as Verdict, play};
@@ -78,6 +78,14 @@ pub fn build_with_service(ctx: Arc<dyn ForkContext>, service: Arc<SearchService>
         ctx,
         preferred_order: Arc::new(PreferredOrderStore::new()),
     })
+}
+
+/// What the `{token}` of an addon, Newznab or play URL stands for (#794): the profile it
+/// searches with and, for an access token, who it is for. `None` answers 404 whether the token
+/// is unknown, revoked, or a bare profile token while access tokens are required.
+pub(crate) async fn resolve_url_token(state: &Search, url_token: &str) -> Option<Resolved> {
+    state.sync_settings().await;
+    state.service.resolve(url_token).await
 }
 
 pub fn router(state: Arc<Search>) -> Router {
@@ -671,12 +679,15 @@ fn xml_response(body: String) -> Response {
 
 async fn newznab_api(
     State(state): State<Arc<Search>>,
-    Path(token): Path<String>,
+    Path(url_token): Path<String>,
     Query(params): Query<NewznabQuery>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    state.sync_settings().await;
+    let Some(resolved) = resolve_url_token(&state, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     let profile = state.service.get_profile(&token).await;
     let Some(profile) = profile else {
         return StatusCode::NOT_FOUND.into_response();
@@ -736,7 +747,7 @@ async fn newznab_api(
         .into_iter()
         .zip(result.play_tokens.iter().cloned())
         .collect();
-    xml_response(feed_xml(&profile, &base_url, &token, &items))
+    xml_response(feed_xml(&profile, &base_url, &url_token, &items))
 }
 
 // --- GET|OPTIONS /adapters/addon/{token}/manifest.json ---
@@ -811,8 +822,11 @@ async fn manifest_options() -> Response {
     cors_headers(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn manifest(State(state): State<Arc<Search>>, Path(token): Path<String>) -> Response {
-    state.sync_settings().await;
+async fn manifest(State(state): State<Arc<Search>>, Path(url_token): Path<String>) -> Response {
+    let Some(resolved) = resolve_url_token(&state, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     let Some(profile) = state.service.get_profile(&token).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -828,7 +842,7 @@ async fn manifest(State(state): State<Arc<Search>>, Path(token): Path<String>) -
         .iter()
         .map(|catalog_type| ManifestCatalog {
             r#type: (*catalog_type).to_owned(),
-            id: catalog_id(&token),
+            id: catalog_id(&url_token),
             name: format!("{name} search"),
             extra: ["search", "skip"]
                 .iter()
@@ -840,7 +854,7 @@ async fn manifest(State(state): State<Arc<Search>>, Path(token): Path<String>) -
         })
         .collect();
     let manifest = AddonManifest {
-        id: format!("nzbdav.profile.{token}"),
+        id: format!("nzbdav.profile.{url_token}"),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         name,
         description: "Playable Usenet streams and a searchable catalog from this InfiniDysk \
@@ -931,9 +945,12 @@ async fn configure_allowed(state: &Search, token: &str) -> bool {
 
 async fn configure_profiles(
     State(state): State<Arc<Search>>,
-    Path(token): Path<String>,
+    Path(url_token): Path<String>,
 ) -> Response {
-    state.sync_settings().await;
+    let Some(resolved) = resolve_url_token(&state, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     if !configure_allowed(&state, &token).await {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -957,10 +974,13 @@ async fn configure_profiles(
 
 async fn configure_selection(
     State(state): State<Arc<Search>>,
-    Path(token): Path<String>,
+    Path(url_token): Path<String>,
     body: Option<Json<ConfigureSelectionBody>>,
 ) -> Response {
-    state.sync_settings().await;
+    let Some(resolved) = resolve_url_token(&state, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     if !configure_allowed(&state, &token).await {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1106,7 +1126,7 @@ async fn catalog_options() -> Response {
 /// mean searching the indexers without a term.
 async fn catalog(
     State(state): State<Arc<Search>>,
-    Path((token, r#type, file)): Path<(String, String, String)>,
+    Path((url_token, r#type, file)): Path<(String, String, String)>,
 ) -> Response {
     let Some(path) = file.strip_suffix(".json") else {
         return StatusCode::NOT_FOUND.into_response();
@@ -1115,10 +1135,13 @@ async fn catalog(
     let (id, extras) = path
         .split_once('/')
         .map_or((path, ""), |(id, extras)| (id, extras));
-    state.sync_settings().await;
+    let Some(resolved) = resolve_url_token(&state, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     if state.service.get_profile(&token).await.is_none()
         || !state.service.is_adapter_enabled(&token, "addon").await
-        || id != catalog_id(&token)
+        || id != catalog_id(&url_token)
         || !matches!(r#type.as_str(), "movie" | "series")
     {
         return StatusCode::NOT_FOUND.into_response();
@@ -1240,13 +1263,16 @@ pub fn to_nzb_file_name(title: &str) -> String {
 /// the NZB from the source indexer and serve it as an attachment.
 async fn nzb_proxy(
     State(state): State<Arc<Search>>,
-    Path((token, file)): Path<(String, String)>,
+    Path((url_token, file)): Path<(String, String)>,
 ) -> Response {
     let Some(play_token) = file.strip_suffix(".nzb") else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let play_token = play_token.to_owned();
-    state.sync_settings().await;
+    let Some(resolved) = resolve_url_token(&state, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     if state.service.get_profile(&token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1357,11 +1383,15 @@ async fn lookup_options() -> Response {
 
 async fn lookup(
     State(state): State<Arc<Search>>,
-    Path(token): Path<String>,
+    Path(url_token): Path<String>,
     Query(params): Query<LookupQuery>,
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
+    let Some(resolved) = resolve_url_token(&state, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     if state.service.get_profile(&token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
@@ -1427,7 +1457,7 @@ async fn lookup(
             language: c.language.clone(),
             subs: c.subs.clone(),
             info_hash: c.info_hash.clone(),
-            play_url: format!("{base_url}/api/search/{token}/play/{play_token}.mkv"),
+            play_url: format!("{base_url}/api/search/{url_token}/play/{play_token}.mkv"),
         })
         .collect();
     let count = items.len();
@@ -1489,9 +1519,13 @@ async fn failover_options() -> Response {
 
 async fn failover_order(
     State(state): State<Arc<Search>>,
-    Path(token): Path<String>,
+    Path(url_token): Path<String>,
     Json(body): Json<FailoverOrderRequest>,
 ) -> Response {
+    let Some(resolved) = resolve_url_token(&state, &url_token).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let token = resolved.profile_token;
     if state.service.get_profile(&token).await.is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }

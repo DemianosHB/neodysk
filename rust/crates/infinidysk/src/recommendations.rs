@@ -169,6 +169,8 @@ pub struct Probes {
     pub usage: HashMap<Uuid, (u64, u64)>,
     /// Keys of the findings the user chose to ignore, and whose snooze has not ended.
     pub ignored: HashSet<String>,
+    /// At least one usable per-person addon access token exists (#794).
+    pub access_tokens: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,7 +200,7 @@ const QUOTA_WARN_PERCENT: u64 = 90;
 pub fn analyze(settings: &Settings, probes: &Probes) -> Vec<Recommendation> {
     let mut out = Vec::new();
     first_run(settings, probes, &mut out);
-    security(settings, &mut out);
+    security(settings, probes, &mut out);
     memory_budget(probes, &mut out);
     provider_connections(settings, &mut out);
     provider_health(settings, probes, &mut out);
@@ -404,7 +406,7 @@ fn first_run(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>
 
 /// Keys, logins and sign-in. An empty key is a warning because anything that can reach the
 /// port can use the API it guards.
-fn security(settings: &Settings, out: &mut Vec<Recommendation>) {
+fn security(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>) {
     let empty_secret = |id, area_section, secret_empty: bool| {
         secret_empty.then(|| {
             Recommendation::new(id, Severity::Warning, Area::Security).section(area_section)
@@ -453,6 +455,23 @@ fn security(settings: &Settings, out: &mut Vec<Recommendation>) {
                 Map::from_iter([("auth".to_owned(), json!({ "mode": AuthMode::Required }))]),
             )
             .param("recommended", json!(AuthMode::Required)),
+        );
+    }
+    if probes.access_tokens && !settings.addon.require_access_tokens {
+        // A profile token is shared by everyone who installed that profile, so it cannot be
+        // revoked for one person. Once access tokens exist, turning the profile tokens off
+        // closes that way in (#794).
+        out.push(
+            Recommendation::new(
+                "security.addon_profile_tokens.shared",
+                Severity::Info,
+                Area::Security,
+            )
+            .section("profiles")
+            .apply(
+                Action::Enable,
+                Map::from_iter([("addon".to_owned(), json!({ "require_access_tokens": true }))]),
+            ),
         );
     }
     let oidc = &settings.auth.oidc;
@@ -1344,6 +1363,29 @@ mod tests {
             rec.changes,
             Map::from_iter([("auth".to_owned(), json!({ "local_login": true }))])
         );
+    }
+
+    #[test]
+    fn profile_tokens_are_a_tip_once_access_tokens_exist_and_still_open_the_addon() {
+        let id = "security.addon_profile_tokens.shared";
+        let mut s = complete();
+        let none = Probes::default();
+        let some = Probes {
+            access_tokens: true,
+            ..Probes::default()
+        };
+        // No access token yet: nothing to recommend.
+        assert!(!analyze(&s, &none).iter().any(|r| r.id == id));
+        let recs = analyze(&s, &some);
+        let rec = find(&recs, id);
+        assert_eq!(rec.severity, Severity::Info);
+        assert_eq!(
+            rec.changes,
+            Map::from_iter([("addon".to_owned(), json!({ "require_access_tokens": true }))])
+        );
+        // Already required: the tip is gone.
+        s.addon.require_access_tokens = true;
+        assert!(!analyze(&s, &some).iter().any(|r| r.id == id));
     }
 
     #[test]

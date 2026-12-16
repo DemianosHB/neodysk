@@ -25,6 +25,7 @@ pub fn search_settings(s: &Settings) -> SearchSettings {
         watchtower_enabled: s.watchtower.enabled,
         warden_hide_dead: s.warden.hide_dead,
         result_cache_seconds: s.search.effective_result_cache_seconds(),
+        require_access_tokens: s.addon.require_access_tokens,
     }
 }
 

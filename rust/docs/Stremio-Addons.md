@@ -41,7 +41,7 @@ Relevant routes behind it:
 | `GET /adapters/addon/<token>/configure/profiles` | The profiles the page offers, and the current pick ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
 | `PUT /adapters/addon/<token>/configure/selection` | Stores the pick ([configure page](#configure-page-pick-the-profile-while-installing-316)) |
 
-A parallel Newznab adapter for Prowlarr & friends lives at `/adapters/newznab/<token>/api`.
+A parallel Newznab adapter for Prowlarr & friends lives at `/adapters/newznab/<token>/api`. Wherever `<token>` appears, a [personal access link](#personal-access-links-one-url-per-person)'s token works in its place.
 
 ## 3. Connect the addon
 
@@ -52,6 +52,21 @@ Add the manifest URL as a **custom addon** in the respective addon:
 - **Plain Stremio**: add the manifest URL directly as an addon URL.
 
 Once added, searching a movie or series in the addon returns neodysk streams — either from another addon's metadata id or from neodysk's own catalog search ([searchable catalog](#searchable-catalog-search-from-inside-the-player)); clicking one starts playback immediately via the play URL (`play.stream_mode` defaults to `direct`, which streams the winning release straight from Usenet instead of queueing it first). How to keep that click fast — warming candidates in the background, budget settings for large releases, and the reverse-proxy checklist for stable play URLs — is the recipe in [Direct play and failover](Direct-play-and-failover) › Tuning click-to-play for streaming clients.
+
+## Personal access links (one URL per person)
+
+The profile URL above is one secret shared by everyone who installed it, so ending one person's access means changing it for all. Under **Settings → Extras → Profiles → Addon access** you can instead create one **access link** per person:
+
+1. Choose **Add link**, name the person and pick the search profile the link searches with.
+2. Copy the addon URL. It is shown **once**; only a hash of it is stored.
+3. Add that URL in Stremio for that person.
+
+The link has the same shape as the profile URL, with the access token (`ndaddon_…`) in place of the profile token, and opens the same routes (manifest, catalog, stream, subtitles, play, the Newznab feed and NZB links). Everything it generates, including play URLs, carries the access token.
+
+- **Revoke** ends one link on its own: its manifest, searches and already-issued play URLs answer `404`, exactly like an unknown token, and every other link and the profile URL keep working. Revoked links stay in the list until deleted.
+- The list shows when each link was last used. Sessions and the Watchdog show the person's name for plays made through it.
+- Existing installs need no change: profile URLs keep working until you turn on **Require access links** (`addon.require_access_tokens`). Once on, a bare profile token answers `404` as well. A tip on the Recommendations page suggests it once the first link exists.
+- A link follows its profile: when the profile is removed, the link opens nothing until a profile with that token is back.
 
 ## Repeated stream requests share one search
 
