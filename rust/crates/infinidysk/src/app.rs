@@ -50,6 +50,10 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const WARM_FLOOR: usize = 2;
 /// How long open responses (streams) get to finish once shutdown starts.
 const DRAIN: Duration = Duration::from_secs(5);
+/// Grace period after shutdown starts before stalled or trickling playback HTTP writes are
+/// cut, leaving room inside [`DRAIN`] for the cut playback connections to drop their
+/// readers while unrelated HTTP responses keep their full drain budget.
+const SHUTDOWN_WRITE_GRACE: Duration = Duration::from_secs(2);
 /// How often stale query planner statistics are refreshed, starting at startup.
 const OPTIMIZE_EVERY: Duration = Duration::from_hours(6);
 /// Where infinidysk keeps its files when `INFINIDYSK_CONFIG_DIR` is unset: the image's volume.
@@ -1153,6 +1157,7 @@ pub async fn serve(
     tokio::spawn(admin::watch_recommendation_warnings(Arc::clone(&admin)));
     let hooks = crate::arr::router(Arc::clone(&admin.arr));
     let adoption = Arc::new(crate::upgrade::WebDavAdoption::load(Arc::clone(&admin)).await);
+    let webdav_stop = infinidysk_webdav::Shutdown::new();
     let app = sab::router(Arc::new(sab))
         .merge(infinidysk_forkapi::search::router(Arc::clone(&search)))
         .merge(infinidysk_forkapi::play::router(Arc::clone(&play)))
@@ -1165,10 +1170,12 @@ pub async fn serve(
         .merge(admin::router(admin, Arc::clone(&auth)))
         .merge(auth::router(auth))
         .merge(
-            infinidysk_webdav::router(dav).layer(axum::middleware::from_fn_with_state(
-                adoption,
-                crate::upgrade::adopt_webdav,
-            )),
+            infinidysk_webdav::router_with_shutdown(dav, webdav_stop.clone())
+                .layer(axum::middleware::from_fn(mark_playback))
+                .layer(axum::middleware::from_fn_with_state(
+                    adoption,
+                    crate::upgrade::adopt_webdav,
+                )),
         )
         .layer(axum::middleware::from_fn(ui::serve));
     // Before routing, so probe calls reach the SAB route.
@@ -1188,7 +1195,17 @@ pub async fn serve(
     }
     drop(unread);
     info!(addr = %listener.local_addr()?, "listening");
-    let https_task = serve_https(&settings, &tls, &app, &idle_timeout, &cancel, boot.listen).await;
+    let write_cutoff = crate::listener::WriteCutoff::new();
+    let https_task = serve_https(
+        &settings,
+        &tls,
+        &app,
+        &idle_timeout,
+        &write_cutoff,
+        &cancel,
+        boot.listen,
+    )
+    .await;
     let nntp_tasks = crate::nntp_listener::start(
         &settings,
         &tls,
@@ -1198,14 +1215,12 @@ pub async fn serve(
         boot.listen,
     )
     .await;
-    let listener = crate::listener::Listener::new(listener, idle_timeout);
+    let listener =
+        crate::listener::Listener::new(listener, idle_timeout).with_cutoff(write_cutoff.clone());
     let server = axum::serve(listener, crate::listener::WithPeer(app))
         .with_graceful_shutdown(cancel.clone().cancelled_owned());
-    // Whether every connection ended; one left open may still serve a read.
-    let mut drained = false;
     let served = tokio::select! {
         served = server.into_future() => {
-            drained = served.is_ok();
             served.context("serving HTTP")
         }
         () = async {
@@ -1214,13 +1229,23 @@ pub async fn serve(
             // server can drain inside the window and the unread recording stays valid.
             let closed = stop_sessions.close_for_shutdown(&[Delivery::WebDav, Delivery::Play]);
             info!(closed, "ending open streams for shutdown");
-            tokio::time::sleep(DRAIN).await;
+            // End active WebDAV playback right away and refuse late opens, so connections
+            // drain inside `DRAIN` while normal API replies (an update's 202) still flush.
+            webdav_stop.trigger();
+            tokio::time::sleep(SHUTDOWN_WRITE_GRACE).await;
+            // Then cut stalled or trickling playback socket writes, so their bodies and
+            // tracked read sessions drop before the final unread accounting runs, without
+            // truncating unrelated HTTP responses.
+            write_cutoff.trigger();
+            tokio::time::sleep(DRAIN.saturating_sub(SHUTDOWN_WRITE_GRACE)).await;
         } => {
             warn!(reason = "open responses did not finish in time", "closing open connections");
             Ok(())
         }
     };
     cancel.cancel();
+    webdav_stop.trigger();
+    write_cutoff.trigger();
     if let Some(mut task) = repair_task
         && tokio::time::timeout(DRAIN, &mut task).await.is_err()
     {
@@ -1269,7 +1294,7 @@ pub async fn serve(
         saver.finish(DRAIN).await;
     }
     // Nothing reads files anymore: save the last read times before the database closes.
-    unread_saver.finish(DRAIN, drained).await;
+    unread_saver.finish(DRAIN, served.is_ok()).await;
     client.close(DRAIN).await;
     db.close().await;
     info!("stopped");
@@ -1408,6 +1433,7 @@ async fn serve_https<S>(
     tls: &crate::tls::Tls,
     app: &S,
     idle_timeout: &crate::listener::SharedTimeout,
+    cutoff: &crate::listener::WriteCutoff,
     cancel: &CancellationToken,
     http: SocketAddr,
 ) -> Option<tokio::task::JoinHandle<()>>
@@ -1431,7 +1457,12 @@ where
             .await
             .with_context(|| format!("binding {addr}"))?;
         let config = tls.server_config(&[b"http/1.1"])?;
-        let listener = crate::listener::TlsListener::new(tcp, config, Arc::clone(idle_timeout))?;
+        let listener = crate::listener::TlsListener::new(
+            tcp,
+            config,
+            Arc::clone(idle_timeout),
+            cutoff.clone(),
+        )?;
         anyhow::Ok(listener)
     }
     .await;
@@ -1454,6 +1485,27 @@ where
             None
         }
     }
+}
+
+/// Tags connections whose `WebDAV` `GET` returns a playback body, so the shutdown write
+/// cutoff ends stalled or trickling playback without cutting unrelated HTTP responses
+/// early. It marks after the handler returns and before any byte is written, so a shutdown
+/// `503` or a queued NZB download keeps the normal drain.
+async fn mark_playback(request: Request, next: axum::middleware::Next) -> axum::response::Response {
+    let mark = request
+        .extensions()
+        .get::<crate::listener::PlaybackMark>()
+        .cloned();
+    let response = next.run(request).await;
+    if let Some(mark) = mark
+        && response
+            .extensions()
+            .get::<infinidysk_webdav::PlaybackBody>()
+            .is_some()
+    {
+        mark.mark();
+    }
+    response
 }
 
 /// Settings a save applies without a restart.

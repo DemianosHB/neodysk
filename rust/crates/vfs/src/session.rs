@@ -490,6 +490,8 @@ struct Inner {
     finished: VecDeque<Arc<Session>>,
     /// Every finished read since the last [`Sessions::take_ended`].
     ended: VecDeque<Arc<Session>>,
+    /// Set during final shutdown accounting; refuses any new tracked read.
+    sealed: bool,
     /// Finished reads for display, newest last, with the instant each one closed. Unlike
     /// `ended` nothing drains it, so the recorder's drain never empties the panel.
     recent: VecDeque<(Instant, Arc<Session>)>,
@@ -530,6 +532,15 @@ impl Sessions {
     /// Reads finished since the last call, oldest first.
     pub fn take_ended(&self) -> Vec<Arc<Session>> {
         self.lock().ended.drain(..).collect()
+    }
+
+    /// Stops any future tracked read from starting and returns whether none is still open.
+    /// Runs under the same lock as registration and `Guard::drop`, so `true` proves every
+    /// tracked read has already moved into [`take_ended`](Self::take_ended) and none can follow.
+    pub fn seal_and_check_empty(&self) -> bool {
+        let mut inner = self.lock();
+        inner.sealed = true;
+        inner.open.is_empty()
     }
 
     /// Whether a read of one of `ids` is open, or finished and not yet taken by
@@ -793,13 +804,15 @@ impl Sessions {
             .cloned()
     }
 
+    /// `None` once [`seal_and_check_empty`](Self::seal_and_check_empty) has run: the
+    /// server is shutting down and no new tracked read may begin.
     pub(crate) fn start(
         self: &Arc<Self>,
         item: ItemId,
         path: String,
         size: u64,
         origin: Origin,
-    ) -> Guard {
+    ) -> Option<Guard> {
         self.start_inner(item, path, size, origin, false)
     }
 
@@ -811,7 +824,7 @@ impl Sessions {
         path: String,
         size: u64,
         origin: Origin,
-    ) -> Guard {
+    ) -> Option<Guard> {
         self.start_inner(item, path, size, origin, true)
     }
 
@@ -822,8 +835,17 @@ impl Sessions {
         size: u64,
         origin: Origin,
         adhoc: bool,
-    ) -> Guard {
-        let trace = self.tracing().map(|t| Arc::new(Trace::new(t.capacity)));
+    ) -> Option<Guard> {
+        // One lock for the seal check and the registration, so a read cannot slip in after
+        // `seal_and_check_empty` reported the registry empty.
+        let mut inner = self.lock();
+        if inner.sealed {
+            return None;
+        }
+        let trace = inner
+            .tracing
+            .filter(|t| t.until > Instant::now())
+            .map(|t| Arc::new(Trace::new(t.capacity)));
         if let Some(trace) = &trace {
             trace.record(Event::Open { size });
         }
@@ -855,16 +877,17 @@ impl Sessions {
             handle: OnceLock::new(),
             reader_slot: Mutex::default(),
         });
-        self.lock().open.push(Arc::clone(&session));
+        inner.open.push(Arc::clone(&session));
+        drop(inner);
         // A request that arrives after the sweep (a pipelined one on a kept-alive
         // connection) must not open a stream that never ends.
         if self.closing.load(Ordering::SeqCst) & (1 << (session.delivery as u8)) != 0 {
             self.close(&session);
         }
-        Guard {
+        Some(Guard {
             session,
             sessions: Arc::clone(self),
-        }
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -1099,7 +1122,9 @@ mod tests {
             client: "test".into(),
             player: None,
         };
-        let guard = sessions.start(ItemId::new(), "/f".into(), 8, origin);
+        let guard = sessions
+            .start(ItemId::new(), "/f".into(), 8, origin)
+            .expect("session open");
         let mut handle = Handle::new(Reader::Memory(Cursor::new(vec![0; 8])), Some(guard));
         let session = Arc::clone(handle.session().unwrap());
         handle.read_exact(&mut [0; 1]).await.unwrap();
@@ -1120,7 +1145,9 @@ mod tests {
             client: "test".into(),
             player: None,
         };
-        let guard = sessions.start(ItemId::new(), "/f".into(), 8, origin);
+        let guard = sessions
+            .start(ItemId::new(), "/f".into(), 8, origin)
+            .expect("session open");
         let mut handle = Handle::new(Reader::Memory(Cursor::new(vec![0; 8])), Some(guard));
         let session = Arc::clone(handle.session().unwrap());
         handle.read_exact(&mut [0; 1]).await.unwrap();
@@ -1143,7 +1170,9 @@ mod tests {
                 client: "player".into(),
                 player: None,
             };
-            let guard = sessions.start(ItemId::new(), "/f".into(), 8, origin);
+            let guard = sessions
+                .start(ItemId::new(), "/f".into(), 8, origin)
+                .expect("session open");
             Handle::new(Reader::Memory(Cursor::new(vec![0; 8])), Some(guard))
         };
         let mut dav = open(Delivery::WebDav);
@@ -1188,7 +1217,9 @@ mod tests {
             client: "player".into(),
             player: None,
         };
-        let guard = sessions.start(ItemId::new(), "/f".into(), 64, origin);
+        let guard = sessions
+            .start(ItemId::new(), "/f".into(), 64, origin)
+            .expect("session open");
         let session = Arc::clone(&guard.session);
         let mut handle = Handle::new(Reader::Memory(Cursor::new(vec![0; 64])), Some(guard));
         let woken = |session: &Arc<Session>| {
@@ -1245,9 +1276,13 @@ mod tests {
             client: "player".into(),
             player: None,
         };
-        let open_guard = sessions.start(ItemId::new(), "/a".into(), 8, origin.clone());
+        let open_guard = sessions
+            .start(ItemId::new(), "/a".into(), 8, origin.clone())
+            .expect("session open");
         let open_id = open_guard.session.id;
-        let finished = sessions.start(ItemId::new(), "/b".into(), 8, origin);
+        let finished = sessions
+            .start(ItemId::new(), "/b".into(), 8, origin)
+            .expect("session open");
         let finished_id = finished.session.id;
         drop(finished); // Guard::drop closes the session into `ended`.
 
@@ -1283,7 +1318,9 @@ mod tests {
         };
         (0..count)
             .map(|i| {
-                let guard = sessions.start(ItemId::new(), format!("/f{i}"), 8, origin.clone());
+                let guard = sessions
+                    .start(ItemId::new(), format!("/f{i}"), 8, origin.clone())
+                    .expect("session open");
                 guard.session.id
             })
             .collect()
@@ -1349,7 +1386,9 @@ mod tests {
             client: "test".into(),
             player: None,
         };
-        sessions.start(ItemId::new(), "/f".into(), 8, origin)
+        sessions
+            .start(ItemId::new(), "/f".into(), 8, origin)
+            .expect("session open")
     }
 
     #[test]
@@ -1451,15 +1490,21 @@ mod tests {
             client: "player".into(),
             player: None,
         };
-        let library = sessions.start(
-            ItemId::new(),
-            "/content/movies/a/a.mkv".into(),
-            8,
-            origin.clone(),
-        );
-        let open = sessions.start_adhoc(ItemId::new(), "/adhoc/a.mkv".into(), 8, origin.clone());
+        let library = sessions
+            .start(
+                ItemId::new(),
+                "/content/movies/a/a.mkv".into(),
+                8,
+                origin.clone(),
+            )
+            .expect("session open");
+        let open = sessions
+            .start_adhoc(ItemId::new(), "/adhoc/a.mkv".into(), 8, origin.clone())
+            .expect("session open");
         let open_id = open.session.id;
-        let finished = sessions.start_adhoc(ItemId::new(), "/adhoc/b.mkv".into(), 8, origin);
+        let finished = sessions
+            .start_adhoc(ItemId::new(), "/adhoc/b.mkv".into(), 8, origin)
+            .expect("session open");
         let finished_id = finished.session.id;
         drop(finished);
 
@@ -1470,5 +1515,62 @@ mod tests {
         assert!(adhoc.iter().all(|s| s.is_adhoc()));
         assert_eq!(sessions.list().len(), 3, "the library read is still a read");
         drop(library);
+    }
+
+    #[test]
+    fn seal_and_check_empty_rejects_future_opens_and_reports_active_reads() {
+        let sessions = Arc::new(Sessions::default());
+        let origin = |delivery| Origin {
+            delivery,
+            client: "test".into(),
+            player: None,
+        };
+        let dav = sessions
+            .start(ItemId::new(), "/dav".into(), 8, origin(Delivery::WebDav))
+            .expect("dav open before seal");
+        let fuse = sessions
+            .start(ItemId::new(), "/fuse".into(), 8, origin(Delivery::Fuse))
+            .expect("fuse open before seal");
+
+        assert!(
+            !sessions.seal_and_check_empty(),
+            "open sessions keep the check false"
+        );
+        assert!(
+            sessions
+                .start(
+                    ItemId::new(),
+                    "/late-dav".into(),
+                    8,
+                    origin(Delivery::WebDav)
+                )
+                .is_none(),
+            "WebDAV opens are refused after sealing"
+        );
+        assert!(
+            sessions
+                .start(
+                    ItemId::new(),
+                    "/late-fuse".into(),
+                    8,
+                    origin(Delivery::Fuse)
+                )
+                .is_none(),
+            "FUSE opens are refused after sealing"
+        );
+
+        drop(dav);
+        assert!(!sessions.seal_and_check_empty(), "FUSE read is still open");
+        drop(fuse);
+        assert!(
+            sessions.seal_and_check_empty(),
+            "all tracked reads closed and registry stays sealed"
+        );
+        assert_eq!(sessions.take_ended().len(), 2);
+        assert!(
+            sessions
+                .start(ItemId::new(), "/after".into(), 8, origin(Delivery::WebDav))
+                .is_none()
+        );
     }
 }
