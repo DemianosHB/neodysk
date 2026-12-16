@@ -10,6 +10,7 @@ import { ApiReference } from "./api-reference";
 import { Password } from "./password";
 import { Passkeys } from "./passkeys";
 import { TwoFactor } from "./two-factor";
+import { IpBlocks } from "./ip-blocks";
 import { UsersPanel } from "./users-panel";
 import { useSettingsForm } from "./form";
 
@@ -79,6 +80,51 @@ export function AccessSettings() {
           <UsersPanel />
         </SettingsPanel>
       )}
+      <SettingsPanel title={t("settings.access.ip_block.panel")}>
+        <Toggle
+          id="ip-block-enabled"
+          label={label(t("settings.access.ip_block.enabled"), "auth.ip_block.enabled")}
+          hint={t("settings.access.ip_block.enabled_hint")}
+          disabled={locked("auth.ip_block.enabled")}
+          checked={draft.auth.ip_block.enabled}
+          onChange={(enabled) => patch("auth", { ip_block: { ...draft.auth.ip_block, enabled } })}
+        />
+        {draft.auth.ip_block.enabled && (
+          <>
+            {(
+              [
+                ["threshold", "ip-block-threshold", 1, 10000, t("settings.access.ip_block.threshold")],
+                ["window_minutes", "ip-block-window", 1, 10080, t("settings.access.ip_block.window_minutes")],
+                ["duration_minutes", "ip-block-duration", 0, 5256000, t("settings.access.ip_block.duration_minutes")],
+              ] as const
+            ).map(([key, id, min, max, text]) => (
+              <Field
+                key={key}
+                id={id}
+                layout="row"
+                label={label(text, `auth.ip_block.${key}`)}
+                hint={key === "duration_minutes" ? t("settings.access.ip_block.duration_hint") : undefined}
+                error={fieldError(`auth.ip_block.${key}`)}
+              >
+                <Input
+                  id={id}
+                  type="number"
+                  className="w-28"
+                  min={min}
+                  max={max}
+                  required
+                  disabled={locked(`auth.ip_block.${key}`)}
+                  value={draft.auth.ip_block[key]}
+                  onChange={(e) =>
+                    patch("auth", { ip_block: { ...draft.auth.ip_block, [key]: Number(e.target.value) } })
+                  }
+                />
+              </Field>
+            ))}
+          </>
+        )}
+        {auth.data?.role === "admin" && <IpBlocks />}
+      </SettingsPanel>
       <SettingsPanel title={t("settings.access.sso.panel")}>
         <Field
           id="oidc-display-name"

@@ -2223,6 +2223,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/security/ip-blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_ip_blocks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/security/ip-blocks/{address}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_ip_block"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions": {
         parameters: {
             query?: never;
@@ -3109,6 +3141,16 @@ export interface components {
              */
             api_key: components["schemas"]["Secret"];
             /**
+             * @description The persistent block list behind the sign-in throttle (#828).
+             * @default {
+             *       "duration_minutes": 1440,
+             *       "enabled": true,
+             *       "threshold": 20,
+             *       "window_minutes": 60
+             *     }
+             */
+            ip_block: components["schemas"]["IpBlock"];
+            /**
              * @description Sign in with the admin username and password. Turning it off takes effect only
              *     while SSO is set up.
              * @default true
@@ -3789,7 +3831,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -4363,6 +4405,59 @@ export interface components {
              * @description Null when the file cannot be read and its archive does not record a size.
              */
             size_bytes: number | null;
+        };
+        /**
+         * @description Addresses that keep failing to sign in are blocked for a while, across restarts. The
+         *     sign-in throttle stays the first line; this is the second, slow one (`fail2ban` and
+         *     `CrowdSec` read the same failures from the log).
+         */
+        IpBlock: {
+            /**
+             * Format: int32
+             * @description How long a block lasts, in minutes; `0` blocks until an admin lifts it.
+             * @default 1440
+             */
+            duration_minutes: number;
+            /**
+             * @description Turns the block list off; failed sign-ins are still logged.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Format: int32
+             * @description Failed sign-ins from one address within `window_minutes` that block it (1..=10000).
+             * @default 20
+             */
+            threshold: number;
+            /**
+             * Format: int32
+             * @description The window the failures are counted in, in minutes (1..=10080).
+             * @default 60
+             */
+            window_minutes: number;
+        };
+        /** @description One blocked address, as the security page lists it. */
+        IpBlockInfo: {
+            /** @description The client address; an IPv6 client is blocked per /64 and shown as `<network>/64`. */
+            address: string;
+            /**
+             * Format: int64
+             * @description Unix milliseconds when the block ends; `null` for a block that lasts until an admin
+             *     lifts it.
+             */
+            blocked_until?: number | null;
+            /**
+             * Format: int64
+             * @description Unix milliseconds when the block began.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description Failed sign-ins in the window that caused the block.
+             */
+            failed_count: number;
+            /** @description Why it was blocked. */
+            reason: string;
         };
         /**
          * @description Where a file is in the health state machine.
@@ -6381,7 +6476,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a27f87-4037-72f7-8db5-d9ffe7dcf91b
+             * @default 01a2800c-f439-7000-a9fd-96d6d57b8edd
              */
             id: string;
             /**
@@ -7504,6 +7599,12 @@ export interface components {
             /**
              * @default {
              *       "api_key": "",
+             *       "ip_block": {
+             *         "duration_minutes": 1440,
+             *         "enabled": true,
+             *         "threshold": 20,
+             *         "window_minutes": 60
+             *       },
              *       "local_login": true,
              *       "local_networks": [],
              *       "mode": "required",
@@ -13050,6 +13151,56 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_ip_blocks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Addresses blocked after repeated failed sign-ins, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IpBlockInfo"][];
+                };
+            };
+        };
+    };
+    delete_ip_block: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The address as listed; an IPv6 network may be written with or without `/64` (percent-encode the slash) */
+                address: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unblocked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description That address is not blocked */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
         };
     };

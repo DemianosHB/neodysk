@@ -2288,6 +2288,7 @@ mod tests {
                 idle_timeout_secs: Arc::new(AtomicU64::new(0)),
                 subtitle_grace_secs: AtomicU64::new(0),
                 login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
+                ip_blocker: Arc::new(infinidysk_db::IpBlocker::new(db.clone())),
             });
             let discovery = Arc::new(
                 Discovery::new(

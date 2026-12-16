@@ -231,6 +231,7 @@ impl Fixture {
             idle_timeout_secs: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             subtitle_grace_secs: std::sync::atomic::AtomicU64::new(0),
             login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
+            ip_blocker: Arc::new(infinidysk_db::IpBlocker::new(db.clone())),
         });
         let search = Arc::new(crate::search::service_from_settings(&settings));
         let notifier =

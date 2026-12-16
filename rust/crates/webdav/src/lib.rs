@@ -8,6 +8,7 @@
 
 mod body;
 
+use infinidysk_db::{IpBlockPolicy, IpBlocker};
 use std::fmt::Write as _;
 use std::future::Future as _;
 use std::io::SeekFrom;
@@ -118,6 +119,9 @@ pub struct WebDav {
     /// Wrong Basic-auth passwords per client address. Its own instance, so a client with a
     /// stale password cannot lock the admin out of the web UI. Free while nothing is locked.
     pub login_throttle: SharedThrottle,
+    /// The persistent block list, shared with the web login (#828): the second line after
+    /// `login_throttle`, checked before any credential is looked at.
+    pub ip_blocker: Arc<IpBlocker>,
 }
 
 /// A write the read-only share refused; the binary turns it into a notification.
@@ -158,6 +162,8 @@ pub struct Access {
     pub altmount_strm: Option<AltmountStrm>,
     /// Peers whose `X-Forwarded-For` names the client in read history.
     pub trusted_proxies: Vec<IpNet>,
+    /// When failed Basic-auth attempts block the client address (`auth.ip_block`).
+    pub ip_block: IpBlockPolicy,
 }
 
 /// A `token` for `/view/<path>` alone, valid until `expires` (Unix seconds).
@@ -663,14 +669,21 @@ fn decode_form(value: &str) -> Option<String> {
 async fn dav(State(state): State<RouterState>, request: Request) -> Response {
     let dav = &state.dav;
     let throttled = matches!(dav.access().auth, Auth::Basic(_));
-    let throttle_ip = || {
-        let peer = peer(request.extensions()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        throttle_key(
-            client_ip(request.headers(), peer, &dav.access().trusted_proxies).unwrap_or(peer),
-        )
-    };
+    // The closure borrows the headers, not the request, whose body is not `Sync`: it lives
+    // across the await that saves a block.
+    let headers = request.headers();
+    let peer_ip = peer(request.extensions()).unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    let real_ip = || client_ip(headers, peer_ip, &dav.access().trusted_proxies).unwrap_or(peer_ip);
+    let throttle_ip = || throttle_key(real_ip());
     // A locked-out client is refused before its credentials are looked at, so the answer
     // does not tell whether a guess was right.
+    if throttled && let Some(wait) = dav.ip_blocker.check(throttle_ip()) {
+        tracing::debug!(
+            client = %throttle_ip(), retry_after = wait.as_secs(), surface = "webdav",
+            "blocked address refused"
+        );
+        return too_many(wait);
+    }
     if throttled && let Some(wait) = dav.login_throttle.check(throttle_ip, Instant::now()) {
         // The lockout itself was logged once when it started; a client retrying with the
         // wrong password must not flood the log.
@@ -684,6 +697,22 @@ async fn dav(State(state): State<RouterState>, request: Request) -> Response {
         // A request without credentials is the normal Basic challenge, not a wrong guess.
         if throttled && request.headers().contains_key(header::AUTHORIZATION) {
             let ip = throttle_ip();
+            let user = basic_credentials(headers).map_or_else(String::new, |(user, _)| {
+                String::from_utf8_lossy(&user).into_owned()
+            });
+            let real = real_ip();
+            let policy = dav.access().ip_block;
+            if let Err(error) = infinidysk_db::ip_blocks::record_failure(
+                &dav.ip_blocker,
+                real,
+                &user,
+                "webdav",
+                policy,
+            )
+            .await
+            {
+                tracing::warn!(reason = %error, "could not save an address block");
+            }
             if let Some(wait) = dav.login_throttle.failure(ip, Instant::now()) {
                 tracing::warn!(
                     client = %ip, retry_after = wait.as_secs(), surface = "webdav",
@@ -699,6 +728,7 @@ async fn dav(State(state): State<RouterState>, request: Request) -> Response {
     };
     if throttled {
         dav.login_throttle.success(throttle_ip);
+        dav.ip_blocker.success(throttle_ip());
     }
     let Some(path) = decode(request.uri().path()) else {
         return StatusCode::BAD_REQUEST.into_response();

@@ -1513,6 +1513,8 @@
       "health_repaired": "Datei repariert",
       "import_completed": "Import abgeschlossen (jeder Import)",
       "import_failed": "Import fehlgeschlagen",
+      "ip_blocked": "Adresse nach Fehlversuchen gesperrt",
+      "ip_unblocked": "Adresse entsperrt",
       "media_scan_failed": "Scan des Medienservers fehlgeschlagen",
       "par2_failed": "PAR2-Reparatur fehlgeschlagen",
       "par2_succeeded": "PAR2-Reparatur erfolgreich",
@@ -2593,6 +2595,9 @@
           "local": "Die Anmeldung entfällt für Adressen, zu denen das Docker-Bridge-Netzwerk gehört, ein kompromittierter Container dort steuert also diesen Server. Verlange eine Anmeldung oder begrenze die lokalen Netzwerke auf dein eigenes Netzwerk.",
           "open": "Die Anmeldung ist aus, daher steuert jeder, der diesen Server erreicht, ihn. Verlange eine Anmeldung."
         },
+        "ip_block": {
+          "off": "Die Adress-Sperrliste ist aus, deshalb wird eine Adresse, die ständig Passwörter errät, nie gesperrt, sondern nur gebremst. Schalte sie ein."
+        },
         "local_login": {
           "off": "Die Anmeldung mit Passwort ist ausgeschaltet, aber es ist kein SSO eingerichtet, sie bleibt also trotzdem an. Schalte sie ein oder richte zuerst SSO ein."
         },
@@ -2686,6 +2691,25 @@
         "label": "API-Referenz",
         "panel": "Admin-API",
         "spec": "OpenAPI-Spezifikation öffnen"
+      },
+      "ip_block": {
+        "duration_hint": "0 sperrt, bis du sie hier aufhebst.",
+        "duration_minutes": "Sperre dauert (Minuten)",
+        "empty": "Keine Adresse ist gesperrt.",
+        "enabled": "Adressen nach wiederholten Fehlversuchen sperren",
+        "enabled_hint": "Die zweite Schutzstufe nach der Anmeldebremse: Eine Adresse, die immer wieder scheitert, wird länger abgewiesen, auch nach einem Neustart. Jede fehlgeschlagene Anmeldung steht zusätzlich als Zeile im Log, die fail2ban und CrowdSec lesen können.",
+        "failures_one": "{{count}} fehlgeschlagene Anmeldung",
+        "failures_other": "{{count}} fehlgeschlagene Anmeldungen",
+        "panel": "Gesperrte Adressen",
+        "threshold": "Fehlgeschlagene Anmeldungen bis zur Sperre",
+        "unblock": "{{address}} entsperren",
+        "unblock_confirm": "Entsperren",
+        "unblock_message": "Diese Adresse kann sich sofort wieder anmelden.",
+        "unblock_title": "{{address}} entsperren?",
+        "unblocked": "Adresse entsperrt",
+        "until": "Bis {{when}}",
+        "until_lifted": "Bis zur Aufhebung",
+        "window_minutes": "Fehlversuche zählen innerhalb von (Minuten)"
       },
       "local_login": {
         "label": "Passwort-Anmeldung",

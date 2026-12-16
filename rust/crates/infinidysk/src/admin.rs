@@ -228,6 +228,8 @@ pub struct Admin {
         auth::logout,
         auth::change_password,
         auth::list_users,
+        auth::list_ip_blocks,
+        auth::delete_ip_block,
         auth::create_user,
         auth::delete_user,
         auth::reset_user_password,

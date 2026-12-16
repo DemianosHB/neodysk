@@ -31,7 +31,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use infinidysk_core::secret::same;
 use infinidysk_core::throttle::LoginThrottle;
-use infinidysk_db::Db;
+use infinidysk_db::{Db, IpBlockPolicy, IpBlocker};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
@@ -159,6 +159,8 @@ pub struct Auth {
     hashing: Semaphore,
     /// Failed sign-ins per client address and overall, with progressive lockout.
     throttle: Mutex<LoginThrottle>,
+    /// The persistent block list: the second line after the throttle (#828).
+    blocker: Arc<IpBlocker>,
     /// Failed second-factor codes per account, so a guesser who knows the password and
     /// switches address still runs into a lockout.
     codes: Mutex<CodeThrottle>,
@@ -169,6 +171,17 @@ pub struct Auth {
 
 impl Auth {
     pub async fn load(db: Db, config: Arc<RwLock<ConfigStore>>) -> Result<Self, LoadError> {
+        let blocker = Arc::new(IpBlocker::new(db.clone()));
+        blocker.load().await?;
+        Self::load_with(db, config, blocker).await
+    }
+
+    /// Like [`Self::load`], with a block list the binary shares with `WebDAV`.
+    pub async fn load_with(
+        db: Db,
+        config: Arc<RwLock<ConfigStore>>,
+        blocker: Arc<IpBlocker>,
+    ) -> Result<Self, LoadError> {
         let mut admin = None;
         let mut users = Vec::new();
         let mut totp: HashMap<String, (Option<String>, i64)> = db
@@ -206,6 +219,7 @@ impl Auth {
             users: RwLock::new(users),
             hashing: Semaphore::new(1),
             throttle: Mutex::new(LoginThrottle::default()),
+            blocker,
             codes: Mutex::new(CodeThrottle::default()),
             ceremonies: passkey::Ceremonies::default(),
             sso: crate::oidc::Sso::new()?,
@@ -697,6 +711,11 @@ pub fn router(auth: Arc<Auth>) -> Router {
             "/api/v1/auth/users/{username}/totp",
             axum::routing::delete(reset_user_totp),
         )
+        .route("/api/v1/security/ip-blocks", get(list_ip_blocks))
+        .route(
+            "/api/v1/security/ip-blocks/{address}",
+            axum::routing::delete(delete_ip_block),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&auth),
             require_admin,
@@ -974,6 +993,7 @@ pub async fn login(
         ));
     }
     let ip = client_ip(&headers, &extensions, &settings);
+    auth.blocked(ip)?;
     let at = Instant::now();
     let retry = auth
         .throttle
@@ -995,12 +1015,14 @@ pub async fn login(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .failure(ip, at);
+        auth.record_failure(ip, &body.username, &settings).await;
         tracing::warn!(reason = "wrong username or password", "login rejected");
         return Err(Fail::WrongLogin);
     }
     let mut account = account.expect("checked above");
     let totp = account.totp.is_some();
     if !totp {
+        auth.blocker.success(ip);
         auth.throttle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1165,6 +1187,58 @@ pub async fn create_user(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// One blocked address, as the security page lists it.
+#[derive(Serialize, ToSchema)]
+pub struct IpBlockInfo {
+    /// The client address; an IPv6 client is blocked per /64 and shown as `<network>/64`.
+    address: String,
+    /// Why it was blocked.
+    reason: String,
+    /// Failed sign-ins in the window that caused the block.
+    failed_count: i64,
+    /// Unix milliseconds when the block ends; `null` for a block that lasts until an admin
+    /// lifts it.
+    blocked_until: Option<i64>,
+    /// Unix milliseconds when the block began.
+    created_at: i64,
+}
+
+#[utoipa::path(get, path = "/api/v1/security/ip-blocks", tag = "auth",
+    responses((status = 200, body = Vec<IpBlockInfo>, description = "Addresses blocked after repeated failed sign-ins, newest first")))]
+pub async fn list_ip_blocks(State(auth): State<Arc<Auth>>) -> Result<Json<Vec<IpBlockInfo>>, Fail> {
+    Ok(Json(
+        auth.blocker
+            .list()
+            .await?
+            .into_iter()
+            .map(|row| IpBlockInfo {
+                address: row.address,
+                reason: row.reason,
+                failed_count: row.failed_count,
+                blocked_until: (row.blocked_until != 0).then_some(row.blocked_until),
+                created_at: row.created_at,
+            })
+            .collect(),
+    ))
+}
+
+#[utoipa::path(delete, path = "/api/v1/security/ip-blocks/{address}", tag = "auth",
+    params(("address" = String, Path, description = "The address as listed; an IPv6 network may be written with or without `/64` (percent-encode the slash)")),
+    responses(
+        (status = 204, description = "Unblocked"),
+        (status = 404, body = ApiError, description = "That address is not blocked"),
+    ))]
+pub async fn delete_ip_block(
+    State(auth): State<Arc<Auth>>,
+    axum::extract::Path(address): axum::extract::Path<String>,
+) -> Result<StatusCode, Fail> {
+    if !auth.blocker.unblock(&address).await? {
+        return Err(Fail::NotFound("that address is not blocked"));
+    }
+    tracing::info!(address, "address unblocked by an admin");
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[utoipa::path(delete, path = "/api/v1/auth/users/{username}", tag = "auth",
     params(("username" = String, Path)),
     responses(
@@ -1298,6 +1372,7 @@ impl Auth {
             ));
         }
         let ip = client_ip(headers, extensions, &settings);
+        self.blocked(ip)?;
         let retry = self
             .throttle
             .lock()
@@ -1310,14 +1385,45 @@ impl Auth {
         Ok(ip)
     }
 
-    fn login_failed(&self, ip: IpAddr) {
+    async fn login_failed(&self, ip: IpAddr, user: &str) {
         self.throttle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .failure(ip, Instant::now());
+        let settings = self.settings().await;
+        self.record_failure(ip, user, &settings).await;
+    }
+
+    /// Refuses an address on the block list with `429` and its `Retry-After`, before any
+    /// password is looked at.
+    fn blocked(&self, ip: IpAddr) -> Result<(), Fail> {
+        match self.blocker.check(ip) {
+            Some(retry) => {
+                tracing::debug!(%ip, retry_after = retry.as_secs(), "blocked address refused");
+                Err(Fail::TooMany(retry))
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Writes the line `fail2ban` and `CrowdSec` read for one failed web sign-in, then
+    /// counts it towards a block. Never logs the password.
+    async fn record_failure(&self, ip: IpAddr, user: &str, settings: &Settings) {
+        if let Err(error) = infinidysk_db::ip_blocks::record_failure(
+            &self.blocker,
+            ip,
+            user,
+            "web",
+            ip_block_policy(settings),
+        )
+        .await
+        {
+            tracing::warn!(reason = %error, "could not save an address block");
+        }
     }
 
     fn login_ok(&self, ip: IpAddr) {
+        self.blocker.success(ip);
         self.throttle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -1415,6 +1521,7 @@ pub async fn login_totp(
         ));
     }
     let ip = client_ip(&headers, &extensions, &settings);
+    auth.blocked(ip)?;
     let now_i = Instant::now();
     let retry = auth
         .throttle
@@ -1435,6 +1542,7 @@ pub async fn login_totp(
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .failure(ip, now_i);
+        auth.record_failure(ip, &account.username, &settings).await;
         auth.code_failed(&account.username);
         tracing::warn!(reason = "wrong or used code", "login rejected");
         return Err(Fail::WrongCode);
@@ -1443,6 +1551,7 @@ pub async fn login_totp(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .success(ip);
+    auth.blocker.success(ip);
     auth.code_accepted(&account.username);
     Ok((
         StatusCode::NO_CONTENT,
@@ -1858,6 +1967,18 @@ pub fn cookie_header(
 }
 
 /// The configured reverse proxies, parsed.
+/// `auth.ip_block` as the block list reads it.
+pub fn ip_block_policy(settings: &Settings) -> IpBlockPolicy {
+    let block = &settings.auth.ip_block;
+    IpBlockPolicy {
+        enabled: block.enabled,
+        threshold: block.threshold as usize,
+        window: Duration::from_mins(u64::from(block.window_minutes)),
+        duration: (block.duration_minutes > 0)
+            .then(|| Duration::from_mins(u64::from(block.duration_minutes))),
+    }
+}
+
 fn trusted_proxies(settings: &Settings) -> Vec<infinidysk_core::proxy::IpNet> {
     settings
         .network

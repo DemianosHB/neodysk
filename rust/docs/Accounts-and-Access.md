@@ -34,6 +34,7 @@ Turning it on signs the account out of its other sessions; the one you are using
 - A code works **once**: using the same code again is refused, even inside its window. Wait for the next one.
 - A recovery code works once too and is then gone. The Access page counts the ones left.
 - The step after the password has 5 minutes. After that you enter the password again.
+- Failed sign-ins also count toward the [address block list](Security-and-Responsible-Use): an address that keeps failing is blocked for a day, across restarts.
 - Wrong codes are rate-limited like wrong passwords: 5 failures within 10 minutes lock the sign-in for a minute, doubling per further failure up to 15 minutes. The lockout counts per address and per account, so changing address does not help someone who knows the password.
 
 **Turn it off** in the same place. It asks for the password and a code (or a recovery code), then ends the account's other sessions.

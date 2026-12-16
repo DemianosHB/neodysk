@@ -760,6 +760,28 @@ fn validation_rejects_unknown_catalog_entries_and_bad_arr_urls() {
     network.network.trusted_proxies.push("proxy.lan".into());
     assert!(matches!(network.validate(), Err(Error::Invalid { .. })));
 
+    // The address block list takes a count, a window and a duration in range (#828).
+    let mut block = Settings::default();
+    assert!(block.validate().is_ok());
+    for (threshold, window, duration, ok) in [
+        (1, 1, 0, true),
+        (10_000, 10_080, 5_256_000, true),
+        (0, 60, 1440, false),
+        (10_001, 60, 1440, false),
+        (20, 0, 1440, false),
+        (20, 10_081, 1440, false),
+        (20, 60, 5_256_001, false),
+    ] {
+        block.auth.ip_block.threshold = threshold;
+        block.auth.ip_block.window_minutes = window;
+        block.auth.ip_block.duration_minutes = duration;
+        assert_eq!(
+            block.validate().is_ok(),
+            ok,
+            "{threshold}/{window}/{duration}"
+        );
+    }
+
     let mut local = Settings::default();
     local.auth.local_networks = vec![" 192.168.1.0/24 ".into(), String::new(), "::1".into()];
     assert!(local.validate().is_ok());
