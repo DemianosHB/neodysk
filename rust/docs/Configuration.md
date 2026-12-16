@@ -151,7 +151,7 @@ SQLite by default, PostgreSQL supported; the UI can move an existing SQLite inst
 
 Built-in backup and restore covers **both** databases:
 
-- **SQLite**: the backup job copies the database file as-is.
+- **SQLite**: the backup job copies the database file as-is. With `maintenance.backup.passphrase` set, the copy is written as an `age` file (`<name>.sqlite.age`) and the plain file is removed; restore decrypts it before the usual check. PostgreSQL dumps are not encrypted yet: with a passphrase set the PostgreSQL backup job refuses with that reason instead of writing a readable dump.
 - **PostgreSQL**: the backup job runs `pg_dump` (the image ships `postgresql-client`) and keeps each dump together with a copy of the `repairs/` folder as a matched pair (`<name>.sql` + `<name>.repairs`), stamped and rotated like SQLite backups. Restore verifies dump and repairs pair, dumps the current database to an undo copy before opening it, loads the backup with `psql --single-transaction`, and swaps the matching `repairs/` folder back; undo reloads the undo copy. The maintenance window schedules PostgreSQL backups like SQLite ones, and the settings panel shows them with a Database column and a pg_dump on/off switch (`maintenance.backup.postgres`, env `INFINIDYSK__MAINTENANCE__BACKUP__POSTGRES`). Missing `pg_dump`/`psql` or a dump/repairs mismatch shows one clear reason plus the next step in the UI.
 
 Missing repair bytes after a restore keep the existing health-recheck semantics: affected files go back to health checks.
