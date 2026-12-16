@@ -10,14 +10,14 @@ You can also let neodysk back itself up: scheduled backups are configured under 
 
 ## Encrypted backups
 
-Set a passphrase under **Settings → System → Maintenance → Backups → Storage** (`maintenance.backup.passphrase`, a secret) and every new SQLite backup is written as an `age` file: the file name gains `.age`, the plain copy is deleted once the encrypted one is verified, and the list shows it like any other backup. The passphrase is never stored inside a backup.
+Set a passphrase under **Settings → System → Maintenance → Backups → Storage** (`maintenance.backup.passphrase`, a secret) and every new backup is written as an `age` file: the file name gains `.age` (`<name>.sqlite.age` or `<name>.sql.age`), the plain copy is deleted once the encrypted one is verified, and the list shows it like any other backup. The passphrase is never stored inside a backup.
 
 - Restoring an encrypted backup asks for the passphrase, unless the same passphrase is still saved, and the check happens before anything in the config folder is touched: a wrong passphrase fails with "The backup passphrase does not open this backup" and leaves the current database alone.
 - Verification of an encrypted backup decrypts it to a private scratch file, checks it, and deletes the scratch file again.
 - Downloading a backup gives you the `age` file itself, which you can open with `age --decrypt` and the passphrase.
 - **Keep the passphrase somewhere else.** Without it an encrypted backup cannot be restored, and neodysk cannot recover it.
-- PostgreSQL dumps are not encrypted yet. With a passphrase set, the PostgreSQL backup job refuses with that reason rather than writing a dump that holds provider logins and API keys in readable form.
-- The off-site copy of the backup is not part of this yet: point `maintenance.backup.dir` at a mounted NAS folder as before.
+- **PostgreSQL:** the `pg_dump` is encrypted the same way. Only the dump is: the `<name>.repairs` folder beside it holds repair bytes of media files, not logins or keys, and stays plain. Verifying an encrypted dump decrypts it to a scratch file with the saved passphrase and deletes it again. To restore, neodysk decrypts the dump into your config folder as `pg-restore.sql` before the restart (the restart has no passphrase) and deletes that file when the restore has finished, whatever its result; a wrong passphrase fails at that first step and leaves the database alone.
+- Encrypted backups can be copied [off-site](#off-site-copy) as they are.
 
 ## What a backup contains
 
@@ -58,7 +58,7 @@ Uploads go through the normal outbound HTTP client, so they follow the proxy set
 
 - **Encrypt first.** A backup holds provider logins and API keys. Set a passphrase above, or the copy leaves this machine as a readable file; the recommendations page warns about that (`security.backup_remote.unencrypted`).
 - **A failed upload never fails the backup.** The local backup stays. The panel shows the reason, `GET /api/v1/backups` returns it as `remote: { kind, last_ok_at, last_error }` (kept since startup), and a [`backup.remote.failed` notification](Notifications) is sent. Error messages name neither the address nor a credential.
-- **SQLite only.** A PostgreSQL backup is a dump plus a repairs folder, and the dump is not encrypted yet, so it is not uploaded.
+- **SQLite only.** A PostgreSQL backup is a dump plus a repairs folder, which does not fit one uploaded file, so it is not uploaded yet. Point `maintenance.backup.dir` at a mounted NAS folder instead.
 - To restore from an off-site copy, download the file, then use **Upload backup** in the same panel.
 
 ## Manual PostgreSQL backups

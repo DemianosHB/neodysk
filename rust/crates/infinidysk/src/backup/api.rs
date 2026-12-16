@@ -272,7 +272,7 @@ pub async fn post_restore(
     };
     let backups = &admin.backups;
     if backups.parts.live.is_none() {
-        return post_restore_pg(admin, name).await;
+        return post_restore_pg(admin, name, passphrase).await;
     }
     let paths = backups
         .paths()
@@ -336,6 +336,7 @@ pub async fn post_restore(
 async fn post_restore_pg(
     admin: Arc<Admin>,
     name: String,
+    passphrase: Option<String>,
 ) -> Result<(StatusCode, Json<AttemptId>), Fail> {
     let backups = &admin.backups;
     if let Some(reason) = backups.unavailable().await {
@@ -357,10 +358,19 @@ async fn post_restore_pg(
     if pg::intent_pending(&backups.parts.config_dir) {
         return Err(Fail::Conflict(UNFINISHED.to_owned()));
     }
-    let (slot, _cancel) = admin.maintenance.claim("Restoring: checking the backup")?;
+    let (slot, cancel) = admin.maintenance.claim("Restoring: checking the backup")?;
     let id = Uuid::new_v4();
     backups.set_attempt(id, AttemptAction::Restore, AttemptState::Staging, None);
-    let staged = pg::stage(backups, &dir, Some(entry), boot::Action::Restore, id).await;
+    let staged = pg::stage(
+        backups,
+        &dir,
+        Some(entry),
+        boot::Action::Restore,
+        id,
+        passphrase.as_deref(),
+        &cancel,
+    )
+    .await;
     drop(slot);
     match staged {
         Ok(()) => {
@@ -400,10 +410,10 @@ pub async fn post_undo(
         if pg::undo_size(&backups.parts.config_dir).is_none() {
             return Err(Fail::Conflict("There is no undo copy.".to_owned()));
         }
-        let (slot, _cancel) = admin.maintenance.claim("Undoing the restore")?;
+        let (slot, cancel) = admin.maintenance.claim("Undoing the restore")?;
         let dir = backups.resolve_dir().await.unwrap_or_default();
         let id = Uuid::new_v4();
-        let staged = pg::stage(backups, &dir, None, boot::Action::Undo, id).await;
+        let staged = pg::stage(backups, &dir, None, boot::Action::Undo, id, None, &cancel).await;
         drop(slot);
         return match staged {
             Ok(()) => {
