@@ -238,7 +238,7 @@ fn the_elfhosted_compose_template_keeps_what_a_managed_app_needs() {
     // live in the comments.
     for note in [
         "NEODYSK_TAG=v",
-        "docker compose up -d",
+        "docker compose -f docker-compose.elfhosted.yml up -d",
         "public URL",
         "trusted_proxies",
     ] {

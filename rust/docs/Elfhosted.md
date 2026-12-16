@@ -11,8 +11,10 @@ The primitives neodysk needs already exist: a settable **public URL**, `network.
 3. Put the `./config` volume on the platform's **persistent storage**, and start the app:
 
    ```bash
-   NEODYSK_TAG=v2.9.0 NEODYSK_PORT=3000 docker compose up -d
+   NEODYSK_TAG=v2.9.0 NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
    ```
+
+   (The file name is not auto-discovered by Compose, hence `-f`; if your platform reads a fixed `docker-compose.yml`, rename the template to that.)
 
    Pin a release with `NEODYSK_TAG` (current version: [`rust/version.txt`](https://github.com/DemianosHB/neodysk/blob/rust/rust/version.txt)); `latest` moves with every release.
 

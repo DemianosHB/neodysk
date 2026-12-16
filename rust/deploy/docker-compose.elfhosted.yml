@@ -9,14 +9,15 @@
 #  - add the platform's proxy addresses to network.trusted_proxies, so login rate
 #    limiting sees the real client IP behind X-Forwarded-For.
 #
-# Copy this file into your app's folder, set NEODYSK_PORT, then:
+# Copy this file into your app's folder, set NEODYSK_PORT, then (the file name is not
+# auto-discovered, so pass it with -f — or rename it to docker-compose.yml):
 #
-#   NEODYSK_PORT=3000 docker compose up -d
+#   NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
 #
 # The image tag defaults to `latest`, which every release moves. Pin a release with
 # NEODYSK_TAG instead — the current version is in rust/version.txt:
 #
-#   NEODYSK_TAG=v2.9.0 NEODYSK_PORT=3000 docker compose up -d
+#   NEODYSK_TAG=v2.9.0 NEODYSK_PORT=3000 docker compose -f docker-compose.elfhosted.yml up -d
 #
 # Data survives container recreation: everything neodysk stores lives in ./config.
 # Put that folder on the platform's persistent storage.
