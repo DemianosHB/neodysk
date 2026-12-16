@@ -55,6 +55,8 @@ The template [rust/deploy/docker-compose.yml](rust/deploy/docker-compose.yml) ca
 
 On **Unraid**, **TrueNAS SCALE** or **Synology** the install goes through the platform's own template or app catalog instead of compose: see [wiki: NAS platforms](https://github.com/DemianosHB/neodysk/wiki/NAS-Platforms).
 
+A host that cannot pass `/dev/fuse` or `SYS_ADMIN` into a container — a managed app platform, for example — runs the WebDAV-only template [rust/deploy/docker-compose.webdav-only.yml](rust/deploy/docker-compose.webdav-only.yml) instead, and the media server reads the library over WebDAV: [wiki: WebDAV-only operation](https://github.com/DemianosHB/neodysk/wiki/WebDAV-Only).
+
 Open `http://<host>:3000`, create the admin account and follow the setup wizard (providers, an optional indexer, the performance preset). Do this before exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one. Everything the container stores lives in `./config`, so recreating the container keeps settings, database and history.
 
 | | |
@@ -115,7 +117,7 @@ Upstream's own docs: [infinidysk.com](https://www.infinidysk.com/). The wiki pag
 | [rust/crates/](rust/crates/) | The workspace: `infinidysk` (product binary) plus libraries — NNTP, yEnc, streaming, archives, PAR2, queue, health, Arr client, VFS, FUSE mount, WebDAV, database, search, indexer, profiles, proxy, 1.x importer ([Architecture](https://github.com/DemianosHB/neodysk/wiki/Architecture)) |
 | [rust/ui/](rust/ui/) | The web UI |
 | [rust/docs/](rust/docs/) | The wiki pages |
-| [rust/deploy/](rust/deploy/) | The ready-to-run compose template, the update overlay and the Unraid template |
+| [rust/deploy/](rust/deploy/) | The ready-to-run compose template, the WebDAV-only and update-overlay variants, and the Unraid template |
 | [rust/AGENTS.md](rust/AGENTS.md) | Rules for AI agents and humans working in `rust/` |
 | [rust/PORTING.md](rust/PORTING.md) | Port plan and per-feature status of the v1 → Rust port |
 | [rust/DESIGN.md](rust/DESIGN.md) · [rust/PRODUCT.md](rust/PRODUCT.md) | UI design rules · product definition |

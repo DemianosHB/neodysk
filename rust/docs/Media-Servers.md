@@ -13,6 +13,8 @@ neodysk hands every finished download to your library in one of two ways. Pick t
 
 Players on other machines that can open a network share can also browse the library over **WebDAV** at `http://<host>:3000` ([Quick start](Quick-Start#4-point-your-media-server-at-the-library)).
 
+Is there no FUSE mount at all — a managed platform, a host that forbids `/dev/fuse`, a cluster without privileged pods? Run neodysk WebDAV-only: symlink mode is out, STRM mode and WebDAV browsing work as described here. See [WebDAV-only operation](WebDAV-Only).
+
 ![Settings, WebDAV: the read-only share and its credential](https://neodysk.stream/screenshots/settings-webdav.png)
 
 ## Symlink mode (Plex and apps on the mount host)
@@ -20,6 +22,7 @@ Players on other machines that can open a network share can also browse the libr
 - The media server needs the FUSE mount at the **same path** neodysk uses, normally `/mnt/infinidysk`. In Docker, mount `/mnt:/mnt:rshared` into the media server's container too, so the symlinks resolve.
 - Point the library at the Arr's root folder (for example `/data/media/tv`), not at the mount. The Arr moves the symlink there; the mount only holds the content.
 - Set `PUID`/`PGID` of neodysk to the user the media server runs as, so it can read every file.
+- Symlink mode needs the mount, so hosts that cannot pass `/dev/fuse` into the container use **STRM** mode or WebDAV instead ([WebDAV-only operation](WebDAV-Only)).
 
 ## STRM mode (Emby, Jellyfin, Kodi)
 
