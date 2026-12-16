@@ -1984,6 +1984,7 @@ async fn check_delivery(omitted: bool) {
         idle_timeout_secs: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         subtitle_grace_secs: std::sync::atomic::AtomicU64::new(0),
         login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
+        ip_blocker: Arc::new(infinidysk_db::IpBlocker::new(f.db.clone())),
         access: std::sync::RwLock::new(Access {
             auth: Auth::Disabled,
             download_key: None,
@@ -1993,6 +1994,7 @@ async fn check_delivery(omitted: bool) {
             legacy_strm: None,
             altmount_strm: None,
             trusted_proxies: vec![],
+            ip_block: infinidysk_db::IpBlockPolicy::default(),
         }),
     }));
     let response = app

@@ -523,6 +523,20 @@ fn security(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>)
                 ),
         );
     }
+    if !settings.auth.ip_block.enabled && settings.auth.mode != AuthMode::Disabled {
+        // Without the block list, guessing slowly never ends in a ban (#828).
+        out.push(
+            Recommendation::new("security.ip_block.off", Severity::Info, Area::Security)
+                .section("access")
+                .apply(
+                    Action::Enable,
+                    Map::from_iter([(
+                        "auth".to_owned(),
+                        json!({ "ip_block": { "enabled": true } }),
+                    )]),
+                ),
+        );
+    }
     if settings.nntp_listener.enabled && settings.nntp_listener.allow_plaintext {
         // The token crosses the network in clear text on a plain connection.
         out.push(
@@ -1394,6 +1408,27 @@ mod tests {
             &analyze(&s, &Probes::default()),
             "security.nntp_plaintext.on"
         ));
+    }
+
+    #[test]
+    fn the_address_block_list_off_is_a_tip_that_turns_it_back_on() {
+        let mut s = complete();
+        assert!(
+            !analyze(&s, &Probes::default())
+                .iter()
+                .any(|r| r.id == "security.ip_block.off")
+        );
+        s.auth.ip_block.enabled = false;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "security.ip_block.off");
+        assert_eq!(rec.severity, Severity::Info);
+        assert_eq!(
+            rec.changes,
+            Map::from_iter([(
+                "auth".to_owned(),
+                json!({ "ip_block": { "enabled": true } })
+            )])
+        );
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     // #794 (migration 0040): per-person access tokens of the addon and the Newznab adapter.
     ("addon_tokens", Key::One("id")),
     ("passkeys", Key::One("id")),
+    // #828 (migration 0044): addresses blocked after repeated failed sign-ins.
+    ("ip_blocks", Key::One("address")),
     ("watchlist_sources", Key::One("source_id")),
     ("watchlist_items", Key::Two("source_id", "item_key")),
     // #580 (migration 0039): releases an indexer feed has listed.

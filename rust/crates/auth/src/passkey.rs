@@ -402,7 +402,7 @@ pub async fn login_start(
     };
     let passkeys = stored(&rows);
     let Some(account) = account.filter(|_| !passkeys.is_empty()) else {
-        auth.login_failed(ip);
+        auth.login_failed(ip, &body.username).await;
         tracing::warn!(reason = "no passkey for that account", "login rejected");
         return Err(Fail::WrongLogin);
     };
@@ -464,7 +464,7 @@ pub async fn login_finish(
                 .into_response())
         }
         Err(error) => {
-            auth.login_failed(ip);
+            auth.login_failed(ip, &account.username).await;
             auth.code_failed(&account.username);
             Err(error)
         }

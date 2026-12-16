@@ -60,5 +60,13 @@ Once the UI is reachable from outside (a public URL or HTTPS), the admin account
 ## Extra hardening
 
 - [Accounts and access](Accounts-and-Access): give each person their own account; use read-only accounts where possible; turn on two-factor sign-in.
-- Admin logins are rate-limited; a read-only WebDAV credential can serve your media server without full access.
+- Admin logins are rate-limited and repeat offenders are blocked for a day (`auth.ip_block`); a read-only WebDAV credential can serve your media server without full access.
+- Check that `network.trusted_proxies` lists your reverse proxy. Rate limits and address blocks then apply to the real client from `X-Forwarded-For`; without it they hit the proxy's address and one bad client would block everyone behind it.
+
+### Ban repeat offenders at the firewall
+
+neodysk's own block list refuses an address inside the app. To keep it out of the container altogether, let [fail2ban or CrowdSec](Security-and-Responsible-Use) read the log. Every failed sign-in logs `neodysk-auth-fail ip=<address> user=<name> route=web|webdav`. Ready-made files are in the repository's `deploy` folder:
+
+- `deploy/fail2ban/neodysk.conf` is the filter and `deploy/fail2ban/jail.local` the jail (it bans through the `DOCKER-USER` chain, where Docker's published ports are filtered).
+- `deploy/crowdsec/` holds `acquis.yaml` (reads the container's output), `neodysk-parser.yaml` and the `neodysk-bf.yaml` scenario.
 - See [Security and responsible use](Security-and-Responsible-Use) for the operational-security notes.

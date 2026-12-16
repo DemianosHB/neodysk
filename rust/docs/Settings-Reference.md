@@ -77,6 +77,10 @@ A list of Trakt, MDBList or Plex watchlists to watch ([Watchlists](Watchlists)).
 | `auth.mode` | `required` | `INFINIDYSK__AUTH__MODE` | Who must sign in to the web UI and admin API. `local` lets clients on loopback, private and link-local addresses skip sign-in; **in Docker, every container on the same bridge network counts as local** and gets admin access without a login, so pin `auth.local_networks` or keep `required`. |  |
 | `auth.local_networks` | List (see UI) | `INFINIDYSK__AUTH__LOCAL_NETWORKS` | With `auth.mode = local`: the addresses or CIDR ranges that skip sign-in. Empty means every loopback, private and link-local address. |  |
 | `auth.local_login` | On | `INFINIDYSK__AUTH__LOCAL_LOGIN` | Sign in with the admin username and password. Turning it off takes effect only while SSO is set up. |  |
+| `auth.ip_block.enabled` | On | `INFINIDYSK__AUTH__IP_BLOCK__ENABLED` | Block an address after repeated failed sign-ins, across restarts. The second line after the sign-in throttle; see [Security and responsible use](Security-and-Responsible-Use). Failed sign-ins are logged either way. |  |
+| `auth.ip_block.threshold` | `20` | `INFINIDYSK__AUTH__IP_BLOCK__THRESHOLD` | Failed sign-ins (web login, second-factor code, passkey, WebDAV Basic auth) from one address within `window_minutes` that block it. 1 to 10000. |  |
+| `auth.ip_block.window_minutes` | `60` | `INFINIDYSK__AUTH__IP_BLOCK__WINDOW_MINUTES` | The window failures are counted in. 1 to 10080. |  |
+| `auth.ip_block.duration_minutes` | `1440` | `INFINIDYSK__AUTH__IP_BLOCK__DURATION_MINUTES` | How long a block lasts. `0` blocks until an admin lifts it. |  |
 | `auth.oidc` | Object (see UI) | `INFINIDYSK__AUTH__OIDC` | Single sign-on through one OIDC provider. `role_claim` names the ID-token claim; its value `admin_role` signs in as admin and the optional `user_role` as a user (search, queue and fix content, no settings); anything else is read-only. | [Configuration](Configuration) |
 
 ## `webdav`

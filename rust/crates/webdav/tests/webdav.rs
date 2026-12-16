@@ -175,11 +175,12 @@ async fn setup_published(
     let (legacy, previous) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
     let dav = Arc::new(WebDav {
         vfs: Arc::clone(&vfs),
-        queue: Arc::new(Queue::new(db, client)),
+        queue: Arc::new(Queue::new(db.clone(), client)),
         events: RwLock::new(None),
         idle_timeout_secs: Arc::new(AtomicU64::new(0)),
         subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
         login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
+        ip_blocker: Arc::new(infinidysk_db::IpBlocker::new(db.clone())),
         access: RwLock::new(Access {
             auth: Auth::Basic(infinidysk_webdav::Basic {
                 admin: infinidysk_webdav::Credential {
@@ -200,6 +201,7 @@ async fn setup_published(
             legacy_strm: Some(Arc::clone(&legacy)),
             altmount_strm: None,
             trusted_proxies: Vec::new(),
+            ip_block: infinidysk_db::IpBlockPolicy::default(),
         }),
     });
     (
@@ -1516,11 +1518,12 @@ async fn altmount_stream_resolves_literal_plus_ampersand_and_embedded_key_collis
     ));
     let dav = Arc::new(WebDav {
         vfs,
-        queue: Arc::new(Queue::new(db, client)),
+        queue: Arc::new(Queue::new(db.clone(), client)),
         events: RwLock::new(None),
         idle_timeout_secs: Arc::new(AtomicU64::new(0)),
         subtitle_grace_secs: AtomicU64::new(SUBTITLE_GRACE_SECS),
         login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
+        ip_blocker: Arc::new(infinidysk_db::IpBlocker::new(db.clone())),
         access: RwLock::new(Access {
             auth: Auth::Disabled,
             download_key: None,
@@ -1533,6 +1536,7 @@ async fn altmount_stream_resolves_literal_plus_ampersand_and_embedded_key_collis
                 uses: Arc::new(AtomicU64::new(0)),
             }),
             trusted_proxies: Vec::new(),
+            ip_block: infinidysk_db::IpBlockPolicy::default(),
         }),
     });
     let app = router(dav);
@@ -1683,6 +1687,74 @@ async fn behind_a_trusted_proxy_the_forwarded_client_is_throttled() {
     assert_eq!(other.status(), StatusCode::MULTI_STATUS);
     let direct = send_from(&app, proxy, &[("authorization", BASIC)]).await;
     assert_ne!(direct.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn failures_block_the_forwarded_client_until_it_is_unblocked() {
+    let (_server, app, _, _, _, dav) = setup(b"data").await;
+    {
+        let mut access = dav.access.write().unwrap();
+        access.trusted_proxies = vec![infinidysk_webdav::parse_proxy("10.0.0.0/8").unwrap()];
+        access.ip_block.threshold = 3;
+    }
+    let proxy = "10.0.0.2";
+    let bad = [
+        ("authorization", WRONG),
+        ("x-forwarded-for", "198.51.100.1"),
+    ];
+    for _ in 0..3 {
+        let r = send_from(&app, proxy, &bad).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+    // The block is the second line: a day-long Retry-After, not the throttle's 60 seconds,
+    // and the right password does not get through.
+    let good = [
+        ("authorization", BASIC),
+        ("x-forwarded-for", "198.51.100.1"),
+    ];
+    let blocked = send_from(&app, proxy, &good).await;
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = blocked.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(retry > 3600, "{retry}");
+    // It is stored, and shows the real client, not the proxy.
+    let rows = dav.ip_blocker.list().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].address, "198.51.100.1");
+    // Other clients and the proxy itself are unaffected.
+    let other = [
+        ("authorization", BASIC),
+        ("x-forwarded-for", "198.51.100.2"),
+    ];
+    assert_eq!(
+        send_from(&app, proxy, &other).await.status(),
+        StatusCode::MULTI_STATUS
+    );
+    assert!(dav.ip_blocker.unblock("198.51.100.1").await.unwrap());
+    assert_eq!(
+        send_from(&app, proxy, &good).await.status(),
+        StatusCode::MULTI_STATUS
+    );
+}
+
+#[tokio::test]
+async fn a_disabled_block_list_never_blocks() {
+    let (_server, app, _, _, _, dav) = setup(b"data").await;
+    {
+        let mut access = dav.access.write().unwrap();
+        access.ip_block.enabled = false;
+        access.ip_block.threshold = 1;
+    }
+    // Four wrong passwords stay under the throttle's five; none of them blocks.
+    for _ in 0..4 {
+        send_from(&app, "203.0.113.30", &[("authorization", WRONG)]).await;
+    }
+    assert_eq!(dav.ip_blocker.list().await.unwrap(), []);
+    let r = send_from(&app, "203.0.113.30", &[("authorization", BASIC)]).await;
+    assert_eq!(r.status(), StatusCode::MULTI_STATUS);
 }
 
 /// The fixture of [`setup`], served through a router that ends playback on `Shutdown`.

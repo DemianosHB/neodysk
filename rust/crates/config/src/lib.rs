@@ -1972,6 +1972,35 @@ pub struct Auth {
     pub local_login: bool,
     /// Single sign-on through one OIDC provider.
     pub oidc: Oidc,
+    /// The persistent block list behind the sign-in throttle (#828).
+    pub ip_block: IpBlock,
+}
+
+/// Addresses that keep failing to sign in are blocked for a while, across restarts. The
+/// sign-in throttle stays the first line; this is the second, slow one (`fail2ban` and
+/// `CrowdSec` read the same failures from the log).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct IpBlock {
+    /// Turns the block list off; failed sign-ins are still logged.
+    pub enabled: bool,
+    /// Failed sign-ins from one address within `window_minutes` that block it (1..=10000).
+    pub threshold: u32,
+    /// The window the failures are counted in, in minutes (1..=10080).
+    pub window_minutes: u32,
+    /// How long a block lasts, in minutes; `0` blocks until an admin lifts it.
+    pub duration_minutes: u32,
+}
+
+impl Default for IpBlock {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold: 20,
+            window_minutes: 60,
+            duration_minutes: 1440,
+        }
+    }
 }
 
 impl Default for Auth {
@@ -1983,6 +2012,7 @@ impl Default for Auth {
             local_networks: Vec::new(),
             local_login: true,
             oidc: Oidc::default(),
+            ip_block: IpBlock::default(),
         }
     }
 }
@@ -3260,6 +3290,28 @@ impl Settings {
                 ));
             }
             *proxy = proxy.trim().to_owned();
+        }
+        for (path, value, max) in [
+            (
+                "auth.ip_block.threshold",
+                self.auth.ip_block.threshold,
+                10_000,
+            ),
+            (
+                "auth.ip_block.window_minutes",
+                self.auth.ip_block.window_minutes,
+                10_080,
+            ),
+        ] {
+            if !(1..=max).contains(&value) {
+                return Err(invalid(path, format!("Must be between 1 and {max}")));
+            }
+        }
+        if self.auth.ip_block.duration_minutes > 5_256_000 {
+            return Err(invalid(
+                "auth.ip_block.duration_minutes",
+                "Must be at most 5256000 (ten years); 0 blocks until an admin lifts it".to_owned(),
+            ));
         }
         self.auth.local_networks.retain(|n| !n.trim().is_empty());
         for net in &mut self.auth.local_networks {

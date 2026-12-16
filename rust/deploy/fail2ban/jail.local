@@ -1,0 +1,20 @@
+# fail2ban jail for neodysk (#828). Copy into /etc/fail2ban/jail.d/neodysk.local.
+#
+# Docker writes the container log as JSON; point `logpath` at a file that holds the plain
+# lines instead, for example with `docker logs -f neodysk >> /var/log/neodysk.log`, or run
+# fail2ban's `systemd` backend against the journal when you use the journald log driver.
+#
+# neodysk blocks addresses itself too (settings: auth.ip_block). Use fail2ban when you want
+# the ban at the firewall, so a blocked address never reaches the container at all.
+
+[neodysk]
+enabled  = true
+filter   = neodysk
+logpath  = /var/log/neodysk.log
+maxretry = 10
+findtime = 1h
+bantime  = 1d
+# The container's published ports. Adjust to your setup.
+port     = 3000
+# Docker publishes ports through the DOCKER-USER chain, not INPUT.
+chain    = DOCKER-USER

@@ -668,6 +668,12 @@ pub async fn serve(
         tokio::spawn(async move { metrics.run(cancel).await })
     };
 
+    let ip_blocker = Arc::new(infinidysk_db::IpBlocker::new(db.clone()));
+    match ip_blocker.load().await {
+        Ok(0) => {}
+        Ok(blocks) => info!(blocks, "address blocks restored after start"),
+        Err(error) => warn!(reason = %error, "could not read the address blocks"),
+    }
     let (legacy_strm, legacy_strm_saver) = crate::upgrade::legacy_strm(&db).await.unzip();
     let (altmount_strm, altmount_strm_saver) = crate::upgrade::altmount_strm(&db).await.unzip();
     // Lookups read the flag per call, so installing it here still precedes the first request.
@@ -689,6 +695,7 @@ pub async fn serve(
         ))),
         subtitle_grace_secs: AtomicU64::new(infinidysk_webdav::SUBTITLE_GRACE_SECS),
         login_throttle: infinidysk_core::throttle::SharedThrottle::default(),
+        ip_blocker: Arc::clone(&ip_blocker),
     });
     let idle_timeout = dav.idle_timeout_handle();
     let tls = crate::tls::Tls::new(&boot.config_dir, &settings).context("setting up TLS")?;
@@ -786,8 +793,32 @@ pub async fn serve(
             notifier.reject_write("WebDAV share", &event.path, &event.client);
         })
     });
+    ip_blocker.set_events({
+        let notifier = Arc::clone(&notifier);
+        Arc::new(move |event| match event {
+            infinidysk_db::IpBlockEvent::Blocked(row) => notifier.emit(
+                crate::notifications::EventKind::IpBlocked,
+                format!(
+                    "{} was blocked: {}. {}",
+                    row.address,
+                    row.reason,
+                    if row.blocked_until == 0 {
+                        "The block lasts until an admin lifts it.".to_owned()
+                    } else {
+                        "The block ends by itself.".to_owned()
+                    }
+                ),
+                None,
+            ),
+            infinidysk_db::IpBlockEvent::Unblocked { address } => notifier.emit(
+                crate::notifications::EventKind::IpUnblocked,
+                format!("{address} was unblocked."),
+                None,
+            ),
+        })
+    });
     let auth = Arc::new(
-        Auth::load(db.clone(), Arc::clone(&config))
+        Auth::load_with(db.clone(), Arc::clone(&config), Arc::clone(&ip_blocker))
             .await
             .context("loading the admin account")?,
     );
@@ -1802,6 +1833,7 @@ pub(crate) fn access(settings: &Settings) -> Access {
             .iter()
             .filter_map(|p| infinidysk_core::proxy::parse_proxy(p))
             .collect(),
+        ip_block: crate::auth::ip_block_policy(settings),
     }
 }
 

@@ -1602,6 +1602,8 @@
       "health_repaired": "File repaired",
       "import_completed": "Import completed (every import)",
       "import_failed": "Import failed",
+      "ip_blocked": "Address blocked after failed sign-ins",
+      "ip_unblocked": "Address unblocked",
       "media_scan_failed": "Media server scan failed",
       "par2_failed": "PAR2 repair failed",
       "par2_succeeded": "PAR2 repair succeeded",
@@ -2612,6 +2614,9 @@
         "backup_remote": {
           "unencrypted": "Backups are copied off-site, but no backup passphrase is set. A backup holds provider logins and API keys, so a readable copy leaves this machine. Set a passphrase under Settings → System → Maintenance → Backups."
         },
+        "ip_block": {
+          "off": "The address block list is off, so an address that keeps guessing passwords is never banned, only slowed down. Turn it on."
+        },
         "local_login": {
           "off": "Password sign-in is turned off, but no SSO is set up, so it stays on anyway. Turn it on, or set up SSO first."
         },
@@ -2699,6 +2704,25 @@
         "label": "API reference",
         "panel": "Admin API",
         "spec": "Open the OpenAPI spec"
+      },
+      "ip_block": {
+        "duration_hint": "0 blocks until you lift it here.",
+        "duration_minutes": "Block for (minutes)",
+        "empty": "No address is blocked.",
+        "enabled": "Block addresses after repeated failed sign-ins",
+        "enabled_hint": "The second line after the sign-in throttle: an address that keeps failing is refused for a longer time, even after a restart. Every failed sign-in is also logged as a line fail2ban and CrowdSec can read.",
+        "failures_one": "{{count}} failed sign-in",
+        "failures_other": "{{count}} failed sign-ins",
+        "panel": "Blocked addresses",
+        "threshold": "Failed sign-ins that block an address",
+        "unblock": "Unblock {{address}}",
+        "unblock_confirm": "Unblock",
+        "unblock_message": "This address can try to sign in again at once.",
+        "unblock_title": "Unblock {{address}}?",
+        "unblocked": "Address unblocked",
+        "until": "Until {{when}}",
+        "until_lifted": "Until lifted",
+        "window_minutes": "Count failures within (minutes)"
       },
       "local_login": {
         "label": "Password sign-in",

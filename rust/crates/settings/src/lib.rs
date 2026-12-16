@@ -49,6 +49,12 @@ pub enum EventKind {
     /// The off-site copy of a backup could not be uploaded or rotated.
     #[serde(rename = "backup.remote.failed")]
     BackupRemoteFailed,
+    /// An address was blocked after repeated failed sign-ins (#828).
+    #[serde(rename = "ip.blocked")]
+    IpBlocked,
+    /// An admin lifted an address block.
+    #[serde(rename = "ip.unblocked")]
+    IpUnblocked,
 }
 
 impl EventKind {
@@ -60,7 +66,7 @@ impl EventKind {
         !matches!(self, Self::QueueImportCompleted)
     }
 
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -76,6 +82,8 @@ impl EventKind {
         Self::WriteRejected,
         Self::RecommendationWarning,
         Self::BackupRemoteFailed,
+        Self::IpBlocked,
+        Self::IpUnblocked,
     ];
 
     #[must_use]
@@ -96,6 +104,8 @@ impl EventKind {
             Self::WriteRejected => "write.rejected",
             Self::RecommendationWarning => "recommendation.warning",
             Self::BackupRemoteFailed => "backup.remote.failed",
+            Self::IpBlocked => "ip.blocked",
+            Self::IpUnblocked => "ip.unblocked",
         }
     }
 
@@ -118,6 +128,8 @@ impl EventKind {
             | Self::QueueImportCompleted
             | Self::MediaScanFailed
             | Self::WriteRejected
+            | Self::IpBlocked
+            | Self::IpUnblocked
             | Self::RecommendationWarning => "WARNING",
         }
     }
@@ -141,6 +153,8 @@ impl EventKind {
             Self::WriteRejected => "Write rejected (read-only)",
             Self::RecommendationWarning => "New recommendation warning",
             Self::BackupRemoteFailed => "Off-site backup copy failed",
+            Self::IpBlocked => "Address blocked after failed sign-ins",
+            Self::IpUnblocked => "Address unblocked",
         }
     }
 }

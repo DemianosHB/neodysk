@@ -1261,3 +1261,169 @@ async fn open_registrations_cannot_push_an_account_past_ten_passkeys() {
     .await;
     assert_eq!(r.body["passkeys"].as_array().unwrap().len(), 10);
 }
+
+/// A web login from `peer`, optionally behind a proxy that forwards `forwarded`; the reply
+/// code and the `Retry-After` seconds.
+async fn login_from(
+    app: &Router,
+    peer: &str,
+    forwarded: Option<&str>,
+    password: &str,
+) -> (StatusCode, Option<u64>) {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(ConnectInfo(SocketAddr::new(peer.parse().unwrap(), 1)));
+    if let Some(client) = forwarded {
+        req = req.header("x-forwarded-for", client);
+    }
+    let body = json!({ "username": "admin", "password": password }).to_string();
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let retry = res
+        .headers()
+        .get(header::RETRY_AFTER)
+        .map(|v| v.to_str().unwrap().parse().unwrap());
+    (res.status(), retry)
+}
+
+/// An Auth on `db` that blocks after three failures, with `10.0.0.0/8` as the trusted proxy.
+async fn blocking_app(db: &Db) -> Router {
+    let env = [
+        ("INFINIDYSK__AUTH__SESSION_KEY", "signing"),
+        ("INFINIDYSK__AUTH__API_KEY", "adminkey"),
+        ("INFINIDYSK__AUTH__IP_BLOCK__THRESHOLD", "3"),
+        ("INFINIDYSK__NETWORK__TRUSTED_PROXIES", "[\"10.0.0.0/8\"]"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let config = Arc::new(RwLock::new(
+        ConfigStore::load(db.clone(), env).await.unwrap(),
+    ));
+    router(Arc::new(Auth::load(db.clone(), config).await.unwrap()))
+}
+
+#[tokio::test]
+async fn repeated_failures_block_the_real_client_until_an_admin_unblocks_it() {
+    let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let app = blocking_app(&db).await;
+    let setup = r#"{"username":"admin","password":"password1"}"#;
+    assert_eq!(
+        send(&app, "POST", "/api/v1/auth/setup", None, setup)
+            .await
+            .code,
+        StatusCode::NO_CONTENT
+    );
+    let key = ("x-api-key", "adminkey");
+
+    // Behind the trusted proxy 10.0.0.1 the client 203.0.113.50 fails three times.
+    for _ in 0..3 {
+        let (code, _) = login_from(&app, "10.0.0.1", Some("203.0.113.50"), "wrong-password").await;
+        assert_eq!(code, StatusCode::UNAUTHORIZED);
+    }
+    // It is refused with the block's Retry-After (a day, not the throttle's quarter hour),
+    // even with the right password.
+    let (code, retry) = login_from(&app, "10.0.0.1", Some("203.0.113.50"), "password1").await;
+    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+    assert!(retry.unwrap() > 3600, "{retry:?}");
+    // Another client behind the same proxy, and the proxy itself, are not blocked.
+    let (code, _) = login_from(&app, "10.0.0.1", Some("203.0.113.51"), "password1").await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    let (code, _) = login_from(&app, "10.0.0.1", None, "password1").await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+
+    // The block survives a restart: a new app on the same database still refuses it.
+    let restarted = blocking_app(&db).await;
+    let (code, _) = login_from(&restarted, "10.0.0.1", Some("203.0.113.50"), "password1").await;
+    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+
+    let list = send(
+        &restarted,
+        "GET",
+        "/api/v1/security/ip-blocks",
+        Some(key),
+        "",
+    )
+    .await;
+    assert_eq!(list.code, StatusCode::OK);
+    assert_eq!(list.body.as_array().unwrap().len(), 1);
+    assert_eq!(list.body[0]["address"], "203.0.113.50");
+    assert_eq!(list.body[0]["failed_count"], 3);
+    // Read access without the admin key is refused.
+    let r = send(&restarted, "GET", "/api/v1/security/ip-blocks", None, "").await;
+    assert_eq!(r.code, StatusCode::UNAUTHORIZED);
+
+    let r = send(
+        &restarted,
+        "DELETE",
+        "/api/v1/security/ip-blocks/203.0.113.50",
+        Some(key),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let r = send(
+        &restarted,
+        "DELETE",
+        "/api/v1/security/ip-blocks/203.0.113.50",
+        Some(key),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NOT_FOUND);
+    let (code, _) = login_from(&restarted, "10.0.0.1", Some("203.0.113.50"), "password1").await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn an_ipv6_network_is_unblocked_with_its_slash_encoded() {
+    let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let app = blocking_app(&db).await;
+    for host in ["2001:db8:0:1::1", "2001:db8:0:1::2", "2001:db8:0:1::3"] {
+        login_from(&app, host, None, "wrong-password").await;
+    }
+    let key = ("x-api-key", "adminkey");
+    let list = send(&app, "GET", "/api/v1/security/ip-blocks", Some(key), "").await;
+    assert_eq!(list.body[0]["address"], "2001:db8:0:1::/64");
+    let r = send(
+        &app,
+        "DELETE",
+        "/api/v1/security/ip-blocks/2001:db8:0:1::%2F64",
+        Some(key),
+        "",
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn an_ended_block_is_ignored_after_a_restart() {
+    let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    db.put_ip_block(&infinidysk_db::IpBlockRow {
+        address: "198.51.100.7".to_owned(),
+        reason: "old".to_owned(),
+        failed_count: 20,
+        blocked_until: 1_000,
+        created_at: 0,
+    })
+    .await
+    .unwrap();
+    let app = blocking_app(&db).await;
+    let setup = r#"{"username":"admin","password":"password1"}"#;
+    send(&app, "POST", "/api/v1/auth/setup", None, setup).await;
+    let (code, _) = login_from(&app, "198.51.100.7", None, "password1").await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    assert_eq!(db.ip_blocks(2_000).await.unwrap(), []);
+}
