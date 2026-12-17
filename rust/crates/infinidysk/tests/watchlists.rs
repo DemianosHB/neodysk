@@ -456,6 +456,7 @@ async fn approved_requests_are_handled_per_request_and_season() {
     let queries = queries.lock().unwrap().clone();
     assert_eq!(queries.len(), 2, "{queries:?}");
     assert!(queries[0].contains("filter=approved"), "{queries:?}");
+    assert!(queries[0].contains("sortDirection=desc"), "{queries:?}");
     assert!(queries[1].contains("skip=100"), "{queries:?}");
     let rows = db.watchlist_items("wl", 500).await.unwrap();
     let keys: Vec<&str> = rows.iter().map(|r| r.item_key.as_str()).collect();
@@ -470,7 +471,8 @@ async fn approved_requests_are_handled_per_request_and_season() {
     }
     assert!(!keys.contains(&"seerr:203"), "4K requests are skipped");
     assert_eq!(rows.len(), 103);
-    // The cap of 100 handled the oldest first; the rest wait for the next run.
+    // The run handles at most `limit_per_run` titles (first seen first, then by key); the
+    // rest wait for the next run.
     assert_eq!(handler.calls.load(Ordering::SeqCst), 100);
     lists
         .run_source(&src, handler.as_ref(), &cancel)

@@ -17,7 +17,12 @@ pub struct Seerr<'a> {
     pub api_key: &'a str,
 }
 
-/// Requests per page and pages per run, newest first: a long history is not read in full.
+/// Requests per page and pages per read. The read asks for the newest requests first
+/// (`sort=added`, `sortDirection=desc`), so the cap drops the oldest requests of a long
+/// history, never a new one. The direction parameter is from the Overseerr API
+/// documentation and not yet checked against a running instance (see the module note).
+/// Which titles a run then handles first is the watchlist's own order (`run_source`:
+/// first seen, then key), the same as for every list.
 const PAGE: usize = 100;
 const MAX_PAGES: usize = 5;
 /// `media.status` of a title the media server already has.
@@ -40,6 +45,7 @@ impl Seerr<'_> {
                     ("skip", (page * PAGE).to_string()),
                     ("filter", "approved".to_owned()),
                     ("sort", "added".to_owned()),
+                    ("sortDirection", "desc".to_owned()),
                 ]);
             let reply = http::send(request).await?;
             match reply.status.as_u16() {
