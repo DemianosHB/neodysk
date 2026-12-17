@@ -25,7 +25,23 @@ The container needs `/dev/fuse`, `SYS_ADMIN`, `apparmor:unconfined`, and `/mnt` 
 
 ### Stopping neodysk while a file is still open
 
-On shutdown neodysk unmounts the FUSE tree and paces its retries over 2 seconds (every 50 ms) while the kernel answers `EBUSY`, which it does while a media server or player still holds a file open. The mount keeps serving metadata during the retries instead of being detached at once. A retry that is already running finishes rather than being aborted, so a mount that stops answering can hold shutdown until the kernel returns. When the retries run out, teardown is left to the FUSE session and neodysk waits for that session before it closes the database; the next start clears the stale mount before mounting again.
+On shutdown neodysk unmounts the FUSE tree and paces its retries over 2 seconds (every 50 ms) while the kernel answers `EBUSY`, which it does while a media server or player still holds a file open. The mount keeps serving metadata during the retries instead of being detached at once. A retry that is already running finishes rather than being aborted, so a mount that stops answering can hold shutdown until the kernel returns. When the retries run out, teardown is left to the FUSE session and neodysk waits for that session before it closes the database; the next start clears the old mount before mounting again (see below).
+
+### An old FUSE mount blocks startup
+
+A killed container or a shutdown that ran out of retries can leave the mount attached with nobody serving it. The next start detaches it before mounting, so nothing has to be cleaned up by hand.
+
+- neodysk detaches only its own mount. It opens the directory and checks the mount ID the kernel reports against the mount table, so a symlinked or renamed mount path still matches; it also verifies the filesystem name and that no other mount sits below it. A directory that holds a live neodysk mount, or a mount of another kind, is refused instead of detached, and the log carries `reason` with the check that failed.
+- Only one start at a time recovers a directory. A second neodysk pointed at the same directory fails that attempt, keeps retrying with backoff, and names the reason: `cannot lock the FUSE directory for startup` while the first is still recovering, `an active infinidysk mount already uses this directory` once a mount serves it.
+- A mount that stops answering gets 3 seconds per check. It is then reported (`the previous FUSE mount did not respond within 3 seconds`), the worker keeps waiting in the background, and stopping neodysk still returns at once. Detaching the stuck mount by hand lets the next retry continue without a restart.
+- Repeated failures log and publish their reason once, not once per retry, so a long outage does not fill the log.
+
+Automatic cleanup of a disconnected FUSE mount needs Linux 3.15 or later. On older kernels the mount owner must detach the old mount before neodysk can mount again:
+
+```bash
+fusermount3 -uz /mnt/neodysk     # as the user that mounted it
+sudo umount -l /mnt/neodysk      # as root
+```
 
 ### "Cannot be streamed" archive failures
 
