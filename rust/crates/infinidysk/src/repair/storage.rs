@@ -18,7 +18,7 @@ async fn read_rollback(
     ids: &mut Option<Vec<PatchId>>,
     cancel: &CancellationToken,
 ) -> Result<()> {
-    // Bound the combined list of 16-byte IDs. On overflow keep everything.
+    // Bound the combined list of 16-byte IDs. On overflow the scan aborts, so every referenced file stays protected.
     const MAX_IDS: usize = 1 << 18;
     // Immutable mode ignores uncheckpointed changes. Opening in WAL mode
     // instead could create or modify shared memory beside the saved copy.
