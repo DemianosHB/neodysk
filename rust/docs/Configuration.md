@@ -147,7 +147,7 @@ Only the entry goes: the download files, the files the unlinked-file cleanup rec
 
 ## Database
 
-SQLite by default, PostgreSQL supported; the UI can move an existing SQLite install to PostgreSQL.
+SQLite by default, PostgreSQL supported; the UI can move an existing SQLite install to PostgreSQL. After the switch, neodysk keeps the old file as `infinidysk.sqlite.pre-postgres`. Once PostgreSQL works for you, **Settings → System → Database** can delete that copy. The button is blocked while another SQLite file or journal sits in the config folder or `database.toml` does not match the running database. After the delete, a marker file (`infinidysk.sqlite.pre-postgres.retired`) makes neodysk refuse to start empty if `database.toml` is ever lost; restore it, or restore a SQLite database, to continue. Repairs that only the deleted copy referenced can then be cleaned up.
 
 Built-in backup and restore covers **both** databases:
 

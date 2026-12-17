@@ -776,6 +776,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/database/rollback/{revision}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes the saved SQLite copy only if it still matches the operator's selection. */
+        delete: operations["delete_rollback"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events": {
         parameters: {
             query?: never;
@@ -3740,6 +3757,7 @@ export interface components {
             /** @description `INFINIDYSK_DATABASE_URL` selects the database; it cannot be moved here. */
             env_managed: boolean;
             migration?: components["schemas"]["MigrationView"] | null;
+            rollback?: components["schemas"]["SqliteRollback"] | null;
             /** @description The SQLite file in use; absent on PostgreSQL. */
             sqlite_path?: string | null;
             /** @description `user@host:port/database` of the PostgreSQL database in use or being copied to. */
@@ -6558,7 +6576,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a282fd-eebd-7205-b9cd-9995decca775
+             * @default 01a284b0-f28a-7703-8054-429b87432778
              */
             id: string;
             /**
@@ -8160,6 +8178,17 @@ export interface components {
              * @description Decimal MB per second of NNTP data received during the measured window.
              */
             mb_per_s: number;
+        };
+        SqliteRollback: {
+            revision: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @enum {string} */
+            status: "ready";
+        } | {
+            reason: string;
+            /** @enum {string} */
+            status: "blocked";
         };
         StartLogin: {
             username: string;
@@ -10421,6 +10450,14 @@ export interface operations {
                     "application/json": components["schemas"]["DatabaseView"];
                 };
             };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     post_database_check: {
@@ -10572,6 +10609,42 @@ export interface operations {
                 };
             };
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    delete_rollback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                revision: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
