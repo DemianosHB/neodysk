@@ -508,7 +508,7 @@ async fn exhausted_arr_attempts_give_up_without_par2_even_while_open() {
     let (_settings_tx, settings) = watch::channel(Settings::default());
     let health = Health::new(db.clone(), client(&server), arr, settings)
         .unwrap()
-        .with_in_use(move |id| id == item.id);
+        .with_repair_delay(move |id, _| (id == item.id).then_some(Duration::from_mins(15)));
     let (_, mut status) = db.health(item.id).await.unwrap().unwrap();
     status.state = HealthState::Repairing;
     status.repair_attempts = 3;
@@ -1035,7 +1035,7 @@ async fn open_file_is_not_repaired() {
     let (_settings_tx, settings) = watch::channel(Settings::default());
     let health = Health::new(db.clone(), client(&server), arr, settings)
         .unwrap()
-        .with_in_use(move |id| id == item.id);
+        .with_repair_delay(move |id, _| (id == item.id).then_some(Duration::from_mins(15)));
 
     assert!(health.request_repair(item.id).await.unwrap());
     assert!(health.step().await.unwrap());
@@ -3679,13 +3679,13 @@ async fn a_failed_step_does_not_postpone_a_repair_requested_meanwhile() {
     let health = Health::new(db.clone(), client(&server), arr, settings)
         .unwrap()
         .with_arr_wait(Duration::ZERO)
-        .with_in_use(move |_| {
+        .with_repair_delay(move |_, _| {
             if !failed.swap(true, Ordering::Relaxed) {
                 arrived_tx.lock().unwrap().send(()).unwrap();
                 release_rx.lock().unwrap().recv().unwrap();
                 panic!("the step fails");
             }
-            true
+            Some(Duration::from_mins(15))
         });
     let health = Arc::new(health);
     let (_, mut status) = db.health(item.id).await.unwrap().unwrap();
@@ -4520,6 +4520,69 @@ async fn a_recheck_of_a_broken_unowned_file_that_needs_action_can_delete_it() {
     assert!(db.item(item.id).await.unwrap().is_none());
     let checks = db.item_checks(item.id, 1).await.unwrap();
     assert_eq!(checks[0].repair, Repair::Deleted);
+}
+
+/// A player that closes its file between ranges still protects it: a recent read holds the
+/// automatic delete of an unowned file, writes no history row and spends no repair, and the
+/// delete goes ahead once the hold ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recent_read_holds_the_delete_of_an_unowned_file_until_the_hold_ends() {
+    let (articles, len) = mkv("held");
+    let full = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (db, item, _) = import(&full, &articles, len).await;
+    needs_action(&db, &item, 3).await;
+    let empty = LoopbackServer::start(Vec::new()).await.unwrap();
+    let (_arr_tx, arr) = watch::channel(Vec::new());
+    let (_settings_tx, settings) = watch::channel(Settings::default());
+    let held = Arc::new(AtomicBool::new(true));
+    let health = Health::new(db.clone(), client(&empty), arr, settings)
+        .unwrap()
+        .with_repair_delay({
+            let held = Arc::clone(&held);
+            move |_, _| {
+                held.load(Ordering::Relaxed)
+                    .then_some(Duration::from_mins(15))
+            }
+        });
+    health.recheck_action_needed(item.id).await.unwrap();
+    assert!(health.step().await.unwrap());
+    let (_, mut status) = db.health(item.id).await.unwrap().unwrap();
+    status.suspect_since = Some(infinidysk_db::now_ms() - 16 * 60 * 1000);
+    status.next_check = Some(0);
+    db.set_health(item.id, &status, Recheck::None)
+        .await
+        .unwrap();
+    assert!(health.step().await.unwrap());
+    let confirmed = db.item_checks(item.id, 10).await.unwrap().len();
+
+    // The repair step meets the hold: the file stays and is due again after it.
+    let (_, mut status) = db.health(item.id).await.unwrap().unwrap();
+    assert_eq!(status.state, HealthState::Repairing);
+    status.next_check = Some(0);
+    db.set_health(item.id, &status, Recheck::None)
+        .await
+        .unwrap();
+    assert!(health.step().await.unwrap());
+    let (_, waiting) = db.health(item.id).await.unwrap().unwrap();
+    assert_eq!(waiting.state, HealthState::Repairing);
+    assert!(
+        waiting
+            .next_check
+            .is_some_and(|due| due > infinidysk_db::now_ms()),
+        "{:?}",
+        waiting.next_check
+    );
+    assert!(db.item(item.id).await.unwrap().is_some());
+    assert_eq!(db.item_checks(item.id, 10).await.unwrap().len(), confirmed);
+
+    held.store(false, Ordering::Relaxed);
+    assert!(health.request_repair(item.id).await.unwrap());
+    assert!(health.step().await.unwrap());
+    assert!(db.item(item.id).await.unwrap().is_none());
+    assert_eq!(
+        db.item_checks(item.id, 1).await.unwrap()[0].repair,
+        Repair::Deleted
+    );
 }
 
 /// A check from Explorer starts a file that needs action over with one check, without

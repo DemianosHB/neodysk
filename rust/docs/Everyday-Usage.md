@@ -33,7 +33,7 @@ To keep a whole category (music, audiobooks) on disk, use **Pin everything insid
 ![The Overview page: what is being read right now and a day of activity](https://neodysk.stream/screenshots/overview.png)
 
 
-- **Health page:** the **Needs action** list of files automatic repair gave up on — with its count, a pager over all of them, why each needs action, and live updates as files change; re-check, replace or remove them one by one or in bulk — plus files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything.
+- **Health page:** the **Needs action** list of files automatic repair gave up on — with its count, a pager over all of them, why each needs action, and live updates as files change; re-check, replace or remove them one by one or in bulk — plus files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything. Automatic repair never replaces, hides or deletes a file that is open or was read in the last 15 minutes, because many players close a file between two requests; it waits and tries again. For 15 minutes after a start it also waits for files nobody has read yet. A repair you start yourself skips only that start-up wait.
 - **Watchtower:** upgrades it found and grabbed for you; the **Watchdog** log lists recent play attempts. See [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight).
 - **System page:** version, mount, disk cache (including the pinned size), support pack (for bug reports), backups, maintenance.
 
