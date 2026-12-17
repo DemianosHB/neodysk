@@ -24,6 +24,7 @@ use infinidysk_stream::{Cache, HealedGeometry};
 
 use crate::config::ConfigStore;
 use crate::nzb_fetch::{FetchError, FetchKey, NzbFetchCoalescer};
+use infinidysk_forkapi::NzbMiss;
 use infinidysk_forkapi::warden::Warden;
 
 /// v1 `PlaybackFastVerifier.Verdict`.
@@ -1019,9 +1020,13 @@ impl Orchestrator {
             .await;
         match result {
             Ok(Some(bytes)) => Some(bytes),
-            Ok(None) | Err(FetchError::Cancelled) => None,
-            Err(FetchError::Failed) => {
-                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started);
+            Err(FetchError::Cancelled) => None,
+            Ok(None) => {
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started, NzbMiss::NoNzb);
+                None
+            }
+            Err(FetchError::Failed(miss)) => {
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started, miss);
                 None
             }
         }
@@ -1068,13 +1073,14 @@ impl Orchestrator {
 
 /// One warning for a preflight NZB fetch that ended without an NZB (#693): `elapsed_ms`
 /// next to `budget_seconds` shows whether the indexer was slow or refused.
-fn warn_nzb_fetch_failed(indexer: &str, nzb_url: &str, started: Instant) {
+fn warn_nzb_fetch_failed(indexer: &str, nzb_url: &str, started: Instant, miss: NzbMiss) {
     warn!(
         indexer,
         url = %redact::credentials(nzb_url),
-        reason = "indexer_did_not_deliver_the_nzb",
+        reason = miss.reason(),
         elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         budget_seconds = PREFLIGHT_FETCH_TIMEOUT.as_secs(),
+        cause = miss.hint(),
         "preflight: the NZB could not be fetched from the indexer"
     );
 }
@@ -1373,6 +1379,7 @@ mod tests {
                 "idx",
                 "https://indexer.invalid/get?apikey=k",
                 Instant::now(),
+                NzbMiss::NoNzb,
             );
         });
         assert_eq!(warnings.0.load(Ordering::Relaxed), 1);

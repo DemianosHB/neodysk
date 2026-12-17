@@ -52,7 +52,9 @@ use infinidysk_stream::GeometryCache;
 
 use crate::search::Search;
 use crate::warden::Warden;
-use crate::{ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest, VerdictDto, WatchtowerView};
+use crate::{
+    ForkContext, NotifyKind, NzbFetchError, NzbFetchRequest, NzbMiss, VerdictDto, WatchtowerView,
+};
 
 /// v1 `WatchtowerService.CycleInterval`.
 const CYCLE_INTERVAL: Duration = Duration::from_secs(20);
@@ -2515,8 +2517,12 @@ impl Watchtower {
                 Some(Arc::new(bytes))
             }
             Err(NzbFetchError::Cancelled) => None,
-            Ok(None) | Err(NzbFetchError::Failed) => {
-                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started);
+            Ok(None) => {
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started, NzbMiss::NoNzb);
+                None
+            }
+            Err(NzbFetchError::Failed(miss)) => {
+                warn_nzb_fetch_failed(&c.indexer_name, &c.nzb_url, started, miss);
                 None
             }
         }
@@ -3723,13 +3729,14 @@ async fn discover_catalogs(State(state): State<Arc<Watchtower>>, req: Request) -
 
 /// One warning for a watchtower NZB fetch that ended without an NZB (#693): `elapsed_ms`
 /// next to `budget_seconds` shows whether the indexer was slow or refused.
-fn warn_nzb_fetch_failed(indexer: &str, nzb_url: &str, started: Instant) {
+fn warn_nzb_fetch_failed(indexer: &str, nzb_url: &str, started: Instant, miss: NzbMiss) {
     warn!(
         indexer,
         url = %redact::credentials(nzb_url),
-        reason = "indexer_did_not_deliver_the_nzb",
+        reason = miss.reason(),
         elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         budget_seconds = NZB_FETCH_TIMEOUT.as_secs(),
+        cause = miss.hint(),
         "watchtower: the NZB could not be fetched from the indexer"
     );
 }
@@ -4423,6 +4430,7 @@ mod tests {
                 "idx",
                 "https://indexer.invalid/get?apikey=k",
                 Instant::now(),
+                NzbMiss::NoNzb,
             );
         });
         assert_eq!(warnings.0.load(Ordering::Relaxed), 1);

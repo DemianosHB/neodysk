@@ -32,8 +32,9 @@ pub struct FetchKey {
 pub enum FetchError {
     /// The caller was cancelled while waiting (v1 `OperationCanceledException`).
     Cancelled,
-    /// Transport/HTTP failure (v1 `HttpRequestException`/`IOException`/`TimeoutException`).
-    Failed,
+    /// Transport/HTTP failure (v1 `HttpRequestException`/`IOException`/`TimeoutException`),
+    /// with the cause the log names (#914).
+    Failed(infinidysk_forkapi::NzbMiss),
 }
 
 struct CacheEntry {
@@ -58,7 +59,7 @@ struct InFlight {
 
 enum InFlightResult {
     Pending,
-    Done(Option<Arc<Vec<u8>>>),
+    Done(Result<Option<Arc<Vec<u8>>>, infinidysk_forkapi::NzbMiss>),
 }
 
 impl std::fmt::Debug for InFlight {
@@ -119,10 +120,16 @@ impl NzbFetchCoalescer {
                             let bytes = Arc::new(bytes);
                             this.try_admit(&task_key, Arc::clone(&bytes));
                             *task_shared.result.lock().expect("lock") =
-                                InFlightResult::Done(Some(bytes));
+                                InFlightResult::Done(Ok(Some(bytes)));
+                        }
+                        // The cause is shared with every caller that joined this fetch.
+                        Err(FetchError::Failed(miss)) => {
+                            *task_shared.result.lock().expect("lock") =
+                                InFlightResult::Done(Err(miss));
                         }
                         _ => {
-                            *task_shared.result.lock().expect("lock") = InFlightResult::Done(None);
+                            *task_shared.result.lock().expect("lock") =
+                                InFlightResult::Done(Ok(None));
                         }
                     }
                     // Leave the map first, so a late caller starts (or reads the cache)
@@ -150,7 +157,7 @@ impl NzbFetchCoalescer {
                         }
                     };
                     if let Some(r) = done {
-                        return Ok(r);
+                        return r.map_err(FetchError::Failed);
                     }
                     notified.await;
                 }
@@ -246,6 +253,38 @@ impl NzbFetchCoalescer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_cause_of_a_failed_fetch_reaches_every_caller_that_joined_it() {
+        use infinidysk_forkapi::NzbMiss;
+        let coalescer = Arc::new(NzbFetchCoalescer::new());
+        let key = FetchKey {
+            url: "http://indexer/nzb".to_owned(),
+            proxy_url: String::new(),
+            skip_tls_verification: false,
+        };
+        let ct = CancellationToken::new();
+        let first = {
+            let (coalescer, key, ct) = (Arc::clone(&coalescer), key.clone(), ct.clone());
+            tokio::spawn(async move {
+                coalescer
+                    .get_or_fetch(key, &ct, |_| async {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Err(FetchError::Failed(NzbMiss::TimedOut))
+                    })
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let second = coalescer
+            .get_or_fetch(key, &ct, |_| async { Ok(Some(b"never".to_vec())) })
+            .await;
+        assert!(matches!(second, Err(FetchError::Failed(NzbMiss::TimedOut))));
+        assert!(matches!(
+            first.await.expect("join"),
+            Err(FetchError::Failed(NzbMiss::TimedOut))
+        ));
+    }
 
     #[tokio::test]
     async fn concurrent_fetches_share_one_call_and_cache_the_body() {
