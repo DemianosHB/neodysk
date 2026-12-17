@@ -12,7 +12,7 @@ permissions:
   issues: read
   pull-requests: read
 strict: true
-max-turns: 20
+max-turns: 25
 max-ai-credits: 150
 timeout-minutes: 10
 imports:
@@ -54,6 +54,15 @@ steps:
         --json number,title,closedAt,mergedAt \
         --jq '[.[] | {number, title, closedAt, mergedAt}]' \
         > /tmp/gh-aw/agent/maintainer_prs.json
+      case $(( GITHUB_RUN_ID % 5 )) in
+        0) family="stale-docs-content" ;;
+        1) family="docs-gap" ;;
+        2) family="weak-test" ;;
+        3) family="bounded-bug" ;;
+        *) family="dead-code" ;;
+      esac
+      printf '{"focus_family":"%s","seed":%s}\n' "$family" "$(( GITHUB_RUN_ID % 5 ))" \
+        > /tmp/gh-aw/agent/focus.json
 safe-outputs:
   create-pull-request:
     title-prefix: "[maintainer] "
@@ -116,12 +125,14 @@ Call `noop` with a one-sentence reason when:
 
 ## Candidate task families
 
-Pick the first family that has a real, verifiable finding. Work newest-relevant first, and prefer
-something an existing check already flags.
+`/tmp/gh-aw/agent/focus.json` names the family to start with, computed deterministically from the run
+id. Begin there, in depth. If that family has no real finding inside your discovery budget, continue
+with the remaining families in the order listed and stop at the first real finding — one run covers one
+family properly instead of surveying all five shallowly.
 
 | Family | Applicability test | Bound | Fallback |
 |---|---|---|---|
-| Broken or stale docs | A relative link, anchor, path, command or setting in `README.md`, `rust/docs/**` or a hand-written page in `site/src/pages/**` no longer matches the code or was renamed | Only the pages the finding touches | Next family |
+| Stale documentation content | A command, setting, path or behaviour documented in `README.md`, `rust/docs/**` or a hand-written page in `site/src/pages/**` no longer exists or no longer matches the code. Link and anchor integrity is **out of scope**: `.github/workflows/rust-docs-links.yml` already checks it on every PR, so do not spend calls on it | Only the pages the finding touches | Next family |
 | Documentation gap for shipped behavior | Code that exists and is tested but no wiki page in `rust/docs/**` describes it, and the gap makes a user-visible feature undiscoverable | One page, one behavior | Next family |
 | Missing or weak test | A public function, parser branch, error path or UI flow with no behavioral test, or an assertion that cannot fail | One test file or one `#[cfg(test)]` module | Next family |
 | Small bounded bug | An open issue labelled `bug` with a reproducible, clearly bounded cause and no open PR | One cause, minimal fix plus its regression test | Next family |
@@ -147,12 +158,15 @@ is a failed turn: three of them cost a whole run once already.
   substitution (`<( ... )`) and long compound pipelines; they failed in earlier runs.
 - Never dump a whole file or a whole directory listing into the conversation. Read at most 120 lines
   per call and narrow with `grep -n` first; every line you read is resent on every later turn.
+- Read each instruction file once. Re-reading `AGENTS.md` or `rust/AGENTS.md` because you forgot what it
+  said burns budget and resends every line; it happened twice in one run.
 - If a command fails, read its stderr and change the command. Do not retry the identical command.
 
 ## Budget, and how every run must end
 
-Discovery is bounded: at most **10 tool calls** before you decide. If those calls have not produced
-a finding that clears the quality bar, stop investigating.
+Discovery is bounded: at most **14 tool calls** before you decide, and at most half of them on
+re-reading instruction files or the signals you already have. If those calls have not produced a
+finding that clears the quality bar, stop investigating.
 
 **Every run must end with exactly one terminal safe-output call**, and this is not optional:
 
