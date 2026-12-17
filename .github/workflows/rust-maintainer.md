@@ -12,6 +12,16 @@ permissions:
   issues: read
   pull-requests: read
 strict: true
+engine:
+  id: pi
+  model: openai/zai-glm-5-3-flash
+  model-provider: openai
+  api-target: api.mistral.ai
+  fallback-models: ["openai/mistral-small-latest"]
+models:
+  default-ai-credits-pricing:
+    input: 1.0
+    output: 3.0
 network:
   allowed: [defaults, github, rust, node]
 tools:
@@ -61,6 +71,8 @@ safe-outputs:
     expires: 14
     github-token-for-extra-empty-commit: none
   noop:
+  threat-detection:
+    engine: false
 ---
 
 # Rust maintainer
