@@ -785,6 +785,7 @@ async fn exercise(db: &Db) {
         item: ep.id,
         file_id: None,
         path: "/tv/S/g.mkv".into(),
+        remap_pending: false,
     };
     assert_eq!(
         db.owners(a).await.expect("query"),
@@ -819,6 +820,7 @@ async fn exercise(db: &Db) {
         item: ep.id,
         file_id: Some(9),
         path: "/tv/x.mkv".into(),
+        remap_pending: false,
     };
     assert_eq!(
         db.owners(a).await.expect("query"),
@@ -856,6 +858,7 @@ async fn exercise(db: &Db) {
         item: re.id,
         file_id: Some(11),
         path: "/tv/f.mkv".into(),
+        remap_pending: false,
     };
     db.record_owner(a, re.id, owner.file_id, &owner.path, None)
         .await
@@ -868,6 +871,7 @@ async fn exercise(db: &Db) {
         item: re.id,
         file_id: None,
         path: "/tv2/f.mkv".into(),
+        remap_pending: false,
     };
     db.record_owner(b, re.id, owner.file_id, &owner.path, None)
         .await
@@ -930,6 +934,7 @@ async fn exercise(db: &Db) {
         item: owned.id,
         file_id: Some(12),
         path: "/tv/owned.mkv".into(),
+        remap_pending: false,
     };
     db.record_owner(a, owned.id, owner.file_id, &owner.path, None)
         .await
