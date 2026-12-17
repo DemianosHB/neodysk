@@ -298,6 +298,33 @@ async fn a_check_cannot_clear_a_new_or_repeated_playback_report() {
     }
 }
 
+/// A playback report on a file that is being repaired takes no report, and the report is
+/// still handled: it returns instead of retrying against a file whose state and layout
+/// never change, and it leaves the state and the request revision alone.
+#[tokio::test]
+async fn a_playback_report_on_a_repairing_file_is_handled_without_touching_it() {
+    let (articles, len) = mkv("report-while-repairing");
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (db, item, _) = import(&server, &articles, len).await;
+    let (_arr_tx, arr) = watch::channel(Vec::new());
+    let (_settings_tx, settings) = watch::channel(Settings::default());
+    let health = Health::new(db.clone(), client(&server), arr, settings).unwrap();
+    assert!(
+        db.request_repair(item.id, infinidysk_db::now_ms())
+            .await
+            .unwrap()
+    );
+    let (_, repairing) = db.health(item.id).await.unwrap().unwrap();
+    assert_eq!(repairing.state, HealthState::Repairing);
+    tokio::time::timeout(Duration::from_secs(2), health.report(item.id, &[1], &[]))
+        .await
+        .expect("a report on a repairing file must not retry it")
+        .unwrap();
+    let (_, after) = db.health(item.id).await.unwrap().unwrap();
+    assert_eq!(after, repairing);
+    assert_eq!(db.item_checks(item.id, 10).await.unwrap(), []);
+}
+
 /// A repair the user asks for while a check reads the file wins over the check's older
 /// result: the file stays repairing, and the request keeps its grant.
 #[tokio::test]

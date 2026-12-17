@@ -532,7 +532,13 @@ impl Db {
 
     /// Record the first article miss and its recheck with the holes. A structural
     /// hold is not a prior article miss. A changed layout only needs a fresh check.
-    /// Return false if the caller must merge against newer metadata.
+    ///
+    /// `false` means only that the observation is stale: nothing was written, and the
+    /// caller must merge against newer metadata and report again. A file in `repairing`,
+    /// `hidden` or `ignored` takes no report on purpose (it is being repaired,
+    /// replaced, or is not checked at all), and neither does an item that is gone: the
+    /// write matches no row and the report counts as handled, so the caller must not
+    /// retry it. `updated` only decides whether the change is announced.
     pub async fn report_playback(
         &self,
         id: ItemId,

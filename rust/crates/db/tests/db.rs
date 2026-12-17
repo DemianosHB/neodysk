@@ -1110,6 +1110,7 @@ async fn exercise(db: &Db) {
     unlinked(db).await;
     unread_jobs(db).await;
     first_checks(db).await;
+    playback_reports_leave_files_that_take_none_alone(db).await;
     files_that_need_action(db).await;
     guarded_writes_for_files_that_need_action(db).await;
     user_requests_for_files_that_need_action(db).await;
@@ -2958,6 +2959,78 @@ async fn first_checks(db: &Db) {
             recheck: Recheck::None,
             ..woken
         }
+    );
+}
+
+/// A playback report on a file that takes none — repairing, hidden or ignored — or on an
+/// item that is gone matches no row, and must still count as handled: the caller reads
+/// `false` as "merge and report again", so a `false` here would retry against a file whose
+/// state and layout never change, forever. Only a stale observation is `false`.
+async fn playback_reports_leave_files_that_take_none_alone(db: &Db) {
+    let content = db
+        .item(ItemId::CONTENT)
+        .await
+        .expect("query")
+        .expect("seeded");
+    let dir = Item::child(&content, "reports", ItemKind::Directory).expect("valid");
+    let mut file = Item::child(&dir, "a.mkv", ItemKind::NzbFile).expect("valid");
+    let meta = BlobId::new();
+    file.meta_blob = Some(meta);
+    db.insert(&[dir, file.clone()], &[(meta, b"meta")])
+        .await
+        .expect("insert");
+    assert!(db.request_repair(file.id, 1).await.expect("request repair"));
+    let (_, repairing) = db.health(file.id).await.expect("query").expect("stored");
+    assert_eq!(repairing.state, HealthState::Repairing);
+    for state in [
+        HealthState::Repairing,
+        HealthState::Hidden,
+        HealthState::Ignored,
+    ] {
+        let status = HealthStatus { state, ..repairing };
+        if state != HealthState::Repairing {
+            assert!(
+                db.set_health(file.id, &status, Recheck::None)
+                    .await
+                    .expect("store state")
+            );
+        }
+        let (blob, generation) = db
+            .item_meta_generation(file.id)
+            .await
+            .expect("query")
+            .expect("stored");
+        let observed = HealthMetadata {
+            id: blob,
+            generation,
+            changed: Some(b"hole"),
+        };
+        assert!(
+            db.report_playback(file.id, Some(observed))
+                .await
+                .expect("report"),
+            "{state:?} takes no report and counts as handled"
+        );
+        assert!(
+            db.report_playback(file.id, None).await.expect("report"),
+            "{state:?} takes no report without holes either"
+        );
+        assert_eq!(
+            db.health(file.id).await.expect("query").expect("stored").1,
+            status,
+            "{state:?} keeps its state, its schedule and its request revision"
+        );
+        assert!(
+            !db.report_playback(file.id, Some(observed))
+                .await
+                .expect("report"),
+            "{state:?} reports a stale observation as false"
+        );
+    }
+    db.delete_item(file.id).await.expect("delete");
+    assert!(
+        db.report_playback(file.id, None).await.expect("report"),
+        "a vanished item takes no report and counts as handled"
     );
 }
 
