@@ -21,7 +21,7 @@ const allLanguages = [
  */
 export const MIN_COVERAGE = 0.9;
 
-export const languages = allLanguages.filter((l) => l.tag === "en" || (coverage[l.tag] ?? 0) >= MIN_COVERAGE);
+export const languages = allLanguages.filter((l) => l.tag === "en" || (coverage[l.tag]?.percent ?? 0) / 100 >= MIN_COVERAGE);
 
 const tags: string[] = languages.map((l) => l.tag);
 
