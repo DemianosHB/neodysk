@@ -677,9 +677,10 @@ pub async fn serve(
     let (legacy_strm, legacy_strm_saver) = crate::upgrade::legacy_strm(&db).await.unzip();
     let (altmount_strm, altmount_strm_saver) = crate::upgrade::altmount_strm(&db).await.unzip();
     // Lookups read the flag per call, so installing it here still precedes the first request.
-    let (altmount_paths, altmount_paths_saver) = crate::upgrade::altmount_paths(&db).await.unzip();
-    if altmount_paths.is_some() {
-        vfs.set_legacy_paths(altmount_paths);
+    let (path_source, paths) = crate::upgrade::imported_paths(&db).await?;
+    let (imported_paths, imported_paths_saver) = paths.unzip();
+    if imported_paths.is_some() {
+        vfs.set_legacy_paths(imported_paths);
     }
     let dav = Arc::new(WebDav {
         vfs: Arc::clone(&vfs),
@@ -1068,6 +1069,7 @@ pub async fn serve(
     ));
     let library = Arc::new(
         crate::library::Library::load(crate::library::Parts {
+            path_source,
             db: db.clone(),
             vfs: Arc::clone(&vfs),
             handoff: Arc::clone(&handoff),
@@ -1350,7 +1352,7 @@ pub async fn serve(
         let _ = mount.await;
     }
     // The mount has stopped, so no lookup counts another use of the old paths.
-    if let Some(saver) = altmount_paths_saver {
+    if let Some(saver) = imported_paths_saver {
         saver.finish(DRAIN).await;
     }
     // Nothing reads files anymore: save the last read times before the database closes.

@@ -1440,6 +1440,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/library/decypharr/paths/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting Decypharr symlinks and retires their rollback mappings. */
+        post: operations["post_library_decypharr_paths_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/library/keys/revoke": {
         parameters: {
             query?: never;
@@ -2645,7 +2662,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Whether this install was imported from C#, or its import failed. No sign-in needed. */
+        /** Whether this install was imported, or its import failed. No sign-in needed. */
         get: operations["get_upgrade_status"];
         put?: never;
         post?: never;
@@ -4180,7 +4197,7 @@ export interface components {
             key: string;
         };
         ImportReport: {
-            /** @description What the import from C# carried over and left behind; absent on other installs. */
+            /** @description What the import carried over and left behind. */
             report?: string | null;
             seen: boolean;
         };
@@ -4628,6 +4645,7 @@ export interface components {
         LibraryView: {
             altmount_paths?: components["schemas"]["LegacyView"] | null;
             altmount_strm?: components["schemas"]["LegacyView"] | null;
+            decypharr_paths?: components["schemas"]["LegacyView"] | null;
             /** @description The saved settings are the confirmed form; otherwise a preview applies them. */
             form_current: boolean;
             legacy?: components["schemas"]["LegacyView"] | null;
@@ -6522,7 +6540,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a28087-8727-76a7-8e11-0390cf416a2f
+             * @default 01a282e1-96cf-77aa-8acb-6f39d7b26b7e
              */
             id: string;
             /**
@@ -8474,7 +8492,7 @@ export interface components {
         /** @enum {string} */
         UpgradeState: "none" | "importing" | "done" | "failed";
         UpgradeStatus: {
-            /** @description Why the import from C# failed. */
+            /** @description Why the import failed. */
             error?: string | null;
             /**
              * Format: int64
@@ -11840,6 +11858,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_library_decypharr_paths_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
                 };
             };
         };

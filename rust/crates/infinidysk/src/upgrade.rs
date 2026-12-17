@@ -1,4 +1,4 @@
-//! Settings carried over from a C# install; deleted together with the importer.
+//! Startup, settings and compatibility state for one-time imports.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -36,7 +36,11 @@ use crate::config::{
 };
 use crate::quota::Quotas;
 
+mod decypharr;
 pub mod leftovers;
+pub const DECYPHARR_STATE_KEY: &str = "upgrade.decypharr_state";
+pub const DECYPHARR_SOURCE_KEY: &str = "upgrade.decypharr_source";
+pub const DECYPHARR_PATHS_KEY: &str = "upgrade.decypharr_paths";
 
 /// Config key of the C# `WebDAV` password hash waiting for its first use.
 pub const WEBDAV_KEY: &str = "upgrade.webdav";
@@ -1193,7 +1197,7 @@ fn altmount_settings_with_public_url(
     let mut models = install.model_providers();
     for (index, p) in models.iter_mut().enumerate() {
         if p.provider_id.is_nil() {
-            p.provider_id = altmount_provider_id(index, p);
+            p.provider_id = imported_provider_id(index, p);
         }
     }
     s.providers = providers(models, &mut quota_used, &mut notes);
@@ -1219,9 +1223,9 @@ fn altmount_settings_with_public_url(
     }
 }
 
-/// altmount has no provider UUIDs. Derive one from the provider's place and endpoint,
+/// Derive a missing provider UUID from its place and endpoint,
 /// so a resumed import finds the quota counters an earlier attempt stored.
-fn altmount_provider_id(index: usize, p: &infinidysk_import::Provider) -> Uuid {
+fn imported_provider_id(index: usize, p: &infinidysk_import::Provider) -> Uuid {
     use sha2::{Digest as _, Sha256};
     let key = format!(
         "infinidysk-altmount-provider/{index}/{}/{}/{}",
@@ -1264,7 +1268,8 @@ const SOURCE_USAGE: &str = "usage: import-report --from altmount <folder> [--see
     For altmount, <folder> holds config.yaml and --seen-as is what altmount called it (default /config).\n\
     For decypharr, <folder> holds config.json, db/, and usenet/meta/; pass --library-dir to inspect symlinks.";
 
-const ROLLBACK_USAGE: &str = "usage: import-rollback --to altmount [--dry-run] \
+const ROLLBACK_USAGE: &str = "usage: import-rollback --to decypharr [--dry-run] [--library-dir <folder>]...\n\
+    usage: import-rollback --to altmount [--dry-run] \
     [--altmount-key <key|-> | --altmount-dir <folder> [--seen-as <path>]] \
     [--library-dir <folder>]...\n\
     The key may also come from INFINIDYSK_ALTMOUNT_KEY, or from stdin with `--altmount-key -`, \
@@ -1322,7 +1327,7 @@ pub async fn source_rollback(args: &[String]) -> anyhow::Result<String> {
     let default_cache_dir = boot.home.join("cache").display().to_string();
     let store = ConfigStore::load_in(db.clone(), std::env::vars(), default_cache_dir).await?;
     opts.owner = (boot.uid, boot.gid);
-    let report = crate::library::rollback_altmount(&db, store.settings(), &opts).await?;
+    let report = crate::library::rollback_imported(&db, store.settings(), &opts).await?;
     db.close().await;
     // A partial rollback fails the command, so a script sees it; the report still prints.
     anyhow::ensure!(
@@ -1409,10 +1414,18 @@ fn parse_rollback_args(args: &[String]) -> anyhow::Result<crate::library::Rollba
     let Some(target) = target else {
         anyhow::bail!(ROLLBACK_USAGE);
     };
-    anyhow::ensure!(
-        target.eq_ignore_ascii_case("altmount"),
-        "unknown target {target:?}; the only supported target is altmount"
-    );
+    if target.eq_ignore_ascii_case("decypharr") {
+        anyhow::ensure!(
+            opts.altmount_key.is_none() && opts.altmount_dir.is_none() && opts.seen_as.is_none(),
+            ROLLBACK_USAGE
+        );
+        opts.source = PathSource::Decypharr;
+    } else {
+        anyhow::ensure!(
+            target.eq_ignore_ascii_case("altmount"),
+            "unknown rollback target. Choose altmount or decypharr"
+        );
+    }
     anyhow::ensure!(
         !(opts.altmount_key.is_some() && opts.altmount_dir.is_some()),
         "pass either --altmount-key or --altmount-dir, not both"
@@ -1483,6 +1496,10 @@ mod rollback_arg_tests {
             vec![PathBuf::from("/lib/tv"), PathBuf::from("/lib/movies")]
         );
 
+        let dp = parse_rollback_args(&s(&["--to", "decypharr", "--dry-run"])).unwrap();
+        assert_eq!(dp.source, PathSource::Decypharr);
+        assert!(dp.dry_run);
+        assert!(parse_rollback_args(&s(&["--to", "decypharr", "--altmount-key", "k"])).is_err());
         assert!(parse_rollback_args(&s(&[])).is_err());
         assert!(parse_rollback_args(&s(&["--to", "other"])).is_err());
         assert!(
@@ -1612,7 +1629,44 @@ pub const ALTMOUNT_PATHS_KEY: &str = "upgrade.altmount_paths";
 /// Config key: compatibility flag and counter for altmount's old `/api/files/stream` STRM URLs.
 pub const ALTMOUNT_STRM_KEY: &str = "upgrade.altmount_strm";
 
-/// Saved compatibility state for altmount's path-based symlinks (`legacy_paths`).
+/// Only one external source can import into a fresh database. Both use the
+/// same lookup-only VFS index, with independent state and sweep keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PathSource {
+    #[default]
+    Altmount,
+    Decypharr,
+}
+
+impl PathSource {
+    pub(crate) fn from_config(config: &[(String, String)]) -> Self {
+        if config.iter().any(|(k, _)| k == DECYPHARR_PATHS_KEY) {
+            Self::Decypharr
+        } else {
+            Self::Altmount
+        }
+    }
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Altmount => ALTMOUNT_PATHS_KEY,
+            Self::Decypharr => DECYPHARR_PATHS_KEY,
+        }
+    }
+    pub(crate) const fn sweep_key(self) -> &'static str {
+        match self {
+            Self::Altmount => "library.altmount_paths_sweep",
+            Self::Decypharr => "library.decypharr_paths_sweep",
+        }
+    }
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Altmount => "altmount",
+            Self::Decypharr => "Decypharr",
+        }
+    }
+}
+
+/// Saved compatibility state for imported path-based symlinks (`legacy_paths`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AltmountPaths {
     pub mount_dir: String,
@@ -1688,23 +1742,20 @@ pub async fn legacy_strm(db: &Db) -> Option<(Arc<AtomicU64>, LegacyStrmSaver)> {
     }))
 }
 
-/// On an install imported from altmount, the counter `Vfs::lookup` bumps for each file it
-/// resolves through `legacy_paths`, flushed to [`ALTMOUNT_PATHS_KEY`] every minute and once
-/// more at shutdown. `None` when the install was not imported from altmount.
-pub async fn altmount_paths(db: &Db) -> Option<(Arc<AtomicU64>, LegacyStrmSaver)> {
-    let config = match db.config().await {
-        Ok(config) => config,
-        Err(error) => {
-            tracing::warn!(reason = %error, "reading the altmount legacy path state failed");
-            return None;
-        }
-    };
-    stored_altmount_paths(config)?;
-    Some(spawn_use_saver(
-        db,
-        "altmount legacy path",
-        |db, counter| Box::pin(async move { save_altmount_paths(&db, &counter).await }),
-    ))
+/// The path source of this install and, when it was imported with `legacy_paths`, the
+/// counter `Vfs::lookup` bumps for each file it resolves through them, flushed to the
+/// source's paths key every minute and once more at shutdown.
+pub(crate) async fn imported_paths(
+    db: &Db,
+) -> Result<(PathSource, Option<(Arc<AtomicU64>, LegacyStrmSaver)>), infinidysk_db::Error> {
+    let config = db.config().await?;
+    let source = PathSource::from_config(&config);
+    let saver = stored_imported_paths(config).map(|_| {
+        spawn_use_saver(db, "imported legacy path", move |db, counter| {
+            Box::pin(async move { save_imported_paths(&db, &counter, source).await })
+        })
+    });
+    Ok((source, saver))
 }
 
 /// On an install imported from altmount with STRM keys, the access state for
@@ -1864,11 +1915,12 @@ fn stored_legacy_strm(config: Vec<(String, String)>) -> Option<LegacyStrm> {
 }
 
 /// The saved [`AltmountPaths`] state in `config`; `None` when absent or unreadable.
-fn stored_altmount_paths(config: Vec<(String, String)>) -> Option<AltmountPaths> {
-    let (_, value) = config.into_iter().find(|(k, _)| k == ALTMOUNT_PATHS_KEY)?;
+fn stored_imported_paths(config: Vec<(String, String)>) -> Option<AltmountPaths> {
+    let source = PathSource::from_config(&config);
+    let (_, value) = config.into_iter().find(|(k, _)| k == source.key())?;
     serde_json::from_str(&value)
         .inspect_err(|error| {
-            tracing::warn!(reason = %error, "stored altmount legacy path state is invalid");
+            tracing::warn!(reason = %error, "stored imported path state is invalid");
         })
         .ok()
 }
@@ -1981,25 +2033,25 @@ async fn save_legacy_strm(db: &Db, counter: &AtomicU64) {
     .await;
 }
 
-/// Adds the uses in `counter` to [`ALTMOUNT_PATHS_KEY`].
-async fn save_altmount_paths(db: &Db, counter: &AtomicU64) {
+/// Adds the uses in `counter` to the paths key of `source`.
+async fn save_imported_paths(db: &Db, counter: &AtomicU64, source: PathSource) {
     if uses_of(counter.load(Ordering::Acquire)) == 0 {
         return;
     }
     let writing = db.write_permit().await;
     let uses = ALTMOUNT_USES.lock().await;
-    flush_altmount_paths(db, counter).await;
+    flush_imported_paths(db, counter, source).await;
     drop(uses);
     drop(writing);
 }
 
-/// [`save_altmount_paths`] for a caller that already holds `db.write_permit()` and
+/// [`save_imported_paths`] for a caller that already holds `db.write_permit()` and
 /// [`ALTMOUNT_USES`].
-pub(crate) async fn flush_altmount_paths(db: &Db, counter: &AtomicU64) {
+pub(crate) async fn flush_imported_paths(db: &Db, counter: &AtomicU64, source: PathSource) {
     flush_uses(
         db,
         counter,
-        (ALTMOUNT_PATHS_KEY, "altmount legacy path", false),
+        (source.key(), "imported legacy path", false),
         |state: &mut AltmountPaths, n, now| {
             state.uses = state.uses.saturating_add(n);
             state.last_used_ms = Some(now);
@@ -2053,6 +2105,9 @@ pub async fn import(db: &Db, config: &Path) -> anyhow::Result<()> {
 enum ImportPlan {
     None,
     CSharp,
+    Decypharr {
+        dir: PathBuf,
+    },
     Altmount {
         dir: PathBuf,
         seen_as: PathBuf,
@@ -2075,24 +2130,27 @@ fn parse_import_from(
         return Ok(None);
     };
     let Some((source, path)) = raw.split_once(':') else {
-        anyhow::bail!("{IMPORT_FROM_VAR} must be formatted as altmount:<folder>; got {raw:?}");
+        anyhow::bail!(
+            "{IMPORT_FROM_VAR} must be formatted as altmount:<folder> or decypharr:<folder>"
+        );
     };
     let path = path.trim();
-    anyhow::ensure!(
-        source.eq_ignore_ascii_case("altmount"),
-        "unknown source {source:?} in {IMPORT_FROM_VAR}; the only supported source is altmount"
-    );
+    let kind = if source.eq_ignore_ascii_case("altmount") {
+        SourceKind::Altmount
+    } else if source.eq_ignore_ascii_case("decypharr") {
+        SourceKind::Decypharr
+    } else {
+        anyhow::bail!(
+            "unknown source in {IMPORT_FROM_VAR}; supported sources are altmount and decypharr"
+        )
+    };
     anyhow::ensure!(
         !path.is_empty(),
-        "{IMPORT_FROM_VAR} must include the path to altmount's config folder (altmount:<folder>)"
+        "{IMPORT_FROM_VAR} must include the path to the source folder"
     );
     let seen_as =
         env_var(vars, IMPORT_SEEN_AS_VAR).unwrap_or(infinidysk_import::altmount::DEFAULT_SEEN_AS);
-    Ok(Some((
-        SourceKind::Altmount,
-        PathBuf::from(path),
-        PathBuf::from(seen_as),
-    )))
+    Ok(Some((kind, PathBuf::from(path), PathBuf::from(seen_as))))
 }
 
 /// Decides which one-time import (if any) must run at startup.
@@ -2111,6 +2169,18 @@ async fn import_plan(
         .find(|(k, _)| k == ALTMOUNT_STATE_KEY)
         .map(|(_, v)| v.as_str());
 
+    let dp_state = rows
+        .iter()
+        .find(|(k, _)| k == DECYPHARR_STATE_KEY)
+        .map(|(_, v)| v.as_str());
+    if dp_state == Some("\"started\"") {
+        return Ok(match parse_import_from(vars) {
+            Ok(Some((SourceKind::Decypharr, dir, _))) => ImportPlan::Decypharr { dir },
+            _ => ImportPlan::ResumeBlocked(format!(
+                "restore {IMPORT_FROM_VAR}=decypharr:<folder> and the original read-only source to finish the interrupted Decypharr import"
+            )),
+        });
+    }
     if am_state == Some("\"started\"") {
         return match parse_import_from(vars) {
             Ok(Some((SourceKind::Altmount, dir, seen_as))) => {
@@ -2128,6 +2198,15 @@ async fn import_plan(
     {
         return Ok(ImportPlan::CSharp);
     }
+    if dp_state == Some("\"done\"") {
+        if env_var(vars, IMPORT_FROM_VAR).is_some() {
+            tracing::warn!(
+                reason = "Decypharr import already completed",
+                "remove INFINIDYSK_IMPORT_FROM and the read-only source mount"
+            );
+        }
+        return Ok(ImportPlan::None);
+    }
     if am_state == Some("\"done\"") {
         if env_var(vars, IMPORT_FROM_VAR).is_some() {
             tracing::warn!(
@@ -2140,25 +2219,29 @@ async fn import_plan(
     if cs_state == Some("\"done\"") {
         anyhow::ensure!(
             env_var(vars, IMPORT_FROM_VAR).is_none(),
-            "cannot import altmount into a database already imported from C# 1.x; start with a fresh /config"
+            "cannot import another source into a database already imported from C# 1.x; start with a fresh /config"
         );
         return Ok(ImportPlan::None);
     }
 
     let import_from = parse_import_from(vars)?;
     let has_csharp = !matches!(infinidysk_import::source(config, vars), Ok(Source::None));
-    if let Some((SourceKind::Altmount, dir, seen_as)) = import_from {
+    if let Some((source, dir, seen_as)) = import_from {
         anyhow::ensure!(
             !has_csharp,
             "both a C# 1.x install in {} and {IMPORT_FROM_VAR} are present; \
-             use a fresh /config for an altmount import",
+             use a fresh /config for an external import",
             config.display()
         );
         anyhow::ensure!(
             db.is_fresh().await?,
-            "cannot import altmount into a database that already has data; start with a fresh /config"
+            "cannot import into a database that already has data; start with a fresh /config"
         );
-        return Ok(ImportPlan::Altmount { dir, seen_as });
+        return Ok(match source {
+            SourceKind::Decypharr => ImportPlan::Decypharr { dir },
+            SourceKind::Altmount => ImportPlan::Altmount { dir, seen_as },
+            SourceKind::CSharp => ImportPlan::CSharp,
+        });
     }
     if !has_csharp {
         return Ok(ImportPlan::None);
@@ -2190,6 +2273,16 @@ async fn import_with_progress(
     match import_plan(db, config, vars).await? {
         ImportPlan::None => return Ok(()),
         ImportPlan::ResumeBlocked(reason) => anyhow::bail!("{reason}"),
+        ImportPlan::Decypharr { dir } => {
+            return Box::pin(decypharr::import(
+                db,
+                &dir,
+                vars,
+                default_cache_dir,
+                progress,
+            ))
+            .await;
+        }
         ImportPlan::Altmount { dir, seen_as } => {
             return Box::pin(import_altmount_with_progress(
                 db,
@@ -2641,9 +2734,12 @@ pub async fn fill_handoff_jobs_migrated(db: &Db, config: &Path) {
             return;
         }
     };
-    let done = stored
-        .iter()
-        .any(|(k, v)| k == STATE_KEY && v == "\"done\"");
+    let done = stored.iter().any(|(k, v)| {
+        matches!(
+            k.as_str(),
+            STATE_KEY | ALTMOUNT_STATE_KEY | DECYPHARR_STATE_KEY
+        ) && v == "\"done\""
+    });
     if !done || stored.iter().any(|(k, _)| k == HANDOFF_JOBS_KEY) {
         return;
     }
@@ -2669,7 +2765,7 @@ pub async fn fill_handoff_jobs_migrated(db: &Db, config: &Path) {
 #[derive(Clone, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum UpgradeState {
-    /// Not imported from C#.
+    /// No import ran.
     None,
     Importing,
     Done,
@@ -2680,7 +2776,7 @@ pub enum UpgradeState {
 #[derive(Clone, Serialize, ToSchema)]
 pub struct UpgradeStatus {
     pub state: UpgradeState,
-    /// Why the import from C# failed.
+    /// Why the import failed.
     pub error: Option<String>,
     /// When that attempt failed, Unix milliseconds.
     pub failed_at_ms: Option<i64>,
@@ -2692,7 +2788,7 @@ pub struct UpgradeStatus {
 pub enum UpgradeStage {
     /// Copying the 1.x tables from PostgreSQL.
     Copying,
-    /// Reading the C# database and every file's metadata.
+    /// Reading the source database and every file's metadata.
     Checking,
     Directories,
     Nzbs,
@@ -2788,24 +2884,23 @@ impl UpgradeStatus {
 
 #[derive(Serialize, ToSchema)]
 pub struct ImportReport {
-    /// What the import from C# carried over and left behind; absent on other installs.
+    /// What the import carried over and left behind.
     pub report: Option<String>,
     pub seen: bool,
 }
 
-/// Whether this install was imported from C#, or its import failed. No sign-in needed.
+/// Whether this install was imported, or its import failed. No sign-in needed.
 #[utoipa::path(get, path = "/api/v1/upgrade/status", tag = "upgrade", security(()),
     responses((status = 200, body = UpgradeStatus)))]
 pub(crate) async fn get_upgrade_status(
     State(admin): State<Arc<Admin>>,
 ) -> Result<Json<UpgradeStatus>, Fail> {
-    let done = admin
-        .queue
-        .db()
-        .config()
-        .await?
-        .iter()
-        .any(|(k, v)| k == STATE_KEY && v == "\"done\"");
+    let done = admin.queue.db().config().await?.iter().any(|(k, v)| {
+        matches!(
+            k.as_str(),
+            STATE_KEY | ALTMOUNT_STATE_KEY | DECYPHARR_STATE_KEY
+        ) && v == "\"done\""
+    });
     Ok(Json(UpgradeStatus {
         state: if done {
             UpgradeState::Done
@@ -2880,7 +2975,7 @@ fn upgrade_unavailable() -> Response {
         StatusCode::SERVICE_UNAVAILABLE,
         [(header::RETRY_AFTER, "60")],
         Json(serde_json::json!({
-            "error": "The C# import is in progress or awaiting retry; open the web UI for its status."
+            "error": "The import is in progress or awaiting retry. Open the web UI for its status."
         })),
     )
         .into_response()
@@ -2978,14 +3073,14 @@ pub async fn serve_import(
                 Ok(()) => break,
                 Err(error) => {
                     let reason = format!("{error:#}");
-                    tracing::warn!(%reason, "importing the C# install failed; the web UI offers a retry");
+                    tracing::warn!(%reason, "import failed. Retry in the web UI");
                     server.status.send_modify(|status| {
                         status.state = UpgradeState::Failed;
                         status.error = Some(reason);
                         status.failed_at_ms = Some(infinidysk_db::now_ms());
                     });
                     server.retry.notified().await;
-                    tracing::info!("retrying the import from C#");
+                    tracing::info!("retrying the import");
                 }
             }
         }
@@ -3238,7 +3333,7 @@ mod tests {
     async fn legacy_strm_is_not_counted_on_installs_not_imported() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         assert!(legacy_strm(&db).await.is_none());
-        assert!(altmount_paths(&db).await.is_none());
+        assert!(imported_paths(&db).await.unwrap().1.is_none());
         assert!(altmount_strm(&db).await.is_none());
         db.close().await;
     }
@@ -3290,7 +3385,7 @@ mod tests {
         .await
         .unwrap();
 
-        let (path_uses, path_saver) = altmount_paths(&db).await.unwrap();
+        let (path_uses, path_saver) = imported_paths(&db).await.unwrap().1.unwrap();
         let (strm_access, strm_saver) = altmount_strm(&db).await.unwrap();
         assert_eq!(strm_access.key_hashes, ["a".repeat(64)]);
         path_uses.fetch_add(4, Ordering::Relaxed);
@@ -3299,7 +3394,7 @@ mod tests {
         strm_saver.finish(Duration::from_secs(5)).await;
 
         let config = db.config().await.unwrap();
-        let saved_paths = stored_altmount_paths(config.clone()).unwrap();
+        let saved_paths = stored_imported_paths(config.clone()).unwrap();
         assert_eq!(saved_paths.mount_dir, "/mnt/altmount");
         assert_eq!(saved_paths.uses, 6);
         assert!(saved_paths.last_used_ms.is_some());
@@ -3310,7 +3405,7 @@ mod tests {
         assert!(saved_strm.last_used_ms.is_some());
 
         // A key retired before the flush is not written again at shutdown.
-        let (path_uses, path_saver) = altmount_paths(&db).await.unwrap();
+        let (path_uses, path_saver) = imported_paths(&db).await.unwrap().1.unwrap();
         let (strm_access, strm_saver) = altmount_strm(&db).await.unwrap();
         path_uses.fetch_add(1, Ordering::Relaxed);
         strm_access.uses.fetch_add(1, Ordering::Relaxed);
@@ -3320,7 +3415,7 @@ mod tests {
         path_saver.finish(Duration::from_secs(5)).await;
         strm_saver.finish(Duration::from_secs(5)).await;
         let config = db.config().await.unwrap();
-        assert!(stored_altmount_paths(config.clone()).is_none());
+        assert!(stored_imported_paths(config.clone()).is_none());
         assert!(stored_altmount_strm(config).is_none());
 
         // Without keys `/api/files/stream` stays off.
@@ -3386,8 +3481,8 @@ mod tests {
         .unwrap();
         // Unreadable altmount state is not served, and a saver for it cannot start.
         assert!(altmount_strm(&db).await.is_none());
-        assert!(altmount_paths(&db).await.is_none());
-        save_altmount_paths(&db, &AtomicU64::new(5)).await;
+        assert!(imported_paths(&db).await.unwrap().1.is_none());
+        save_imported_paths(&db, &AtomicU64::new(5), PathSource::Altmount).await;
         save_altmount_strm(&db, &AtomicU64::new(5)).await;
         let config: HashMap<_, _> = db.config().await.unwrap().into_iter().collect();
         assert_eq!(config[ALTMOUNT_PATHS_KEY], "not json");
@@ -3401,7 +3496,7 @@ mod tests {
         // A failed save keeps the uses for the next try.
         db.write_config(&[], &[ALTMOUNT_PATHS_KEY]).await.unwrap();
         let counter = AtomicU64::new(3);
-        save_altmount_paths(&db, &counter).await;
+        save_imported_paths(&db, &counter, PathSource::Altmount).await;
         assert_eq!(
             counter.load(Ordering::Relaxed),
             0,

@@ -76,7 +76,7 @@ Smaller features that landed across v2.5–v2.7 and live on their own pages:
 - **Delete finished downloads from a file manager** over WebDAV or the FUSE mount, for categories no Arr uses (experiment `client-delete`) — see [Configuration → Experiments](Configuration#experiments)
 - **Finished direct plays** listed on the Queue page and in `GET /api/v1/history/plays`, and a next play that tries another release when the player keeps giving up — see [Direct play and failover](Direct-play-and-failover)
 - **Moving from altmount**: survey, import, link rewrite and `import-rollback` — see [Upgrade from 1.x → Coming from altmount](Upgrade-from-1x#coming-from-altmount)
-- **Looking at a Decypharr install**: `import-report --from decypharr` reports what could carry over, read-only; there is no Decypharr import yet — see [Upgrade from 1.x → Coming from Decypharr](Upgrade-from-1x#coming-from-decypharr)
+- **Migrating a Decypharr Usenet library**: `import-report --from decypharr` reports what could carry over, read-only. `INFINIDYSK_IMPORT_FROM=decypharr:<folder>` imports the files, settings and symlinks of a stopped Decypharr 2.5–2.7.2 install, and `import-rollback --to decypharr` reverts it while the old links are still accepted — see [Upgrade from 1.x → Coming from Decypharr](Upgrade-from-1x#coming-from-decypharr)
 - **Hardened WebDAV logins**: passwords stored as a keyed hash, a lockout after repeated wrong passwords, and a persistent address block list with fail2ban and CrowdSec examples — see [Security and responsible use](Security-and-Responsible-Use)
 - **Mobile SABnzbd apps** (provider statistics, warnings) and SABnzbd's default `/sabnzbd` URL base — see [Connect Arr apps](Connect-Arr-Apps#other-sabnzbd-clients-mobile-apps)
 
