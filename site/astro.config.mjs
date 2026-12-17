@@ -25,7 +25,6 @@ export default defineConfig({
       title: "neodysk",
       description:
         "neodysk streams your Usenet media library to Plex, Jellyfin and Emby without downloading it first.",
-
       logo: { src: "./src/assets/mark.svg", alt: "neodysk" },
       favicon: "/favicon.svg",
       social: [
