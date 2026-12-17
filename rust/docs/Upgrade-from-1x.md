@@ -134,26 +134,24 @@ ends, also when it fails. The DSN and its password never appear in logs or error
 
 ## Coming from Decypharr
 
-Decypharr support is report-only for now: `import-report` looks at a stopped Decypharr install, and
-there is no import step yet. It never writes to the Decypharr folder, creates lock files in it,
-follows symlinks inside it, or contacts a provider or an Arr.
+neodysk can migrate a Decypharr 2.5–2.7.2 Usenet library, including its symlinks, and roll the migration back while the old links are still accepted. Use a stopped Decypharr data directory or a consistent snapshot of it. Keep a backup of that directory and of your library symlinks, and leave Decypharr's folder naming unchanged. Databases older than v2.5 must be upgraded on a copy first; the report names that case, and an unfinished database compaction, instead of guessing.
 
-```sh
-infinidysk import-report --from decypharr /path/to/decypharr [--library-dir /path/to/library]...
-```
+1. Pause Arr automation and automatic trash removal, drain the queue and stop Decypharr. Mount the source read-only (for example at `/source`) and give neodysk a fresh `/config`.
+2. Run the report. It never writes to the Decypharr folder, creates lock files in it, follows symlinks inside it, or contacts a provider or an Arr. Check the skipped files, the old mount path, the Arr matches and the provider credentials. Settings that Decypharr only had in its environment are not in the snapshot.
 
-The folder holds `config.json`, `db/` (`entries.db`, `items.db`, `queue.db`) and `usenet/meta/`.
-Stop Decypharr first, or point the report at a consistent snapshot of the folder. Decypharr
-databases older than v2.5 must be upgraded on a copy first; the report names that case, and an
-unfinished database compaction, instead of guessing.
+   ```sh
+   infinidysk import-report --from decypharr /source [--library-dir /library]...
+   ```
 
-The report prints, without secrets or names: the database versions, the mount type, folder naming,
-how many entries are NZB or not NZB, how many files are visible or deleted, how many metadata
-blobs use the current codec or an older one, what is queued or failed, and how many files could
-be imported. Of those, it splits out files that would be offline because their tail cannot be
-trusted and files that need a short provider probe, and lists what is skipped and why. Pass
-`--library-dir` (repeatable) to also count the symlinks in your library folders that point into
-Decypharr's mount.
+   The folder holds `config.json`, `db/` (`entries.db`, `items.db`, `queue.db`) and `usenet/meta/`. The report prints, without secrets or names: the database versions, the mount type, folder naming, how many entries are NZB or not NZB, how many files are visible or deleted, how many metadata blobs use the current codec or an older one, what is queued or failed, and how many files could be imported. Of those, it splits out files that would be offline because their tail cannot be trusted and files that need a short provider probe, and lists what is skipped and why. Pass `--library-dir` (repeatable) to also count the symlinks in your library folders that point into Decypharr's mount.
+3. Set `INFINIDYSK_IMPORT_FROM=decypharr:/source` and start neodysk. A Usenet-only install can reuse the old mount, so existing `__all__` links keep working during the migration. **For a mixed debrid and Usenet library, use a separate mount**, for example `INFINIDYSK__MOUNT__DIR=/mnt/neodysk`: neodysk keeps that mount clear of the config folder and of the old Decypharr mount, now and on later starts, and refuses a settings change that would make them overlap. Keep Decypharr stopped until the rewrite finishes.
+4. If a provider is unavailable, correct the connection settings and retry with the same snapshot. A restart resumes the work already committed. A changed source needs the original snapshot or a fresh destination.
+5. Create the admin account, check the report on **System** and configure the library folders under **Settings → Imports**. neodysk needs write access to those folders. Update the SAB URL and key in each Arr and check the new WebDAV credentials.
+6. Verify playback, a seek in an archive, an existing Arr item and a new grab. Wait for the library scan to rewrite the matching symlinks to `.ids`. Then remove the import variable and the read-only source mount. On a mixed install, restart Decypharr for debrid only and check its links before resuming automation and trash removal.
+
+Only completed Usenet files with usable metadata migrate. Direct mount mode, local downloads, signed STRM links, encrypted or compressed archive members, pending jobs and SAB history do not. Imported files have no original NZB, so they cannot be exported, reprocessed or repaired with PAR2. The importer may fetch up to 64 articles per file to verify sizes. The destination can use SQLite or PostgreSQL.
+
+The old links are accepted only for as long as they are in use: the library scan accepts old `nzbs/` links only under the Decypharr mount (the new mount keeps its own `/nzbs`), and acceptance ends after a complete clean scan of every saved library folder plus seven days without playback through an old link, or when you stop it with `POST /api/v1/library/decypharr/paths/stop`. To revert while they are still accepted, stop neodysk and run `infinidysk import-rollback --to decypharr --dry-run` with the same config and library mounts. Check the counts, repeat without `--dry-run`, and restart Decypharr. This restores the matching symlinks as absolute `<old mount>/__all__/<folder>/<file>` links, including links that used relative paths or `nzbs/`. Keep your backup for exact restoration.
 
 ## After the move
 

@@ -268,6 +268,7 @@ impl Fixture {
             .unwrap(),
         );
         let mut library = Library::load(Parts {
+            path_source: crate::upgrade::PathSource::Altmount,
             db: db.clone(),
             vfs,
             handoff,

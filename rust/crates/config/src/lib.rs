@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use infinidysk_core::url::secure;
@@ -3780,11 +3781,11 @@ impl ConfigStore {
     ) -> Result<Self, Error> {
         let mut env = parse_overrides(vars)?;
 
-        let mut stored = Map::new();
-        for (key, value) in db.config().await? {
-            stored.insert(key, serde_json::from_str(&value)?);
-        }
+        let stored = Self::stored_sections(&db).await?;
         let settings = effective(&stored, &env, &default_cache_dir)?;
+        if let Some(old) = stored.get(DECYPHARR_MIXED_MOUNT) {
+            check_mixed_mount(old.as_str().unwrap_or_default(), &settings.mount.dir).await?;
+        }
         publish_proxy(&settings);
         // Freeze generated ids and catalog fields so env-defined lists round-trip through saves.
         let resolved = serde_json::to_value(&settings)?;
@@ -3802,6 +3803,34 @@ impl ConfigStore {
             changed: Arc::new(tokio::sync::Notify::new()),
             revision: Uuid::new_v4(),
         })
+    }
+
+    async fn stored_sections(db: &Db) -> Result<Map<String, Value>, Error> {
+        let mut stored = Map::new();
+        for (key, value) in db.config().await? {
+            stored.insert(key, serde_json::from_str(&value)?);
+        }
+        Ok(stored)
+    }
+
+    /// Saves settings carried over by an import, validated directly without any runtime
+    /// overrides: a fresh destination's default mount may cover its config directory.
+    pub async fn save_import(
+        db: Db,
+        settings: Settings,
+        default_cache_dir: &str,
+    ) -> Result<(), Error> {
+        let mut store = Self {
+            stored: Self::stored_sections(&db).await?,
+            db,
+            env: Vec::new(),
+            settings: settings.clone(),
+            default_cache_dir: default_cache_dir.to_owned(),
+            changed: Arc::new(tokio::sync::Notify::new()),
+            revision: Uuid::new_v4(),
+        };
+        store.save(settings).await?;
+        store.generate_missing_secrets().await
     }
 
     pub const fn settings(&self) -> &Settings {
@@ -3980,6 +4009,11 @@ impl ConfigStore {
         new.restore_secrets(&self.settings);
         new.hash_webdav_passwords(self.webdav_env());
         new.validate_in(&self.default_cache_dir)?;
+        if new.mount.dir != self.settings.mount.dir
+            && let Some(old) = self.stored.get(DECYPHARR_MIXED_MOUNT)
+        {
+            check_mixed_mount(old.as_str().unwrap_or_default(), &new.mount.dir).await?;
+        }
         let mut tree = serde_json::to_value(&new)?;
         let current = serde_json::to_value(&self.settings)?;
         let stored = Value::Object(self.stored.clone());
@@ -4058,6 +4092,59 @@ fn merged_layers(stored: &Map<String, Value>, env: &[Override]) -> Result<Settin
     let mut settings: Settings = serde_json::from_value(tree)?;
     settings.reset_invalid();
     Ok(settings)
+}
+
+/// Config key: a mixed install keeps the source mount for debrid even after symlink
+/// retirement, so the saved mount must stay clear of it.
+pub const DECYPHARR_MIXED_MOUNT: &str = "upgrade.decypharr_mixed_mount";
+
+/// A mount directory may be created at startup. Resolve its longest existing prefix,
+/// failing closed on dangling symlinks and inaccessible directories.
+pub async fn resolved_mount(path: &Path) -> Result<PathBuf, Error> {
+    let unresolved = || {
+        invalid(
+            "mount.dir",
+            "Could not resolve the mixed library mount paths".to_owned(),
+        )
+    };
+    for ancestor in path.ancestors() {
+        match tokio::fs::symlink_metadata(ancestor).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(unresolved()),
+            Ok(_) => {
+                let base = tokio::fs::canonicalize(ancestor)
+                    .await
+                    .map_err(|_| unresolved())?;
+                return Ok(base.join(path.strip_prefix(ancestor).map_err(|_| unresolved())?));
+            }
+        }
+    }
+    Err(unresolved())
+}
+
+/// Whether two mount paths contain one another, by spelling or after resolving aliases.
+pub async fn mounts_overlap(source: &Path, dest: &Path) -> Result<bool, Error> {
+    let overlap = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+    Ok(overlap(source, dest)
+        || overlap(&resolved_mount(source).await?, &resolved_mount(dest).await?))
+}
+
+/// Refuses a mount that overlaps the old Decypharr mount of a mixed library.
+pub async fn check_mixed_mount(old: &str, destination: &str) -> Result<(), Error> {
+    let source = Path::new(old);
+    let dest = Path::new(destination);
+    if old.is_empty()
+        || dest
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        || mounts_overlap(source, dest).await?
+    {
+        return Err(invalid(
+            "mount.dir",
+            "Mixed Decypharr libraries require separate mount paths. Check mount_path and INFINIDYSK__MOUNT__DIR".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn effective(
@@ -4309,6 +4396,29 @@ mod backup_settings_tests {
                 kind
             );
         }
+    }
+
+    #[tokio::test]
+    async fn mixed_mount_rejects_aliases_even_before_the_destination_exists() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let old = root.join("debrid");
+        std::fs::create_dir_all(&old).unwrap();
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&old, &alias).unwrap();
+        let old = old.to_str().unwrap();
+        for dest in [alias.clone(), alias.join("missing/new")] {
+            assert!(matches!(
+                check_mixed_mount(old, dest.to_str().unwrap()).await,
+                Err(Error::Invalid {
+                    path: "mount.dir",
+                    ..
+                })
+            ));
+        }
+        check_mixed_mount(old, root.join("separate/new").to_str().unwrap())
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
