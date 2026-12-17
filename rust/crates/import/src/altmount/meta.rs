@@ -288,28 +288,33 @@ impl Flat {
     }
 }
 
-/// The last store read: the `.meta` files of one release sit together.
-// ponytail: one entry. A walk that interleaves releases rereads stores; keep a small LRU
-// if a survey of a large library shows it. (#353)
+/// How many decoded stores to keep: the `.meta` files of one release usually sit
+/// together, but a walk that interleaves releases would reread a smaller cache.
+const STORE_CACHE: usize = 4;
+
 #[derive(Default)]
 pub struct Stores {
-    last: Option<(PathBuf, Arc<Flat>)>,
+    cache: Vec<(PathBuf, Arc<Flat>)>,
 }
 
 impl Stores {
     fn get(&mut self, path: &Path) -> Result<Arc<Flat>, StoreError> {
         const MISSING: &str = "its shared store is missing or unreadable";
-        if let Some((p, flat)) = &self.last
-            && p == path
-        {
-            return Ok(Arc::clone(flat));
+        if let Some(pos) = self.cache.iter().position(|(p, _)| p == path) {
+            let entry = self.cache.remove(pos);
+            let flat = Arc::clone(&entry.1);
+            self.cache.push(entry);
+            return Ok(flat);
         }
         let compressed = read_limited(path, MAX_FILE).map_err(|e| store_io(&e, MISSING))?;
         let raw = decompress(&compressed, MAX_STORE).ok_or(MISSING)?;
         check_proto_budget(&raw, &[1]).map_err(|_| "the shared store is too large")?;
         let store = NzbStore::decode(raw.as_slice()).map_err(|_| MISSING)?;
         let flat = Arc::new(Flat::new(store)?);
-        self.last = Some((path.to_owned(), Arc::clone(&flat)));
+        if self.cache.len() >= STORE_CACHE {
+            self.cache.remove(0);
+        }
+        self.cache.push((path.to_owned(), Arc::clone(&flat)));
         Ok(flat)
     }
 }
