@@ -168,4 +168,57 @@ mod tests {
             })
         );
     }
+
+    /// The JSON example on the wiki page is what consumers copy: it has to carry exactly the
+    /// keys the server serializes, so adding a field to one without the other fails here.
+    #[test]
+    fn the_documented_example_has_the_keys_of_the_payload() {
+        fn keys(value: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (name, inner) in map {
+                        keys(inner, &format!("{prefix}.{name}"), out);
+                    }
+                }
+                // Every provider entry has the same keys; the first stands for all.
+                serde_json::Value::Array(all) => {
+                    if let Some(first) = all.first() {
+                        keys(first, &format!("{prefix}[]"), out);
+                    }
+                }
+                _ => out.push(prefix.to_owned()),
+            }
+        }
+        let page = include_str!("../../../docs/Monitoring-API.md");
+        let example = page
+            .split("```json\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .expect("the page has a json example");
+        let documented: serde_json::Value =
+            serde_json::from_str(example).expect("the example is valid JSON");
+        let real = serde_json::to_value(Monitoring {
+            schema_version: SCHEMA_VERSION,
+            version: "2.0.0",
+            uptime_seconds: 1,
+            active_streams: 2,
+            queue_depth: 3,
+            cache: CacheMonitoring {
+                used_mb: 4,
+                pinned_mb: 5,
+                budget_mb: 6,
+            },
+            providers: vec![ProviderMonitoring {
+                name: "A".to_owned(),
+                healthy: true,
+            }],
+        })
+        .expect("serialized");
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        keys(&documented, "", &mut a);
+        keys(&real, "", &mut b);
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+    }
 }
