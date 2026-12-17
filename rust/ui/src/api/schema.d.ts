@@ -6576,7 +6576,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a28482-0828-7488-a7ff-9ddc75d5c3c7
+             * @default 01a284b0-f28a-7703-8054-429b87432778
              */
             id: string;
             /**
@@ -10448,6 +10448,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DatabaseView"];
+                };
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

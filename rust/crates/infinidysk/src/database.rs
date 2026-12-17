@@ -1494,7 +1494,7 @@ pub struct CutoverProgress {
 
 /// Which database runs, and any move to PostgreSQL.
 #[utoipa::path(get, path = "/api/v1/database", tag = "database",
-    responses((status = 200, body = DatabaseView)))]
+    responses((status = 200, body = DatabaseView), (status = 500, body = ApiError)))]
 pub async fn get_database(State(admin): State<Arc<Admin>>) -> Result<Json<DatabaseView>, Fail> {
     let mut view = admin.database.view();
     if admin.database.db.is_postgres() && !view.env_managed {
