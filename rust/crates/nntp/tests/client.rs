@@ -1431,6 +1431,115 @@ async fn a_hedge_does_not_reach_into_a_fallback_level() {
     assert_eq!(fallback.body_commands(), 0);
 }
 
+/// Two backbones. The first (id 0) has a spare connection but lacks article 0; the second
+/// (id 1) has a single connection that is busy with a held fetch of article 0.
+async fn one_ready_one_busy() -> (
+    Arc<Client>,
+    Corpus,
+    LoopbackServer,
+    LoopbackServer,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let corpus = Corpus::generate(1025, 3, ARTICLE_SIZE);
+    let ready = LoopbackServer::start(corpus.articles[1..].to_vec())
+        .await
+        .unwrap();
+    let busy = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(8);
+    let port = busy.addr().port();
+    let client = Arc::new(Client::new([
+        provider(ready.addr().port(), 0, Some("one"), &downloads),
+        Provider {
+            pool: single_connection(port, 1, &downloads),
+            ..provider(port, 0, Some("two"), &downloads)
+        },
+    ]));
+    let id = corpus.articles[0].message_id.clone();
+    let (arrived, release) = busy.hold_article(&id);
+    let fetch = tokio::spawn({
+        let client = Arc::clone(&client);
+        async move {
+            body(&client, &id).await.map(drop).unwrap();
+        }
+    });
+    arrived.await.unwrap();
+    (client, corpus, ready, busy, release, fetch)
+}
+
+#[tokio::test]
+async fn a_hedge_asks_a_provider_that_can_start_before_one_that_would_make_it_wait() {
+    let (client, corpus, ready, busy, release, fetch) = one_ready_one_busy().await;
+    let size = u32::try_from(ARTICLE_SIZE).unwrap();
+    let before = (ready.body_commands(), busy.body_commands());
+
+    // The stalled fetch is on the first provider. Another backbone is preferred, but the
+    // only one's connection is busy: the race goes to the stalled provider's spare socket
+    // instead of waiting for it.
+    assert!(client.can_hedge(size, Some(0)));
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        client.provider_hedge(&corpus.articles[1].message_id, None, None, Some(0)),
+    )
+    .await
+    .expect("the hedge does not queue behind the busy provider")
+    .unwrap();
+    assert_eq!(
+        (
+            ready.body_commands() - before.0,
+            busy.body_commands() - before.1
+        ),
+        (1, 0)
+    );
+
+    release.send(()).unwrap();
+    fetch.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_idle_other_backbone_still_comes_first() {
+    // Both providers can start at once: the diversion rank decides, as before.
+    let corpus = Corpus::generate(1025, 2, ARTICLE_SIZE);
+    let first = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let other = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(8);
+    let client = Client::new([
+        provider(first.addr().port(), 0, Some("one"), &downloads),
+        provider(other.addr().port(), 0, Some("two"), &downloads),
+    ]);
+    client
+        .provider_hedge(&corpus.articles[0].message_id, None, None, Some(0))
+        .await
+        .unwrap();
+    assert_eq!((first.body_commands(), other.body_commands()), (0, 1));
+}
+
+#[tokio::test]
+async fn a_hedge_does_not_count_a_provider_known_to_lack_the_article() {
+    let (client, corpus, ready, _busy, release, fetch) = one_ready_one_busy().await;
+    let size = u32::try_from(ARTICLE_SIZE).unwrap();
+    let lacking = corpus.articles[0].message_id.as_str();
+    assert!(
+        client.can_hedge(size, None),
+        "the first provider has a spare connection"
+    );
+    // The held fetch's walk met the first provider's miss and remembered it, so a hedge
+    // for article 0 would skip that provider; only the busy one is left.
+    assert!(!client.can_hedge_for(Some(lacking), size, None));
+    // Another article is not affected.
+    assert!(client.can_hedge_for(Some(&corpus.articles[1].message_id), size, None));
+    assert_eq!(ready.body_commands(), 1, "the miss was a real BODY command");
+
+    release.send(()).unwrap();
+    fetch.await.unwrap();
+}
+
 fn single_connection(port: u16, depth: usize, downloads: &Arc<Downloads>) -> Pool {
     let endpoint = Endpoint::new(
         "127.0.0.1",

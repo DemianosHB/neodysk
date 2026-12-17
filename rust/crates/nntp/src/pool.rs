@@ -806,12 +806,16 @@ impl Pool {
     /// connection right now. A snapshot, not a reservation.
     pub(crate) fn can_hedge(&self, size: u32) -> bool {
         // A hedge serves a reader already blocked on the fetch it races.
-        if !self
-            .downloads
+        self.downloads
             .can_acquire(Lane::Blocking, self.weight(Some(size)), None)
-        {
-            return false;
-        }
+            && self.hedge_ready()
+    }
+
+    /// Whether a playback hedge would find an idle or new connection right now, whatever
+    /// its size: the part of [`can_hedge`](Self::can_hedge) that differs between providers,
+    /// since the download permits are shared. A request on a provider where this is `false`
+    /// waits for a connection to free up.
+    pub(crate) fn hedge_ready(&self) -> bool {
         let state = self.lock();
         if state.closing {
             return false;
