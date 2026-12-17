@@ -12,11 +12,14 @@ permissions:
   issues: read
   pull-requests: read
 strict: true
+max-turns: 20
+max-ai-credits: 150
+timeout-minutes: 10
 imports:
   - shared/goose.md
 engine:
   id: goose
-  model: openai/mistral-large-4-0
+  model: openai/deepseek-v4-flash-1017
   env:
     OPENAI_BASE_URL: "https://api.mistral.ai/v1"
 models:
@@ -142,6 +145,8 @@ is a failed turn: three of them cost a whole run once already.
   into a path, and never split a path across lines.
 - Prefer one short command per call (`sed -n '1,120p' file`, `grep -rn pattern path`). Avoid process
   substitution (`<( ... )`) and long compound pipelines; they failed in earlier runs.
+- Never dump a whole file or a whole directory listing into the conversation. Read at most 120 lines
+  per call and narrow with `grep -n` first; every line you read is resent on every later turn.
 - If a command fails, read its stderr and change the command. Do not retry the identical command.
 
 ## Budget, and how every run must end
