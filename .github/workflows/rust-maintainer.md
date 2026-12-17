@@ -19,7 +19,7 @@ imports:
   - shared/goose.md
 engine:
   id: goose
-  model: openai/deepseek-v4-flash-1017
+  model: openai/deepseek-v4-1-flash-1017
   env:
     OPENAI_BASE_URL: "https://api.mistral.ai/v1"
 models:
