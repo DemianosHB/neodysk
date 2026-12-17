@@ -97,6 +97,19 @@ NZB links an indexer returns in search results follow the same network safety ru
 - **The allowlist is on and the download host differs from the API host.** Some indexers serve NZBs from a separate host. Add that host to **Allowed NZB hosts** (`network.fetch_allow_hosts`).
 - **The link points to a link-local or cloud-metadata address.** This is always refused; the indexer is broken or malicious.
 
+### The first play of a packed release is slow, or answers a `503` at the start
+
+A packed (archive) release that was never played has to be inspected before its first byte, which reads gigabytes. The log shows it: `inspecting the archive set of this release (cold start)` when it begins (with `declared_bytes` and the `cap_s` it is allowed) and `archive inspection finished` when it ends (with `found` and `elapsed_ms`). It goes on in the background when the player gives up, so the next try finds the result.
+
+When the first bytes of the stream cannot be read, the play answers a retryable `503` and logs `the head could not be read` with:
+
+- `kind`: `deadline` (no byte before the click's time window; providers are slow or refusing connections), `read_error` (the read failed; `reason` has the error) or `empty_read` (the read ended with no byte at the start of the file);
+- `elapsed_ms` and `head_window_ms`: how long the read ran and the window it had;
+- `size`, `start`: the file size and where the read started;
+- `first_zero_filled_segment`: the first segment that every provider lacked, when there was one.
+
+Send these lines with a bug report; they tell a slow provider from an empty read.
+
 ### Files reported missing or damaged
 
 The scheduled health checks fix them over time (**Repair via Arr** before PAR2). To check the whole library at once — after a 1.x import, a provider change or a long offline period — use **Scan library** on the Health page; it shows progress and can be stopped. A file that hit the replacement limit (3 automatic replacements of the same episode, movie, album or book per Arr in 14 days) is kept and moves to Needs action on the Health page (the list shows the count, pages through all files and updates live) — **Repair via Arr** there allows one more attempt past the limit.
