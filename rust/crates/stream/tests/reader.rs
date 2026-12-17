@@ -1163,6 +1163,82 @@ async fn a_stalled_read_ahead_segment_is_raced_while_the_reader_is_still_on_an_e
     );
 }
 
+/// A read-ahead body that goes silent halfway on one connection, while the reader is held
+/// on an earlier segment and later segments finish on the provider's other connections.
+#[tokio::test]
+async fn a_read_ahead_body_that_goes_silent_is_raced_once_its_provider_is_shown_alive() {
+    const HEAD_STALL: Duration = Duration::from_secs(6);
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup_timed(&corpus, &[&server], Duration::from_secs(20));
+    // Every reply for segment 0 is late, its hedges too, so the reader stays on it.
+    server.stall_article(&corpus.articles[0].message_id, usize::MAX, HEAD_STALL);
+    // Half of segment 1 arrives, then nothing; the release drops the connection.
+    let (silent, release_silent) = server.drop_midway(&corpus.articles[1].message_id);
+    let trace = Arc::new(Trace::new(10_000));
+    let mut reader = SegmentReader::new(client, layout, 4).with_trace(Arc::clone(&trace));
+    let reading = tokio::spawn(async move {
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        all
+    });
+
+    silent.await.unwrap();
+    // Segments 2 and 3 finish on other connections of the same provider, so the silence
+    // is the connection's, and the duplicate takes segment 1 before the reader gets there.
+    assert!(
+        raced(&trace, 1, Duration::from_secs(4)).await,
+        "the silent read-ahead body is raced while the reader is on an earlier segment"
+    );
+    let all = tokio::time::timeout(Duration::from_secs(15), reading)
+        .await
+        .expect("a silent read-ahead body never holds the reader")
+        .unwrap();
+    assert!(all == corpus.data, "sequential read");
+    let (records, _) = trace.records();
+    assert!(
+        !records
+            .iter()
+            .any(|record| matches!(record.event, Event::Stall { segment: 1, .. })),
+        "the reader was never left waiting for the raced segment"
+    );
+    drop(release_silent);
+}
+
+#[tokio::test]
+async fn a_silent_read_ahead_body_is_not_raced_without_proof_that_its_provider_is_alive() {
+    const HEAD_STALL: Duration = Duration::from_secs(6);
+    let corpus = Corpus::generate(1025, 12, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (client, layout) = setup_timed(&corpus, &[&server], Duration::from_secs(20));
+    server.stall_article(&corpus.articles[0].message_id, usize::MAX, HEAD_STALL);
+    let (silent, release_silent) = server.drop_midway(&corpus.articles[1].message_id);
+    let trace = Arc::new(Trace::new(10_000));
+    // A window of two has no later segment that could show the provider answering.
+    let mut reader = SegmentReader::new(client, layout, 2).with_trace(Arc::clone(&trace));
+    let reading = tokio::spawn(async move {
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all).await.unwrap();
+        all
+    });
+
+    silent.await.unwrap();
+    assert!(
+        !raced(&trace, 1, Duration::from_millis(3500)).await,
+        "no later segment finished on another connection, so the provider may only be slow"
+    );
+    release_silent.send(()).unwrap();
+    let all = tokio::time::timeout(Duration::from_secs(20), reading)
+        .await
+        .expect("the read finishes once the connection drops")
+        .unwrap();
+    assert!(all == corpus.data, "sequential read");
+}
+
 #[tokio::test]
 async fn read_ahead_races_can_be_turned_off() {
     const STALL: Duration = Duration::from_secs(4);
