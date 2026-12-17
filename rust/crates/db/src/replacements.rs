@@ -608,6 +608,32 @@ impl Db {
         Ok(())
     }
 
+    /// The accepted request whose wait playback interrupted. Only a known,
+    /// matching download can continue that attempt and its media charges.
+    pub async fn queued_replacement(
+        &self,
+        item: ItemId,
+        instance: Uuid,
+        kind: &str,
+        requested: i64,
+        download: &str,
+    ) -> Result<Option<Uuid>, Error> {
+        if download.trim().is_empty() {
+            return Ok(None);
+        }
+        let sql = "SELECT id FROM replacement_attempts \
+                   WHERE item_id = $1 AND instance_id = $2 AND kind = $3 \
+                   AND requested_at = $4 AND awaited = $5";
+        Ok(on!(self, pool => sqlx::query_scalar(sql)
+            .bind(item.0)
+            .bind(instance)
+            .bind(kind)
+            .bind(requested)
+            .bind(download_key(download))
+            .fetch_optional(pool)
+            .await?))
+    }
+
     /// The attempt through Arr `instance` that asked for or tracked `item`'s replacement at
     /// or after `since` (Unix ms), if one did. Attempts the request closed with it keep
     /// their own earlier time; of several at one time, the newest started.
@@ -834,6 +860,7 @@ impl Db {
         // A `repairing` file keeps its blocklist marker; see `Db::set_health`.
         let request = "UPDATE items SET health_state = $2, next_health_check = $3, \
                        suspect_since = NULL, repair_request = repair_request + 1, \
+                       reset_repair_request = NULL, \
                        blocklist_arr = CASE WHEN health_state = $2 THEN blocklist_arr END, \
                        blocklist_since = CASE WHEN health_state = $2 THEN blocklist_since END, \
                        user_action = CASE WHEN health_state = $4 THEN $5 ELSE user_action END, \
