@@ -7,6 +7,8 @@
 //! `<name>.rclonelink` files whose body is the link target.
 
 mod body;
+mod decypharr;
+pub use decypharr::DecypharrStreams;
 
 use infinidysk_db::{IpBlockPolicy, IpBlocker};
 use std::fmt::Write as _;
@@ -140,6 +142,8 @@ pub type EventHook = Arc<dyn Fn(WriteRejected) + Send + Sync>;
 /// request served so the route can retire once nothing uses it.
 #[derive(Clone, Debug)]
 pub struct AltmountStrm {
+    /// Signed Decypharr stream links; when set, the altmount download key route is off.
+    pub decypharr: Option<Arc<DecypharrStreams>>,
     /// Lowercase hex of `sha256(download_key)`, one per imported altmount API key.
     pub key_hashes: Vec<String>,
     pub uses: Arc<AtomicU64>,
@@ -337,6 +341,15 @@ struct RouterState {
 }
 
 impl WebDav {
+    fn signed_stream(&self, uri: &Uri) -> Option<(AltmountStrm, ImportedTarget)> {
+        if !uri.path().contains("/stream/") {
+            return None;
+        }
+        let strm = self.access().altmount_strm.clone()?;
+        let item = strm.decypharr.as_ref()?.resolve(uri)?;
+        Some((strm, ImportedTarget::Item(item)))
+    }
+
     fn access(&self) -> RwLockReadGuard<'_, Access> {
         self.access.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -433,6 +446,9 @@ async fn view(
     uri: Uri,
 ) -> Response {
     let dav = &state.dav;
+    if let Some((strm, target)) = dav.signed_stream(&uri) {
+        return serve_imported(state, method, &headers, &extensions, strm, target).await;
+    }
     let Some(path) = decode(uri.path()) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
@@ -536,13 +552,13 @@ async fn altmount_stream(
     uri: Uri,
 ) -> Response {
     let dav = &state.dav;
-    let (strm, trusted) = {
-        let access = dav.access();
-        (access.altmount_strm.clone(), access.trusted_proxies.clone())
-    };
+    let strm = dav.access().altmount_strm.clone();
     let Some(strm) = strm else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if strm.decypharr.is_some() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let params = parse_altmount_stream_query(uri.query().unwrap_or(""));
     let allowed = params
         .download_key
@@ -555,14 +571,48 @@ async fn altmount_stream(
     if paths.is_empty() {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    serve_imported(
+        state,
+        method,
+        &headers,
+        &extensions,
+        strm,
+        ImportedTarget::Paths(paths),
+    )
+    .await
+}
+
+/// What an imported stream link resolves to: altmount's virtual paths, or the one item a
+/// signed Decypharr identity is bound to.
+enum ImportedTarget {
+    Paths(Vec<String>),
+    Item(infinidysk_core::ItemId),
+}
+
+/// Serves an imported STRM target with ranges and HEAD, counting the use of the route.
+async fn serve_imported(
+    state: RouterState,
+    method: Method,
+    headers: &HeaderMap,
+    extensions: &Extensions,
+    strm: AltmountStrm,
+    target: ImportedTarget,
+) -> Response {
+    let dav = &state.dav;
+    let trusted = dav.access().trusted_proxies.clone();
     let head = method == Method::HEAD;
     let lookup = async {
-        for candidate in &paths {
-            if let Some(node) = dav.vfs.lookup_legacy_stream(candidate).await? {
-                return Ok(Some(node));
+        match target {
+            ImportedTarget::Item(item) => resolve(&dav.vfs, &format!("/{}", item.ids_path())).await,
+            ImportedTarget::Paths(paths) => {
+                for candidate in &paths {
+                    if let Some(node) = dav.vfs.lookup_legacy_stream(candidate).await? {
+                        return Ok(Some(node));
+                    }
+                }
+                Ok(None)
             }
         }
-        Ok(None)
     };
     let Some(resolved) = unless_stopped(&state.shutdown, head, lookup).await else {
         return shutting_down_response();
@@ -578,13 +628,13 @@ async fn altmount_stream(
     }
     let origin = Origin {
         delivery: Delivery::WebDav,
-        client: client(&headers, peer(&extensions), &trusted),
+        client: client(headers, peer(extensions), &trusted),
         player: None,
     };
     get(
         &dav.vfs,
         &node,
-        &headers,
+        headers,
         head,
         origin,
         dav.idle_timeout(),
@@ -668,6 +718,16 @@ fn decode_form(value: &str) -> Option<String> {
 
 async fn dav(State(state): State<RouterState>, request: Request) -> Response {
     let dav = &state.dav;
+    if matches!(*request.method(), Method::GET | Method::HEAD)
+        && let Some((strm, target)) = dav.signed_stream(request.uri())
+    {
+        let (method, headers, extensions) = (
+            request.method().clone(),
+            request.headers().clone(),
+            request.extensions().clone(),
+        );
+        return serve_imported(state, method, &headers, &extensions, strm, target).await;
+    }
     let throttled = matches!(dav.access().auth, Auth::Basic(_));
     // The closure borrows the headers, not the request, whose body is not `Sync`: it lives
     // across the await that saves a block.

@@ -119,7 +119,10 @@ pub async fn serve(request: Request, next: Next) -> Response {
         .map_or_else(String::new, |b| b.0.clone());
     let method = request.method();
     let path = request.uri().path();
-    if (method != Method::GET && method != Method::HEAD) || backend(path) {
+    if (method != Method::GET && method != Method::HEAD)
+        || backend(path)
+        || path.contains("/stream/")
+    {
         return next.run(request).await;
     }
     let name = path.trim_start_matches('/');

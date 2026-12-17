@@ -1457,6 +1457,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/library/decypharr/strm/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops accepting signed Decypharr STRM links at once. */
+        post: operations["post_library_decypharr_strm_stop"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/library/keys/revoke": {
         parameters: {
             query?: never;
@@ -4646,6 +4663,7 @@ export interface components {
             altmount_paths?: components["schemas"]["LegacyView"] | null;
             altmount_strm?: components["schemas"]["LegacyView"] | null;
             decypharr_paths?: components["schemas"]["LegacyView"] | null;
+            decypharr_strm?: components["schemas"]["LegacyView"] | null;
             /** @description The saved settings are the confirmed form; otherwise a preview applies them. */
             form_current: boolean;
             legacy?: components["schemas"]["LegacyView"] | null;
@@ -6540,7 +6558,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a282e1-96cf-77aa-8acb-6f39d7b26b7e
+             * @default 01a282fd-eebd-7205-b9cd-9995decca775
              */
             id: string;
             /**
@@ -11863,6 +11881,25 @@ export interface operations {
         };
     };
     post_library_decypharr_paths_stop: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryView"];
+                };
+            };
+        };
+    };
+    post_library_decypharr_strm_stop: {
         parameters: {
             query?: never;
             header?: never;

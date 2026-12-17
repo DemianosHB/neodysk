@@ -1041,20 +1041,6 @@
   },
   "library": {
     "altmount_reminder": "Prüfe die Wiedergabe migrierter Elemente, bevor du die altmount-Kompatibilität beendest oder deine altmount-Konfigurationssicherung entfernst.",
-    "altmount_strm": {
-      "plain_one": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "plain_other": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "stop_confirm": "Nicht mehr akzeptieren",
-      "stop_label": "Jetzt nicht mehr akzeptieren",
-      "stop_message": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene STRM-Dateien aus altmount lassen sich sofort nicht mehr abspielen, und `import-rollback` ist nicht mehr möglich, sobald beide altmount-Optionen beendet sind.",
-      "stop_title": "STRM-Links aus altmount nicht mehr akzeptieren?",
-      "stops_on_one": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "stops_on_other": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "used_one": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "used_other": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "used_stops_on_one": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "used_stops_on_other": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
-    },
     "banner": {
       "converting": {
         "strm": "Bibliothek wird in STRM-Dateien umgewandelt",
@@ -1094,6 +1080,20 @@
       "used_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
       "used_stops_on_one": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzung, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
       "used_stops_on_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
+    },
+    "imported_strm": {
+      "plain_one": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "plain_other": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "stop_confirm": "Nicht mehr akzeptieren",
+      "stop_label": "Jetzt nicht mehr akzeptieren",
+      "stop_message": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene STRM-Dateien aus {{source}} lassen sich sofort nicht mehr abspielen, und der STRM-Rollback endet.",
+      "stop_title": "STRM-Links aus {{source}} nicht mehr akzeptieren?",
+      "stops_on_one": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "stops_on_other": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "used_one": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "used_other": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+      "used_stops_on_one": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "used_stops_on_other": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
     },
     "key": {
       "revoke_confirm": "Widerrufen",
@@ -1196,6 +1196,7 @@
       "altmount_strm_stopped": "STRM-Links aus altmount funktionieren nicht mehr",
       "checking": "Bibliothek wird geprüft",
       "decypharr_paths_stopped": "Symlinks aus Decypharr werden nicht mehr akzeptiert",
+      "decypharr_strm_stopped": "STRM-Links aus Decypharr werden nicht mehr abgespielt",
       "legacy_stopped": "Frühere Links funktionieren nicht mehr",
       "revoked": "Vorherige Schlüssel widerrufen",
       "started": "Umwandlung gestartet",

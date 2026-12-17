@@ -40,6 +40,7 @@ mod decypharr;
 pub mod leftovers;
 pub const DECYPHARR_STATE_KEY: &str = "upgrade.decypharr_state";
 pub const DECYPHARR_SOURCE_KEY: &str = "upgrade.decypharr_source";
+pub const DECYPHARR_STRM_KEY: &str = "upgrade.decypharr_strm";
 pub const DECYPHARR_PATHS_KEY: &str = "upgrade.decypharr_paths";
 
 /// Config key of the C# `WebDAV` password hash waiting for its first use.
@@ -1268,7 +1269,7 @@ const SOURCE_USAGE: &str = "usage: import-report --from altmount <folder> [--see
     For altmount, <folder> holds config.yaml and --seen-as is what altmount called it (default /config).\n\
     For decypharr, <folder> holds config.json, db/, and usenet/meta/; pass --library-dir to inspect symlinks.";
 
-const ROLLBACK_USAGE: &str = "usage: import-rollback --to decypharr [--dry-run] [--library-dir <folder>]...\n\
+const ROLLBACK_USAGE: &str = "usage: import-rollback --to decypharr [--decypharr-dir <folder> --decypharr-url <origin>] [--dry-run] [--library-dir <folder>]...\n\
     usage: import-rollback --to altmount [--dry-run] \
     [--altmount-key <key|-> | --altmount-dir <folder> [--seen-as <path>]] \
     [--library-dir <folder>]...\n\
@@ -1379,6 +1380,18 @@ fn parse_rollback_args(args: &[String]) -> anyhow::Result<crate::library::Rollba
             "--dry-run" => {
                 opts.dry_run = true;
             }
+            "--decypharr-dir" | "--decypharr-url" => {
+                let dir = args[i] == "--decypharr-dir";
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    anyhow::bail!(ROLLBACK_USAGE)
+                };
+                if dir {
+                    opts.decypharr_dir = Some(value.into());
+                } else {
+                    opts.decypharr_url = Some(value.clone());
+                }
+            }
             "--altmount-key" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -1426,6 +1439,13 @@ fn parse_rollback_args(args: &[String]) -> anyhow::Result<crate::library::Rollba
             "unknown rollback target. Choose altmount or decypharr"
         );
     }
+    anyhow::ensure!(
+        (opts.decypharr_dir.is_none() && opts.decypharr_url.is_none())
+            || (opts.source == PathSource::Decypharr
+                && opts.decypharr_dir.is_some()
+                && opts.decypharr_url.is_some()),
+        ROLLBACK_USAGE
+    );
     anyhow::ensure!(
         !(opts.altmount_key.is_some() && opts.altmount_dir.is_some()),
         "pass either --altmount-key or --altmount-dir, not both"
@@ -1500,6 +1520,14 @@ mod rollback_arg_tests {
         assert_eq!(dp.source, PathSource::Decypharr);
         assert!(dp.dry_run);
         assert!(parse_rollback_args(&s(&["--to", "decypharr", "--altmount-key", "k"])).is_err());
+        let mut signed = s(&["--to", "decypharr", "--decypharr-dir", "/source"]);
+        assert!(parse_rollback_args(&signed).is_err());
+        signed.extend(s(&["--decypharr-url", "https://old.example"]));
+        let opts = parse_rollback_args(&signed).unwrap();
+        assert_eq!(opts.decypharr_dir.as_deref(), Some(Path::new("/source")));
+        assert_eq!(opts.decypharr_url.as_deref(), Some("https://old.example"));
+        signed[1] = "altmount".into();
+        assert!(parse_rollback_args(&signed).is_err());
         assert!(parse_rollback_args(&s(&[])).is_err());
         assert!(parse_rollback_args(&s(&["--to", "other"])).is_err());
         assert!(
@@ -1640,7 +1668,10 @@ pub(crate) enum PathSource {
 
 impl PathSource {
     pub(crate) fn from_config(config: &[(String, String)]) -> Self {
-        if config.iter().any(|(k, _)| k == DECYPHARR_PATHS_KEY) {
+        if config
+            .iter()
+            .any(|(k, _)| k == DECYPHARR_PATHS_KEY || k == DECYPHARR_STRM_KEY)
+        {
             Self::Decypharr
         } else {
             Self::Altmount
@@ -1650,6 +1681,18 @@ impl PathSource {
         match self {
             Self::Altmount => ALTMOUNT_PATHS_KEY,
             Self::Decypharr => DECYPHARR_PATHS_KEY,
+        }
+    }
+    pub(crate) const fn strm_key(self) -> &'static str {
+        match self {
+            Self::Altmount => ALTMOUNT_STRM_KEY,
+            Self::Decypharr => DECYPHARR_STRM_KEY,
+        }
+    }
+    pub(crate) const fn strm_sweep_key(self) -> &'static str {
+        match self {
+            Self::Altmount => "library.altmount_strm_sweep",
+            Self::Decypharr => "library.decypharr_strm_sweep",
         }
     }
     pub(crate) const fn sweep_key(self) -> &'static str {
@@ -1679,6 +1722,13 @@ pub struct AltmountPaths {
 /// - `1`: stores `sha256(download_key)`, that is `sha256(sha256(api_key))`.
 pub const ALTMOUNT_STRM_VERSION: u8 = 1;
 
+/// Where a Decypharr export is mounted and which URL path its signed links use.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DecypharrExport {
+    pub path: String,
+    pub route: String,
+}
+
 /// Saved compatibility state for altmount's `/api/files/stream` STRM URLs. Stores lowercase
 /// hex SHA-256 verifiers of altmount's `download_key`, never an API key or a `download_key`
 /// that could be replayed.
@@ -1687,7 +1737,10 @@ pub struct AltmountStrm {
     /// Readers keep handling older versions: see [`ALTMOUNT_STRM_VERSION`].
     #[serde(default)]
     pub version: u8,
+    /// Original altmount origin or Decypharr URL base.
     pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decypharr_export: Option<DecypharrExport>,
     pub key_hashes: Vec<String>,
     pub uses: u64,
     pub last_used_ms: Option<i64>,
@@ -1770,18 +1823,37 @@ pub async fn altmount_strm(db: &Db) -> Option<(infinidysk_webdav::AltmountStrm, 
             return None;
         }
     };
+    let source = PathSource::from_config(&config);
     let mut state = stored_altmount_strm(config)?;
-    if state.version < ALTMOUNT_STRM_VERSION {
+    let decypharr = if source == PathSource::Decypharr {
+        match infinidysk_webdav::DecypharrStreams::load(
+            db,
+            &state.origin,
+            state.decypharr_export.as_ref().map(|e| e.route.as_str()),
+        )
+        .await
+        {
+            Ok(streams) => Some(Arc::new(streams)),
+            Err(error) => {
+                tracing::warn!(reason = %error, "could not load Decypharr STRM verifiers");
+                return None;
+            }
+        }
+    } else {
+        None
+    };
+    if decypharr.is_none() && state.version < ALTMOUNT_STRM_VERSION {
         state = upgrade_altmount_strm(db).await?;
     }
-    if state.key_hashes.is_empty() {
+    if decypharr.is_none() && state.key_hashes.is_empty() {
         return None;
     }
-    let (uses, saver) = spawn_use_saver(db, "altmount STRM", |db, counter| {
-        Box::pin(async move { save_altmount_strm(&db, &counter).await })
+    let (uses, saver) = spawn_use_saver(db, "imported STRM", move |db, counter| {
+        Box::pin(async move { save_altmount_strm(&db, &counter, source).await })
     });
     Some((
         infinidysk_webdav::AltmountStrm {
+            decypharr,
             key_hashes: state.key_hashes,
             uses,
         },
@@ -1927,7 +1999,8 @@ fn stored_imported_paths(config: Vec<(String, String)>) -> Option<AltmountPaths>
 
 /// The saved [`AltmountStrm`] state in `config`; `None` when absent or unreadable.
 fn stored_altmount_strm(config: Vec<(String, String)>) -> Option<AltmountStrm> {
-    let (_, value) = config.into_iter().find(|(k, _)| k == ALTMOUNT_STRM_KEY)?;
+    let key = PathSource::from_config(&config).strm_key();
+    let (_, value) = config.into_iter().find(|(k, _)| k == key)?;
     serde_json::from_str(&value)
         .inspect_err(|error| {
             tracing::warn!(reason = %error, "stored altmount STRM state is invalid");
@@ -2061,24 +2134,24 @@ pub(crate) async fn flush_imported_paths(db: &Db, counter: &AtomicU64, source: P
 }
 
 /// Adds the uses in `counter` to [`ALTMOUNT_STRM_KEY`].
-async fn save_altmount_strm(db: &Db, counter: &AtomicU64) {
+async fn save_altmount_strm(db: &Db, counter: &AtomicU64, source: PathSource) {
     if uses_of(counter.load(Ordering::Acquire)) == 0 {
         return;
     }
     let writing = db.write_permit().await;
     let uses = ALTMOUNT_USES.lock().await;
-    flush_altmount_strm(db, counter).await;
+    flush_altmount_strm(db, counter, source).await;
     drop(uses);
     drop(writing);
 }
 
 /// [`save_altmount_strm`] for a caller that already holds `db.write_permit()` and
 /// [`ALTMOUNT_USES`].
-pub(crate) async fn flush_altmount_strm(db: &Db, counter: &AtomicU64) {
+pub(crate) async fn flush_altmount_strm(db: &Db, counter: &AtomicU64, source: PathSource) {
     flush_uses(
         db,
         counter,
-        (ALTMOUNT_STRM_KEY, "altmount STRM", false),
+        (source.strm_key(), "imported STRM", false),
         |state: &mut AltmountStrm, n, now| {
             state.uses = state.uses.saturating_add(n);
             state.last_used_ms = Some(now);
@@ -2653,6 +2726,7 @@ async fn import_altmount_with_progress(
             serde_json::to_string(&AltmountStrm {
                 version: ALTMOUNT_STRM_VERSION,
                 origin: install.config.strm_origin(),
+                decypharr_export: None,
                 key_hashes: install.strm_key_hashes.clone(),
                 uses: 0,
                 last_used_ms: None,
@@ -3369,6 +3443,7 @@ mod tests {
         let initial_strm = AltmountStrm {
             version: ALTMOUNT_STRM_VERSION,
             origin: "http://altmount:8080".to_owned(),
+            decypharr_export: None,
             key_hashes: vec!["a".repeat(64)],
             uses: 1,
             last_used_ms: None,
@@ -3483,7 +3558,7 @@ mod tests {
         assert!(altmount_strm(&db).await.is_none());
         assert!(imported_paths(&db).await.unwrap().1.is_none());
         save_imported_paths(&db, &AtomicU64::new(5), PathSource::Altmount).await;
-        save_altmount_strm(&db, &AtomicU64::new(5)).await;
+        save_altmount_strm(&db, &AtomicU64::new(5), PathSource::Altmount).await;
         let config: HashMap<_, _> = db.config().await.unwrap().into_iter().collect();
         assert_eq!(config[ALTMOUNT_PATHS_KEY], "not json");
         assert_eq!(config[ALTMOUNT_STRM_KEY], "not json");
