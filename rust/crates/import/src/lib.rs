@@ -41,6 +41,7 @@ pub use infinidysk_core::password::{is_legacy, legacy_hash, verify_legacy};
 pub enum SourceKind {
     CSharp,
     Altmount,
+    Decypharr,
 }
 
 /// The oldest C# schema imported (v1.3.0): the import reads every `DavItems` column up
