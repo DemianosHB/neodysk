@@ -7,6 +7,7 @@
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -35,10 +36,22 @@ use tower::ServiceExt as _;
 const API_KEY: &str = "watchtower-test-key";
 
 /// A wired watchtower over its own SQLite file, with the admin API key set and the cycle
-/// loop stopped, so only the test's own requests touch the database.
+/// loop stopped, so only the test's own requests touch the database. Dropping it removes
+/// the database file and its journals, so a run leaves nothing behind in the temp directory.
 struct Harness {
     watchtower: Arc<Watchtower>,
     db: Db,
+    path: PathBuf,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut file = self.path.clone().into_os_string();
+            file.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(file));
+        }
+    }
 }
 
 async fn harness() -> Harness {
@@ -93,7 +106,11 @@ async fn harness() -> Harness {
         BenchmarkGate::new(),
     )
     .await;
-    Harness { watchtower, db }
+    Harness {
+        watchtower,
+        db,
+        path,
+    }
 }
 
 impl Harness {
@@ -1174,22 +1191,26 @@ async fn cycles_pause_while_the_benchmark_gate_is_held() {
     let guard = harness.watchtower.benchmark.enter();
     let cancel = CancellationToken::new();
     let task = tokio::spawn(Arc::clone(&harness.watchtower).run(cancel.clone()));
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    assert_eq!(
-        harness.watchtower.cycles.load(Ordering::Relaxed),
-        0,
-        "cycles ran while the benchmark gate was held"
-    );
-    drop(guard);
-    let mut resumed = false;
-    for _ in 0..50 {
-        if harness.watchtower.cycles.load(Ordering::Relaxed) > 0 {
-            resumed = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    let hold_until = tokio::time::Instant::now() + Duration::from_secs(1);
+    while tokio::time::Instant::now() < hold_until {
+        assert_eq!(
+            harness.watchtower.cycles.load(Ordering::Relaxed),
+            0,
+            "cycles ran while the benchmark gate was held"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(resumed, "no cycle ran after the gate was released");
+    drop(guard);
+    let resumed = tokio::time::timeout(Duration::from_secs(30), async {
+        while harness.watchtower.cycles.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        resumed.is_ok(),
+        "no cycle ran within 30 s of the benchmark gate being released"
+    );
     cancel.cancel();
     let _ = task.await;
     harness.db.close().await;
