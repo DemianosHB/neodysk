@@ -4397,10 +4397,9 @@
       "waiting": "En attente de votre approbation du code…"
     },
     "counts": "Titres par état",
-    "description": "Les titres d'une liste Trakt ou MDBList sont recherchés avec un profil de recherche, puis préparés pour que l'addon les affiche comme prêts, ou mis en file d'attente dans la bibliothèque.",
     "disconnect": "Déconnecter",
     "empty": {
-      "body": "Ajoutez une liste de suivi Trakt ou une liste MDBList et les nouveaux titres qui s'y ajoutent seront trouvés pour vous.",
+      "hint": "Ajoutez une liste Trakt, Plex ou MDBList, ou Overseerr ou Jellyseerr, et les nouveaux titres et demandes seront trouvés pour vous.",
       "title": "Aucune liste de suivi"
     },
     "enabled": "Activer ou désactiver {{name}}",
@@ -4410,6 +4409,7 @@
       "action": "Que faire de chaque titre",
       "api_key": "Clé API MDBList",
       "backlog": "Traiter aussi les titres déjà présents sur la liste",
+      "backlog_requests": "Traiter aussi les demandes approuvées avant son ajout",
       "category": "Catégorie",
       "client_id": "Id client Trakt",
       "client_secret": "Secret client Trakt",
@@ -4419,11 +4419,14 @@
       "mdblist_list": "Liste",
       "name": "Nom",
       "profile": "Profil de recherche",
+      "seerr_api_key": "Clé API Overseerr/Jellyseerr",
+      "seerr_url": "Adresse d'Overseerr/Jellyseerr",
       "trakt_list": "Liste"
     },
     "hide_titles": "Masquer les titres",
     "hint": {
       "backlog": "Désactivé : seuls les titres ajoutés après la première lecture de la liste. Activé : toute la liste, quelques titres par exécution.",
+      "backlog_requests": "Désactivé : seules les demandes approuvées après la première lecture. Activé : aussi les demandes approuvées auparavant, quelques-unes par exécution.",
       "enqueue": "Met en file d'attente la meilleure release dans la bibliothèque, comme le fait la page Recherche.",
       "interval": "Au moins {{min}}.",
       "limit": "Évite qu'une longue liste épuise les limites des indexeurs.",
@@ -4431,9 +4434,24 @@
       "plex": "Lit la liste de suivi de votre compte Plex. Après l'avoir ajoutée, appuyez sur Connecter et approuvez le code sur plex.tv/link. Rien d'autre n'est nécessaire.",
       "preflight": "Recherche et vérifie les meilleures releases pour que l'addon affiche le titre comme prêt. Nécessite que le preflight soit activé. Rien n'est téléchargé.",
       "profile": "Le profil dont les indexeurs et les filtres trouvent les releases.",
+      "seerr": "Les demandes de films et de séries approuvées sont recherchées comme les titres d'une liste : un élément par film et par saison demandée. Les demandes 4K sont ignorées. Son webhook peut lancer une exécution dès qu'une demande est approuvée.",
+      "seerr_api_key": "Paramètres → Général → Clé API dans Overseerr ou Jellyseerr.",
+      "seerr_url": "L'adresse à laquelle neodysk le joint, avec le port.",
       "trakt_app": "Enregistrez votre propre application sur trakt.tv/oauth/applications (URI de redirection urn:ietf:wg:oauth:2.0:oob) et collez son id client et son secret.",
       "trakt_list": "Vide pour votre liste de suivi, ou le slug de l'une de vos listes."
     },
+    "hook": {
+      "copy_token": "Copier le jeton du webhook",
+      "copy_url": "Copier l'URL du webhook",
+      "new_token": "Nouveau jeton",
+      "reveal_token": "Afficher le jeton du webhook",
+      "setup": "Facultatif. Dans Overseerr ou Jellyseerr, ouvrez Paramètres → Notifications → Webhook, collez l'URL et le jeton, et activez Demande approuvée et Demande approuvée automatiquement. Sans webhook, les demandes sont lues à chaque intervalle d'interrogation.",
+      "title": "Webhook",
+      "token": "En-tête Authorization",
+      "token_hint": "Collez le jeton tel quel, ou sous la forme Bearer suivi du jeton.",
+      "url": "URL du webhook"
+    },
+    "intro": "Les titres d'une liste Trakt, Plex ou MDBList, ou les demandes approuvées d'Overseerr ou de Jellyseerr, sont recherchés avec un profil de recherche, puis préparés pour que l'addon les affiche comme prêts, ou mis en file d'attente dans la bibliothèque.",
     "items": {
       "detail": "Détail",
       "empty": "Aucun titre pour le moment. Ils apparaîtront après la première exécution.",
@@ -4444,6 +4462,7 @@
     "kind": {
       "mdblist": "MDBList",
       "plex": "Plex",
+      "seerr": "Overseerr / Jellyseerr",
       "trakt": "Trakt"
     },
     "last_run": "Dernière exécution {{when}}",
@@ -4475,6 +4494,7 @@
     },
     "title": "Listes de suivi",
     "toast": {
+      "new_token": "Nouveau jeton de webhook créé. Collez-le dans Overseerr ou Jellyseerr.",
       "retry": "Le titre sera réessayé à la prochaine exécution",
       "running": "La liste de suivi s'exécute maintenant"
     }

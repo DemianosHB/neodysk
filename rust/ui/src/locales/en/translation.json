@@ -4397,10 +4397,9 @@
       "waiting": "Waiting for you to approve the code…"
     },
     "counts": "Titles by state",
-    "description": "Titles on a Trakt, Plex or MDBList list, or the approved requests of Overseerr or Jellyseerr, are searched with a search profile, then prepared so the addon shows them as ready, or queued into the library.",
     "disconnect": "Disconnect",
     "empty": {
-      "body": "Add a Trakt, Plex or MDBList list, or Overseerr or Jellyseerr, and new titles and requests are found for you.",
+      "hint": "Add a Trakt, Plex or MDBList list, or Overseerr or Jellyseerr, and new titles and requests are found for you.",
       "title": "No watchlists"
     },
     "enabled": "Turn {{name}} on or off",
@@ -4452,6 +4451,7 @@
       "token_hint": "Paste the token as it is, or as Bearer followed by the token.",
       "url": "Webhook URL"
     },
+    "intro": "Titles on a Trakt, Plex or MDBList list, or the approved requests of Overseerr or Jellyseerr, are searched with a search profile, then prepared so the addon shows them as ready, or queued into the library.",
     "items": {
       "detail": "Detail",
       "empty": "No titles yet. They appear after the first run.",

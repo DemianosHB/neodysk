@@ -86,14 +86,14 @@ export function Watchlists() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title={t("watchlists.title")} description={t("watchlists.description")}>
+      <PageHeader title={t("watchlists.title")} description={t("watchlists.intro")}>
         <Button size="sm" onClick={() => setAdding(true)} disabled={current.profiles.profiles.length === 0}>
           <Plus className="size-4" /> {t("watchlists.add")}
         </Button>
       </PageHeader>
       {current.profiles.profiles.length === 0 && <Empty title={t("watchlists.no_profile.title")}>{t("watchlists.no_profile.body")}</Empty>}
       {current.profiles.profiles.length > 0 && lists.data.watchlists.length === 0 && (
-        <Empty title={t("watchlists.empty.title")}>{t("watchlists.empty.body")}</Empty>
+        <Empty title={t("watchlists.empty.title")}>{t("watchlists.empty.hint")}</Empty>
       )}
       {lists.data.watchlists.map((view) => {
         const source = sourceOf(view.id);

@@ -4711,7 +4711,6 @@
   },
   "watchlists": {
     "title": "Merklisten",
-    "description": "Titel auf einer Trakt-, Plex- oder MDBList-Liste oder die genehmigten Anfragen von Overseerr oder Jellyseerr werden mit einem Suchprofil gesucht und dann vorbereitet, damit das Addon sie als bereit zeigt, oder in die Bibliothek eingereiht.",
     "add": "Merkliste hinzufügen",
     "no_profile": {
       "title": "Noch kein Suchprofil",
@@ -4719,7 +4718,7 @@
     },
     "empty": {
       "title": "Keine Merklisten",
-      "body": "Füge eine Trakt-, Plex- oder MDBList-Liste oder Overseerr bzw. Jellyseerr hinzu, dann werden neue Titel und Anfragen für dich gefunden."
+      "hint": "Füge eine Trakt-, Plex- oder MDBList-Liste oder Overseerr bzw. Jellyseerr hinzu, dann werden neue Titel und Anfragen für dich gefunden."
     },
     "kind": {
       "trakt": "Trakt",
@@ -4830,6 +4829,7 @@
       "token": "Authorization-Header",
       "token_hint": "Füge das Token so ein, wie es ist, oder als Bearer gefolgt vom Token.",
       "url": "Webhook-URL"
-    }
+    },
+    "intro": "Titel auf einer Trakt-, Plex- oder MDBList-Liste oder die genehmigten Anfragen von Overseerr oder Jellyseerr werden mit einem Suchprofil gesucht und dann vorbereitet, damit das Addon sie als bereit zeigt, oder in die Bibliothek eingereiht."
   }
 }
