@@ -244,6 +244,7 @@ fn restart(admin: &Admin) {
 
 /// What a restore may carry: the passphrase of an encrypted backup.
 #[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RestoreRequest {
     /// Opens an encrypted backup. Empty or absent uses the saved backup passphrase.
     #[serde(default)]
@@ -266,6 +267,10 @@ pub async fn post_restore(
     let passphrase = if body.iter().all(u8::is_ascii_whitespace) {
         None
     } else {
+        // codeql[rs/unsafe-deserialization] — the route keeps axum's DefaultBodyLimit
+        // (2 MB), serde_json caps recursion, and RestoreRequest is a flat struct with a
+        // single Option<String> plus deny_unknown_fields: nothing panics or allocates
+        // unbounded.
         serde_json::from_slice::<RestoreRequest>(&body)
             .map_err(|e| Fail::Bad(format!("The restore request is not valid JSON: {e}")))?
             .passphrase
