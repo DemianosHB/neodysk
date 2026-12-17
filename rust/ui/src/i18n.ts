@@ -2,15 +2,26 @@ import i18next, { type BackendModule, type ParseKeys, type ResourceKey } from "i
 import { initReactI18next } from "react-i18next";
 import { num, setLocale } from "./format";
 import en from "./locales/en/translation.json";
+import coverage from "virtual:language-coverage";
 
 /**
- * The languages the UI ships, each with its name in its own language (the picker shows it as is, not as a message).
- * English is in the bundle; every other tag needs `locales/<tag>/translation.json`.
+ * Every language the UI can ship, each with its name in its own language (the picker shows it as is, not as a
+ * message). English is in the bundle; every other tag needs `locales/<tag>/translation.json`.
  */
-export const languages = [
+const allLanguages = [
   { tag: "en", name: "English" },
   { tag: "de", name: "Deutsch" },
+  { tag: "fr", name: "Français" },
 ] as const;
+
+/**
+ * A language ships only when its catalog is at least this complete (`npm run i18n:status` prints the numbers,
+ * the build computes them in `vite.config.ts`). A half-done catalog can be merged without showing up; below
+ * 100 % the missing keys fall back to English per message. English always ships.
+ */
+export const MIN_COVERAGE = 0.9;
+
+export const languages = allLanguages.filter((l) => l.tag === "en" || (coverage[l.tag] ?? 0) >= MIN_COVERAGE);
 
 const tags: string[] = languages.map((l) => l.tag);
 

@@ -6,6 +6,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "i18n": "i18next-cli extract --ci --dry-run && i18next-cli lint",
+    "i18n:status": "node scripts/i18n-status.mjs",
     "lint": "oxlint src tests e2e",
     "test:e2e": "playwright test",
     "screenshots": "playwright test -c playwright.screenshots.config.ts",
