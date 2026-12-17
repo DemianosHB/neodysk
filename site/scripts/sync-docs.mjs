@@ -1,12 +1,17 @@
 // Copies rust/docs/*.md into the Starlight content folder and writes the sidebar.
 // Run before every build; the output is generated and gitignored.
+// The docs stay English in every locale: the de/fr copies below carry the same English
+// text with locale-prefixed internal links, so /de/docs/… and /fr/docs/… exist and the
+// language picker works; only the marketing pages are actually translated.
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { frontMatter, pageSlug, rewriteLinks, sidebarFromWiki } from "./wiki.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const docsDir = fileURLToPath(new URL("../../rust/docs/", import.meta.url));
-const outDir = `${root}src/content/docs/docs/`;
+// Default locale (en) at the content root; de and fr in their locale folders.
+const locales = ["", "de", "fr"];
+const outDirs = locales.map((locale) => `${root}src/content/docs/${locale ? `${locale}/` : ""}docs/`);
 const editBase = "https://github.com/DemianosHB/neodysk/edit/rust/rust/docs/";
 
 const names = readdirSync(docsDir)
@@ -14,8 +19,10 @@ const names = readdirSync(docsDir)
   .map((f) => f.slice(0, -3));
 const pages = new Set(names);
 
-rmSync(outDir, { recursive: true, force: true });
-mkdirSync(outDir, { recursive: true });
+for (const outDir of outDirs) {
+  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(outDir, { recursive: true });
+}
 
 for (const name of names) {
   const source = readFileSync(`${docsDir}${name}.md`, "utf8");
@@ -34,9 +41,12 @@ for (const name of names) {
     "---",
     "",
   ].join("\n");
-  writeFileSync(`${outDir}${pageSlug(name) || "index"}.md`, head + rewriteLinks(body, pages));
+  for (const [i, outDir] of outDirs.entries()) {
+    const localePrefix = locales[i] ? `/${locales[i]}` : "";
+    writeFileSync(`${outDir}${pageSlug(name) || "index"}.md`, head + rewriteLinks(body, pages, localePrefix));
+  }
 }
 
 const sidebar = sidebarFromWiki(readFileSync(`${docsDir}_Sidebar.md`, "utf8"));
 writeFileSync(`${root}src/sidebar.json`, `${JSON.stringify(sidebar, null, 2)}\n`);
-console.log(`sync-docs: ${names.length} pages, ${sidebar.length} sidebar groups`);
+console.log(`sync-docs: ${names.length} pages x ${outDirs.length} locales, ${sidebar.length} sidebar groups`);

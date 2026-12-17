@@ -28,6 +28,19 @@ test("rewriteLinks maps Home to /docs/", () => {
   assert.equal(rewriteLinks("[h](Home)", pages), "[h](/docs/)");
 });
 
+test("rewriteLinks prefixes internal links for a locale copy", () => {
+  assert.equal(
+    rewriteLinks("[a](Quick-Start#first-run) and [h](Home)", pages, "/de"),
+    "[a](/de/docs/quick-start/#first-run) and [h](/de/docs/)",
+  );
+  // External and code links stay untouched even with a prefix.
+  const mixed = "[x](https://example.com) `[a](Quick-Start)` [a](Quick-Start)";
+  assert.equal(
+    rewriteLinks(mixed, pages, "/fr"),
+    "[x](https://example.com) `[a](Quick-Start)` [a](/fr/docs/quick-start/)",
+  );
+});
+
 test("rewriteLinks points wiki URLs at the site page", () => {
   assert.equal(
     rewriteLinks(`[s](${WIKI}/Stremio-Addons#native-nzb-streams-nzburl)`, pages),
