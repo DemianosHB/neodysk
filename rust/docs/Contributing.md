@@ -20,7 +20,7 @@ The web UI ships English (the source catalog), German and French; server-written
 - Never translate the product name, setting keys, technical values (paths, hosts, IDs) or the text the server writes; those stay English by design (see `DESIGN.md` › Translations).
 - Run `npm run i18n:status` in `rust/ui`: it prints per-language coverage and the missing keys. A language below 100 % falls back to English per key, so a partial catalog is fine to merge — below 90 % coverage it does not appear in the language picker at all (the build computes the same numbers).
 - Add `{ tag, name }` to `languages` in `rust/ui/src/i18n.ts` (the name in the language itself, e.g. `Español`) and add a fluent reviewer for the language's folder to `.github/CODEOWNERS`. A machine-assisted draft is welcome only when the PR says so and asks a fluent reviewer to check it.
-- `npm run i18n` checks the English catalog only; a feature PR never edits another language's catalog.
+- `npm run i18n` checks the English catalog only. A feature PR that changes text on an already translated screen also updates the German and French catalogs; any other language follows in its own translation PR.
 
 ## Reporting bugs
 
