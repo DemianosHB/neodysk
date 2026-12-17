@@ -956,8 +956,8 @@ pub use handoffs::Handoff;
 mod health;
 pub use health::{
     ActionNeeded, ActionNeededList, Blocklisted, CheckVerdict, Finish, FirstCheck, Guarded,
-    HealthCheck, HealthFilter, HealthResult, HealthState, HealthStatus, Recheck, RejectedRelease,
-    Repair, Structural, UserAction, UserRequest,
+    HealthCheck, HealthFilter, HealthMetadata, HealthResult, HealthState, HealthStatus, Recheck,
+    RejectedRelease, Repair, Structural, UserAction, UserRequest,
 };
 pub(crate) use health::{health_result, repair_action};
 mod history;
