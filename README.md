@@ -77,6 +77,7 @@ On top of the upstream 2.x base (vendored from upstream `main` at `89db517`), th
 - **Search:** Newznab indexers (by hand or pulled from Prowlarr), search profiles with quality/language sorting and exclude patterns
 - **Stremio addon:** every profile is a Stremio-compatible addon for Nuvio, Streamio and AIOStreams, with direct play, stall failover, a searchable catalog and subtitles
 - **Watchtower, Preflight and Warden:** a wanted list with automatic grabs, background verification and a shared dead-release list
+- **Watchlists and requests:** titles on a Trakt, MDBList or Plex watchlist and approved Overseerr/Jellyseerr requests are searched and prepared or queued, without an Arr app
 - **Library:** subtitles served next to the video on the mount, season packs handed off episode by episode, pin to disk, a manual library scan, archived NZB uploads, an NZB preview
 - **Network and repair:** SOCKS5 outbound proxy with a bypass list, read-ahead PAR2 repair while streaming
 - **Fixes:** STRM handoff permissions with a configurable umask, and smaller v1 parity items

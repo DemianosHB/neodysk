@@ -4635,3 +4635,144 @@ async fn the_security_headers_can_be_switched_off_and_made_strict() {
     cancel.cancel();
     server.await.unwrap().unwrap();
 }
+
+/// A fake Overseerr: counts the request reads made with the key `seerrkey`.
+async fn serve_seerr(reads: Arc<AtomicUsize>) -> SocketAddr {
+    let app = axum::Router::new().route(
+        "/api/v1/request",
+        axum::routing::get(move |headers: axum::http::HeaderMap| {
+            let reads = Arc::clone(&reads);
+            async move {
+                if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(Value::Null));
+                }
+                reads.fetch_add(1, Ordering::SeqCst);
+                (
+                    axum::http::StatusCode::OK,
+                    Json(json!({"pageInfo": {"pages": 1}, "results": [
+                        {"id": 1, "type": "movie", "media": {"tmdbId": 1, "status": 3}},
+                    ]})),
+                )
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    addr
+}
+
+async fn wait_for_reads(reads: &AtomicUsize, at_least: usize) {
+    for _ in 0..100 {
+        if reads.load(Ordering::SeqCst) >= at_least {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("Seerr was read {} times", reads.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_seerr_webhook_below_the_url_base_wakes_its_watchlist_with_the_right_token_only() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seerr = serve_seerr(Arc::clone(&reads)).await;
+    let (addr, cancel, server, _) = start_with(
+        None,
+        [("INFINIDYSK__NETWORK__URL_BASE", "/neodysk/".to_owned())],
+    )
+    .await;
+    let (_, body) = send(addr, &admin_request("GET", "/neodysk/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].take();
+    settings["watchlists"] = json!([
+        {"id": "req", "kind": "seerr", "name": "Requests", "profile_token": "p",
+         "seerr_url": format!("http://{seerr}/"), "seerr_api_key": "seerrkey"},
+        {"id": "md", "kind": "mdblist", "name": "List", "profile_token": "p",
+         "list": "me/list", "mdblist_api_key": "k", "enabled": false},
+    ]);
+    let put = admin_request("PUT", "/neodysk/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let view: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(view["settings"]["watchlists"][0]["hook_token"], "********");
+
+    // The list shows where the hook lives; the token is revealed to an admin only.
+    let (_, body) = send(
+        addr,
+        &admin_request("GET", "/neodysk/api/v1/watchlists", ""),
+    )
+    .await;
+    let lists: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        lists["watchlists"][0]["hook_path"],
+        "/api/v1/watchlists/req/hook"
+    );
+    assert!(
+        lists["watchlists"][0]["hook_url"].is_null(),
+        "no public URL set"
+    );
+    assert!(lists["watchlists"][1]["hook_path"].is_null());
+    let (code, body) = send(
+        addr,
+        &admin_request(
+            "GET",
+            "/neodysk/api/v1/settings/keys/watchlists.req.hook_token",
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let token = serde_json::from_str::<Value>(&body).unwrap()["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(token.len(), 32);
+
+    let hook = |id: &str, auth: Option<&str>, kind: &str| {
+        let body = format!(r#"{{"notification_type":"{kind}","subject":"x"}}"#);
+        let auth = auth.map_or(String::new(), |a| format!("Authorization: {a}\r\n"));
+        format!(
+            "POST /neodysk/api/v1/watchlists/{id}/hook HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+             {auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let bearer = format!("Bearer {token}");
+    for (request, expected) in [
+        (hook("req", None, "MEDIA_APPROVED"), "401 Unauthorized"),
+        (
+            hook("req", Some("Bearer wrong"), "MEDIA_APPROVED"),
+            "401 Unauthorized",
+        ),
+        (
+            hook("nope", Some(&bearer), "MEDIA_APPROVED"),
+            "404 Not Found",
+        ),
+        (hook("md", Some(&bearer), "MEDIA_APPROVED"), "404 Not Found"),
+    ] {
+        assert_eq!(status(addr, &request).await, format!("HTTP/1.1 {expected}"));
+    }
+
+    // An approval wakes the source at once; Seerr's test button does not.
+    assert_eq!(
+        status(addr, &hook("req", Some(&bearer), "MEDIA_APPROVED")).await,
+        "HTTP/1.1 204 No Content"
+    );
+    wait_for_reads(&reads, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after_first = reads.load(Ordering::SeqCst);
+    assert_eq!(
+        status(addr, &hook("req", Some(&token), "TEST_NOTIFICATION")).await,
+        "HTTP/1.1 204 No Content"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(reads.load(Ordering::SeqCst), after_first);
+    // The bare token works too, as Seerr sends its header field verbatim.
+    assert_eq!(
+        status(addr, &hook("req", Some(&token), "MEDIA_AUTO_APPROVED")).await,
+        "HTTP/1.1 204 No Content"
+    );
+    wait_for_reads(&reads, after_first + 1).await;
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}

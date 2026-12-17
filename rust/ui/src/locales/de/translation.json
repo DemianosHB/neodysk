@@ -4711,7 +4711,7 @@
   },
   "watchlists": {
     "title": "Merklisten",
-    "description": "Titel auf einer Trakt- oder MDBList-Liste werden mit einem Suchprofil gesucht und dann vorbereitet, damit das Addon sie als bereit zeigt, oder in die Bibliothek eingereiht.",
+    "description": "Titel auf einer Trakt-, Plex- oder MDBList-Liste oder die genehmigten Anfragen von Overseerr oder Jellyseerr werden mit einem Suchprofil gesucht und dann vorbereitet, damit das Addon sie als bereit zeigt, oder in die Bibliothek eingereiht.",
     "add": "Merkliste hinzufügen",
     "no_profile": {
       "title": "Noch kein Suchprofil",
@@ -4719,12 +4719,13 @@
     },
     "empty": {
       "title": "Keine Merklisten",
-      "body": "Füge eine Trakt-Merkliste oder eine MDBList-Liste hinzu, dann werden neue Titel darauf für dich gefunden."
+      "body": "Füge eine Trakt-, Plex- oder MDBList-Liste oder Overseerr bzw. Jellyseerr hinzu, dann werden neue Titel und Anfragen für dich gefunden."
     },
     "kind": {
       "trakt": "Trakt",
       "mdblist": "MDBList",
-      "plex": "Plex"
+      "plex": "Plex",
+      "seerr": "Overseerr / Jellyseerr"
     },
     "action": {
       "preflight": "Vorbereiten (Preflight)",
@@ -4764,7 +4765,8 @@
     },
     "toast": {
       "running": "Die Merkliste läuft jetzt",
-      "retry": "Der Titel wird beim nächsten Lauf erneut versucht"
+      "retry": "Der Titel wird beim nächsten Lauf erneut versucht",
+      "new_token": "Neues Webhook-Token erstellt. Füge es in Overseerr oder Jellyseerr ein."
     },
     "remove_dialog": {
       "title": "Diese Merkliste entfernen?",
@@ -4797,7 +4799,10 @@
       "category": "Kategorie",
       "interval": "Minuten zwischen den Läufen",
       "limit": "Titel pro Lauf",
-      "backlog": "Auch die Titel bearbeiten, die schon auf der Liste stehen"
+      "backlog": "Auch die Titel bearbeiten, die schon auf der Liste stehen",
+      "backlog_requests": "Auch die Anfragen bearbeiten, die vor dem Hinzufügen genehmigt wurden",
+      "seerr_api_key": "Overseerr/Jellyseerr-API-Schlüssel",
+      "seerr_url": "Overseerr/Jellyseerr-Adresse"
     },
     "hint": {
       "trakt_app": "Registriere deine eigene App unter trakt.tv/oauth/applications (Redirect-URI urn:ietf:wg:oauth:2.0:oob) und trage ihre Client-ID und das Secret ein.",
@@ -4809,7 +4814,22 @@
       "interval": "Mindestens {{min}}.",
       "limit": "Verhindert, dass eine lange Liste die Indexer-Limits aufbraucht.",
       "backlog": "Aus: nur Titel, die nach dem ersten Lesen der Liste dazukommen. An: die ganze Liste, einige Titel pro Lauf.",
-      "plex": "Liest die Merkliste deines Plex-Kontos. Drücke nach dem Hinzufügen auf Verbinden und bestätige den Code unter plex.tv/link. Mehr ist nicht nötig."
+      "plex": "Liest die Merkliste deines Plex-Kontos. Drücke nach dem Hinzufügen auf Verbinden und bestätige den Code unter plex.tv/link. Mehr ist nicht nötig.",
+      "backlog_requests": "Aus: nur Anfragen, die nach dem ersten Lesen genehmigt werden. An: auch die zuvor genehmigten Anfragen, einige pro Lauf.",
+      "seerr": "Genehmigte Film- und Serienanfragen werden wie Titel auf einer Liste gesucht: ein Eintrag pro Film und pro angefragter Staffel. 4K-Anfragen werden übersprungen. Sein Webhook kann einen Lauf starten, sobald eine Anfrage genehmigt ist.",
+      "seerr_api_key": "Einstellungen → Allgemein → API-Schlüssel in Overseerr oder Jellyseerr.",
+      "seerr_url": "Die Adresse, unter der neodysk es erreicht, mit Port."
+    },
+    "hook": {
+      "copy_token": "Webhook-Token kopieren",
+      "copy_url": "Webhook-URL kopieren",
+      "new_token": "Neues Token",
+      "reveal_token": "Webhook-Token anzeigen",
+      "setup": "Optional. Öffne in Overseerr oder Jellyseerr Einstellungen → Benachrichtigungen → Webhook, füge URL und Token ein und schalte „Anfrage genehmigt“ und „Anfrage automatisch genehmigt“ ein. Ohne ihn werden die Anfragen in jedem Abfrageintervall gelesen.",
+      "title": "Webhook",
+      "token": "Authorization-Header",
+      "token_hint": "Füge das Token so ein, wie es ist, oder als Bearer gefolgt vom Token.",
+      "url": "Webhook-URL"
     }
   }
 }

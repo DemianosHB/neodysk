@@ -43,7 +43,10 @@ export function SecretField({
   readOnly?: boolean;
   generate?: boolean;
   /** Settings path of a key the server may reveal, and the label of the Reveal button: "Reveal API key". */
-  reveal?: { path: "sab.api_key" | "sab.unread_api_key" | "auth.api_key" | "webdav.download_key" | "imports.strm_key"; label: string };
+  reveal?: {
+    path: "sab.api_key" | "sab.unread_api_key" | "auth.api_key" | "webdav.download_key" | "imports.strm_key" | `watchlists.${string}.hook_token`;
+    label: string;
+  };
   /** Not a sign-in password, so password managers stay away. */
   noAutofill?: boolean;
   hint?: string;

@@ -194,6 +194,8 @@ fn item(row: &Value) -> Option<ListItem> {
         imdb: id("imdb").and_then(Value::as_str).and_then(imdb_id),
         tmdb: id("tmdb").and_then(Value::as_u64),
         tvdb: id("tvdb").and_then(Value::as_u64),
+        request: None,
+        season: None,
     })
 }
 

@@ -65,6 +65,8 @@ A direct stream is not in the library, so it has no library health. You can stil
 
 If you keep a Trakt, MDBList or Plex watchlist, [Watchlists](Watchlists) prepare every new title on it, so it is ready when you open it in the app. Nothing is downloaded unless you choose the queue action.
 
+If your household requests films and series in **Overseerr or Jellyseerr**, add it as a watchlist too: every approved request is searched and prepared or queued like a title on a list, and its webhook starts the run as soon as a request is approved. See [Overseerr / Jellyseerr](Watchlists#overseerr--jellyseerr).
+
 ## How fast is the first play?
 
 There is no fixed number; it depends on your provider, the release and how many candidates a click has to try. What you can expect:

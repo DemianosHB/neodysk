@@ -1,6 +1,6 @@
 # Watchlists
 
-A watchlist watches a list you keep elsewhere, a **Trakt** watchlist or custom list, an **MDBList** list or the **Plex** watchlist of your account, and looks for every new title on it. You add a film or show to the list in the service you already use; neodysk finds a release for it, so it is ready to stream when you press play. Nothing needs an Arr app.
+A watchlist watches a list you keep elsewhere, a **Trakt** watchlist or custom list, an **MDBList** list, the **Plex** watchlist of your account or the approved requests of **Overseerr or Jellyseerr**, and looks for every new title on it. You add a film or show to the list, or request it, in the service you already use; neodysk finds a release for it, so it is ready to stream when you press play. Nothing needs an Arr app.
 
 Watchlists are off until you add one.
 
@@ -9,7 +9,7 @@ Watchlists are off until you add one.
 Each run reads the list, notes which titles are new, and handles up to **Titles per run** of them (default 20, oldest first). With the default action, **Prepare (preflight)**, neodysk searches with the watchlist's [search profile](Search-and-Profiles) and starts the [preflight](Watchtower-Warden-and-Preflight) check of the best candidates, so the addon shows the title as ready. Nothing is downloaded or queued. **Queue into the library** is the explicit alternative: it queues the best release into the category you pick, like the Search page does.
 
 - **Films** are searched by their IMDb id (or TMDb id when the list has none).
-- **Shows:** preparing checks the first episode (S01E01). Queuing looks for a season 1 pack first and falls back to the first episode. Watch history is not used.
+- **Shows:** preparing checks the first episode (S01E01). Queuing looks for a season 1 pack first (by IMDb, TVDB or TMDb id) and falls back to the first episode. Watch history is not used. A [request](#overseerr--jellyseerr) for a later season uses that season instead.
 - **Titles on the list when it is first read** are skipped by default, so connecting a list with a long history does not queue a library. Turn on **Also handle the titles already on the list** to work through them, a few per run.
 - A title nothing was found for is tried again after a day and after two more days, then given up. A title that failed for another reason is retried after an hour, up to five times. **Try again** on the Watchlists page puts one back.
 - A title is handled once. Removing it from the list and adding it again does not repeat it while neodysk still remembers it; it forgets titles the list has not shown for 30 days.
@@ -37,12 +37,35 @@ Add a watchlist of kind **Plex**, press **Connect**, open `plex.tv/link`, sign i
 
 > **Not yet verified against a real Plex account.** Plex's account API is only partly documented, so the PIN login at plex.tv, the watchlist address on its discover service and the field names were written from memory and are tested against a local fake only. If connecting or reading fails against your account, please open an issue with what the **Watchlists** page shows.
 
+## Overseerr / Jellyseerr
+
+A watchlist of kind **Overseerr / Jellyseerr** reads the **approved requests** of one Overseerr, Jellyseerr or Seerr instance (they share one API). It is the request flow of an Arr setup for [streaming-only](Streaming-Only) installs: a request approved there is searched and prepared or queued here.
+
+1. In Overseerr or Jellyseerr, copy the API key from **Settings → General**.
+2. In neodysk, **Watchlists → Add watchlist → Overseerr / Jellyseerr**: enter its address as neodysk reaches it (for example `http://overseerr:5055`) and the API key.
+3. Optional, so a request is handled within seconds instead of at the next run: the watchlist shows a **Webhook URL** and a token. In Overseerr or Jellyseerr open **Settings → Notifications → Webhook**, paste the URL as **Webhook URL** and the token as **Authorization Header** (bare or as `Bearer <token>`), and turn on **Request Approved** and **Request Automatically Approved**. Keep the default JSON payload or change it; neodysk does not read it. **New token** makes a new one; paste it again afterwards.
+
+What it does:
+
+- Each run reads the newest 500 approved requests. A movie request is one title. A series request is one title **per requested season**: queuing looks for that season's pack, preparing checks its first episode.
+- Each request is remembered by its request id, so a second request for another season of the same show is handled too.
+- Requests whose title the media server already has, and **4K requests**, are skipped; the search profile decides the quality of a normal request.
+- The webhook only wakes the watchlist. The run reads the requests from the API, so a lost delivery is caught by the next run and a changed payload template does nothing. A delivery while the service is rate limiting waits for the pause to end. Seerr's **Test** button is answered without a run.
+- **Also handle the requests approved before it was added** works like the backlog switch of a list.
+- Without a public URL in **Settings → Network**, the webhook URL is built from the address you opened neodysk at; set the public URL if Overseerr reaches neodysk under another name.
+- The list shows a request as `Request #<id> (TMDB <id>)`, with the season for a series: the requests API carries ids, not names.
+
+Not done: marking a request available in Overseerr, declining requests, routing users to different profiles, 4K profiles.
+
+> **Not yet verified against a running Overseerr or Jellyseerr.** The request list (`GET /api/v1/request?filter=approved`, header `X-Api-Key`) and its field names were written from the Overseerr API documentation and are tested against a local fake only. If reading fails against your instance, please open an issue with what the **Watchlists** page shows.
+
 ## Limits
 
 - Up to 10 watchlists.
 - A watchlist runs at most every 15 minutes (default 30) and handles at most 100 titles per run, so a long list cannot use up your indexer limits.
 - A service that asks to slow down (a rate limit) pauses that watchlist for the time it names.
 - Errors name what went wrong but never contain a key, a token or an address.
+- The webhook takes at most 64 KB per delivery.
 
 ## Settings
 
@@ -50,4 +73,6 @@ The `watchlists` list in the [settings document](Settings-Reference#watchlists) 
 
 ## API
 
-`GET /api/v1/watchlists`, `POST /api/v1/watchlists/{id}/run`, `GET /api/v1/watchlists/{id}/items`, `POST /api/v1/watchlists/{id}/retry`, `POST /api/v1/watchlists/{id}/connect` (start the Trakt or Plex login), `POST /api/v1/watchlists/{id}/connect/poll` and `DELETE /api/v1/watchlists/{id}/connect`. They need the admin key like the rest of the [API](API-Reference).
+`GET /api/v1/watchlists`, `POST /api/v1/watchlists/{id}/run`, `GET /api/v1/watchlists/{id}/items`, `POST /api/v1/watchlists/{id}/retry`, `POST /api/v1/watchlists/{id}/connect` (start the Trakt or Plex login), `POST /api/v1/watchlists/{id}/connect/poll` and `DELETE /api/v1/watchlists/{id}/connect`. They need the admin key like the rest of the [API](API-Reference). `GET /api/v1/settings/keys/watchlists.{id}.hook_token` reveals a webhook token to an admin.
+
+`POST /api/v1/watchlists/{id}/hook` is Overseerr's and Jellyseerr's webhook. It needs no admin key: the `Authorization` header carries the watchlist's token instead. It answers `204` and wakes the watchlist (not for a `TEST_NOTIFICATION`), `401` for a missing or wrong token, and `404` when no enabled Overseerr/Jellyseerr watchlist has that id. Below a `network.url_base` it lives below the base like every route.

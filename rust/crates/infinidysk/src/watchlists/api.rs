@@ -37,8 +37,14 @@ pub struct WatchlistView {
     pub action: WatchlistAction,
     pub enabled: bool,
     pub poll_interval_minutes: u32,
-    /// Trakt and Plex: a login is stored. `MDBList`: always true (the key is in the settings).
+    /// Trakt and Plex: a login is stored. `MDBList` and Seerr: always true (the key is in the
+    /// settings).
     pub connected: bool,
+    /// Seerr: where its webhook posts, when `network.public_url` is set; without it the UI
+    /// puts the address it was opened at in front of `hook_path`.
+    pub hook_url: Option<String>,
+    /// Seerr: the webhook's path below the URL base, like `/api/v1/watchlists/{id}/hook`.
+    pub hook_path: Option<String>,
     pub running: bool,
     /// Why the last run failed, without keys; `null` after a good run.
     pub error: Option<String>,
@@ -95,7 +101,11 @@ pub struct RetryBody {
 
 impl Watchlists {
     /// The view of every configured source.
-    pub async fn views(&self, sources: &[WatchlistSource]) -> Result<Vec<WatchlistView>, Fail> {
+    pub async fn views(
+        &self,
+        sources: &[WatchlistSource],
+        public_address: &str,
+    ) -> Result<Vec<WatchlistView>, Fail> {
         let mut out = Vec::new();
         for source in sources {
             let rows = self.db.watchlist_counts(&source.id).await?;
@@ -113,11 +123,17 @@ impl Watchlists {
                 *slot += count;
             }
             let connected = match source.kind {
-                WatchlistKind::Mdblist => true,
+                WatchlistKind::Mdblist | WatchlistKind::Seerr => true,
                 WatchlistKind::Trakt | WatchlistKind::Plex => {
                     self.db.watchlist_auth(&source.id).await?.is_some()
                 }
             };
+            let hook_path = (source.kind == WatchlistKind::Seerr)
+                .then(|| format!("/api/v1/watchlists/{}/hook", source.id));
+            let hook_url = hook_path
+                .as_ref()
+                .filter(|_| !public_address.is_empty())
+                .map(|path| format!("{}{path}", public_address.trim_end_matches('/')));
             let state = self.lock();
             let entry = state.get(&source.id);
             let view = WatchlistView {
@@ -128,6 +144,8 @@ impl Watchlists {
                 enabled: source.enabled,
                 poll_interval_minutes: source.poll_interval_minutes,
                 connected,
+                hook_url,
+                hook_path,
                 running: entry.is_some_and(|e| e.running),
                 error: entry.and_then(|e| e.error.clone()),
                 last_run_ms: entry.and_then(|e| e.last_run_ms),
@@ -291,9 +309,10 @@ async fn connect_source(admin: &Admin, id: &str) -> Result<WatchlistSource, Fail
 #[utoipa::path(get, path = "/api/v1/watchlists", tag = "watchlists",
     responses((status = 200, body = WatchlistsView)))]
 pub async fn get_watchlists(State(admin): State<Arc<Admin>>) -> Result<Json<WatchlistsView>, Fail> {
-    let sources = admin.config.read().await.settings().watchlists.clone();
+    let settings = admin.config.read().await.settings().clone();
+    let (sources, public_address) = (settings.watchlists, settings.network.public_address());
     Ok(Json(WatchlistsView {
-        watchlists: admin.watchlists.views(&sources).await?,
+        watchlists: admin.watchlists.views(&sources, &public_address).await?,
     }))
 }
 

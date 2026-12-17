@@ -1,0 +1,224 @@
+//! Overseerr, Jellyseerr and Seerr (#901): the approved requests of one instance, read with
+//! its API key. The three share this API.
+//!
+//! Endpoint and field names follow the Overseerr API documentation (`GET /api/v1/request`,
+//! header `X-Api-Key`); they are checked against the fake server in the tests, not yet
+//! against a running instance. The reader takes the ids from the request's `media` and
+//! skips what it cannot use, so a missing field drops one request, not the run.
+
+use serde_json::Value;
+
+use super::http;
+use super::item::{ListItem, Media, SourceError, imdb_id};
+
+pub struct Seerr<'a> {
+    /// The instance's address, without a trailing slash.
+    pub base: &'a str,
+    pub api_key: &'a str,
+}
+
+/// Requests per page and pages per run, newest first: a long history is not read in full.
+const PAGE: usize = 100;
+const MAX_PAGES: usize = 5;
+/// `media.status` of a title the media server already has.
+const AVAILABLE: u64 = 5;
+
+impl Seerr<'_> {
+    /// The approved requests, one item per movie and one per requested season of a show.
+    pub async fn items(&self) -> Result<Vec<ListItem>, SourceError> {
+        let http_client = http::client(&http::host_of(self.base))?;
+        let mut out = Vec::new();
+        for page in 0..MAX_PAGES {
+            let request = http_client
+                .get(format!(
+                    "{}/api/v1/request",
+                    self.base.trim_end_matches('/')
+                ))
+                .header("X-Api-Key", self.api_key)
+                .query(&[
+                    ("take", PAGE.to_string()),
+                    ("skip", (page * PAGE).to_string()),
+                    ("filter", "approved".to_owned()),
+                    ("sort", "added".to_owned()),
+                ]);
+            let reply = http::send(request).await?;
+            match reply.status.as_u16() {
+                401 | 403 => {
+                    return Err(SourceError::Failed(format!(
+                        "Overseerr/Jellyseerr refused the API key (HTTP {})",
+                        reply.status.as_u16()
+                    )));
+                }
+                404 => {
+                    return Err(SourceError::Failed(
+                        "No Overseerr or Jellyseerr answered at this address (HTTP 404)".to_owned(),
+                    ));
+                }
+                _ if !reply.status.is_success() => {
+                    return Err(http::refusal(&reply, "Overseerr/Jellyseerr requests"));
+                }
+                _ => {}
+            }
+            let value: Value = serde_json::from_slice(&reply.body).map_err(|_| {
+                SourceError::Failed(
+                    "Overseerr/Jellyseerr answered with something unexpected".to_owned(),
+                )
+            })?;
+            let results = value
+                .get("results")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    SourceError::Failed(
+                        "Overseerr/Jellyseerr answered without a list of requests".to_owned(),
+                    )
+                })?;
+            out.extend(results.iter().flat_map(request_items));
+            let pages = value
+                .get("pageInfo")
+                .and_then(|info| info.get("pages"))
+                .and_then(Value::as_u64)
+                .and_then(|pages| usize::try_from(pages).ok())
+                .unwrap_or(0);
+            if results.len() < PAGE || page + 1 >= pages {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The items of one request: none when it cannot be used, one for a movie, one per season
+/// of a show.
+fn request_items(request: &Value) -> Vec<ListItem> {
+    let Some(id) = request.get("id").and_then(Value::as_u64) else {
+        return Vec::new();
+    };
+    // A 4K request asks for a second copy a profile cannot tell apart; the profile already
+    // decides the quality of a normal one.
+    if request.get("is4k").and_then(Value::as_bool) == Some(true) {
+        return Vec::new();
+    }
+    let media = request.get("media");
+    let field = |name: &str| media.and_then(|m| m.get(name));
+    if field("status").and_then(Value::as_u64) == Some(AVAILABLE) {
+        return Vec::new();
+    }
+    let kind = request
+        .get("type")
+        .or_else(|| field("mediaType"))
+        .and_then(Value::as_str);
+    let media_kind = match kind {
+        Some("movie") => Media::Movie,
+        Some("tv") => Media::Show,
+        _ => return Vec::new(),
+    };
+    let number = |name: &str| field(name).and_then(Value::as_u64).filter(|n| *n > 0);
+    let base = ListItem {
+        media: media_kind,
+        title: String::new(),
+        year: None,
+        imdb: field("imdbId").and_then(Value::as_str).and_then(imdb_id),
+        tmdb: number("tmdbId"),
+        tvdb: number("tvdbId"),
+        request: Some(id),
+        season: None,
+    };
+    let named = match (base.tmdb, base.tvdb, &base.imdb) {
+        (Some(tmdb), _, _) => format!("TMDB {tmdb}"),
+        (None, Some(tvdb), _) => format!("TVDB {tvdb}"),
+        (None, None, Some(imdb)) => imdb.clone(),
+        (None, None, None) => return Vec::new(),
+    };
+    if media_kind == Media::Movie {
+        return vec![ListItem {
+            title: format!("Request #{id} ({named})"),
+            ..base
+        }];
+    }
+    let mut seasons: Vec<u32> = request
+        .get("seasons")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("seasonNumber").and_then(Value::as_u64))
+        .filter_map(|n| u32::try_from(n).ok())
+        .collect();
+    seasons.sort_unstable();
+    seasons.dedup();
+    if seasons.is_empty() {
+        return vec![ListItem {
+            title: format!("Request #{id} ({named})"),
+            ..base
+        }];
+    }
+    seasons
+        .into_iter()
+        .map(|season| ListItem {
+            title: format!("Request #{id} ({named}), season {season}"),
+            season: Some(season),
+            ..base.clone()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_movie_request_is_one_item_keyed_by_the_request() {
+        let all = request_items(&json!({
+            "id": 4, "type": "movie", "is4k": false,
+            "media": {"tmdbId": 1, "imdbId": "tt2", "tvdbId": null, "status": 3},
+        }));
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].key().as_deref(), Some("seerr:4"));
+        assert_eq!(
+            (all[0].tmdb, all[0].imdb.as_deref()),
+            (Some(1), Some("tt2"))
+        );
+        assert_eq!(all[0].title, "Request #4 (TMDB 1)");
+    }
+
+    #[test]
+    fn a_show_request_is_split_into_its_seasons() {
+        let all = request_items(&json!({
+            "id": 5, "type": "tv",
+            "media": {"tmdbId": 1, "tvdbId": 3, "imdbId": null, "status": 2},
+            "seasons": [{"seasonNumber": 2}, {"seasonNumber": 1}, {"seasonNumber": 2}],
+        }));
+        let keys: Vec<_> = all.iter().filter_map(ListItem::key).collect();
+        assert_eq!(keys, ["seerr:5:s1", "seerr:5:s2"]);
+        assert_eq!(all[1].season, Some(2));
+        assert_eq!(all[1].media, Media::Show);
+        assert_eq!(all[1].title, "Request #5 (TMDB 1), season 2");
+    }
+
+    #[test]
+    fn requests_that_cannot_be_used_are_dropped() {
+        for request in [
+            json!({"type": "movie", "media": {"tmdbId": 1}}),
+            json!({"id": 1, "type": "movie", "is4k": true, "media": {"tmdbId": 1}}),
+            json!({"id": 1, "type": "movie", "media": {"tmdbId": 1, "status": 5}}),
+            json!({"id": 1, "type": "music", "media": {"tmdbId": 1}}),
+            json!({"id": 1, "type": "movie", "media": {"tmdbId": 0}}),
+            json!({"id": 1, "type": "movie"}),
+        ] {
+            assert!(request_items(&request).is_empty(), "{request}");
+        }
+    }
+
+    #[test]
+    fn the_media_type_is_read_from_the_media_when_the_request_lacks_it() {
+        let all = request_items(&json!({
+            "id": 6, "media": {"mediaType": "tv", "tvdbId": 3},
+        }));
+        assert_eq!(all.len(), 1);
+        assert_eq!(
+            (all[0].season, all[0].title.as_str()),
+            (None, "Request #6 (TVDB 3)")
+        );
+    }
+}

@@ -176,6 +176,8 @@ fn item(row: &Value) -> Option<ListItem> {
         imdb: guid("imdb").and_then(imdb_id),
         tmdb: guid("tmdb").and_then(|id| id.parse().ok()),
         tvdb: guid("tvdb").and_then(|id| id.parse().ok()),
+        request: None,
+        season: None,
     })
 }
 

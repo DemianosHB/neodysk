@@ -183,6 +183,7 @@ pub struct Admin {
         crate::watchlists::post_watchlist_connect,
         crate::watchlists::post_watchlist_connect_poll,
         crate::watchlists::delete_watchlist_connect,
+        crate::watchlists::post_watchlist_hook,
         crate::addon_tokens::get_addon_tokens,
         crate::addon_tokens::post_addon_token,
         crate::addon_tokens::post_revoke_addon_token,
@@ -1119,7 +1120,7 @@ struct RevealedKey {
 
 /// A stored key in plain text, so it can be copied. Passwords are never revealed.
 #[utoipa::path(get, path = "/api/v1/settings/keys/{name}", tag = "settings",
-    params(("name" = String, Path, description = "`sab.api_key`, `sab.unread_api_key`, `auth.api_key`, `webdav.download_key` or `imports.strm_key`")),
+    params(("name" = String, Path, description = "`sab.api_key`, `sab.unread_api_key`, `auth.api_key`, `webdav.download_key`, `imports.strm_key` or `watchlists.{id}.hook_token`")),
     responses((status = 200, body = RevealedKey), (status = 404, body = ApiError)))]
 async fn get_key(
     State(admin): State<Arc<Admin>>,
@@ -1132,7 +1133,19 @@ async fn get_key(
         "auth.api_key" => settings.auth.api_key,
         "webdav.download_key" => settings.webdav.download_key,
         "imports.strm_key" => settings.imports.strm_key,
-        _ => return Err(Fail::NotFound),
+        other => {
+            // The webhook token of an Overseerr/Jellyseerr watchlist, to paste into Seerr.
+            let id = other
+                .strip_prefix("watchlists.")
+                .and_then(|rest| rest.strip_suffix(".hook_token"))
+                .ok_or(Fail::NotFound)?;
+            settings
+                .watchlists
+                .into_iter()
+                .find(|w| w.id == id && !w.hook_token.0.is_empty())
+                .ok_or(Fail::NotFound)?
+                .hook_token
+        }
     };
     Ok(Json(RevealedKey { value: key.0 }))
 }
