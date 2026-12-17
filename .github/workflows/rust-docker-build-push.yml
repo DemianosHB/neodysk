@@ -272,7 +272,7 @@ jobs:
               for f in sbom-assets/sbom-*.cdx.json; do
                 arch="$(basename "$f" | sed 's/^sbom-//; s/\.cdx\.json$//')"
                 asset_name="$(basename "$f")"
-                echo "- [SBOM for ${arch}](./${asset_name})"
+                echo "- [SBOM for ${arch}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${asset_name})"
               done
               echo
             fi
