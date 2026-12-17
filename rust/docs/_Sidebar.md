@@ -23,6 +23,7 @@
 - [Accounts and access](Accounts-and-Access)
 - [Remote access](Remote-Access)
 - [Elfhosted and managed hosting](Elfhosted)
+- [WebDAV-only operation](WebDAV-Only)
 - [HTTPS and certificates](HTTPS-and-Certificates)
 - [Notifications](Notifications)
 - [Indexer feeds](Indexer-Feeds)

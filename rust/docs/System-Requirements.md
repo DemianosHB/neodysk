@@ -3,12 +3,12 @@
 ## Operating system and runtime
 
 - **Linux** on x64 or arm64. The Docker image is built for Linux only (no Alpine/musl, no Windows).
-- **Docker** with the ability to pass `/dev/fuse` into the container (for the FUSE mount). If you only use WebDAV, the mount is not needed — but the container still requests the device in the standard compose file.
+- **Docker** with the ability to pass `/dev/fuse` into the container (for the FUSE mount). The standard compose file requests the device, the `SYS_ADMIN` capability and a shared mount propagation. If the host cannot provide them, run the WebDAV-only template instead — same binary, same port, no device, capability or propagation, and the container still reports healthy: [WebDAV-only operation](WebDAV-Only).
 - **A NAS** installs through its own template or app catalog: [NAS platforms](NAS-Platforms) (Unraid, TrueNAS SCALE, Synology).
 
 ## Permissions the container needs
 
-These come from the [Quick start](Quick-Start) compose file:
+These come from the [Quick start](Quick-Start) compose file. The three container permissions among them (`/dev/fuse`, `SYS_ADMIN`, `apparmor`) are only for the FUSE mount and are absent from the [WebDAV-only template](WebDAV-Only):
 
 | Setting | Why |
 |---|---|

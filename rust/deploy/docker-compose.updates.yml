@@ -1,0 +1,80 @@
+# Automatic image updates, as an overlay on docker-compose.yml (#832).
+#
+# This file adds sidecars; it is not a complete stack on its own. Keep it beside
+# docker-compose.yml and pass both files, choosing one profile:
+#
+#   # only tell me when a new release is published (changes nothing)
+#   docker compose -f docker-compose.yml -f docker-compose.updates.yml --profile diun up -d
+#
+#   # pull and restart neodysk on a schedule
+#   docker compose -f docker-compose.yml -f docker-compose.updates.yml --profile watchtower up -d
+#
+# Back up ./config before you switch either on: an update runs new code against the
+# database, and going back means restoring that folder.
+#
+# Pin a release tag for production (`NEODYSK_TAG=v2.x.y` in .env) instead of letting an
+# updater follow `latest`: `latest` moves with every release, pre-releases included, so an
+# automatic update on `latest` installs betas. With a pin the updater installs nothing
+# until you move the pin yourself, and the sidebar's "v2.x.y available" hint tells you
+# when to move it.
+#
+# Both sidecars read the Docker socket, which is root-equivalent access on the host. Only
+# run them on a host you control, and never publish them.
+#
+# What the update does: it pulls the image and recreates the container. Playback in
+# progress is interrupted, STRM and symlink library files are untouched, and everything
+# neodysk stores is in ./config. Do it off-peak, and smoke-test afterwards: open the UI,
+# check /healthz, start one stream.
+services:
+  neodysk:
+    labels:
+      # Opt-in marker for Diun (only this service is watched).
+      diun.enable: "true"
+      # Opt-in marker for Watchtower (`WATCHTOWER_LABEL_ENABLE` below).
+      com.centurylinklabs.watchtower.enable: "true"
+
+  # Option A: Diun only reports a newer image. Nothing is downloaded or restarted, so it
+  # is safe to leave running anywhere.
+  diun:
+    image: crazymax/diun:latest
+    container_name: neodysk-diun
+    restart: unless-stopped
+    profiles:
+      - diun
+    environment:
+      TZ: Etc/UTC
+      # Six fields: seconds minute hour day month weekday. 04:30 every day.
+      DIUN_WATCH_SCHEDULE: "0 30 4 * * *"
+      DIUN_WATCH_WORKERS: 1
+      DIUN_PROVIDERS_DOCKER: "true"
+      # Only containers labelled `diun.enable=true`, so unrelated images stay quiet.
+      DIUN_PROVIDERS_DOCKER_WATCHBYDEFAULT: "false"
+      # Where the notification goes: any endpoint that takes a JSON post (a chat webhook,
+      # ntfy, Gotify). Keep the URL in .env or your shell, never in this file.
+      DIUN_NOTIF_WEBHOOK_ENDPOINT: ${DIUN_WEBHOOK_URL}
+      DIUN_NOTIF_WEBHOOK_METHOD: POST
+      DIUN_NOTIF_WEBHOOK_HEADERS: "Content-Type:application/json"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Diun's own state: which image digests it has already reported.
+      - ./diun:/data
+
+  # Option B: Watchtower pulls the newer image and recreates this container.
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: neodysk-watchtower
+    restart: unless-stopped
+    profiles:
+      - watchtower
+    environment:
+      TZ: Etc/UTC
+      # Only containers labelled `com.centurylinklabs.watchtower.enable=true`.
+      WATCHTOWER_LABEL_ENABLE: "true"
+      # Drop the replaced image, so an old release does not fill the disk.
+      WATCHTOWER_CLEANUP: "true"
+      # One container at a time, instead of recreating everything at once.
+      WATCHTOWER_ROLLING_RESTART: "true"
+      # Six fields: seconds minute hour day month weekday. 04:00 every day.
+      WATCHTOWER_SCHEDULE: "0 0 4 * * *"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

@@ -5,6 +5,7 @@ What you need before installing neodysk — see [Quick start](Quick-Start) for t
 ## 1. A Docker host
 
 - Linux, x64 or arm64 (a NAS like Synology/QNAP works if it runs Docker and exposes `/dev/fuse`; see [NAS platforms](NAS-Platforms) for Unraid, TrueNAS SCALE and Synology).
+- A host that cannot expose `/dev/fuse` or `SYS_ADMIN` to a container — a managed app platform, for example — is fine too: run neodysk WebDAV-only and let your media server read the library over the network ([WebDAV-only operation](WebDAV-Only)).
 - Docker (or Docker Compose) installed.
 - Enough free disk space for the **config directory only** — media is never stored (see [System requirements](System-Requirements)). A few GB are plenty to start.
 

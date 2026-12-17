@@ -55,6 +55,8 @@ The template [rust/deploy/docker-compose.yml](rust/deploy/docker-compose.yml) ca
 
 On **Unraid**, **TrueNAS SCALE** or **Synology** the install goes through the platform's own template or app catalog instead of compose: see [wiki: NAS platforms](https://github.com/DemianosHB/neodysk/wiki/NAS-Platforms).
 
+A host that cannot pass `/dev/fuse` or `SYS_ADMIN` into a container — a managed app platform, for example — runs the WebDAV-only template [rust/deploy/docker-compose.webdav-only.yml](rust/deploy/docker-compose.webdav-only.yml) instead, and the media server reads the library over WebDAV: [wiki: WebDAV-only operation](https://github.com/DemianosHB/neodysk/wiki/WebDAV-Only).
+
 Open `http://<host>:3000`, create the admin account and follow the setup wizard (providers, an optional indexer, the performance preset). Do this before exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one. Everything the container stores lives in `./config`, so recreating the container keeps settings, database and history.
 
 | | |
@@ -63,6 +65,8 @@ Open `http://<host>:3000`, create the admin account and follow the setup wizard 
 | **Mount** | The library is mounted at `/mnt/infinidysk` |
 | **Image** | `ghcr.io/demianoshb/neodysk-rust`, for Linux x64 and arm64 |
 | **Tags** | `v2.x.y` stable, `v2.x.y-beta.N` pre-release; every published tag also moves `latest`. `rust-dev` comes from manual workflow runs. Details: [What's new → Versioning](https://github.com/DemianosHB/neodysk/wiki/Whats-New#versioning) |
+
+Keep the container current: back up `./config` before an upgrade, pin a release tag, and let Diun or Watchtower automate it ([wiki: Updates and backups → Automatic updates](https://github.com/DemianosHB/neodysk/wiki/Updates-and-Backups#automatic-updates)).
 
 Step-by-step install and first-run guide: [wiki: Quick start](https://github.com/DemianosHB/neodysk/wiki/Quick-Start). No Arr apps? [Streaming only](https://github.com/DemianosHB/neodysk/wiki/Streaming-Only) takes you from install to first stream. Then: [Connect Arr apps](https://github.com/DemianosHB/neodysk/wiki/Connect-Arr-Apps) · [Media servers](https://github.com/DemianosHB/neodysk/wiki/Media-Servers) · [Search and profiles](https://github.com/DemianosHB/neodysk/wiki/Search-and-Profiles) · [Stremio addons](https://github.com/DemianosHB/neodysk/wiki/Stremio-Addons).
 
@@ -113,7 +117,7 @@ Upstream's own docs: [infinidysk.com](https://www.infinidysk.com/). The wiki pag
 | [rust/crates/](rust/crates/) | The workspace: `infinidysk` (product binary) plus libraries — NNTP, yEnc, streaming, archives, PAR2, queue, health, Arr client, VFS, FUSE mount, WebDAV, database, search, indexer, profiles, proxy, 1.x importer ([Architecture](https://github.com/DemianosHB/neodysk/wiki/Architecture)) |
 | [rust/ui/](rust/ui/) | The web UI |
 | [rust/docs/](rust/docs/) | The wiki pages |
-| [rust/deploy/](rust/deploy/) | The ready-to-run compose template and the Unraid template |
+| [rust/deploy/](rust/deploy/) | The ready-to-run compose template, the WebDAV-only and update-overlay variants, and the Unraid template |
 | [rust/AGENTS.md](rust/AGENTS.md) | Rules for AI agents and humans working in `rust/` |
 | [rust/PORTING.md](rust/PORTING.md) | Port plan and per-feature status of the v1 → Rust port |
 | [rust/DESIGN.md](rust/DESIGN.md) · [rust/PRODUCT.md](rust/PRODUCT.md) | UI design rules · product definition |

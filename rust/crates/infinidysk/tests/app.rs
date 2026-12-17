@@ -711,6 +711,52 @@ async fn healthz_answers_without_sign_in_and_the_probe_reads_it() {
     assert!(infinidysk::healthcheck::probe(addr).await.is_err());
 }
 
+/// An install with the built-in mount switched off is the WebDAV-only mode hosts without
+/// `/dev/fuse` run (#833): it starts, reports healthy with the mount off, and serves the
+/// library over `WebDAV` on the same port.
+#[tokio::test]
+async fn a_mount_less_install_reports_healthy_and_serves_webdav() {
+    let (addr, cancel, server, _) =
+        start_with(None, [("INFINIDYSK__MOUNT__FUSE", "false".to_owned())]).await;
+
+    // Healthy, with the mount reported as not applying to this install instead of failing.
+    let (code, body) = send(
+        addr,
+        "GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let report: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(report["checks"]["mount"], "off", "{body}");
+    assert_eq!(report["checks"]["database"], "pass", "{body}");
+    assert_eq!(report["status"], "healthy", "{body}");
+    assert!(infinidysk::healthcheck::probe(addr).await.is_ok());
+
+    // The status endpoint says the mount is off, and why it is off is the setting.
+    let (code, body) = send(addr, &admin_request("GET", "/api/v1/status", "")).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let reported: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(reported["mount"]["enabled"], false, "{body}");
+    assert_eq!(reported["mount"]["mounted"], false, "{body}");
+    assert_eq!(
+        reported["mount"]["reason"], "turned off in Settings → Mount",
+        "{body}"
+    );
+
+    // The library still answers over WebDAV, on the same port as the API.
+    let propfind = "PROPFIND / HTTP/1.1\r\nHost: x\r\nDepth: 1\r\nConnection: close\r\n\
+                    Authorization: Basic YWRtaW46cHc=\r\n\r\n";
+    let (code, body) = send(addr, propfind).await;
+    assert_eq!(code, "HTTP/1.1 207 Multi-Status", "{body}");
+    assert!(body.contains("<D:href>/content</D:href>"), "{body}");
+    // And the Arr side of the install is unaffected.
+    let sab = "GET /api?mode=version&output=json HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    assert_eq!(status(addr, sab).await, "HTTP/1.1 200 OK");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn a_url_base_serves_every_route_below_it_and_nothing_beside_it() {
     let (addr, cancel, server, _) = start_with(

@@ -40,7 +40,7 @@ If the Elfhosted app is configured with its auth proxy (Authentik), you can let 
 The home template mounts the library via FUSE (`/dev/fuse`, `SYS_ADMIN`, `/mnt:rshared`). Managed platforms differ:
 
 - If the platform passes `/dev/fuse` and allows the capability, uncomment the `devices`/`cap_add`/`security_opt`/`/mnt` lines in the Elfhosted template and mount as usual.
-- If it does not, run **WebDAV-only**: the template already omits them. Point your media server at the WebDAV endpoint instead of a filesystem mount — `https://<your-app>.elfhosted.com` (WebDAV root), using the read-only WebDAV credential from **Settings → Platform → WebDAV** (see [Accounts and access](Accounts-and-Access#read-only-webdav-credential-for-your-media-server) and [Media servers](Media-Servers)). Arr handoff still writes STRM/symlink files to the host paths your media server reads.
+- If it does not, run **WebDAV-only**: the template already omits them, and [`docker-compose.webdav-only.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.webdav-only.yml) is the same stack with `mount.fuse` switched off. Point your media server at the WebDAV endpoint instead of a filesystem mount — `https://<your-app>.elfhosted.com` (WebDAV root), using the read-only WebDAV credential from **Settings → Platform → WebDAV** (see [Accounts and access](Accounts-and-Access#read-only-webdav-credential-for-your-media-server) and [Media servers](Media-Servers)). Arr handoff still writes STRM files to the host paths your media server reads — use STRM mode, since a symlink would point into the missing mount. Full guide: [WebDAV-only operation](WebDAV-Only).
 
 ## 5. Bandwidth and backups
 

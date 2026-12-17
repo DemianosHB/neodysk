@@ -23,6 +23,8 @@ Available tags: `latest` (the newest published tag — pre-releases move it too)
 
 Hosting on a managed platform such as Elfhosted instead of your own Docker host? Use the template [`rust/deploy/docker-compose.elfhosted.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.elfhosted.yml) and follow [Elfhosted and managed hosting](Elfhosted).
 
+Hosting somewhere that cannot pass `/dev/fuse` or `SYS_ADMIN` into a container? Use [`rust/deploy/docker-compose.webdav-only.yml`](https://github.com/DemianosHB/neodysk/blob/rust/rust/deploy/docker-compose.webdav-only.yml) and follow [WebDAV-only operation](WebDAV-Only): the library is then served over WebDAV on port 3000 instead of a mount.
+
 ### What each part of the template does
 
 | Line | What it means in plain words |
@@ -60,13 +62,14 @@ Add neodysk in Sonarr/Radarr/… as a **SABnzbd** download client pointing at `h
 ## 4. Point your media server at the library
 
 - **FUSE mount:** `/mnt/infinidysk` on the host (requires `/dev/fuse`, `SYS_ADMIN`, the `rshared` mount propagation shown above).
-- **WebDAV:** `http://<host>:3000` as a WebDAV share for players on other machines.
+- **WebDAV:** `http://<host>:3000` as a WebDAV share for players on other machines (no `/webdav` prefix; `/content` is the completed-downloads tree). Without a mount at all, see [WebDAV-only operation](WebDAV-Only).
 
 Files are streamed from your providers on first read; playback starts without waiting for a full download. Which mode fits your media server, and what to set for it: [Media servers](Media-Servers).
 
 ## Next steps
 
 - Day-to-day use (watching, requesting, searching): [Everyday usage](Everyday-Usage)
+- Keeping the container current: [Updates and backups](Updates-and-Backups) — back up `/config`, pin a release tag, or let Diun or Watchtower do the update
 - Providers and priorities: [Configuration](Configuration) and the upstream [provider docs](https://www.infinidysk.com/v2/install/providers/)
 - Set up Plex, Jellyfin, Emby or Kodi: [Media servers](Media-Servers)
 - Connect Arr apps: [Connect Arr apps](Connect-Arr-Apps) and the upstream [connect-arr docs](https://www.infinidysk.com/v2/install/connect-arr/)

@@ -114,7 +114,7 @@ A list of Trakt, MDBList or Plex watchlists to watch ([Watchlists](Watchlists)).
 | Key | Default | Environment variable | What it does | More |
 |---|---|---|---|---|
 | `mount.dir` | `/mnt/infinidysk` | `INFINIDYSK__MOUNT__DIR` | Where the tree is mounted, as Sonarr/Radarr see it; completed downloads are reported under `<dir>/completed-symlinks`. |  |
-| `mount.fuse` | On | `INFINIDYSK__MOUNT__FUSE` | Serve the built-in FUSE mount at `dir`. Off leaves `dir` to an external mount. | [Configuration](Configuration) |
+| `mount.fuse` | On | `INFINIDYSK__MOUNT__FUSE` | Serve the built-in FUSE mount at `dir`. Off leaves `dir` to an external mount, and is the WebDAV-only mode for hosts that cannot pass `/dev/fuse` into the container. | [Configuration](Configuration) · [WebDAV-only operation](WebDAV-Only) |
 | `mount.epoch_times` | Off | `INFINIDYSK__MOUNT__EPOCH_TIMES` | Media files on the mount report 1970 dates, matching an rclone mount that used `--no-modtime`, so media servers that stored those dates do not rescan. |  |
 
 ## `performance`
