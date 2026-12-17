@@ -107,6 +107,15 @@ impl<T: Clone> Lease<T> {
     /// the waiters wake, so a caller that arrives later leads a fresh resolution instead
     /// of joining one that is over.
     pub(crate) fn publish(self, value: Option<T>) {
+        self.release(value);
+    }
+}
+
+impl<T> Lease<T> {
+    /// Settles the slot with `value` unless it is settled already, removes the key if it
+    /// still names this slot, and wakes the waiters. Safe to run twice: `publish` and the
+    /// drop of the lease both end here.
+    fn release(&self, value: Option<T>) {
         {
             let mut result = locked(&self.slot.result);
             if result.is_none() {
@@ -123,6 +132,19 @@ impl<T: Clone> Lease<T> {
             }
         }
         self.slot.done.notify_waiters();
+    }
+}
+
+/// A leader that goes away without publishing (its request was cancelled when the client
+/// hung up, or it returned early) must not leave its key held: every later click of the
+/// content group would follow a leader that never answers and wait out the whole play
+/// budget before it resolves anything (#911). Dropping the leader's lease publishes "no
+/// winner", so the followers wake and resolve for themselves.
+impl<T> Drop for Lease<T> {
+    fn drop(&mut self) {
+        if self.is_leader {
+            self.release(None);
+        }
     }
 }
 
@@ -412,6 +434,58 @@ mod tests {
     use super::*;
     use infinidysk_core::{NzbFile, Segments};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn a_leader_dropped_without_publishing_releases_its_key() {
+        // The request of a leader is cancelled when its client hangs up: the lease is
+        // dropped without a publish. The next caller must lead, not follow a ghost (#911).
+        let coalescer: Arc<Coalescer<u32>> = Arc::default();
+        let leader = coalescer.acquire("series:tt1:1");
+        assert!(leader.is_leader);
+        drop(leader);
+        assert!(coalescer.acquire("series:tt1:1").is_leader);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_follower_wakes_when_its_leader_is_dropped() {
+        let coalescer: Arc<Coalescer<u32>> = Arc::default();
+        let leader = coalescer.acquire("series:tt1:1");
+        let follower = coalescer.acquire("series:tt1:1");
+        assert!(!follower.is_leader);
+        let ct = CancellationToken::new();
+        let waiting = tokio::spawn(async move { follower.wait(&ct).await });
+        tokio::task::yield_now().await;
+        drop(leader);
+        let woke = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the follower must not wait out its budget")
+            .expect("join");
+        assert_eq!(woke, None, "a dropped leader published no winner");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_old_leader_does_not_release_the_key_of_a_new_one() {
+        let coalescer: Arc<Coalescer<u32>> = Arc::default();
+        let first = coalescer.acquire("movie:tt1");
+        let stale = coalescer.acquire("movie:tt1");
+        first.publish(Some(7));
+        let second = coalescer.acquire("movie:tt1");
+        assert!(second.is_leader);
+        // A follower of the first round going away must not touch the second round.
+        drop(stale);
+        assert!(!coalescer.acquire("movie:tt1").is_leader);
+        drop(second);
+    }
+
+    #[tokio::test]
+    async fn a_published_result_is_kept_when_the_lease_drops_afterwards() {
+        let coalescer: Arc<Coalescer<u32>> = Arc::default();
+        let leader = coalescer.acquire("movie:tt1");
+        let follower = coalescer.acquire("movie:tt1");
+        leader.publish(Some(7));
+        let ct = CancellationToken::new();
+        assert_eq!(follower.wait(&ct).await, Some(7));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn simultaneous_callers_elect_exactly_one_leader() {
