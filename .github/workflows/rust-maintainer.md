@@ -162,6 +162,20 @@ family properly instead of surveying all five shallowly.
 | Small bounded bug (only seeded when a `bug` issue exists) | An open issue labelled `bug` with a reproducible, clearly bounded cause and no open PR | One cause, minimal fix plus its regression test | Next family |
 | Dead or duplicated code | `dead_code`/unused items, an obvious duplicated helper, a stale comment that contradicts the code | One crate, ≤5 files | Next family |
 
+## Before you add or change a documented setting
+
+`rust/docs/Settings-Reference.md` uses camelCase keys in some sections and snake_case in others, and its header
+lists which. A row can therefore already exist under the other spelling — a run once added a duplicate
+`## archives` section with `archives.stream_compressed` while `archives.streamCompressed` sat directly above it.
+
+- Read the struct's `#[serde(rename_all = …)]` or `#[serde(rename = …)]` to learn the documented key. The Rust
+  field name is not necessarily the key in the settings document.
+- Search the page for **both** spellings before concluding that something is missing, and search for the section
+  heading too (`grep -n '^## '`). "The snake_case name does not appear" does not mean "the setting is
+  undocumented".
+- Never add a heading that the file already has. When the section exists, edit the existing row.
+- When the existing row is stale rather than absent, updating that row is the whole change.
+
 Do **not** take: dependency or `Cargo.lock` updates, new crates, public API or SAB/WebDAV path
 changes, database migrations, performance rewrites, fuzz corpus changes, translation updates
 beyond a message ID your own change adds, `.github/**` edits, release or version bumps, or
