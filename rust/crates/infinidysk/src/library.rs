@@ -2043,7 +2043,7 @@ impl Library {
         loop {
             // A late import may have changed a file ID or added an owner
             // since we took the snapshot. Check both current and saved paths.
-            // ponytail (#883): read before the folder gate, and Arr owner writes do not
+            // ponytail (#353): read before the folder gate, and Arr owner writes do not
             // take that gate, so an owner recorded during the wait is missed.
             // Ordering webhook and reconcile owner writes with the gate closes it.
             let source_owned = c.state == MOVED
@@ -2268,7 +2268,7 @@ impl Library {
                 // Syncing the shared directory also persists any earlier unlink.
                 let synced = sync_target(&root, &target, &to)?;
                 // Sync can stall. Check playback and both names again after it.
-                // ponytail (#883): serializing settings changes with the unlink would
+                // ponytail (#353): serializing settings changes with the unlink would
                 // close the remaining race, but a hung folder could block revocation.
                 let check = if to.is_link() {
                     destination(&root, &target, &to, item, &known)?

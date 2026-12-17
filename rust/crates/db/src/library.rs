@@ -153,7 +153,7 @@ impl Db {
                        WHERE instance_id = $2 AND item_id = $3 AND path = $4 \
                        AND file_id IS NOT DISTINCT FROM $5";
         on!(self, pool => {
-            let mut tx = pool.begin().await?;
+            let mut tx = pool.begin_with(self.begin_write()).await?;
             let removed = sqlx::query(remove)
                 .bind(&c.source)
                 .bind(&c.target)
