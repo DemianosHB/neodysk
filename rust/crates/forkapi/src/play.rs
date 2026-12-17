@@ -243,6 +243,9 @@ pub struct Play {
     /// The archive inspections running now, so a retried click joins one instead of
     /// starting it over and an aborted click does not lose it (#911).
     flights: Arc<Flights>,
+    /// How many archive inspections read at once; the others wait for a place, so retries
+    /// of many cold releases cannot take every provider connection from playback.
+    inspection_slots: Arc<tokio::sync::Semaphore>,
     /// What each play token streams, so a seek or reconnect serves the same release
     /// without resolving the click again (#656).
     pins: Pins<Resolved>,
@@ -259,6 +262,9 @@ pub struct Play {
     /// watchdog row can name the person without every recording call carrying the request.
     click_labels: Mutex<HashMap<String, String>>,
 }
+
+/// The most archive inspections that read at once.
+const INSPECTIONS_AT_ONCE: usize = 3;
 
 /// The most click labels kept; the oldest are not tracked, so a full map starts over.
 const CLICK_LABELS_MAX: usize = 4096;
@@ -287,6 +293,7 @@ pub fn build(
         nzbs: NzbStore::default(),
         inspections: Inspections::default(),
         flights: Arc::default(),
+        inspection_slots: Arc::new(tokio::sync::Semaphore::new(INSPECTIONS_AT_ONCE)),
         pins: Pins::new(PIN_IDLE_TTL),
         failover: OnceLock::new(),
         measuring: Mutex::new(HashMap::new()),
@@ -4195,6 +4202,8 @@ async fn run_inspection(job: Inspection) -> Found {
     };
     let nzb_file_name = search::to_nzb_file_name(&title);
     let password = archive_password(&nzb_file_name, &doc);
+    // The wait for a place is not part of the cap: the cap bounds the reads.
+    let _place = state.inspection_slots.acquire().await.ok();
     let imported = tokio::time::timeout(
         cap,
         qimport::import(

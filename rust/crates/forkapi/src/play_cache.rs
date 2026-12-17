@@ -200,10 +200,12 @@ impl Flight {
     }
 
     fn end(&mut self, found: Found) {
-        locked(&self.owner.running).remove(&self.key);
+        // The result goes out before the key is freed: a click that joins in between gets
+        // the finished run, never a second run of the same reads.
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Some(found));
         }
+        locked(&self.owner.running).remove(&self.key);
     }
 }
 
