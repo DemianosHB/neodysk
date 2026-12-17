@@ -11,18 +11,14 @@ const sidebar = existsSync(sidebarFile)
 export default defineConfig({
   site: "https://neodysk.stream",
   trailingSlash: "always",
-  // Marketing pages ship in en (default, unprefixed), de and fr. The docs under
-  // /docs/ stay English: Starlight falls back to the default locale's content there.
-  i18n: {
-    defaultLocale: "en",
-    locales: ["en", "de", "fr"],
-    routing: { prefixDefaultLocale: false },
-  },
   integrations: [
     starlight({
       title: "neodysk",
       description:
         "neodysk streams your Usenet media library to Plex, Jellyfin and Emby without downloading it first.",
+      // Marketing pages ship in en (default, unprefixed), de and fr; the docs under
+      // /docs/ stay English via the default-locale fallback. Starlight derives Astro's
+      // i18n routing from this, so no separate `i18n` key in the Astro config.
       defaultLocale: "en",
       locales: {
         en: { label: "English" },
