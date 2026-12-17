@@ -88,7 +88,9 @@ use crate::play_cache::{
 use crate::search::{self, Search};
 use crate::timeline;
 use crate::watchtower::Watchtower;
-use crate::{ForkContext, NzbFetchRequest, PlayView, VerdictDto as Verdict};
+use crate::{
+    ForkContext, NzbFetchError, NzbFetchRequest, NzbMiss, PlayView, VerdictDto as Verdict,
+};
 
 /// Time of the play's total budget kept back for verify and opening the stream.
 const NZB_FETCH_RESERVE_SECS: u64 = 5;
@@ -2987,6 +2989,7 @@ enum NzbFetchFailure {
     Unavailable {
         elapsed_ms: u64,
         budget_seconds: u64,
+        miss: NzbMiss,
     },
 }
 
@@ -2995,7 +2998,7 @@ impl NzbFetchFailure {
         match self {
             Self::HitLimit => "indexer_download_limit_reached",
             Self::Cancelled => "cancelled",
-            Self::Unavailable { .. } => "indexer_did_not_deliver_the_nzb",
+            Self::Unavailable { miss, .. } => miss.reason(),
         }
     }
 }
@@ -3023,6 +3026,7 @@ async fn fetch_nzb_bytes(
         } else if let NzbFetchFailure::Unavailable {
             elapsed_ms,
             budget_seconds,
+            miss,
         } = failure
         {
             let raise_setting = nzb_fetch_budget_setting(&settings.play);
@@ -3033,6 +3037,7 @@ async fn fetch_nzb_bytes(
                 elapsed_ms,
                 budget_seconds,
                 raise_setting,
+                cause = miss.hint(),
                 "play: the NZB could not be fetched from the indexer; skipping this candidate \
                  for now, it is not marked (if elapsed_ms is near budget_seconds, raise \
                  {raise_setting})"
@@ -3121,9 +3126,13 @@ async fn download_nzb(
             Ok(Arc::new(bytes))
         }
         // Only the transfer is timed: the rate-limiter wait above is not part of the budget.
-        _ => Err(NzbFetchFailure::Unavailable {
+        other => Err(NzbFetchFailure::Unavailable {
             elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             budget_seconds: budget.as_secs(),
+            miss: match other {
+                Err(NzbFetchError::Failed(miss)) => miss,
+                _ => NzbMiss::NoNzb,
+            },
         }),
     }
 }
