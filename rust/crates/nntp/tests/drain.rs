@@ -424,7 +424,6 @@ async fn a_tls_body_arriving_in_slow_ciphertext_chunks_survives_drain() {
     proxy.abort();
 }
 
-
 #[tokio::test]
 async fn repeated_pre_reply_drain_cutoffs_demote_for_playback_without_tripping_breaker() {
     let corpus = Corpus::generate(1025, 3, 64 * 1024);

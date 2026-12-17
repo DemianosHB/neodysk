@@ -15,6 +15,7 @@ use crate::client::BodySink;
 use crate::connection::{ConnectionStats, Link, Phase, Timing, validate_message_id};
 use crate::connections::{ConnectionSlot, Connections};
 use crate::downloads::{Downloads, Lane, Permit};
+use crate::stall::{PROMPT_REPLY, SLOW_STALL, StallAttempt, StallOutcome};
 use crate::stats::{PauseKind, Paused, Stats, Workload, outcome};
 use crate::{Connection, Endpoint, Error, Progress, Usage};
 
@@ -314,6 +315,8 @@ pub(crate) struct Tag {
     pub(crate) stats: Option<Arc<Stats>>,
     /// Breaker attempt for this request, settled from the drain outcome if the caller leaves.
     pub(crate) attempt: Option<Attempt>,
+    /// Playback stall attempt for this request, settled on terminal BODY outcomes.
+    pub(crate) stall: Option<StallAttempt>,
     pub(crate) probe: Option<Probe>,
     pub(crate) progress: Option<Progress>,
     /// Where the article must be posted; see [`Connection::read_body_with`].
@@ -339,6 +342,7 @@ impl Tag {
         provider: 0,
         stats: None,
         attempt: None,
+        stall: None,
         probe: None,
         progress: None,
         expect: None,
@@ -379,10 +383,11 @@ impl Request {
         result: Reply,
         decode: Duration,
         transfer: Duration,
-        replied: bool,
+        reply_wait: Option<Duration>,
         drain_cut: bool,
     ) {
         let reply = self.reply.take();
+        let replied = reply_wait.is_some();
         let bytes = match &result {
             Ok(Some(body)) => u32::try_from(body.data.len()).unwrap_or(u32::MAX),
             _ => 0,
@@ -409,6 +414,43 @@ impl Request {
             Err(Error::Timeout) => Some(BreakerOutcome::Failure),
             _ => None,
         };
+        let stall_outcome =
+            if self.command == Command::Body && self.tag.workload == Workload::Stream {
+                let stalled = reply_wait.is_some_and(|w| w >= SLOW_STALL);
+                let slow = reply_wait.is_some_and(|w| w >= PROMPT_REPLY);
+                let by_wait = |prompt| {
+                    if stalled {
+                        StallOutcome::Timeout
+                    } else if slow {
+                        StallOutcome::Slow
+                    } else {
+                        prompt
+                    }
+                };
+                match &result {
+                    Ok(Some(_)) => Some(by_wait(StallOutcome::PromptSuccess)),
+                    Ok(None) | Err(Error::NotFound) => Some(by_wait(StallOutcome::PromptMiss)),
+                    Err(error) if error.is_bad_copy() => Some(by_wait(StallOutcome::PromptMiss)),
+                    Err(Error::Timeout) => Some(StallOutcome::Timeout),
+                    // A status line slower than the stall threshold counts even when the
+                    // reply then fails (a late 400 the transport retries, say).
+                    _ if stalled => Some(StallOutcome::Timeout),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        // Settled before the caller sees the reply, so a failover read that starts right
+        // after a demoting timeout already ranks this provider behind its peers.
+        if let Some(outcome) = stall_outcome
+            && let Some(stall) = &self.tag.stall
+            && stall.finish(outcome)
+        {
+            tracing::debug!(
+                provider = self.tag.provider,
+                "demoting stalled playback provider"
+            );
+        }
         let delivered = if let Some(reply) = reply.filter(|r| !r.is_closed()) {
             reply.send(result).is_ok()
         } else {
@@ -1595,7 +1637,7 @@ async fn run(
             let head = in_flight.pop_front();
             dropped(&host, &error, in_flight.len() + rx.len());
             if let Some(request) = head {
-                request.answer(Err(error), Duration::ZERO, Duration::ZERO, false, false);
+                request.answer(Err(error), Duration::ZERO, Duration::ZERO, None, false);
             }
             return;
         }
@@ -1626,14 +1668,14 @@ async fn run(
         conn.serve(wait, abandoned);
         // The reply arrived here: how long the body then takes is its own throughput.
         let mut replied_at = None;
-        let mut replied = false;
+        let mut reply_wait = None;
         let result = {
             let (command, tag) = (&request.command, &request.tag);
             let read = async {
                 match command {
                     Command::Body => conn
-                        .read_body_for(tag.workload, tag.progress.as_ref(), tag.expect, || {
-                            replied = true;
+                        .read_body_for(tag.workload, tag.progress.as_ref(), tag.expect, |wait| {
+                            reply_wait = Some(wait);
                             tag.step(Step::Receiving { provider });
                             replied_at = Some(Instant::now());
                         })
@@ -1641,7 +1683,7 @@ async fn run(
                         .map(Some),
                     Command::Head => conn
                         .read_head_with(tag.begin, || {
-                            replied = true;
+                            reply_wait = Some(Duration::ZERO);
                             tag.step(Step::Receiving { provider });
                             replied_at = Some(Instant::now());
                         })
@@ -1680,7 +1722,7 @@ async fn run(
         }
         // A dropped receiver means the caller was cancelled; the reply is drained anyway.
         let transfer = replied_at.map_or(Duration::ZERO, |at| at.elapsed());
-        request.answer(result, timing.decode, transfer, replied, drain_cut);
+        request.answer(result, timing.decode, transfer, reply_wait, drain_cut);
         if !reusable {
             return;
         }
@@ -1708,7 +1750,7 @@ fn enqueue(conn: &mut Connection, in_flight: &mut VecDeque<Request>, request: Re
     };
     match sent {
         Ok(()) => in_flight.push_back(request),
-        Err(error) => request.answer(Err(error), Duration::ZERO, Duration::ZERO, false, false),
+        Err(error) => request.answer(Err(error), Duration::ZERO, Duration::ZERO, None, false),
     }
 }
 

@@ -813,24 +813,27 @@ impl Connection {
         expect: Option<Expect>,
         replied: impl FnOnce(),
     ) -> Result<Body, Error> {
-        self.read_body_for(Workload::Stream, progress, expect, replied)
+        self.read_body_for(Workload::Stream, progress, expect, |_| replied())
             .await
     }
 
     /// [`read_body_with`](Self::read_body_with), counting the decode buffer under
     /// `workload` so routine health checks stay apart from foreground decodes.
+    /// `replied` gets the wait for the status line.
     pub(crate) async fn read_body_for(
         &mut self,
         workload: Workload,
         progress: Option<&Progress>,
         expect: Option<Expect>,
-        replied: impl FnOnce(),
+        replied: impl FnOnce(Duration),
     ) -> Result<Body, Error> {
         let requested = self.take_pending()?;
         self.timing = Timing::default();
         let reply_limit = self.reply_timeout();
+        let waited = Instant::now();
         let code = self.read_status_timeout(reply_limit).await?;
-        replied();
+        // How long the status line took: a stalled provider shows here, not in the body.
+        replied(waited.elapsed());
         let link = self.link();
         if link.phase() == Phase::Reply {
             link.set(Phase::Transfer);
