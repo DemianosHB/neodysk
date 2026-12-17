@@ -534,6 +534,11 @@ impl Db {
     /// Record the first article miss and its recheck with the holes. A structural
     /// hold is not a prior article miss. A changed layout only needs a fresh check.
     ///
+    /// `reset_repair_request` is a signed 64-bit `BIGINT` in both dialects, so the
+    /// complement stored here stays negative and can never be read back as the
+    /// nonnegative revision of the repair it interrupted; [`Self::finish_health`]
+    /// matches it back.
+    ///
     /// `false` means only that the observation is stale: nothing was written, and the
     /// caller must merge against newer metadata and report again. A file in `repairing`,
     /// `hidden` or `ignored` takes no report on purpose (it is being repaired,
