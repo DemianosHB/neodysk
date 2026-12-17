@@ -105,12 +105,12 @@
     },
     "failed": {
       "cause": "Fehlerursache",
-      "description": "Deine C#-Daten wurden nicht geändert. Bis der Import gelingt, antworten der Download-Client und WebDAV mit „nicht verfügbar“, sodass deine Arrs und Medienserver warten, statt eine leere Bibliothek zu sehen.",
       "hint": "Behebe zuerst die Ursache, zum Beispiel einen nicht erreichbaren Anbieter oder einen fehlenden Ordner. Eine große Installation braucht einige Minuten; ein Neustart versucht es ebenfalls erneut.",
+      "import_description": "Deine Quelldaten wurden nicht geändert. Bis der Import gelingt, antworten der Download-Client und WebDAV mit „nicht verfügbar“, sodass deine Arrs und Medienserver warten, statt eine leere Bibliothek zu sehen.",
+      "import_title": "Import fehlgeschlagen",
       "retry": "Import erneut versuchen",
       "retrying": "Wird importiert…",
-      "tab": "Upgrade fehlgeschlagen",
-      "title": "Upgrade von deiner C#-Installation fehlgeschlagen"
+      "tab": "Upgrade fehlgeschlagen"
     },
     "mismatch": "Die Passwörter stimmen nicht überein.",
     "or": "oder",
@@ -149,8 +149,8 @@
       "estimating": "Wird geschätzt…",
       "finishing": "Import wird abgeschlossen",
       "phase": {
-        "checking": "Dateien aus 1.x werden geprüft",
-        "copying": "PostgreSQL-Daten aus 1.x werden kopiert",
+        "checking_source": "Quelldateien werden geprüft",
+        "copying_source": "PostgreSQL-Daten werden kopiert",
         "directories": "Ordner werden geschrieben",
         "files": "Dateien werden importiert",
         "nzbs": "NZBs werden gespeichert"
@@ -1040,20 +1040,6 @@
     }
   },
   "library": {
-    "altmount_paths": {
-      "plain_one": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "plain_other": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "stop_confirm": "Nicht mehr akzeptieren",
-      "stop_label": "Jetzt nicht mehr akzeptieren",
-      "stop_message": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene Symlinks aus altmount lassen sich sofort nicht mehr abspielen, und `import-rollback` ist nicht mehr möglich, sobald beide altmount-Optionen beendet sind.",
-      "stop_title": "Symlinks aus altmount nicht mehr akzeptieren?",
-      "stops_on_one": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "stops_on_other": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "used_one": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "used_other": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "used_stops_on_one": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "used_stops_on_other": "Symlinks aus altmount funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
-    },
     "altmount_reminder": "Prüfe die Wiedergabe migrierter Elemente, bevor du die altmount-Kompatibilität beendest oder deine altmount-Konfigurationssicherung entfernst.",
     "altmount_strm": {
       "plain_one": "STRM-Links aus altmount funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
@@ -1093,6 +1079,21 @@
       "rewritten": "An Ort und Stelle umgeschrieben",
       "title": "Umwandlung der Bibliothek",
       "waiting": "Warten auf einen Rescan"
+    },
+    "imported_paths": {
+      "plain_one": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzung. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+      "plain_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+      "stop_altmount": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene Symlinks aus altmount lassen sich sofort nicht mehr abspielen, und `import-rollback` ist nicht mehr möglich, sobald beide altmount-Optionen beendet sind.",
+      "stop_confirm": "Nicht mehr akzeptieren",
+      "stop_decypharr": "Prüfe zuerst die Wiedergabe. Alle noch vorhandenen Symlinks aus Decypharr funktionieren dann nicht mehr, und du kannst die umgeschriebenen Links nicht mehr zurückrollen.",
+      "stop_label": "Jetzt nicht mehr akzeptieren",
+      "stop_title": "Symlinks aus {{source}} nicht mehr akzeptieren?",
+      "stops_on_one": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzung. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "stops_on_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "used_one": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzung, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+      "used_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+      "used_stops_on_one": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzung, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+      "used_stops_on_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
     },
     "key": {
       "revoke_confirm": "Widerrufen",
@@ -1194,6 +1195,7 @@
       "altmount_paths_stopped": "Symlinks aus altmount funktionieren nicht mehr",
       "altmount_strm_stopped": "STRM-Links aus altmount funktionieren nicht mehr",
       "checking": "Bibliothek wird geprüft",
+      "decypharr_paths_stopped": "Symlinks aus Decypharr werden nicht mehr akzeptiert",
       "legacy_stopped": "Frühere Links funktionieren nicht mehr",
       "revoked": "Vorherige Schlüssel widerrufen",
       "started": "Umwandlung gestartet",
@@ -1641,7 +1643,7 @@
     "import_report": {
       "copied": "Kopiert",
       "copy": "Kopieren",
-      "description": "Was beim Upgrade von C# übernommen wurde und was zurückgeblieben ist.",
+      "summary": "Was der Import übernommen hat und was zurückgeblieben ist.",
       "title": "Importbericht"
     },
     "indexers": {
@@ -1787,10 +1789,10 @@
       "unhealthy_other": "{{count, number}} nicht intakt"
     },
     "upgrade": {
+      "completed_description": "Prüfe den Bericht auf übersprungene Dateien und Einstellungen, die deine Aufmerksamkeit brauchen.",
+      "completed_title": "Import abgeschlossen",
       "dismiss": "Ausblenden",
       "done": "Fertig",
-      "imported_description": "Deine Dateien, dein Verlauf, deine Warteschlange und deine Einstellungen wurden übernommen. Der Bericht zeigt, was zurückgeblieben ist und woher leere Werte stammen.",
-      "imported_title": "Aus deiner C#-Installation importiert",
       "leftovers_description": "Sobald du geprüft hast, dass 2.x deine Bibliothek abspielt, sieh dir die 1.x-Daten unter System an. System zeigt, welche Pfade du löschen kannst, und schätzt ihre Größe.",
       "leftovers_title": "Einige 1.x-Daten liegen noch in deinem Konfigurationsordner",
       "view_import_report": "Importbericht ansehen",
