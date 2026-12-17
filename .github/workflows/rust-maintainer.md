@@ -12,12 +12,13 @@ permissions:
   issues: read
   pull-requests: read
 strict: true
+imports:
+  - shared/goose.md
 engine:
-  id: pi
+  id: goose
   model: openai/zai-glm-5-3-flash
-  model-provider: openai
-  api-target: api.mistral.ai
-  fallback-models: ["openai/mistral-small-latest"]
+  env:
+    OPENAI_BASE_URL: "https://api.mistral.ai/v1"
 models:
   default-ai-credits-pricing:
     input: 1.0
@@ -71,8 +72,7 @@ safe-outputs:
     expires: 14
     github-token-for-extra-empty-commit: none
   noop:
-  threat-detection:
-    engine: false
+  threat-detection: false
 ---
 
 # Rust maintainer
