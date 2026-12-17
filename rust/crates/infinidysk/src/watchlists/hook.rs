@@ -38,7 +38,8 @@ fn sent_token(headers: &HeaderMap) -> Option<&str> {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("bearer") => rest.trim(),
         _ => value,
     };
-    (!token.is_empty()).then_some(token)
+    // A header that is only the scheme word carries no token.
+    (!token.is_empty() && !token.eq_ignore_ascii_case("bearer")).then_some(token)
 }
 
 /// Whether the delivery is Seerr's test button, which must not start a run.
@@ -113,7 +114,8 @@ mod tests {
         assert_eq!(sent_token(&with("Bearer abc")), Some("abc"));
         assert_eq!(sent_token(&with("bearer  abc ")), Some("abc"));
         assert_eq!(sent_token(&with("abc")), Some("abc"));
-        assert_eq!(sent_token(&with("Bearer ")), Some("Bearer"));
+        assert_eq!(sent_token(&with("Bearer ")), None);
+        assert_eq!(sent_token(&with("bearer")), None);
         assert_eq!(sent_token(&with(" ")), None);
         assert_eq!(sent_token(&HeaderMap::new()), None);
     }
