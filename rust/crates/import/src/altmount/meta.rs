@@ -290,7 +290,8 @@ impl Flat {
 
 /// How many decoded stores to keep: the `.meta` files of one release usually sit
 /// together, but a walk that interleaves releases would reread a smaller cache.
-const STORE_CACHE: usize = 4;
+/// Worst case this holds 2 × `MAX_STORE` (512 MB each) of decoded data, about 1 GB.
+const STORE_CACHE: usize = 2;
 
 #[derive(Default)]
 pub struct Stores {
