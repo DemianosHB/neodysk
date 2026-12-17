@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link2, Loader2, Play, Plus, RotateCcw, Trash2, Unlink } from "lucide-react";
+import { KeyRound, Link2, Loader2, Play, Plus, RotateCcw, Trash2, Unlink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
+import { appOrigin } from "../base";
+import { CopyField, SecretField } from "../components/secret-field";
 import { ago, stamp } from "../format";
 import type { MessageKey } from "../i18n";
 import { notAPassword, usePatchSettings, useSettings } from "../settings";
@@ -35,7 +37,10 @@ const stateTone: Record<string, Tone> = {
   skipped: "muted",
 };
 
-/** Watchlists (Trakt, MDBList): titles on a list are searched and prepared or queued (#800). */
+/**
+ * Watchlists (Trakt, Plex, MDBList) and Overseerr/Jellyseerr requests: titles are searched and
+ * prepared or queued (#800, #901).
+ */
 export function Watchlists() {
   const { t } = useTranslation();
   const client = useQueryClient();
@@ -81,14 +86,14 @@ export function Watchlists() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title={t("watchlists.title")} description={t("watchlists.description")}>
+      <PageHeader title={t("watchlists.title")} description={t("watchlists.intro")}>
         <Button size="sm" onClick={() => setAdding(true)} disabled={current.profiles.profiles.length === 0}>
           <Plus className="size-4" /> {t("watchlists.add")}
         </Button>
       </PageHeader>
       {current.profiles.profiles.length === 0 && <Empty title={t("watchlists.no_profile.title")}>{t("watchlists.no_profile.body")}</Empty>}
       {current.profiles.profiles.length > 0 && lists.data.watchlists.length === 0 && (
-        <Empty title={t("watchlists.empty.title")}>{t("watchlists.empty.body")}</Empty>
+        <Empty title={t("watchlists.empty.title")}>{t("watchlists.empty.hint")}</Empty>
       )}
       {lists.data.watchlists.map((view) => {
         const source = sourceOf(view.id);
@@ -114,7 +119,7 @@ export function Watchlists() {
                     />
                     {t("watchlists.on")}
                   </label>
-                  {view.kind !== "mdblist" &&
+                  {(view.kind === "trakt" || view.kind === "plex") &&
                     (view.connected ? (
                       <Button size="sm" variant="outline" disabled={disconnect.isPending} onClick={() => disconnect.mutate(view.id)}>
                         <Unlink className="size-4" /> {t("watchlists.disconnect")}
@@ -133,6 +138,20 @@ export function Watchlists() {
                 </div>
               </div>
               <RunLine view={view} />
+              {view.kind === "seerr" && source && (
+                <HookBox
+                  key={settings.data.revision}
+                  view={view}
+                  token={source.hook_token}
+                  pending={patch.isPending}
+                  onNewToken={() =>
+                    save(
+                      configured.map((s) => (s.id === view.id ? { ...s, hook_token: "" } : s)),
+                      () => toast.success(t("watchlists.toast.new_token")),
+                    )
+                  }
+                />
+              )}
               <Counts view={view} />
               <div>
                 <Button size="sm" variant="ghost" onClick={() => setOpened(opened === view.id ? null : view.id)} aria-expanded={opened === view.id}>
@@ -202,7 +221,40 @@ const kindLabels = {
   trakt: "watchlists.kind.trakt",
   mdblist: "watchlists.kind.mdblist",
   plex: "watchlists.kind.plex",
+  seerr: "watchlists.kind.seerr",
 } as const satisfies Record<Source["kind"], MessageKey>;
+
+/** Where Overseerr/Jellyseerr sends its webhook, and the token it sends along. */
+function HookBox({ view, token, pending, onNewToken }: { view: View; token: string; pending: boolean; onNewToken: () => void }) {
+  const { t } = useTranslation();
+  const url = view.hook_url ?? appOrigin() + (view.hook_path ?? "");
+  return (
+    <div className="flex flex-col gap-3 rounded-md border p-3">
+      <div>
+        <h3 className="text-sm font-medium">{t("watchlists.hook.title")}</h3>
+        <p className="text-muted-foreground text-xs">{t("watchlists.hook.setup")}</p>
+      </div>
+      <CopyField id={`wl-hook-url-${view.id}`} label={t("watchlists.hook.url")} copyLabel={t("watchlists.hook.copy_url")} value={url} />
+      <SecretField
+        id={`wl-hook-token-${view.id}`}
+        label={t("watchlists.hook.token")}
+        copyLabel={t("watchlists.hook.copy_token")}
+        value={token}
+        locked={false}
+        readOnly
+        reveal={{ path: `watchlists.${view.id}.hook_token`, label: t("watchlists.hook.reveal_token") }}
+        hint={t("watchlists.hook.token_hint")}
+        action={
+          <Button type="button" variant="outline" disabled={pending} onClick={onNewToken}>
+            <KeyRound />
+            {t("watchlists.hook.new_token")}
+          </Button>
+        }
+        onChange={() => undefined}
+      />
+    </div>
+  );
+}
 
 const stateLabels = {
   ready: "watchlists.state.ready",
@@ -380,6 +432,7 @@ function AddDialog({
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [seerrUrl, setSeerrUrl] = useState("");
   const [interval, setIntervalMinutes] = useState(30);
   const [limit, setLimit] = useState(20);
   const [backlog, setBacklog] = useState(false);
@@ -387,7 +440,11 @@ function AddDialog({
   const complete =
     name.trim() !== "" &&
     chosen !== "" &&
-    (kind === "trakt" ? clientId.trim() !== "" && clientSecret.trim() !== "" : kind === "plex" || (apiKey.trim() !== "" && list.trim() !== ""));
+    (kind === "trakt"
+      ? clientId.trim() !== "" && clientSecret.trim() !== ""
+      : kind === "seerr"
+        ? URL.canParse(seerrUrl.trim()) && apiKey.trim() !== ""
+        : kind === "plex" || (apiKey.trim() !== "" && list.trim() !== ""));
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
@@ -405,6 +462,7 @@ function AddDialog({
                 <SelectItem value="trakt">{t("watchlists.kind.trakt")}</SelectItem>
                 <SelectItem value="mdblist">{t("watchlists.kind.mdblist")}</SelectItem>
                 <SelectItem value="plex">{t("watchlists.kind.plex")}</SelectItem>
+                <SelectItem value="seerr">{t("watchlists.kind.seerr")}</SelectItem>
               </SelectContent>
             </Select>
           </Field>
@@ -432,6 +490,17 @@ function AddDialog({
             </>
           ) : kind === "plex" ? (
             <p className="text-muted-foreground text-sm">{t("watchlists.hint.plex")}</p>
+          ) : kind === "seerr" ? (
+            <>
+              <p className="text-muted-foreground text-sm">{t("watchlists.hint.seerr")}</p>
+              <Field id="wl-seerr-url" label={t("watchlists.field.seerr_url")} hint={t("watchlists.hint.seerr_url")}>
+                {/* An example address reads the same in every language. i18next-instrument-ignore-next-line */}
+                <Input id="wl-seerr-url" className="font-mono" placeholder="http://overseerr:5055" value={seerrUrl} onChange={(e) => setSeerrUrl(e.target.value)} {...notAPassword} />
+              </Field>
+              <Field id="wl-api-key" label={t("watchlists.field.seerr_api_key")} hint={t("watchlists.hint.seerr_api_key")}>
+                <Input id="wl-api-key" type="password" autoComplete="off" className="font-mono" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+              </Field>
+            </>
           ) : (
             <>
               <Field id="wl-api-key" label={t("watchlists.field.api_key")}>
@@ -510,8 +579,8 @@ function AddDialog({
           <label className="flex items-start gap-2 text-sm">
             <Checkbox checked={backlog} onCheckedChange={(v) => setBacklog(v === true)} className="mt-0.5" />
             <span>
-              {t("watchlists.field.backlog")}
-              <span className="text-muted-foreground block text-xs">{t("watchlists.hint.backlog")}</span>
+              {kind === "seerr" ? t("watchlists.field.backlog_requests") : t("watchlists.field.backlog")}
+              <span className="text-muted-foreground block text-xs">{kind === "seerr" ? t("watchlists.hint.backlog_requests") : t("watchlists.hint.backlog")}</span>
             </span>
           </label>
         </div>
@@ -533,10 +602,13 @@ function AddDialog({
                 limit_per_run: limit,
                 category: action === "enqueue" ? category || categories[0] || "" : "",
                 backlog,
-                list: list.trim(),
+                list: kind === "trakt" || kind === "mdblist" ? list.trim() : "",
                 trakt_client_id: kind === "trakt" ? clientId.trim() : "",
                 trakt_client_secret: kind === "trakt" ? clientSecret.trim() : "",
                 mdblist_api_key: kind === "mdblist" ? apiKey.trim() : "",
+                seerr_url: kind === "seerr" ? seerrUrl.trim() : "",
+                seerr_api_key: kind === "seerr" ? apiKey.trim() : "",
+                hook_token: "",
               })
             }
           >

@@ -535,6 +535,9 @@ pub enum WatchlistKind {
     Mdblist,
     /// The watchlist of a Plex account, after a PIN login at plex.tv.
     Plex,
+    /// The approved requests of an Overseerr, Jellyseerr or Seerr instance (#901), read with
+    /// its API key; its webhook can wake the source between runs.
+    Seerr,
 }
 
 /// What a watchlist source does with each new item.
@@ -580,6 +583,13 @@ pub struct WatchlistSource {
     pub trakt_client_secret: Secret,
     /// `MDBList`: the account's API key. Masked like the other secrets.
     pub mdblist_api_key: Secret,
+    /// Seerr: the address of the Overseerr, Jellyseerr or Seerr instance.
+    pub seerr_url: String,
+    /// Seerr: its API key (Settings → General). Masked like the other secrets.
+    pub seerr_api_key: Secret,
+    /// Seerr: the token its webhook sends in the `Authorization` header. Made by the server
+    /// when empty, so clearing it makes a new one. Masked like the other secrets.
+    pub hook_token: Secret,
 }
 
 /// Minutes between runs of one watchlist source. Lists change slowly and indexers
@@ -609,6 +619,9 @@ impl Default for WatchlistSource {
             trakt_client_id: String::new(),
             trakt_client_secret: Secret::default(),
             mdblist_api_key: Secret::default(),
+            seerr_url: String::new(),
+            seerr_api_key: Secret::default(),
+            hook_token: Secret::default(),
         }
     }
 }
@@ -625,6 +638,9 @@ impl WatchlistSource {
         self.trakt_client_id = self.trakt_client_id.trim().to_owned();
         self.trakt_client_secret = Secret(self.trakt_client_secret.0.trim().to_owned());
         self.mdblist_api_key = Secret(self.mdblist_api_key.0.trim().to_owned());
+        self.seerr_url = self.seerr_url.trim().trim_end_matches('/').to_owned();
+        self.seerr_api_key = Secret(self.seerr_api_key.0.trim().to_owned());
+        self.hook_token = Secret(self.hook_token.0.trim().to_owned());
         if self.name.is_empty() || self.name.chars().count() > 64 {
             return Err(invalid(
                 "watchlists.name",
@@ -700,6 +716,27 @@ impl WatchlistSource {
                         "watchlists.list",
                         "MDBList needs the list, as user/name or its id".to_owned(),
                     ));
+                }
+            }
+            WatchlistKind::Seerr => {
+                let parsed = reqwest::Url::parse(&self.seerr_url).ok();
+                if !parsed.as_ref().is_some_and(|u| {
+                    matches!(u.scheme(), "http" | "https") && u.host_str().is_some()
+                }) {
+                    return Err(invalid(
+                        "watchlists.seerr_url",
+                        "Enter the address of Overseerr or Jellyseerr, like http://host:5055"
+                            .to_owned(),
+                    ));
+                }
+                if self.seerr_api_key.0.is_empty() {
+                    return Err(invalid(
+                        "watchlists.seerr_api_key",
+                        "Overseerr and Jellyseerr need their API key".to_owned(),
+                    ));
+                }
+                if self.hook_token.0.is_empty() {
+                    self.hook_token = Secret(uuid::Uuid::new_v4().simple().to_string());
                 }
             }
         }
@@ -2813,6 +2850,8 @@ impl Settings {
         for w in &mut out.watchlists {
             w.trakt_client_secret = w.trakt_client_secret.masked();
             w.mdblist_api_key = w.mdblist_api_key.masked();
+            w.seerr_api_key = w.seerr_api_key.masked();
+            w.hook_token = w.hook_token.masked();
         }
         out
     }
@@ -2945,6 +2984,8 @@ impl Settings {
             {
                 w.trakt_client_secret.restore(&c.trakt_client_secret);
                 w.mdblist_api_key.restore(&c.mdblist_api_key);
+                w.seerr_api_key.restore(&c.seerr_api_key);
+                w.hook_token.restore(&c.hook_token);
             }
         }
         for p in &mut self.providers {
@@ -4570,5 +4611,74 @@ mod webhook_validation_tests {
         let mut draft = hook(WebhookFormat::Telegram, "", None);
         draft.enabled = false;
         draft.validate().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod seerr_watchlist_tests {
+    use super::*;
+
+    fn seerr() -> WatchlistSource {
+        WatchlistSource {
+            kind: WatchlistKind::Seerr,
+            name: "requests".to_owned(),
+            profile_token: "p".to_owned(),
+            seerr_url: " http://seerr:5055/ ".to_owned(),
+            seerr_api_key: Secret("key".to_owned()),
+            ..WatchlistSource::default()
+        }
+    }
+
+    #[test]
+    fn a_seerr_source_needs_an_address_and_a_key_and_gets_a_hook_token() {
+        let sab = Sab::default();
+        let mut source = seerr();
+        source.validate(&sab).unwrap();
+        assert_eq!(source.seerr_url, "http://seerr:5055");
+        assert_eq!(source.hook_token.0.len(), 32);
+        let token = source.hook_token.clone();
+        source.validate(&sab).unwrap();
+        assert_eq!(source.hook_token, token, "a set token is kept");
+
+        for bad in ["", "seerr:5055", "ftp://seerr", "http://"] {
+            let mut source = seerr();
+            bad.clone_into(&mut source.seerr_url);
+            let error = source.validate(&sab).unwrap_err().to_string();
+            assert!(error.contains("address"), "{bad}: {error}");
+        }
+        let mut source = seerr();
+        source.seerr_api_key = Secret(" ".to_owned());
+        let error = source.validate(&sab).unwrap_err().to_string();
+        assert!(error.contains("API key"), "{error}");
+    }
+
+    #[test]
+    fn the_seerr_key_and_hook_token_are_masked_and_restored() {
+        let mut settings = Settings::default();
+        let mut source = seerr();
+        source.id = "s1".to_owned();
+        source.hook_token = Secret("tok".to_owned());
+        settings.watchlists.push(source);
+        let masked = settings.masked();
+        assert_eq!(masked.watchlists[0].seerr_api_key.0, MASK);
+        assert_eq!(masked.watchlists[0].hook_token.0, MASK);
+        let secrets = settings.secrets();
+        assert!(secrets.contains(&"key".to_owned()));
+        assert!(secrets.contains(&"tok".to_owned()));
+
+        let mut sent = masked;
+        sent.restore_secrets(&settings);
+        assert_eq!(sent.watchlists[0].seerr_api_key.0, "key");
+        assert_eq!(sent.watchlists[0].hook_token.0, "tok");
+    }
+
+    #[test]
+    fn the_seerr_kind_reads_and_writes_as_seerr() {
+        assert_eq!(
+            serde_json::to_string(&WatchlistKind::Seerr).unwrap(),
+            "\"seerr\""
+        );
+        let old: WatchlistSource = serde_json::from_str(r#"{"kind":"mdblist"}"#).unwrap();
+        assert!(old.seerr_url.is_empty() && old.hook_token.0.is_empty());
     }
 }

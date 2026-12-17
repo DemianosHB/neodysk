@@ -29,13 +29,27 @@ pub struct ListItem {
     pub imdb: Option<String>,
     pub tmdb: Option<u64>,
     pub tvdb: Option<u64>,
+    /// A request (Overseerr, Jellyseerr) rather than a list entry: its id keys the item, so
+    /// a later request for the same title is handled too.
+    pub request: Option<u64>,
+    /// The one season of a show this item is for; `None` is the first season.
+    pub season: Option<u32>,
 }
 
 impl ListItem {
-    /// The id the item is remembered by, the first one the list gave. `None` when the list
-    /// gave no id at all, which leaves nothing to search by.
+    /// The id the item is remembered by: a request's id (and season), else the first id the
+    /// list gave. `None` when the list gave no id at all, which leaves nothing to search by.
     #[must_use]
     pub fn key(&self) -> Option<String> {
+        if self.imdb.is_none() && self.tmdb.is_none() && self.tvdb.is_none() {
+            return None;
+        }
+        if let Some(request) = self.request {
+            return Some(match self.season {
+                Some(season) => format!("seerr:{request}:s{season}"),
+                None => format!("seerr:{request}"),
+            });
+        }
         if let Some(imdb) = &self.imdb {
             return Some(format!("imdb:{imdb}"));
         }
@@ -46,9 +60,9 @@ impl ListItem {
     }
 
     /// The search requests for the item, best first: the type and id the search service
-    /// takes. A movie is searched by its id. A show is searched for its first episode (to
-    /// prepare it) or its first season (to queue it); a show without an `IMDb` id can only be
-    /// searched by episode.
+    /// takes. A movie is searched by its id. A show is searched for the first episode of its
+    /// season (to prepare it), or for the season pack first and that episode after (to queue
+    /// it); the season is the requested one or the first.
     #[must_use]
     pub fn searches(&self, season_pack: bool) -> Vec<(&'static str, String)> {
         let mut out = Vec::new();
@@ -62,18 +76,19 @@ impl ListItem {
                 }
             }
             Media::Show => {
-                if let Some(imdb) = &self.imdb {
-                    if season_pack {
-                        out.push(("season", format!("{imdb}:1")));
-                    }
-                    out.push(("series", format!("{imdb}:1:1")));
+                let ids: Vec<String> = [
+                    self.imdb.clone(),
+                    self.tvdb.map(|tvdb| format!("tvdb:{tvdb}")),
+                    self.tmdb.map(|tmdb| format!("tmdb:{tmdb}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let season = self.season.unwrap_or(1);
+                if season_pack {
+                    out.extend(ids.iter().map(|id| ("season", format!("{id}:{season}"))));
                 }
-                if let Some(tvdb) = self.tvdb {
-                    out.push(("series", format!("tvdb:{tvdb}:1:1")));
-                }
-                if let Some(tmdb) = self.tmdb {
-                    out.push(("series", format!("tmdb:{tmdb}:1:1")));
-                }
+                out.extend(ids.iter().map(|id| ("series", format!("{id}:{season}:1"))));
             }
         }
         out
@@ -130,6 +145,8 @@ mod tests {
             imdb: Some("tt1".to_owned()),
             tmdb: Some(2),
             tvdb: Some(3),
+            request: None,
+            season: None,
         }
     }
 
@@ -146,11 +163,53 @@ mod tests {
     }
 
     #[test]
+    fn a_request_is_keyed_by_its_id_and_season() {
+        let mut item = ListItem {
+            request: Some(7),
+            ..show()
+        };
+        assert_eq!(item.key().as_deref(), Some("seerr:7"));
+        item.season = Some(2);
+        assert_eq!(item.key().as_deref(), Some("seerr:7:s2"));
+        item.imdb = None;
+        item.tmdb = None;
+        item.tvdb = None;
+        assert_eq!(item.key(), None, "nothing to search by");
+    }
+
+    #[test]
+    fn a_requested_season_is_searched_by_every_id() {
+        let item = ListItem {
+            imdb: None,
+            season: Some(3),
+            ..show()
+        };
+        assert_eq!(
+            item.searches(true),
+            [
+                ("season", "tvdb:3:3".to_owned()),
+                ("season", "tmdb:2:3".to_owned()),
+                ("series", "tvdb:3:3:1".to_owned()),
+                ("series", "tmdb:2:3:1".to_owned()),
+            ]
+        );
+        assert_eq!(
+            item.searches(false),
+            [
+                ("series", "tvdb:3:3:1".to_owned()),
+                ("series", "tmdb:2:3:1".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
     fn a_show_is_searched_by_season_to_queue_and_by_episode_to_prepare() {
         assert_eq!(
             show().searches(true),
             [
                 ("season", "tt1:1".to_owned()),
+                ("season", "tvdb:3:1".to_owned()),
+                ("season", "tmdb:2:1".to_owned()),
                 ("series", "tt1:1:1".to_owned()),
                 ("series", "tvdb:3:1:1".to_owned()),
                 ("series", "tmdb:2:1:1".to_owned()),

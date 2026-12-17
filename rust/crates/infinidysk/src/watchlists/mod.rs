@@ -1,5 +1,6 @@
-//! Watchlist sync (#800): titles on a Trakt or `MDBList` list are searched with a search
-//! profile and either prepared (preflight, so the addon shows them as ready) or queued.
+//! Watchlist sync (#800): titles on a Trakt, Plex or `MDBList` list, or the approved requests
+//! of an Overseerr or Jellyseerr instance (#901), are searched with a search profile and either
+//! prepared (preflight, so the addon shows them as ready) or queued.
 //!
 //! A source runs on its own task every `poll_interval_minutes`; a slow or failing source
 //! warns and does not hold up the others. What each run did is kept per title in
@@ -7,10 +8,12 @@
 //! with growing pauses, then given up.
 
 mod api;
+mod hook;
 mod http;
 pub mod item;
 pub mod mdblist;
 pub mod plex;
+pub mod seerr;
 pub mod trakt;
 
 use std::collections::{HashMap, HashSet};
@@ -23,6 +26,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 pub use api::{router, *};
+pub use hook::*;
 use item::{ListItem, SourceError};
 
 use crate::admin::Admin;
@@ -145,6 +149,13 @@ impl Watchlists {
             entry.hold_until = None;
             drop(state);
         }
+        self.wake();
+    }
+
+    /// Runs the source on the next tick unless a service asked us to slow down: a webhook
+    /// burst must not get past a rate limit.
+    pub fn poke(&self, id: &str) {
+        self.lock().entry(id.to_owned()).or_default().next_due = Some(Instant::now());
         self.wake();
     }
 
@@ -346,6 +357,14 @@ impl Watchlists {
                     api_key: &source.mdblist_api_key.0,
                 }
                 .items(&source.list)
+                .await
+            }
+            WatchlistKind::Seerr => {
+                seerr::Seerr {
+                    base: &source.seerr_url,
+                    api_key: &source.seerr_api_key.0,
+                }
+                .items()
                 .await
             }
             WatchlistKind::Plex => {

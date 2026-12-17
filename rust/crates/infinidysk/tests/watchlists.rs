@@ -373,3 +373,131 @@ async fn a_plex_login_by_pin_unlocks_the_watchlist() {
         "{rows:?}"
     );
 }
+
+/// A fake Overseerr serving `pages` of approved requests to the key `seerrkey`; records the
+/// query of every read.
+async fn seerr(pages: Vec<serde_json::Value>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    use axum::extract::RawQuery;
+    use axum::http::HeaderMap;
+    use serde_json::json;
+
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&queries);
+    let pages = Arc::new(pages);
+    let app = Router::new().route(
+        "/api/v1/request",
+        get(move |headers: HeaderMap, RawQuery(query): RawQuery| {
+            let (seen, pages) = (Arc::clone(&seen), Arc::clone(&pages));
+            async move {
+                if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
+                    return (StatusCode::UNAUTHORIZED, axum::Json(json!({})));
+                }
+                let query = query.unwrap_or_default();
+                let skip: usize = query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix("skip="))
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                seen.lock().unwrap().push(query);
+                let page = pages.get(skip / 100).cloned().unwrap_or_else(|| json!([]));
+                (
+                    StatusCode::OK,
+                    axum::Json(json!({"pageInfo": {"pages": pages.len()}, "results": page})),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (addr, queries)
+}
+
+fn seerr_source(addr: SocketAddr, key: &str) -> WatchlistSource {
+    WatchlistSource {
+        kind: WatchlistKind::Seerr,
+        list: String::new(),
+        mdblist_api_key: Secret::default(),
+        seerr_url: format!("http://{addr}"),
+        seerr_api_key: Secret(key.to_owned()),
+        ..source(true, 20)
+    }
+}
+
+#[tokio::test]
+async fn approved_requests_are_handled_per_request_and_season() {
+    use serde_json::json;
+
+    let first: Vec<serde_json::Value> = (1..=100)
+        .map(|id| json!({"id": id, "type": "movie", "media": {"tmdbId": id + 1000}}))
+        .collect();
+    let second = json!([
+        // Two requests for one show, for different seasons: neither swallows the other.
+        {"id": 201, "type": "tv", "media": {"tmdbId": 7, "tvdbId": 8},
+         "seasons": [{"seasonNumber": 1}, {"seasonNumber": 2}]},
+        {"id": 202, "type": "tv", "media": {"tmdbId": 7, "tvdbId": 8},
+         "seasons": [{"seasonNumber": 3}]},
+        {"id": 203, "type": "movie", "is4k": true, "media": {"tmdbId": 9}},
+    ]);
+    let (addr, queries) = seerr(vec![json!(first), second]).await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::new(db.clone()));
+    let handler = fake(Handled::Queued);
+    let cancel = CancellationToken::new();
+    let src = WatchlistSource {
+        limit_per_run: 100,
+        ..seerr_source(addr, "seerrkey")
+    };
+    lists
+        .run_source(&src, handler.as_ref(), &cancel)
+        .await
+        .unwrap();
+
+    let queries = queries.lock().unwrap().clone();
+    assert_eq!(queries.len(), 2, "{queries:?}");
+    assert!(queries[0].contains("filter=approved"), "{queries:?}");
+    assert!(queries[0].contains("sortDirection=desc"), "{queries:?}");
+    assert!(queries[1].contains("skip=100"), "{queries:?}");
+    let rows = db.watchlist_items("wl", 500).await.unwrap();
+    let keys: Vec<&str> = rows.iter().map(|r| r.item_key.as_str()).collect();
+    for key in [
+        "seerr:1",
+        "seerr:100",
+        "seerr:201:s1",
+        "seerr:201:s2",
+        "seerr:202:s3",
+    ] {
+        assert!(keys.contains(&key), "{key}: {keys:?}");
+    }
+    assert!(!keys.contains(&"seerr:203"), "4K requests are skipped");
+    assert_eq!(rows.len(), 103);
+    // The run handles at most `limit_per_run` titles (first seen first, then by key); the
+    // rest wait for the next run.
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 100);
+    lists
+        .run_source(&src, handler.as_ref(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(handler.calls.load(Ordering::SeqCst), 103);
+    let titled = db.watchlist_items("wl", 500).await.unwrap();
+    assert!(titled.iter().all(|r| r.state == "queued"));
+    assert!(titled.iter().any(|r| r.item_key == "seerr:201:s2"
+        && r.title == "Request #201 (TMDB 7), season 2"
+        && r.media_type == "show"));
+}
+
+#[tokio::test]
+async fn a_refused_seerr_key_is_named_as_such() {
+    let (addr, _) = seerr(Vec::new()).await;
+    let lists = Arc::new(Watchlists::new(db().await));
+    let error = lists
+        .run_source(
+            &seerr_source(addr, "wrong"),
+            fake(Handled::Ready).as_ref(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("refused the API key"), "{error}");
+    assert!(!error.to_string().contains("wrong"), "{error}");
+}

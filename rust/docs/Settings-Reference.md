@@ -49,12 +49,12 @@ A list of indexer RSS/Atom feeds, watched per category ([Indexer feeds](Indexer-
 
 ## `watchlists`
 
-A list of Trakt, MDBList or Plex watchlists to watch ([Watchlists](Watchlists)). Edited on the **Watchlists** page; at most 10 entries, none by default. Each entry:
+A list of Trakt, MDBList or Plex watchlists, or Overseerr/Jellyseerr instances, to watch ([Watchlists](Watchlists)). Edited on the **Watchlists** page; at most 10 entries, none by default. Each entry:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `watchlists[].id` | Made by the server | Names the watchlist, so a save that sends secrets masked keeps the stored ones. |
-| `watchlists[].kind` | Required | `trakt`, `mdblist` or `plex`. |
+| `watchlists[].kind` | Required | `trakt`, `mdblist`, `plex` or `seerr` (Overseerr, Jellyseerr, Seerr). |
 | `watchlists[].name` | Required | A label, 1–64 characters. |
 | `watchlists[].profile_token` | Required | The [search profile](Search-and-Profiles) used to find releases. |
 | `watchlists[].action` | `preflight` | `preflight` prepares the title; `enqueue` queues the best release. |
@@ -62,11 +62,14 @@ A list of Trakt, MDBList or Plex watchlists to watch ([Watchlists](Watchlists)).
 | `watchlists[].poll_interval_minutes` | `30` | Minutes between runs, 15–1440. |
 | `watchlists[].limit_per_run` | `20` | Titles handled per run, 1–100. |
 | `watchlists[].category` | Empty | A SAB category; used only by `enqueue`. |
-| `watchlists[].backlog` | `false` | Also handle the titles already on the list when it is first read. |
+| `watchlists[].backlog` | `false` | Also handle the titles already on the list (`seerr`: the requests already approved) when it is first read. |
 | `watchlists[].list` | Empty | Trakt: a list slug (empty for the watchlist). MDBList: `user/name` or id. |
 | `watchlists[].trakt_client_id` | Empty | Client id of your own Trakt app. |
 | `watchlists[].trakt_client_secret` | Empty | Client secret of your own Trakt app; masked like the other secrets. |
 | `watchlists[].mdblist_api_key` | Empty | Your MDBList API key; masked like the other secrets. |
+| `watchlists[].seerr_url` | Empty | `seerr`: the Overseerr/Jellyseerr address, `http://` or `https://` with the port. Required for `seerr`. |
+| `watchlists[].seerr_api_key` | Empty | `seerr`: its API key; masked like the other secrets. Required for `seerr`. |
+| `watchlists[].hook_token` | Made by the server | `seerr`: the token its webhook sends in the `Authorization` header; masked like the other secrets. Clearing it makes a new one. |
 
 ## `auth`
 

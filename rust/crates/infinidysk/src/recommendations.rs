@@ -1604,6 +1604,12 @@ mod tests {
         s.watchlists[0].enabled = true;
         s.watchlists[0].action = crate::config::WatchlistAction::Enqueue;
         assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        // An Overseerr/Jellyseerr source that prepares requests needs it too (#901).
+        s.watchlists[0] = crate::config::WatchlistSource {
+            kind: crate::config::WatchlistKind::Seerr,
+            ..crate::config::WatchlistSource::default()
+        };
+        assert!(analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
     }
 
     #[test]

@@ -4397,10 +4397,9 @@
       "waiting": "Waiting for you to approve the code…"
     },
     "counts": "Titles by state",
-    "description": "Titles on a Trakt or MDBList list are searched with a search profile, then prepared so the addon shows them as ready, or queued into the library.",
     "disconnect": "Disconnect",
     "empty": {
-      "body": "Add a Trakt watchlist or an MDBList list and new titles on it are found for you.",
+      "hint": "Add a Trakt, Plex or MDBList list, or Overseerr or Jellyseerr, and new titles and requests are found for you.",
       "title": "No watchlists"
     },
     "enabled": "Turn {{name}} on or off",
@@ -4410,6 +4409,7 @@
       "action": "What to do with each title",
       "api_key": "MDBList API key",
       "backlog": "Also handle the titles already on the list",
+      "backlog_requests": "Also handle the requests approved before it was added",
       "category": "Category",
       "client_id": "Trakt client id",
       "client_secret": "Trakt client secret",
@@ -4419,11 +4419,14 @@
       "mdblist_list": "List",
       "name": "Name",
       "profile": "Search profile",
+      "seerr_api_key": "Overseerr/Jellyseerr API key",
+      "seerr_url": "Overseerr/Jellyseerr address",
       "trakt_list": "List"
     },
     "hide_titles": "Hide titles",
     "hint": {
       "backlog": "Off: only titles added after the list is first read. On: the whole list, a few titles per run.",
+      "backlog_requests": "Off: only requests approved after it is first read. On: the approved requests from before too, a few per run.",
       "enqueue": "Queues the best release into the library, like the Search page does.",
       "interval": "At least {{min}}.",
       "limit": "Keeps a long list from using up indexer limits.",
@@ -4431,9 +4434,24 @@
       "plex": "Reads the watchlist of your Plex account. After adding it, press Connect and approve the code at plex.tv/link. Nothing else is needed.",
       "preflight": "Searches and checks the best releases so the addon shows the title as ready. Needs preflight turned on. Nothing is downloaded.",
       "profile": "The profile whose indexers and filters find the releases.",
+      "seerr": "Approved movie and series requests are searched like titles on a list: one item per movie and per requested season. 4K requests are skipped. Its webhook can start a run as soon as a request is approved.",
+      "seerr_api_key": "Settings → General → API Key in Overseerr or Jellyseerr.",
+      "seerr_url": "The address neodysk reaches it at, with the port.",
       "trakt_app": "Register your own app at trakt.tv/oauth/applications (redirect URI urn:ietf:wg:oauth:2.0:oob) and paste its client id and secret.",
       "trakt_list": "Empty for your watchlist, or the slug of one of your lists."
     },
+    "hook": {
+      "copy_token": "Copy webhook token",
+      "copy_url": "Copy webhook URL",
+      "new_token": "New token",
+      "reveal_token": "Reveal webhook token",
+      "setup": "Optional. In Overseerr or Jellyseerr open Settings → Notifications → Webhook, paste the URL and the token, and turn on Request Approved and Request Automatically Approved. Without it, requests are read every poll interval.",
+      "title": "Webhook",
+      "token": "Authorization header",
+      "token_hint": "Paste the token as it is, or as Bearer followed by the token.",
+      "url": "Webhook URL"
+    },
+    "intro": "Titles on a Trakt, Plex or MDBList list, or the approved requests of Overseerr or Jellyseerr, are searched with a search profile, then prepared so the addon shows them as ready, or queued into the library.",
     "items": {
       "detail": "Detail",
       "empty": "No titles yet. They appear after the first run.",
@@ -4444,6 +4462,7 @@
     "kind": {
       "mdblist": "MDBList",
       "plex": "Plex",
+      "seerr": "Overseerr / Jellyseerr",
       "trakt": "Trakt"
     },
     "last_run": "Last run {{when}}",
@@ -4475,6 +4494,7 @@
     },
     "title": "Watchlists",
     "toast": {
+      "new_token": "New webhook token made. Paste it into Overseerr or Jellyseerr.",
       "retry": "The title is tried again on the next run",
       "running": "The watchlist runs now"
     }

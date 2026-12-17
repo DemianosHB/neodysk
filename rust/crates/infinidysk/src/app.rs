@@ -1209,7 +1209,8 @@ pub async fn serve(
         Arc::new(crate::watchlists::AdminHandler(Arc::clone(&admin))),
         cancel.clone(),
     ));
-    let hooks = crate::arr::router(Arc::clone(&admin.arr));
+    let hooks = crate::arr::router(Arc::clone(&admin.arr))
+        .merge(crate::watchlists::hook_router(Arc::clone(&admin)));
     let adoption = Arc::new(crate::upgrade::WebDavAdoption::load(Arc::clone(&admin)).await);
     let webdav_stop = infinidysk_webdav::Shutdown::new();
     let app = sab::router(Arc::new(sab))

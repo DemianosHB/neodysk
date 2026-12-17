@@ -2758,6 +2758,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/watchlists/{id}/hook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checks the token and wakes the source. The body's shape is a user-edited template, so
+         *     it is never refused: anything but a test wakes the source, and the run decides.
+         */
+        post: operations["post_watchlist_hook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/watchlists/{id}/items": {
         parameters: {
             query?: never;
@@ -8659,7 +8679,7 @@ export interface components {
          * @description Where a watchlist source reads its list from (#800).
          * @enum {string}
          */
-        WatchlistKind: "trakt" | "mdblist" | "plex";
+        WatchlistKind: "trakt" | "mdblist" | "plex" | "seerr";
         /** @description A list watched for titles to prepare or queue (#800). Fork-only, no v1 mapping. */
         WatchlistSource: {
             /** @default preflight */
@@ -8677,6 +8697,12 @@ export interface components {
             category: string;
             /** @default true */
             enabled: boolean;
+            /**
+             * @description Seerr: the token its webhook sends in the `Authorization` header. Made by the server
+             *     when empty, so clearing it makes a new one. Masked like the other secrets.
+             * @default
+             */
+            hook_token: components["schemas"]["Secret"];
             /**
              * @description Stable identity, made by the server when empty.
              * @default
@@ -8718,6 +8744,16 @@ export interface components {
              */
             profile_token: string;
             /**
+             * @description Seerr: its API key (Settings → General). Masked like the other secrets.
+             * @default
+             */
+            seerr_api_key: components["schemas"]["Secret"];
+            /**
+             * @description Seerr: the address of the Overseerr, Jellyseerr or Seerr instance.
+             * @default
+             */
+            seerr_url: string;
+            /**
              * @description Trakt: the client id of the user's own Trakt app.
              * @default
              */
@@ -8730,12 +8766,22 @@ export interface components {
         };
         WatchlistView: {
             action: components["schemas"]["WatchlistAction"];
-            /** @description Trakt and Plex: a login is stored. `MDBList`: always true (the key is in the settings). */
+            /**
+             * @description Trakt and Plex: a login is stored. `MDBList` and Seerr: always true (the key is in the
+             *     settings).
+             */
             connected: boolean;
             counts: components["schemas"]["WatchlistCounts"];
             enabled: boolean;
             /** @description Why the last run failed, without keys; `null` after a good run. */
             error?: string | null;
+            /** @description Seerr: the webhook's path below the URL base, like `/api/v1/watchlists/{id}/hook`. */
+            hook_path?: string | null;
+            /**
+             * @description Seerr: where its webhook posts, when `network.public_url` is set; without it the UI
+             *     puts the address it was opened at in front of `hook_path`.
+             */
+            hook_url?: string | null;
             id: string;
             kind: components["schemas"]["WatchlistKind"];
             /**
@@ -13557,7 +13603,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description `sab.api_key`, `sab.unread_api_key`, `auth.api_key`, `webdav.download_key` or `imports.strm_key` */
+                /** @description `sab.api_key`, `sab.unread_api_key`, `auth.api_key`, `webdav.download_key`, `imports.strm_key` or `watchlists.{id}.hook_token` */
                 name: string;
             };
             cookie?: never;
@@ -14122,6 +14168,41 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ApiError"];
                 };
+            };
+        };
+    };
+    post_watchlist_hook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted; the source runs on the next tick */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The Authorization header does not carry the source's token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No enabled Overseerr/Jellyseerr watchlist has this id */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

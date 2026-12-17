@@ -823,6 +823,8 @@ mod tests {
         s.watchlists.push(crate::config::WatchlistSource {
             trakt_client_secret: seed(),
             mdblist_api_key: seed(),
+            seerr_api_key: seed(),
+            hook_token: seed(),
             ..crate::config::WatchlistSource::default()
         });
         s.sab.unread_api_key = seed();

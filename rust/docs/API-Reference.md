@@ -45,7 +45,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | Maintenance | `/maintenance`, `/maintenance/{job}/run`, `/maintenance/cancel`, `/maintenance/{job}/report`, `/maintenance/{job}/report/confirm`, `/maintenance/{job}/report/search` |
 | HTTPS certificate | `/tls`, `/tls/certificate` |
 | Indexer feeds | `/feeds`, `/feeds/matches`, `/feeds/{guid}/enqueue` |
-| Watchlists | `/watchlists`, `/watchlists/{id}/run`, `/watchlists/{id}/items`, `/watchlists/{id}/retry`, `/watchlists/{id}/connect` (POST, DELETE), `/watchlists/{id}/connect/poll` |
+| Watchlists | `/watchlists`, `/watchlists/{id}/run`, `/watchlists/{id}/items`, `/watchlists/{id}/retry`, `/watchlists/{id}/connect` (POST, DELETE), `/watchlists/{id}/connect/poll`; `/watchlists/{id}/hook` (Overseerr/Jellyseerr webhook, token instead of the admin key) |
 | Addon access tokens | `/addon/tokens` (GET list, POST create; the secret is returned once), `/addon/tokens/{id}/revoke`, `/addon/tokens/{id}` (DELETE) |
 | NNTP tokens | `/nntp/tokens`, `/nntp/tokens/{id}`, `/nntp/tokens/{id}/revoke` |
 | Notifications | `/notifications`, `/notifications/test`, `/notifications/media-servers/test` |
