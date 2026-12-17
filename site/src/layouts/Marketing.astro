@@ -1,6 +1,7 @@
 ---
 import { getRelativeLocaleUrl } from "astro:i18n";
 import Seo from "../components/Seo.astro";
+import { defaultLocale, siteLocales } from "../locales";
 import "../styles/marketing.css";
 
 interface Props {
@@ -11,8 +12,8 @@ interface Props {
   jsonLd?: object;
 }
 const { title, description, path, jsonLd } = Astro.props;
-const locale = Astro.currentLocale ?? "en";
-const locales: string[] = Astro.locales ?? ["en"];
+const locale = Astro.currentLocale ?? defaultLocale;
+const locales: readonly string[] = siteLocales;
 // The locale-independent path, for nav links and hreflang alternates.
 const slug = locale === "en" ? path : path.replace(new RegExp(`^/${locale}`), "") || "/";
 const nav = [

@@ -1,5 +1,6 @@
 ---
 import { getRelativeLocaleUrl } from "astro:i18n";
+import { siteLocales } from "../locales";
 
 interface Props {
   title: string;
@@ -13,7 +14,7 @@ const { title, description, path, jsonLd } = Astro.props;
 const slug = Astro.props.slug ?? path;
 const url = `https://neodysk.stream${path}`;
 const image = "https://neodysk.stream/og.png";
-const locales: string[] = Astro.locales ?? ["en"];
+const locales: readonly string[] = siteLocales;
 ---
 <title>{title}</title>
 <meta name="description" content={description} />
