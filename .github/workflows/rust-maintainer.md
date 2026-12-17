@@ -16,7 +16,7 @@ imports:
   - shared/goose.md
 engine:
   id: goose
-  model: openai/zai-glm-5-3-flash
+  model: openai/mistral-large-4-0
   env:
     OPENAI_BASE_URL: "https://api.mistral.ai/v1"
 models:
