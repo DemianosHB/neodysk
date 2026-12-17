@@ -407,6 +407,14 @@
       "target": "Nach <target>{{target}}</target>"
     },
     "not_now": "Nicht jetzt",
+    "rollback": {
+      "delete": "SQLite-Kopie löschen",
+      "deleted": "SQLite-Kopie gelöscht",
+      "hint": "infinidysk hat <code>{{file}}</code> beim Wechsel zu PostgreSQL behalten. Behalte diese Kopie und ihre Reparaturdateien, falls du zu SQLite zurückkehren möchtest.",
+      "label": "Gespeicherte SQLite-Kopie ({{size}})",
+      "message": "Mit dieser Kopie kannst du nicht mehr zu SQLite zurückkehren. Die Bereinigung kann Reparaturdateien löschen, die nur diese Kopie braucht. Sichere PostgreSQL und den Reparaturordner zusammen, bevor du fortfährst.",
+      "title": "SQLite-Kopie löschen?"
+    },
     "sqlite": "Gespeichert in <code>{{path}}</code>. Kopiere die Datenbank nach PostgreSQL, um stattdessen einen Datenbankserver zu nutzen.",
     "stage": {
       "copying": "Wird kopiert",

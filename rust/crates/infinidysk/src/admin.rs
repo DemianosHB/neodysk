@@ -272,6 +272,7 @@ pub struct Admin {
         maintenance::post_search,
         maintenance::delete_report,
         database::get_database,
+        database::delete_rollback,
         database::post_database_check,
         database::post_migration,
         database::delete_migration,
@@ -559,6 +560,10 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             post(maintenance::post_search),
         )
         .route("/api/v1/database", get(database::get_database))
+        .route(
+            "/api/v1/database/rollback/{revision}",
+            delete(database::delete_rollback),
+        )
         .route(
             "/api/v1/database/check",
             post(database::post_database_check),
