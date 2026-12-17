@@ -103,6 +103,8 @@ The scheduled health checks fix them over time (**Repair via Arr** before PAR2).
 
 Damage that playback reports stays on record even when a health check is running at that moment: the check's own result cannot overwrite the miss, and the file keeps a short retry until the follow-up work (PAR2 or media analysis) is queued. A playback report also moves a pending analysis behind the confirming check, so the file that needs attention is served first. A check that needs PAR2 or analysis and does not get it queued — a full repair queue, for instance — retries within a minute instead of waiting for its routine date.
 
+A replacement an Arr has already accepted keeps its place when playback reports damage afterwards. The file stays visible for the confirming check, and the download the Arr queued carries on in the same history entry and on the same share of the replacement limit, also when that limit is already used up. Only that queued download can use the charge, and a check that finds the file whole ends the wait.
+
 ## Memory
 
 ### The log warns that the memory settings exceed the limit
