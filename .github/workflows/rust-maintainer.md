@@ -24,7 +24,7 @@ models:
     input: 1.0
     output: 3.0
 network:
-  allowed: [defaults, github, rust, node]
+  allowed: [defaults, github, rust, node, api.mistral.ai]
 tools:
   github:
     mode: gh-proxy
