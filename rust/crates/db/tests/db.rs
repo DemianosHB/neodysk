@@ -610,6 +610,7 @@ async fn exercise(db: &Db) {
             .expect("reserve")
     );
     replacement_cap(db, arr).await;
+    deferred_admission(db).await;
     replacement_charges(db).await;
     repair_requests(db).await;
     replacement_links(db).await;
@@ -1306,6 +1307,7 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
             attempt: first,
             new: false,
             granted: false,
+            reservation: None,
         },
         "an unfinished attempt is used again, not counted twice"
     );
@@ -1363,6 +1365,7 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
             attempt: unfinished,
             new: false,
             granted: false,
+            reservation: None,
         },
         "another Arr's newer attempt does not hide this one's"
     );
@@ -1396,6 +1399,7 @@ async fn replacement_cap(db: &Db, arr: uuid::Uuid) {
         attempt: grant,
         new: false,
         granted: true,
+        reservation: None,
     } = begin(granted, &[1], 23 + W).await.expect("begin")
     else {
         panic!("the grant is used");
@@ -1904,6 +1908,119 @@ async fn requested_file(db: &Db, name: &str, arr: uuid::Uuid, at: i64) -> Item {
     file
 }
 
+/// The first check passes. A reader returns while the transaction is
+/// reserving the search, before any Arr call has been dispatched.
+async fn deferred_admission(db: &Db) {
+    use infinidysk_db::replacements::{Admission, RepairStep};
+    let now = infinidysk_db::now_ms();
+    let arr = uuid::Uuid::now_v7();
+    let file = requested_file(db, "held.mkv", arr, now).await;
+    assert!(db.request_repair(file.id, now).await.expect("grant"));
+    for step in [
+        RepairStep::Wait,
+        RepairStep::Fallback(None),
+        RepairStep::Search(uuid::Uuid::now_v7()),
+    ] {
+        let checked = std::cell::Cell::new(false);
+        let result = db
+            .admit_repair(&file, arr, "episode", &[31], step, || {
+                checked.replace(true).then_some(123)
+            })
+            .await
+            .expect("admission");
+        assert_eq!(result, Admission::Deferred { until: 123 });
+        assert!(
+            db.health(file.id)
+                .await
+                .expect("read")
+                .expect("file")
+                .1
+                .manual_repair
+        );
+        assert_eq!(
+            db.pending_fallback(file.id, arr).await.expect("fallback"),
+            None
+        );
+        assert_eq!(
+            db.waiting_replacement(file.id, arr).await.expect("wait"),
+            None
+        );
+    }
+    // A paused blocklist gives back every slot in its pack. A search by
+    // another caller and the resumed search must each keep their own slots.
+    let ids = &[31, 32];
+    let admit = |step| db.admit_repair(&file, arr, "episode", ids, step, || None);
+    let Admission::Allowed {
+        attempt,
+        reservation: Some(held),
+        ..
+    } = admit(RepairStep::Wait).await.expect("wait")
+    else {
+        panic!("the wait has room");
+    };
+    assert_eq!(
+        db.waiting_replacement(file.id, arr)
+            .await
+            .expect("waiting attempt"),
+        Some(attempt)
+    );
+    assert!(
+        db.reserve_searches(arr, "episode", ids, now)
+            .await
+            .expect("other search")
+    );
+    db.release_unsent_search(held).await.expect("release wait");
+    // The grab has disappeared from history. A direct search must end the
+    // abandoned wait so the file it brings can report its health.
+    let Admission::Allowed {
+        attempt: continued, ..
+    } = admit(RepairStep::Replace(None)).await.expect("resume")
+    else {
+        panic!("the same attempt has room");
+    };
+    assert_eq!(continued, attempt);
+    assert_eq!(
+        db.waiting_replacement(file.id, arr)
+            .await
+            .expect("ended wait"),
+        None
+    );
+    db.release_unsent_search(held)
+        .await
+        .expect("already released");
+    for &id in ids {
+        assert!(
+            db.reserve_searches(arr, "episode", &[id], now)
+                .await
+                .expect("last slot")
+        );
+        assert!(
+            !db.reserve_searches(arr, "episode", &[id], now)
+                .await
+                .expect("limit")
+        );
+    }
+    let imported = ItemId::new();
+    db.link_replacement(
+        arr,
+        "episode",
+        ids,
+        &[],
+        imported,
+        infinidysk_db::now_ms() + 1,
+        "new",
+    )
+    .await
+    .expect("import");
+    assert_eq!(
+        db.replacement_successor(attempt)
+            .await
+            .expect("linked file"),
+        Some(imported)
+    );
+    db.delete_item(file.id).await.expect("delete");
+}
+
 /// A health step writes its result only while no repair request arrived since it read
 /// the file. A result that ends the repair retires its grant and closes its attempt, whose
 /// charge still counts.
@@ -2310,6 +2427,7 @@ async fn replacement_charges(db: &Db) {
             attempt,
             new: false,
             granted: false,
+            reservation: None,
         }
     );
     db.requested_replacement(attempt, 13 * DAY)
@@ -4207,7 +4325,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          DROP TABLE replacement_reports; DROP TABLE replacement_deleted; \
          DROP TABLE replacement_imports; \
          DROP TABLE replacement_results; DROP TABLE replacement_media; \
-         DROP TABLE replacement_attempts; DROP TABLE unlinked_files; \
+         DROP TABLE replacement_attempts; ALTER TABLE search_reservations DROP COLUMN reservation_id; DROP TABLE unlinked_files; \
          DROP INDEX items_parent_name_folded; DROP INDEX items_unfolded; \
          DROP INDEX history_unfolded; DROP INDEX health_checks_unfolded; \
          ALTER TABLE items DROP COLUMN name_folded; ALTER TABLE items DROP COLUMN path_folded; \

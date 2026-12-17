@@ -347,7 +347,7 @@ pub enum ListingChange {
 /// processes; on SQLite the transaction's write lock does. The caller serializes the
 /// reservation with any charge it makes beside it.
 macro_rules! reserve_in {
-    ($tx:expr, $pg:expr, $instance:expr, $kind:expr, $ids:expr, $now:expr) => {{
+    ($tx:expr, $pg:expr, $instance:expr, $kind:expr, $ids:expr, $now:expr, $reservation:expr) => {{
         sqlx::query("DELETE FROM search_reservations WHERE at_ms <= $1")
             .bind($now.saturating_sub($crate::SEARCH_WINDOW_MS))
             .execute(&mut *$tx)
@@ -375,13 +375,14 @@ macro_rules! reserve_in {
         if room {
             for &id in $ids {
                 sqlx::query(
-                    "INSERT INTO search_reservations (instance_id, kind, media_id, at_ms) \
-                     VALUES ($1, $2, $3, $4)",
+                    "INSERT INTO search_reservations (instance_id, kind, media_id, at_ms, reservation_id) \
+                     VALUES ($1, $2, $3, $4, $5)",
                 )
                 .bind($instance)
                 .bind($kind)
                 .bind(id)
                 .bind($now)
+                .bind($reservation)
                 .execute(&mut *$tx)
                 .await?;
             }
@@ -564,6 +565,9 @@ macro_rules! select_health {
             "SELECT ",
             item_columns!(),
             ", last_health_check, next_health_check, repair_attempts, hidden_until, \
+             CASE WHEN health_state = 4 THEN (\
+                 SELECT MAX(a.created_at) FROM replacement_attempts a WHERE a.item_id = items.id \
+                 AND a.instance_id IS NULL AND a.requested_at IS NULL) END AS grant_at, \
              recheck_requested, suspect_since, blocklist_arr, blocklist_since, repair_request \
              FROM items ",
             $filter
@@ -1394,7 +1398,7 @@ impl Db {
         let postgres = matches!(self.pool, Pool::Postgres(_));
         let reserved = on!(self, pool => {
             let mut tx = pool.begin_with(self.begin_write()).await?;
-            let reserved = reserve_in!(tx, postgres, instance, kind, &ids, now);
+            let reserved = reserve_in!(tx, postgres, instance, kind, &ids, now, None::<Uuid>);
             tx.commit().await?;
             reserved
         });

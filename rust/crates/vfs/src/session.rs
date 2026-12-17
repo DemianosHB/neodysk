@@ -29,6 +29,8 @@ const KEPT_ENDED: usize = 10_000;
 const KEPT_RECENT: usize = 100;
 /// Finished reads older than this drop out of the recent list.
 const RECENT_AGE: Duration = Duration::from_hours(24);
+/// Keep a player that closes its file between ranges safe from automatic repair.
+const READ_HOLD: Duration = Duration::from_mins(15);
 /// Shorter waits for data are covered by a player's buffer, not stalls.
 const MIN_STALL: Duration = Duration::from_secs(1);
 /// Shorter pauses between a reader's requests are not traced as idle.
@@ -110,6 +112,8 @@ pub struct Session {
     /// Nanoseconds the first read that returned bytes waited in the stream: from its
     /// first pending poll to its bytes. `u64::MAX` before it.
     first_byte_ns: AtomicU64,
+    /// [`now_ns`] stamp of the last read that returned bytes; 0 for none yet.
+    last_served_ns: AtomicU64,
     stall_ns: AtomicU64,
     stalls: AtomicU64,
     seeks: AtomicU64,
@@ -495,10 +499,40 @@ struct Inner {
     /// Finished reads for display, newest last, with the instant each one closed. Unlike
     /// `ended` nothing drains it, so the recorder's drain never empties the panel.
     recent: VecDeque<(Instant, Arc<Session>)>,
+    playback: Playback,
     tracing: Option<Tracing>,
     ops: FuseOps,
     /// Metadata calls without a reply, by request id: op, inode, arrival.
     pending: HashMap<u64, (&'static str, u64, Instant)>,
+}
+
+/// Only the last positive read of an item matters here. The display lists above can be
+/// drained or evicted, so repair never reads them.
+struct Playback {
+    started: Instant,
+    swept: Instant,
+    recent: HashMap<ItemId, Instant>,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            started: now,
+            swept: now,
+            recent: HashMap::new(),
+        }
+    }
+}
+
+impl Playback {
+    fn prune(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.swept) >= READ_HOLD {
+            self.recent
+                .retain(|_, at| now.saturating_duration_since(*at) < READ_HOLD);
+            self.swept = now;
+        }
+    }
 }
 
 impl Inner {
@@ -546,6 +580,34 @@ impl Sessions {
     /// Whether a read of one of `ids` is open, or finished and not yet taken by
     /// [`take_ended`](Self::take_ended); also `true` while that list is full, since it may
     /// have dropped one. Takes nothing.
+    /// Time until Health may try a destructive action on `item`, or `None` when it may
+    /// go ahead. An open handle and a read that returned bytes within [`READ_HOLD`] both
+    /// protect the file, because a player may close it between two ranges. A file nobody
+    /// read since startup waits out the same hold from the start, so a restart never
+    /// races a player that is about to reconnect. A `manual` request skips that grace.
+    #[must_use]
+    pub fn repair_delay(&self, item: ItemId, manual: bool) -> Option<Duration> {
+        self.repair_delay_at(item, manual, Instant::now())
+    }
+
+    fn repair_delay_at(&self, item: ItemId, manual: bool, now: Instant) -> Option<Duration> {
+        let mut inner = self.lock();
+        if inner.open.iter().any(|s| s.item == item) {
+            return Some(READ_HOLD);
+        }
+        let playback = &mut inner.playback;
+        playback.prune(now);
+        let since = playback
+            .recent
+            .get(&item)
+            .copied()
+            .or_else(|| (!manual).then_some(playback.started))?;
+        drop(inner);
+        READ_HOLD
+            .checked_sub(now.saturating_duration_since(since))
+            .filter(|d| !d.is_zero())
+    }
+
     pub fn has_unread_activity(&self, ids: &HashSet<ItemId>) -> bool {
         let inner = self.lock();
         inner.ended.len() >= KEPT_ENDED
@@ -707,6 +769,15 @@ impl Sessions {
         }
         inner.ended.push_back(Arc::clone(session));
         let now = Instant::now();
+        // Two handles can close in reverse read order, so keep the latest read.
+        if let Some(since) = age(session.last_served_ns.load(Ordering::Relaxed))
+            && since < READ_HOLD
+            && let Some(at) = now.checked_sub(since)
+        {
+            inner.playback.prune(now);
+            let last = inner.playback.recent.entry(session.item).or_insert(at);
+            *last = (*last).max(at);
+        }
         inner.prune_recent(now);
         if inner.recent.len() == KEPT_RECENT {
             inner.recent.pop_front();
@@ -869,6 +940,7 @@ impl Sessions {
             served: AtomicU64::new(0),
             pos: AtomicU64::new(0),
             first_byte_ns: AtomicU64::new(u64::MAX),
+            last_served_ns: AtomicU64::new(0),
             stall_ns: AtomicU64::new(0),
             stalls: AtomicU64::new(0),
             seeks: AtomicU64::new(0),
@@ -1049,6 +1121,7 @@ impl AsyncRead for Handle {
                     session.stalls.fetch_add(1, Ordering::Relaxed);
                 }
                 if n > 0 {
+                    session.last_served_ns.store(now_ns(), Ordering::Relaxed);
                     this.seeked = false;
                 }
                 this.returned = Some(now);
@@ -1577,5 +1650,55 @@ mod tests {
                 .start(ItemId::new(), "/after".into(), 8, origin(Delivery::WebDav))
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn repair_waits_from_the_latest_bytes_across_range_closes() {
+        let sessions = Arc::new(Sessions::default());
+        let item = ItemId::new();
+        let start = sessions.lock().playback.started;
+        let delay = |at| sessions.repair_delay_at(item, false, at);
+        assert_eq!(delay(start), Some(READ_HOLD), "startup grace");
+        assert_eq!(sessions.repair_delay_at(item, true, start), None);
+        let open = |delivery| {
+            let origin = Origin {
+                delivery,
+                client: String::new(),
+                player: None,
+            };
+            let guard = sessions.start(item, "/f".into(), 2, origin).unwrap();
+            Handle::new(Reader::Memory(Cursor::new(vec![1, 2])), Some(guard))
+        };
+        let mut first = open(Delivery::WebDav);
+        assert_eq!(first.read_u8().await.unwrap(), 1);
+        let mut second = open(Delivery::Fuse);
+        second.seek(SeekFrom::Start(1)).await.unwrap();
+        assert_eq!(second.read_u8().await.unwrap(), 2);
+        assert_eq!(second.read(&mut [0]).await.unwrap(), 0);
+        // An open handle protects the file for the whole hold.
+        assert_eq!(delay(Instant::now() + READ_HOLD * 2), Some(READ_HOLD));
+        drop(second);
+        drop(first);
+        // A drained dashboard history changes nothing: the hold comes from the last read.
+        for _ in 0..=KEPT_ENDED {
+            drop(sessions.start(
+                ItemId::new(),
+                "/x".into(),
+                1,
+                Origin {
+                    delivery: Delivery::Fuse,
+                    client: String::new(),
+                    player: None,
+                },
+            ));
+        }
+        assert!(sessions.take_ended().iter().all(|s| s.item != item));
+        let now = Instant::now();
+        let left = delay(now).expect("still held after the close");
+        assert!(left <= READ_HOLD && left > READ_HOLD / 2, "{left:?}");
+        assert!(sessions.repair_delay_at(item, true, now).is_some());
+        assert_eq!(delay(now + READ_HOLD), None);
+        assert_eq!(delay(now + READ_HOLD * 2), None);
+        assert!(sessions.lock().playback.recent.is_empty());
     }
 }

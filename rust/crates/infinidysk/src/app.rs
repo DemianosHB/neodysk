@@ -545,10 +545,7 @@ pub async fn serve(
         let vfs = Arc::clone(&vfs);
         move || vfs.sessions().has_open()
     };
-    let in_use = {
-        let vfs = Arc::clone(&vfs);
-        move |id| vfs.sessions().open().iter().any(|s| s.item == id)
-    };
+    let playback = Arc::clone(vfs.sessions());
     // Health starts before the Arr discovery exists. Until it is set, a Sportarr download
     // answers "pending" instead of being taken for an unowned one.
     let category_owner: Arc<std::sync::OnceLock<Arc<Discovery>>> = Arc::default();
@@ -563,7 +560,7 @@ pub async fn serve(
             }
         })
         .with_gates(importing.clone(), streaming.clone())
-        .with_in_use(in_use)
+        .with_repair_delay(move |id, manual| playback.repair_delay(id, manual))
         .with_benchmark_gate(benchmark.clone());
     let busy = {
         let (importing, streaming) = (importing.clone(), streaming.clone());
