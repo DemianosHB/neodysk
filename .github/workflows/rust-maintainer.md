@@ -4,7 +4,7 @@ name: Rust maintainer
 description: Picks one bounded, evidence-backed maintenance chore in the Rust workspace and opens a small draft pull request with its validation results.
 intent: Keep the Rust line healthy between maintainer sessions by converting one bounded, evidence-backed maintenance chore into a small reviewed draft pull request, without duplicating work that a contributor or the maintainer already has in flight.
 on:
-  schedule: every 3 days
+  schedule: daily
   workflow_dispatch:
   skip-if-match: 'is:pr is:open "gh-aw-workflow-id: rust-maintainer" in:body'
 permissions:
@@ -54,15 +54,17 @@ steps:
         --json number,title,closedAt,mergedAt \
         --jq '[.[] | {number, title, closedAt, mergedAt}]' \
         > /tmp/gh-aw/agent/maintainer_prs.json
-      case $(( GITHUB_RUN_ID % 5 )) in
-        0) family="stale-docs-content" ;;
-        1) family="docs-gap" ;;
-        2) family="weak-test" ;;
-        3) family="bounded-bug" ;;
-        *) family="dead-code" ;;
-      esac
-      printf '{"focus_family":"%s","seed":%s}\n' "$family" "$(( GITHUB_RUN_ID % 5 ))" \
-        > /tmp/gh-aw/agent/focus.json
+      bug_count=$(gh issue list --repo "$REPO" --state open --label bug --limit 50 \
+        --json number --jq 'length' 2>/dev/null || echo 0)
+      families=(stale-docs-content docs-gap weak-test dead-code)
+      if [ "$bug_count" -gt 0 ]; then
+        families=(stale-docs-content docs-gap weak-test bounded-bug dead-code)
+      fi
+      seed=$(( GITHUB_RUN_ID % ${#families[@]} ))
+      family=${families[$seed]}
+      family_json=$(printf '%s\n' "${families[@]}" | jq -R . | jq -s -c .)
+      printf '{"focus_family":"%s","seed":%s,"families":%s}\n' \
+        "$family" "$seed" "$family_json" > /tmp/gh-aw/agent/focus.json
 safe-outputs:
   create-pull-request:
     title-prefix: "[maintainer] "
@@ -126,7 +128,9 @@ Call `noop` with a one-sentence reason when:
 ## Candidate task families
 
 `/tmp/gh-aw/agent/focus.json` names the family to start with, computed deterministically from the run
-id. Begin there, in depth. If that family has no real finding inside your discovery budget, continue
+id, together with the `families` list the seed was drawn from. The `bounded-bug` family only appears in
+that list when at least one open issue carries the `bug` label, so a seeded family is always one that
+can actually produce a finding. Begin with the named family, in depth. If that family has no real finding inside your discovery budget, continue
 with the remaining families in the order listed and stop at the first real finding — one run covers one
 family properly instead of surveying all five shallowly.
 
@@ -135,7 +139,7 @@ family properly instead of surveying all five shallowly.
 | Stale documentation content | A command, setting, path or behaviour documented in `README.md`, `rust/docs/**` or a hand-written page in `site/src/pages/**` no longer exists or no longer matches the code. Link and anchor integrity is **out of scope**: `.github/workflows/rust-docs-links.yml` already checks it on every PR, so do not spend calls on it | Only the pages the finding touches | Next family |
 | Documentation gap for shipped behavior | Code that exists and is tested but no wiki page in `rust/docs/**` describes it, and the gap makes a user-visible feature undiscoverable | One page, one behavior | Next family |
 | Missing or weak test | A public function, parser branch, error path or UI flow with no behavioral test, or an assertion that cannot fail | One test file or one `#[cfg(test)]` module | Next family |
-| Small bounded bug | An open issue labelled `bug` with a reproducible, clearly bounded cause and no open PR | One cause, minimal fix plus its regression test | Next family |
+| Small bounded bug (only seeded when a `bug` issue exists) | An open issue labelled `bug` with a reproducible, clearly bounded cause and no open PR | One cause, minimal fix plus its regression test | Next family |
 | Dead or duplicated code | `dead_code`/unused items, an obvious duplicated helper, a stale comment that contradicts the code | One crate, ≤5 files | Next family |
 
 Do **not** take: dependency or `Cargo.lock` updates, new crates, public API or SAB/WebDAV path
@@ -158,6 +162,8 @@ is a failed turn: three of them cost a whole run once already.
   substitution (`<( ... )`) and long compound pipelines; they failed in earlier runs.
 - Never dump a whole file or a whole directory listing into the conversation. Read at most 120 lines
   per call and narrow with `grep -n` first; every line you read is resent on every later turn.
+- Never issue the same command twice. If a command already ran in this session, its output is in your
+  context: read it there instead of asking again. Both earlier runs repeated their first two calls.
 - Read each instruction file once. Re-reading `AGENTS.md` or `rust/AGENTS.md` because you forgot what it
   said burns budget and resends every line; it happened twice in one run.
 - If a command fails, read its stderr and change the command. Do not retry the identical command.
