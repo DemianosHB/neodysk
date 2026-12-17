@@ -56,6 +56,11 @@ const COLD_RACE_DELAY: Duration = Duration::from_millis(250);
 /// before a duplicate races it, so a stalled successor is already re-fetched when the
 /// reader reaches it instead of stalling it for as long as its own hedge takes.
 const READ_AHEAD_HEDGE_DELAY: Duration = COLD_RACE_DELAY;
+/// How long a read-ahead body may go without a byte before a duplicate may race it, at
+/// least. A live provider sends a body in small, steady reads, so a gap this long is a
+/// lost connection; the race starts only when the provider is shown to be alive (see
+/// [`Stream::provider_alive`]), so a slow provider is not raced.
+const READ_AHEAD_SILENCE: Duration = Duration::from_millis(1500);
 /// Read-ahead races per reader by default: segments ahead of the reader whose provider
 /// has not answered yet are raced by a duplicate request.
 pub const DEFAULT_READ_AHEAD_HEDGES: u32 = 2;
@@ -452,6 +457,9 @@ struct Fetch {
     hedged: bool,
     /// When its racing duplicate started, for how long a win took.
     hedge_at: Option<Instant>,
+    /// The duplicate was started for a body that went silent on a provider that still
+    /// answers other requests, so its win says nothing against that provider.
+    silent: bool,
 }
 
 struct Partial {
@@ -1147,6 +1155,7 @@ impl SegmentReader {
                     hedge: None,
                     hedged: false,
                     hedge_at: None,
+                    silent: false,
                 });
                 self.next += 1;
                 continue;
@@ -1252,6 +1261,7 @@ impl SegmentReader {
                 hedge: None,
                 hedged: false,
                 hedge_at: None,
+                silent: false,
             });
             self.next += 1;
         }
@@ -1362,21 +1372,78 @@ impl SegmentReader {
             if racing >= MAX_READ_AHEAD_HEDGES {
                 return;
             }
-            if !self.pending.get(position).is_some_and(stalled) {
+            let silent = if self.pending.get(position).is_some_and(stalled) {
+                false
+            } else if self.silent_transfer(position) {
+                true
+            } else {
                 continue;
-            }
+            };
             let index = self.head + position;
             let size = u32::try_from(self.seg_size(index)).unwrap_or(u32::MAX);
-            if !self.client.can_hedge_for(
-                self.message_id(index),
-                size,
-                self.stalled_provider(position),
-            ) {
+            // A provider that answers other requests is not asked to be avoided: the
+            // duplicate may take another connection of it. The silent connection holds a
+            // request, so a hedge, which never pipelines, cannot land on it.
+            let avoid = if silent {
+                None
+            } else {
+                self.stalled_provider(position)
+            };
+            if !self
+                .client
+                .can_hedge_for(self.message_id(index), size, avoid)
+            {
                 continue;
             }
-            self.spawn_hedge(position);
+            self.spawn_hedge(position, avoid, silent);
             racing += 1;
         }
+    }
+
+    /// Whether the read-ahead body at `position` started arriving and then went quiet on
+    /// a provider that is still alive: no byte for [`READ_AHEAD_SILENCE`] (or the hedge
+    /// delay, if longer), and no download limit holding it back. A slow body keeps sending
+    /// bytes, so it is never raced.
+    fn silent_transfer(&self, position: usize) -> bool {
+        let Some(fetch) = self.pending.get(position) else {
+            return false;
+        };
+        if fetch.hedge.is_some() || fetch.task.is_finished() {
+            return false;
+        }
+        let Some(view) = fetch.wait.as_ref().map(|wait| wait.view()) else {
+            return false;
+        };
+        view.stage == Stage::Transfer
+            && !view.joined
+            && view.provider.is_some()
+            && view.connection.is_some()
+            && view.quiet >= self.hedge_delay().max(READ_AHEAD_SILENCE)
+            && self.provider_alive(position, &view)
+    }
+
+    /// Whether the provider a silent body is on served one of the next two segments
+    /// through another connection after the silence began: the provider works and this
+    /// connection does not. Without it the provider may just be slow, and a duplicate
+    /// would only compete with the fetch for its bandwidth.
+    fn provider_alive(&self, position: usize, silent: &infinidysk_core::wait::WaitView) -> bool {
+        (position + 1..=position + 2).any(|later| {
+            self.pending.get(later).is_some_and(|fetch| {
+                if !fetch.task.is_finished() {
+                    return false;
+                }
+                let Some(done) = fetch.wait.as_ref().map(|wait| wait.view()) else {
+                    return false;
+                };
+                done.stage == Stage::Done
+                    && !done.joined
+                    && done.provider == silent.provider
+                    && done.connection.is_some()
+                    && done.connection != silent.connection
+                    // It finished after the silence began, not before.
+                    && done.elapsed < silent.quiet
+            })
+        })
     }
 
     /// Serves a read-ahead segment from a hedge that beat its fetch: the fetch is dropped
@@ -1391,7 +1458,9 @@ impl SegmentReader {
         let took = fetch.hedge_at.take().map_or(0, elapsed_ns);
         fetch.hedge = None;
         fetch.hedged = true;
-        if let Some(provider) = stalled {
+        // A body that went silent on a provider that serves other requests is a dead
+        // connection, not a failing provider: its rescue is not counted against it (#738).
+        if let Some(provider) = stalled.filter(|_| !fetch.silent) {
             self.client.note_hedge_rescue(provider);
         }
         fetch.task.abort();
@@ -1420,12 +1489,10 @@ impl SegmentReader {
     }
 
     /// Starts a duplicate request racing the fetch at `position` of the window, asking a
-    /// provider other than the one that fetch stalled on.
-    fn spawn_hedge(&mut self, position: usize) {
+    /// provider other than the one that fetch stalled on, if `avoid` names it. `silent`
+    /// marks a race for a body that went quiet on a working provider.
+    fn spawn_hedge(&mut self, position: usize, avoid: Option<u16>, silent: bool) {
         let index = self.head + position;
-        // The provider the fetch is stuck on answers the same again: the race only helps
-        // when it asks another source.
-        let avoid = self.stalled_provider(position);
         // A hedge is a second connection: with none free under the cap, the fetch it would
         // race keeps running alone.
         let connection = match &self.cap {
@@ -1482,6 +1549,7 @@ impl SegmentReader {
             Some(fetch) => {
                 fetch.hedge = Some(hedge);
                 fetch.hedge_at = Some(Instant::now());
+                fetch.silent = silent;
             }
             None => hedge.abort(),
         }
@@ -1587,6 +1655,7 @@ impl SegmentReader {
             hedge: None,
             hedged: false,
             hedge_at: None,
+            silent: false,
         };
         if raced {
             self.note_lost_hedge(index);
@@ -1704,7 +1773,8 @@ impl SegmentReader {
             && ((now >= due && (later || (held_up && can_hedge))) || (cold_race && can_hedge))
         {
             self.cold = None;
-            self.spawn_hedge(0);
+            let avoid = self.stalled_provider(0);
+            self.spawn_hedge(0, avoid, false);
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
