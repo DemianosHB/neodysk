@@ -319,7 +319,53 @@ pub struct NzbFetchRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NzbFetchError {
     Cancelled,
-    Failed,
+    Failed(NzbMiss),
+}
+
+/// Why an indexer fetch ended without an NZB. Not a verdict on the release: it tells the
+/// person reading the log what to look at (#914).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NzbMiss {
+    /// The indexer answered, but not with an NZB: an error status, an empty or an oversized body.
+    NoNzb,
+    /// The network safety policy refused the address, or the target of a redirect.
+    Refused,
+    /// The fetch did not finish within its time budget.
+    TimedOut,
+    /// The connection failed (DNS, connect, TLS, or while the body was read).
+    Transport,
+    /// More redirects than allowed, or a redirect without a usable location.
+    Redirect,
+}
+
+impl NzbMiss {
+    /// The machine-readable reason in log lines.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NoNzb => "indexer_answered_without_an_nzb",
+            Self::Refused => "fetch_refused_by_network_policy",
+            Self::TimedOut => "fetch_timed_out",
+            Self::Transport => "connection_failed",
+            Self::Redirect => "bad_or_too_many_redirects",
+        }
+    }
+
+    /// The plain-language cause, for the human-readable part of the log message.
+    #[must_use]
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::NoNzb => {
+                "the indexer answered without an NZB: an error status, an empty or an oversized body"
+            }
+            Self::Refused => {
+                "the network safety policy refused the address or a redirect target; see network.fetch_allow_private"
+            }
+            Self::TimedOut => "the fetch did not finish in time",
+            Self::Transport => "the connection to the indexer failed",
+            Self::Redirect => "the indexer redirected too many times or to an invalid location",
+        }
+    }
 }
 
 /// Settings slice the warden module reads.
@@ -511,6 +557,24 @@ pub struct SabWarning {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_nzb_miss_has_its_own_reason_and_a_plain_cause() {
+        let all = [
+            NzbMiss::NoNzb,
+            NzbMiss::Refused,
+            NzbMiss::TimedOut,
+            NzbMiss::Transport,
+            NzbMiss::Redirect,
+        ];
+        let reasons: std::collections::HashSet<_> = all.iter().map(|m| m.reason()).collect();
+        assert_eq!(reasons.len(), all.len(), "one reason per cause");
+        assert!(
+            NzbMiss::Refused
+                .hint()
+                .contains("network.fetch_allow_private")
+        );
+    }
 
     /// A view carrying keys, as the binary builds one.
     fn view() -> SabView {

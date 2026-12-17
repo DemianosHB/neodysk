@@ -1319,7 +1319,7 @@ async fn nzb_proxy(
 
     match result {
         Err(NzbFetchError::Cancelled) => StatusCode::OK.into_response(),
-        Err(NzbFetchError::Failed) => (
+        Err(NzbFetchError::Failed(_)) => (
             StatusCode::BAD_GATEWAY,
             "Failed to fetch NZB from source indexer.",
         )

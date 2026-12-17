@@ -472,7 +472,7 @@ impl ForkContext for AppForkContext {
             .await
             .map_err(|e| match e {
                 FetchError::Cancelled => NzbFetchError::Cancelled,
-                FetchError::Failed => NzbFetchError::Failed,
+                FetchError::Failed(miss) => NzbFetchError::Failed(miss),
             })
         })
     }

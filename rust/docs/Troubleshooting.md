@@ -97,6 +97,19 @@ NZB links an indexer returns in search results follow the same network safety ru
 - **The allowlist is on and the download host differs from the API host.** Some indexers serve NZBs from a separate host. Add that host to **Allowed NZB hosts** (`network.fetch_allow_hosts`).
 - **The link points to a link-local or cloud-metadata address.** This is always refused; the indexer is broken or malicious.
 
+### "The NZB could not be fetched from the indexer" in the log
+
+Play, the watchtower and preflight log this warning when an indexer link did not give an NZB. The release is not marked as dead, and the next click tries it again. The line carries a `reason` and a plain-language `cause`; they tell you where to look:
+
+| `reason` | What happened | What to check |
+| --- | --- | --- |
+| `indexer_answered_without_an_nzb` | The indexer (or the proxy in front of it, such as Prowlarr) answered, but with an error status, an empty body or one that is too large. The host was reachable. | The indexer's own status, its API limits and its error log. |
+| `fetch_refused_by_network_policy` | The network safety policy refused the address, or the target of a redirect. The indexer's own host is always allowed, even on a private address. | The steps in [nzb fetch refused](#play-or-preflight-fails-with-nzb-fetch-refused-in-the-log), the section before this one. |
+| `fetch_timed_out` | The fetch did not finish in time. | `elapsed_ms` next to `budget_seconds` in the same line; raise the setting the line names when they are close. |
+| `connection_failed` | DNS, connect, TLS or the transfer failed. | The indexer URL, the proxy and the network between the server and the indexer. |
+| `bad_or_too_many_redirects` | The link redirected too many times or to an unusable location. | The indexer's download link settings. |
+| `indexer_download_limit_reached` | The indexer's download limit for the day is used up. | The limit in the indexer's settings. |
+
 ### Files reported missing or damaged
 
 The scheduled health checks fix them over time (**Repair via Arr** before PAR2). To check the whole library at once — after a 1.x import, a provider change or a long offline period — use **Scan library** on the Health page; it shows progress and can be stopped. A file that hit the replacement limit (3 automatic replacements of the same episode, movie, album or book per Arr in 14 days) is kept and moves to Needs action on the Health page (the list shows the count, pages through all files and updates live) — **Repair via Arr** there allows one more attempt past the limit.

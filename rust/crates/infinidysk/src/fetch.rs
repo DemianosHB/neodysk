@@ -57,7 +57,7 @@ pub(crate) async fn get_indexer_nzb(
     req: &IndexerNzb<'_>,
     ct: &tokio_util::sync::CancellationToken,
 ) -> Result<Option<Vec<u8>>, crate::nzb_fetch::FetchError> {
-    use crate::nzb_fetch::{FetchError, MAX_RESPONSE_BYTES};
+    use crate::nzb_fetch::MAX_RESPONSE_BYTES;
     let result = infinidysk_http::get_policed(
         &infinidysk_http::PolicedGet {
             url: req.url,
@@ -80,8 +80,21 @@ pub(crate) async fn get_indexer_nzb(
             }
             Ok(None)
         }
-        Err(infinidysk_http::Error::Cancelled) => Err(FetchError::Cancelled),
-        Err(_) => Err(FetchError::Failed),
+        Err(e) => Err(failure_of(&e)),
+    }
+}
+
+/// What the log names for a failed indexer fetch (#914). A refusal by the network policy,
+/// a timeout and a broken connection lead to different actions, so they stay apart.
+fn failure_of(error: &infinidysk_http::Error) -> crate::nzb_fetch::FetchError {
+    use crate::nzb_fetch::FetchError;
+    use infinidysk_forkapi::NzbMiss;
+    match error {
+        infinidysk_http::Error::Cancelled => FetchError::Cancelled,
+        infinidysk_http::Error::Refused(_) => FetchError::Failed(NzbMiss::Refused),
+        infinidysk_http::Error::Timeout => FetchError::Failed(NzbMiss::TimedOut),
+        infinidysk_http::Error::Redirect => FetchError::Failed(NzbMiss::Redirect),
+        _ => FetchError::Failed(NzbMiss::Transport),
     }
 }
 
@@ -313,6 +326,33 @@ mod tests {
 
     use super::*;
     use tokio::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn a_failed_indexer_fetch_names_what_went_wrong() {
+        use crate::nzb_fetch::FetchError;
+        use infinidysk_forkapi::NzbMiss;
+        let miss = |e: infinidysk_http::Error| match failure_of(&e) {
+            FetchError::Failed(miss) => Some(miss),
+            FetchError::Cancelled => None,
+        };
+        assert_eq!(
+            miss(infinidysk_http::Error::Timeout),
+            Some(NzbMiss::TimedOut)
+        );
+        assert_eq!(
+            miss(infinidysk_http::Error::Refused("private".to_owned())),
+            Some(NzbMiss::Refused)
+        );
+        assert_eq!(
+            miss(infinidysk_http::Error::Redirect),
+            Some(NzbMiss::Redirect)
+        );
+        assert_eq!(
+            miss(infinidysk_http::Error::Transport),
+            Some(NzbMiss::Transport)
+        );
+        assert_eq!(miss(infinidysk_http::Error::Cancelled), None);
+    }
 
     #[test]
     fn names_come_from_the_header_or_an_nzb_path() {
