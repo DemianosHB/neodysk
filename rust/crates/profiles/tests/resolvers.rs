@@ -683,12 +683,10 @@ async fn an_oversized_dataset_is_rejected() {
 
 #[tokio::test]
 async fn an_unreachable_host_fails_open() {
-    let closed = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        drop(listener);
-        format!("http://{addr}")
-    };
+    // A fixed port below the ephemeral range: every `stub()` binds `127.0.0.1:0`, so it
+    // can never take this one, and the kernel refuses the connection at once. Binding and
+    // dropping a listener instead would race the other tests for the freed port.
+    let closed = "http://127.0.0.1:1".to_owned();
     let cfg = ResolverConfig {
         tvmaze_base: closed.clone(),
         wikidata_base: closed.clone(),
