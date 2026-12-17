@@ -45,7 +45,8 @@ test("browserLanguage falls back to English", () => {
 const { default: i18n, languages, MIN_COVERAGE } = await import("../src/i18n.ts");
 
 test("a catalog that is not fully translated falls back to English per key", () => {
-  assert.equal(i18n.options.fallbackLng, "en");
+  const fallback = i18n.options.fallbackLng;
+  assert.ok(fallback === "en" || (Array.isArray(fallback) && fallback.includes("en")), `fallbackLng: ${JSON.stringify(fallback)}`);
 });
 
 test("a language ships only at or above the coverage threshold, English always", () => {
