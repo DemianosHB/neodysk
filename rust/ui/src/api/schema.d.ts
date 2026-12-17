@@ -3164,6 +3164,16 @@ export interface components {
              */
             local_networks: string[];
             /**
+             * @description The alert for a sign-in from a new address or browser (#830).
+             * @default {
+             *       "admins_only": true,
+             *       "enabled": true,
+             *       "known_ip_only": false,
+             *       "min_interval_seconds": 300
+             *     }
+             */
+            login_alert: components["schemas"]["LoginAlert"];
+            /**
              * @description Who must sign in to the web UI and admin API.
              * @default required
              */
@@ -3831,7 +3841,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;
@@ -4921,6 +4931,36 @@ export interface components {
         Login: {
             password: string;
             username: string;
+        };
+        /**
+         * @description Tells the admin when an account signs in from an address or browser it has not used
+         *     before. The alert is a `login.new_device` notification event; failed sign-ins never
+         *     raise it (the address block list covers those).
+         */
+        LoginAlert: {
+            /**
+             * @description Watch the admin account only; off also watches the other accounts.
+             * @default true
+             */
+            admins_only: boolean;
+            /**
+             * @description Turns the alert off; devices are then not remembered either.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * @description Alert only for an address the account has not used before, not for a new browser
+             *     on a known address.
+             * @default false
+             */
+            known_ip_only: boolean;
+            /**
+             * Format: int32
+             * @description At most one alert per account in this many seconds (0..=86400; `0` is no limit), so
+             *     a scanner with a valid password cannot flood the channels.
+             * @default 300
+             */
+            min_interval_seconds: number;
         };
         /** @description Maintenance jobs and the daily window they run in (`infinidysk-lab:docs/maintenance-policy.md`). */
         Maintenance: {
@@ -6482,7 +6522,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a2805b-9788-7468-a3a5-499b5e2eec09
+             * @default 01a28087-8727-76a7-8e11-0390cf416a2f
              */
             id: string;
             /**
@@ -7619,6 +7659,12 @@ export interface components {
              *       },
              *       "local_login": true,
              *       "local_networks": [],
+             *       "login_alert": {
+             *         "admins_only": true,
+             *         "enabled": true,
+             *         "known_ip_only": false,
+             *         "min_interval_seconds": 300
+             *       },
              *       "mode": "required",
              *       "oidc": {
              *         "admin_role": "",

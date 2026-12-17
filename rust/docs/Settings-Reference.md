@@ -81,6 +81,10 @@ A list of Trakt, MDBList or Plex watchlists to watch ([Watchlists](Watchlists)).
 | `auth.ip_block.threshold` | `20` | `INFINIDYSK__AUTH__IP_BLOCK__THRESHOLD` | Failed sign-ins (web login, second-factor code, passkey, WebDAV Basic auth) from one address within `window_minutes` that block it. 1 to 10000. |  |
 | `auth.ip_block.window_minutes` | `60` | `INFINIDYSK__AUTH__IP_BLOCK__WINDOW_MINUTES` | The window failures are counted in. 1 to 10080. |  |
 | `auth.ip_block.duration_minutes` | `1440` | `INFINIDYSK__AUTH__IP_BLOCK__DURATION_MINUTES` | How long a block lasts. `0` blocks until an admin lifts it. |  |
+| `auth.login_alert.enabled` | On | `INFINIDYSK__AUTH__LOGIN_ALERT__ENABLED` | Send the `login.new_device` [notification](Notifications) when an account signs in from an address or browser it has not used before ([Sign-in alerts](Accounts-and-Access#sign-in-alerts)). Off also stops remembering devices. |  |
+| `auth.login_alert.known_ip_only` | Off | `INFINIDYSK__AUTH__LOGIN_ALERT__KNOWN_IP_ONLY` | Alert only for a new address, not for a new browser on a known address. |  |
+| `auth.login_alert.admins_only` | On | `INFINIDYSK__AUTH__LOGIN_ALERT__ADMINS_ONLY` | Watch the admin account only. Off also watches the other accounts. |  |
+| `auth.login_alert.min_interval_seconds` | `300` | `INFINIDYSK__AUTH__LOGIN_ALERT__MIN_INTERVAL_SECONDS` | At most one alert per account in this many seconds. 0 to 86400; `0` sends every alert. |  |
 | `auth.oidc` | Object (see UI) | `INFINIDYSK__AUTH__OIDC` | Single sign-on through one OIDC provider. `role_claim` names the ID-token claim; its value `admin_role` signs in as admin and the optional `user_role` as a user (search, queue and fix content, no settings); anything else is read-only. | [Configuration](Configuration) |
 
 ## `webdav`

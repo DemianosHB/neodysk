@@ -647,6 +647,8 @@ pub async fn callback(
     match checked {
         Ok((user, role, proven)) => {
             tracing::info!(role = ?role, "signed in with SSO");
+            auth.signed_in(&headers, &extensions, &user, role, "single sign-on")
+                .await;
             let session = crate::sso_session(secure, &home, &settings.auth, &user, role, &proven);
             found(&home, [clear, session])
         }

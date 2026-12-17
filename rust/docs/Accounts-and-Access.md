@@ -61,6 +61,18 @@ Things to know:
 - Lost every device? An admin resets the account (see above), which removes the passkeys and the authenticator app.
 - SSO sign-in, API keys and the local-network bypass are not affected.
 
+## Sign-in alerts
+
+neodysk can tell you when an account signs in from somewhere new. On a public instance this is the earliest sign of a stolen password.
+
+- Every successful sign-in (password, password plus authenticator code, passkey or SSO) is remembered as a device: the client address and a hash of the browser's `User-Agent` (the text itself is never stored). An IPv6 client counts per /64 network, so a changing privacy address does not look new.
+- A sign-in from an address the account has not used before, or from a known address with a new browser, sends the `login.new_device` [notification event](Notifications#events-you-can-subscribe-to) to every webhook that is subscribed to it (a webhook with an empty event list receives it too). The text names the account, the address, how it signed in and the browser; it never holds a password, a code or a session.
+- Repeat sign-ins from the same device stay silent. An account remembers its 10 most recently used devices; a device that falls out of that list alerts again. Deleting an account forgets its devices. The first sign-in after an upgrade alerts once, because nothing is known yet; the admin created in the setup wizard is remembered without an alert.
+- Failed sign-ins never raise this alert; the [address block list](Security-and-Responsible-Use) covers those. API keys, the local-network bypass and the SABnzbd API are not interactive sign-ins and are not watched.
+- At most one alert per account every 5 minutes, so someone with a valid password cannot flood your channels by trying many addresses. Their devices are still remembered.
+
+Set it up under **Settings → System → Access → Sign-in alerts** (`auth.login_alert.*`, see the [settings reference](Settings-Reference#auth)): turn it off, alert only for a new address, also watch the non-admin accounts, or change the pause between alerts. It is on by default for the admin account. A per-account choice is not available; a non-admin account is either watched together with the others or not at all.
+
 ## API keys (for apps, not people)
 
 - The **admin API key** and the **SABnzbd API key** (used by Sonarr/Radarr as the download-client key) are shown under Settings → Automation. Treat them like passwords — anyone with the SAB key can queue downloads. See [Connect Arr apps](Connect-Arr-Apps).

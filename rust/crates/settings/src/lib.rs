@@ -55,6 +55,9 @@ pub enum EventKind {
     /// An admin lifted an address block.
     #[serde(rename = "ip.unblocked")]
     IpUnblocked,
+    /// An account signed in from an address or browser it had not used before (#830).
+    #[serde(rename = "login.new_device")]
+    LoginNewDevice,
 }
 
 impl EventKind {
@@ -66,7 +69,7 @@ impl EventKind {
         !matches!(self, Self::QueueImportCompleted)
     }
 
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -84,6 +87,7 @@ impl EventKind {
         Self::BackupRemoteFailed,
         Self::IpBlocked,
         Self::IpUnblocked,
+        Self::LoginNewDevice,
     ];
 
     #[must_use]
@@ -106,6 +110,7 @@ impl EventKind {
             Self::BackupRemoteFailed => "backup.remote.failed",
             Self::IpBlocked => "ip.blocked",
             Self::IpUnblocked => "ip.unblocked",
+            Self::LoginNewDevice => "login.new_device",
         }
     }
 
@@ -130,6 +135,7 @@ impl EventKind {
             | Self::WriteRejected
             | Self::IpBlocked
             | Self::IpUnblocked
+            | Self::LoginNewDevice
             | Self::RecommendationWarning => "WARNING",
         }
     }
@@ -155,6 +161,7 @@ impl EventKind {
             Self::BackupRemoteFailed => "Off-site backup copy failed",
             Self::IpBlocked => "Address blocked after failed sign-ins",
             Self::IpUnblocked => "Address unblocked",
+            Self::LoginNewDevice => "Sign-in from a new device",
         }
     }
 }

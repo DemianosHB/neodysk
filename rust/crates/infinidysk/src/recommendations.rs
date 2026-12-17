@@ -551,6 +551,20 @@ fn security(settings: &Settings, probes: &Probes, out: &mut Vec<Recommendation>)
                 ),
         );
     }
+    if !settings.auth.login_alert.enabled && settings.auth.mode != AuthMode::Disabled {
+        // Without the alert, a stolen password is only noticed when its owner looks (#830).
+        out.push(
+            Recommendation::new("security.login_alert.off", Severity::Info, Area::Security)
+                .section("access")
+                .apply(
+                    Action::Enable,
+                    Map::from_iter([(
+                        "auth".to_owned(),
+                        json!({ "login_alert": { "enabled": true } }),
+                    )]),
+                ),
+        );
+    }
     if settings.nntp_listener.enabled && settings.nntp_listener.allow_plaintext {
         // The token crosses the network in clear text on a plain connection.
         out.push(
@@ -1463,6 +1477,34 @@ mod tests {
                 "auth".to_owned(),
                 json!({ "ip_block": { "enabled": true } })
             )])
+        );
+    }
+
+    #[test]
+    fn the_new_device_alert_off_is_a_tip_that_turns_it_back_on() {
+        let mut s = complete();
+        assert!(
+            !analyze(&s, &Probes::default())
+                .iter()
+                .any(|r| r.id == "security.login_alert.off")
+        );
+        s.auth.login_alert.enabled = false;
+        let recs = analyze(&s, &Probes::default());
+        let rec = find(&recs, "security.login_alert.off");
+        assert_eq!(rec.severity, Severity::Info);
+        assert_eq!(
+            rec.changes,
+            Map::from_iter([(
+                "auth".to_owned(),
+                json!({ "login_alert": { "enabled": true } })
+            )])
+        );
+        s.auth.mode = AuthMode::Disabled;
+        assert!(
+            !analyze(&s, &Probes::default())
+                .iter()
+                .any(|r| r.id == "security.login_alert.off"),
+            "there is no sign-in to watch"
         );
     }
 

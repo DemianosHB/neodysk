@@ -66,6 +66,8 @@ pub(crate) const TABLES: &[(&str, Key)] = &[
     ("passkeys", Key::One("id")),
     // #828 (migration 0044): addresses blocked after repeated failed sign-ins.
     ("ip_blocks", Key::One("address")),
+    // #830 (migration 0045): devices an account has signed in from.
+    ("login_devices", Key::One("id")),
     ("watchlist_sources", Key::One("source_id")),
     ("watchlist_items", Key::Two("source_id", "item_key")),
     // #580 (migration 0039): releases an indexer feed has listed.

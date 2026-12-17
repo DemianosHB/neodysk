@@ -1427,3 +1427,297 @@ async fn an_ended_block_is_ignored_after_a_restart() {
     assert_eq!(code, StatusCode::NO_CONTENT);
     assert_eq!(db.ip_blocks(2_000).await.unwrap(), []);
 }
+
+/// What `login_as` reports back.
+type Alerts = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// The alerts raised so far, copied out so no lock is held across a request.
+fn sent(alerts: &Alerts) -> Vec<String> {
+    alerts.lock().unwrap().clone()
+}
+
+/// An Auth on `db` whose new-device alerts land in the returned list; `extra` are more
+/// `INFINIDYSK__…` settings.
+async fn alerting_app(db: &Db, extra: &[(&str, &str)]) -> (Router, Alerts) {
+    let env = [
+        ("INFINIDYSK__AUTH__SESSION_KEY", "signing"),
+        ("INFINIDYSK__AUTH__API_KEY", "adminkey"),
+        // No pause between alerts, so a test sees each one; one test turns the pause back on.
+        ("INFINIDYSK__AUTH__LOGIN_ALERT__MIN_INTERVAL_SECONDS", "0"),
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let config = Arc::new(RwLock::new(
+        ConfigStore::load(db.clone(), env).await.unwrap(),
+    ));
+    let auth = Arc::new(Auth::load(db.clone(), config).await.unwrap());
+    let alerts = Alerts::default();
+    auth.set_login_events({
+        let alerts = Arc::clone(&alerts);
+        Arc::new(move |message| alerts.lock().unwrap().push(message))
+    });
+    (router(auth), alerts)
+}
+
+/// A POST from `peer` with `agent` as its `User-Agent`.
+async fn post_as(app: &Router, uri: &str, peer: &str, agent: &str, body: &Value) -> Reply {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::USER_AGENT, agent)
+                .extension(ConnectInfo(SocketAddr::new(peer.parse().unwrap(), 1)))
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let code = res.status();
+    let set_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .map(|v| v.to_str().unwrap().to_owned());
+    let cookie = set_cookie
+        .as_deref()
+        .map(|v| v.split(';').next().unwrap().to_owned());
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    Reply {
+        code,
+        cookie,
+        set_cookie,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    }
+}
+
+async fn login_as(app: &Router, user: &str, password: &str, peer: &str, agent: &str) -> StatusCode {
+    let body = json!({ "username": user, "password": password });
+    post_as(app, "/api/v1/auth/login", peer, agent, &body)
+        .await
+        .code
+}
+
+async fn alert_db() -> Db {
+    let path = std::env::temp_dir().join(format!("infinidysk-auth-{}.sqlite", ItemId::new()));
+    Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap()
+}
+
+const SETUP: &str = r#"{"username":"admin","password":"password1"}"#;
+const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0";
+
+#[tokio::test]
+async fn a_new_address_alerts_once_and_the_same_device_stays_silent() {
+    let (app, alerts) = alerting_app(&alert_db().await, &[]).await;
+    send(&app, "POST", "/api/v1/auth/setup", None, SETUP).await;
+    assert!(alerts.lock().unwrap().is_empty(), "setup is not an alert");
+
+    assert_eq!(
+        login_as(&app, "admin", "password1", "203.0.113.5", FIREFOX).await,
+        StatusCode::NO_CONTENT
+    );
+    {
+        let seen = sent(&alerts);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].starts_with(
+            "admin signed in from a new address (password): 203.0.113.5, Mozilla/5.0"
+        ));
+    }
+    // The same device again, and again, says nothing.
+    for _ in 0..2 {
+        login_as(&app, "admin", "password1", "203.0.113.5", FIREFOX).await;
+    }
+    assert_eq!(alerts.lock().unwrap().len(), 1);
+
+    // Another address alerts again, and so does a new browser on a known address.
+    login_as(&app, "admin", "password1", "198.51.100.9", FIREFOX).await;
+    login_as(&app, "admin", "password1", "203.0.113.5", "curl/8.5.0").await;
+    let seen = sent(&alerts);
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(seen[1].contains("new address") && seen[1].contains("198.51.100.9"));
+    assert!(seen[2].contains("new browser") && seen[2].contains("curl/8.5.0"));
+}
+
+#[tokio::test]
+async fn devices_are_remembered_across_a_restart() {
+    let db = alert_db().await;
+    let (app, alerts) = alerting_app(&db, &[]).await;
+    send(&app, "POST", "/api/v1/auth/setup", None, SETUP).await;
+    login_as(&app, "admin", "password1", "203.0.113.5", FIREFOX).await;
+    assert_eq!(alerts.lock().unwrap().len(), 1);
+
+    let (again, alerts) = alerting_app(&db, &[]).await;
+    login_as(&again, "admin", "password1", "203.0.113.5", FIREFOX).await;
+    assert!(alerts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_sign_ins_never_alert() {
+    let (app, alerts) = alerting_app(&alert_db().await, &[]).await;
+    send(&app, "POST", "/api/v1/auth/setup", None, SETUP).await;
+    for user in ["admin", "nobody"] {
+        assert_eq!(
+            login_as(&app, user, "wrong-password", "203.0.113.5", FIREFOX).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert!(alerts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_alert_can_be_switched_off_or_narrowed_to_new_addresses() {
+    let db = alert_db().await;
+    let (off, alerts) =
+        alerting_app(&db, &[("INFINIDYSK__AUTH__LOGIN_ALERT__ENABLED", "false")]).await;
+    send(&off, "POST", "/api/v1/auth/setup", None, SETUP).await;
+    login_as(&off, "admin", "password1", "203.0.113.5", FIREFOX).await;
+    assert!(alerts.lock().unwrap().is_empty());
+    assert_eq!(
+        db.login_devices("admin").await.unwrap(),
+        [],
+        "nothing is remembered while it is off"
+    );
+
+    let (narrow, alerts) = alerting_app(
+        &db,
+        &[("INFINIDYSK__AUTH__LOGIN_ALERT__KNOWN_IP_ONLY", "true")],
+    )
+    .await;
+    login_as(&narrow, "admin", "password1", "203.0.113.5", FIREFOX).await;
+    login_as(&narrow, "admin", "password1", "203.0.113.5", "curl/8.5.0").await;
+    assert_eq!(
+        alerts.lock().unwrap().len(),
+        1,
+        "a new browser stays silent"
+    );
+    login_as(&narrow, "admin", "password1", "198.51.100.9", "curl/8.5.0").await;
+    assert_eq!(alerts.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn alerts_are_paused_per_account() {
+    let (app, alerts) = alerting_app(
+        &alert_db().await,
+        &[("INFINIDYSK__AUTH__LOGIN_ALERT__MIN_INTERVAL_SECONDS", "300")],
+    )
+    .await;
+    send(&app, "POST", "/api/v1/auth/setup", None, SETUP).await;
+    // A scanner with the password signs in from many addresses: one alert, not ten.
+    for n in 1..=10 {
+        login_as(
+            &app,
+            "admin",
+            "password1",
+            &format!("203.0.113.{n}"),
+            FIREFOX,
+        )
+        .await;
+    }
+    assert_eq!(alerts.lock().unwrap().len(), 1);
+    // Its devices are all remembered, so none of them alerts later either.
+    login_as(&app, "admin", "password1", "203.0.113.4", FIREFOX).await;
+    assert_eq!(alerts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn other_accounts_are_watched_only_when_asked() {
+    for (admins_only, expected) in [("true", 0), ("false", 1)] {
+        let (app, alerts) = alerting_app(
+            &alert_db().await,
+            &[("INFINIDYSK__AUTH__LOGIN_ALERT__ADMINS_ONLY", admins_only)],
+        )
+        .await;
+        let admin = send(&app, "POST", "/api/v1/auth/setup", None, SETUP).await;
+        let create = r#"{"username":"reader","password":"password2"}"#;
+        let admin = admin.cookie.unwrap();
+        let r = send(
+            &app,
+            "POST",
+            "/api/v1/auth/users",
+            Some(("cookie", &admin)),
+            create,
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::NO_CONTENT);
+        login_as(&app, "reader", "password2", "203.0.113.5", FIREFOX).await;
+        let seen = sent(&alerts);
+        assert_eq!(seen.len(), expected, "admins_only={admins_only}: {seen:?}");
+        assert!(seen.iter().all(|m| m.starts_with("reader signed in")));
+    }
+}
+
+#[tokio::test]
+async fn the_second_step_of_two_factor_alerts_not_the_password_step() {
+    let (app, alerts) = alerting_app(&alert_db().await, &[]).await;
+    let (_, secret, _, _) = enrol(&app).await;
+    assert!(alerts.lock().unwrap().is_empty());
+
+    let body = json!({ "username": "admin", "password": "password1" });
+    let r = post_as(&app, "/api/v1/auth/login", "203.0.113.5", FIREFOX, &body).await;
+    assert_eq!(r.body["second_factor"], "totp");
+    assert!(alerts.lock().unwrap().is_empty(), "no session yet");
+
+    let pending = r.body["pending"].as_str().unwrap();
+    let code = json!({ "pending": pending, "code": code_for(&secret, 1) });
+    let r = post_as(
+        &app,
+        "/api/v1/auth/login/totp",
+        "203.0.113.5",
+        FIREFOX,
+        &code,
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let seen = sent(&alerts);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].contains("(password and code)"), "{}", seen[0]);
+}
+
+#[tokio::test]
+async fn an_alert_carries_no_secret_and_a_tidy_user_agent() {
+    let (app, alerts) = alerting_app(&alert_db().await, &[]).await;
+    send(&app, "POST", "/api/v1/auth/setup", None, SETUP).await;
+    // A tab is the one control character a header value may carry.
+    let agent = format!("evil\tagent {}", "x".repeat(400));
+    let body = json!({ "username": "admin", "password": "password1" });
+    let r = post_as(&app, "/api/v1/auth/login", "203.0.113.5", &agent, &body).await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    let session = r.cookie.unwrap();
+    let seen = sent(&alerts);
+    let message = &seen[0];
+    assert!(!message.contains("password1"), "{message}");
+    assert!(!message.contains("adminkey"), "{message}");
+    assert!(!message.contains("signing"), "{message}");
+    let token = session.split_once('=').unwrap().1;
+    assert!(!message.contains(token), "{message}");
+    assert!(!message.chars().any(char::is_control), "{message:?}");
+    assert!(message.ends_with("…."), "{message}");
+    assert!(message.chars().count() < 260, "{}", message.chars().count());
+    assert!(!message.contains(&agent[..150]), "the agent is cut short");
+}
+
+#[tokio::test]
+async fn a_deleted_account_forgets_its_devices() {
+    let db = alert_db().await;
+    let (app, _) = alerting_app(
+        &db,
+        &[("INFINIDYSK__AUTH__LOGIN_ALERT__ADMINS_ONLY", "false")],
+    )
+    .await;
+    let admin = send(&app, "POST", "/api/v1/auth/setup", None, SETUP)
+        .await
+        .cookie
+        .unwrap();
+    let cookie = Some(("cookie", admin.as_str()));
+    let create = r#"{"username":"reader","password":"password2"}"#;
+    send(&app, "POST", "/api/v1/auth/users", cookie, create).await;
+    login_as(&app, "reader", "password2", "203.0.113.5", FIREFOX).await;
+    assert_eq!(db.login_devices("reader").await.unwrap().len(), 1);
+    let r = send(&app, "DELETE", "/api/v1/auth/users/reader", cookie, "").await;
+    assert_eq!(r.code, StatusCode::NO_CONTENT);
+    assert_eq!(db.login_devices("reader").await.unwrap(), []);
+}
