@@ -4099,27 +4099,41 @@ fn merged_layers(stored: &Map<String, Value>, env: &[Override]) -> Result<Settin
 pub const DECYPHARR_MIXED_MOUNT: &str = "upgrade.decypharr_mixed_mount";
 
 /// A mount directory may be created at startup. Resolve its longest existing prefix,
-/// failing closed on dangling symlinks and inaccessible directories.
-pub async fn resolved_mount(path: &Path) -> Result<PathBuf, Error> {
-    let unresolved = || {
-        invalid(
-            "mount.dir",
-            "Could not resolve the mixed library mount paths".to_owned(),
-        )
-    };
+/// failing closed on dangling symlinks and inaccessible directories. Blocking.
+pub fn resolve_mount_blocking(path: &Path) -> std::io::Result<PathBuf> {
     for ancestor in path.ancestors() {
-        match tokio::fs::symlink_metadata(ancestor).await {
+        match std::fs::symlink_metadata(ancestor) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(unresolved()),
+            Err(e) => return Err(e),
             Ok(_) => {
-                let base = tokio::fs::canonicalize(ancestor)
-                    .await
-                    .map_err(|_| unresolved())?;
-                return Ok(base.join(path.strip_prefix(ancestor).map_err(|_| unresolved())?));
+                let base = std::fs::canonicalize(ancestor)?;
+                let suffix = path.strip_prefix(ancestor).map_err(std::io::Error::other)?;
+                return Ok(base.join(suffix));
             }
         }
     }
-    Err(unresolved())
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+/// Whether one path contains the other by spelling.
+pub fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// A mount directory may be created at startup. Resolve its longest existing prefix,
+/// failing closed on dangling symlinks and inaccessible directories.
+pub async fn resolved_mount(path: &Path) -> Result<PathBuf, Error> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || resolve_mount_blocking(&path))
+        .await
+        .map_err(std::io::Error::other)
+        .flatten()
+        .map_err(|_| {
+            invalid(
+                "mount.dir",
+                "Could not resolve the mixed library mount paths".to_owned(),
+            )
+        })
 }
 
 /// Whether two mount paths contain one another, by spelling or after resolving aliases.

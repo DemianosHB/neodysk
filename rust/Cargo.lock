@@ -2332,6 +2332,7 @@ dependencies = [
  "crc",
  "flate2",
  "futures-util",
+ "hmac 0.13.0",
  "infinidysk-archive",
  "infinidysk-core",
  "infinidysk-db",
