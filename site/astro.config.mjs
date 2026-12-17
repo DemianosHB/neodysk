@@ -11,11 +11,24 @@ const sidebar = existsSync(sidebarFile)
 export default defineConfig({
   site: "https://neodysk.stream",
   trailingSlash: "always",
+  // Marketing pages ship in en (default, unprefixed), de and fr. The docs under
+  // /docs/ stay English: Starlight falls back to the default locale's content there.
+  i18n: {
+    defaultLocale: "en",
+    locales: ["en", "de", "fr"],
+    routing: { prefixDefaultLocale: false },
+  },
   integrations: [
     starlight({
       title: "neodysk",
       description:
         "neodysk streams your Usenet media library to Plex, Jellyfin and Emby without downloading it first.",
+      defaultLocale: "en",
+      locales: {
+        en: { label: "English" },
+        de: { label: "Deutsch" },
+        fr: { label: "Français" },
+      },
       logo: { src: "./src/assets/mark.svg", alt: "neodysk" },
       favicon: "/favicon.svg",
       social: [

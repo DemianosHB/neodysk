@@ -13,7 +13,7 @@ A public website at `neodysk.stream` that convinces people who already run Usene
 
 ## Non-goals
 
-- No German version for now (English only).
+- Marketing pages ship in English (default, unprefixed), German and French under `src/pages/<locale>/`; the docs under `/docs/` stay English and Starlight falls back to them per locale. No further languages for now.
 - No newcomer Usenet tutorial (what is Usenet, which provider to buy).
 - No blog, no analytics, no cookies, no third-party fonts or scripts.
 

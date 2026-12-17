@@ -1,0 +1,42 @@
+---
+import Marketing from "../../layouts/Marketing.astro";
+---
+<Marketing
+  title="So funktioniert neodysk: Usenet-Dateien streamen ohne Download"
+  description="Wie neodysk Usenet in ein virtuelles Medienverzeichnis verwandelt: Arr-Apps fragen an, neodysk veröffentlicht, dein Medienserver liest, und beim Play streamen die Daten."
+  path="/de/how-it-works/"
+>
+  <section>
+    <div class="wrap prose">
+      <h1>So funktioniert <span class="grad">neodysk</span></h1>
+      <p class="lead">Eine Anfrage, ein Verzeichnis und ein Stream. Keine Datei wird jemals zuerst auf deine Platte heruntergeladen.</p>
+
+      <h2 style="margin-top:2.5rem">Der Leseweg in vier Schritten</h2>
+      <ol class="steps">
+        <li><strong>Eine Arr-App fragt etwas an.</strong> Sonarr oder Radarr übergibt die Anfrage an neodysk, denn neodysk beantwortet die SABnzbd-API auf Port 3000. Für den Arr ist es ein gewöhnlicher Downloadclient.</li>
+        <li><strong>neodysk veröffentlicht die Datei.</strong> Er lässt die Datei in einem virtuellen Verzeichnis erscheinen, als Symlink in einen Mount oder als kleine STRM-Datei, und sagt dem Arr, wo er sie findet. Gespeichert wird nur wenig Buchhaltung.</li>
+        <li><strong>Dein Medienserver liest das Verzeichnis.</strong> Plex, Jellyfin, Emby und Kodi lesen es wie jedes andere Verzeichnis, über den FUSE-Mount oder WebDAV.</li>
+        <li><strong>Play holt, was gebraucht wird.</strong> neodysk zieht nur die Teile der Datei, die der Player jetzt braucht, von deinen Usenet-Anbieterkonten, dekodiert sie und liest voraus. Die Wiedergabe startet, ohne auf einen vollständigen Download zu warten.</li>
+      </ol>
+
+      <h2 style="margin-top:2.5rem">Was es am Laufen hält</h2>
+      <p><strong>Mehrere Anbieter.</strong> Anbieter werden in Prioritätsstufen versucht. Die nächste Stufe wird erst versucht, nachdem eine Stufe einen Artikel verfehlt hat.</p>
+      <p><strong>Reparatur.</strong> Integritätsprüfungen finden beschädigte Dateien mit der Zeit, und PAR2-Reparatur kann sie beheben. Read-ahead-Reparatur arbeitet, während eine Datei streamt.</p>
+      <p><strong>Ein Container.</strong> Web-UI, Downloadclient-API, Mount und WebDAV leben alle in einem Rust-Binary.</p>
+
+      <figure class="shot">
+        <img src="/screenshots/settings-providers.png" alt="Einstellungen, Anbieter: drei Usenet-Anbieter in zwei Prioritätsstufen, alle verbunden" width="1440" height="900" loading="lazy" />
+        <figcaption>Anbieter in Prioritätsstufen, mit erfundenen Servern.</figcaption>
+      </figure>
+
+      <h2 style="margin-top:2.5rem">Was du brauchst</h2>
+      <p>neodysk ist frei und MIT-lizenziert. Es arbeitet mit deinen eigenen bezahlten Konten: mindestens ein Usenet-Anbieter, optional ein Indexer für die eingebaute Suche. Hardware und Kosten stehen in <a href="/de/docs/prerequisites/">Voraussetzungen</a> und <a href="/de/docs/system-requirements/">Systemanforderungen</a>.</p>
+
+      <div class="actions">
+        <a class="btn primary" href="/de/docs/quick-start/">Schnellstart</a>
+        <a class="btn" href="/de/docs/architecture/">Architektur im Detail</a>
+        <a class="btn" href="/de/compare/">Mit anderen Setups vergleichen</a>
+      </div>
+    </div>
+  </section>
+</Marketing>

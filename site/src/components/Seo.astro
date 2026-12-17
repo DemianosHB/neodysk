@@ -1,17 +1,27 @@
 ---
+import { getRelativeLocaleUrl } from "astro:i18n";
+
 interface Props {
   title: string;
   description: string;
   path: string;
+  // Locale-independent path ("/how-it-works/"), used for the hreflang alternates.
+  slug?: string;
   jsonLd?: object;
 }
 const { title, description, path, jsonLd } = Astro.props;
+const slug = Astro.props.slug ?? path;
 const url = `https://neodysk.stream${path}`;
 const image = "https://neodysk.stream/og.png";
+const locales: string[] = Astro.locales ?? ["en"];
 ---
 <title>{title}</title>
 <meta name="description" content={description} />
 <link rel="canonical" href={url} />
+{locales.map((locale) => (
+  <link rel="alternate" hreflang={locale} href={`https://neodysk.stream${getRelativeLocaleUrl(locale, slug)}`} />
+))}
+<link rel="alternate" hreflang="x-default" href={`https://neodysk.stream${getRelativeLocaleUrl("en", slug)}`} />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="neodysk" />
 <meta property="og:title" content={title} />

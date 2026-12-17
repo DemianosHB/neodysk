@@ -1,0 +1,179 @@
+---
+import Marketing from "../../layouts/Marketing.astro";
+
+const install = `mkdir -p neodysk && cd neodysk
+curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deploy/docker-compose.yml
+# set PUID, PGID and TZ in the file first
+docker compose up -d`;
+
+const jsonLd = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "neodysk",
+  description:
+    "Un système de fichiers virtuel basé sur Usenet. Sonarr et Radarr l'ajoutent comme client de téléchargement SABnzbd et votre serveur multimédia streame depuis, sans téléchargement.",
+  operatingSystem: "Linux",
+  applicationCategory: "MultimediaApplication",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  license: "https://opensource.org/license/mit",
+  url: "https://neodysk.stream/fr/",
+  codeRepository: "https://github.com/DemianosHB/neodysk",
+};
+---
+<Marketing
+  title="neodysk : streamez votre médiathèque Usenet, sans téléchargement"
+  description="neodysk est un système de fichiers virtuel Usenet auto-hébergé. Sonarr, Radarr, Plex, Jellyfin et Emby stream directement depuis, rien n'atterrit sur le disque."
+  path="/fr/"
+  jsonLd={jsonLd}
+>
+  <section class="hero">
+    <div class="wrap">
+      <h1>Votre médiathèque,<br /><span class="grad">streamée depuis Usenet.</span></h1>
+      <p class="lead">
+        Pour Sonarr et Radarr, neodysk ressemble à un client de téléchargement SABnzbd ; pour
+        Plex, Jellyfin et Emby, à un dossier normal. Les fichiers apparaissent aussitôt et
+        stream depuis vos fournisseurs quand vous appuyez sur lecture. Rien n'est d'abord
+        téléchargé sur le disque.
+      </p>
+      <div class="install">
+        <pre id="install"><code>{install}</code></pre>
+        <button type="button" id="copy" aria-label="Copier les commandes d'installation">Copier</button>
+      </div>
+      <p class="note">Un conteneur, port 3000. Ouvrez-le, créez le compte admin et suivez l'assistant de configuration. Sur Unraid, TrueNAS SCALE ou Synology, installez-le depuis votre plateforme : <a href="/fr/docs/nas-platforms/">plateformes NAS</a>.</p>
+      <div class="actions">
+        <a class="btn primary" href="/fr/docs/quick-start/">Démarrage rapide</a>
+        <a class="btn" href="https://github.com/DemianosHB/neodysk">GitHub</a>
+        <a class="btn" href="/fr/switching/">Migrer depuis une autre configuration</a>
+      </div>
+      <aside class="responsible" aria-label="Utilisation responsable">
+        <p>
+          <strong>neodysk n'est pas destiné au streaming de contenus illégaux.</strong>{" "}
+          C'est un outil généraliste auto-hébergé qui fonctionne avec vos propres comptes
+          Usenet et n'héberge aucun contenu. Vous êtes responsable de ce à quoi vous accédez :
+          utilisez-le uniquement avec des contenus que vous avez le droit légal de télécharger
+          et de streamer dans votre juridiction.{" "}
+          <a href="/fr/docs/security-and-responsible-use/">Lire les notes sur l'utilisation responsable</a>{" "}
+          et la <a href="https://github.com/DemianosHB/neodysk#legal-and-responsible-use">mention légale</a>.
+        </p>
+      </aside>
+
+      <figure class="shot">
+        <img src="/screenshots/overview.png" alt="La page d'aperçu de neodysk : deux fichiers en cours de lecture et une journée de lecture, d'imports et de contrôles d'intégrité" width="1440" height="900" loading="lazy" />
+        <figcaption>La page d'aperçu, avec des données fictives.</figcaption>
+      </figure>
+
+      <div class="flowwrap"><svg class="flow" viewBox="0 0 960 220" role="img" aria-label="Sonarr et Radarr demandent un fichier. neodysk le fait apparaître dans un dossier. Plex, Jellyfin ou Emby lisent le dossier. Les données stream depuis le fournisseur Usenet à la demande.">
+        <defs>
+          <linearGradient id="fg" x1="0" x2="1"><stop offset="0" stop-color="#0194f7" /><stop offset="1" stop-color="#23a336" /></linearGradient>
+          <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#139c8f" /></marker>
+        </defs>
+        <g font-family="Geist Variable, system-ui, sans-serif" font-size="17" fill="#f2f6fb" text-anchor="middle">
+          <rect x="10" y="30" width="230" height="70" rx="12" fill="#0c1730" stroke="#1b2638" />
+          <text x="125" y="62" font-weight="600">Sonarr / Radarr</text>
+          <text x="125" y="84" fill="#8d9ab0" font-size="14">ajoute un client SABnzbd</text>
+
+          <rect x="365" y="20" width="230" height="90" rx="14" fill="#0c1730" stroke="url(#fg)" stroke-width="2" />
+          <text x="480" y="60" font-weight="700" font-size="20">neodysk</text>
+          <text x="480" y="84" fill="#8d9ab0" font-size="14">dossier virtuel, pas de téléchargement</text>
+
+          <rect x="720" y="30" width="230" height="70" rx="12" fill="#0c1730" stroke="#1b2638" />
+          <text x="835" y="62" font-weight="600">Plex / Jellyfin / Emby</text>
+          <text x="835" y="84" fill="#8d9ab0" font-size="14">lit le dossier</text>
+
+          <rect x="365" y="160" width="230" height="50" rx="12" fill="#0c1730" stroke="#1b2638" />
+          <text x="480" y="191" font-weight="600">Votre fournisseur Usenet</text>
+        </g>
+        <g stroke="#139c8f" stroke-width="2" fill="none" marker-end="url(#ar)">
+          <path d="M240 65 H360" />
+          <path d="M600 65 H715" />
+          <path d="M480 160 V115" stroke-dasharray="5 5" />
+        </g>
+        <g font-family="Geist Variable, system-ui, sans-serif" font-size="13" fill="#8d9ab0">
+          <text x="300" y="55" text-anchor="middle">demande</text>
+          <text x="658" y="55" text-anchor="middle">lecture</text>
+          <text x="492" y="140">stream à la demande</text>
+        </g>
+      </svg></div>
+    </div>
+  </section>
+
+  <section class="alt" id="why">
+    <div class="wrap">
+      <h2>Pourquoi neodysk</h2>
+      <div class="grid">
+        <div class="card"><h3>Pas de téléchargement</h3><p>La médiathèque streame directement depuis vos fournisseurs Usenet, les médias n'occupent donc aucun espace disque.</p></div>
+        <div class="card"><h3>Un conteneur</h3><p>Un seul binaire Rust avec un montage FUSE et WebDAV intégrés. Pas de sidecar rclone.</p></div>
+        <div class="card"><h3>Client SABnzbd plug-in</h3><p>Sonarr, Radarr, Lidarr et les autres applications Arr l'ajoutent comme client de téléchargement SABnzbd. Aucun plugin nécessaire.</p></div>
+        <div class="card"><h3>Les fichiers restent lisibles</h3><p>Les contrôles d'intégrité et la réparation PAR2 trouvent et réparent les fichiers endommagés avec le temps.</p></div>
+        <div class="card"><h3>La lecture d'abord</h3><p>Le débit et le préchargement ont priorité sur la mémoire, pour qu'un stream démarre et continue.</p></div>
+        <div class="card"><h3>Streamer sans applications Arr</h3><p>Ajoutez l'addon à un lecteur basé sur Stremio, recherchez, appuyez sur lecture. Ni Sonarr, Radarr ni serveur multimédia requis. <a href="/fr/docs/streaming-only/">Lire le guide</a>.</p></div>
+        <div class="card"><h3>Des problèmes réparables</h3><p>Un échec affiche une raison claire et une étape suivante, et une trace de lecture montre où la lecture a calé.</p></div>
+      </div>
+      <p style="margin-top:1.5rem"><a href="/fr/how-it-works/">Voir comment ça marche →</a></p>
+    </div>
+  </section>
+
+  <section id="switching">
+    <div class="wrap">
+      <h2>Vous utilisez déjà autre chose ?</h2>
+      <p class="lead">Vos applications Arr et votre serveur multimédia restent. Vous changez le client de téléchargement et la source de lecture du serveur multimédia.</p>
+      <div class="grid">
+        <div class="card"><h3>SABnzbd avec téléchargements</h3><p>Ajoutez neodysk comme second client SABnzbd dans chaque Arr et cessez de remplir vos disques.</p><a class="more" href="/fr/switching/#sabnzbd">Migrer depuis les téléchargements →</a></div>
+        <div class="card"><h3>Un montage rclone</h3><p>neodysk a le montage intégré. Ne gardez rclone que si vous le souhaitez.</p><a class="more" href="/fr/switching/#rclone">Migrer depuis rclone →</a></div>
+        <div class="card"><h3>altmount ou nzbdav</h3><p>Un importateur lit une installation altmount arrêtée, et les anciens liens continuent de fonctionner.</p><a class="more" href="/fr/switching/#altmount">Migrer depuis altmount ou nzbdav →</a></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt" id="compare">
+    <div class="wrap">
+      <h2>Comment il se compare</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th></th><th>neodysk</th><th>Téléchargements SABnzbd</th><th>Montage avec rclone</th></tr></thead>
+          <tbody>
+            <tr><td>Espace disque pour les médias</td><td class="yes">Aucun</td><td class="no">Toute la médiathèque</td><td class="yes">Aucun</td></tr>
+            <tr><td>Lecture avant la fin du fichier</td><td class="yes">Oui</td><td class="no">Non</td><td class="yes">Oui</td></tr>
+            <tr><td>Conteneur supplémentaire pour le montage</td><td class="yes">Non</td><td class="yes">Inutile</td><td class="no">rclone</td></tr>
+            <tr><td>Recherche d'indexeurs intégrée</td><td class="yes">Oui</td><td class="no">Non</td><td class="no">Non</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="margin-top:1.5rem"><a href="/fr/compare/">Comparaison complète →</a></p>
+    </div>
+  </section>
+
+  <section id="fork">
+    <div class="wrap">
+      <div class="prose">
+      <h2>Un fork, avec nos remerciements</h2>
+      <p>
+        neodysk est un fork d'<a href="https://github.com/infinidysk/infinidysk">infinidysk</a>.
+        Le cœur du streaming, l'API compatible SABnzbd et la base Rust 2.x viennent de
+        l'équipe infinidysk. Merci de l'avoir construit et publié en open source.
+        Ce fork ajoute par-dessus la recherche d'indexeurs, les profils de recherche, un addon
+        compatible Stremio, une liste de souhaits, la lecture directe, l'épinglage sur disque,
+        les sous-titres et plus encore. Voir <a href="/fr/neodysk-vs-infinidysk/">neodysk vs infinidysk</a>
+        pour les différences, et le <a href="https://www.infinidysk.com/">site d'infinidysk</a>{" "}
+        pour le projet original.
+      </p>
+      </div>
+    </div>
+  </section>
+
+  <script is:inline>
+    (function () {
+      var b = document.getElementById("copy");
+      var p = document.getElementById("install");
+      var copy = "Copier", copied = "Copié";
+      if (b && b.textContent) copy = b.textContent.trim();
+      if (!b || !p || !navigator.clipboard) { if (b) b.hidden = true; return; }
+      b.addEventListener("click", function () {
+        navigator.clipboard.writeText(p.textContent.trim()).then(function () {
+          b.textContent = copied;
+          setTimeout(function () { b.textContent = copy; }, 1800);
+        });
+      });
+    })();
+  </script>
+</Marketing>
