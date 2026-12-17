@@ -16,7 +16,7 @@ imports:
   - shared/goose.md
 engine:
   id: goose
-  model: openai/zai-glm-5-3-flash
+  model: openai/mistral-large-4-0
   env:
     OPENAI_BASE_URL: "https://api.mistral.ai/v1"
 models:
@@ -131,6 +131,32 @@ anything that needs a maintainer decision recorded in a tracked issue.
 
 Bounds for the whole change: at most 20 files, at most 512 KB of patch, one concern only. A
 dependency, a refactor and a bugfix never share a pull request.
+
+## How to call tools
+
+The shell tool takes one argument, `command`, and it must never be empty. A call with no `command`
+is a failed turn: three of them cost a whole run once already.
+
+- Every path is relative to the repository root: `rust/AGENTS.md`, not `/home/runner/work/...`.
+  Never build an absolute path from memory, never put a shell redirection or any other character
+  into a path, and never split a path across lines.
+- Prefer one short command per call (`sed -n '1,120p' file`, `grep -rn pattern path`). Avoid process
+  substitution (`<( ... )`) and long compound pipelines; they failed in earlier runs.
+- If a command fails, read its stderr and change the command. Do not retry the identical command.
+
+## Budget, and how every run must end
+
+Discovery is bounded: at most **10 tool calls** before you decide. If those calls have not produced
+a finding that clears the quality bar, stop investigating.
+
+**Every run must end with exactly one terminal safe-output call**, and this is not optional:
+
+- `create_pull_request` when you have a validated, bounded change, or
+- `noop` with one sentence naming what you checked and why nothing qualified.
+
+Never end a run by simply stopping after a tool result. Finishing mid-investigation without a
+terminal call fails the workflow, and the run is wasted. If you are unsure or out of budget, call
+`noop` — that is a correct, successful outcome.
 
 ## Work
 
