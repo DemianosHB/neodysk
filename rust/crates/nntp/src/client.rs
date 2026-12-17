@@ -17,6 +17,7 @@ use crate::connection::validate_message_id;
 use crate::downloads::Downloads;
 use crate::missing::Missing;
 use crate::pool::{Command, Failure, Load, Pool, Tag, join_all};
+use crate::stall::StallGuard;
 use crate::stats::{self, ProviderStats, Rescue, Stats, Workload, WorkloadStats};
 use crate::{ArticleFuture, Error, Progress};
 
@@ -115,6 +116,8 @@ struct Known {
 struct Entry {
     provider: Provider,
     breaker: Arc<Breaker>,
+    /// Playback-only soft demotion within the priority level; never excludes the provider.
+    stall: Arc<StallGuard>,
     id: u16,
     stats: Arc<Stats>,
 }
@@ -123,14 +126,19 @@ impl Entry {
     /// Request order: lower first. A provider whose recent outcomes of `workload` are
     /// all misses goes behind its healthy peers on the same priority level, so a
     /// workload stops paying a round trip to a provider that never serves it.
-    fn preference(&self, workload: Workload) -> (u32, bool, bool, bool, usize) {
+    fn preference(&self, workload: Workload) -> (u32, bool, bool, bool, bool, usize) {
         // A due probe goes first on its level, or a peer serving every request
         // keeps it from ever being sent. So does the probe after a refused login.
-        let due = self.breaker.probe_due() || self.provider.pool.probe_due();
+        let stream = workload == Workload::Stream;
+        let stall_due = stream && self.stall.probe_due();
+        let due = self.breaker.probe_due() || self.provider.pool.probe_due() || stall_due;
         (
             self.provider.priority,
             self.breaker.is_open() && !due,
             !due,
+            // A provider that keeps stalling playback goes behind its healthy peers on the
+            // same level, but stays ahead of lower levels as the 430 fallback.
+            stream && self.stall.is_demoted() && !stall_due,
             self.stats.all_missing(workload),
             self.provider.pool.busy_permille(),
         )
@@ -329,6 +337,7 @@ impl Client {
                         id: u16::try_from(index).unwrap_or(u16::MAX),
                         provider,
                         breaker: Arc::new(Breaker::new()),
+                        stall: Arc::new(StallGuard::new()),
                     }
                 })
                 .collect::<Arc<[Entry]>>()
@@ -749,6 +758,7 @@ impl Client {
         let result = entry.provider.pool.retry().await;
         if result.is_ok() {
             entry.breaker.reset();
+            entry.stall.reset();
         }
         Some(result)
     }
@@ -1102,7 +1112,7 @@ impl Client {
                     let mut began = Vec::new();
                     for entry in &order[next..] {
                         if let Some((attempt, tag)) =
-                            self.begin_attempt(entry, message_id, &base, force, &mut walk)
+                            self.begin_attempt(entry, command, message_id, &base, force, &mut walk)
                         {
                             began.push((*entry, attempt, tag));
                         }
@@ -1244,7 +1254,9 @@ impl Client {
         force: bool,
         walk: &mut Walk<'a>,
     ) -> Walked {
-        let Some((attempt, tag)) = self.begin_attempt(entry, message_id, base, force, walk) else {
+        let Some((attempt, tag)) =
+            self.begin_attempt(entry, command, message_id, base, force, walk)
+        else {
             return Walked::Next;
         };
         let result = Self::run_attempt(entry, command, message_id, &tag).await;
@@ -1257,6 +1269,7 @@ impl Client {
     fn begin_attempt<'a>(
         &self,
         entry: &'a Entry,
+        command: Command,
         message_id: &Arc<str>,
         base: &Tag,
         force: bool,
@@ -1284,11 +1297,18 @@ impl Client {
             walk.flags.skip_transient();
             return None;
         };
+        // Only a playback BODY counts towards (or recovers from) a stall demotion. A
+        // demoted provider is still asked here: the sort put it behind its peers, so the
+        // walk reaches it only once they missed or failed.
+        let stall = (command == Command::Body && base.workload == Workload::Stream)
+            .then(|| entry.stall.attempt(true))
+            .flatten();
         walk.attempted = true;
         let tag = Tag {
             provider: entry.id,
             stats: Some(Arc::clone(&entry.stats)),
             attempt: Some(attempt.clone()),
+            stall,
             sink: Some(Arc::clone(&self.sink)),
             ..base.clone()
         };
