@@ -623,6 +623,16 @@ impl Client {
     /// as [`provider_hedge`](Self::provider_hedge) leaves it out of the walk.
     #[must_use]
     pub fn can_hedge(&self, size: u32, avoid: Option<u16>) -> bool {
+        self.can_hedge_for(None, size, avoid)
+    }
+
+    /// Like [`can_hedge`](Self::can_hedge), for the article `message_id` when it is known:
+    /// a provider (or backbone) already known to lack that article is left out, since the
+    /// hedge would skip it too. The provider chosen is the one the hedge would ask first:
+    /// within a priority level one with an idle or new connection comes before one that
+    /// would make the race wait, then another backbone before the same one.
+    #[must_use]
+    pub fn can_hedge_for(&self, message_id: Option<&str>, size: u32, avoid: Option<u16>) -> bool {
         let providers = self.snapshot();
         let avoided = avoid.and_then(|id| providers.iter().find(|e| e.id == id));
         providers
@@ -631,15 +641,28 @@ impl Client {
                 !entry.provider.pool.exhausted()
                     && !entry.provider.pool.blocked()
                     && (!entry.breaker.is_open() || entry.breaker.probe_due())
+                    && message_id.is_none_or(|id| !self.known_missing(entry, id))
             })
             .min_by_key(|entry| {
                 (
                     entry.provider.priority,
+                    !entry.provider.pool.hedge_ready(),
                     diversion(entry, avoided),
                     entry.preference(Workload::Stream),
                 )
             })
             .is_some_and(|entry| entry.provider.pool.can_hedge(size))
+    }
+
+    /// Whether the miss cache says `entry`, or its backbone, lacks `message_id`. Counts no
+    /// hit: it predicts what a request would do and does not answer one.
+    fn known_missing(&self, entry: &Entry, message_id: &str) -> bool {
+        let group = entry
+            .provider
+            .backbone
+            .as_deref()
+            .unwrap_or(&entry.provider.key);
+        self.missing.peek(group, message_id)
     }
 
     /// Connection limit of the first priority level.
@@ -1034,9 +1057,13 @@ impl Client {
             .avoid
             .and_then(|id| providers.iter().find(|e| e.id == id));
         let mut order: Vec<_> = providers.iter().collect();
+        // A hedge duplicates a fetch that is stuck: it asks first the provider that can
+        // start at once, not one that would make it wait for a free connection.
+        let hedge = base.fresh;
         order.sort_by_cached_key(|entry| {
             (
                 entry.provider.priority,
+                hedge && !entry.provider.pool.hedge_ready(),
                 diversion(entry, avoided),
                 entry.preference(workload),
             )

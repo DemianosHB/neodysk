@@ -887,6 +887,15 @@ impl SegmentReader {
         self.layout.start(index)
     }
 
+    /// Segment `index`'s message id, when the layout has one for it.
+    fn message_id(&self, index: usize) -> Option<&str> {
+        self.layout
+            .segments
+            .get(index)
+            .map(|segment| segment.message_id.as_str())
+            .filter(|id| !id.is_empty())
+    }
+
     /// Segment `index`'s size: the posted one once a quorum measured it or the run.
     fn seg_size(&self, index: usize) -> u64 {
         let claimed = self
@@ -1358,7 +1367,11 @@ impl SegmentReader {
             }
             let index = self.head + position;
             let size = u32::try_from(self.seg_size(index)).unwrap_or(u32::MAX);
-            if !self.client.can_hedge(size, self.stalled_provider(position)) {
+            if !self.client.can_hedge_for(
+                self.message_id(index),
+                size,
+                self.stalled_provider(position),
+            ) {
                 continue;
             }
             self.spawn_hedge(position);
@@ -1663,9 +1676,11 @@ impl SegmentReader {
             }
         }
         let size = u32::try_from(self.seg_size(self.head)).unwrap_or(u32::MAX);
-        let can_hedge = self
-            .client
-            .can_hedge(size, view.and_then(|view| view.provider));
+        let can_hedge = self.client.can_hedge_for(
+            self.message_id(self.head),
+            size,
+            view.and_then(|view| view.provider),
+        );
         let hedge_delay = self.hedge_delay();
         let due = started + hedge_delay;
         // No reply yet, or a body that stopped arriving: either way the provider, not the

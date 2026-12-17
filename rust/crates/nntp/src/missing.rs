@@ -50,19 +50,25 @@ fn key(group: &str, message_id: &str) -> u128 {
 
 impl Missing {
     pub(crate) fn contains(&self, group: &str, message_id: &str) -> bool {
-        let now = Instant::now();
-        let key = key(group, message_id);
-        let shard = &self.shards[(key as usize) & (SHARDS - 1)];
-        let hit = shard
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .expires
-            .get(&key)
-            .is_some_and(|&at| at > now);
+        let hit = self.peek(group, message_id);
         if hit {
             self.hits.fetch_add(1, Ordering::Relaxed);
         }
         hit
+    }
+
+    /// Like [`contains`](Self::contains), without counting a hit: for a check that only
+    /// predicts what a request would do, such as whether a hedge has a provider to ask.
+    pub(crate) fn peek(&self, group: &str, message_id: &str) -> bool {
+        let now = Instant::now();
+        let key = key(group, message_id);
+        let shard = &self.shards[(key as usize) & (SHARDS - 1)];
+        shard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .expires
+            .get(&key)
+            .is_some_and(|&at| at > now)
     }
 
     pub(crate) fn insert(&self, group: &str, message_id: &str) {
