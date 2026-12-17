@@ -135,6 +135,88 @@ impl<T> Lease<T> {
     }
 }
 
+// --- Archive inspections in flight ---
+
+/// What a finished archive inspection found: the stream and its member name, or `None`
+/// when the release has nothing direct play can stream.
+pub(crate) type Found = Option<Arc<(Arc<FileMeta>, String)>>;
+
+type Watch = tokio::sync::watch::Receiver<Option<Found>>;
+
+/// The archive inspections running right now, by inspection key. An inspection reads
+/// gigabytes, and a player that times out starts the click again, so it runs as a task of
+/// its own: the request that started it may end (the client hung up, its budget ran out)
+/// and the work still lands in [`Inspections`], and a repeat click joins the running one
+/// instead of starting it over (#911).
+#[derive(Default)]
+pub(crate) struct Flights {
+    running: Mutex<HashMap<String, Watch>>,
+}
+
+/// The place a click has in an inspection: the one that must run it, or a joiner of the
+/// run under way.
+pub(crate) enum Join {
+    Run(Flight),
+    Wait(Watch),
+}
+
+/// The right to run one inspection. Ending it, by [`Flight::finish`] or by drop (a task
+/// that panicked or was cancelled), frees the key and wakes every joiner, so a key can
+/// never stay held by a run that is gone.
+pub(crate) struct Flight {
+    key: String,
+    owner: Arc<Flights>,
+    tx: Option<tokio::sync::watch::Sender<Option<Found>>>,
+    rx: Watch,
+}
+
+impl Flights {
+    pub(crate) fn join(self: &Arc<Self>, key: &str) -> Join {
+        let mut running = locked(&self.running);
+        if let Some(rx) = running.get(key) {
+            return Join::Wait(rx.clone());
+        }
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        running.insert(key.to_owned(), rx.clone());
+        drop(running);
+        Join::Run(Flight {
+            key: key.to_owned(),
+            owner: Arc::clone(self),
+            tx: Some(tx),
+            rx,
+        })
+    }
+}
+
+impl Flight {
+    /// A receiver for the result, for the click that started the run.
+    pub(crate) fn watch(&self) -> Watch {
+        self.rx.clone()
+    }
+
+    /// Ends the run with what it found.
+    pub(crate) fn finish(mut self, found: Found) {
+        self.end(found);
+    }
+
+    fn end(&mut self, found: Found) {
+        // The result goes out before the key is freed: a click that joins in between gets
+        // the finished run, never a second run of the same reads.
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(found));
+        }
+        locked(&self.owner.running).remove(&self.key);
+    }
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        if self.tx.is_some() {
+            self.end(None);
+        }
+    }
+}
+
 /// A leader that goes away without publishing (its request was cancelled when the client
 /// hung up, or it returned early) must not leave its key held: every later click of the
 /// content group would follow a leader that never answers and wait out the whole play
@@ -146,6 +228,15 @@ impl<T> Drop for Lease<T> {
             self.release(None);
         }
     }
+}
+
+/// Waits for the result of a running inspection; `None` when it found nothing or its run
+/// is gone.
+pub(crate) async fn await_found(mut rx: Watch) -> Found {
+    rx.wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|done| done.clone().flatten())
 }
 
 // --- NZB store ---
@@ -434,6 +525,57 @@ mod tests {
     use super::*;
     use infinidysk_core::{NzbFile, Segments};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn a_second_click_joins_the_inspection_under_way() {
+        let flights: Arc<Flights> = Arc::default();
+        let Join::Run(flight) = flights.join("release|false") else {
+            panic!("the first click runs the inspection");
+        };
+        let Join::Wait(rx) = flights.join("release|false") else {
+            panic!("the second click joins it");
+        };
+        let waiting = tokio::spawn(await_found(rx));
+        tokio::task::yield_now().await;
+        flight.finish(None);
+        assert!(waiting.await.expect("join").is_none());
+        // The key is free again once the run ended.
+        assert!(matches!(flights.join("release|false"), Join::Run(_)));
+    }
+
+    #[tokio::test]
+    async fn the_run_goes_on_when_the_click_that_started_it_stops_waiting() {
+        let flights: Arc<Flights> = Arc::default();
+        let Join::Run(flight) = flights.join("k") else {
+            panic!("runs");
+        };
+        let click = tokio::spawn(await_found(flight.watch()));
+        click.abort();
+        let _ = click.await;
+        // The click is gone, the run still holds its key and a later click joins it.
+        assert!(matches!(flights.join("k"), Join::Wait(_)));
+        flight.finish(None);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_ends_without_a_result_frees_its_key_and_wakes_joiners() {
+        let flights: Arc<Flights> = Arc::default();
+        let Join::Run(flight) = flights.join("k") else {
+            panic!("runs");
+        };
+        let Join::Wait(rx) = flights.join("k") else {
+            panic!("joins");
+        };
+        let waiting = tokio::spawn(await_found(rx));
+        tokio::task::yield_now().await;
+        drop(flight);
+        let found = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("a joiner must not wait for a run that is gone")
+            .expect("join");
+        assert!(found.is_none());
+        assert!(matches!(flights.join("k"), Join::Run(_)));
+    }
 
     #[tokio::test]
     async fn a_leader_dropped_without_publishing_releases_its_key() {

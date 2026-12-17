@@ -82,7 +82,9 @@ use infinidysk_stream::Report;
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 
 use crate::failover::DirectLink;
-use crate::play_cache::{Coalescer, Inspections, NzbStore, Pins, StoredNzb};
+use crate::play_cache::{
+    Coalescer, Flights, Found, Inspections, Join, NzbStore, Pins, StoredNzb, await_found,
+};
 use crate::search::{self, Search};
 use crate::timeline;
 use crate::watchtower::Watchtower;
@@ -238,6 +240,12 @@ pub struct Play {
     /// subtitles and the seeks of the same playback (#657).
     nzbs: NzbStore,
     inspections: Inspections,
+    /// The archive inspections running now, so a retried click joins one instead of
+    /// starting it over and an aborted click does not lose it (#911).
+    flights: Arc<Flights>,
+    /// How many archive inspections read at once; the others wait for a place, so retries
+    /// of many cold releases cannot take every provider connection from playback.
+    inspection_slots: Arc<tokio::sync::Semaphore>,
     /// What each play token streams, so a seek or reconnect serves the same release
     /// without resolving the click again (#656).
     pins: Pins<Resolved>,
@@ -254,6 +262,9 @@ pub struct Play {
     /// watchdog row can name the person without every recording call carrying the request.
     click_labels: Mutex<HashMap<String, String>>,
 }
+
+/// The most archive inspections that read at once.
+const INSPECTIONS_AT_ONCE: usize = 3;
 
 /// The most click labels kept; the oldest are not tracked, so a full map starts over.
 const CLICK_LABELS_MAX: usize = 4096;
@@ -281,6 +292,8 @@ pub fn build(
         coalescer: Arc::default(),
         nzbs: NzbStore::default(),
         inspections: Inspections::default(),
+        flights: Arc::default(),
+        inspection_slots: Arc::new(tokio::sync::Semaphore::new(INSPECTIONS_AT_ONCE)),
         pins: Pins::new(PIN_IDLE_TTL),
         failover: OnceLock::new(),
         measuring: Mutex::new(HashMap::new()),
@@ -4042,7 +4055,7 @@ fn archive_password<'a>(nzb_file_name: &'a str, doc: &'a nzb::Nzb) -> Option<&'a
 async fn pick_stream_meta(
     state: &Arc<Play>,
     pv: &PreVerifyResult,
-    doc: &nzb::Nzb,
+    doc: &Arc<nzb::Nzb>,
     entry: &Entry,
     settings: &PlayView,
     deadline: Instant,
@@ -4095,36 +4108,108 @@ async fn pick_stream_meta(
     } else {
         entry.r#type.clone()
     };
+    let declared_bytes = nzb_declared_bytes(doc);
+    let remaining_budget = || deadline.saturating_duration_since(Instant::now());
+    // The inspection reads gigabytes. It runs as a task of its own, so a player that gives
+    // up first does not throw the work away: the result still lands in the inspection
+    // cache and the click it retries with finds it (#911). A repeat click while it runs
+    // joins it instead of starting the reads over.
+    let rx = match state.flights.join(&inspection_key) {
+        Join::Wait(rx) => {
+            debug!(
+                url = %redact::credentials(&pv.candidate.nzb_url),
+                "play direct stream: joining the archive inspection already running for this release"
+            );
+            rx
+        }
+        Join::Run(flight) => {
+            let rx = flight.watch();
+            let job = Inspection {
+                state: Arc::clone(state),
+                url: pv.candidate.nzb_url.clone(),
+                title: pv.candidate.title.clone(),
+                category,
+                doc: Arc::clone(doc),
+                stream_compressed: settings.stream_compressed,
+                key: inspection_key,
+                ttl: Duration::from_secs(u64::from(settings.play.geometry_cache_ttl_seconds())),
+                cap: archive_inspect_cap(settings, declared_bytes),
+                declared_bytes,
+            };
+            tokio::spawn(async move {
+                let found = run_inspection(job).await;
+                flight.finish(found);
+            });
+            rx
+        }
+    };
+    // Bounded by the remaining play budget, so the queue fallback still fits after an
+    // inspection that is not done in time.
+    let waited = tokio::select! {
+        () = total_ct.cancelled() => None,
+        res = tokio::time::timeout(remaining_budget(), await_found(rx)) => res.ok(),
+    };
+    let Some(found) = waited else {
+        info!(
+            url = %redact::credentials(&pv.candidate.nzb_url),
+            remaining_budget_s = remaining_budget().as_secs(),
+            declared_bytes,
+            "play direct stream: archive inspection is still running at the end of the play budget; falling back to queue path, the inspection goes on for the next click"
+        );
+        return None;
+    };
+    let found = found?;
+    Some((Arc::clone(&found.0), found.1.clone()))
+}
+
+/// What the inspection task needs, owned: it outlives the request that started it.
+struct Inspection {
+    state: Arc<Play>,
+    url: String,
+    title: String,
+    category: String,
+    doc: Arc<nzb::Nzb>,
+    stream_compressed: bool,
+    key: String,
+    ttl: Duration,
+    cap: Duration,
+    declared_bytes: u64,
+}
+
+/// Inspects the archive set of a release and keeps the stream it found in the inspection
+/// cache. Bounded by `cap` only, not by the click that started it. A release with nothing
+/// direct play can stream is marked, so the next click goes straight to the queue path.
+async fn run_inspection(job: Inspection) -> Found {
+    let Inspection {
+        state,
+        url,
+        title,
+        category,
+        doc,
+        stream_compressed,
+        key,
+        ttl,
+        cap,
+        declared_bytes,
+    } = job;
     // No existence sampling: the stream zero-fills missing articles, as WebDAV does.
     // The inspection gates the play request, so it runs as stream work, not queue work.
     let rules = qimport::Rules {
         check_percent: 0,
-        stream_compressed: settings.stream_compressed,
+        stream_compressed,
         workload: Workload::Stream,
         ..Default::default()
     };
-    let nzb_file_name = search::to_nzb_file_name(&pv.candidate.title);
-    let password = archive_password(&nzb_file_name, doc);
-    let declared_bytes = nzb_declared_bytes(doc);
-    let remaining_budget = || deadline.saturating_duration_since(Instant::now());
-    // Also bounded by the remaining play budget, so the queue fallback still fits after
-    // an inspection that times out at the cap.
-    let cap = archive_inspect_cap(settings, declared_bytes).min(remaining_budget());
-    let inspected = tokio::select! {
-        () = total_ct.cancelled() => {
-            info!(
-                url = %redact::credentials(&pv.candidate.nzb_url),
-                timeout_s = cap.as_secs(),
-                remaining_budget_s = remaining_budget().as_secs(),
-                declared_bytes,
-                "play direct stream: archive inspection hit the total play budget; falling back to queue path"
-            );
-            return None;
-        }
-        res = tokio::time::timeout(cap, qimport::import(
+    let nzb_file_name = search::to_nzb_file_name(&title);
+    let password = archive_password(&nzb_file_name, &doc);
+    // The wait for a place is not part of the cap: the cap bounds the reads.
+    let _place = state.inspection_slots.acquire().await.ok();
+    let imported = tokio::time::timeout(
+        cap,
+        qimport::import(
             state.vfs.client(),
-            doc,
-            &pv.candidate.title,
+            &doc,
+            &title,
             &category,
             &rules,
             password,
@@ -4132,44 +4217,39 @@ async fn pick_stream_meta(
             None,
             None,
             false,
-        )) => match res {
-            Err(_) => {
-                info!(
-                    url = %redact::credentials(&pv.candidate.nzb_url),
-                    timeout_s = cap.as_secs(),
-                    remaining_budget_s = remaining_budget().as_secs(),
-                    declared_bytes,
-                    "play direct stream: archive inspection timed out; falling back to queue path"
-                );
-                state.ctx.preflight_mark_uninspectable(&pv.candidate.nzb_url);
-                return None;
-            }
-            Ok(Err(e)) => {
-                info!(
-                    url = %redact::credentials(&pv.candidate.nzb_url),
-                    error = %e,
-                    timeout_s = cap.as_secs(),
-                    remaining_budget_s = remaining_budget().as_secs(),
-                    declared_bytes,
-                    "play direct stream: archive inspection failed; falling back to queue path"
-                );
-                state.ctx.preflight_mark_uninspectable(&pv.candidate.nzb_url);
-                return None;
-            }
-            Ok(Ok(inspected)) => inspected,
+        ),
+    )
+    .await;
+    let outputs = match imported {
+        Err(_) => {
+            info!(
+                url = %redact::credentials(&url),
+                timeout_s = cap.as_secs(),
+                declared_bytes,
+                "play direct stream: archive inspection timed out; falling back to queue path"
+            );
+            state.ctx.preflight_mark_uninspectable(&url);
+            return None;
         }
-    };
-    let outputs = match inspected {
-        qimport::Imported::Files { outputs, .. } => outputs,
+        Ok(Err(e)) => {
+            info!(
+                url = %redact::credentials(&url),
+                error = %e,
+                timeout_s = cap.as_secs(),
+                declared_bytes,
+                "play direct stream: archive inspection failed; falling back to queue path"
+            );
+            state.ctx.preflight_mark_uninspectable(&url);
+            return None;
+        }
+        Ok(Ok(qimport::Imported::Files { outputs, .. })) => outputs,
         // The NZB holds another NZB, not a release; the queue path follows it.
-        qimport::Imported::Nzb(_) => {
+        Ok(Ok(qimport::Imported::Nzb(_))) => {
             debug!(
-                url = %redact::credentials(&pv.candidate.nzb_url),
+                url = %redact::credentials(&url),
                 "play direct stream: NZB holds another NZB; falling back to queue path"
             );
-            state
-                .ctx
-                .preflight_mark_uninspectable(&pv.candidate.nzb_url);
+            state.ctx.preflight_mark_uninspectable(&url);
             return None;
         }
     };
@@ -4179,46 +4259,43 @@ async fn pick_stream_meta(
         .max_by_key(|o| o.meta.size())
     else {
         debug!(
-            url = %redact::credentials(&pv.candidate.nzb_url),
+            url = %redact::credentials(&url),
             outputs = %outputs.len(),
             "play direct stream: no video member after archive inspection; falling back to queue path"
         );
-        state
-            .ctx
-            .preflight_mark_uninspectable(&pv.candidate.nzb_url);
+        state.ctx.preflight_mark_uninspectable(&url);
         return None;
     };
     let Some(name) = best.path.last().cloned() else {
         debug!(
-            url = %redact::credentials(&pv.candidate.nzb_url),
+            url = %redact::credentials(&url),
             "play direct stream: video member has no name; falling back to queue path"
         );
         return None;
     };
-    let ttl = Duration::from_secs(u64::from(settings.play.geometry_cache_ttl_seconds()));
     // The plain file that made this inspection worth running still wins when it is the
     // bigger one: the archive held extras, not the release.
-    if let Some(file) = plain.filter(|file| file.bytes() >= best.meta.size()) {
+    if let Some(file) = pick_stream_file(&doc).filter(|file| file.bytes() >= best.meta.size()) {
         let name = file.name().to_owned();
         debug!(
-            url = %redact::credentials(&pv.candidate.nzb_url),
+            url = %redact::credentials(&url),
             file = %name,
             bytes = file.bytes(),
             "play direct stream: the plain video is the release; streaming it instead of the archive member"
         );
         let meta = Arc::new(nzb_file_meta(file));
-        state.inspections.put(&inspection_key, &meta, &name, ttl);
-        return Some((meta, name));
+        state.inspections.put(&key, &meta, &name, ttl);
+        return Some(Arc::new((meta, name)));
     }
     debug!(
-        url = %redact::credentials(&pv.candidate.nzb_url),
+        url = %redact::credentials(&url),
         member = %name,
         bytes = best.meta.size(),
         "play direct stream: streaming stored video member of inspected archive"
     );
     let meta = Arc::new(best.meta.clone());
-    state.inspections.put(&inspection_key, &meta, &name, ttl);
-    Some((meta, name))
+    state.inspections.put(&key, &meta, &name, ttl);
+    Some(Arc::new((meta, name)))
 }
 
 /// The content hash of the segments a streamed archive member reads: the ids covering
