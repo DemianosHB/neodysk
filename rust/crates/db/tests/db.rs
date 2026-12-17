@@ -1,9 +1,10 @@
 use infinidysk_core::{BlobId, ItemId, ItemKind, JobId};
 use infinidysk_db::{
     ArrOwner, CheckVerdict, Db, Defect, Error, FileQuery, FileSort, Finish, FirstCheck, Handoff,
-    HealthCheck, HealthFilter, HealthResult, HealthState, HealthStatus, HistoryEntry, HistoryQuery,
-    Item, JobStatus, ListingChange, MediaProbe, OwnedFile, ProbeAttempt, ProbeOutcome, QueueEntry,
-    Recheck, Repair, SubtreeStats, UnownedDelete, UserAction,
+    HealthCheck, HealthFilter, HealthMetadata, HealthResult, HealthState, HealthStatus,
+    HistoryEntry, HistoryQuery, Item, JobStatus, ListingChange, MediaProbe, OwnedFile,
+    ProbeAttempt, ProbeOutcome, QueueEntry, Recheck, Repair, SubtreeStats, UnownedDelete,
+    UserAction,
 };
 
 /// Exercises the tree, blob and config paths that must behave the same on both backends.
@@ -1109,6 +1110,7 @@ async fn exercise(db: &Db) {
     unlinked(db).await;
     unread_jobs(db).await;
     first_checks(db).await;
+    playback_reports_leave_files_that_take_none_alone(db).await;
     files_that_need_action(db).await;
     guarded_writes_for_files_that_need_action(db).await;
     user_requests_for_files_that_need_action(db).await;
@@ -2731,7 +2733,10 @@ async fn first_checks(db: &Db) {
     db.enqueue(&job, b"nzb").await.expect("enqueue");
     let dir = Item::child(&content, "first", ItemKind::Directory).expect("valid");
     let good = Item::child(&dir, "a.mkv", ItemKind::NzbFile).expect("valid");
-    let broken = Item::child(&dir, "b.mp4", ItemKind::NzbFile).expect("valid");
+    let mut broken = Item::child(&dir, "b.mp4", ItemKind::NzbFile).expect("valid");
+    let meta = BlobId::new();
+    broken.meta_blob = Some(meta);
+    broken.nzb_blob = Some(job.nzb_blob);
     let healthy = FirstCheck {
         status: HealthStatus {
             state: HealthState::Healthy,
@@ -2780,7 +2785,7 @@ async fn first_checks(db: &Db) {
     let checks = [(good.id, healthy.clone()), (broken.id, suspect.clone())];
     let items = [dir, good.clone(), broken.clone()];
     assert!(
-        db.finish_job(&history, &items, &[], &checks, &[])
+        db.finish_job(&history, &items, &[(meta, b"original")], &checks, &[])
             .await
             .expect("finish")
     );
@@ -2812,6 +2817,220 @@ async fn first_checks(db: &Db) {
     assert_eq!(
         (probe.requested_at, probe.defect, probe.structural_hold),
         (None, Some(defect), true)
+    );
+
+    // A playback miss starts the article confirmation interval even while
+    // a container hold is pending. A late structural check must not undo it.
+    let id = broken.id;
+    let (_, generation) = db
+        .item_meta_generation(id)
+        .await
+        .expect("query")
+        .expect("stored");
+    let observed = HealthMetadata {
+        id: meta,
+        generation,
+        changed: Some(b"hole"),
+    };
+    assert!(
+        db.report_playback(id, Some(observed))
+            .await
+            .expect("report")
+    );
+    let (_, reported) = db.health(id).await.expect("query").expect("stored");
+    assert!(reported.suspect_since.is_some());
+    assert_eq!(reported.recheck, Recheck::Playback);
+    // Even with a matching request revision a stale blob cannot reinstate the hold.
+    let finish = Finish {
+        metadata: Some(HealthMetadata {
+            changed: None,
+            ..observed
+        }),
+        structural: Some(infinidysk_db::Structural {
+            defect: Some(defect),
+            hold: true,
+        }),
+        ..Finish::default()
+    };
+    let saved = db
+        .finish_health(id, &reported, Recheck::Playback, Recheck::None, finish)
+        .await
+        .expect("finish");
+    assert!(!saved);
+    assert!(!db.media_probe(id).await.expect("probe").structural_hold);
+    assert_eq!(
+        db.blob(meta).await.expect("query").expect("stored"),
+        b"hole"
+    );
+
+    // A failed step may defer its own check, never a newer playback request.
+    db.postpone_health(id, 10, suspect.status.repair_request)
+        .await
+        .expect("postpone stale step");
+    let (_, due) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(due, reported);
+    db.postpone_health(id, 10, reported.repair_request)
+        .await
+        .expect("postpone current step");
+    let (_, deferred) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(deferred.recheck, Recheck::Deferred);
+    assert_eq!(deferred.next_check, Some(10));
+    // A manual request the failed step leaves unanswered stays as a retry.
+    db.request_recheck(id, Recheck::User)
+        .await
+        .expect("request");
+    db.postpone_health(id, 20, reported.repair_request)
+        .await
+        .expect("postpone manual request");
+    let (_, manual) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(
+        (manual.recheck, manual.next_check),
+        (Recheck::Deferred, Some(20))
+    );
+    let degraded = HealthStatus {
+        state: HealthState::Degraded,
+        suspect_since: None,
+        ..manual
+    };
+    assert!(
+        db.set_health_recheck(id, &degraded, Recheck::Deferred, Recheck::Deferred)
+            .await
+            .expect("commit degraded verdict")
+    );
+    // A slow enqueue may finish past its deadline. The retry still belongs
+    // to this step until a newer write supersedes it.
+    let retry = infinidysk_db::now_ms() + 60_000;
+    assert!(
+        db.reschedule_health(id, &degraded, Some(retry), Recheck::Deferred)
+            .await
+            .expect("back off after a slow enqueue")
+    );
+    let (_, manual) = db.health(id).await.expect("query").expect("stored");
+
+    // A restored schedule replaces only the retry date its step left. A newer write that
+    // moved the date (an eviction, a wake-up) or the request revision keeps its schedule.
+    for stale in [
+        HealthStatus {
+            next_check: Some(retry - 1),
+            ..manual
+        },
+        HealthStatus {
+            repair_request: manual.repair_request - 1,
+            ..manual
+        },
+        HealthStatus {
+            state: HealthState::Healthy,
+            ..manual
+        },
+    ] {
+        assert!(
+            !db.reschedule_health(id, &stale, Some(99), Recheck::None)
+                .await
+                .expect("reschedule stale step")
+        );
+        assert_eq!(
+            db.health(id).await.expect("query").expect("stored").1,
+            manual
+        );
+    }
+    // Simulate a wake at the exact retry timestamp, even if the scheduler's
+    // clock still reads an earlier time. The state and deadline stay identical.
+    db.wake_par2(job.nzb_blob, retry).await.expect("wake");
+    assert!(
+        !db.reschedule_health(id, &manual, Some(99), Recheck::None)
+            .await
+            .expect("restore after wake")
+    );
+    let (_, woken) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(
+        (woken.next_check, woken.recheck),
+        (Some(retry), Recheck::Deferred)
+    );
+    assert!(
+        db.reschedule_health(id, &woken, Some(99), Recheck::None)
+            .await
+            .expect("reschedule current step")
+    );
+    let (_, restored) = db.health(id).await.expect("query").expect("stored");
+    assert_eq!(
+        restored,
+        HealthStatus {
+            next_check: Some(99),
+            recheck: Recheck::None,
+            ..woken
+        }
+    );
+}
+
+/// A playback report on a file that takes none — repairing, hidden or ignored — or on an
+/// item that is gone matches no row, and must still count as handled: the caller reads
+/// `false` as "merge and report again", so a `false` here would retry against a file whose
+/// state and layout never change, forever. Only a stale observation is `false`.
+async fn playback_reports_leave_files_that_take_none_alone(db: &Db) {
+    let content = db
+        .item(ItemId::CONTENT)
+        .await
+        .expect("query")
+        .expect("seeded");
+    let dir = Item::child(&content, "reports", ItemKind::Directory).expect("valid");
+    let mut file = Item::child(&dir, "a.mkv", ItemKind::NzbFile).expect("valid");
+    let meta = BlobId::new();
+    file.meta_blob = Some(meta);
+    db.insert(&[dir, file.clone()], &[(meta, b"meta")])
+        .await
+        .expect("insert");
+    assert!(db.request_repair(file.id, 1).await.expect("request repair"));
+    let (_, repairing) = db.health(file.id).await.expect("query").expect("stored");
+    assert_eq!(repairing.state, HealthState::Repairing);
+    for state in [
+        HealthState::Repairing,
+        HealthState::Hidden,
+        HealthState::Ignored,
+    ] {
+        let status = HealthStatus { state, ..repairing };
+        if state != HealthState::Repairing {
+            assert!(
+                db.set_health(file.id, &status, Recheck::None)
+                    .await
+                    .expect("store state")
+            );
+        }
+        let (blob, generation) = db
+            .item_meta_generation(file.id)
+            .await
+            .expect("query")
+            .expect("stored");
+        let observed = HealthMetadata {
+            id: blob,
+            generation,
+            changed: Some(b"hole"),
+        };
+        assert!(
+            db.report_playback(file.id, Some(observed))
+                .await
+                .expect("report"),
+            "{state:?} takes no report and counts as handled"
+        );
+        assert!(
+            db.report_playback(file.id, None).await.expect("report"),
+            "{state:?} takes no report without holes either"
+        );
+        assert_eq!(
+            db.health(file.id).await.expect("query").expect("stored").1,
+            status,
+            "{state:?} keeps its state, its schedule and its request revision"
+        );
+        assert!(
+            !db.report_playback(file.id, Some(observed))
+                .await
+                .expect("report"),
+            "{state:?} reports a stale observation as false"
+        );
+    }
+    db.delete_item(file.id).await.expect("delete");
+    assert!(
+        db.report_playback(file.id, None).await.expect("report"),
+        "a vanished item takes no report and counts as handled"
     );
 }
 
@@ -3998,6 +4217,7 @@ async fn names_written_before_the_folded_columns_are_folded_on_upgrade() {
          ALTER TABLE items DROP COLUMN blocklist_arr; \
          ALTER TABLE items DROP COLUMN blocklist_since; \
          ALTER TABLE items DROP COLUMN repair_request; \
+         ALTER TABLE items DROP COLUMN reset_repair_request; \
          DROP INDEX items_pinned; ALTER TABLE items DROP COLUMN pinned; \
          ALTER TABLE accounts DROP COLUMN role; \
          ALTER TABLE items DROP COLUMN last_read_at; \
