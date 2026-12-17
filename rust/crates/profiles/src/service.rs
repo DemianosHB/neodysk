@@ -594,21 +594,14 @@ impl SearchService {
         if parts.first().is_none_or(|p| p.trim().is_empty()) {
             return None;
         }
+        // TMDB knows a season's show as a `tv` id, like the series.
+        let lookup = if r#type == "season" { "series" } else { r#type };
         let imdb = self
             .resolvers
             .tmdb
-            .get_imdb_id(r#type, parts[0], ct)
+            .get_imdb_id(lookup, parts[0], ct)
             .await?;
-        if r#type == "movie" {
-            return Some(imdb);
-        }
-        if r#type == "series" {
-            if parts.len() < 3 {
-                return None;
-            }
-            return Some(format!("{imdb}:{}:{}", parts[1], parts[2]));
-        }
-        None
+        with_imdb(r#type, &imdb, &parts)
     }
 
     /// v1 `SearchByImdbAsync`.
@@ -1701,26 +1694,39 @@ fn external_provider(id: &str) -> Option<&'static str> {
     }
 }
 
-/// v1 `BuildTvdbQuery` (series only): tvdb-:S:E → t=tvsearch&tvdbid&season&ep&cat=5000.
-fn build_tvdb_query(r#type: &str, id: &str) -> Option<Vec<(String, String)>> {
-    if r#type != "series" {
-        return None;
+/// The `IMDb` form of a `tmdb:` id once its show or movie is known as `imdb`: the movie id
+/// alone, `{imdb}:{season}` for a season and `{imdb}:{season}:{episode}` for an episode.
+fn with_imdb(r#type: &str, imdb: &str, parts: &[&str]) -> Option<String> {
+    match (r#type, parts) {
+        ("movie", _) => Some(imdb.to_owned()),
+        ("season", [_, season, ..]) => Some(format!("{imdb}:{season}")),
+        ("series", [_, season, episode, ..]) => Some(format!("{imdb}:{season}:{episode}")),
+        _ => None,
     }
+}
+
+/// v1 `BuildTvdbQuery`, plus seasons: `tvdb:ID:S:E` (series) → `t=tvsearch&tvdbid&season&ep`
+/// and `tvdb:ID:S` (season, #901) → `t=tvsearch&tvdbid&season`, both in `cat=5000`.
+fn build_tvdb_query(r#type: &str, id: &str) -> Option<Vec<(String, String)>> {
     let rest = id[4..].trim_start_matches(['-', ':']);
     let parts: Vec<&str> = rest.split(':').collect();
-    if parts.len() < 3 {
-        return None;
-    }
-    let tvdb: i32 = parts[0].parse().ok()?;
-    let season: i32 = parts[1].parse().ok()?;
-    let episode: i32 = parts[2].parse().ok()?;
-    Some(vec![
+    let tvdb: i32 = parts.first()?.parse().ok()?;
+    let season: i32 = parts.get(1)?.parse().ok()?;
+    let mut dict = vec![
         ("t".into(), "tvsearch".into()),
         ("tvdbid".into(), tvdb.to_string()),
         ("season".into(), season.to_string()),
-        ("ep".into(), episode.to_string()),
-        ("cat".into(), "5000".into()),
-    ])
+    ];
+    match r#type {
+        "series" => {
+            let episode: i32 = parts.get(2)?.parse().ok()?;
+            dict.push(("ep".into(), episode.to_string()));
+        }
+        "season" => {}
+        _ => return None,
+    }
+    dict.push(("cat".into(), "5000".into()));
+    Some(dict)
 }
 
 /// v1 `StripImdbPrefix`: "tt" + digits → digits.
@@ -1733,6 +1739,77 @@ fn strip_imdb_prefix(id: &str) -> Option<String> {
         Some(digits.to_owned())
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    fn pairs(query: &[(String, String)]) -> Vec<(&str, &str)> {
+        query
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn a_tvdb_id_is_searched_by_episode_or_by_season() {
+        let episode = build_tvdb_query("series", "tvdb:3:2:5").unwrap();
+        assert_eq!(
+            pairs(&episode),
+            [
+                ("t", "tvsearch"),
+                ("tvdbid", "3"),
+                ("season", "2"),
+                ("ep", "5"),
+                ("cat", "5000")
+            ]
+        );
+        let season = build_tvdb_query("season", "tvdb:3:2").unwrap();
+        assert_eq!(
+            pairs(&season),
+            [
+                ("t", "tvsearch"),
+                ("tvdbid", "3"),
+                ("season", "2"),
+                ("cat", "5000")
+            ]
+        );
+        assert!(build_tvdb_query("series", "tvdb:3:2").is_none());
+        assert!(build_tvdb_query("season", "tvdb:3").is_none());
+        assert!(build_tvdb_query("season", "tvdb:x:1").is_none());
+        assert!(build_tvdb_query("movie", "tvdb:3:2").is_none());
+    }
+
+    #[test]
+    fn a_tmdb_id_keeps_its_season_and_episode_on_the_imdb_id() {
+        assert_eq!(with_imdb("movie", "tt9", &["1"]).as_deref(), Some("tt9"));
+        assert_eq!(
+            with_imdb("season", "tt9", &["1", "2"]).as_deref(),
+            Some("tt9:2")
+        );
+        assert_eq!(
+            with_imdb("series", "tt9", &["1", "2", "3"]).as_deref(),
+            Some("tt9:2:3")
+        );
+        assert_eq!(with_imdb("season", "tt9", &["1"]), None);
+        assert_eq!(with_imdb("series", "tt9", &["1", "2"]), None);
+        assert_eq!(with_imdb("anime", "tt9", &["1", "2"]), None);
+    }
+
+    #[tokio::test]
+    async fn a_season_search_by_tvdb_id_needs_no_resolver() {
+        let service = SearchService::new(
+            SearchSettings::default(),
+            Resolvers::new(crate::ResolverConfig::default()),
+        );
+        let query = service
+            .build_imdb_query("season", "tvdb:3:2", &CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(query.contains(&("tvdbid".to_owned(), "3".to_owned())));
+        assert!(!query.iter().any(|(k, _)| k == "ep"));
     }
 }
 
