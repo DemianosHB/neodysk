@@ -21,9 +21,9 @@ use futures_util::future::BoxFuture;
 use infinidysk_arr as arr;
 use infinidysk_core::{BlobId, FileMeta, ItemId, JobId, blob, gate::BenchmarkGate, media};
 use infinidysk_db::{
-    Blocklisted, CheckVerdict, Db, Defect, Finish, FirstCheck, Guarded, HealthCheck, HealthResult,
-    HealthState, HealthStatus, Item, MediaProbe, ProbeAttempt, ProbeOutcome, Recheck, Repair,
-    Structural, UserAction, now_ms,
+    Blocklisted, CheckVerdict, Db, Defect, Finish, FirstCheck, Guarded, HealthCheck,
+    HealthMetadata, HealthResult, HealthState, HealthStatus, Item, MediaProbe, ProbeAttempt,
+    ProbeOutcome, Recheck, Repair, Structural, UserAction, now_ms,
     replacements::{Admission, REPLACEMENT_LIMIT, REPLACEMENT_WINDOW_MS},
 };
 use infinidysk_nntp::{Articles, Client};
@@ -62,8 +62,6 @@ const REJECT_IDS: usize = 200;
 /// Identical `action_needed` results before checks go weekly.
 const ACTION_NEEDED_SETTLE: i64 = 3;
 const RETENTION_MS: i64 = 30 * DAY_MS;
-/// Tries at recording playback's holes while other writes of the same metadata win.
-const REPORT_ATTEMPTS: u32 = 4;
 /// Rounds of saving holes from a fresh read when every write of a round lost to a newer
 /// metadata write.
 const REPORT_ROUNDS: u32 = 2;
@@ -654,12 +652,7 @@ impl Health {
             .map(|info| (item, info)))
     }
 
-    /// Records segments playback found `missing` or `corrupt` (flat indices across parts)
-    /// as the first confirmed miss of `id`, and checks it next.
-    ///
-    /// The holes are merged into the metadata and never replace a newer write of it. If
-    /// other writes win every attempt, the miss still counts without them: the check may
-    /// then not probe those segments, and the next playback reports them again.
+    /// Record playback damage and request a BODY recheck in the same write.
     pub async fn report(
         &self,
         id: ItemId,
@@ -683,37 +676,10 @@ impl Health {
         if !saved {
             tracing::warn!(item = %item.id, path = %item.path, reason = "its stored metadata kept changing", "could not record the segments playback found damaged");
         }
-        // Read after the holes are saved, which a check may have delayed.
-        let Some((_, mut status)) = self.db.health(id).await? else {
-            return Ok(());
-        };
-        if matches!(
-            status.state,
-            HealthState::Unchecked | HealthState::Healthy | HealthState::Degraded
-        ) {
-            status.state = HealthState::Suspect;
-            status.suspect_since = Some(now_ms());
-            self.db.set_health(id, &status, Recheck::None).await?;
-        }
-        if status.state == HealthState::Suspect {
-            // A file suspect only for its container now has its first article miss.
-            let probe = self.db.media_probe(id).await?;
-            if probe.structural_hold {
-                self.db
-                    .set_structural(id, probe.defect.as_ref(), false)
-                    .await?;
-                status.suspect_since = Some(now_ms());
-                self.db.set_health(id, &status, Recheck::None).await?;
-            }
-            self.db.request_recheck(id, Recheck::Playback).await?;
-            self.wake.notify_one();
-        }
+        self.wake.notify_one();
         Ok(())
     }
 
-    /// Adds holes to the metadata `read` from `item`, writing only over the bytes they
-    /// were added to and reading again when another write got there first. `false` when
-    /// every attempt lost.
     async fn save_holes(
         &self,
         item: &Item,
@@ -721,24 +687,31 @@ impl Health {
         missing: &[usize],
         corrupt: &[usize],
     ) -> Result<bool, Error> {
-        for attempt in 1..=REPORT_ATTEMPTS {
-            let Some((blob_id, generation, mut meta)) = read else {
+        while let Some((id, generation, mut meta)) = read {
+            let changed = check::mark(&mut meta, missing, corrupt)
+                .then(|| blob::encode_meta(&meta))
+                .transpose()?;
+            let observed = HealthMetadata {
+                id,
+                generation,
+                changed: changed.as_deref(),
+            };
+            if self.db.report_playback(item.id, Some(observed)).await? {
+                return Ok(true);
+            }
+            // A check or another report got there first. Only merge flat indices
+            // into the same article layout. The VFS lease excludes publication.
+            let Some((current, _)) = self.db.health(item.id).await? else {
                 return Ok(true);
             };
-            if !check::mark(&mut meta, missing, corrupt)
-                || self
-                    .db
-                    .update_blob_if(blob_id, generation, &blob::encode_meta(&meta)?)
-                    .await?
-            {
-                return Ok(true);
-            }
-            // A failed read after the last lost write must not skip the caller's fallback.
-            if attempt == REPORT_ATTEMPTS {
+            read = self.meta_generation(&current).await?;
+            if read.as_ref().is_none_or(|(new_id, _, new)| {
+                *new_id != id || structure::source(new) != structure::source(&meta)
+            }) {
                 break;
             }
-            read = self.meta_generation(item).await?;
         }
+        self.db.report_playback(item.id, None).await?;
         Ok(false)
     }
 
@@ -781,11 +754,12 @@ impl Health {
         let (outcome, changed, head) = self
             .released(writing, check::run(&client, &mut meta, &item.name, &opts))
             .await;
-        // Only this item's metadata and published repairs change what the check read.
-        // Without PAR2 nothing publishes, and the hole write below stays conditional.
-        if self.par2
-            && (self.db.item_meta_generation(item.id).await? != Some((blob_id, generation))
-                || self.db.repair_epoch() != repair_epoch)
+        // Publication can change a patch without changing the metadata blob. A newer
+        // write of the blob, such as a playback report, makes this check stale: skip the
+        // container walk. The step's write still rejects a write that lands after this.
+        // The epoch is read after the query, so an eviction during it is seen.
+        if self.db.item_meta_generation(item.id).await? != Some((blob_id, generation))
+            || self.db.repair_epoch() != repair_epoch
         {
             return Ok(());
         }
@@ -799,27 +773,17 @@ impl Health {
                 return Ok(());
             }
         }
-        // The check's own hole write is part of its observation; any other write is not.
-        // It applies only to the bytes this check read, so a newer write is left in place
-        // and the next step checks again.
-        let generation = if changed {
-            if !self
-                .db
-                .update_blob_if(blob_id, generation, &blob::encode_meta(&meta)?)
-                .await?
-            {
-                return Ok(());
-            }
-            generation + 1
-        } else {
-            generation
-        };
+        let changed = changed.then(|| blob::encode_meta(&meta)).transpose()?;
+        let metadata = Some(HealthMetadata {
+            id: blob_id,
+            generation,
+            changed: changed.as_deref(),
+        });
         let probe = self.db.media_probe(item.id).await?;
         let mut pending = Recheck::None;
         // The conclusive result, kept and reported to the files this one replaced in the
         // step's write.
         let mut kept = None;
-        let mut passed = false;
         let mut history = None;
         // The container evidence the step leaves, written with its state.
         let mut structural = None;
@@ -828,43 +792,23 @@ impl Health {
             last_check: Some(now),
             ..status
         };
-        let streak = {
-            let mut map = self
-                .inconclusive
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if matches!(outcome, Outcome::Inconclusive(_)) {
-                let n = map.entry(item.id).or_default();
-                *n += 1;
-                *n
-            } else {
-                map.remove(&item.id);
-                0
-            }
-        };
-        match outcome {
-            Outcome::Inconclusive(error) => {
-                self.count(INCONCLUSIVE);
-                if streak == INCONCLUSIVE_WARN {
-                    tracing::warn!(path = %item.path, reason = %error, "cannot confirm file availability; retrying every 30 minutes");
-                } else {
-                    tracing::debug!(path = %item.path, reason = %error, "health check inconclusive");
-                }
+        let counter = match &outcome {
+            Outcome::Inconclusive(_) => {
                 next.next_check = Some(now + INCONCLUSIVE_RECHECK_MS);
                 // A request stays until a check answers it, even with routine checks off.
                 if status.recheck != Recheck::None {
                     pending = Recheck::Deferred;
                 }
+                INCONCLUSIVE
             }
             Outcome::Missing(message) => {
-                self.count(UNHEALTHY);
                 // The second miss counts only 15 minutes after the first; `None` predates
                 // the record and is old enough.
                 let confirm_at = status.suspect_since.unwrap_or(0) + SUSPECT_RECHECK_MS;
                 let message = match status.state {
                     HealthState::ActionNeeded => {
                         next.next_check = Some(now + self.action_needed_interval(item).await?);
-                        Some(message)
+                        Some(message.clone())
                     }
                     HealthState::Suspect if !probe.structural_hold && now < confirm_at => {
                         tracing::debug!(path = %item.path, "miss confirmed too soon after the first; confirming again later");
@@ -887,7 +831,6 @@ impl Health {
                                 hold: false,
                             });
                         }
-                        tracing::warn!(path = %item.path, reason = %message, "file has missing articles; re-checking in 15 minutes");
                         next.state = HealthState::Suspect;
                         next.suspect_since = Some(now);
                         next.next_check = Some(now + SUSPECT_RECHECK_MS);
@@ -897,15 +840,13 @@ impl Health {
                 // Written with the state, so a superseded step publishes no message.
                 history =
                     message.map(|m| history_row(item, HealthResult::Missing, Repair::None, &m));
+                UNHEALTHY
             }
             Outcome::Healthy | Outcome::Degraded(_) => {
                 let found = self
                     .released(writing, structure::walk(&client, &meta, &item.name, head))
                     .await;
-                if self.par2
-                    && (self.db.item_meta_generation(item.id).await? != Some((blob_id, generation))
-                        || self.db.repair_epoch() != repair_epoch)
-                {
+                if self.db.repair_epoch() != repair_epoch {
                     return Ok(());
                 }
                 let source = structure::source(&meta);
@@ -930,71 +871,132 @@ impl Health {
                     .structural(item, status, &mut next, verdict, now)
                     .await?
                 {
-                    let finish = Finish {
-                        check: decided.check.as_ref(),
-                        verdict: decided.verdict.map(check_verdict),
-                        structural: decided.structural,
-                        ..Finish::default()
-                    };
-                    self.finish(item, &next, status.recheck, Recheck::None, finish)
-                        .await?;
-                    return Ok(());
-                }
-                self.count(HEALTHY);
-                let (state, result, message) = match outcome {
-                    Outcome::Degraded(m) => (HealthState::Degraded, HealthResult::Degraded, m),
-                    _ => (HealthState::Healthy, HealthResult::Healthy, String::new()),
-                };
-                next.state = state;
-                next.repair_attempts = 0;
-                next.next_check = Some(cadence(item.release_date.unwrap_or(item.created_at), now));
-                // Pending work absorbs new damage. A job that found the release whole or
-                // repaired it before this check began cannot have covered what it found.
-                if state == HealthState::Degraded && self.par2 && settings.auto_repair {
-                    let owner = infinidysk_db::repair::Owner::Item(item.id);
-                    let requested = match self.db.par2_result(owner, false).await? {
-                        Some(job) if matches!(job.state, 2 | 3) && job.updated_at < started => {
-                            self.db.retry_par2(job.claim(), now).await.map(drop)
-                        }
-                        Some(_) => Ok(()),
-                        None if status.recheck == Recheck::Playback => {
-                            self.db.request_par2_streaming(owner, now).await.map(drop)
-                        }
-                        None => self.db.request_par2(owner, false, now).await.map(drop),
-                    };
-                    match requested {
-                        Ok(()) => {}
-                        Err(infinidysk_db::Error::RepairQueueFull) => {
-                            next.next_check = Some(now + MINUTE_MS);
-                            pending = Recheck::Deferred;
-                        }
-                        Err(error) => return Err(error.into()),
+                    structural = decided.structural;
+                    history = decided.check;
+                    kept = decided.verdict;
+                    if structural.is_some() {
+                        UNHEALTHY
+                    } else {
+                        INCONCLUSIVE
                     }
-                }
-                history = Some(history_row(item, result, Repair::None, &message));
-                kept = Some(result);
-                passed = true;
-                if settings.media_probe
-                    && self.analyzer.is_some()
-                    && media::is_analyzable(&item.name)
-                    && wants_analysis(&probe, item.release_date.unwrap_or(item.created_at), now)
-                {
-                    self.db.request_media_probe(item.id, now).await?;
+                } else {
+                    let (state, result, message) = match &outcome {
+                        Outcome::Degraded(m) => {
+                            (HealthState::Degraded, HealthResult::Degraded, m.as_str())
+                        }
+                        _ => (HealthState::Healthy, HealthResult::Healthy, ""),
+                    };
+                    next.state = state;
+                    next.repair_attempts = 0;
+                    next.next_check =
+                        Some(cadence(item.release_date.unwrap_or(item.created_at), now));
+                    history = Some(history_row(item, result, Repair::None, message));
+                    kept = Some(result);
+                    HEALTHY
                 }
             }
-        }
+        };
         // A file that passes needs no repair, so the repair it had (none was asked for
         // since this check read the file) has ended.
+        let passed = matches!(kept, Some(HealthResult::Healthy | HealthResult::Degraded));
+        let wants_par2 = kept == Some(HealthResult::Degraded)
+            && self.par2
+            && settings.auto_repair
+            && item.nzb_blob.is_some();
+        // Analysis commits with the verdict. PAR2 admission follows it, so keep a
+        // retry until admission succeeds even with routine checks off.
+        let routine = next.next_check;
+        if wants_par2 {
+            pending = Recheck::Deferred;
+            // The retry is due soon, so a restart before the work is queued does not
+            // wait for the routine check. The routine date returns once it is queued.
+            // Timed from now, not from before the container walk, so it is not due
+            // already when it is written.
+            next.next_check = Some(now_ms() + MINUTE_MS);
+        }
         let finish = Finish {
+            metadata,
+            analyze: passed
+                && settings.media_probe
+                && self.analyzer.is_some()
+                && media::is_analyzable(&item.name)
+                && wants_analysis(&probe, item.release_date.unwrap_or(item.created_at), now),
             check: history.as_ref(),
             ends_repair: passed,
             verdict: kept.map(check_verdict),
-            replaced: None,
             structural,
+            ..Finish::default()
         };
-        self.finish(item, &next, status.recheck, pending, finish)
-            .await?;
+        if !self
+            .finish(item, &next, status.recheck, pending, finish)
+            .await?
+        {
+            return Ok(());
+        }
+        self.count(counter);
+        self.log_check(item, &outcome, next.state, history.as_ref());
+        if wants_par2 {
+            let owner = infinidysk_db::repair::Owner::Item(item.id);
+            let check = infinidysk_db::repair_jobs::DegradedCheck {
+                started,
+                repair_request: status.repair_request,
+                metadata: (blob_id, generation + i64::from(changed.is_some())),
+            };
+            let streaming = status.recheck == Recheck::Playback;
+            let (date, retry) = match self
+                .db
+                .queue_repair(owner, now, Some(check), streaming)
+                .await
+            {
+                Ok(Some(_)) => (routine, Recheck::None),
+                // The source or check changed. Leave its retry or newer wake-up intact.
+                Ok(None) => return Ok(()),
+                Err(infinidysk_db::Error::RepairQueueFull) => {
+                    (Some(now_ms() + MINUTE_MS), Recheck::Deferred)
+                }
+                Err(error) => return Err(error.into()),
+            };
+            // Restore only the schedule so a newer report or eviction stays due.
+            self.db
+                .reschedule_health(item.id, &next, date, retry)
+                .await?;
+        }
         Ok(())
+    }
+
+    /// Only committed checks contribute to the warning streak.
+    fn log_check(
+        &self,
+        item: &Item,
+        outcome: &Outcome,
+        state: HealthState,
+        history: Option<&HealthCheck>,
+    ) {
+        let streak = {
+            let mut map = self
+                .inconclusive
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if matches!(outcome, Outcome::Inconclusive(_)) {
+                let n = map.entry(item.id).or_default();
+                *n += 1;
+                *n
+            } else {
+                map.remove(&item.id);
+                0
+            }
+        };
+        if let Outcome::Inconclusive(error) = outcome {
+            if streak == INCONCLUSIVE_WARN {
+                tracing::warn!(path = %item.path, reason = %error, "cannot confirm file availability; retrying every 30 minutes");
+            } else {
+                tracing::debug!(path = %item.path, reason = %error, "health check inconclusive");
+            }
+        } else if state == HealthState::Suspect
+            && let Some(reason) = history.and_then(|h| h.message.as_deref())
+        {
+            tracing::warn!(path = %item.path, reason, "file needs a confirming health check");
+        }
     }
 
     /// Stores a step's result `next` with what `finish` names unless the user asked for a
@@ -1008,14 +1010,15 @@ impl Health {
         next: &HealthStatus,
         handled: Recheck,
         pending: Recheck,
-        finish: Finish<'_>,
+        mut finish: Finish<'_>,
     ) -> Result<bool, Error> {
+        finish.from_repair = item.health_state == HealthState::Repairing;
         let written = self
             .db
             .finish_health(item.id, next, handled, pending, finish)
             .await?;
         if !written {
-            tracing::debug!(path = %item.path, "a repair was requested during the step; it runs next");
+            tracing::debug!(path = %item.path, "newer work superseded this health step");
         }
         Ok(written)
     }
@@ -2577,7 +2580,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_playback_report_keeps_holes_a_check_saved_after_the_report_read() {
+    async fn concurrent_playback_reports_merge_only_on_the_same_layout() {
         let db = Db::connect("sqlite::memory:").await.unwrap();
         let content = db.item(ItemId::CONTENT).await.unwrap().unwrap();
         let mut item = Item::child(&content, "a.mkv", ItemKind::NzbFile).unwrap();
@@ -2606,27 +2609,37 @@ mod tests {
         let health = Health::new(db.clone(), Arc::new(Client::new([])), arr, settings).unwrap();
 
         let report_read = health.meta_generation(&item).await.unwrap();
-        // A check saves its own hole between the report's read and its write.
-        let (_, generation, mut checked) = health.meta_generation(&item).await.unwrap().unwrap();
-        assert!(check::mark(&mut checked, &[0], &[]));
-        let checked = blob::encode_meta(&checked).unwrap();
-        assert!(
-            db.update_blob_if(blob_id, generation, &checked)
-                .await
-                .unwrap()
-        );
-        assert!(
-            health
-                .save_holes(&item, report_read, &[1], &[2])
-                .await
-                .unwrap()
-        );
+        // Both reports read the same version. One commits before the other.
+        health.report(item.id, &[0], &[]).await.unwrap();
+        health
+            .save_holes(&item, report_read, &[1], &[2])
+            .await
+            .unwrap();
 
         let (_, _, FileMeta::Nzb(saved)) = health.meta_generation(&item).await.unwrap().unwrap()
         else {
-            panic!("a plain file")
+            panic!("plain file")
         };
         assert_eq!(saved.segments.missing, [0, 1]);
         assert_eq!(saved.segments.corrupt, [2]);
+
+        let old = health.meta_generation(&item).await.unwrap();
+        let FileMeta::Nzb(mut replacement) = meta else {
+            panic!("plain file")
+        };
+        replacement.segments.items[1].id = "different@loopback".into();
+        let bytes = blob::encode_meta(&FileMeta::Nzb(replacement)).unwrap();
+        db.update_blob(blob_id, &bytes).await.unwrap();
+        let (_, mut status) = db.health(item.id).await.unwrap().unwrap();
+        status.state = HealthState::Healthy;
+        db.set_health(item.id, &status, Recheck::Playback)
+            .await
+            .unwrap();
+        health.save_holes(&item, old, &[2], &[]).await.unwrap();
+        assert_eq!(db.blob(blob_id).await.unwrap().unwrap(), bytes);
+        let (_, pending) = db.health(item.id).await.unwrap().unwrap();
+        assert_eq!(pending.state, HealthState::Healthy);
+        assert_eq!(pending.suspect_since, None);
+        assert_eq!(pending.recheck, Recheck::Playback);
     }
 }
