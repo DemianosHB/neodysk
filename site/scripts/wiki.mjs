@@ -9,9 +9,9 @@ export function pageSlug(name) {
   return name === "Home" ? "" : name.toLowerCase();
 }
 
-function docsPath(name) {
+function docsPath(name, localePrefix = "") {
   const slug = pageSlug(name);
-  return slug ? `/docs/${slug}/` : "/docs/";
+  return slug ? `${localePrefix}/docs/${slug}/` : `${localePrefix}/docs/`;
 }
 
 // Calls fn(line, inFence) for each line; fence state follows ``` and ~~~.
@@ -31,17 +31,17 @@ function mapLines(markdown, fn) {
     .join("\n");
 }
 
-function rewriteTarget(target, pages) {
+function rewriteTarget(target, pages, localePrefix) {
   let t = target;
-  if (t === WIKI_URL || t === `${WIKI_URL}/`) return "/docs/";
+  if (t === WIKI_URL || t === `${WIKI_URL}/`) return docsPath("Home", localePrefix);
   if (t.startsWith(`${WIKI_URL}/`)) t = t.slice(WIKI_URL.length + 1);
   else if (/^([a-z][a-z0-9+.-]*:|\/|#)/i.test(t)) return target;
   const [name, anchor] = t.split("#");
   if (!pages.has(name)) return target;
-  return docsPath(name) + (anchor ? `#${anchor}` : "");
+  return docsPath(name, localePrefix) + (anchor ? `#${anchor}` : "");
 }
 
-export function rewriteLinks(markdown, pages) {
+export function rewriteLinks(markdown, pages, localePrefix = "") {
   return mapLines(markdown, (line) =>
     // Odd segments between backtick runs are inline code.
     line
@@ -51,7 +51,7 @@ export function rewriteLinks(markdown, pages) {
           ? seg
           : seg.replace(
               /(\]\()([^)\s]+)((?:\s+"[^"]*")?\))/g,
-              (_, a, target, c) => a + rewriteTarget(target, pages) + c,
+              (_, a, target, c) => a + rewriteTarget(target, pages, localePrefix) + c,
             ),
       )
       .join(""),
@@ -128,7 +128,7 @@ export function frontMatter(markdown, name) {
   };
 }
 
-export function sidebarFromWiki(sidebarMd) {
+export function sidebarFromWiki(sidebarMd, localePrefix = "") {
   const groups = [];
   for (const line of sidebarMd.split("\n")) {
     if (line.trim() === "---") break;
@@ -139,7 +139,7 @@ export function sidebarFromWiki(sidebarMd) {
     }
     const item = /^- \[([^\]]+)\]\(([^)\s]+)\)/.exec(line);
     if (item && groups.length) {
-      groups.at(-1).items.push({ label: item[1], link: docsPath(item[2]) });
+      groups.at(-1).items.push({ label: item[1], link: docsPath(item[2], localePrefix) });
     }
   }
   return groups.filter((g) => g.items.length > 0);

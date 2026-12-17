@@ -2,6 +2,7 @@
 // `localStorage`, so both are stubbed before the import.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import i18next from "i18next";
 
 (globalThis as Record<string, unknown>).__globStub = () => ({});
 (globalThis as Record<string, unknown>).document = { documentElement: { lang: "" } };
@@ -39,4 +40,50 @@ test("browserLanguage falls back to English", () => {
   assert.equal(browserLanguage(), "en");
   setBrowserLanguages([]);
   assert.equal(browserLanguage(), "en");
+});
+
+const { default: i18n, languages, MIN_COVERAGE } = await import("../src/i18n.ts");
+
+test("a catalog that is not fully translated falls back to English per key", () => {
+  const fallback = i18n.options.fallbackLng;
+  assert.ok(fallback === "en" || (Array.isArray(fallback) && fallback.includes("en")), `fallbackLng: ${JSON.stringify(fallback)}`);
+});
+
+test("a language ships only at or above the coverage threshold, English always", () => {
+  assert.ok(MIN_COVERAGE > 0 && MIN_COVERAGE <= 1);
+  // The Node stub reports de complete and fr at 50 %, so only en and de ship.
+  assert.deepEqual(
+    languages.map((l) => l.tag),
+    ["en", "de"],
+  );
+});
+
+// Plural rules come from `Intl.PluralRules` inside i18next; these pin the catalog structure for the
+// languages whose rules differ from English: French treats 0 and 1 as singular, Polish has
+// one/few/many.
+async function pluralForms(tag: string, forms: Record<string, string>) {
+  const instance = i18next.createInstance();
+  await instance.init({ lng: tag, resources: { [tag]: { translation: forms } } });
+  return instance.t.bind(instance);
+}
+
+test("French plural: 0 and 1 are singular", async () => {
+  const t = await pluralForms("fr", {
+    files_open_one: "{{count, number}} fichier ouvert",
+    files_open_other: "{{count, number}} fichiers ouverts",
+  });
+  assert.equal(t("files_open", { count: 0 }), "0 fichier ouvert");
+  assert.equal(t("files_open", { count: 1 }), "1 fichier ouvert");
+  assert.equal(t("files_open", { count: 2 }), "2 fichiers ouverts");
+});
+
+test("Polish plural: one, few and many", async () => {
+  const t = await pluralForms("pl", {
+    files_open_one: "{{count, number}} plik otwarty",
+    files_open_few: "{{count, number}} pliki otwarte",
+    files_open_many: "{{count, number}} plików otwartych",
+  });
+  assert.equal(t("files_open", { count: 1 }), "1 plik otwarty");
+  assert.equal(t("files_open", { count: 2 }), "2 pliki otwarte");
+  assert.equal(t("files_open", { count: 5 }), "5 plików otwartych");
 });

@@ -159,6 +159,21 @@ test("typed numbers accept what the page shows", () => {
   }
 });
 
+test("French: counts group with a space, measured values take the comma", () => {
+  f.setLocale("fr-FR", "fr-FR");
+  // fr groups digits with U+202F (narrow no-break space); accept the no-break space variants.
+  const space = /[\u00a0\u202f]/;
+  assert.match(f.num(1234567), new RegExp(`^1${space.source}234${space.source}567$`));
+  assert.equal(f.fixed(1234.5, 1), "1234,5");
+  assert.equal(f.bytes(1.4e12), "1,4 TB");
+  assert.equal(f.pct(12.34, 1), "12,3%");
+  assert.equal(f.typedNumber("1234,5"), 1234.5);
+  // Dates follow the French locale: day first, 24-hour clock.
+  assert.equal(f.date(at), "23 oct. 2026");
+  assert.match(f.clock(at), /^15:52:07$/);
+  f.setLocale("en-US", "en");
+});
+
 test("the locale is one decision", () => {
   f.setLocale("de-DE", "de-DE");
   assert.equal(f.num(1234567), "1.234.567");

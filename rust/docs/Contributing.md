@@ -12,6 +12,16 @@ PRs target the **`rust`** branch (the 1.x line is archived as `v1-archive`). Rea
 - Never post provider passwords or API keys in issues, PRs or logs.
 - Agents never merge PRs; opening the PR and reporting its URL ends the handoff. Never force-push shared branches.
 
+## Translate the UI
+
+The web UI ships English (the source catalog), German and French; server-written text stays English. To contribute or extend a translation:
+
+- Copy `rust/ui/src/locales/en/translation.json` to `rust/ui/src/locales/<tag>/translation.json` (`<tag>` is a BCP 47 language tag, e.g. `es`) and translate the values. Keep the keys exactly as they are, keep every placeholder (`{{name}}`, `{{count, number}}`) and every plural form (`_one`, `_other`, …) with its placeholder, and sort the keys like the English catalog.
+- Never translate the product name, setting keys, technical values (paths, hosts, IDs) or the text the server writes; those stay English by design (see `DESIGN.md` › Translations).
+- Run `npm run i18n:status` in `rust/ui`: it prints per-language coverage and the missing keys. A language below 100 % falls back to English per key, so a partial catalog is fine to merge — below 90 % coverage it does not appear in the language picker at all (the build computes the same numbers).
+- Add `{ tag, name }` to `languages` in `rust/ui/src/i18n.ts` (the name in the language itself, e.g. `Español`) and add a fluent reviewer for the language's folder to `.github/CODEOWNERS`. A machine-assisted draft is welcome only when the PR says so and asks a fluent reviewer to check it.
+- `npm run i18n` checks the English catalog only; a feature PR never edits another language's catalog.
+
 ## Reporting bugs
 
 Open an issue at [DemianosHB/neodysk/issues](https://github.com/DemianosHB/neodysk/issues) — see [Troubleshooting](Troubleshooting) for what to include (image tag, support pack, read trace for playback problems).

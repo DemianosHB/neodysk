@@ -41,6 +41,9 @@ header.site .brand img { width: 28px; height: 28px; }
 header.site nav { margin-left: auto; display: flex; gap: 1.25rem; flex-wrap: wrap; }
 header.site nav a { color: var(--text); text-decoration: none; font-size: .95rem; }
 header.site nav a:hover { color: var(--white); }
+header.site nav .langs { display: flex; gap: .5rem; margin-left: .5rem; padding-left: 1rem; border-left: 1px solid var(--line); }
+header.site nav .langs a { color: var(--muted); font-size: .8rem; font-weight: 600; }
+header.site nav .langs a[aria-current="page"] { color: var(--white); }
 
 .btn { display: inline-block; padding: .7rem 1.2rem; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--white); }
 .btn.primary { background: var(--grad); border-color: transparent; color: #04101f; }

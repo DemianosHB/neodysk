@@ -1,0 +1,45 @@
+---
+import Marketing from "../../layouts/Marketing.astro";
+---
+<Marketing
+  title="neodysk comparé : streaming vs téléchargements SABnzbd vs montages rclone"
+  description="Comment neodysk se compare à SABnzbd orienté téléchargement et à un montage rclone : espace disque, lecture, réparation, recherche, migration."
+  path="/fr/compare/"
+>
+  <section>
+    <div class="wrap">
+      <h1>neodysk comparé</h1>
+      <p class="lead">
+        Trois façons courantes d'amener des médias Usenet dans Plex, Jellyfin ou Emby. Le tableau
+        compare les approches, pas les versions de produits. Consultez la documentation de chaque
+        projet pour ce qu'il offre aujourd'hui.
+      </p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th></th><th>neodysk</th><th>SABnzbd orienté téléchargement</th><th>Montage en streaming avec sidecar rclone</th></tr></thead>
+          <tbody>
+            <tr><td>Espace disque pour la médiathèque</td><td class="yes">Aucun. Seules de petites données de gestion sont stockées</td><td class="no">Chaque fichier est stocké en entier</td><td class="yes">Aucun pour les médias eux-mêmes</td></tr>
+            <tr><td>Lecture avant la fin du fichier</td><td class="yes">Oui, les parties stream en à la demande</td><td class="no">Non, le téléchargement se termine d'abord</td><td class="yes">Oui</td></tr>
+            <tr><td>Connexion à Sonarr et Radarr</td><td class="yes">Comme client de téléchargement SABnzbd</td><td class="yes">Comme client de téléchargement SABnzbd</td><td>Dépend de l'outil derrière le montage</td></tr>
+            <tr><td>Conteneur supplémentaire pour le montage</td><td class="yes">Non. Le montage FUSE et WebDAV sont intégrés</td><td class="yes">Inutile</td><td class="no">Oui, le sidecar rclone</td></tr>
+            <tr><td>Réparation des fichiers endommagés</td><td class="yes">Contrôles d'intégrité plus réparation PAR2, aussi en lecture anticipée pendant le streaming</td><td>Réparation PAR2 pendant le téléchargement</td><td>Dépend de l'outil derrière le montage</td></tr>
+            <tr><td>Recherche d'indexeurs et profils intégrés</td><td class="yes">Indexeurs Newznab, synchro Prowlarr, profils de recherche</td><td class="no">Non, ce sont les applications Arr qui cherchent</td><td>Dépend de l'outil derrière le montage</td></tr>
+            <tr><td>Addon compatible Stremio</td><td class="yes"> Chaque profil est un addon</td><td class="no">Non</td><td>Dépend de l'outil derrière le montage</td></tr>
+            <tr><td>Liste de souhaits avec grabs automatiques</td><td class="yes">Watchtower, Preflight et Warden</td><td class="no">Non</td><td>Dépend de l'outil derrière le montage</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">La colonne neodysk vient de la <a href="/fr/docs/features/">liste des fonctionnalités</a> et de <a href="/fr/docs/fork-vs-upstream/">Fork vs upstream</a>. Les autres colonnes décrivent l'approche en termes généraux.</p>
+
+      <h2 style="margin-top:3rem">Autres outils de streaming</h2>
+      <div class="prose">
+        <p>altmount et nzbdav travaillent dans le même domaine. neodysk est un fork d'<a href="https://github.com/infinidysk/infinidysk">infinidysk</a> et peut lire une installation altmount arrêtée, la migration ne repart donc pas de zéro. Voir <a href="/fr/switching/#altmount">migrer depuis altmount ou nzbdav</a>. Ce qui différencie neodysk d'infinidysk lui-même est sur <a href="/fr/neodysk-vs-infinidysk/">sa propre page</a>.</p>
+        <p>Ce fork ajoute ce qu'upstream infinidysk 2.x ne prévoit pas : recherche d'indexeurs, profils de recherche, l'addon Stremio, la liste de souhaits et plus. Le tableau complet avec chaque fonctionnalité est dans <a href="/fr/docs/fork-vs-upstream/">Fork vs upstream</a>.</p>
+      </div>
+      <div class="actions">
+        <a class="btn primary" href="/fr/switching/">Passer à neodysk</a>
+        <a class="btn" href="/fr/docs/quick-start/">Démarrage rapide</a>
+      </div>
+    </div>
+  </section>
+</Marketing>
