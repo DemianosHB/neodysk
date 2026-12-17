@@ -971,7 +971,7 @@ mod items;
 pub use items::Item;
 pub(crate) use items::ItemRow;
 mod library;
-pub use library::Conversion;
+pub use library::{Conversion, ConversionOwner};
 mod maintenance;
 pub use maintenance::{UnlinkedRecord, UnreadDownload, UnreadFile, UnreadMember, UnreadRoot};
 mod media_probe;

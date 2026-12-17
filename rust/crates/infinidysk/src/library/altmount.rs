@@ -22,7 +22,7 @@ use super::{
     try_stored,
 };
 use crate::config::{ConfigStore, LibraryDir, Settings};
-use crate::confined::Root;
+use crate::confined::{Publish, Root};
 use crate::handoff::MAX_STRM_BYTES;
 use crate::upgrade::{
     ALTMOUNT_PATHS_KEY, ALTMOUNT_USES, AltmountPaths, AltmountStrm, DECYPHARR_PATHS_KEY,
@@ -1304,7 +1304,7 @@ impl Library {
                                 if holds(&root_fd, &at, &from)? != Some(true) {
                                     return Ok(false);
                                 }
-                                put(&root_fd, &at, &want, owner, modes)?;
+                                put(&root_fd, &at, &want, owner, modes, Publish::Replace)?;
                                 Ok(true)
                             })
                             .await;
@@ -2000,8 +2000,8 @@ pub async fn rollback_imported(
     let known = super::Known {
         mount_dirs: known_mounts,
         keys,
-        legacy: false,
         skip: skip.into_iter().collect(),
+        ..super::Known::default()
     };
 
     // Pass 1: discover every native pointer under the library roots (confined, no dir symlinks).
@@ -2202,7 +2202,9 @@ pub async fn rollback_imported(
                 return Ok(false);
             }
             match &op.to {
-                Pointer::Link(target) => root.link(&op.path, target, opts.owner)?,
+                Pointer::Link(target) => {
+                    root.link(&op.path, target, opts.owner, Publish::Replace)?;
+                }
                 Pointer::Strm(url) => {
                     let modes = pointer_modes(settings, &op.path);
                     root.write_fresher(&op.path, url.as_bytes(), opts.owner, modes, old_mtime)?;
@@ -2398,7 +2400,7 @@ fn collect_native_pointers(
                     ));
                 }
             };
-            if let Some((item, _, _)) = parse_strm(&text) {
+            if let Some(super::StrmUrl { item, .. }) = parse_strm(&text) {
                 out.push((path, Pointer::Strm(text), item));
             }
         }

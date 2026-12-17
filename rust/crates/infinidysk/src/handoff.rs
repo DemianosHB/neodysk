@@ -130,6 +130,15 @@ impl Writer {
         .await
     }
 
+    /// The public URL the settings hold now.
+    pub fn public_url(&self) -> String {
+        self.config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .public_url
+            .clone()
+    }
+
     fn config(&self) -> Config {
         self.config
             .read()
