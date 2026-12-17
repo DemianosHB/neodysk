@@ -41,6 +41,9 @@ Yes, safely via VPN or HTTPS (the built-in [HTTPS](HTTPS-and-Certificates) or a 
 **Why does the container need `/dev/fuse`, `SYS_ADMIN` and `apparmor:unconfined`?**
 Those permissions let neodysk create the virtual mount your media server reads. The [Quick start](Quick-Start) compose file includes them; [System requirements](System-Requirements) explains each line.
 
+**Why does neodysk say "an active infinidysk mount already uses this directory"?**
+A neodysk is still serving that mount directory — usually the previous container, or one that has not finished stopping. Stop it before starting another; the new one never detaches a live mount. A killed container or a shutdown that could not unmount leaves the mount attached with nobody serving it, and the next start clears that itself (Linux 3.15 or later). On an older kernel, detach it first: `fusermount3 -uz /mnt/neodysk`. Details in [Troubleshooting](Troubleshooting#an-old-fuse-mount-blocks-startup).
+
 **How do I update?**
 Back up `/config`, pull the new image, recreate the container with the same config volume. Step by step: [Updates and backups](Updates-and-Backups).
 
