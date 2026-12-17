@@ -329,6 +329,12 @@ A list of Trakt, MDBList or Plex watchlists to watch ([Watchlists](Watchlists)).
 |---|---|---|---|---|
 | `archives.streamCompressed` | On | `INFINIDYSK__ARCHIVES__STREAM_COMPRESSED` | Whether compressed archive members (ZIP deflate today) may stream on demand. When off, they fail the import with the stored-only reason. | [Features](Features) |
 
+## `archives`
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `archives.stream_compressed` | On | `INFINIDYSK__ARCHIVES__STREAM_COMPRESSED` | Let compressed archive members (ZIP deflate and the packed RAR/7z methods) stream on demand; with it off they fail the import with the stored-only reason, which also makes direct play fall back to the queue path. | [Streaming only](Streaming-Only) |
+
 ## `grab`
 
 | Key | Default | Environment variable | What it does | More |
