@@ -15,6 +15,26 @@ strict: true
 max-turns: 25
 max-ai-credits: 150
 timeout-minutes: 10
+# Engine notes, verified against the compiled lock.
+#
+# 1. Mistral is not one of gh-aw's four inference backends (Copilot, OpenAI, Anthropic, Google).
+#    `engine.env.OPENAI_BASE_URL` is what points the AWF api-proxy's openai target at
+#    api.mistral.ai; `engine.api-target` would only redirect the *Copilot* target and sends the
+#    request to api.openai.com instead. The model id must be the provider's own
+#    (`deepseek-v4-1-flash-1017`), not the documentation slug.
+# 2. Goose has no credential-isolated route for a `mistral/...` model, and gh-aw manages
+#    `model_provider` itself, so the OpenAI-compatible path above plus the Goose engine is the
+#    only combination that speaks `/chat/completions` to Mistral with the firewall still on.
+# 3. shared/goose.md is vendored from github/gh-aw (MIT) and downloads the Goose CLI from the
+#    third-party fork github.com/aaif-goose/goose. That download is sha256-pinned per version and
+#    the binary must report exactly GH_AW_ENGINE_VERSION, so a swapped archive fails the run.
+#    Bumping the engine means updating that checksum block by hand.
+# 4. The lock reports GH_AW_INFO_FIREWALL_ENABLED: "false" for this imported engine. That is a
+#    metadata gap, not an open network: `network.firewall` is rejected by the frontmatter
+#    validator and `sandbox.agent` does not populate the config it reads, while the agent job
+#    still runs `awf` with "isolation": true and the allow-list below. Enforcement has not been
+#    proven with a deliberate deny probe yet. `engine.cooldown` does not help here: it only gates
+#    at compile time and leaves no trace in the lock.
 imports:
   - shared/goose.md
 engine:
