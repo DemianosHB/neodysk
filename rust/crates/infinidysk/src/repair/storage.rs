@@ -222,7 +222,7 @@ impl Repairs {
             lifecycle = Arc::clone(&self.lifecycle).lock_owned() => lifecycle,
             () = cancel.cancelled() => anyhow::bail!("cleanup cancelled"),
         };
-        if !self.path.try_exists()? {
+        if !tokio::fs::try_exists(&self.path).await? {
             return Ok(0);
         }
         let retained = match self.rollback_patches(cancel).await {
