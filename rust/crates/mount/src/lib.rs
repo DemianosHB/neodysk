@@ -492,9 +492,14 @@ fn shared(mountinfo: &str, dir: &Path) -> Option<bool> {
 /// Whether this process runs in a container.
 pub async fn in_container() -> bool {
     let environ = read_init_environ().await;
+    let marker = tokio::task::spawn_blocking(|| {
+        Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists()
+    })
+    .await
+    .unwrap_or(false);
     container(
         std::env::var_os("KUBERNETES_SERVICE_HOST").as_deref(),
-        Path::new("/.dockerenv").exists() || Path::new("/run/.containerenv").exists(),
+        marker,
         environ.as_deref(),
     )
     .is_some()

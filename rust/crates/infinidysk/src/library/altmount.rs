@@ -1125,6 +1125,28 @@ impl Library {
             }
         }
 
+        // Signed streams retired since the settings were read: sweep the symlinks only.
+        let streams = if strm_due && self.parts.path_source == PathSource::Decypharr {
+            let streams = self
+                .parts
+                .dav
+                .access
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .altmount_strm
+                .as_ref()
+                .and_then(|s| s.decypharr.clone());
+            if streams.is_none() {
+                warn!("signed Decypharr streams are not loaded; skipping the STRM sweep");
+                strm_due = false;
+                if !paths_due {
+                    return;
+                }
+            }
+            streams
+        } else {
+            None
+        };
         let mut matcher = AltmountMatcher::new(
             known_mounts,
             strm_cfg
@@ -1135,19 +1157,7 @@ impl Library {
             strm_due,
         )
         .with_source(self.parts.path_source, paths_cfg.as_ref());
-        if strm_due && self.parts.path_source == PathSource::Decypharr {
-            let streams = self
-                .parts
-                .dav
-                .access
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .altmount_strm
-                .as_ref()
-                .and_then(|s| s.decypharr.clone());
-            let Some(streams) = streams else { return };
-            matcher.decypharr_streams = Some(streams);
-        }
+        matcher.decypharr_streams = streams;
 
         let paths_resumed = !paths_state.positions.is_empty();
         let strm_resumed = !strm_state.positions.is_empty();
