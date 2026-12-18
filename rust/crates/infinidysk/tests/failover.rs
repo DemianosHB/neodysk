@@ -590,7 +590,7 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
         &format!("http://{indexer}/b.nzb"),
         i64::try_from(data_b.len()).unwrap(),
     );
-    play.search.service.cache().add_group(
+    let tokens = play.search.service.cache().add_group(
         vec![cand_a, cand_b],
         "movie",
         "tok",
@@ -627,7 +627,7 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
             content_type: "movie".to_owned(),
             requested_title: "<release-name>".to_owned(),
             profile_token: "tok".to_owned(),
-            nzb_token: "play-token".to_owned(),
+            nzb_token: tokens[0].clone(),
             direct: true,
         },
     );
@@ -674,6 +674,146 @@ async fn a_direct_stream_failing_at_all_providers_swaps_to_the_next_candidate_mi
     let _ = file_b;
 }
 
+/// A direct stream swaps along the entry of the token it was opened on: the group holds
+/// three releases with their own `start_index` per token, and a second profile has a group
+/// of the same content id with other releases. The swap from A on the third token goes to
+/// that token's remaining candidate (C), not to a candidate another token or the other
+/// profile's group would pick (#944).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_swap_follows_the_entry_of_its_own_token_and_profile() {
+    let mk = |seed: usize| {
+        let mut data: Vec<u8> = (0..5 * ARTICLE)
+            .map(|i| u8::try_from((i % 251) + seed).unwrap())
+            .collect();
+        data[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+        data
+    };
+    let [data_a, data_b, data_c, data_x] = [1, 2, 3, 4].map(mk);
+    let arts_a = post("a", "rel-a", &data_a, ARTICLE);
+    let arts_b = post("b", "rel-b", &data_b, ARTICLE);
+    let arts_c = post("c", "rel-c", &data_c, ARTICLE);
+    let arts_x = post("x", "rel-x", &data_x, ARTICLE);
+    // The provider misses A's articles after the first, so A stalls; B, C and X are intact.
+    let server = LoopbackServer::start(
+        [arts_a[0].clone()]
+            .into_iter()
+            .chain(arts_b.iter().cloned())
+            .chain(arts_c.iter().cloned())
+            .chain(arts_x.iter().cloned()),
+    )
+    .await
+    .unwrap();
+    let indexer = nzb_server(&[
+        ("/a.nzb", nzb_xml_exact(&arts_a, data_a.len(), "a.mkv")),
+        ("/b.nzb", nzb_xml_exact(&arts_b, data_b.len(), "b.mkv")),
+        ("/c.nzb", nzb_xml_exact(&arts_c, data_c.len(), "c.mkv")),
+        ("/x.nzb", nzb_xml_exact(&arts_x, data_x.len(), "x.mkv")),
+    ])
+    .await;
+    let path = std::env::temp_dir().join(format!(
+        "infinidysk-failover-token-{}.sqlite",
+        ItemId::new()
+    ));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let (play, vfs, failover, _queue, _preflight) =
+        build(db.clone(), client(&server), format!("http://{indexer}")).await;
+    let cand = |title: &str, file: &str, data: &[u8]| {
+        candidate(
+            title,
+            &format!("http://{indexer}/{file}.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )
+    };
+    let file_a = infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p");
+    let cache = play.search.service.cache();
+    // The other profile's group of the same content id, added first and again afterwards.
+    cache.add_group(
+        vec![
+            cand("Release A 2026 1080p", "a", &data_a),
+            cand("Release X 2026 1080p", "x", &data_x),
+        ],
+        "movie",
+        "other",
+        "tt0000001",
+        Timestamp::now(),
+    );
+    let tokens = cache.add_group(
+        vec![
+            cand("Release A 2026 1080p", "a", &data_a),
+            cand("Release B 2026 1080p", "b", &data_b),
+            cand("Release C 2026 1080p", "c", &data_c),
+        ],
+        "movie",
+        "tok",
+        "tt0000001",
+        Timestamp::now(),
+    );
+    cache.add_group(
+        vec![
+            cand("Release X 2026 1080p", "x", &data_x),
+            cand("Release A 2026 1080p", "a", &data_a),
+        ],
+        "movie",
+        "other",
+        "tt0000001",
+        Timestamp::now(),
+    );
+
+    let mut handle = vfs
+        .open_adhoc(
+            &Arc::new(FileMeta::Nzb(NzbFile {
+                segments: segments(&arts_a, data_a.len()),
+                proof: None,
+            })),
+            "a.mkv",
+            Origin {
+                delivery: Delivery::WebDav,
+                client: "test".into(),
+                player: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let item = handle.session().unwrap().item;
+    failover.track(
+        item,
+        failover::DirectLink {
+            content_group_key: "movie:tt0000001".to_owned(),
+            file_name: file_a,
+            nzb_url: format!("http://{indexer}/a.nzb"),
+            click_id: "click".to_owned(),
+            content_type: "movie".to_owned(),
+            requested_title: "<release-name>".to_owned(),
+            profile_token: "tok".to_owned(),
+            // The click was on the third candidate: its entry starts the fallback at C.
+            nzb_token: tokens[2].clone(),
+            direct: true,
+        },
+    );
+    let mut head = vec![0; ARTICLE];
+    handle.read_exact(&mut head).await.unwrap();
+    failover.observe(item, &[1, 2, 3, 4], &[]);
+    let swapped = vfs.failover_inbox(item);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !swapped.has_changed().unwrap_or(false) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the fallback release was not committed in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut all = head.clone();
+    handle.read_to_end(&mut all).await.unwrap();
+    assert_eq!(
+        &all[ARTICLE..],
+        &data_c[ARTICLE..],
+        "the swap serves the remaining candidate of the clicked token's entry"
+    );
+}
+
 /// A swap to a release of another length ends the read. The response announced a
 /// `Content-Length` and an `ETag` for the release it opened, so serving bytes of another
 /// length under that claim would truncate the body or run past it. The read fails instead,
@@ -707,7 +847,7 @@ async fn a_swap_to_a_release_of_another_length_ends_the_read() {
     let (play, vfs, failover, _queue, _preflight) =
         build(db.clone(), client(&server), format!("http://{indexer}")).await;
     let file_a = infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p");
-    play.search.service.cache().add_group(
+    let tokens = play.search.service.cache().add_group(
         vec![
             candidate(
                 "Release A 2026 1080p",
@@ -754,7 +894,7 @@ async fn a_swap_to_a_release_of_another_length_ends_the_read() {
             content_type: "movie".to_owned(),
             requested_title: "<release-name>".to_owned(),
             profile_token: "tok".to_owned(),
-            nzb_token: "play-token".to_owned(),
+            nzb_token: tokens[0].clone(),
             direct: true,
         },
     );
@@ -845,7 +985,7 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
         &format!("http://{indexer}/c.nzb"),
         i64::try_from(data_c.len()).unwrap(),
     );
-    play.search.service.cache().add_group(
+    let tokens = play.search.service.cache().add_group(
         vec![cand_a, cand_b, cand_c],
         "movie",
         "tok",
@@ -883,7 +1023,7 @@ async fn a_second_stall_swaps_again_to_the_third_candidate() {
             content_type: "movie".to_owned(),
             requested_title: "<release-name>".to_owned(),
             profile_token: "tok".to_owned(),
-            nzb_token: "play-token".to_owned(),
+            nzb_token: tokens[0].clone(),
             direct: true,
         },
     );
@@ -962,7 +1102,7 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
         .unwrap();
     let (play, vfs, failover, _queue, _preflight) =
         build(db.clone(), client(&server), format!("http://{indexer}")).await;
-    play.search.service.cache().add_group(
+    let tokens = play.search.service.cache().add_group(
         vec![candidate(
             "Release W 2026 1080p",
             &format!("http://{indexer}/a.nzb"),
@@ -1003,7 +1143,7 @@ async fn the_stall_watch_outlives_the_play_budget_and_ends_with_the_session() {
             content_type: "movie".to_owned(),
             requested_title: "<release-name>".to_owned(),
             profile_token: "tok".to_owned(),
-            nzb_token: "play-token".to_owned(),
+            nzb_token: tokens[0].clone(),
             direct: true,
         },
     );

@@ -415,6 +415,12 @@ impl Failover {
             None => (None, current),
         };
         let direct_link = link.clone().filter(|link| link.direct);
+        // The exact click this stream serves, when the link carries it: the play token and
+        // its profile. A swap reads that token's entry and no other (#944).
+        let exact = link
+            .as_ref()
+            .filter(|link| !link.nzb_token.is_empty())
+            .map(|link| (link.nzb_token.clone(), link.profile_token.clone()));
         // A direct stream is not in the tree; its play link is tracked in memory. Tree
         // items resolve theirs through the queue job.
         let (content_group_key, file_name, tracked_url, click) = if let Some(link) = link {
@@ -433,13 +439,20 @@ impl Failover {
             };
             (link.content_group_key, link.file_name, None, None)
         };
-        let Some(entry) = self
-            .play
-            .search
-            .service
-            .cache()
-            .get_by_content_group(&content_group_key)
-        else {
+        let cache = self.play.search.service.cache();
+        let entry = match &exact {
+            // A stream that knows its play token reads that token's entry, checked against
+            // its profile and content group.
+            Some((token, profile_token)) => {
+                cache.get_exact(token, profile_token, &content_group_key)
+            }
+            // A library item committed by an earlier click knows only its content group and
+            // file name: the entry that holds this release, chosen the same way every time.
+            None => cache.find_for_release(&content_group_key, |c| {
+                crate::search::to_nzb_file_name(&c.title) == file_name
+            }),
+        };
+        let Some(entry) = entry else {
             return;
         };
         let settings = self.play.view().await;
@@ -521,12 +534,10 @@ impl Failover {
                 requested_title: click
                     .as_ref()
                     .map_or_else(String::new, |(_, _, title)| title.clone()),
-                profile_token: direct_link
-                    .as_ref()
-                    .map_or_else(String::new, |link| link.profile_token.clone()),
-                nzb_token: direct_link
-                    .as_ref()
-                    .map_or_else(String::new, |link| link.nzb_token.clone()),
+                // The entry this swap read: the next hop finds the same one again, also for
+                // a library stream that started with only its content group (#944).
+                profile_token: entry.profile_token.clone(),
+                nzb_token: entry.token.clone(),
                 direct: resolved.is_some(),
             });
             drop(items);

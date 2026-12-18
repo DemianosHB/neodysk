@@ -508,7 +508,7 @@ async fn stream_route_resolves_a_catalog_search_id() {
         play.search
             .service
             .cache()
-            .get_by_content_group("movie:search:dune")
+            .find_for_release("movie:search:dune", |_| true)
             .is_some(),
         "the tile's group is the query's group"
     );
