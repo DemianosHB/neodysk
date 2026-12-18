@@ -1954,6 +1954,19 @@ impl SegmentReader {
             self.schedule(relocated);
             return self.read_into(cx, buf);
         }
+        // `pos` is below the file's end, yet the segment `locate` names for it starts
+        // after `pos` or ends before it: the geometry moved under the bytes this reader
+        // holds (a quorum healed the run mid-read). Answering EOF here looks like a
+        // clean end of data and loses the cause — a head read reports only "ended
+        // before any byte" (#916) — so name the state.
+        tracing::warn!(
+            segment = index,
+            position = self.pos,
+            start,
+            bytes = data.len(),
+            file_len = self.file_len(),
+            "no segment serves the read position; answering end of data"
+        );
         Poll::Ready(Ok(()))
     }
 
