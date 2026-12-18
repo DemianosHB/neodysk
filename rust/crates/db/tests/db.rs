@@ -5433,7 +5433,18 @@ async fn completed_history_and_the_in_flight_queue_match_a_content_group() {
         db.in_flight_queue(&["renamed.nzb".to_owned()], std::slice::from_ref(&key))
             .await
             .expect("in flight"),
-        Some(in_flight.id)
+        Some(infinidysk_db::play::InFlight {
+            id: in_flight.id,
+            same_release: false
+        })
+    );
+    // The same job asked for by its own file name is the same release.
+    assert_eq!(
+        db.in_flight_queue(&["other.nzb".to_owned()], &[])
+            .await
+            .expect("by name")
+            .map(|j| (j.id, j.same_release)),
+        Some((in_flight.id, true))
     );
     assert_eq!(
         db.in_flight_queue(&["renamed.nzb".to_owned()], &[])
