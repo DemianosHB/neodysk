@@ -69,7 +69,7 @@ A read asked for a byte inside the file, but no segment serves that position, so
 
 ### A direct play fails with "the first read ended before any byte"
 
-Before 2.10, direct play answered with the length the NZB claims. That sum of segment sizes is a few percent above the real file, so a player that probed the last bytes asked for a position past the real end, read nothing, and got the retryable `503`; a full read also ended early. Direct play now answers with the length a provider quorum measured (#916). If the line still appears on a current version, include the play's trace and a support pack in the report.
+Before 2.10, direct play answered with the length the NZB claims. That sum of segment sizes is a few percent above the real file, so a player that probed the last bytes asked for a position past the real end, read nothing, and got the retryable `503`; a full read also ended early. Direct play now answers with the length a provider quorum measured (#916). When that measurement ends too late for the headers and the range starts past the real end, the answer is a `416` with the real length, not this `503`. If the line still appears on a current version, include the play's trace and a support pack in the report.
 
 ### How the stream engine avoids stalls (internals)
 
