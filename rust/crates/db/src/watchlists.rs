@@ -21,6 +21,10 @@ pub struct WatchlistItemRow {
     pub first_seen: i64,
     pub last_seen: i64,
     pub last_attempt: i64,
+    /// The Overseerr/Jellyseerr media id of a request item; 0 for any other item.
+    pub media_id: i64,
+    /// The status last reported to Overseerr/Jellyseerr for it: empty, or `processing`.
+    pub reported: String,
 }
 
 /// The tokens a connected source holds.
@@ -52,6 +56,42 @@ impl Db {
             .bind(title)
             .bind(media_type)
             .bind(at)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(())
+    }
+
+    /// Remembers the Overseerr/Jellyseerr media id the request item belongs to.
+    pub async fn watchlist_media(
+        &self,
+        source_id: &str,
+        item_key: &str,
+        media_id: i64,
+    ) -> Result<(), Error> {
+        let sql = "UPDATE watchlist_items SET media_id = $3 WHERE source_id = $1 AND item_key = $2";
+        on!(self, pool => sqlx::query(sql)
+            .bind(source_id)
+            .bind(item_key)
+            .bind(media_id)
+            .execute(pool)
+            .await?
+            .rows_affected());
+        Ok(())
+    }
+
+    /// Remembers the status reported to Overseerr/Jellyseerr for the item.
+    pub async fn watchlist_reported(
+        &self,
+        source_id: &str,
+        item_key: &str,
+        status: &str,
+    ) -> Result<(), Error> {
+        let sql = "UPDATE watchlist_items SET reported = $3 WHERE source_id = $1 AND item_key = $2";
+        on!(self, pool => sqlx::query(sql)
+            .bind(source_id)
+            .bind(item_key)
+            .bind(status)
             .execute(pool)
             .await?
             .rows_affected());
@@ -90,7 +130,7 @@ impl Db {
         limit: i64,
     ) -> Result<Vec<WatchlistItemRow>, Error> {
         let sql = "SELECT source_id, item_key, title, media_type, state, detail, attempts, \
-                   first_seen, last_seen, last_attempt FROM watchlist_items \
+                   first_seen, last_seen, last_attempt, media_id, reported FROM watchlist_items \
                    WHERE source_id = $1 ORDER BY first_seen DESC, item_key LIMIT $2";
         Ok(on!(self, pool => sqlx::query_as(sql)
             .bind(source_id)
@@ -110,7 +150,7 @@ impl Db {
 
     /// Puts a `gave_up` or `error` item back to `pending`, so the next run tries it again.
     pub async fn watchlist_retry(&self, source_id: &str, item_key: &str) -> Result<bool, Error> {
-        let sql = "UPDATE watchlist_items SET state = 'pending', attempts = 0, detail = '' \
+        let sql = "UPDATE watchlist_items SET state = 'pending', attempts = 0, detail = '', reported = '' \
                    WHERE source_id = $1 AND item_key = $2 AND state IN ('gave_up', 'error', 'not_found', 'declined')";
         let done = on!(self, pool => sqlx::query(sql)
             .bind(source_id)

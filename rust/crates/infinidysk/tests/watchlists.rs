@@ -385,6 +385,22 @@ async fn seerr(pages: Vec<serde_json::Value>) -> (SocketAddr, Arc<Mutex<Vec<Stri
 async fn seerr_declining(
     pages: Vec<serde_json::Value>,
 ) -> (SocketAddr, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<u64>>>) {
+    let (addr, queries, declines, _) = seerr_full(pages).await;
+    (addr, queries, declines)
+}
+
+/// What the fake was told about a title: media id, status and the `is4k` flag of the body.
+type Report = (u64, String, bool);
+
+/// The same fake, which also takes `POST /api/v1/media/{id}/{status}` and records it.
+async fn seerr_full(
+    pages: Vec<serde_json::Value>,
+) -> (
+    SocketAddr,
+    Arc<Mutex<Vec<String>>>,
+    Arc<Mutex<Vec<u64>>>,
+    Arc<Mutex<Vec<Report>>>,
+) {
     use axum::extract::{Path, RawQuery};
     use axum::http::HeaderMap;
     use axum::routing::post;
@@ -394,6 +410,8 @@ async fn seerr_declining(
     let seen = Arc::clone(&queries);
     let declines = Arc::new(Mutex::new(Vec::new()));
     let declined = Arc::clone(&declines);
+    let reports: Arc<Mutex<Vec<Report>>> = Arc::new(Mutex::new(Vec::new()));
+    let reported = Arc::clone(&reports);
     let gone = Arc::clone(&declines);
     let total: usize = pages
         .iter()
@@ -402,6 +420,30 @@ async fn seerr_declining(
         .sum();
     let pages = Arc::new(pages);
     let app = Router::new()
+        .route(
+            "/api/v1/media/{id}/{status}",
+            post(
+                move |headers: HeaderMap,
+                      Path((id, status)): Path<(u64, String)>,
+                      axum::Json(body): axum::Json<serde_json::Value>| {
+                    let reported = Arc::clone(&reported);
+                    async move {
+                        if headers.get("x-api-key").and_then(|v| v.to_str().ok())
+                            != Some("seerrkey")
+                        {
+                            return StatusCode::UNAUTHORIZED;
+                        }
+                        // A title the key may not report on.
+                        if id == 99 {
+                            return StatusCode::FORBIDDEN;
+                        }
+                        let is_4k = body["is4k"].as_bool().unwrap_or(false);
+                        reported.lock().unwrap().push((id, status, is_4k));
+                        StatusCode::OK
+                    }
+                },
+            ),
+        )
         .route(
             "/api/v1/request/{id}/decline",
             post(move |headers: HeaderMap, Path(id): Path<u64>| {
@@ -450,7 +492,7 @@ async fn seerr_declining(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
-    (addr, queries, declines)
+    (addr, queries, declines, reports)
 }
 
 fn seerr_source(addr: SocketAddr, key: &str) -> WatchlistSource {
@@ -852,5 +894,114 @@ async fn a_refused_key_stops_a_decline_without_marking_anything() {
     assert!(
         rows.contains(&("seerr:1".to_owned(), "gave_up".to_owned())),
         "{rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_queued_request_is_reported_as_processing_and_a_prepared_one_is_not() {
+    use serde_json::json;
+
+    let page = json!([
+        {"id": 1, "type": "movie", "media": {"id": 11, "tmdbId": 1}},
+        {"id": 2, "type": "movie", "is4k": true, "media": {"id": 12, "tmdbId": 2}},
+        // No media id in the request: nothing to report against.
+        {"id": 3, "type": "movie", "media": {"tmdbId": 3}},
+    ]);
+    let (addr, _, _, reports) = seerr_full(vec![page]).await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::new(db.clone()));
+    let cancel = CancellationToken::new();
+    let src = WatchlistSource {
+        profile_token_4k: "uhd".to_owned(),
+        ..seerr_source(addr, "seerrkey")
+    };
+
+    // Prepared titles are not reported.
+    let ready = fake(Handled::Ready);
+    lists
+        .run_source(&src, ready.as_ref(), &cancel)
+        .await
+        .unwrap();
+    assert!(reports.lock().unwrap().is_empty());
+
+    // A fresh source queues them: each is reported, the 4K copy as 4K.
+    let db = self::db().await;
+    let lists = Arc::new(Watchlists::new(db.clone()));
+    let queued = fake(Handled::Queued);
+    lists
+        .run_source(&src, queued.as_ref(), &cancel)
+        .await
+        .unwrap();
+    let mut seen = reports.lock().unwrap().clone();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            (11, "processing".to_owned(), false),
+            (12, "processing".to_owned(), true)
+        ]
+    );
+    let rows = db.watchlist_items("wl", 100).await.unwrap();
+    let by = |key: &str| rows.iter().find(|r| r.item_key == key).unwrap();
+    assert_eq!(
+        (by("seerr:1").media_id, by("seerr:1").reported.as_str()),
+        (11, "processing")
+    );
+    assert_eq!(
+        (by("seerr:2").media_id, by("seerr:2").reported.as_str()),
+        (12, "processing")
+    );
+    assert_eq!(
+        (by("seerr:3").media_id, by("seerr:3").reported.as_str()),
+        (0, "")
+    );
+    // Nothing is reported twice.
+    lists
+        .run_source(&src, queued.as_ref(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(reports.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_status_report_does_not_undo_the_queueing() {
+    use serde_json::json;
+
+    let page = json!([
+        {"id": 1, "type": "movie", "media": {"id": 99, "tmdbId": 1}},
+        {"id": 2, "type": "movie", "media": {"id": 12, "tmdbId": 2}},
+    ]);
+    let (addr, _, _, reports) = seerr_full(vec![page]).await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::new(db.clone()));
+    let queued = fake(Handled::Queued);
+    lists
+        .run_source(
+            &seerr_source(addr, "seerrkey"),
+            queued.as_ref(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    // Both are queued; only the second could be reported, and the refusal stopped nothing.
+    assert_eq!(
+        *reports.lock().unwrap(),
+        [(12, "processing".to_owned(), false)]
+    );
+    let rows = db.watchlist_items("wl", 100).await.unwrap();
+    let by = |key: &str| rows.iter().find(|r| r.item_key == key).unwrap();
+    assert_eq!(
+        (
+            by("seerr:1").state.as_str(),
+            by("seerr:1").reported.as_str()
+        ),
+        ("queued", "")
+    );
+    assert_eq!(
+        (
+            by("seerr:2").state.as_str(),
+            by("seerr:2").reported.as_str()
+        ),
+        ("queued", "processing")
     );
 }

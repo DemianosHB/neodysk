@@ -133,6 +133,7 @@ fn item(media: Option<Media>, row: &Value) -> Option<ListItem> {
             .or_else(|| nested("tvdb").and_then(Value::as_u64)),
         request: None,
         is_4k: false,
+        media_id: None,
         season: None,
     })
 }

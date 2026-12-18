@@ -47,6 +47,8 @@ const ERROR_TRIES: i32 = 5;
 const HOUR_MS: i64 = 3600 * 1000;
 /// How the detail of a title that was given up for lack of a release begins; a decline
 /// that happens on its own (#907) is limited to those.
+/// The status reported to Overseerr/Jellyseerr for a request that was queued.
+const PROCESSING: &str = "processing";
 const NO_RELEASE: &str = "No release found";
 
 /// Where the services live; the tests point them at a local server.
@@ -293,6 +295,12 @@ impl Watchlists {
                 .watchlist_seen(&source.id, &key, &item.to_string(), item.media.as_str(), at)
                 .await
                 .map_err(|e| db_error(&e))?;
+            if let Some(media) = item.media_id.and_then(|id| i64::try_from(id).ok()) {
+                self.db
+                    .watchlist_media(&source.id, &key, media)
+                    .await
+                    .map_err(|e| db_error(&e))?;
+            }
             if first && !source.backlog {
                 self.db
                     .watchlist_outcome(
@@ -365,6 +373,9 @@ impl Watchlists {
                 )
                 .await
                 .map_err(|e| db_error(&e))?;
+            if handled == Handled::Queued {
+                self.report_processing(source, item, &row.item_key).await;
+            }
         }
         self.decline_given_up(source, &on_list).await;
         self.db
@@ -372,6 +383,37 @@ impl Watchlists {
             .await
             .map_err(|e| db_error(&e))?;
         Ok(())
+    }
+
+    /// Tells Overseerr/Jellyseerr a request was queued (#908), so it shows as processing
+    /// before its own media-server sync sees the file. A failure is logged and does not
+    /// touch the title: it is queued either way. Marking it available is left to the media
+    /// server sync of Overseerr/Jellyseerr; a prepared (preflight) title is never reported.
+    async fn report_processing(&self, source: &WatchlistSource, item: &ListItem, key: &str) {
+        let (WatchlistKind::Seerr, Some(media)) = (source.kind, item.media_id) else {
+            return;
+        };
+        let seerr = seerr::Seerr {
+            base: &source.seerr_url,
+            api_key: &source.seerr_api_key.0,
+            keep_4k: false,
+        };
+        match seerr.report(media, PROCESSING, item.is_4k).await {
+            Ok(()) => {
+                if let Err(error) = self
+                    .db
+                    .watchlist_reported(&source.id, key, PROCESSING)
+                    .await
+                {
+                    tracing::warn!(reason = %error, "could not note a reported watchlist status");
+                }
+            }
+            Err(error) => tracing::warn!(
+                source = %source.name,
+                reason = %error,
+                "could not report a queued request to Overseerr/Jellyseerr"
+            ),
+        }
     }
 
     /// The list, with the login refreshed first when it is about to end.
@@ -589,6 +631,8 @@ mod tests {
             first_seen: 0,
             last_seen: 0,
             last_attempt,
+            media_id: 0,
+            reported: String::new(),
         }
     }
 
@@ -626,6 +670,7 @@ mod tests {
             tvdb: None,
             request: Some(1),
             is_4k: false,
+            media_id: None,
             season: None,
         };
         assert_eq!(profile_of(&source, &item), "normal");
