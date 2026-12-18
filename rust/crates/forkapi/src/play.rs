@@ -874,9 +874,10 @@ fn create_streams(
     let par2 = nzb_details.as_ref().map(|d| d.par2);
     let base = base_url.trim_end_matches('/');
     let publish_date = c.posted.or(c.usenet_date).map(|t| t.to_string());
+    let video_size = stream_video_size(state, nzb_details.as_ref(), c.size);
     let hints = |binge_group: String, service: Option<&'static str>| StreamBehaviorHints {
         filename: search::sanitize_file_name(&c.title),
-        video_size: c.size.max(0),
+        video_size,
         binge_group,
         not_web_ready: true,
         indexer: indexer.clone(),
@@ -4636,6 +4637,37 @@ struct NzbStreamDetails {
     file_index: u32,
     file_name: String,
     par2: bool,
+    /// The streamed plain video file's size as the NZB lists it (its articles' bytes, with
+    /// the encoding overhead), its content hash (the geometry cache's key) and its segment
+    /// count. `None` for a packed release: the file the play URL streams is then an
+    /// archive's member and not the plain file picked here (#941).
+    file: Option<NzbFileSize>,
+}
+
+/// The size facts of the picked file, for [`stream_video_size`] (#941).
+struct NzbFileSize {
+    nzb_bytes: u64,
+    content_hash: String,
+    segments: usize,
+}
+
+/// The `videoSize` of a stream entry: the size of the file the play URL streams, which a
+/// client uses as that file's size (the `OpenSubtitles` hash, size filters), not the size of
+/// the release. In order: the length a provider quorum measured (when it is for this
+/// file's run of segments), else the picked file's NZB bytes (above the real size by the
+/// encoding overhead, but far closer than the release with its PAR2 files and samples),
+/// else the release size `release_size` itself. No provider is asked: only caches (#941).
+fn stream_video_size(state: &Play, details: Option<&NzbStreamDetails>, release_size: i64) -> i64 {
+    let Some(file) = details.and_then(|d| d.file.as_ref()) else {
+        return release_size.max(0);
+    };
+    let measured = state
+        .vfs
+        .geometry()
+        .get(&file.content_hash)
+        .filter(|healed| healed.segments == file.segments && healed.file_size > 0)
+        .map(|healed| healed.file_size);
+    i64::try_from(measured.unwrap_or(file.nzb_bytes)).unwrap_or(release_size.max(0))
 }
 
 /// The details above from a cached NZB; `None` when the NZB does not parse or has no
@@ -4648,6 +4680,11 @@ fn nzb_stream_details(nzb_bytes: &[u8]) -> Option<NzbStreamDetails> {
         file_index: u32::try_from(idx).ok()?,
         file_name: picked.name().to_owned(),
         par2: doc.files.iter().any(is_par2_file),
+        file: (!packed_release(&doc)).then(|| NzbFileSize {
+            nzb_bytes: picked.bytes(),
+            content_hash: picked.content_hash(),
+            segments: picked.segments.len(),
+        }),
     })
 }
 

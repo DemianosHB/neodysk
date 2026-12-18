@@ -3387,6 +3387,87 @@ async fn stream_entries_carry_file_idx_par2_availability_and_quality() {
     assert!(s2["meta"].get("availability").is_none(), "{s2}");
 }
 
+/// `behaviorHints.videoSize` is the size of the file the play URL streams, not the release's
+/// (#941): the measured length when the geometry cache has it, else the picked file's NZB
+/// bytes, else the release size when no NZB bytes are cached. The description keeps the
+/// release size.
+#[tokio::test]
+async fn stream_entries_send_the_streamed_files_size_as_video_size() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    let xml = nzb_xml_par2_and_video();
+    let key = nzb::parse(xml.as_bytes()).unwrap().files[1].content_hash();
+    let sizes = |streams: &serde_json::Value| -> Vec<i64> {
+        streams["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["behaviorHints"]["videoSize"].as_i64().unwrap())
+            .collect()
+    };
+    let fetch = || async {
+        let r = send(
+            &app,
+            "GET",
+            "/adapters/addon/tok/stream/movie/tt123.json",
+            &[],
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+        r.json()
+    };
+
+    // No NZB bytes cached: the release size the indexer listed (5000 and 3000).
+    assert_eq!(sizes(&fetch().await), vec![5000, 3000]);
+
+    // NZB bytes without a measurement: the picked video file's 700 + 300 bytes, not the
+    // release with its PAR2 file; the other release is untouched.
+    cache.set_verified(
+        "http://nzb.example/dune.nzb",
+        Some(xml.into_bytes()),
+        infinidysk::preflight::Verdict::Available,
+        None,
+        Duration::from_secs(300),
+    );
+    let json = fetch().await;
+    assert_eq!(sizes(&json), vec![1000, 3000]);
+    assert!(
+        json["streams"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("4.88 KB"),
+        "the description keeps the release size: {}",
+        json["streams"][0]["description"]
+    );
+
+    // A measurement of this file's run of segments wins; one for another segment count
+    // does not.
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: 480,
+            file_size: 960,
+            segments: 3,
+        },
+    );
+    assert_eq!(sizes(&fetch().await), vec![1000, 3000]);
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: 480,
+            file_size: 960,
+            segments: 2,
+        },
+    );
+    assert_eq!(sizes(&fetch().await), vec![960, 3000]);
+}
+
 #[tokio::test]
 async fn stream_entries_carry_no_native_variant_by_default() {
     let (addr, _t) = http_server(200, RSS).await;
