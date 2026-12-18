@@ -1,5 +1,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import { defineConfig } from "astro/config";
+import sitemap from "@astrojs/sitemap";
 import starlight from "@astrojs/starlight";
 
 // Written by scripts/sync-docs.mjs from rust/docs/_Sidebar.md.
@@ -21,6 +22,12 @@ export default defineConfig({
     routing: { prefixDefaultLocale: false },
   },
   integrations: [
+    // The de/fr docs copies are English text and noindex (see src/routeData.ts), so they
+    // stay out of the sitemap. Listed before Starlight, which adds its own sitemap otherwise.
+    sitemap({
+      filter: (page) => !/^https:\/\/neodysk\.stream\/(de|fr)\/docs\//.test(page),
+      i18n: { defaultLocale: "en", locales: { en: "en", de: "de", fr: "fr" } },
+    }),
     starlight({
       title: "neodysk",
       description:
@@ -49,6 +56,7 @@ export default defineConfig({
           },
         },
       ],
+      routeMiddleware: "./src/routeData.ts",
       sidebar,
     }),
   ],

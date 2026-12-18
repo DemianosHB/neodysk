@@ -2,7 +2,9 @@
   "name": "neodysk-site",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.23.4" },
+  "engines": {
+    "node": ">=22.23.4"
+  },
   "scripts": {
     "sync": "node scripts/sync-docs.mjs",
     "build": "node scripts/sync-docs.mjs && astro build",
@@ -11,6 +13,7 @@
     "test": "node --test \"scripts/*.test.mjs\""
   },
   "dependencies": {
+    "@astrojs/sitemap": "^3.7.8",
     "@astrojs/starlight": "^0.43.3",
     "@fontsource-variable/geist": "^5.2.8",
     "@fontsource-variable/geist-mono": "^5.2.7",
