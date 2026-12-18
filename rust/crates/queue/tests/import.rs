@@ -5166,7 +5166,11 @@ mod reads {
 
     /// Imports `volumes` posted as `post` and returns the articles asked for per volume
     /// and the share of the posted bytes that was fetched.
-    async fn read(names: &[String], volumes: &[Vec<u8>], post_as: Post) -> (Vec<usize>, f64, bool) {
+    async fn read(
+        names: &[String],
+        volumes: &[Vec<u8>],
+        post_as: Post,
+    ) -> (Vec<usize>, usize, bool) {
         let mut posted: Vec<_> = volumes
             .iter()
             .zip(names)
@@ -5242,19 +5246,19 @@ mod reads {
         let fetched: usize = counts.iter().map(|(id, n)| sizes[id] * n).sum();
         (
             per_volume,
-            fetched as f64 / posted_bytes as f64,
+            fetched * 100 / posted_bytes,
             history.status == JobStatus::Completed,
         )
     }
 
-    fn report(label: &str, per_volume: &[usize], share: f64, ok: bool) {
+    fn report(label: &str, per_volume: &[usize], percent: usize, ok: bool) {
         let total: usize = per_volume.iter().sum();
         println!(
-            "{label:<28} ok={ok:<5} articles/volume={:.1} (min {} max {}) total={total} fetched={:.0}% of posted",
-            total as f64 / per_volume.len() as f64,
+            "{label:<28} ok={ok:<5} articles/volume={} (min {} max {}) total={total} fetched={}% of posted",
+            total / per_volume.len(),
             per_volume.iter().min().unwrap(),
             per_volume.iter().max().unwrap(),
-            share * 100.0,
+            percent,
         );
     }
 
