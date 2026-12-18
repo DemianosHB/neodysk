@@ -7,6 +7,15 @@ use std::collections::BTreeSet;
 use crate::{Db, Error, HistoryEntry, HistoryRow, Item, ItemRow, Pool, on};
 use infinidysk_core::{ItemId, ItemKind, JobId};
 
+/// A queued job a play may wait for ([`Db::in_flight_queue`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InFlight {
+    pub id: JobId,
+    /// Its file name is one the click asked for; otherwise it only shares the content
+    /// group, so it is another release of the same episode or film.
+    pub same_release: bool,
+}
+
 /// A queue job's play linkage: its file name and content group (`{type}:{id}`, #61).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlayLink {
@@ -120,19 +129,21 @@ impl Db {
     /// v1 `FindInFlightQueueItemAsync`: the newest queued job whose file name is one of
     /// `file_names` or whose play content group is one of `content_group_keys` — a job
     /// queued from a differently named release of the same content still matches (#388).
+    /// [`InFlight::same_release`] tells the two apart: a click on another release of the
+    /// content must not wait long for it (#965).
     pub async fn in_flight_queue(
         &self,
         file_names: &[String],
         content_group_keys: &[String],
-    ) -> Result<Option<JobId>, Error> {
+    ) -> Result<Option<InFlight>, Error> {
         const BY_NAME: &str = "SELECT id, created_at FROM queue WHERE file_name = $1 ORDER BY created_at DESC LIMIT 1";
         const BY_GROUP: &str = "SELECT id, created_at FROM queue WHERE content_group_key = $1 \
              ORDER BY created_at DESC LIMIT 1";
         let best = on!(self, pool => {
-            let mut best: Option<(i64, uuid::Uuid)> = None;
-            for (sql, values) in [
-                (BY_NAME, file_names),
-                (BY_GROUP, content_group_keys),
+            let mut best: Option<(i64, uuid::Uuid, bool)> = None;
+            for (sql, values, by_name) in [
+                (BY_NAME, file_names, true),
+                (BY_GROUP, content_group_keys, false),
             ] {
                 for value in values {
                     let row: Option<(uuid::Uuid, i64)> = sqlx::query_as(sql)
@@ -140,15 +151,18 @@ impl Db {
                         .fetch_optional(pool)
                         .await?;
                     if let Some((id, created_at)) = row
-                        && best.as_ref().is_none_or(|(c, _)| created_at > *c)
+                        && best.as_ref().is_none_or(|(c, ..)| created_at > *c)
                     {
-                        best = Some((created_at, id));
+                        best = Some((created_at, id, by_name));
                     }
                 }
             }
             best
         });
-        Ok(best.map(|(_, id)| JobId(id)))
+        Ok(best.map(|(_, id, same_release)| InFlight {
+            id: JobId(id),
+            same_release,
+        }))
     }
 
     /// v1 `ProfileStreamStateService.GetReadyNzbFileNamesAsync`: the `file_names` (matched

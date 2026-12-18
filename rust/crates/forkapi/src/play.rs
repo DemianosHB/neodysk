@@ -1340,14 +1340,8 @@ async fn handle(
     if let Some(redirect) = try_resolve_existing(state, &entry, settings, prefix).await {
         return redirect;
     }
-    if let Ok(Some(id)) = state
-        .db
-        .in_flight_queue(&entry_file_names(&entry), &entry_content_groups(&entry))
-        .await
-        && let Some(waited) = wait_for_in_flight(state, id, &entry, settings, prefix).await
-    {
-        record_wait(state, &entry, id, &waited.file_name);
-        return waited.response;
+    if let Some(response) = wait_for_queued_job(state, &entry, settings, prefix).await {
+        return response;
     }
     resolve_and_commit(state, nzb_token, entry, settings, prefix, req).await
 }
@@ -1434,6 +1428,61 @@ async fn try_resolve_existing(
     None
 }
 
+/// How long a click waits for the queue job of another release of the same content before
+/// it resolves its own release (#965). The job is not that release, so the player is not
+/// kept waiting on an import of unknown length (a PAR2 repair, say).
+const OTHER_RELEASE_WAIT: Duration = Duration::from_secs(10);
+
+/// The whole play budget: the longest any click waits.
+fn play_budget(settings: &PlayView) -> Duration {
+    Duration::from_secs(u64::from(settings.play.total_budget_seconds()))
+}
+
+/// How long a click waits for a queued job: the whole budget for its own release, a short
+/// grace (never beyond the budget) for another release of the same content.
+fn queued_job_wait(same_release: bool, budget: Duration) -> Duration {
+    if same_release {
+        budget
+    } else {
+        OTHER_RELEASE_WAIT.min(budget)
+    }
+}
+
+/// Waits for a queue job that already imports what the click asks for, and answers with its
+/// result. The release of the click gets the whole play budget; a job of another release of
+/// the same content only [`OTHER_RELEASE_WAIT`]. `None` when there is no such job, it did not
+/// finish in time or it failed: the click then resolves its own release. Says in the log
+/// what it waits for, so a play that waits is not silent (#965).
+async fn wait_for_queued_job(
+    state: &Arc<Play>,
+    entry: &Entry,
+    settings: &PlayView,
+    prefix: &str,
+) -> Option<Response> {
+    let job = state
+        .db
+        .in_flight_queue(&entry_file_names(entry), &entry_content_groups(entry))
+        .await
+        .ok()??;
+    let limit = queued_job_wait(job.same_release, play_budget(settings));
+    info!(
+        job = %job.id.0,
+        same_release = job.same_release,
+        wait_s = limit.as_secs(),
+        "play: waiting for the import of this item that is already queued"
+    );
+    let waited = wait_for_in_flight(state, job.id, entry, settings, prefix, limit).await;
+    let Some(waited) = waited else {
+        info!(
+            job = %job.id.0,
+            "play: the queued import did not finish in time; resolving the clicked release"
+        );
+        return None;
+    };
+    record_wait(state, entry, job.id, &waited.file_name);
+    Some(waited.response)
+}
+
 /// What the in-flight wait found: the redirect to the job that reached history, and the
 /// history file name the click is recorded under.
 struct Waited {
@@ -1444,17 +1493,17 @@ struct Waited {
 /// v1 `WaitForInFlightAsync`: waits for the job to reach history. The queue bumps a watch
 /// when a job finishes, so the wait sleeps instead of reading the database every 250 ms
 /// (#388); a receiver sees a bump it missed, so no row slips between the read and the
-/// wait. The play budget still bounds the wait.
+/// wait. `limit` bounds the wait, and never exceeds the play budget.
 async fn wait_for_in_flight(
     state: &Arc<Play>,
     nzo_id: JobId,
     entry: &Entry,
     settings: &PlayView,
     prefix: &str,
+    limit: Duration,
 ) -> Option<Waited> {
     state.touch(nzo_id);
-    let deadline =
-        Instant::now() + Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
+    let deadline = Instant::now() + limit.min(play_budget(settings));
     let mut history = state.queue.history_watch();
     while Instant::now() < deadline {
         if let Ok(Some(h)) = state.db.history_entry(nzo_id).await {
@@ -1753,8 +1802,9 @@ async fn resolve_and_commit(
         {
             match published {
                 Published::Queue(id) => {
+                    let budget = play_budget(settings);
                     if let Some(waited) =
-                        wait_for_in_flight(state, id, &entry, settings, prefix).await
+                        wait_for_in_flight(state, id, &entry, settings, prefix, budget).await
                     {
                         record_wait(state, &entry, id, &waited.file_name);
                         return waited.response;
@@ -1787,14 +1837,8 @@ async fn resolve_and_commit(
         if let Some(redirect) = try_resolve_existing(state, &entry, settings, prefix).await {
             return redirect;
         }
-        if let Ok(Some(id)) = state
-            .db
-            .in_flight_queue(&entry_file_names(&entry), &entry_content_groups(&entry))
-            .await
-            && let Some(waited) = wait_for_in_flight(state, id, &entry, settings, prefix).await
-        {
-            record_wait(state, &entry, id, &waited.file_name);
-            return waited.response;
+        if let Some(response) = wait_for_queued_job(state, &entry, settings, prefix).await {
+            return response;
         }
         // The leader published nothing useful; run the body ourselves (v1: coalesceLease = null).
         // Another follower may have claimed the key meanwhile: then this body runs without
@@ -5585,6 +5629,21 @@ fn is_video_file(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_queued_job_of_another_release_is_waited_for_only_briefly() {
+        use super::{OTHER_RELEASE_WAIT, queued_job_wait};
+        use std::time::Duration;
+        let budget = Duration::from_secs(60);
+        assert_eq!(queued_job_wait(true, budget), budget, "the clicked release");
+        assert_eq!(queued_job_wait(false, budget), OTHER_RELEASE_WAIT);
+        let short = Duration::from_secs(3);
+        assert_eq!(
+            queued_job_wait(false, short),
+            short,
+            "never beyond the budget"
+        );
+    }
+
     #[test]
     fn the_stream_name_carries_the_resolution_tier_only_when_the_title_has_one() {
         use super::stream_name;
