@@ -1114,9 +1114,14 @@ async fn play_measures_a_fresh_releases_geometry_before_the_first_byte() {
     )
     .await;
     assert_eq!(r.code, StatusCode::OK, "{}", r.text());
-    // The response length is the NZB's claim, so it ends 4 bytes short of the posted file.
-    assert_eq!(r.body, data[..r.body.len()], "the posted bytes play");
-    assert!(r.body.len() >= data.len() - 4);
+    // The measurement runs before the headers, so the response has the measured length,
+    // not the NZB's claim, and the whole posted file plays (#916).
+    assert_eq!(
+        r.headers[header::CONTENT_LENGTH],
+        data.len().to_string().as_str(),
+        "the response announces the measured length"
+    );
+    assert_eq!(r.body, data, "the whole posted file plays");
     assert!(
         play.vfs.geometry().get(&key).is_some(),
         "the geometry was measured and cached"
@@ -1604,6 +1609,91 @@ async fn play_direct_range_seek_fetches_only_the_covered_segments() {
     assert!(
         bodies <= 2,
         "a one-segment range seek fetched {bodies} bodies of {ARTICLES} articles"
+    );
+}
+
+/// An NZB's segment sizes count the encoded articles, so they claim a longer file than
+/// the posted one. Once a provider quorum measured the posted geometry, the direct stream
+/// answers with the measured length: a player's probe of the last bytes gets them instead
+/// of an empty read past the real end (a retryable 503), and a full read is as long as
+/// its `Content-Length` (#916).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_direct_uses_the_measured_length_instead_of_the_nzb_claim() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    /// What each NZB segment claims above its decoded size (yEnc overhead and headers).
+    const OVERHEAD: usize = 30;
+    let corpus = Corpus::generate(83, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel916", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let claimed = ARTICLES * (ARTICLE + OVERHEAD);
+    let xml = nzb_xml(
+        "release-name.mkv yEnc",
+        &articles,
+        ARTICLE + OVERHEAD,
+        claimed,
+    );
+    let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+    let key = doc.files[0].content_hash();
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    // The quorum measurement of this file, as the play's own measurement stores it.
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: ARTICLE as u64,
+            file_size: data.len() as u64,
+            segments: ARTICLES,
+        },
+    );
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel916.nzb"),
+            i64::try_from(claimed).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt916",
+        Timestamp::now(),
+    );
+    let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let len = data.len();
+
+    // A probe of the last bytes, as players send for container metadata at the end.
+    let r = send(&app, "GET", &uri, &[("range", "bytes=-100")]).await;
+    assert_eq!(r.code, StatusCode::PARTIAL_CONTENT, "{}", r.text());
+    assert_eq!(
+        r.headers[header::CONTENT_RANGE],
+        format!("bytes {}-{}/{len}", len - 100, len - 1).as_str()
+    );
+    assert_eq!(r.body, data[len - 100..].to_vec());
+
+    // The whole file: as long as the measured length, and every byte the posted one.
+    let r = send(&app, "GET", &uri, &[]).await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.headers[header::CONTENT_LENGTH], len.to_string().as_str());
+    assert_eq!(r.body, data);
+
+    // A range past the measured end is unsatisfiable, and says the real length.
+    let r = send(
+        &app,
+        "GET",
+        &uri,
+        &[("range", &format!("bytes={}-", claimed - 100))],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::RANGE_NOT_SATISFIABLE, "{}", r.text());
+    assert_eq!(
+        r.headers[header::CONTENT_RANGE],
+        format!("bytes */{len}").as_str()
     );
 }
 
