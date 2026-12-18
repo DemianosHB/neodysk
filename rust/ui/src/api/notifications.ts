@@ -14,6 +14,7 @@ export type NotificationEventKind =
   | "queue.import.completed"
   | "media.scan.failed"
   | "provider.unreachable"
+  | "provider.recovered"
   | "takedown"
   | "write.rejected"
   | "recommendation.warning"
@@ -34,6 +35,7 @@ export const NOTIFICATION_EVENTS: NotificationEventKind[] = [
   "queue.import.completed",
   "media.scan.failed",
   "provider.unreachable",
+  "provider.recovered",
   "takedown",
   "write.rejected",
   "recommendation.warning",

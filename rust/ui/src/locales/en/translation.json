@@ -1619,6 +1619,7 @@
       "media_scan_failed": "Media server scan failed",
       "par2_failed": "PAR2 repair failed",
       "par2_succeeded": "PAR2 repair succeeded",
+      "provider_recovered": "Provider recovered",
       "provider_unreachable": "Provider unreachable",
       "queue_forwarded": "Forwarded to SABnzbd",
       "recommendation_warning": "New recommendation warning",

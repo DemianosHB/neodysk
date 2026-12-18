@@ -731,6 +731,11 @@ pub async fn serve(
             .context("setting up notifications")?,
     );
     repairs.set_notifier(Arc::clone(&notifier));
+    tokio::spawn(crate::provider_alerts::run(
+        Arc::clone(&client),
+        Arc::clone(&notifier),
+        cancel.clone(),
+    ));
     queue.set_events({
         let notifier = Arc::clone(&notifier);
         let forwarder = Arc::clone(&forwarder);
