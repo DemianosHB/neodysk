@@ -158,6 +158,11 @@ codegen-units = 1
 inherits = "release"
 debug = "line-tables-only"
 
+# Test binaries carry line tables only: full debuginfo doubled the link time and the
+# target/ size without helping test diagnostics (nextest reports panics with locations).
+[profile.test]
+debug = "line-tables-only"
+
 # yEnc decoding and CRC-32 are the playback hot path: optimized even in dev and test builds.
 [profile.dev.package.simd-yenc]
 opt-level = 3

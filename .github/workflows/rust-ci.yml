@@ -136,10 +136,16 @@ jobs:
   test:
     # The macOS leg stays dropped: the product ships as a Linux image only
     # (see rust/AGENTS.md) and upstream's own CI covers macOS.
+    # The suite is split into 3 shards (nextest --partition count:SHARD/3): each shard
+    # builds all test binaries but runs only its third, so wall-clock is max(shard) not the sum.
     needs: paths
     if: needs.paths.outputs.rust_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,9 +169,9 @@ jobs:
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest
-      - name: cargo nextest run --workspace
+      - name: cargo nextest run --workspace (shard ${{ matrix.shard }}/3)
         working-directory: rust
-        run: cargo nextest run --workspace --locked
+        run: cargo nextest run --workspace --locked --partition count:${{ matrix.shard }}/3
 
   test-postgres:
     # Runs in parallel with the test job, so the PR wall-clock counts

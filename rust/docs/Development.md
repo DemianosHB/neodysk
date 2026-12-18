@@ -22,7 +22,7 @@ PR CI runs these jobs in parallel:
 | Job | What it runs |
 | --- | --- |
 | `lint` | `cargo fmt --check` and `cargo clippy --workspace --all-targets -D warnings` |
-| `test` | `cargo nextest run --workspace` on SQLite |
+| `test` | `cargo nextest run --workspace` on SQLite, split into 3 shards (`--partition count:N/3`) that run in parallel |
 | `test-postgres` | only the tests that reach PostgreSQL (selected by `.github/scripts/postgres-test-filter.sh`), against a PostgreSQL 17 service |
 | `deny` | `cargo deny` |
 | `ui` | `npm audit`, oxlint, the UI build and tests, the i18n check |
