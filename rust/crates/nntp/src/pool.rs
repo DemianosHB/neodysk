@@ -1640,6 +1640,7 @@ impl Pool {
             quit_recorded: false,
             _global: global,
             probe,
+            released: false,
         }
     }
 
@@ -1688,6 +1689,8 @@ struct Slot {
     _global: Option<ConnectionSlot>,
     /// The one connect after a pause, by id; ending it in any way lets the next one go.
     probe: Option<u64>,
+    /// Its bookkeeping is already undone ([`Slot::release`]), so dropping it does nothing.
+    released: bool,
 }
 
 impl Slot {
@@ -1713,14 +1716,16 @@ impl Slot {
         let acquired = Load::watched(&load, &self.changed);
         let link = Arc::clone(conn.link());
         let id = link.id;
-        let task = tokio::spawn(run(self, conn, rx, config, usage, host));
+        let task = spawn_owning(self, state, move |slot| {
+            run(slot, conn, rx, config, usage, host)
+        });
         state.failed_at = None;
         state.connect_error = None;
         state.connected = true;
         state.workers.push(Worker {
             tx: tx.clone(),
             load,
-            task: task.abort_handle(),
+            task,
             link,
         });
         // A throttle set while these connects were pending must not hold below them.
@@ -1743,9 +1748,10 @@ impl Slot {
     }
 }
 
-impl Drop for Slot {
-    fn drop(&mut self) {
-        let mut state = self.lock();
+impl Slot {
+    /// Undoes the slot's bookkeeping on a state the caller already holds.
+    fn release_in(&mut self, state: &mut State) {
+        self.released = true;
         state.slots -= 1;
         if self.connecting {
             state.connecting -= 1;
@@ -1755,9 +1761,46 @@ impl Drop for Slot {
         if let Some(id) = self.probe {
             state.end_probe(id);
         }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        let shared = Arc::clone(&self.state);
+        let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        self.release_in(&mut state);
         drop(state);
         self.changed.notify_waiters();
     }
+}
+
+/// Spawns the task that owns `slot`, while the caller holds the pool's state lock.
+///
+/// A runtime that is shutting down cancels a new task inside `tokio::spawn`, which drops
+/// whatever the task owns right there. Dropping a [`Slot`] takes the state lock, which the
+/// caller holds, so the slot travels to the task through a channel instead: a task that
+/// never starts hands it back, and it is released on the state in hand.
+fn spawn_owning<F>(
+    slot: Slot,
+    state: &mut State,
+    task: impl FnOnce(Slot) -> F + Send + 'static,
+) -> tokio::task::AbortHandle
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let (give, taken) = oneshot::channel::<Slot>();
+    let handle = tokio::spawn(async move {
+        if let Ok(slot) = taken.await {
+            task(slot).await;
+        }
+    });
+    if let Err(mut slot) = give.send(slot) {
+        slot.release_in(state);
+    }
+    handle.abort_handle()
 }
 
 /// Counts a [`Pool::retry`] login while it runs, and wakes retries that joined it.
@@ -2486,6 +2529,56 @@ mod tests {
         drop(state);
         assert_eq!(reserved, 1);
         pool.slot(Some(global), probe)
+    }
+
+    #[test]
+    fn a_task_cancelled_while_spawning_releases_its_slot_under_the_held_lock() {
+        // The runtime a connect finishes on is already shutting down: `tokio::spawn`
+        // cancels the task and drops its captures before it returns, with the pool's
+        // state lock still held by the caller. That used to lock it a second time.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let handle = runtime.handle().clone();
+        let (pool, slot) = runtime.block_on(async {
+            let endpoint = Endpoint::new(
+                "127.0.0.1",
+                9,
+                crate::TlsMode::Plain,
+                None,
+                Duration::from_secs(1),
+            )
+            .unwrap();
+            let pool = Pool::new(
+                endpoint,
+                PoolConfig {
+                    max_connections: 1,
+                    pipeline_depth: 1,
+                    idle_timeout: Duration::from_secs(5),
+                    min_connections: 0,
+                },
+                Downloads::new(4),
+            )
+            .unwrap();
+            let slot = dial_one(&pool);
+            (pool, slot)
+        });
+        drop(runtime);
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _entered = handle.enter();
+            let mut state = pool.lock();
+            assert_eq!(state.slots, 1);
+            spawn_owning(slot, &mut state, |slot| async move { drop(slot) });
+            assert_eq!(state.slots, 0, "released on the state in hand");
+            assert_eq!(state.connecting, 0);
+            drop(state);
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the spawn must not wait on the lock it was called under");
     }
 
     /// A pool of one healthy connection whose server drops each new connection silently.
