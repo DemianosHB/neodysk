@@ -1114,9 +1114,14 @@ async fn play_measures_a_fresh_releases_geometry_before_the_first_byte() {
     )
     .await;
     assert_eq!(r.code, StatusCode::OK, "{}", r.text());
-    // The response length is the NZB's claim, so it ends 4 bytes short of the posted file.
-    assert_eq!(r.body, data[..r.body.len()], "the posted bytes play");
-    assert!(r.body.len() >= data.len() - 4);
+    // The measurement runs before the headers, so the response has the measured length,
+    // not the NZB's claim, and the whole posted file plays (#916).
+    assert_eq!(
+        r.headers[header::CONTENT_LENGTH],
+        data.len().to_string().as_str(),
+        "the response announces the measured length"
+    );
+    assert_eq!(r.body, data, "the whole posted file plays");
     assert!(
         play.vfs.geometry().get(&key).is_some(),
         "the geometry was measured and cached"
