@@ -1005,3 +1005,47 @@ async fn a_refused_status_report_does_not_undo_the_queueing() {
         ("queued", "processing")
     );
 }
+
+#[tokio::test]
+async fn a_report_that_failed_is_tried_again_on_the_next_run() {
+    use serde_json::json;
+
+    // The first server refuses the report for the title; the second accepts it.
+    let (refusing, _, _, refused) = seerr_full(vec![json!([
+        {"id": 1, "type": "movie", "media": {"id": 99, "tmdbId": 1}},
+    ])])
+    .await;
+    let (accepting, _, _, accepted) = seerr_full(vec![json!([
+        {"id": 1, "type": "movie", "media": {"id": 12, "tmdbId": 1}},
+    ])])
+    .await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::new(db.clone()));
+    let queued = fake(Handled::Queued);
+    let token = CancellationToken::new();
+    lists
+        .run_source(&seerr_source(refusing, "seerrkey"), queued.as_ref(), &token)
+        .await
+        .unwrap();
+    assert!(refused.lock().unwrap().is_empty());
+    let rows = db.watchlist_items("wl", 100).await.unwrap();
+    assert_eq!(rows[0].reported, "");
+
+    // The title is still queued, so the next run reports it, once.
+    for _ in 0..2 {
+        lists
+            .run_source(
+                &seerr_source(accepting, "seerrkey"),
+                queued.as_ref(),
+                &token,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        *accepted.lock().unwrap(),
+        [(12, "processing".to_owned(), false)]
+    );
+    let rows = db.watchlist_items("wl", 100).await.unwrap();
+    assert_eq!(rows[0].reported, "processing");
+}

@@ -353,6 +353,7 @@ impl Watchlists {
             .filter(|row| on_list.contains(&row.item_key) && is_due(row, source.backlog, at))
             .collect();
         due.sort_by_key(|row| (row.first_seen, row.item_key.clone()));
+        let mut reported_now = HashSet::new();
         for row in due.into_iter().take(source.limit_per_run as usize) {
             if cancel.is_cancelled() {
                 break;
@@ -374,6 +375,22 @@ impl Watchlists {
                 .await
                 .map_err(|e| db_error(&e))?;
             if handled == Handled::Queued {
+                reported_now.insert(row.item_key.clone());
+                self.report_processing(source, item, &row.item_key).await;
+            }
+        }
+        // A report that failed earlier (Seerr down, key refused) is tried again on the
+        // next run, for as long as the title is still queued.
+        for row in rows.iter().filter(|r| {
+            r.state == "queued"
+                && r.reported.is_empty()
+                && on_list.contains(&r.item_key)
+                && !reported_now.contains(&r.item_key)
+        }) {
+            if cancel.is_cancelled() {
+                break;
+            }
+            if let Some(item) = by_key.get(&row.item_key) {
                 self.report_processing(source, item, &row.item_key).await;
             }
         }
