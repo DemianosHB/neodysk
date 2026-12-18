@@ -1142,6 +1142,113 @@ async fn play_measures_a_fresh_releases_geometry_before_the_first_byte() {
     );
 }
 
+/// A `HEAD` never starts a provider measurement (#948): a cold one answers from the NZB's
+/// claim without a BODY at any provider, a `GET` measures once, and a warm `HEAD` (with or
+/// without `Range` and `If-Range`) then answers the measured length, again without a BODY.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_never_measures_but_uses_what_a_get_measured() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    let data = Corpus::generate(92, ARTICLES, ARTICLE).data;
+    let articles = post("rel10", "release-name.mkv", &data, ARTICLE);
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    let client = two_provider_client(&a, &b);
+    // The NZB claims 4 bytes fewer for the first segment than were posted, so a
+    // measurement happens and shows another length than the claim.
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len()).replacen(
+        "bytes=\"700\"",
+        "bytes=\"696\"",
+        1,
+    );
+    let key = {
+        let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+        doc.files[0].content_hash()
+    };
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db, _cache, _negative) = build_app_with_verifier(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        Arc::clone(&client),
+        client,
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt948",
+        Timestamp::now(),
+    );
+    let uri = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let bodies = || a.body_commands() + b.body_commands();
+
+    // Cold HEAD, plain and with a Range: no BODY anywhere, nothing cached.
+    let cold = send(&app, "HEAD", &uri, &[]).await;
+    assert_eq!(cold.code, StatusCode::OK, "{}", cold.text());
+    assert!(cold.headers.contains_key(header::CONTENT_LENGTH));
+    let cold_range = send(&app, "HEAD", &uri, &[("range", "bytes=0-9")]).await;
+    assert_eq!(cold_range.code, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(cold_range.headers[header::CONTENT_LENGTH], "10");
+    assert_eq!(bodies(), 0, "a cold HEAD reads no segment from a provider");
+    assert!(
+        play.vfs.geometry().get(&key).is_none(),
+        "a cold HEAD leaves no measurement behind"
+    );
+
+    // A cold GET is the control case: it measures, and the body is the whole file.
+    let get = send(&app, "GET", &uri, &[]).await;
+    assert_eq!(get.code, StatusCode::OK, "{}", get.text());
+    assert!(get.body == data, "the whole posted file plays");
+    assert!(play.vfs.geometry().get(&key).is_some(), "the GET measured");
+    let after_get = bodies();
+    assert!(after_get > 0, "the GET read segments");
+
+    // Warm HEADs answer the measured length and read nothing.
+    let warm = send(&app, "HEAD", &uri, &[]).await;
+    assert_eq!(warm.code, StatusCode::OK);
+    assert_eq!(
+        warm.headers[header::CONTENT_LENGTH],
+        data.len().to_string().as_str(),
+        "a warm HEAD announces the measured length"
+    );
+    let warm_range = send(&app, "HEAD", &uri, &[("range", "bytes=10-19")]).await;
+    assert_eq!(warm_range.code, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        warm_range.headers[header::CONTENT_RANGE],
+        format!("bytes 10-19/{}", data.len()).as_str()
+    );
+    // An If-Range that does not match ignores the Range: the whole measured entity.
+    let stale = send(
+        &app,
+        "HEAD",
+        &uri,
+        &[("range", "bytes=10-19"), ("if-range", "\"another-entity\"")],
+    )
+    .await;
+    assert_eq!(stale.code, StatusCode::OK);
+    assert_eq!(
+        stale.headers[header::CONTENT_LENGTH],
+        data.len().to_string().as_str()
+    );
+    // An If-Range that matches the ETag keeps the Range.
+    let etag = warm.headers[header::ETAG].to_str().unwrap().to_owned();
+    let fresh = send(
+        &app,
+        "HEAD",
+        &uri,
+        &[("range", "bytes=10-19"), ("if-range", &etag)],
+    )
+    .await;
+    assert_eq!(fresh.code, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(bodies(), after_get, "a warm HEAD reads no segment either");
+}
+
 /// The first segment the geometry measurement fetched is the first segment the stream
 /// reads: a release whose copies fit the NZB's layout downloads segment 0 once, not once
 /// to measure and once to play (#663).

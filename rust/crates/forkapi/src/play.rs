@@ -3784,7 +3784,14 @@ async fn serve_resolved(
     // The measurement runs before any header is built: it can show that the file is
     // shorter than the NZB claims, and every header and range below must use the
     // length the reader will serve (#916).
-    if let Some(measure) = measure {
+    //
+    // A `HEAD` is the exception: it never costs provider traffic (#526). It answers with
+    // the length a measurement already left in the cache, or else the NZB's claim, and a
+    // later `GET` that measures a shorter file answers a probe past the real end with
+    // `416` and the real size (#936), so a client that ranges by the claim recovers.
+    if let Some(measure) = measure
+        && !req.head
+    {
         state
             .measure_geometry_before_open(measure.bytes, measure.key, measure.deadline, measure.ct)
             .await;
@@ -4048,8 +4055,27 @@ async fn serve_pinned(
         return None;
     }
     let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
-    let response =
-        serve_resolved(state, &pinned, req, settings, None, Instant::now() + budget).await;
+    let deadline = Instant::now() + budget;
+    // A `HEAD` pinned the release without measuring it (#948). The first request that
+    // reads it measures, so the stream opens healed and its length is the measured one.
+    // The measurement is a no-op when the geometry is cached already.
+    let nzb_bytes = (!req.head && pinned.measure_key.is_some())
+        .then(|| cached_nzb_bytes(state, &pinned.nzb_url))
+        .flatten();
+    let measure_ct = nzb_bytes.is_some().then(|| budget_token(budget));
+    let measure = match (&pinned.measure_key, &nzb_bytes, &measure_ct) {
+        (Some(key), Some(bytes), Some(ct)) => Some(Measure {
+            bytes,
+            key: key.clone(),
+            deadline,
+            ct,
+        }),
+        _ => None,
+    };
+    let response = serve_resolved(state, &pinned, req, settings, measure, deadline).await;
+    if let Some(ct) = &measure_ct {
+        ct.cancel();
+    }
     match response {
         Some(response) if response.status() != StatusCode::SERVICE_UNAVAILABLE => Some(response),
         _ => {

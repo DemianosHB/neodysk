@@ -109,7 +109,14 @@ Two things avoid that:
   `Content-Length`, `Content-Range` and range checks use the measured length (also for a HEAD
   and for later requests on the same play link), so a player's probe of the last bytes gets
   them instead of an empty read past the real end (#916). When the measurement is not done in
-  time, the response still uses the NZB's length. If a range then starts at or past the real
+  time, the response still uses the NZB's length.
+  **A `HEAD` never starts a measurement.** It answers with the measured length when an
+  earlier request left one in the cache, and with the NZB's length otherwise, without any
+  provider traffic (a cold `HEAD`, also with `Range` or `If-Range`, costs no segment fetch). Many players
+  send a `HEAD` before the `GET`, and a probe should stay cheap. The next request that reads
+  the release measures it, and a `Range` that then starts at or past the real end gets the `416`
+  with the real length described below, so a client that planned its ranges from the longer
+  length of a cold `HEAD` recovers. If a range then starts at or past the real
   end, which the reader has learned by then, direct play answers `416 Range Not Satisfiable`
   with the real length in `Content-Range` (`bytes */<length>`) instead of the retryable `503`,
   so the click is not moved to another release that is not at fault.
