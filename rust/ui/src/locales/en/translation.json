@@ -4449,7 +4449,7 @@
       "preflight": "Searches and checks the best releases so the addon shows the title as ready. Needs preflight turned on. Nothing is downloaded.",
       "profile": "The profile whose indexers and filters find the releases.",
       "profile_4k": "Requests made in 4K are searched with this profile. Without one they are skipped, because the normal profile cannot tell a 4K copy from another.",
-      "seerr": "Approved movie and series requests are searched like titles on a list: one item per movie and per requested season. 4K requests are skipped. Its webhook can start a run as soon as a request is approved.",
+      "seerr": "Approved movie and series requests are searched like titles on a list: one item per movie and per requested season. Without a 4K profile, 4K requests are skipped. Its webhook can start a run as soon as a request is approved.",
       "seerr_api_key": "Settings → General → API Key in Overseerr or Jellyseerr.",
       "seerr_url": "The address neodysk reaches it at, with the port.",
       "trakt_app": "Register your own app at trakt.tv/oauth/applications (redirect URI urn:ietf:wg:oauth:2.0:oob) and paste its client id and secret.",
