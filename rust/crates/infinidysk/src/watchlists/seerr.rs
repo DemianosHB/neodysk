@@ -472,7 +472,7 @@ mod tests {
             })
         };
         // Without a 4K profile the request is skipped, as before.
-        assert!(request_items(&request(3, 3), false).is_empty());
+        assert_eq!(request_items(&request(3, 3), false), []);
         let kept = request_items(&request(3, 3), true);
         assert_eq!(kept.len(), 1);
         assert!(kept[0].is_4k);
@@ -480,7 +480,7 @@ mod tests {
         // The normal copy being there does not make the 4K copy available, and the other
         // way round.
         assert_eq!(request_items(&request(5, 3), true).len(), 1);
-        assert!(request_items(&request(3, 5), true).is_empty());
+        assert_eq!(request_items(&request(3, 5), true), []);
         // A normal request is unaffected by the switch, and not 4K.
         let normal =
             json!({"id": 9, "type": "movie", "media": {"tmdbId": 1, "status": 3, "status4k": 5}});
