@@ -5,6 +5,7 @@
 // language picker works; only the marketing pages are actually translated.
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { docsSeo } from "./seo.mjs";
 import { frontMatter, pageSlug, rewriteLinks, sidebarFromWiki } from "./wiki.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -29,10 +30,12 @@ for (const name of names) {
   const parsed = frontMatter(source, name);
   const { title, body } = parsed;
   // The plain fallback is too short for a search snippet; extend it.
+  const seo = docsSeo[name];
   const description =
-    parsed.description.length < 50
+    seo?.description ??
+    (parsed.description.length < 50
       ? `${parsed.description}, part of the docs for the self-hosted Usenet streaming server`
-      : parsed.description;
+      : parsed.description);
   const head = [
     "---",
     `title: ${JSON.stringify(title)}`,

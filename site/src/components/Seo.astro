@@ -15,6 +15,7 @@ const slug = Astro.props.slug ?? path;
 const url = `https://neodysk.stream${path}`;
 const image = "https://neodysk.stream/og.png";
 const locales: readonly string[] = siteLocales;
+const ogLocale: Record<string, string> = { en: "en_US", de: "de_DE", fr: "fr_FR" };
 ---
 <title>{title}</title>
 <meta name="description" content={description} />
@@ -31,8 +32,12 @@ const locales: readonly string[] = siteLocales;
 <meta property="og:image" content={image} />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="neodysk: stream your Usenet media library, no download" />
+<meta property="og:locale" content={ogLocale[Astro.currentLocale ?? "en"] ?? "en_US"} />
+{locales.filter((l) => l !== (Astro.currentLocale ?? "en")).map((l) => <meta property="og:locale:alternate" content={ogLocale[l]} />)}
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content={title} />
 <meta name="twitter:description" content={description} />
 <meta name="twitter:image" content={image} />
+<meta name="twitter:image:alt" content="neodysk: stream your Usenet media library, no download" />
 {jsonLd && <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />}
