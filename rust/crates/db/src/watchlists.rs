@@ -108,10 +108,11 @@ impl Db {
             .await?))
     }
 
-    /// Puts a `gave_up` or `error` item back to `pending`, so the next run tries it again.
+    /// Puts a `gave_up`, `error`, `not_found` or `declined` item back to `pending`, so the
+    /// next run tries it again.
     pub async fn watchlist_retry(&self, source_id: &str, item_key: &str) -> Result<bool, Error> {
         let sql = "UPDATE watchlist_items SET state = 'pending', attempts = 0, detail = '' \
-                   WHERE source_id = $1 AND item_key = $2 AND state IN ('gave_up', 'error', 'not_found')";
+                   WHERE source_id = $1 AND item_key = $2 AND state IN ('gave_up', 'error', 'not_found', 'declined')";
         let done = on!(self, pool => sqlx::query(sql)
             .bind(source_id)
             .bind(item_key)

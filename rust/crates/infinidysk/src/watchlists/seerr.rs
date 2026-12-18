@@ -68,6 +68,34 @@ impl Seerr<'_> {
         Ok(total.unwrap_or(results.len() as u64))
     }
 
+    /// Declines the request in Overseerr/Jellyseerr (`POST /api/v1/request/{id}/decline`).
+    /// The requester sees it and neodysk cannot undo it. A request that is gone already
+    /// counts as declined. The call is from the Overseerr API documentation and not yet
+    /// checked against a running instance (see the module note).
+    pub async fn decline(&self, request: u64) -> Result<(), SourceError> {
+        let http_client = http::client(&http::host_of(self.base))?;
+        let reply = http::send(
+            http_client
+                .post(format!(
+                    "{}/api/v1/request/{request}/decline",
+                    self.base.trim_end_matches('/')
+                ))
+                .header("X-Api-Key", self.api_key),
+        )
+        .await?;
+        match reply.status.as_u16() {
+            401 | 403 => Err(SourceError::Failed(format!(
+                "Overseerr/Jellyseerr refused the API key (HTTP {}); declining needs a key that may manage requests",
+                reply.status.as_u16()
+            ))),
+            404 => Ok(()),
+            _ if !reply.status.is_success() => {
+                Err(http::refusal(&reply, "Overseerr/Jellyseerr decline"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn page(&self, client: &reqwest::Client, page: usize) -> Result<Page, SourceError> {
         let request = client
             .get(format!(

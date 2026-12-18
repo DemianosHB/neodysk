@@ -2779,6 +2779,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/watchlists/{id}/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Declines the Overseerr/Jellyseerr request behind a title that was given up. The person who
+         *     asked sees it, and neodysk cannot undo it. A request that was split into seasons is
+         *     declined only when every season gave up.
+         */
+        post: operations["post_watchlist_decline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/watchlists/{id}/hook": {
         parameters: {
             query?: never;
@@ -3823,6 +3844,10 @@ export interface components {
             item: string;
             /** @description The link or STRM file, as the report lists it. */
             path: string;
+        };
+        DeclineBody: {
+            /** @description The key of any title of the request (`seerr:{id}` or `seerr:{id}:s{season}`). */
+            key: string;
         };
         DefectView: {
             /**
@@ -6617,7 +6642,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a287ce-71e5-75e0-9c45-e3fce95c9938
+             * @default 01a287d7-5e9a-7097-b501-bc5f62500bd0
              */
             id: string;
             /**
@@ -8680,6 +8705,11 @@ export interface components {
          */
         WatchlistAction: "preflight" | "enqueue";
         WatchlistCounts: {
+            /**
+             * Format: int64
+             * @description Titles of a request that was declined in Overseerr/Jellyseerr.
+             */
+            declined: number;
             /** Format: int64 */
             error: number;
             /** Format: int64 */
@@ -8706,7 +8736,7 @@ export interface components {
             last_attempt_ms?: number | null;
             /** @description `movie` or `show`. */
             media_type: string;
-            /** @description `pending`, `ready`, `queued`, `not_found`, `gave_up`, `error` or `skipped`. */
+            /** @description `pending`, `ready`, `queued`, `not_found`, `gave_up`, `declined`, `error` or `skipped`. */
             state: string;
             title: string;
         };
@@ -8733,6 +8763,13 @@ export interface components {
              * @default
              */
             category: string;
+            /**
+             * @description Seerr: decline a request in Overseerr/Jellyseerr once every title of it was given up
+             *     for lack of a release (#907). Off by default: the requester sees a decline, and
+             *     neodysk cannot undo it.
+             * @default false
+             */
+            decline_given_up: boolean;
             /** @default true */
             enabled: boolean;
             /**
@@ -14245,6 +14282,54 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    post_watchlist_decline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The watchlist's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeclineBody"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -51,11 +51,15 @@ What it does:
 - Each request is remembered by its request id, so a second request for another season of the same show is handled too.
 - Requests whose title the media server already has are skipped; the search profile decides the quality of a normal request. **4K requests** are skipped too, unless the watchlist has a **Search profile for 4K requests**: then they are read and searched with that profile, and a 4K request counts as available when Overseerr reports its 4K copy (`status4k`) as available. Pick a profile that looks for 4K releases; the Recommendations page warns when it is the same as the normal one. A 4K request is its own title with its own request id, so it never collides with the normal request for the same movie.
 - The webhook only wakes the watchlist. The run reads the requests from the API, so a lost delivery is caught by the next run and a changed payload template does nothing. A delivery while the service is rate limiting waits for the pause to end. Seerr's **Test** button is answered without a run.
+- **Declining.** A request neodysk gives up on (no release found after the tries) stays approved in Overseerr or Jellyseerr, so the person who asked never learns that nothing will come. In the titles list, a **given up** title of an Overseerr / Jellyseerr watchlist has a **Decline** button. It asks first, because the person who asked sees the decline and neodysk cannot undo it. It declines the whole request (`POST /api/v1/request/{id}/decline`); a request for several seasons is declined only when every season gave up. The titles show as **Declined** afterwards. Requests are never deleted, which would lose the requester's history.
+  - **Decline requests that were given up** (off by default, per watchlist) does the same on its own, but only for requests where every title gave up for lack of a release, not for a failure like a missing profile. A failed decline is logged and tried again on the next run. The Recommendations page notes it while it is on.
+  - A declined request that is approved again in Overseerr is handled as a new request.
+  - The API key must belong to a user who may manage requests.
 - **Also handle the requests approved before it was added** works like the backlog switch of a list.
 - Without a public URL in **Settings → Network**, the webhook URL is built from the address you opened neodysk at; set the public URL if Overseerr reaches neodysk under another name.
 - The list shows a request as `Request #<id> (TMDB <id>)`, with the season for a series: the requests API carries ids, not names.
 
-Not done: marking a request available in Overseerr, declining requests, routing users to different profiles.
+Not done: marking a request available in Overseerr, routing users to different profiles.
 
 > **Not yet verified against a running Overseerr or Jellyseerr.** The request list (`GET /api/v1/request?filter=approved`, header `X-Api-Key`) and its field names were written from the Overseerr API documentation and are tested against a local fake only. If reading fails against your instance, please open an issue with what the **Watchlists** page shows.
 
@@ -73,7 +77,7 @@ The `watchlists` list in the [settings document](Settings-Reference#watchlists) 
 
 ## API
 
-`GET /api/v1/watchlists`, `POST /api/v1/watchlists/{id}/run`, `GET /api/v1/watchlists/{id}/items`, `POST /api/v1/watchlists/{id}/retry`, `POST /api/v1/watchlists/{id}/connect` (start the Trakt or Plex login), `POST /api/v1/watchlists/{id}/connect/poll` and `DELETE /api/v1/watchlists/{id}/connect`. They need the admin key like the rest of the [API](API-Reference). `GET /api/v1/settings/keys/watchlists.{id}.hook_token` reveals a webhook token to an admin.
+`GET /api/v1/watchlists`, `POST /api/v1/watchlists/{id}/run`, `GET /api/v1/watchlists/{id}/items`, `POST /api/v1/watchlists/{id}/retry`, `POST /api/v1/watchlists/{id}/decline` (`{"key"}`; `404` for an unknown title, `409` while a title of the request has not given up), `POST /api/v1/watchlists/{id}/connect` (start the Trakt or Plex login), `POST /api/v1/watchlists/{id}/connect/poll` and `DELETE /api/v1/watchlists/{id}/connect`. They need the admin key like the rest of the [API](API-Reference). `GET /api/v1/settings/keys/watchlists.{id}.hook_token` reveals a webhook token to an admin.
 
 `POST /api/v1/watchlists/test` checks an Overseerr / Jellyseerr address and key without saving anything. The body is `{"id", "seerr_url", "seerr_api_key"}`; `id` names a saved watchlist, and an empty address or a key that is empty or still masked (`********`) is taken from it. It answers `{"requests": n}`, the approved requests the instance reports, or the same error text a run shows. The text never contains the key or the address.
 

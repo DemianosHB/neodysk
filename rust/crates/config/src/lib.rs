@@ -566,6 +566,10 @@ pub struct WatchlistSource {
     /// Seerr: the search profile for 4K requests (`is4k`). Empty: 4K requests are skipped,
     /// because one profile cannot tell a 4K copy from a normal one (#906).
     pub profile_token_4k: String,
+    /// Seerr: decline a request in Overseerr/Jellyseerr once every title of it was given up
+    /// for lack of a release (#907). Off by default: the requester sees a decline, and
+    /// neodysk cannot undo it.
+    pub decline_given_up: bool,
     pub action: WatchlistAction,
     pub enabled: bool,
     /// Minutes between runs; [`WATCHLIST_INTERVAL_MINUTES`].
@@ -613,6 +617,7 @@ impl Default for WatchlistSource {
             name: String::new(),
             profile_token: String::new(),
             profile_token_4k: String::new(),
+            decline_given_up: false,
             action: WatchlistAction::default(),
             enabled: true,
             poll_interval_minutes: DEFAULT_WATCHLIST_INTERVAL_MINUTES,
@@ -662,6 +667,12 @@ impl WatchlistSource {
             return Err(invalid(
                 "watchlists.profile_token_4k",
                 "Only an Overseerr or Jellyseerr watchlist has a 4K profile".to_owned(),
+            ));
+        }
+        if self.decline_given_up && self.kind != WatchlistKind::Seerr {
+            return Err(invalid(
+                "watchlists.decline_given_up",
+                "Only an Overseerr or Jellyseerr watchlist can decline requests".to_owned(),
             ));
         }
         check(
@@ -4728,6 +4739,18 @@ mod seerr_watchlist_tests {
         other.kind = WatchlistKind::Plex;
         let error = other.validate(&sab).unwrap_err();
         assert_eq!(error.path(), Some("watchlists.profile_token_4k"));
+    }
+
+    #[test]
+    fn declining_given_up_requests_is_off_by_default_and_for_seerr_only() {
+        let sab = Sab::default();
+        assert!(!seerr().decline_given_up);
+        let mut source = seerr();
+        source.decline_given_up = true;
+        source.validate(&sab).unwrap();
+        source.kind = WatchlistKind::Plex;
+        let error = source.validate(&sab).unwrap_err();
+        assert_eq!(error.path(), Some("watchlists.decline_given_up"));
     }
 
     #[test]

@@ -893,6 +893,19 @@ fn watchlist_rules(settings: &Settings, out: &mut Vec<Recommendation>) {
                 ),
         );
     }
+    // A source that declines on its own tells requesters "no" without an admin looking at
+    // each request, and neodysk cannot undo a decline (#907).
+    if settings
+        .watchlists
+        .iter()
+        .any(|w| w.enabled && w.decline_given_up)
+    {
+        out.push(Recommendation::new(
+            "watchlists.decline_given_up.on",
+            Severity::Info,
+            Area::Other,
+        ));
+    }
     // A 4K profile that is the normal profile gives a 4K request the same search, so a
     // normal copy could be queued for it (#906).
     if settings.watchlists.iter().any(|w| {
@@ -1621,6 +1634,22 @@ mod tests {
             ..crate::config::WatchlistSource::default()
         };
         assert!(analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn automatic_declining_is_explained_while_a_source_uses_it() {
+        let id = "watchlists.decline_given_up.on";
+        let mut s = complete();
+        s.watchlists.push(crate::config::WatchlistSource {
+            kind: crate::config::WatchlistKind::Seerr,
+            ..crate::config::WatchlistSource::default()
+        });
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.watchlists[0].decline_given_up = true;
+        let recs = analyze(&s, &Probes::default());
+        assert_eq!(find(&recs, id).severity, Severity::Info);
+        s.watchlists[0].enabled = false;
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
     }
 
     #[test]
