@@ -3624,6 +3624,18 @@ async fn resolve_stream(
     })
 }
 
+/// How a failed head read is named in the log (#916): no byte before the window ended, a read
+/// error, or a read that ended with no byte at the start of the file.
+const fn head_failure_kind(timed_out: bool, errored: bool) -> &'static str {
+    if timed_out {
+        "deadline"
+    } else if errored {
+        "read_error"
+    } else {
+        "empty_read"
+    }
+}
+
 /// Answers a request for the release `resolved` names: the headers of the entity, then the
 /// requested range of its bytes. `None` when the file cannot be opened, so the caller
 /// falls back to the queue path.
@@ -3802,23 +3814,37 @@ async fn serve_resolved(
     let head_by = Instant::now()
         .checked_add(least)
         .map_or(deadline, |floor| deadline.max(floor));
-    let head = match tokio::time::timeout_at(head_by.into(), body.read(&mut first)).await {
-        Ok(head) => head,
-        Err(_) => Err(std::io::Error::new(
+    let head_started = Instant::now();
+    let read = tokio::time::timeout_at(head_by.into(), body.read(&mut first)).await;
+    let head_timed_out = read.is_err();
+    let head = read.unwrap_or_else(|_| {
+        Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
             "the first read produced no byte before the head deadline",
-        )),
-    };
+        ))
+    });
     let reason = match &head {
         Ok(0) => Some("the first read ended before any byte".to_owned()),
         Err(error) => Some(error.to_string()),
         Ok(_) => None,
     };
     if let Some(reason) = reason {
+        // Which of the three ways a head read fails, and how long it ran, tell a slow or
+        // refusing provider (timed out, error) from a read that found no data at the
+        // start of the file (empty read) (#916).
+        let kind = head_failure_kind(head_timed_out, head.is_err());
+        let first_filled = lowest_filled.load(Ordering::Relaxed);
         warn!(
             url = %redact::credentials(nzb_url),
             name = %name,
             reason = %reason,
+            kind,
+            elapsed_ms = u64::try_from(head_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            head_window_ms = u64::try_from(head_by.saturating_duration_since(head_started).as_millis())
+                .unwrap_or(u64::MAX),
+            size,
+            start,
+            first_zero_filled_segment = (first_filled != u64::MAX).then_some(first_filled),
             "play direct stream: the head could not be read; answering a retryable 503"
         );
         state.counters.record(PlayOutcome::Unservable);
@@ -4145,8 +4171,26 @@ async fn pick_stream_meta(
                 cap: archive_inspect_cap(settings, declared_bytes),
                 declared_bytes,
             };
+            // A cold start of a packed release reads gigabytes before the first byte. Say so
+            // once, so the log shows "cold start" instead of silence, and again when the
+            // inspection ends, whatever became of the click that started it (#915).
+            let url = redact::credentials(&job.url).to_string();
+            info!(
+                url = %url,
+                declared_bytes,
+                cap_s = job.cap.as_secs(),
+                "play direct stream: inspecting the archive set of this release (cold start); \
+                 it goes on in the background if the player gives up"
+            );
             tokio::spawn(async move {
+                let started = Instant::now();
                 let found = run_inspection(job).await;
+                info!(
+                    url = %url,
+                    found = found.is_some(),
+                    elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "play direct stream: archive inspection finished"
+                );
                 flight.finish(found);
             });
             rx
@@ -5446,6 +5490,13 @@ mod tests {
             nzb::content_hash_of(["a@x", "b@x"].into_iter()),
             "a member of only the first volume is keyed by its own ids"
         );
+    }
+
+    #[test]
+    fn a_failed_head_read_is_named_by_how_it_failed() {
+        assert_eq!(head_failure_kind(true, true), "deadline");
+        assert_eq!(head_failure_kind(false, true), "read_error");
+        assert_eq!(head_failure_kind(false, false), "empty_read");
     }
 
     #[tokio::test]
