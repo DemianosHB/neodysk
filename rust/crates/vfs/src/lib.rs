@@ -1837,6 +1837,47 @@ impl Vfs {
         .into_strict())
     }
 
+    /// A reader for analysing a file that is not stored, such as the seek index a failover
+    /// swap builds for a release nobody plays yet (#947). It reads the way
+    /// [`open_adhoc`](Self::open_adhoc) does, with the same posted-geometry cache and key and
+    /// the same gap handling, so the bytes at an offset are the bytes the playback serves at
+    /// it; but it starts no session, arms no watch, has no failover inbox and takes the
+    /// bulk lane, so nothing it reads shows up as a playback. `observer` hears every
+    /// zero-filled segment, so the caller can refuse a result built on filler.
+    pub fn open_unstored(
+        &self,
+        meta: &Arc<FileMeta>,
+        name: &str,
+        geometry_key: Option<&str>,
+        observer: Option<Report>,
+    ) -> Result<Reader, Error> {
+        live::Opened {
+            db: self.db.clone(),
+            item: adhoc_item(ItemId::new(), meta, name),
+            client: Arc::clone(&self.client),
+            budget: self.budget(),
+            cache: self.cache.clone(),
+            read_ahead: 0,
+            read_ahead_repair: None,
+            read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            max_connections: 0,
+            trace: None,
+            report: None,
+            gaps: Some((
+                Arc::clone(&self.gaps),
+                self.gap_tolerance.load(Ordering::Relaxed),
+            )),
+            geometry: geometry_key.map(|key| (Arc::clone(&self.geometry), key.to_owned())),
+            watch: None,
+            fences: self.fences.clone(),
+            failover: None,
+            swaps: None,
+            bulk: true,
+            observer,
+        }
+        .reader(meta, None, None)
+    }
+
     /// Opens a file that is not in the tree — e.g. a play candidate streamed straight from
     /// its NZB — with the full playback options: shared budget and cache, read-ahead, and
     /// a session so live read tracking sees it. `name` only labels traces and gap reports.

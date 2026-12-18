@@ -1391,14 +1391,16 @@ fn etag(reply: &Reply) -> String {
 /// cluster on a handle of the same stream, and lets a stall swap that stream to B: another
 /// length, other cluster boundaries. Returns once the token streams B.
 async fn swapped_stream(name: &str) -> Swapped {
-    swapped_stream_with(name, false).await
+    swapped_stream_with(name, false, false).await
 }
 
 /// As [`swapped_stream`]. With `same_claim`, B is a shorter encode of the same article
 /// count whose NZB claims A's length: only the measured geometry tells the two lengths
-/// apart (#946).
+/// apart (#946). With `padded_b`, B's NZB claims the encoded article sizes, not the decoded
+/// ones, and a provider quorum measured the real geometry: the layout its NZB claims is
+/// not the layout the bytes have (#947).
 #[allow(clippy::too_many_lines)] // One scenario: the two encodes, the stream, the stall.
-async fn swapped_stream_with(name: &str, same_claim: bool) -> Swapped {
+async fn swapped_stream_with(name: &str, same_claim: bool, padded_b: bool) -> Swapped {
     // A: four clusters of 20 000 bytes at 0, 4, 8 and 12 s. B: six of 30 000 at 0, 3, 6, 9,
     // 12 and 15 s; or, with `same_claim`, four of 19 000 at 0, 3, 6 and 9 s.
     let (data_a, _) = mkv_with_cues(&[
@@ -1437,7 +1439,11 @@ async fn swapped_stream_with(name: &str, same_claim: bool) -> Swapped {
         data_b.len()
     };
     let nzb_a = nzb_xml_exact(&arts_a, data_a.len(), "a.mkv");
-    let nzb_b = nzb_xml_exact(&arts_b, claim_b, "b.mkv");
+    let nzb_b = if padded_b {
+        nzb_xml(&arts_b, claim_b, "b.mkv")
+    } else {
+        nzb_xml_exact(&arts_b, claim_b, "b.mkv")
+    };
     let key =
         |xml: &[u8]| nzb::parse(&nzb::decompress(xml).unwrap()).unwrap().files[0].content_hash();
     let (key_a, key_b) = (key(&nzb_a), key(&nzb_b));
@@ -1451,12 +1457,16 @@ async fn swapped_stream_with(name: &str, same_claim: bool) -> Swapped {
         .unwrap();
     let (play, vfs, failover, _queue, _preflight) =
         build(db.clone(), client(&server), format!("http://{indexer}")).await;
-    if same_claim {
-        // The providers' quorum measured both: the NZBs claim one length, the files have two.
+    if same_claim || padded_b {
+        // The providers' quorum measured the files: what the NZBs claim is not the length
+        // the bytes have.
         for (key, segments, size) in [
             (&key_a, arts_a.len(), data_a.len()),
             (&key_b, arts_b.len(), data_b.len()),
-        ] {
+        ]
+        .into_iter()
+        .filter(|(key, ..)| same_claim || *key == &key_b)
+        {
             vfs.geometry().store(
                 key,
                 HealedGeometry {
@@ -1607,7 +1617,7 @@ async fn a_reconnect_after_a_swap_to_another_encode_continues_at_the_same_time()
 /// decision compares the measured lengths, not the claimed ones (#946).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reconnect_after_a_swap_between_equal_claims_still_maps_the_position() {
-    let s = swapped_stream_with("resume-claim", true).await;
+    let s = swapped_stream_with("resume-claim", true, false).await;
     let range = format!("bytes={}-", s.position);
     let reply = get(
         &s.app,
@@ -1628,6 +1638,32 @@ async fn a_reconnect_after_a_swap_between_equal_claims_still_maps_the_position()
         &format!("bytes {}-{}/{total}", s.resume_at, total - 1)
     );
     assert!(reply.body == s.data_b[s.resume_at..]);
+}
+
+/// The seek index of the new release is read the way the playback reads it: a release
+/// whose NZB claims encoded article sizes, with the real geometry in the geometry cache,
+/// still gets its index, so the reconnect continues at the same time (#947).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_resume_index_is_built_on_the_healed_geometry() {
+    let s = swapped_stream_with("resume-healed", false, true).await;
+    let range = format!("bytes={}-", s.position);
+    let reply = get(
+        &s.app,
+        &s.uri,
+        &[("range", &range), ("if-range", &s.etag_a)],
+    )
+    .await;
+    assert_eq!(
+        reply.code,
+        StatusCode::PARTIAL_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(etag(&reply), s.etag_b);
+    assert!(
+        reply.body == s.data_b[s.resume_at..],
+        "the mapped offset is the one the player is served"
+    );
 }
 
 /// A reconnect without validator at the byte the ended response stopped is taken for its

@@ -4116,13 +4116,10 @@ pub(crate) async fn plan_resume(
         return None;
     }
     let build = async {
-        let new = index_of(&state.vfs, &next.meta, next_size).await?;
+        let new = index_of(&state.vfs, next, next_size).await?;
         let (old_index, carried) = match &pinned.resume {
             Some(resume) => (Arc::clone(&resume.to), resume.from.clone()),
-            None => (
-                index_of(&state.vfs, &pinned.meta, old_size).await?,
-                Vec::new(),
-            ),
+            None => (index_of(&state.vfs, &pinned, old_size).await?, Vec::new()),
         };
         Some(ResumePlan {
             old: old_index,
@@ -4145,10 +4142,28 @@ pub(crate) async fn plan_resume(
 }
 
 /// The seek index of a release whose file is `size` bytes long (its effective size).
-async fn index_of(vfs: &Vfs, meta: &Arc<FileMeta>, size: u64) -> Option<Arc<timeline::SeekIndex>> {
-    let mut reader = vfs.open_meta(meta).ok()?;
+///
+/// The file is read through [`Vfs::open_unstored`]: the posted-geometry cache, the key and the
+/// gap handling of the playback, so an offset of the index is an offset of the bytes the
+/// player is served, whatever the NZB claims (#947). `None` when the read had to fill a
+/// missing segment with zeros: an index is never built on filler. The read starts no
+/// playback session and no watch, and touches no pin.
+async fn index_of(vfs: &Vfs, release: &Resolved, size: u64) -> Option<Arc<timeline::SeekIndex>> {
+    let filled = Arc::new(AtomicBool::new(false));
+    let observer: Report = {
+        let filled = Arc::clone(&filled);
+        Arc::new(move |_, _| filled.store(true, Ordering::Relaxed))
+    };
+    let mut reader = vfs
+        .open_unstored(
+            &release.meta,
+            &release.name,
+            release.geometry_key.as_deref(),
+            Some(observer),
+        )
+        .ok()?;
     let index = timeline::build(&mut reader, size).await.ok()??;
-    Some(Arc::new(index))
+    (!filled.load(Ordering::Relaxed)).then(|| Arc::new(index))
 }
 
 /// Moves the pin of a play token onto the release a mid-stream failover swapped its stream

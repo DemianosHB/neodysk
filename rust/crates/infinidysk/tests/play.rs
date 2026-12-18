@@ -1697,6 +1697,76 @@ async fn adhoc_open_is_prehealed_by_the_geometry_cache() {
     );
 }
 
+/// The analysis open of a file that is not stored (the resume index of a failover swap)
+/// reads it the way the playback does: with the cached posted geometry it serves the posted
+/// bytes though the NZB claims another layout, each segment fetched once, and it leaves no
+/// playback session behind (#947).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_unstored_analysis_open_reads_the_healed_geometry_without_a_session() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    let data = Corpus::generate(78, ARTICLES, ARTICLE).data;
+    let articles = post("rel8", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (_app, play, _db) = build_app_with_client(
+        "http://127.0.0.1:9/api",
+        PROFILES,
+        &[],
+        loopback_client(&server),
+    )
+    .await;
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+    let file = &doc.files[0];
+    let key = file.content_hash();
+    // Segment 0 is claimed 4 bytes short: the claimed layout is not the posted one.
+    let meta = Arc::new(FileMeta::Nzb(NzbFile {
+        segments: Segments {
+            items: file
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(i, s)| Segment {
+                    id: s.id.clone(),
+                    size: if i == 0 { s.bytes - 4 } else { s.bytes },
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            sizes_trusted: false,
+            ..Segments::default()
+        },
+        proof: None,
+    }));
+    play.vfs.geometry().store(
+        &key,
+        HealedGeometry {
+            part_len: ARTICLE as u64,
+            file_size: data.len() as u64,
+            segments: ARTICLES,
+        },
+    );
+    let mut reader = play
+        .vfs
+        .open_unstored(&meta, "release-name.mkv", Some(&key), None)
+        .unwrap();
+    assert!(
+        play.vfs.sessions().list().is_empty() && play.vfs.sessions().adhoc().is_empty(),
+        "the analysis open starts no session"
+    );
+    let mut buf = Vec::new();
+    reader.read_to_end(&mut buf).await.unwrap();
+    assert!(buf == data, "the posted bytes, whatever the NZB claims");
+    assert_eq!(
+        server.body_commands(),
+        ARTICLES,
+        "each segment once, no heal walk: the cached geometry was used"
+    );
+    assert!(
+        play.vfs.sessions().list().is_empty() && play.vfs.sessions().adhoc().is_empty(),
+        "and the read left no session behind"
+    );
+}
+
 /// An adhoc open of a stored archive member — the direct-play path's `Multipart` meta,
 /// whose layout is the segments covering its volumes — is pre-healed by a geometry
 /// cached under the content hash of those segments: each is expected where it is
