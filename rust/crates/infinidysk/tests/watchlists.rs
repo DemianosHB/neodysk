@@ -421,6 +421,22 @@ async fn seerr_full(
     let pages = Arc::new(pages);
     let app = Router::new()
         .route(
+            "/api/v1/user",
+            get(|headers: HeaderMap| async move {
+                if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
+                    return (StatusCode::UNAUTHORIZED, axum::Json(json!({})));
+                }
+                (
+                    StatusCode::OK,
+                    axum::Json(json!({"pageInfo": {"pages": 1}, "results": [
+                        {"id": 3, "displayName": "Ann", "email": "ann@example.invalid"},
+                        {"id": 5, "email": "only-mail@example.invalid"},
+                        {"displayName": "no id"},
+                    ]})),
+                )
+            }),
+        )
+        .route(
             "/api/v1/media/{id}/{status}",
             post(
                 move |headers: HeaderMap,
@@ -1003,6 +1019,92 @@ async fn a_refused_status_report_does_not_undo_the_queueing() {
             by("seerr:2").reported.as_str()
         ),
         ("queued", "processing")
+    );
+}
+
+#[tokio::test]
+async fn the_users_of_an_instance_are_listed_by_name_and_a_refused_key_is_named() {
+    use infinidysk::watchlists::seerr::{Seerr, SeerrUser};
+
+    let (addr, _) = seerr(Vec::new()).await;
+    let base = format!("http://{addr}");
+    let users = Seerr {
+        base: &base,
+        api_key: "seerrkey",
+        keep_4k: false,
+    }
+    .users()
+    .await
+    .unwrap();
+    assert_eq!(
+        users,
+        [
+            SeerrUser {
+                id: 3,
+                name: "Ann".to_owned()
+            },
+            SeerrUser {
+                id: 5,
+                name: "User #5".to_owned()
+            },
+        ],
+        "no e-mail address is ever used as a name"
+    );
+    let refused = Seerr {
+        base: &base,
+        api_key: "wrong-key",
+        keep_4k: false,
+    }
+    .users()
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("refused the API key"), "{refused}");
+    assert!(!refused.contains("wrong-key"), "{refused}");
+}
+
+/// Remembers who asked for each item it was given.
+struct Askers(Mutex<Vec<(String, Option<u64>)>>);
+
+impl Handler for Askers {
+    fn handle<'a>(&'a self, _: &'a WatchlistSource, item: &'a ListItem) -> BoxFuture<'a, Handled> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((item.key().unwrap_or_default(), item.requested_by));
+        Box::pin(async { Handled::Queued })
+    }
+}
+
+#[tokio::test]
+async fn each_request_carries_the_user_who_made_it() {
+    use serde_json::json;
+
+    let page = json!([
+        {"id": 1, "type": "movie", "requestedBy": {"id": 3}, "media": {"tmdbId": 1}},
+        {"id": 2, "type": "movie", "requestedBy": {"id": 5}, "media": {"tmdbId": 2}},
+        {"id": 3, "type": "movie", "media": {"tmdbId": 3}},
+    ]);
+    let (addr, _) = seerr(vec![page]).await;
+    let lists = Arc::new(Watchlists::new(db().await));
+    let askers = Askers(Mutex::new(Vec::new()));
+    lists
+        .run_source(
+            &seerr_source(addr, "seerrkey"),
+            &askers,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let mut seen = askers.0.lock().unwrap().clone();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            ("seerr:1".to_owned(), Some(3)),
+            ("seerr:2".to_owned(), Some(5)),
+            ("seerr:3".to_owned(), None),
+        ]
     );
 }
 

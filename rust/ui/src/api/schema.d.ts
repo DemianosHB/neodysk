@@ -2723,6 +2723,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/watchlists/seerr-users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lists the users of an Overseerr or Jellyseerr instance, so a user can be mapped to a search
+         *     profile by name. Takes the same body as the connection test, and fails with the same text.
+         */
+        post: operations["post_watchlist_seerr_users"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/watchlists/test": {
         parameters: {
             query?: never;
@@ -6642,7 +6662,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a287d7-5e9a-7097-b501-bc5f62500bd0
+             * @default 01a287e6-2651-70e9-acf1-835871b8a8f4
              */
             id: string;
             /**
@@ -7715,6 +7735,33 @@ export interface components {
          * @enum {string}
          */
         SecurityHeaders: "off" | "baseline" | "strict";
+        /**
+         * @description Which search profile the requests of one Overseerr/Jellyseerr user are searched with
+         *     (#909).
+         */
+        SeerrUserProfile: {
+            /**
+             * @description The search profile (its URL token) for that user's requests.
+             * @default
+             */
+            profile_token: string;
+            /**
+             * Format: int64
+             * @description The user's id in Overseerr/Jellyseerr (`requestedBy.id`).
+             * @default 0
+             */
+            user_id: number;
+        };
+        /** @description A user of an Overseerr/Jellyseerr instance. */
+        SeerrUserView: {
+            /** Format: int64 */
+            id: number;
+            /** @description The display name; never the e-mail address. */
+            name: string;
+        };
+        SeerrUsersView: {
+            users: components["schemas"]["SeerrUserView"][];
+        };
         SegmentStats: {
             /** Format: int64 */
             corrupt: number;
@@ -8834,6 +8881,12 @@ export interface components {
              * @default
              */
             seerr_url: string;
+            /**
+             * @description Seerr: the profile of each mapped user's requests; the requests of any other user
+             *     use `profile_token` (#909). A 4K request uses `profile_token_4k` whoever asked.
+             * @default []
+             */
+            seerr_user_profiles: components["schemas"]["SeerrUserProfile"][];
             /**
              * @description Trakt: the client id of the user's own Trakt app.
              * @default
@@ -14144,6 +14197,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WatchlistsView"];
+                };
+            };
+        };
+    };
+    post_watchlist_seerr_users: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeerrUsersView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

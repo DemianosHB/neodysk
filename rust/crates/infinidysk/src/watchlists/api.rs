@@ -126,6 +126,19 @@ pub struct TestView {
     pub requests: u64,
 }
 
+/// A user of an Overseerr/Jellyseerr instance.
+#[derive(Serialize, ToSchema)]
+pub struct SeerrUserView {
+    pub id: u64,
+    /// The display name; never the e-mail address.
+    pub name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct SeerrUsersView {
+    pub users: Vec<SeerrUserView>,
+}
+
 impl Watchlists {
     /// The view of every configured source.
     pub async fn views(
@@ -401,6 +414,38 @@ pub async fn post_watchlist_test(
     Ok(Json(TestView { requests }))
 }
 
+/// Lists the users of an Overseerr or Jellyseerr instance, so a user can be mapped to a search
+/// profile by name. Takes the same body as the connection test, and fails with the same text.
+#[utoipa::path(post, path = "/api/v1/watchlists/seerr-users", tag = "watchlists",
+    request_body = TestBody,
+    responses((status = 200, body = SeerrUsersView), (status = 400, body = crate::admin::ApiError),
+              (status = 404, body = crate::admin::ApiError)))]
+pub async fn post_watchlist_seerr_users(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<TestBody>,
+) -> Result<Json<SeerrUsersView>, Fail> {
+    let saved = match body.id.as_deref() {
+        Some(id) => Some(source(&admin, id).await?),
+        None => None,
+    };
+    let (url, key) = test_target(&body, saved.as_ref())?;
+    let users = super::seerr::Seerr {
+        base: &url,
+        api_key: &key,
+        keep_4k: false,
+    }
+    .users()
+    .await
+    .map_err(|e| failed(&e))?
+    .into_iter()
+    .map(|user| SeerrUserView {
+        id: user.id,
+        name: user.name,
+    })
+    .collect();
+    Ok(Json(SeerrUsersView { users }))
+}
+
 /// Runs a watchlist now instead of at its next turn.
 #[utoipa::path(post, path = "/api/v1/watchlists/{id}/run", tag = "watchlists",
     params(("id" = String, Path, description = "The watchlist's id")),
@@ -550,6 +595,10 @@ pub fn router() -> Router<Arc<Admin>> {
     Router::new()
         .route("/api/v1/watchlists", get(get_watchlists))
         .route("/api/v1/watchlists/test", post(post_watchlist_test))
+        .route(
+            "/api/v1/watchlists/seerr-users",
+            post(post_watchlist_seerr_users),
+        )
         .route("/api/v1/watchlists/{id}/run", post(post_watchlist_run))
         .route("/api/v1/watchlists/{id}/items", get(get_watchlist_items))
         .route("/api/v1/watchlists/{id}/retry", post(post_watchlist_retry))

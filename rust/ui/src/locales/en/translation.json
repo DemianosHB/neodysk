@@ -2669,6 +2669,9 @@
         },
         "profile_4k": {
           "same": "A watchlist searches 4K requests with the same profile as normal ones, so a non-4K release could be queued for a 4K request. Pick a profile that looks for 4K releases."
+        },
+        "user_profile": {
+          "missing": "A watchlist maps an Overseerr or Jellyseerr user to a search profile that no longer exists, so that user's requests fail. Pick another profile for the user."
         }
       }
     },
@@ -4524,6 +4527,15 @@
       "new_token": "New webhook token made. Paste it into Overseerr or Jellyseerr.",
       "retry": "The title is tried again on the next run",
       "running": "The watchlist runs now"
+    },
+    "user_profiles": {
+      "default": "Default profile",
+      "for_user": "Profile for {{name}}",
+      "hint": "Requests of a user with a profile here are searched with it. Everyone else uses the profile above. 4K requests use the 4K profile.",
+      "load": "Load users",
+      "none": "The instance has no users.",
+      "title": "Profiles per user",
+      "unknown": "User #{{id}}"
     }
   },
   "watchtower": {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, KeyRound, Link2, Loader2, Play, Plug, Plus, RotateCcw, Trash2, Unlink } from "lucide-react";
+import { Ban, KeyRound, Link2, Loader2, Play, Plug, Plus, RotateCcw, Trash2, Unlink, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
@@ -20,6 +20,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 type Source = Schemas["WatchlistSource"];
+type UserProfile = Schemas["SeerrUserProfile"];
 type View = Schemas["WatchlistView"];
 
 const POLL_MS = 10_000;
@@ -28,6 +29,8 @@ const MAX_INTERVAL = 1440;
 const MAX_LIMIT = 100;
 /** The "no 4K profile" choice: a select item cannot hold an empty value. */
 const NO_4K = "none";
+/** A user without a profile of their own: a select item cannot hold an empty value. */
+const DEFAULT_PROFILE = "__default__";
 
 const stateTone: Record<string, Tone> = {
   ready: "success",
@@ -157,6 +160,15 @@ export function Watchlists() {
                 </label>
               )}
               {view.kind === "seerr" && source && (
+                <UserProfiles
+                  id={view.id}
+                  profiles={current.profiles.profiles.map((p) => ({ token: p.token, name: p.name }))}
+                  value={source.seerr_user_profiles}
+                  disabled={patch.isPending}
+                  onChange={(next) => save(configured.map((s) => (s.id === view.id ? { ...s, seerr_user_profiles: next } : s)), () => undefined)}
+                />
+              )}
+              {view.kind === "seerr" && source && (
                 <HookBox
                   key={settings.data.revision}
                   view={view}
@@ -231,6 +243,80 @@ function RunLine({ view }: { view: View }) {
           {t("watchlists.next", { when: ago(view.next_run_ms) })}
         </span>
       )}
+    </div>
+  );
+}
+
+/**
+ * Maps the users of an Overseerr/Jellyseerr instance to search profiles. The users are loaded from
+ * the instance (a saved watchlist by its id, the add dialog with what was typed), so nobody types
+ * an id; a user left on the default uses the watchlist's own profile.
+ */
+function UserProfiles({
+  id,
+  url = "",
+  apiKey = "",
+  canLoad = true,
+  profiles,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  id?: string;
+  url?: string;
+  apiKey?: string;
+  canLoad?: boolean;
+  profiles: { token: string; name: string }[];
+  value: UserProfile[];
+  onChange: (next: UserProfile[]) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [users, setUsers] = useState<{ id: number; name: string }[] | null>(null);
+  const load = useMutation({
+    mutationFn: () => body(api.POST("/api/v1/watchlists/seerr-users", { body: { id, seerr_url: url, seerr_api_key: apiKey } })),
+    onSuccess: (result) => setUsers(result.users),
+    onError: (e) => toast.error(t("watchlists.test.failed", { reason: (e as Error).message })),
+  });
+  // Users that are mapped but no longer on the instance stay editable, so a stale mapping can be cleared.
+  const rows = [
+    ...(users ?? []),
+    ...value.filter((m) => !(users ?? []).some((u) => u.id === m.user_id)).map((m) => ({ id: m.user_id, name: t("watchlists.user_profiles.unknown", { id: m.user_id }) })),
+  ];
+  const choose = (user: number, token: string) =>
+    onChange(token === DEFAULT_PROFILE ? value.filter((m) => m.user_id !== user) : [...value.filter((m) => m.user_id !== user), { user_id: user, profile_token: token }]);
+  return (
+    <div className="flex flex-col gap-3 rounded-md border p-3">
+      <div>
+        <h3 className="text-sm font-medium">{t("watchlists.user_profiles.title")}</h3>
+        <p className="text-muted-foreground text-xs">{t("watchlists.user_profiles.hint")}</p>
+      </div>
+      <div>
+        <Button size="sm" variant="outline" disabled={disabled || !canLoad || load.isPending} onClick={() => load.mutate()}>
+          {load.isPending ? <Loader2 className="size-4 animate-spin" /> : <Users className="size-4" />} {t("watchlists.user_profiles.load")}
+        </Button>
+      </div>
+      {users !== null && rows.length === 0 && <p className="text-muted-foreground text-sm">{t("watchlists.user_profiles.none")}</p>}
+      {rows.map((user) => (
+        <div key={user.id} className="grid grid-cols-2 items-center gap-3 text-sm">
+          <span className="truncate" title={user.name}>
+            {user.name}
+          </span>
+          <Select value={value.find((m) => m.user_id === user.id)?.profile_token ?? DEFAULT_PROFILE} onValueChange={(token) => choose(user.id, token)} disabled={disabled}>
+            <SelectTrigger aria-label={t("watchlists.user_profiles.for_user", { name: user.name })}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT_PROFILE}>{t("watchlists.user_profiles.default")}</SelectItem>
+              {profiles.map((p) => (
+                <SelectItem key={p.token} value={p.token}>
+                  {p.name || p.token}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ))}
     </div>
   );
 }
@@ -504,6 +590,7 @@ function AddDialog({
   const [limit, setLimit] = useState(20);
   const [backlog, setBacklog] = useState(false);
   const [declineGivenUp, setDeclineGivenUp] = useState(false);
+  const [userProfiles, setUserProfiles] = useState<UserProfile[]>([]);
   const chosen = profile || profiles[0]?.token || "";
   const complete =
     name.trim() !== "" &&
@@ -613,6 +700,16 @@ function AddDialog({
               </Select>
             </Field>
           )}
+          {kind === "seerr" && (
+            <UserProfiles
+              url={seerrUrl.trim()}
+              apiKey={apiKey.trim()}
+              canLoad={URL.canParse(seerrUrl.trim()) && apiKey.trim() !== ""}
+              profiles={profiles}
+              value={userProfiles}
+              onChange={setUserProfiles}
+            />
+          )}
           <Field id="wl-action" label={t("watchlists.field.action")} hint={action === "preflight" ? t("watchlists.hint.preflight") : t("watchlists.hint.enqueue")}>
             <Select value={action} onValueChange={(v) => setAction(v as Source["action"])}>
               <SelectTrigger id="wl-action">
@@ -694,6 +791,7 @@ function AddDialog({
                 name: name.trim(),
                 profile_token: chosen,
                 profile_token_4k: kind === "seerr" && profile4k !== NO_4K ? profile4k : "",
+                seerr_user_profiles: kind === "seerr" ? userProfiles : [],
                 decline_given_up: kind === "seerr" && declineGivenUp,
                 action,
                 enabled: true,
