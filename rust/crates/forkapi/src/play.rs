@@ -237,7 +237,7 @@ pub struct Play {
     /// Play-owned queue items and when a click last touched them (orphan cleanup).
     last_seen: Mutex<HashMap<JobId, Timestamp>>,
     /// In-flight leader leases per content group (v1 `PlayResolutionCoalescer`, simplified).
-    coalescer: Arc<Coalescer<Published>>,
+    coalescer: Arc<Coalescer<Publication>>,
     /// The NZBs clicks fetched and verified, kept for the followers, the sidecar
     /// subtitles and the seeks of the same playback (#657).
     nzbs: NzbStore,
@@ -1474,6 +1474,29 @@ enum Published {
     Stream { url: String, has_sidecar_subs: bool },
 }
 
+/// What a leader publishes: its outcome and the release the click that led was for. A
+/// follower takes the outcome only for the same release (#945).
+#[derive(Clone, Debug)]
+struct Publication {
+    /// The canonical NZB URL of the clicked candidate ([`Entry::primary`]).
+    release: String,
+    published: Published,
+}
+
+/// The coalescer key of a click: the profile, the play content group and the release that
+/// was clicked. Two clicks on the same release share one resolution; two releases of one
+/// content group, or one content id of two profiles, each resolve their own, so a click
+/// starts the release it was on and not the one a concurrent click happened to start
+/// (#945).
+fn coalescer_key(entry: &Entry) -> Option<String> {
+    let group = content_group_key(&entry.r#type, &entry.id)?;
+    Some(format!(
+        "{}\n{group}\n{}",
+        entry.profile_token,
+        entry.primary().nzb_url
+    ))
+}
+
 /// The publication for a direct-stream winner: its NZB URL plus the sidecar verdict the
 /// pre-verify measured.
 fn published_stream(pv: &PreVerifyResult) -> Published {
@@ -1669,9 +1692,10 @@ async fn resolve_and_commit(
     prefix: &str,
     req: &DirectReq<'_>,
 ) -> Response {
-    let Some(key) = content_group_key(&entry.r#type, &entry.id) else {
+    let Some(key) = coalescer_key(&entry) else {
         return leader_body(state, nzb_token, &entry, settings, prefix, None, req).await;
     };
+    let release = entry.primary().nzb_url.clone();
     let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
     let lease = state.coalescer.acquire(&key);
     if !lease.is_leader {
@@ -1689,7 +1713,12 @@ async fn resolve_and_commit(
         // stats count it instead of losing it behind the leader (#388).
         let click_id = uuid::Uuid::new_v4().as_simple().to_string();
         state.note_click(&click_id, req.label);
-        if let Some(published) = published {
+        // The key already names the release; the leader's publication names it again, and
+        // a follower takes nothing that is for another one.
+        if let Some(published) = published
+            .filter(|p| p.release == release)
+            .map(|p| p.published)
+        {
             match published {
                 Published::Queue(id) => {
                     if let Some(waited) =
@@ -1751,7 +1780,7 @@ async fn resolve_and_commit(
         )
         .await;
         if lease.is_leader {
-            lease.publish(resolved);
+            lease.publish(publication(&release, resolved));
         }
         return response;
     }
@@ -1766,8 +1795,15 @@ async fn resolve_and_commit(
         req,
     )
     .await;
-    lease.publish(resolved);
+    lease.publish(publication(&release, resolved));
     response
+}
+
+fn publication(release: &str, published: Option<Published>) -> Option<Publication> {
+    published.map(|published| Publication {
+        release: release.to_owned(),
+        published,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5492,6 +5528,47 @@ mod tests {
     }
 
     #[test]
+    fn the_coalescer_key_names_the_profile_the_group_and_the_clicked_release() {
+        let list = || {
+            vec![
+                candidate("A", 1000, "u1"),
+                candidate("B", 900, "u2"),
+                candidate("C", 1200, "u3"),
+            ]
+        };
+        let a = coalescer_key(&entry(list(), 0)).expect("key");
+        // Two tokens of one list clicked on different releases never share a resolution.
+        assert_ne!(a, coalescer_key(&entry(list(), 1)).expect("key"));
+        assert_ne!(
+            coalescer_key(&entry(list(), 1)),
+            coalescer_key(&entry(list(), 2))
+        );
+        // The same release clicked through a repeated search (another token, another
+        // list) still coalesces.
+        let again = Entry {
+            token: "other".into(),
+            created_at: Timestamp::now(),
+            ..entry(
+                vec![candidate("B", 900, "u2"), candidate("A", 1000, "u1")],
+                0,
+            )
+        };
+        assert_eq!(coalescer_key(&entry(list(), 1)), coalescer_key(&again));
+        // Another profile with the same content id keeps its own.
+        let other_profile = Entry {
+            profile_token: "tok2".into(),
+            ..entry(list(), 0)
+        };
+        assert_ne!(Some(a), coalescer_key(&other_profile));
+        // No content group, no coalescing.
+        let no_id = Entry {
+            id: String::new(),
+            ..entry(list(), 0)
+        };
+        assert_eq!(coalescer_key(&no_id), None);
+    }
+
+    #[test]
     fn a_published_stream_carries_the_leader_sidecar_verdict() {
         let mut pv = PreVerifyResult {
             candidate: candidate("A", 1000, "u1"),
@@ -5743,6 +5820,7 @@ mod tests {
 
     fn entry(candidates: Vec<Candidate>, start_index: usize) -> Entry {
         Entry {
+            token: format!("token{start_index}"),
             candidates: Arc::new(candidates),
             start_index,
             r#type: "movie".into(),

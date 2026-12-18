@@ -1430,7 +1430,7 @@ async fn a_primary_that_ends_early_starts_the_backups_at_once() {
     )
     .await;
     assert_eq!(r.code, StatusCode::OK, "{}", r.text());
-    assert_eq!(r.body, g.data, "the intact backup streams");
+    assert!(r.body == g.data, "the intact backup streams");
     assert!(
         started.elapsed() < Duration::from_secs(15),
         "the click did not wait for the hedge timer: {:?}",
@@ -1458,7 +1458,7 @@ async fn a_primary_whose_commit_fails_starts_the_backups() {
     )
     .await;
     assert_eq!(r.code, StatusCode::OK, "{}", r.text());
-    assert_eq!(r.body, g.data, "the intact backup streams");
+    assert!(r.body == g.data, "the intact backup streams");
     assert!(
         started.elapsed() < Duration::from_secs(15),
         "the click did not wait for the hedge timer: {:?}",
@@ -1978,6 +1978,123 @@ async fn concurrent_clicks_on_the_same_play_link_both_stream() {
     })
     .await
     .expect("both clicks left a streamed watchdog row");
+}
+
+/// Two clicks at the same time on different releases of one search list each start the
+/// release they clicked: the second click does not take the stream the first one resolves
+/// (#945). Both NZBs arrive slowly, so the two resolutions overlap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_clicks_on_different_releases_of_a_group_each_stream_their_own() {
+    const ARTICLE: usize = 700;
+    let first = Corpus::generate(47, 4, ARTICLE).data;
+    let second = Corpus::generate(48, 4, ARTICLE).data;
+    let first_articles = post("one", "one.mkv", &first, ARTICLE);
+    let second_articles = post("two", "two.mkv", &second, ARTICLE);
+    let server = LoopbackServer::start(
+        first_articles
+            .iter()
+            .cloned()
+            .chain(second_articles.iter().cloned()),
+    )
+    .await
+    .unwrap();
+    let routes = vec![
+        (
+            "/one.nzb",
+            nzb_xml("one.mkv yEnc", &first_articles, ARTICLE, first.len()),
+        ),
+        (
+            "/two.nzb",
+            nzb_xml("two.mkv yEnc", &second_articles, ARTICLE, second.len()),
+        ),
+    ];
+    let (nzb_addr, _t) = slow_routed_http_server(routes, Duration::from_millis(600)).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate(
+                "<first-release>",
+                &format!("http://{nzb_addr}/one.nzb"),
+                i64::try_from(first.len()).unwrap(),
+            ),
+            candidate(
+                "<second-release>",
+                &format!("http://{nzb_addr}/two.nzb"),
+                i64::try_from(second.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt945",
+        Timestamp::now(),
+    );
+    let uri0 = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let uri1 = format!("/api/search/tok/play/{}.mkv", tokens[1]);
+    let app2 = app.clone();
+    let (r1, r2) = tokio::join!(
+        send(&app, "GET", &uri0, &[]),
+        send(&app2, "GET", &uri1, &[])
+    );
+    assert_eq!(r1.code, StatusCode::OK, "{}", r1.text());
+    assert_eq!(r2.code, StatusCode::OK, "{}", r2.text());
+    assert!(r1.body == first, "the first token streams its own release");
+    assert!(
+        r2.body == second,
+        "the second token streams its own release"
+    );
+}
+
+/// As [`routed_http_server`], answering each request after `delay`.
+async fn slow_routed_http_server(
+    routes: Vec<(&'static str, String)>,
+    delay: Duration,
+) -> (SocketAddr, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let targets = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let routes = Arc::new(routes);
+    let t = targets.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (t, routes) = (t.clone(), routes.clone());
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut tmp).await {
+                        Ok(n) if n > 0 => buf.extend_from_slice(&tmp[..n]),
+                        _ => return,
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf);
+                let target = text.lines().next().unwrap_or("").to_owned();
+                t.lock().unwrap().push(target.clone());
+                tokio::time::sleep(delay).await;
+                let body = routes
+                    .iter()
+                    .find(|(path, _)| target.contains(path))
+                    .map(|(_, body)| body.clone());
+                let resp = match body {
+                    Some(body) => format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\ncontent-type: application/x-nzb\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    None => {
+                        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            .to_owned()
+                    }
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (addr, targets)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
