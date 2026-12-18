@@ -3413,6 +3413,10 @@ async fn a_queued_repair_stops_reading_at_adjacent_unavailable_articles() {
         0
     );
 
+    // The import is parked behind its repair for the long retry step.
+    let parked = f.db.queue().await.unwrap();
+    assert!(parked[0].retry_at.is_some(), "{parked:?}");
+
     let before = server.body_counts();
     let job = f.db.claim_par2(i64::MAX).await.unwrap().unwrap();
     tokio::time::timeout(
@@ -3435,6 +3439,10 @@ async fn a_queued_repair_stops_reading_at_adjacent_unavailable_articles() {
         "{saved:?}"
     );
     assert_eq!(saved.missing_requests, 2);
+    // The repair ended, so the import continues at its next poll instead of waiting
+    // out its retry step.
+    let woken = f.db.queue().await.unwrap();
+    assert_eq!(woken[0].retry_at, None, "{woken:?}");
     // One probe of each PAR2 file finds a length no source has, so `b.bin` is the only
     // later posting and its own source needs it: nothing after the gap is read. The
     // PAR2 files declare sizes furthest from a source, so `b.bin` needs no probe.
