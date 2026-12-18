@@ -54,9 +54,10 @@ struct Page {
 impl Seerr<'_> {
     /// The approved requests, one item per movie and one per requested season of a show.
     pub async fn items(&self) -> Result<Vec<ListItem>, SourceError> {
+        let client = http::client(&http::host_of(self.base))?;
         let mut out = Vec::new();
         for page in 0..MAX_PAGES {
-            let Page { results, pages, .. } = self.page(page).await?;
+            let Page { results, pages, .. } = self.page(&client, page).await?;
             out.extend(
                 results
                     .iter()
@@ -72,7 +73,8 @@ impl Seerr<'_> {
     /// Reads one page of approved requests and counts them: the connection test of the
     /// add dialog. It takes the same road as a run, so it fails with the same text.
     pub async fn check(&self) -> Result<u64, SourceError> {
-        let Page { results, total, .. } = self.page(0).await?;
+        let client = http::client(&http::host_of(self.base))?;
+        let Page { results, total, .. } = self.page(&client, 0).await?;
         Ok(total.unwrap_or(results.len() as u64))
     }
 
@@ -188,9 +190,8 @@ impl Seerr<'_> {
         }
     }
 
-    async fn page(&self, page: usize) -> Result<Page, SourceError> {
-        let http_client = http::client(&http::host_of(self.base))?;
-        let request = http_client
+    async fn page(&self, client: &reqwest::Client, page: usize) -> Result<Page, SourceError> {
+        let request = client
             .get(format!(
                 "{}/api/v1/request",
                 self.base.trim_end_matches('/')
@@ -235,13 +236,10 @@ impl Seerr<'_> {
         let total = info
             .and_then(|info| info.get("results"))
             .and_then(Value::as_u64);
-        let results = match value.get_mut("results").map(Value::take) {
-            Some(Value::Array(results)) => results,
-            _ => {
-                return Err(SourceError::Failed(
-                    "Overseerr/Jellyseerr answered without a list of requests".to_owned(),
-                ));
-            }
+        let Some(Value::Array(results)) = value.get_mut("results").map(Value::take) else {
+            return Err(SourceError::Failed(
+                "Overseerr/Jellyseerr answered without a list of requests".to_owned(),
+            ));
         };
         Ok(Page {
             results,
