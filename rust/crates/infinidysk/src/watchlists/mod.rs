@@ -47,9 +47,9 @@ const ERROR_TRIES: i32 = 5;
 const HOUR_MS: i64 = 3600 * 1000;
 /// How the detail of a title that was given up for lack of a release begins; a decline
 /// that happens on its own (#907) is limited to those.
+const NO_RELEASE: &str = "No release found";
 /// The status reported to Overseerr/Jellyseerr for a request that was queued.
 const PROCESSING: &str = "processing";
-const NO_RELEASE: &str = "No release found";
 
 /// Where the services live; the tests point them at a local server.
 #[derive(Clone, Debug)]
