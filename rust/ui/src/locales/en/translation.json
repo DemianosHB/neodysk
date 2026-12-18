@@ -2663,6 +2663,9 @@
       "watchlists": {
         "preflight": {
           "off": "A watchlist is set to prepare titles, but preflight is off, so nothing is prepared. Turn preflight on."
+        },
+        "profile_4k": {
+          "same": "A watchlist searches 4K requests with the same profile as normal ones, so a non-4K release could be queued for a 4K request. Pick a profile that looks for 4K releases."
         }
       }
     },
@@ -4419,6 +4422,7 @@
       "mdblist_list": "List",
       "name": "Name",
       "profile": "Search profile",
+      "profile_4k": "Search profile for 4K requests",
       "seerr_api_key": "Overseerr/Jellyseerr API key",
       "seerr_url": "Overseerr/Jellyseerr address",
       "trakt_list": "List"
@@ -4434,7 +4438,8 @@
       "plex": "Reads the watchlist of your Plex account. After adding it, press Connect and approve the code at plex.tv/link. Nothing else is needed.",
       "preflight": "Searches and checks the best releases so the addon shows the title as ready. Needs preflight turned on. Nothing is downloaded.",
       "profile": "The profile whose indexers and filters find the releases.",
-      "seerr": "Approved movie and series requests are searched like titles on a list: one item per movie and per requested season. 4K requests are skipped. Its webhook can start a run as soon as a request is approved.",
+      "profile_4k": "Requests made in 4K are searched with this profile. Without one they are skipped, because the normal profile cannot tell a 4K copy from another.",
+      "seerr": "Approved movie and series requests are searched like titles on a list: one item per movie and per requested season. Without a 4K profile, 4K requests are skipped. Its webhook can start a run as soon as a request is approved.",
       "seerr_api_key": "Settings → General → API Key in Overseerr or Jellyseerr.",
       "seerr_url": "The address neodysk reaches it at, with the port.",
       "trakt_app": "Register your own app at trakt.tv/oauth/applications (redirect URI urn:ietf:wg:oauth:2.0:oob) and paste its client id and secret.",
@@ -4474,6 +4479,9 @@
     "not_connected": "Not connected yet",
     "not_run": "Has not run yet",
     "on": "On",
+    "profile_4k": {
+      "none": "None, skip 4K requests"
+    },
     "remove": "Remove",
     "remove_dialog": {
       "confirm": "Remove",

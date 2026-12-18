@@ -563,6 +563,9 @@ pub struct WatchlistSource {
     pub name: String,
     /// The search profile (its URL token) used to find releases.
     pub profile_token: String,
+    /// Seerr: the search profile for 4K requests (`is4k`). Empty: 4K requests are skipped,
+    /// because one profile cannot tell a 4K copy from a normal one (#906).
+    pub profile_token_4k: String,
     pub action: WatchlistAction,
     pub enabled: bool,
     /// Minutes between runs; [`WATCHLIST_INTERVAL_MINUTES`].
@@ -609,6 +612,7 @@ impl Default for WatchlistSource {
             kind: WatchlistKind::default(),
             name: String::new(),
             profile_token: String::new(),
+            profile_token_4k: String::new(),
             action: WatchlistAction::default(),
             enabled: true,
             poll_interval_minutes: DEFAULT_WATCHLIST_INTERVAL_MINUTES,
@@ -634,6 +638,7 @@ impl WatchlistSource {
         }
         self.name = self.name.trim().to_owned();
         self.profile_token = self.profile_token.trim().to_owned();
+        self.profile_token_4k = self.profile_token_4k.trim().to_owned();
         self.list = self.list.trim().to_owned();
         self.trakt_client_id = self.trakt_client_id.trim().to_owned();
         self.trakt_client_secret = Secret(self.trakt_client_secret.0.trim().to_owned());
@@ -651,6 +656,12 @@ impl WatchlistSource {
             return Err(invalid(
                 "watchlists.profile_token",
                 "Pick the search profile that finds the releases".to_owned(),
+            ));
+        }
+        if !self.profile_token_4k.is_empty() && self.kind != WatchlistKind::Seerr {
+            return Err(invalid(
+                "watchlists.profile_token_4k",
+                "Only an Overseerr or Jellyseerr watchlist has a 4K profile".to_owned(),
             ));
         }
         check(
@@ -745,7 +756,11 @@ impl WatchlistSource {
 }
 
 /// Checks every watchlist source; the ids stay unique.
-fn validate_watchlists(sources: &mut [WatchlistSource], sab: &Sab) -> Result<(), Error> {
+fn validate_watchlists(
+    sources: &mut [WatchlistSource],
+    sab: &Sab,
+    profiles: &ProfileConfig,
+) -> Result<(), Error> {
     if sources.len() > MAX_WATCHLISTS {
         return Err(invalid(
             "watchlists",
@@ -754,6 +769,17 @@ fn validate_watchlists(sources: &mut [WatchlistSource], sab: &Sab) -> Result<(),
     }
     for source in sources.iter_mut() {
         source.validate(sab)?;
+        if !source.profile_token_4k.is_empty()
+            && !profiles
+                .profiles
+                .iter()
+                .any(|p| p.token == source.profile_token_4k)
+        {
+            return Err(invalid(
+                "watchlists.profile_token_4k",
+                "The 4K search profile does not exist".to_owned(),
+            ));
+        }
     }
     let mut seen = std::collections::HashSet::new();
     if !sources.iter().all(|s| seen.insert(s.id.clone())) {
@@ -3222,7 +3248,7 @@ impl Settings {
         }
         self.sab_fallback.validate(&self.sab)?;
         validate_feeds(&mut self.feeds, &self.sab)?;
-        validate_watchlists(&mut self.watchlists, &self.sab)?;
+        validate_watchlists(&mut self.watchlists, &self.sab, &self.profiles)?;
         check(
             "health.check_percent",
             "Check percent",
@@ -4670,6 +4696,38 @@ mod seerr_watchlist_tests {
         sent.restore_secrets(&settings);
         assert_eq!(sent.watchlists[0].seerr_api_key.0, "key");
         assert_eq!(sent.watchlists[0].hook_token.0, "tok");
+    }
+
+    #[test]
+    fn a_4k_profile_belongs_to_a_seerr_source_and_must_exist() {
+        let sab = Sab::default();
+        let profiles = |tokens: &[&str]| ProfileConfig {
+            profiles: tokens
+                .iter()
+                .map(|token| infinidysk_search::profile::Profile {
+                    token: (*token).to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let mut source = seerr();
+        source.profile_token_4k = " p4k ".to_owned();
+        source.validate(&sab).unwrap();
+        assert_eq!(source.profile_token_4k, "p4k", "trimmed");
+
+        let mut sources = [source.clone()];
+        validate_watchlists(&mut sources, &sab, &profiles(&["p", "p4k"])).unwrap();
+        let error =
+            validate_watchlists(&mut [source.clone()], &sab, &profiles(&["p"])).unwrap_err();
+        assert_eq!(error.path(), Some("watchlists.profile_token_4k"));
+        // Empty is today's behaviour: 4K requests stay skipped, no profile needed.
+        let mut plain = seerr();
+        validate_watchlists(std::slice::from_mut(&mut plain), &sab, &profiles(&[])).unwrap();
+
+        let mut other = source;
+        other.kind = WatchlistKind::Plex;
+        let error = other.validate(&sab).unwrap_err();
+        assert_eq!(error.path(), Some("watchlists.profile_token_4k"));
     }
 
     #[test]

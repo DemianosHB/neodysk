@@ -2650,6 +2650,9 @@
       "watchlists": {
         "preflight": {
           "off": "Eine Merkliste soll Titel vorbereiten, aber Preflight ist aus, daher wird nichts vorbereitet. Schalte Preflight ein."
+        },
+        "profile_4k": {
+          "same": "Eine Watchlist sucht 4K-Anfragen mit demselben Profil wie normale, sodass für eine 4K-Anfrage eine Version ohne 4K eingereiht werden könnte. Wähle ein Profil, das 4K-Releases sucht."
         }
       }
     },
@@ -4801,7 +4804,8 @@
       "backlog": "Auch die Titel bearbeiten, die schon auf der Liste stehen",
       "backlog_requests": "Auch die Anfragen bearbeiten, die vor dem Hinzufügen genehmigt wurden",
       "seerr_api_key": "Overseerr/Jellyseerr-API-Schlüssel",
-      "seerr_url": "Overseerr/Jellyseerr-Adresse"
+      "seerr_url": "Overseerr/Jellyseerr-Adresse",
+      "profile_4k": "Suchprofil für 4K-Anfragen"
     },
     "hint": {
       "trakt_app": "Registriere deine eigene App unter trakt.tv/oauth/applications (Redirect-URI urn:ietf:wg:oauth:2.0:oob) und trage ihre Client-ID und das Secret ein.",
@@ -4815,9 +4819,10 @@
       "backlog": "Aus: nur Titel, die nach dem ersten Lesen der Liste dazukommen. An: die ganze Liste, einige Titel pro Lauf.",
       "plex": "Liest die Merkliste deines Plex-Kontos. Drücke nach dem Hinzufügen auf Verbinden und bestätige den Code unter plex.tv/link. Mehr ist nicht nötig.",
       "backlog_requests": "Aus: nur Anfragen, die nach dem ersten Lesen genehmigt werden. An: auch die zuvor genehmigten Anfragen, einige pro Lauf.",
-      "seerr": "Genehmigte Film- und Serienanfragen werden wie Titel auf einer Liste gesucht: ein Eintrag pro Film und pro angefragter Staffel. 4K-Anfragen werden übersprungen. Sein Webhook kann einen Lauf starten, sobald eine Anfrage genehmigt ist.",
+      "seerr": "Genehmigte Film- und Serienanfragen werden wie Titel auf einer Liste gesucht: ein Eintrag pro Film und pro angefragter Staffel. Ohne 4K-Profil werden 4K-Anfragen übersprungen. Sein Webhook kann einen Lauf starten, sobald eine Anfrage genehmigt ist.",
       "seerr_api_key": "Einstellungen → Allgemein → API-Schlüssel in Overseerr oder Jellyseerr.",
-      "seerr_url": "Die Adresse, unter der neodysk es erreicht, mit Port."
+      "seerr_url": "Die Adresse, unter der neodysk es erreicht, mit Port.",
+      "profile_4k": "In 4K gestellte Anfragen werden mit diesem Profil gesucht. Ohne Profil werden sie übersprungen, weil das normale Profil eine 4K-Kopie nicht von einer anderen unterscheiden kann."
     },
     "hook": {
       "copy_token": "Webhook-Token kopieren",
@@ -4836,6 +4841,9 @@
       "failed": "Verbindung fehlgeschlagen: {{reason}}",
       "ok_one": "Verbunden. Overseerr oder Jellyseerr meldet {{count, number}} genehmigte Anfrage.",
       "ok_other": "Verbunden. Overseerr oder Jellyseerr meldet {{count, number}} genehmigte Anfragen."
+    },
+    "profile_4k": {
+      "none": "Keines, 4K-Anfragen überspringen"
     }
   }
 }

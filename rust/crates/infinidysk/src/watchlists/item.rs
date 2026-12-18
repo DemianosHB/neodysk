@@ -32,6 +32,8 @@ pub struct ListItem {
     /// A request (Overseerr, Jellyseerr) rather than a list entry: its id keys the item, so
     /// a later request for the same title is handled too.
     pub request: Option<u64>,
+    /// A 4K request (Overseerr, Jellyseerr): it is searched with the source's 4K profile.
+    pub is_4k: bool,
     /// The one season of a show this item is for; `None` is the first season.
     pub season: Option<u32>,
 }
@@ -146,6 +148,7 @@ mod tests {
             tmdb: Some(2),
             tvdb: Some(3),
             request: None,
+            is_4k: false,
             season: None,
         }
     }

@@ -49,13 +49,13 @@ What it does:
 
 - Each run reads the newest 500 approved requests. A movie request is one title. A series request is one title **per requested season**: queuing looks for that season's pack, preparing checks its first episode.
 - Each request is remembered by its request id, so a second request for another season of the same show is handled too.
-- Requests whose title the media server already has, and **4K requests**, are skipped; the search profile decides the quality of a normal request.
+- Requests whose title the media server already has are skipped; the search profile decides the quality of a normal request. **4K requests** are skipped too, unless the watchlist has a **Search profile for 4K requests**: then they are read and searched with that profile, and a 4K request counts as available when Overseerr reports its 4K copy (`status4k`) as available. Pick a profile that looks for 4K releases; the Recommendations page warns when it is the same as the normal one. A 4K request is its own title with its own request id, so it never collides with the normal request for the same movie.
 - The webhook only wakes the watchlist. The run reads the requests from the API, so a lost delivery is caught by the next run and a changed payload template does nothing. A delivery while the service is rate limiting waits for the pause to end. Seerr's **Test** button is answered without a run.
 - **Also handle the requests approved before it was added** works like the backlog switch of a list.
 - Without a public URL in **Settings → Network**, the webhook URL is built from the address you opened neodysk at; set the public URL if Overseerr reaches neodysk under another name.
 - The list shows a request as `Request #<id> (TMDB <id>)`, with the season for a series: the requests API carries ids, not names.
 
-Not done: marking a request available in Overseerr, declining requests, routing users to different profiles, 4K profiles.
+Not done: marking a request available in Overseerr, declining requests, routing users to different profiles.
 
 > **Not yet verified against a running Overseerr or Jellyseerr.** The request list (`GET /api/v1/request?filter=approved`, header `X-Api-Key`) and its field names were written from the Overseerr API documentation and are tested against a local fake only. If reading fails against your instance, please open an issue with what the **Watchlists** page shows.
 

@@ -6617,7 +6617,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a287c3-898e-75be-bda3-edcc96f8bc04
+             * @default 01a287ce-71e5-75e0-9c45-e3fce95c9938
              */
             id: string;
             /**
@@ -8781,6 +8781,12 @@ export interface components {
              * @default
              */
             profile_token: string;
+            /**
+             * @description Seerr: the search profile for 4K requests (`is4k`). Empty: 4K requests are skipped,
+             *     because one profile cannot tell a 4K copy from a normal one (#906).
+             * @default
+             */
+            profile_token_4k: string;
             /**
              * @description Seerr: its API key (Settings → General). Masked like the other secrets.
              * @default

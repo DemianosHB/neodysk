@@ -53,6 +53,7 @@ const rules: Record<string, MessageKey> = {
   "setup.provider_configured": "recommendations.rules.setup.provider_configured",
   "setup.provider_reachable": "recommendations.rules.setup.provider_reachable",
   "watchlists.preflight.off": "recommendations.rules.watchlists.preflight.off",
+  "watchlists.profile_4k.same": "recommendations.rules.watchlists.profile_4k.same",
 };
 
 /** The button text of each action, so "Reset to default" never reads "Enable". */
