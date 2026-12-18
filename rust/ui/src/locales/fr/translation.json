@@ -2409,8 +2409,8 @@
   "queue": {
     "action": {
       "download_nzb": "Télécharger le NZB",
+      "mark_finished_seen_hint": "Masquer les imports terminés ou échoués sur toutes les pages dans ce navigateur. Utilisez la recherche ou le filtre de statut pour les retrouver.",
       "mark_seen": "Tout marquer comme vu",
-      "mark_seen_hint": "Masquer les imports terminés sur toutes les pages dans ce navigateur. Utilisez la recherche ou le filtre de statut pour les retrouver.",
       "pause": "Mettre en pause",
       "remove": "Supprimer",
       "remove_history_message": "Les fichiers importés restent en place ; seule l'entrée de l'historique est supprimée.",
@@ -2520,7 +2520,7 @@
       "title": "Lectures directes"
     },
     "quiet": {
-      "hidden_history": "Cette vue masque les imports terminés marqués comme vus et les échecs de plus d'un jour.",
+      "hidden_finished": "Cette vue masque les imports terminés marqués comme vus et les échecs de plus d'un jour.",
       "no_new_imports": "Aucun nouvel import",
       "show_completed": "Afficher les imports terminés",
       "show_failed": "Afficher les imports échoués"
@@ -2544,9 +2544,9 @@
     },
     "title": "File d'attente",
     "toast": {
-      "marked_seen": "Imports terminés marqués comme vus",
-      "queued_again": "Mis à nouveau en file d'attente",
-      "seen_not_saved": "Les imports terminés restent masqués jusqu'à ce que vous quittiez la file d'attente. Autorisez ce site à stocker des données ou libérez de l'espace de stockage du navigateur pour les garder masqués."
+      "finished_seen_not_saved": "Les imports terminés ou échoués restent masqués jusqu'à ce que vous quittiez la file d'attente. Autorisez ce site à stocker des données ou libérez de l'espace de stockage du navigateur pour les garder masqués.",
+      "marked_finished_seen": "Imports terminés ou échoués marqués comme vus",
+      "queued_again": "Mis à nouveau en file d'attente"
     }
   },
   "recommendations": {
