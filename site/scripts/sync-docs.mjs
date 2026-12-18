@@ -4,6 +4,7 @@
 // text with locale-prefixed internal links, so /de/docs/… and /fr/docs/… exist and the
 // language picker works; only the marketing pages are actually translated.
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { buildLlmsTxt, fullMarkdown, pageMarkdown, markdownPath } from "./llms.mjs";
 import { fileURLToPath } from "node:url";
 import { docsSeo } from "./seo.mjs";
 import { frontMatter, pageSlug, rewriteLinks, sidebarFromWiki } from "./wiki.mjs";
@@ -25,6 +26,7 @@ for (const outDir of outDirs) {
   mkdirSync(outDir, { recursive: true });
 }
 
+const collected = new Map();
 for (const name of names) {
   const source = readFileSync(`${docsDir}${name}.md`, "utf8");
   const parsed = frontMatter(source, name);
@@ -36,6 +38,7 @@ for (const name of names) {
     (parsed.description.length < 50
       ? `${parsed.description}, part of the docs for the self-hosted Usenet streaming server`
       : parsed.description);
+  collected.set(name, { title, description, body: rewriteLinks(body, pages, ""), link: pageSlug(name) ? `/docs/${pageSlug(name)}/` : "/docs/" });
   const head = [
     "---",
     `title: ${JSON.stringify(title)}`,
@@ -51,5 +54,21 @@ for (const name of names) {
 }
 
 const sidebar = sidebarFromWiki(readFileSync(`${docsDir}_Sidebar.md`, "utf8"));
+// Files for language models: llms.txt, llms-full.txt and one Markdown copy per page.
+const publicDir = `${root}public/`;
+const mdDir = `${publicDir}docs/`;
+rmSync(mdDir, { recursive: true, force: true });
+mkdirSync(mdDir, { recursive: true });
+const order = sidebar.flatMap((g) => g.items.map((i) => i.link));
+const pageList = [...collected.values()].sort((a, b) => {
+  const ia = order.indexOf(a.link);
+  const ib = order.indexOf(b.link);
+  return (ia < 0 ? order.length : ia) - (ib < 0 ? order.length : ib);
+});
+for (const page of pageList) {
+  writeFileSync(`${publicDir}${markdownPath(page.link).slice(1)}`, pageMarkdown(page));
+}
+writeFileSync(`${publicDir}llms.txt`, buildLlmsTxt(sidebar));
+writeFileSync(`${publicDir}llms-full.txt`, fullMarkdown(pageList));
 writeFileSync(`${root}src/sidebar.json`, `${JSON.stringify(sidebar, null, 2)}\n`);
 console.log(`sync-docs: ${names.length} pages x ${outDirs.length} locales, ${sidebar.length} sidebar groups`);

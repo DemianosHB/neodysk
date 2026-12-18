@@ -1,10 +1,13 @@
 ---
+import { readFileSync } from "node:fs";
 import Marketing from "../layouts/Marketing.astro";
 
 const install = `mkdir -p neodysk && cd neodysk
 curl -fsSLO https://raw.githubusercontent.com/DemianosHB/neodysk/rust/rust/deploy/docker-compose.yml
 # set PUID, PGID and TZ in the file first
 docker compose up -d`;
+
+const version = readFileSync("../rust/version.txt", "utf8").trim();
 
 const jsonLd = {
   "@context": "https://schema.org",
@@ -18,6 +21,9 @@ const jsonLd = {
   license: "https://opensource.org/license/mit",
   url: "https://neodysk.stream/",
   codeRepository: "https://github.com/DemianosHB/neodysk",
+  softwareVersion: version,
+  downloadUrl: "https://github.com/DemianosHB/neodysk/releases",
+  screenshot: "https://neodysk.stream/screenshots/overview.png",
 };
 ---
 <Marketing

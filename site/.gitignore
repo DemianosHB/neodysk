@@ -5,3 +5,6 @@ src/content/docs/docs/
 src/content/docs/de/
 src/content/docs/fr/
 src/sidebar.json
+public/docs/
+public/llms.txt
+public/llms-full.txt

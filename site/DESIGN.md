@@ -9,7 +9,7 @@ A public website at `neodysk.stream` that convinces people who already run Usene
 - A landing page that answers in one screen: what neodysk is, why it beats the setup the visitor has, how to install it.
 - Pages for search intent: how it works, an honest comparison, switching guides.
 - All wiki pages as documentation on the same site, with search, rebuilt on every merge to `rust`.
-- Good SEO basics: prerendered HTML, per-page title and description, canonical URLs, sitemap, robots.txt, Open Graph image, `SoftwareApplication` JSON-LD.
+- Good SEO basics: prerendered HTML, per-page title and description, canonical URLs, sitemap, robots.txt, Open Graph image, `SoftwareApplication` JSON-LD. For language models: `/llms.txt`, `/llms-full.txt` and a Markdown copy of every docs page (linked with `rel="alternate"`), all generated from `rust/docs/`, plus `TechArticle` and `BreadcrumbList` JSON-LD on the English docs pages.
 
 ## Non-goals
 
