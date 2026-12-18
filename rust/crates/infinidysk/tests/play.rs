@@ -2966,6 +2966,92 @@ async fn play_streams_stored_rar_member_on_demand() {
     assert_eq!(r.body, data, "streamed member bytes differ");
 }
 
+/// A packed release's `videoSize` is the stored member's exact length once a click
+/// inspected the archive (#941): before that only the release size is known, and no
+/// provider is asked to find out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_packed_releases_video_size_is_its_inspected_member_after_a_click() {
+    const ARTICLE: usize = 700;
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(47, 4, ARTICLE).data);
+    let vols = rar5_set("release-name.mkv", &data, 2);
+    let mut articles = Vec::new();
+    let mut files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("psz{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let server = LoopbackServer::start(articles).await.unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let nzb_url = format!("http://{nzb_addr}/rel.nzb");
+    let rss = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>release-name</title><guid>g1</guid><link>{nzb_url}</link><pubDate>Fri, 09 Jan 2026 12:00:00 +0000</pubDate><enclosure url="{nzb_url}" length="99999"/></item></channel></rss>"#
+    );
+    let (rss_addr, _r) = http_server(200, Box::leak(rss.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{rss_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let video_size = || async {
+        let r = send(
+            &app,
+            "GET",
+            "/adapters/addon/tok/stream/movie/tt123.json",
+            &[],
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+        r.json()["streams"][0]["behaviorHints"]["videoSize"]
+            .as_i64()
+            .unwrap()
+    };
+    assert_eq!(video_size().await, 99_999, "nothing inspected yet");
+
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &nzb_url,
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt557",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        video_size().await,
+        i64::try_from(data.len()).unwrap(),
+        "the inspected member's length"
+    );
+}
+
 /// Direct play opens an encrypted-header archive the same way the queue's import path
 /// does: the password may come from the NZB's own `<head><meta type="password">`, not
 /// only from the `{{password}}` convention in the candidate's NZB file name (#517).

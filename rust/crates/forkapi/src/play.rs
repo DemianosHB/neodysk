@@ -878,7 +878,8 @@ fn create_streams(
     let par2 = nzb_details.as_ref().map(|d| d.par2);
     let base = base_url.trim_end_matches('/');
     let publish_date = c.posted.or(c.usenet_date).map(|t| t.to_string());
-    let (video_size, video_hash) = stream_video_size(state, nzb_details.as_ref(), c.size);
+    let (video_size, video_hash) =
+        stream_video_size(state, nzb_details.as_ref(), &c.nzb_url, c.size);
     let hints = |binge_group: String, service: Option<&'static str>| StreamBehaviorHints {
         filename: search::sanitize_file_name(&c.title),
         video_size,
@@ -4690,10 +4691,14 @@ struct NzbFileSize {
 fn stream_video_size(
     state: &Play,
     details: Option<&NzbStreamDetails>,
+    nzb_url: &str,
     release_size: i64,
 ) -> (i64, Option<String>) {
     let Some(file) = details.and_then(|d| d.file.as_ref()) else {
-        return (release_size.max(0), None);
+        return (
+            inspected_member_size(state, nzb_url).unwrap_or_else(|| release_size.max(0)),
+            None,
+        );
     };
     let measured = state
         .vfs
@@ -4707,6 +4712,18 @@ fn stream_video_size(
     let size =
         i64::try_from(measured.unwrap_or(file.nzb_bytes)).unwrap_or_else(|_| release_size.max(0));
     (size, hash)
+}
+
+/// The size of the stored archive member a packed release streams, when an earlier click
+/// inspected the archive and the inspection is still held: the member's exact length from
+/// the archive headers, far closer to the file than the release with its volumes' overhead
+/// and PAR2 files (#941). No provider is asked. The inspection is keyed by the
+/// `stream_compressed` setting too; either mode's member has the same streamed length.
+fn inspected_member_size(state: &Play, nzb_url: &str) -> Option<i64> {
+    [true, false].into_iter().find_map(|compressed| {
+        let known = state.inspections.get(&format!("{nzb_url}|{compressed}"))?;
+        i64::try_from(known.0.size()).ok().filter(|size| *size > 0)
+    })
 }
 
 /// The details above from a cached NZB; `None` when the NZB does not parse or has no
