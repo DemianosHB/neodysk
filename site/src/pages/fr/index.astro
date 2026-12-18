@@ -113,7 +113,25 @@ const jsonLd = {
     </div>
   </section>
 
-  <section id="switching">
+  <section id="more">
+    <div class="wrap">
+      <h2>Plus que du streaming</h2>
+      <p class="lead">Tout ce qui suit est intégré et reste désactivé tant que vous ne l'activez pas.</p>
+      <div class="grid">
+        <div class="card"><h3>Listes de suivi et demandes</h3><p>Les titres d'une liste Trakt, MDBList ou Plex et les demandes approuvées d'Overseerr ou de Jellyseerr sont recherchés et préparés, avec un profil dédié pour la 4K. Aucune application Arr requise. <a href="/fr/docs/watchlists/">En savoir plus</a>.</p></div>
+        <div class="card"><h3>Notifications</h3><p>Discord, Slack, Telegram, Pushover, Gotify, ntfy ou tout webhook signalent les contrôles d'intégrité échoués, les réparations, les imports en échec et un fournisseur en panne ou rétabli. <a href="/fr/docs/notifications/">En savoir plus</a>.</p></div>
+        <div class="card"><h3>Sauvegardes et connexion</h3><p>Sauvegardes planifiées, chiffrées en option, restauration depuis l'interface. Les comptes locaux ont l'authentification à deux facteurs et les passkeys, le SSO passe par OIDC. <a href="/fr/docs/updates-and-backups/">En savoir plus</a>.</p></div>
+        <div class="card"><h3>Analyses de médiathèque</h3><p>Après un import, Plex, Jellyfin et Emby peuvent n'analyser que le dossier modifié. <a href="/fr/docs/media-servers/">En savoir plus</a>.</p></div>
+        <div class="card"><h3>Repli SABnzbd</h3><p>Une release qui ne peut pas être streamée, comme une image de disque complète, est confiée à un second SABnzbd au lieu d'échouer. <a href="/fr/docs/everyday-usage/#forward-unstreamable-nzbs-to-another-sabnzbd">En savoir plus</a>.</p></div>
+        <div class="card"><h3>Supervision</h3><p>Métriques Prometheus et un petit point d'état pour Home Assistant et les moniteurs de disponibilité. <a href="/fr/docs/monitoring-api/">En savoir plus</a>.</p></div>
+        <div class="card"><h3>Clic pour lire</h3><p>La meilleure release streame directement depuis Usenet et bascule sur une autre si elle cale. Épinglez vos favoris sur le disque pour les lire depuis celui-ci. <a href="/fr/docs/direct-play-and-failover/">En savoir plus</a>.</p></div>
+        <div class="card"><h3>Installation guidée</h3><p>Un assistant au premier démarrage et une page de recommandations qui vérifie vos réglages et n'applique une correction qu'au clic. <a href="/fr/docs/quick-start/">En savoir plus</a>.</p></div>
+      </div>
+      <p style="margin-top:1.5rem"><a href="/fr/docs/features/">Toutes les fonctions →</a></p>
+    </div>
+  </section>
+
+  <section class="alt" id="switching">
     <div class="wrap">
       <h2>Vous utilisez déjà autre chose ?</h2>
       <p class="lead">Vos applications Arr et votre serveur multimédia restent. Vous changez le client de téléchargement et la source de lecture du serveur multimédia.</p>
@@ -125,7 +143,7 @@ const jsonLd = {
     </div>
   </section>
 
-  <section class="alt" id="compare">
+  <section id="compare">
     <div class="wrap">
       <h2>Comment il se compare</h2>
       <div class="tablewrap">
@@ -143,7 +161,7 @@ const jsonLd = {
     </div>
   </section>
 
-  <section id="fork">
+  <section class="alt" id="fork">
     <div class="wrap">
       <div class="prose">
       <h2>Un fork, avec nos remerciements</h2>

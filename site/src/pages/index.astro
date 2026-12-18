@@ -111,7 +111,25 @@ const jsonLd = {
     </div>
   </section>
 
-  <section id="switching">
+  <section id="more">
+    <div class="wrap">
+      <h2>More than streaming</h2>
+      <p class="lead">Everything below is in the box, off until you turn it on.</p>
+      <div class="grid">
+        <div class="card"><h3>Watchlists and requests</h3><p>Titles on a Trakt, MDBList or Plex watchlist and approved Overseerr or Jellyseerr requests are searched and prepared, with their own profile for 4K. No Arr app needed. <a href="/docs/watchlists/">Read more</a>.</p></div>
+        <div class="card"><h3>Notifications</h3><p>Discord, Slack, Telegram, Pushover, Gotify, ntfy or any webhook tell you about failed health checks, repairs, failed imports and a provider that is down or back. <a href="/docs/notifications/">Read more</a>.</p></div>
+        <div class="card"><h3>Backups and sign-in</h3><p>Scheduled backups, optionally encrypted, with restore from the UI. Local accounts get two-factor sign-in and passkeys, and SSO works through OIDC. <a href="/docs/updates-and-backups/">Read more</a>.</p></div>
+        <div class="card"><h3>Library scans</h3><p>After an import, Plex, Jellyfin and Emby can scan only the folder that changed. <a href="/docs/media-servers/">Read more</a>.</p></div>
+        <div class="card"><h3>SABnzbd fallback</h3><p>A release that cannot be streamed, such as a full disc image, is handed to a second SABnzbd instead of failing. <a href="/docs/everyday-usage/#forward-unstreamable-nzbs-to-another-sabnzbd">Read more</a>.</p></div>
+        <div class="card"><h3>Monitoring</h3><p>Prometheus metrics and a small status endpoint for Home Assistant and uptime monitors. <a href="/docs/monitoring-api/">Read more</a>.</p></div>
+        <div class="card"><h3>Click to play</h3><p>The best release streams straight from Usenet and fails over to another one if it stalls. Pin favorites to disk so they play from there. <a href="/docs/direct-play-and-failover/">Read more</a>.</p></div>
+        <div class="card"><h3>Guided setup</h3><p>A setup wizard on the first run and a recommendations page that checks your settings and applies a fix only when you click. <a href="/docs/quick-start/">Read more</a>.</p></div>
+      </div>
+      <p style="margin-top:1.5rem"><a href="/docs/features/">All features →</a></p>
+    </div>
+  </section>
+
+  <section class="alt" id="switching">
     <div class="wrap">
       <h2>Already using something else?</h2>
       <p class="lead">Your Arr apps and your media server stay. You change the download client and where the media server reads from.</p>
@@ -123,7 +141,7 @@ const jsonLd = {
     </div>
   </section>
 
-  <section class="alt" id="compare">
+  <section id="compare">
     <div class="wrap">
       <h2>How it compares</h2>
       <div class="tablewrap">
@@ -141,7 +159,7 @@ const jsonLd = {
     </div>
   </section>
 
-  <section id="fork">
+  <section class="alt" id="fork">
     <div class="wrap">
       <div class="prose">
       <h2>A fork, with thanks</h2>
