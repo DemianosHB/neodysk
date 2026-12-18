@@ -335,12 +335,17 @@ impl Repairs {
             () = cancel.cancelled() => anyhow::bail!("cleanup cancelled"),
         };
         if !tokio::fs::try_exists(&self.path).await? {
+            self.set_cleanup_pause(None);
             return Ok(0);
         }
         let retained = match self.rollback_patches(cancel).await {
             Ok(ids) => ids.unwrap_or_default(),
+            Err(error) if cancel.is_cancelled() => return Err(error),
             Err(error) => {
-                tracing::warn!(reason = %error, "repair cleanup paused to protect rollback files");
+                // A recorded pause already logged its reason.
+                if self.cleanup_pause().is_none() {
+                    tracing::warn!(reason = %error, "repair cleanup paused to protect rollback files");
+                }
                 return Ok(0);
             }
         };

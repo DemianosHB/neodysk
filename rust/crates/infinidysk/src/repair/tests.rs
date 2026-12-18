@@ -2546,6 +2546,32 @@ async fn cleanup_pause_transitions_notify_health_once() {
 }
 
 #[tokio::test]
+async fn cleanup_without_a_repair_store_clears_a_recorded_pause() {
+    let f = Fixture::new().await;
+    let client = Arc::new(Client::new([]));
+    let repairs = install(&client, f.db.clone(), f.root.join("absent-repairs"));
+    let vfs = infinidysk_vfs::Vfs::new(
+        f.db.clone(),
+        Arc::clone(&client),
+        infinidysk_stream::Budget::new(1_000_000),
+        0,
+        "/mnt",
+    );
+    repairs.set_cleanup_pause(Some(super::storage::CleanupPause {
+        database: super::storage::RollbackDatabase::Undo,
+        path: f.root.join("undo.sqlite"),
+        reason: "saved database file is empty".into(),
+        directory_sync: false,
+    }));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    // With no repair files there is nothing to protect, so nothing stays paused.
+    assert_eq!(repairs.cleanup(&vfs, &cancel).await.unwrap(), 0);
+    assert!(repairs.cleanup_pause().is_none());
+    drop((repairs, vfs));
+    f.close().await;
+}
+
+#[tokio::test]
 async fn cleanup_pause_records_affected_rollback_database_and_clears_when_resolved() {
     use super::storage::RollbackDatabase;
 
