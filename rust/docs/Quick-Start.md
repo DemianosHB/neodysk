@@ -53,7 +53,7 @@ Open `http://<host>:3000` and create the admin account. A fresh install then ope
 
 
 > [!WARNING]
-> Create the admin account **before** exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one.
+> Create the admin account **before** exposing the port to an untrusted network: until an admin exists, anyone who reaches the page can create one. To skip that step, set `INFINIDYSK_ADMIN_USERNAME` and `INFINIDYSK_ADMIN_PASSWORD` on the container: neodysk creates the admin at boot ([Configuration](Configuration#environment-variables)).
 
 ## 3. Connect your Arr apps
 

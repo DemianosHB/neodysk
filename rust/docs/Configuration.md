@@ -8,6 +8,20 @@ Only one server may run on a config folder: at startup a server takes an exclusi
 
 The container reads `PUID`, `PGID` and `TZ`. The maintenance window follows `TZ`.
 
+Besides the application settings, the server reads a few **process variables** at boot. They are not settings: the UI does not show them and a restart applies a change.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `INFINIDYSK_CONFIG_DIR` | `/config` | The config directory. Must be an absolute path; neodysk creates it when missing and needs to write in it. |
+| `INFINIDYSK_LISTEN` | `0.0.0.0:3000` | The address and port of the web UI and API. The HTTPS and NNTP listeners bind on the same address with their own ports. |
+| `INFINIDYSK_DATABASE_URL` | the URL in `database.toml`, else `infinidysk.sqlite` in the config directory | The database. A `postgres://` URL selects PostgreSQL (see [Database](#database)). |
+| `INFINIDYSK_METRICS_PATH` | `metrics.sqlite` in the config directory | Where the metrics database lives. |
+| `INFINIDYSK_LOG_DIR` | `logs` in the config directory | Where the log files are written. |
+| `INFINIDYSK_FFPROBE` | `ffprobe` on `PATH` | The `ffprobe` binary used to probe media. |
+| `INFINIDYSK_TRACE_MINUTES` | `0` (off) | Turns on detailed tracing for this many minutes after boot. |
+| `INFINIDYSK_API_DOCS` | `false` | Serves the interactive API docs at `/api/v1/docs` (see [API reference](API-Reference)). |
+| `INFINIDYSK_ADMIN_USERNAME` and `INFINIDYSK_ADMIN_PASSWORD` | unset | Create the admin account at boot when none exists yet, so nobody can claim a fresh install that is already reachable ([Quick start](Quick-Start#2-first-run)). Set both; the password needs at least 8 characters. Once an admin exists they are ignored. |
+
 Application settings can also be set via environment variables with a double-underscore path separator, e.g.:
 
 ```
