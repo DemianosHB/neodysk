@@ -49,12 +49,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MISTRAL.KEY: ${{ secrets.MISTRAL_API_KEY }}
-          config.model: "mistral/zai-glm-5-3-flash"
+          config.model: "mistral/mistral-5-flash"
           config.fallback_models: '["mistral/mistral-small-latest"]'
-          # GLM 5.3 Flash (via Mistral) is GA with a 1M-token context and is cheaper than
-          # Mistral Large 4; the cap keeps a single review of a huge diff from getting expensive.
-          config.custom_model_max_tokens: "128000"
-          # GLM 5.3 Flash accepts only low, high and max (not PR-Agent's default "medium");
+          # Mistral 5 Flash (Public Preview) has a 1M-token context and a 256K output limit,
+          # built for agentic and coding workloads; the cap keeps a single review of a huge
+          # diff from getting expensive.
+          config.custom_model_max_tokens: "256000"
+          # Mistral 5 Flash accepts only low, high and max (not PR-Agent's default "medium");
           # "low" keeps reasoning on and the output tokens cheap.
           config.reasoning_effort: "low"
           github_action_config.pr_actions: '["opened","reopened","ready_for_review","synchronize"]'
