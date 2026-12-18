@@ -87,6 +87,9 @@ pub enum PoolConnectErrorKind {
     ConnectionLimit,
     AuthRejected,
     Unsupported,
+    /// The connection broke before login: reset, closed or a failed TLS handshake. It says
+    /// something about this port and security setting, not about the account.
+    Endpoint,
     Timeout,
     Other,
 }
@@ -109,6 +112,8 @@ impl PoolConnectError {
             Error::Status { reply, .. } if unsupported_reply(reply) => {
                 PoolConnectErrorKind::Unsupported
             }
+            Error::Io(error) if broken_endpoint(error) => PoolConnectErrorKind::Endpoint,
+            Error::Closed | Error::Protocol | Error::Tls(_) => PoolConnectErrorKind::Endpoint,
             _ => PoolConnectErrorKind::Other,
         };
         Self {
@@ -126,6 +131,18 @@ pub struct PrewarmReport {
     /// An explicit login or connection-limit refusal during this prewarm, even when a
     /// later, concurrent dial failed for another reason.
     pub fatal_error: Option<PoolConnectError>,
+}
+
+/// A connect-time I/O error that ends the connection or its TLS handshake: the endpoint
+/// does not speak what the setting says (a TLS reset on a plain port, say).
+fn broken_endpoint(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    matches!(
+        error.kind(),
+        ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof
+    ) || error
+        .get_ref()
+        .is_some_and(|inner| inner.downcast_ref::<rustls::Error>().is_some())
 }
 
 fn unsupported_reply(reply: &str) -> bool {
@@ -2783,6 +2800,19 @@ mod tests {
             )))
             .kind,
             PoolConnectErrorKind::Unsupported
+        );
+        for kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::UnexpectedEof,
+        ] {
+            assert_eq!(
+                PoolConnectError::new(&Error::Io(std::io::Error::new(kind, "reset"))).kind,
+                PoolConnectErrorKind::Endpoint
+            );
+        }
+        assert_eq!(
+            PoolConnectError::new(&Error::Closed).kind,
+            PoolConnectErrorKind::Endpoint
         );
         for reply in ["service unavailable", "download quota exceeded"] {
             assert_eq!(
