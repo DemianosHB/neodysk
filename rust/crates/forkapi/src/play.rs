@@ -4704,7 +4704,8 @@ fn stream_video_size(
     // A hash goes out only with the measured size it was computed over, never with the
     // NZB's claim: the hash of a size the file does not have matches nothing (#942).
     let hash = measured.and_then(|size| state.vfs.subtitle_hashes().get(&file.content_hash, size));
-    let size = i64::try_from(measured.unwrap_or(file.nzb_bytes)).unwrap_or(release_size.max(0));
+    let size =
+        i64::try_from(measured.unwrap_or(file.nzb_bytes)).unwrap_or_else(|_| release_size.max(0));
     (size, hash)
 }
 

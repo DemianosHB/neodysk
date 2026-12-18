@@ -3567,9 +3567,11 @@ async fn warming_a_release_computes_its_subtitle_hash_without_a_session() {
         .await
         .expect("a hash");
     let words = |bytes: &[u8]| {
-        bytes.chunks_exact(8).fold(0u64, |sum, w| {
-            sum.wrapping_add(u64::from_le_bytes(w.try_into().unwrap()))
-        })
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .fold(0u64, |sum, w| sum.wrapping_add(u64::from_le_bytes(*w)))
     };
     let expected = (data.len() as u64)
         .wrapping_add(words(&data[..65_536]))

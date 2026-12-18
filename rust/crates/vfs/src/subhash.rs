@@ -24,9 +24,8 @@ pub fn opensubtitles_hash(size: u64, head: &[u8], tail: &[u8]) -> Option<String>
         return None;
     }
     let sum = |window: &[u8]| {
-        window.chunks_exact(8).fold(0u64, |acc, word| {
-            let word: [u8; 8] = word.try_into().unwrap_or([0; 8]);
-            acc.wrapping_add(u64::from_le_bytes(word))
+        window.as_chunks::<8>().0.iter().fold(0u64, |acc, word| {
+            acc.wrapping_add(u64::from_le_bytes(*word))
         })
     };
     let hash = size.wrapping_add(sum(head)).wrapping_add(sum(tail));
@@ -37,7 +36,14 @@ pub fn opensubtitles_hash(size: u64, head: &[u8], tail: &[u8]) -> Option<String>
 /// computed for, and a lookup names the size it expects: a hash never goes with another size.
 #[derive(Debug, Default)]
 pub struct SubtitleHashes {
-    entries: Mutex<(u64, HashMap<String, (u64, u64, String)>)>,
+    entries: Mutex<Stored>,
+}
+
+/// An insertion counter and the entries: (inserted at, file size, hash) by content hash.
+#[derive(Debug, Default)]
+struct Stored {
+    counter: u64,
+    map: HashMap<String, (u64, u64, String)>,
 }
 
 impl SubtitleHashes {
@@ -46,27 +52,27 @@ impl SubtitleHashes {
     pub fn get(&self, key: &str, size: u64) -> Option<String> {
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries
-            .1
+            .map
             .get(key)
             .filter(|(_, stored_size, _)| *stored_size == size)
             .map(|(_, _, hash)| hash.clone())
     }
 
     pub fn store(&self, key: &str, size: u64, hash: String) {
-        let mut guard = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        let (counter, map) = &mut *guard;
-        *counter += 1;
-        let at = *counter;
-        if map.len() >= MAX_ENTRIES
-            && !map.contains_key(key)
-            && let Some(oldest) = map
+        let mut stored = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        stored.counter += 1;
+        let at = stored.counter;
+        if stored.map.len() >= MAX_ENTRIES
+            && !stored.map.contains_key(key)
+            && let Some(oldest) = stored
+                .map
                 .iter()
                 .min_by_key(|(_, (n, ..))| *n)
                 .map(|(k, _)| k.clone())
         {
-            map.remove(&oldest);
+            stored.map.remove(&oldest);
         }
-        map.insert(key.to_owned(), (at, size, hash));
+        stored.map.insert(key.to_owned(), (at, size, hash));
     }
 }
 
