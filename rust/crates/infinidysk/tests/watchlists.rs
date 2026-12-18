@@ -377,48 +377,80 @@ async fn a_plex_login_by_pin_unlocks_the_watchlist() {
 /// A fake Overseerr serving `pages` of approved requests to the key `seerrkey`; records the
 /// query of every read.
 async fn seerr(pages: Vec<serde_json::Value>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
-    use axum::extract::RawQuery;
+    let (addr, queries, _) = seerr_declining(pages).await;
+    (addr, queries)
+}
+
+/// The same fake, which also takes `POST /api/v1/request/{id}/decline` and records the ids.
+async fn seerr_declining(
+    pages: Vec<serde_json::Value>,
+) -> (SocketAddr, Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<u64>>>) {
+    use axum::extract::{Path, RawQuery};
     use axum::http::HeaderMap;
+    use axum::routing::post;
     use serde_json::json;
 
     let queries = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&queries);
+    let declines = Arc::new(Mutex::new(Vec::new()));
+    let declined = Arc::clone(&declines);
+    let gone = Arc::clone(&declines);
     let total: usize = pages
         .iter()
         .filter_map(|p| p.as_array())
         .map(Vec::len)
         .sum();
     let pages = Arc::new(pages);
-    let app = Router::new().route(
-        "/api/v1/request",
-        get(move |headers: HeaderMap, RawQuery(query): RawQuery| {
-            let (seen, pages) = (Arc::clone(&seen), Arc::clone(&pages));
-            async move {
-                if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
-                    return (StatusCode::UNAUTHORIZED, axum::Json(json!({})));
+    let app = Router::new()
+        .route(
+            "/api/v1/request/{id}/decline",
+            post(move |headers: HeaderMap, Path(id): Path<u64>| {
+                let declined = Arc::clone(&declined);
+                async move {
+                    if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
+                        return StatusCode::UNAUTHORIZED;
+                    }
+                    declined.lock().unwrap().push(id);
+                    StatusCode::OK
                 }
-                let query = query.unwrap_or_default();
-                let skip: usize = query
-                    .split('&')
-                    .find_map(|p| p.strip_prefix("skip="))
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                seen.lock().unwrap().push(query);
-                let page = pages.get(skip / 100).cloned().unwrap_or_else(|| json!([]));
-                (
-                    StatusCode::OK,
-                    axum::Json(json!({
-                        "pageInfo": {"pages": pages.len(), "results": total},
-                        "results": page,
-                    })),
-                )
-            }
-        }),
-    );
+            }),
+        )
+        .route(
+            "/api/v1/request",
+            get(move |headers: HeaderMap, RawQuery(query): RawQuery| {
+                let (seen, pages, gone) =
+                    (Arc::clone(&seen), Arc::clone(&pages), Arc::clone(&gone));
+                async move {
+                    if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
+                        return (StatusCode::UNAUTHORIZED, axum::Json(json!({})));
+                    }
+                    let query = query.unwrap_or_default();
+                    let skip: usize = query
+                        .split('&')
+                        .find_map(|p| p.strip_prefix("skip="))
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    seen.lock().unwrap().push(query);
+                    let mut page = pages.get(skip / 100).cloned().unwrap_or_else(|| json!([]));
+                    // A declined request is no longer approved.
+                    if let Some(list) = page.as_array_mut() {
+                        let declined = gone.lock().unwrap();
+                        list.retain(|r| !declined.contains(&r["id"].as_u64().unwrap_or(0)));
+                    }
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "pageInfo": {"pages": pages.len(), "results": total},
+                            "results": page,
+                        })),
+                    )
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
-    (addr, queries)
+    (addr, queries, declines)
 }
 
 fn seerr_source(addr: SocketAddr, key: &str) -> WatchlistSource {
@@ -621,5 +653,204 @@ async fn a_4k_request_is_handled_only_by_a_source_with_a_4k_profile() {
     assert_eq!(
         *seen.0.lock().unwrap(),
         [("seerr:1".to_owned(), false), ("seerr:2".to_owned(), true)]
+    );
+}
+
+/// Two requests the handler finds nothing for (a movie and a two-season show) and one it
+/// queues, all read once, then the first two put in the `gave_up` state as three failed
+/// searches would.
+async fn given_up(src: &WatchlistSource, lists: &Arc<Watchlists>, db: &Db) -> Arc<Fake> {
+    let queued = fake(Handled::Queued);
+    lists
+        .run_source(src, queued.as_ref(), &CancellationToken::new())
+        .await
+        .unwrap();
+    for key in ["seerr:1", "seerr:2:s1", "seerr:2:s2"] {
+        db.watchlist_outcome("wl", key, "gave_up", "No release found after 3 tries", 3, 1)
+            .await
+            .unwrap();
+    }
+    queued
+}
+
+fn requests() -> serde_json::Value {
+    use serde_json::json;
+    json!([
+        {"id": 1, "type": "movie", "media": {"tmdbId": 1}},
+        {"id": 2, "type": "tv", "media": {"tmdbId": 2, "tvdbId": 3},
+         "seasons": [{"seasonNumber": 1}, {"seasonNumber": 2}]},
+        {"id": 3, "type": "movie", "media": {"tmdbId": 4}},
+    ])
+}
+
+#[tokio::test]
+async fn a_given_up_request_is_declined_on_demand_and_only_when_every_season_gave_up() {
+    use infinidysk::watchlists::DeclineError;
+
+    let (addr, _, declines) = seerr_declining(vec![requests()]).await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::new(db.clone()));
+    let src = seerr_source(addr, "seerrkey");
+    given_up(&src, &lists, &db).await;
+
+    // A title that is not given up cannot be declined.
+    assert!(matches!(
+        lists.decline(&src, "seerr:3").await,
+        Err(DeclineError::NotGivenUp(_))
+    ));
+    // One season still waiting holds the whole request back.
+    db.watchlist_outcome("wl", "seerr:2:s2", "queued", "", 1, 2)
+        .await
+        .unwrap();
+    assert!(matches!(
+        lists.decline(&src, "seerr:2:s1").await,
+        Err(DeclineError::NotGivenUp(_))
+    ));
+    assert!(declines.lock().unwrap().is_empty());
+    assert_eq!(
+        lists.decline(&src, "seerr:nope").await,
+        Err(DeclineError::Unknown)
+    );
+    let other = WatchlistSource {
+        kind: WatchlistKind::Mdblist,
+        ..src.clone()
+    };
+    assert_eq!(
+        lists.decline(&other, "seerr:1").await,
+        Err(DeclineError::NotSeerr)
+    );
+
+    // The movie request is declined once; a second ask changes nothing.
+    lists.decline(&src, "seerr:1").await.unwrap();
+    lists.decline(&src, "seerr:1").await.unwrap();
+    assert_eq!(*declines.lock().unwrap(), [1]);
+    // A request that gave up season by season is declined as one request.
+    db.watchlist_outcome("wl", "seerr:2:s2", "gave_up", "boom", 5, 3)
+        .await
+        .unwrap();
+    lists.decline(&src, "seerr:2:s2").await.unwrap();
+    assert_eq!(*declines.lock().unwrap(), [1, 2]);
+    let rows = states(&db).await;
+    for key in ["seerr:1", "seerr:2:s1", "seerr:2:s2"] {
+        assert!(
+            rows.contains(&(key.to_owned(), "declined".to_owned())),
+            "{key}: {rows:?}"
+        );
+    }
+    assert!(rows.contains(&("seerr:3".to_owned(), "queued".to_owned())));
+}
+
+#[tokio::test]
+async fn a_source_that_declines_on_its_own_declines_only_requests_nothing_was_found_for() {
+    let (addr, _, declines) = seerr_declining(vec![requests()]).await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::new(db.clone()));
+    let mut src = seerr_source(addr, "seerrkey");
+    given_up(&src, &lists, &db).await;
+    // Request 1 gave up for another reason (a failure), request 2 for lack of a release.
+    db.watchlist_outcome(
+        "wl",
+        "seerr:1",
+        "gave_up",
+        "The search profile no longer exists",
+        5,
+        2,
+    )
+    .await
+    .unwrap();
+
+    let handler = fake(Handled::NotFound);
+    let cancel = CancellationToken::new();
+    // Off by default: a run declines nothing.
+    lists
+        .run_source(&src, handler.as_ref(), &cancel)
+        .await
+        .unwrap();
+    assert!(declines.lock().unwrap().is_empty());
+
+    src.decline_given_up = true;
+    lists
+        .run_source(&src, handler.as_ref(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(*declines.lock().unwrap(), [2]);
+    // Nothing is declined twice.
+    lists
+        .run_source(&src, handler.as_ref(), &cancel)
+        .await
+        .unwrap();
+    assert_eq!(*declines.lock().unwrap(), [2]);
+    let rows = states(&db).await;
+    assert!(
+        rows.contains(&("seerr:1".to_owned(), "gave_up".to_owned())),
+        "{rows:?}"
+    );
+    assert!(
+        rows.contains(&("seerr:2:s1".to_owned(), "declined".to_owned())),
+        "{rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_request_that_is_approved_again_is_handled_again() {
+    let (addr, _, declines) = seerr_declining(vec![requests()]).await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::new(db.clone()));
+    let src = seerr_source(addr, "seerrkey");
+    given_up(&src, &lists, &db).await;
+    lists.decline(&src, "seerr:1").await.unwrap();
+    assert_eq!(*declines.lock().unwrap(), [1]);
+
+    // A run while Overseerr no longer lists it leaves the title declined.
+    let quiet = fake(Handled::Queued);
+    lists
+        .run_source(&src, quiet.as_ref(), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        states(&db)
+            .await
+            .contains(&("seerr:1".to_owned(), "declined".to_owned()))
+    );
+    assert_eq!(quiet.calls.load(Ordering::SeqCst), 0);
+
+    // Another instance still lists request 1 as approved, as if it was approved anew.
+    let (other, _) = seerr(vec![requests()]).await;
+    let again = fake(Handled::Queued);
+    let src = seerr_source(other, "seerrkey");
+    lists
+        .run_source(&src, again.as_ref(), &CancellationToken::new())
+        .await
+        .unwrap();
+    let rows = states(&db).await;
+    assert!(
+        rows.contains(&("seerr:1".to_owned(), "queued".to_owned())),
+        "{rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_key_stops_a_decline_without_marking_anything() {
+    use infinidysk::watchlists::DeclineError;
+
+    let (addr, _, declines) = seerr_declining(vec![requests()]).await;
+    let db = db().await;
+    let lists = Arc::new(Watchlists::new(db.clone()));
+    let src = seerr_source(addr, "seerrkey");
+    given_up(&src, &lists, &db).await;
+    let wrong = WatchlistSource {
+        seerr_api_key: Secret("wrong-key".to_owned()),
+        ..src
+    };
+    let Err(DeclineError::Source(error)) = lists.decline(&wrong, "seerr:1").await else {
+        panic!("a refused key must fail the decline");
+    };
+    assert!(error.to_string().contains("refused the API key"), "{error}");
+    assert!(!error.to_string().contains("wrong-key"));
+    assert!(declines.lock().unwrap().is_empty());
+    let rows = states(&db).await;
+    assert!(
+        rows.contains(&("seerr:1".to_owned(), "gave_up".to_owned())),
+        "{rows:?}"
     );
 }

@@ -14,7 +14,7 @@ use utoipa::ToSchema;
 use super::item::SourceError;
 use super::plex::{self, Checked};
 use super::trakt::{Poll, Trakt};
-use super::{Device, Watchlists};
+use super::{DeclineError, Device, Watchlists};
 use crate::admin::{Admin, Fail};
 use crate::config::{MASK, WatchlistAction, WatchlistKind, WatchlistSource};
 
@@ -25,6 +25,8 @@ pub struct WatchlistCounts {
     pub queued: i64,
     pub not_found: i64,
     pub gave_up: i64,
+    /// Titles of a request that was declined in Overseerr/Jellyseerr.
+    pub declined: i64,
     pub error: i64,
     pub skipped: i64,
 }
@@ -65,7 +67,7 @@ pub struct WatchlistItemView {
     pub title: String,
     /// `movie` or `show`.
     pub media_type: String,
-    /// `pending`, `ready`, `queued`, `not_found`, `gave_up`, `error` or `skipped`.
+    /// `pending`, `ready`, `queued`, `not_found`, `gave_up`, `declined`, `error` or `skipped`.
     pub state: String,
     pub detail: String,
     pub attempts: i32,
@@ -96,6 +98,12 @@ pub struct ConnectState {
 
 #[derive(Deserialize, ToSchema)]
 pub struct RetryBody {
+    pub key: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct DeclineBody {
+    /// The key of any title of the request (`seerr:{id}` or `seerr:{id}:s{season}`).
     pub key: String,
 }
 
@@ -136,6 +144,7 @@ impl Watchlists {
                     "queued" => &mut counts.queued,
                     "not_found" => &mut counts.not_found,
                     "gave_up" => &mut counts.gave_up,
+                    "declined" => &mut counts.declined,
                     "error" => &mut counts.error,
                     _ => &mut counts.skipped,
                 };
@@ -454,6 +463,35 @@ pub async fn post_watchlist_retry(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Declines the Overseerr/Jellyseerr request behind a title that was given up. The person who
+/// asked sees it, and neodysk cannot undo it. A request that was split into seasons is
+/// declined only when every season gave up.
+#[utoipa::path(post, path = "/api/v1/watchlists/{id}/decline", tag = "watchlists",
+    params(("id" = String, Path, description = "The watchlist's id")), request_body = DeclineBody,
+    responses((status = 204), (status = 400, body = crate::admin::ApiError),
+              (status = 404, body = crate::admin::ApiError),
+              (status = 409, body = crate::admin::ApiError)))]
+pub async fn post_watchlist_decline(
+    State(admin): State<Arc<Admin>>,
+    Path(id): Path<String>,
+    Json(body): Json<DeclineBody>,
+) -> Result<StatusCode, Fail> {
+    let source = source(&admin, &id).await?;
+    admin
+        .watchlists
+        .decline(&source, &body.key)
+        .await
+        .map_err(|error| match error {
+            DeclineError::NotSeerr => {
+                Fail::Bad("Only an Overseerr or Jellyseerr watchlist declines requests".to_owned())
+            }
+            DeclineError::Unknown => Fail::NotFound,
+            DeclineError::NotGivenUp(why) => Fail::Conflict(why),
+            DeclineError::Source(error) => failed(&error),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Starts connecting a Trakt or Plex watchlist: shows a code to approve there.
 #[utoipa::path(post, path = "/api/v1/watchlists/{id}/connect", tag = "watchlists",
     params(("id" = String, Path, description = "The watchlist's id")),
@@ -513,6 +551,10 @@ pub fn router() -> Router<Arc<Admin>> {
         .route("/api/v1/watchlists/{id}/run", post(post_watchlist_run))
         .route("/api/v1/watchlists/{id}/items", get(get_watchlist_items))
         .route("/api/v1/watchlists/{id}/retry", post(post_watchlist_retry))
+        .route(
+            "/api/v1/watchlists/{id}/decline",
+            post(post_watchlist_decline),
+        )
         .route(
             "/api/v1/watchlists/{id}/connect",
             post(post_watchlist_connect),

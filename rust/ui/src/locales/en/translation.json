@@ -2661,6 +2661,9 @@
       },
       "unknown": "The server reported a recommendation this UI does not know yet.",
       "watchlists": {
+        "decline_given_up": {
+          "on": "A watchlist declines Overseerr or Jellyseerr requests on its own once no release is found. The person who asked sees the decline, and neodysk cannot undo it. Turn it off if you want to look at each request first."
+        },
         "preflight": {
           "off": "A watchlist is set to prepare titles, but preflight is off, so nothing is prepared. Turn preflight on."
         },
@@ -4400,6 +4403,11 @@
       "waiting": "Waiting for you to approve the code…"
     },
     "counts": "Titles by state",
+    "decline_dialog": {
+      "confirm": "Decline request",
+      "message": "This declines the request in Overseerr or Jellyseerr. The person who asked sees it, and neodysk cannot undo it. A request for several seasons is declined only when every season gave up.",
+      "title": "Decline this request?"
+    },
     "disconnect": "Disconnect",
     "empty": {
       "hint": "Add a Trakt, Plex or MDBList list, or Overseerr or Jellyseerr, and new titles and requests are found for you.",
@@ -4416,6 +4424,7 @@
       "category": "Category",
       "client_id": "Trakt client id",
       "client_secret": "Trakt client secret",
+      "decline_given_up": "Decline requests that were given up",
       "interval": "Minutes between runs",
       "kind": "Service",
       "limit": "Titles per run",
@@ -4431,6 +4440,7 @@
     "hint": {
       "backlog": "Off: only titles added after the list is first read. On: the whole list, a few titles per run.",
       "backlog_requests": "Off: only requests approved after it is first read. On: the approved requests from before too, a few per run.",
+      "decline_given_up": "When no release was found after all tries, decline the request in Overseerr or Jellyseerr so the person who asked learns it. They see the decline, and neodysk cannot undo it.",
       "enqueue": "Queues the best release into the library, like the Search page does.",
       "interval": "At least {{min}}.",
       "limit": "Keeps a long list from using up indexer limits.",
@@ -4458,6 +4468,7 @@
     },
     "intro": "Titles on a Trakt, Plex or MDBList list, or the approved requests of Overseerr or Jellyseerr, are searched with a search profile, then prepared so the addon shows them as ready, or queued into the library.",
     "items": {
+      "decline": "Decline",
       "detail": "Detail",
       "empty": "No titles yet. They appear after the first run.",
       "retry": "Try again",
@@ -4492,6 +4503,7 @@
     "running": "Running…",
     "show_titles": "Show titles",
     "state": {
+      "declined": "Declined",
       "error": "Failed",
       "gave_up": "Given up",
       "not_found": "Not found yet",
@@ -4508,6 +4520,7 @@
     },
     "title": "Watchlists",
     "toast": {
+      "declined": "The request was declined in Overseerr or Jellyseerr",
       "new_token": "New webhook token made. Paste it into Overseerr or Jellyseerr.",
       "retry": "The title is tried again on the next run",
       "running": "The watchlist runs now"

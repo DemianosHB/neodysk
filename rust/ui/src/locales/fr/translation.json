@@ -2661,6 +2661,9 @@
       },
       "unknown": "Le serveur a signalé une recommandation que cette UI ne connaît pas encore.",
       "watchlists": {
+        "decline_given_up": {
+          "on": "Une watchlist refuse d'elle-même les demandes Overseerr ou Jellyseerr dès qu'aucune version n'est trouvée. La personne qui l'a faite voit le refus, et neodysk ne peut pas l'annuler. Désactivez-le si vous voulez examiner chaque demande d'abord."
+        },
         "preflight": {
           "off": "Une liste de suivi est réglée pour préparer les titres, mais le preflight est désactivé, donc rien n'est préparé. Activez le preflight."
         },
@@ -4400,6 +4403,11 @@
       "waiting": "En attente de votre approbation du code…"
     },
     "counts": "Titres par état",
+    "decline_dialog": {
+      "confirm": "Refuser la demande",
+      "message": "La demande est refusée dans Overseerr ou Jellyseerr. La personne qui l'a faite le voit, et neodysk ne peut pas l'annuler. Une demande portant sur plusieurs saisons n'est refusée que si chaque saison a été abandonnée.",
+      "title": "Refuser cette demande ?"
+    },
     "disconnect": "Déconnecter",
     "empty": {
       "hint": "Ajoutez une liste Trakt, Plex ou MDBList, ou Overseerr ou Jellyseerr, et les nouveaux titres et demandes seront trouvés pour vous.",
@@ -4416,6 +4424,7 @@
       "category": "Catégorie",
       "client_id": "Id client Trakt",
       "client_secret": "Secret client Trakt",
+      "decline_given_up": "Refuser les demandes abandonnées",
       "interval": "Minutes entre deux exécutions",
       "kind": "Service",
       "limit": "Titres par exécution",
@@ -4431,6 +4440,7 @@
     "hint": {
       "backlog": "Désactivé : seuls les titres ajoutés après la première lecture de la liste. Activé : toute la liste, quelques titres par exécution.",
       "backlog_requests": "Désactivé : seules les demandes approuvées après la première lecture. Activé : aussi les demandes approuvées auparavant, quelques-unes par exécution.",
+      "decline_given_up": "Si aucune version n'a été trouvée après tous les essais, la demande est refusée dans Overseerr ou Jellyseerr pour que la personne le sache. Elle voit le refus, et neodysk ne peut pas l'annuler.",
       "enqueue": "Met en file d'attente la meilleure release dans la bibliothèque, comme le fait la page Recherche.",
       "interval": "Au moins {{min}}.",
       "limit": "Évite qu'une longue liste épuise les limites des indexeurs.",
@@ -4458,6 +4468,7 @@
     },
     "intro": "Les titres d'une liste Trakt, Plex ou MDBList, ou les demandes approuvées d'Overseerr ou de Jellyseerr, sont recherchés avec un profil de recherche, puis préparés pour que l'addon les affiche comme prêts, ou mis en file d'attente dans la bibliothèque.",
     "items": {
+      "decline": "Refuser",
       "detail": "Détail",
       "empty": "Aucun titre pour le moment. Ils apparaîtront après la première exécution.",
       "retry": "Réessayer",
@@ -4492,6 +4503,7 @@
     "running": "Exécution en cours…",
     "show_titles": "Afficher les titres",
     "state": {
+      "declined": "Refusée",
       "error": "Échec",
       "gave_up": "Abandonné",
       "not_found": "Pas encore trouvé",
@@ -4508,6 +4520,7 @@
     },
     "title": "Listes de suivi",
     "toast": {
+      "declined": "La demande a été refusée dans Overseerr ou Jellyseerr",
       "new_token": "Nouveau jeton de webhook créé. Collez-le dans Overseerr ou Jellyseerr.",
       "retry": "Le titre sera réessayé à la prochaine exécution",
       "running": "La liste de suivi s'exécute maintenant"

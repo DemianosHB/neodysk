@@ -181,6 +181,7 @@ pub struct Admin {
         crate::watchlists::post_watchlist_run,
         crate::watchlists::get_watchlist_items,
         crate::watchlists::post_watchlist_retry,
+        crate::watchlists::post_watchlist_decline,
         crate::watchlists::post_watchlist_connect,
         crate::watchlists::post_watchlist_connect_poll,
         crate::watchlists::delete_watchlist_connect,

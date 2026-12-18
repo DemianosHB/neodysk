@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Link2, Loader2, Play, Plug, Plus, RotateCcw, Trash2, Unlink } from "lucide-react";
+import { Ban, KeyRound, Link2, Loader2, Play, Plug, Plus, RotateCcw, Trash2, Unlink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
@@ -36,6 +36,7 @@ const stateTone: Record<string, Tone> = {
   not_found: "warning",
   error: "warning",
   gave_up: "destructive",
+  declined: "muted",
   skipped: "muted",
 };
 
@@ -142,6 +143,20 @@ export function Watchlists() {
               </div>
               <RunLine view={view} />
               {view.kind === "seerr" && source && (
+                <label className="flex items-start gap-2 text-sm">
+                  <Switch
+                    checked={source.decline_given_up}
+                    disabled={patch.isPending}
+                    onCheckedChange={(decline_given_up) => save(configured.map((s) => (s.id === view.id ? { ...s, decline_given_up } : s)), () => undefined)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    {t("watchlists.field.decline_given_up")}
+                    <span className="text-muted-foreground block text-xs">{t("watchlists.hint.decline_given_up")}</span>
+                  </span>
+                </label>
+              )}
+              {view.kind === "seerr" && source && (
                 <HookBox
                   key={settings.data.revision}
                   view={view}
@@ -161,7 +176,7 @@ export function Watchlists() {
                   {opened === view.id ? t("watchlists.hide_titles") : t("watchlists.show_titles")}
                 </Button>
               </div>
-              {opened === view.id && <Items id={view.id} />}
+              {opened === view.id && <Items id={view.id} seerr={view.kind === "seerr"} />}
             </div>
           </Panel>
         );
@@ -285,6 +300,7 @@ const stateLabels = {
   not_found: "watchlists.state.not_found",
   error: "watchlists.state.error",
   gave_up: "watchlists.state.gave_up",
+  declined: "watchlists.state.declined",
   skipped: "watchlists.state.skipped",
 } as const satisfies Record<string, MessageKey>;
 const countKeys = Object.keys(stateLabels) as (keyof typeof stateLabels)[];
@@ -303,9 +319,10 @@ function Counts({ view }: { view: View }) {
   );
 }
 
-function Items({ id }: { id: string }) {
+function Items({ id, seerr }: { id: string; seerr: boolean }) {
   const { t } = useTranslation();
   const client = useQueryClient();
+  const [declining, setDeclining] = useState<string | null>(null);
   const items = useQuery({
     queryKey: ["watchlists", id, "items"],
     queryFn: () => body(api.GET("/api/v1/watchlists/{id}/items", { params: { path: { id } } })),
@@ -319,10 +336,23 @@ function Items({ id }: { id: string }) {
     },
     onError: (e) => toast.error((e as Error).message),
   });
+  const decline = useMutation({
+    mutationFn: (key: string) => body(api.POST("/api/v1/watchlists/{id}/decline", { params: { path: { id } }, body: { key } })),
+    onSuccess: () => {
+      toast.success(t("watchlists.toast.declined"));
+      setDeclining(null);
+      void client.invalidateQueries({ queryKey: ["watchlists"] });
+    },
+    onError: (e) => {
+      setDeclining(null);
+      toast.error((e as Error).message);
+    },
+  });
   if (items.error) return <Failure error={items.error} />;
   if (!items.data) return <Loading />;
   if (items.data.items.length === 0) return <p className="text-muted-foreground text-sm">{t("watchlists.items.empty")}</p>;
   return (
+    <>
     <Table>
       <TableHeader>
         <TableRow>
@@ -352,11 +382,25 @@ function Items({ id }: { id: string }) {
                   <RotateCcw className="size-4" /> {t("watchlists.items.retry")}
                 </Button>
               )}
+              {seerr && item.state === "gave_up" && (
+                <Button size="sm" variant="ghost" disabled={decline.isPending} onClick={() => setDeclining(item.key)}>
+                  <Ban className="size-4" /> {t("watchlists.items.decline")}
+                </Button>
+              )}
             </TableCell>
           </TableRow>
         ))}
       </TableBody>
     </Table>
+    <ConfirmDialog
+      open={declining !== null}
+      onOpenChange={(open) => !open && setDeclining(null)}
+      title={t("watchlists.decline_dialog.title")}
+      message={t("watchlists.decline_dialog.message")}
+      confirm={t("watchlists.decline_dialog.confirm")}
+      onConfirm={() => declining !== null && decline.mutate(declining)}
+    />
+    </>
   );
 }
 
@@ -459,6 +503,7 @@ function AddDialog({
   const [interval, setIntervalMinutes] = useState(30);
   const [limit, setLimit] = useState(20);
   const [backlog, setBacklog] = useState(false);
+  const [declineGivenUp, setDeclineGivenUp] = useState(false);
   const chosen = profile || profiles[0]?.token || "";
   const complete =
     name.trim() !== "" &&
@@ -626,6 +671,15 @@ function AddDialog({
               <span className="text-muted-foreground block text-xs">{kind === "seerr" ? t("watchlists.hint.backlog_requests") : t("watchlists.hint.backlog")}</span>
             </span>
           </label>
+          {kind === "seerr" && (
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox checked={declineGivenUp} onCheckedChange={(v) => setDeclineGivenUp(v === true)} className="mt-0.5" />
+              <span>
+                {t("watchlists.field.decline_given_up")}
+                <span className="text-muted-foreground block text-xs">{t("watchlists.hint.decline_given_up")}</span>
+              </span>
+            </label>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
@@ -640,6 +694,7 @@ function AddDialog({
                 name: name.trim(),
                 profile_token: chosen,
                 profile_token_4k: kind === "seerr" && profile4k !== NO_4K ? profile4k : "",
+                decline_given_up: kind === "seerr" && declineGivenUp,
                 action,
                 enabled: true,
                 poll_interval_minutes: interval,

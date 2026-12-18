@@ -52,6 +52,7 @@ const rules: Record<string, MessageKey> = {
   "setup.profile_chosen": "recommendations.rules.setup.profile_chosen",
   "setup.provider_configured": "recommendations.rules.setup.provider_configured",
   "setup.provider_reachable": "recommendations.rules.setup.provider_reachable",
+  "watchlists.decline_given_up.on": "recommendations.rules.watchlists.decline_given_up.on",
   "watchlists.preflight.off": "recommendations.rules.watchlists.preflight.off",
   "watchlists.profile_4k.same": "recommendations.rules.watchlists.profile_4k.same",
 };

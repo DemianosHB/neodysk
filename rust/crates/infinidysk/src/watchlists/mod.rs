@@ -8,6 +8,7 @@
 //! with growing pauses, then given up.
 
 mod api;
+mod decline;
 mod hook;
 mod http;
 pub mod item;
@@ -26,6 +27,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 pub use api::{router, *};
+pub use decline::{DeclineError, request_of};
 pub use hook::*;
 use item::{ListItem, SourceError};
 
@@ -43,6 +45,9 @@ const DAY_MS: i64 = 24 * 3600 * 1000;
 /// A title that failed for another reason is retried after an hour, up to this many times.
 const ERROR_TRIES: i32 = 5;
 const HOUR_MS: i64 = 3600 * 1000;
+/// How the detail of a title that was given up for lack of a release begins; a decline
+/// that happens on its own (#907) is limited to those.
+const NO_RELEASE: &str = "No release found";
 
 /// Where the services live; the tests point them at a local server.
 #[derive(Clone, Debug)]
@@ -306,11 +311,31 @@ impl Watchlists {
             .set_watchlist_synced(&source.id, at)
             .await
             .map_err(|e| db_error(&e))?;
-        let rows = self
+        let mut rows = self
             .db
             .watchlist_items(&source.id, i64::MAX)
             .await
             .map_err(|e| db_error(&e))?;
+        // A request declined here that shows up as approved again was approved anew in
+        // Overseerr: it is a fresh title.
+        let mut approved_again = false;
+        for row in rows
+            .iter()
+            .filter(|r| r.state == decline::DECLINED && on_list.contains(&r.item_key))
+        {
+            approved_again |= self
+                .db
+                .watchlist_retry(&source.id, &row.item_key)
+                .await
+                .map_err(|e| db_error(&e))?;
+        }
+        if approved_again {
+            rows = self
+                .db
+                .watchlist_items(&source.id, i64::MAX)
+                .await
+                .map_err(|e| db_error(&e))?;
+        }
         let by_key: HashMap<String, &ListItem> = items
             .iter()
             .filter_map(|item| item.key().map(|key| (key, item)))
@@ -341,6 +366,7 @@ impl Watchlists {
                 .await
                 .map_err(|e| db_error(&e))?;
         }
+        self.decline_given_up(source, &on_list).await;
         self.db
             .watchlist_prune(&source.id, at - KEEP_GONE)
             .await
@@ -464,10 +490,10 @@ fn outcome(handled: &Handled, attempts: i32) -> (&'static str, String, i32) {
         Handled::Queued => ("queued", String::new(), tries),
         Handled::NotFound if tries >= NOT_FOUND_TRIES => (
             "gave_up",
-            format!("No release found after {tries} tries"),
+            format!("{NO_RELEASE} after {tries} tries"),
             tries,
         ),
-        Handled::NotFound => ("not_found", "No release found yet".to_owned(), tries),
+        Handled::NotFound => ("not_found", format!("{NO_RELEASE} yet"), tries),
         Handled::Failed(why) if tries >= ERROR_TRIES => ("gave_up", why.clone(), tries),
         Handled::Failed(why) => ("error", why.clone(), tries),
     }
