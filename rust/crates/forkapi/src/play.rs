@@ -374,6 +374,10 @@ struct StreamItem {
 struct StreamBehaviorHints {
     filename: String,
     video_size: i64,
+    /// The `OpenSubtitles` hash of the streamed file, only when it was computed for the
+    /// measured size sent as `videoSize` (#942).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    video_hash: Option<String>,
     binge_group: String,
     not_web_ready: bool,
     /// The indexer that listed the release; `AIOStreams` reads it before falling back to the
@@ -874,10 +878,11 @@ fn create_streams(
     let par2 = nzb_details.as_ref().map(|d| d.par2);
     let base = base_url.trim_end_matches('/');
     let publish_date = c.posted.or(c.usenet_date).map(|t| t.to_string());
-    let video_size = stream_video_size(state, nzb_details.as_ref(), c.size);
+    let (video_size, video_hash) = stream_video_size(state, nzb_details.as_ref(), c.size);
     let hints = |binge_group: String, service: Option<&'static str>| StreamBehaviorHints {
         filename: search::sanitize_file_name(&c.title),
         video_size,
+        video_hash: video_hash.clone(),
         binge_group,
         not_web_ready: true,
         indexer: indexer.clone(),
@@ -4631,6 +4636,29 @@ fn small_part_of(size: u64, declared: u64) -> bool {
     size > 0 && declared > 0 && size.saturating_mul(5) < declared
 }
 
+/// The plain video file a release streams, as the geometry measurement and the
+/// `OpenSubtitles` hash see it (#942): `None` for a packed release, whose streamed file is
+/// an archive member, and for an NZB without a streamable video.
+pub struct PlainStreamFile {
+    pub meta: Arc<FileMeta>,
+    pub name: String,
+    /// The file's content hash, the key of the geometry cache.
+    pub key: String,
+}
+
+pub fn plain_stream_file(nzb_bytes: &[u8]) -> Option<PlainStreamFile> {
+    let doc = nzb::parse(nzb_bytes).ok()?;
+    if packed_release(&doc) {
+        return None;
+    }
+    let file = pick_stream_file(&doc)?;
+    Some(PlainStreamFile {
+        meta: Arc::new(nzb_file_meta(file)),
+        name: file.name().to_owned(),
+        key: file.content_hash(),
+    })
+}
+
 /// The streamed video file of a cached NZB: where it sits, what it is called, and whether
 /// the release carries PAR2 recovery blocks (#314, #315).
 struct NzbStreamDetails {
@@ -4656,10 +4684,16 @@ struct NzbFileSize {
 /// the release. In order: the length a provider quorum measured (when it is for this
 /// file's run of segments), else the picked file's NZB bytes (above the real size by the
 /// encoding overhead, but far closer than the release with its PAR2 files and samples),
-/// else the release size `release_size` itself. No provider is asked: only caches (#941).
-fn stream_video_size(state: &Play, details: Option<&NzbStreamDetails>, release_size: i64) -> i64 {
+/// else the release size `release_size` itself. With a measured size, the `OpenSubtitles` hash
+/// computed for it comes along when the cache has one (#942). No provider is asked: only
+/// caches (#941).
+fn stream_video_size(
+    state: &Play,
+    details: Option<&NzbStreamDetails>,
+    release_size: i64,
+) -> (i64, Option<String>) {
     let Some(file) = details.and_then(|d| d.file.as_ref()) else {
-        return release_size.max(0);
+        return (release_size.max(0), None);
     };
     let measured = state
         .vfs
@@ -4667,7 +4701,11 @@ fn stream_video_size(state: &Play, details: Option<&NzbStreamDetails>, release_s
         .get(&file.content_hash)
         .filter(|healed| healed.segments == file.segments && healed.file_size > 0)
         .map(|healed| healed.file_size);
-    i64::try_from(measured.unwrap_or(file.nzb_bytes)).unwrap_or(release_size.max(0))
+    // A hash goes out only with the measured size it was computed over, never with the
+    // NZB's claim: the hash of a size the file does not have matches nothing (#942).
+    let hash = measured.and_then(|size| state.vfs.subtitle_hashes().get(&file.content_hash, size));
+    let size = i64::try_from(measured.unwrap_or(file.nzb_bytes)).unwrap_or(release_size.max(0));
+    (size, hash)
 }
 
 /// The details above from a cached NZB; `None` when the NZB does not parse or has no

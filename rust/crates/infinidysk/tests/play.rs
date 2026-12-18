@@ -3468,6 +3468,131 @@ async fn stream_entries_send_the_streamed_files_size_as_video_size() {
     assert_eq!(sizes(&fetch().await), vec![960, 3000]);
 }
 
+/// `behaviorHints.videoHash` is sent only with a hash computed for the measured size that
+/// goes out as `videoSize`; a release that was not warmed carries none (#942).
+#[tokio::test]
+async fn stream_entries_carry_a_video_hash_only_for_the_measured_size_it_was_computed_over() {
+    let (addr, _t) = http_server(200, RSS).await;
+    let (app, play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{addr}/api"),
+        PROFILES,
+        &[],
+        Arc::new(Client::new([])),
+    )
+    .await;
+    let xml = nzb_xml_par2_and_video();
+    let key = nzb::parse(xml.as_bytes()).unwrap().files[1].content_hash();
+    cache.set_verified(
+        "http://nzb.example/dune.nzb",
+        Some(xml.into_bytes()),
+        infinidysk::preflight::Verdict::Available,
+        None,
+        Duration::from_secs(300),
+    );
+    let first = || async {
+        let r = send(
+            &app,
+            "GET",
+            "/adapters/addon/tok/stream/movie/tt123.json",
+            &[],
+        )
+        .await;
+        assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+        r.json()["streams"][0]["behaviorHints"].clone()
+    };
+    let geometry = |size| HealedGeometry {
+        part_len: 480,
+        file_size: size,
+        segments: 2,
+    };
+
+    // Nothing measured: no hash, and the NZB's bytes as the size.
+    assert!(first().await.get("videoHash").is_none());
+    // A hash for a size nobody measured is not sent.
+    play.vfs
+        .subtitle_hashes()
+        .store(&key, 960, "00000000000003c0".into());
+    assert!(first().await.get("videoHash").is_none());
+    // Measured: the size and the hash computed for it go out together.
+    play.vfs.geometry().store(&key, geometry(960));
+    let hints = first().await;
+    assert_eq!(hints["videoSize"], 960);
+    assert_eq!(hints["videoHash"], "00000000000003c0");
+    // A re-measurement to another size drops the stale hash with the old size.
+    play.vfs.geometry().store(&key, geometry(970));
+    let hints = first().await;
+    assert_eq!(hints["videoSize"], 970);
+    assert!(hints.get("videoHash").is_none());
+}
+
+/// Warming a release hashes its first and last 64 KB from the measured geometry through an
+/// unstored read: the hash is the `OpenSubtitles` hash of the posted bytes, nothing shows up
+/// as a playback, and a file the geometry does not cover gets none (#942).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn warming_a_release_computes_its_subtitle_hash_without_a_session() {
+    const ARTICLE: usize = 16_384;
+    const ARTICLES: usize = 9;
+    let data = Corpus::generate(95, ARTICLES, ARTICLE).data;
+    let articles = post("rel95", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let (_app, play, _db) = build_app_with_client(
+        "http://127.0.0.1:9/api",
+        PROFILES,
+        &[],
+        loopback_client(&server),
+    )
+    .await;
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let plain = infinidysk_forkapi::play::plain_stream_file(xml.as_bytes()).expect("plain file");
+    // Unmeasured geometry: nothing is read, nothing is hashed.
+    assert!(
+        play.vfs
+            .warm_subtitle_hash(&plain.meta, &plain.name, &plain.key)
+            .await
+            .is_none()
+    );
+    assert_eq!(server.body_commands(), 0);
+
+    play.vfs.geometry().store(
+        &plain.key,
+        HealedGeometry {
+            part_len: ARTICLE as u64,
+            file_size: data.len() as u64,
+            segments: ARTICLES,
+        },
+    );
+    let hash = play
+        .vfs
+        .warm_subtitle_hash(&plain.meta, &plain.name, &plain.key)
+        .await
+        .expect("a hash");
+    let words = |bytes: &[u8]| {
+        bytes.chunks_exact(8).fold(0u64, |sum, w| {
+            sum.wrapping_add(u64::from_le_bytes(w.try_into().unwrap()))
+        })
+    };
+    let expected = (data.len() as u64)
+        .wrapping_add(words(&data[..65_536]))
+        .wrapping_add(words(&data[data.len() - 65_536..]));
+    assert_eq!(hash, format!("{expected:016x}"));
+    assert_eq!(
+        play.vfs
+            .subtitle_hashes()
+            .get(&plain.key, data.len() as u64)
+            .as_deref(),
+        Some(hash.as_str())
+    );
+    assert!(
+        play.vfs.sessions().list().is_empty() && play.vfs.sessions().adhoc().is_empty(),
+        "the hash read is no playback"
+    );
+    assert!(
+        server.body_commands() <= ARTICLES,
+        "only the first and last segments were read, got {}",
+        server.body_commands()
+    );
+}
+
 #[tokio::test]
 async fn stream_entries_carry_no_native_variant_by_default() {
     let (addr, _t) = http_server(200, RSS).await;

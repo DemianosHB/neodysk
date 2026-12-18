@@ -20,7 +20,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::{Form, FromRequest as _, Query, Request, State};
@@ -949,6 +949,9 @@ pub struct Watchtower {
     /// Posted geometry provider quorums measured, keyed by file content hash; shared
     /// with the vfs so direct play's adhoc opens start pre-healed (#358, #360).
     pub geometry: Arc<GeometryCache>,
+    /// The vfs that reads the warmed releases' first and last segment for their
+    /// `OpenSubtitles` hash (#942); unset in tests that do not read segments.
+    vfs: OnceLock<Arc<infinidysk_vfs::Vfs>>,
     pub warden: Arc<Warden>,
     pub enumerator: ListSourceEnumerator,
     pub episodes: EpisodeEnumerator,
@@ -982,6 +985,7 @@ pub async fn build(
         db,
         search,
         geometry,
+        vfs: OnceLock::new(),
         warden,
         enumerator: ListSourceEnumerator::new(max_bytes),
         episodes: EpisodeEnumerator::new(),
@@ -993,6 +997,25 @@ pub async fn build(
 
 fn now() -> i64 {
     Timestamp::now().as_second()
+}
+
+/// Computes the `OpenSubtitles` hash of the file a warmed release streams, once its geometry
+/// is measured: two segment reads through an unstored reader, so no playback session shows
+/// (#942). A packed release has no plain file and gets none.
+async fn warm_subtitle_hash(vfs: &infinidysk_vfs::Vfs, nzb_bytes: &[u8]) {
+    let Some(file) = crate::play::plain_stream_file(nzb_bytes) else {
+        return;
+    };
+    if vfs
+        .warm_subtitle_hash(&file.meta, &file.name, &file.key)
+        .await
+        .is_some()
+    {
+        debug!(
+            key = file.key,
+            "watchtower: computed the subtitle hash of a warmed release"
+        );
+    }
 }
 
 impl Watchtower {
@@ -2536,12 +2559,17 @@ impl Watchtower {
         let Some(key) = self.ctx.geometry_key(nzb_bytes) else {
             return;
         };
+        let vfs = self.vfs.get().cloned();
+        let bytes = nzb_bytes.to_vec();
         if self.geometry.get(&key).is_some() {
+            // Measured before: only the hash can still be missing.
+            if let Some(vfs) = vfs {
+                tokio::spawn(async move { warm_subtitle_hash(&vfs, &bytes).await });
+            }
             return;
         }
         let ctx = Arc::clone(&self.ctx);
         let geometry = Arc::clone(&self.geometry);
-        let bytes = nzb_bytes.to_vec();
         let ct = ct.clone();
         tokio::spawn(async move {
             if let Some((key, healed)) = ctx.preflight_measure_geometry(&bytes, timeout, &ct).await
@@ -2554,8 +2582,17 @@ impl Watchtower {
                     segments = healed.segments,
                     "watchtower: pre-healed posted geometry"
                 );
+                if let Some(vfs) = vfs {
+                    warm_subtitle_hash(&vfs, &bytes).await;
+                }
             }
         });
+    }
+
+    /// Hands the watchtower the vfs it reads warmed releases through, for their
+    /// `OpenSubtitles` hash (#942).
+    pub fn set_vfs(&self, vfs: Arc<infinidysk_vfs::Vfs>) {
+        let _ = self.vfs.set(vfs);
     }
 
     /// v1 `WatchtowerStore.TryWarmCacheAsync`: warm the preflight cache from a ready
