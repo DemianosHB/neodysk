@@ -5144,3 +5144,147 @@ async fn inner_nzb_wrapper_ignores_disguised_par2() {
         vec![("Video.Clip.mkv".to_owned(), 4000)]
     );
 }
+
+/// What an import reads of a packed release, per scenario (#957). The play inspection runs
+/// this same import, so its reads are these. The clean case is pinned; the others are
+/// printed (`--nocapture`) as the measurement the issue asks for.
+mod reads {
+    use super::*;
+
+    const ARTICLE: usize = 16 << 10;
+    const VOLUMES: usize = 12;
+
+    /// How the volumes are posted.
+    #[derive(Clone, Copy, Debug)]
+    enum Post {
+        Clean,
+        /// Every article's yEnc header claims another file size (`size=`).
+        WrongSize,
+        /// The last article of each volume is listed twice in the NZB.
+        LastTwice,
+    }
+
+    /// Imports `volumes` posted as `post` and returns the articles asked for per volume
+    /// and the share of the posted bytes that was fetched.
+    async fn read(
+        names: &[String],
+        volumes: &[Vec<u8>],
+        post_as: Post,
+    ) -> (Vec<usize>, usize, bool) {
+        let mut posted: Vec<_> = volumes
+            .iter()
+            .zip(names)
+            .enumerate()
+            .map(|(v, (data, name))| {
+                (
+                    name.clone(),
+                    post(&format!("v{v}"), name, data, ARTICLE),
+                    data.len(),
+                )
+            })
+            .collect();
+        for (name, articles, _) in &mut posted {
+            match post_as {
+                Post::Clean => {}
+                Post::WrongSize => {
+                    for (i, a) in articles.iter_mut().enumerate() {
+                        let line = a.wire.iter().position(|&b| b == b'\n').unwrap();
+                        let claim = format!(
+                            "=ybegin part={} total={} line=128 size={} name={name}\r\n",
+                            i + 1,
+                            40 + i,
+                            5000 + 7 * i
+                        );
+                        a.wire.splice(..=line, claim.into_bytes());
+                    }
+                }
+                Post::LastTwice => {
+                    let last = articles.last().unwrap().clone();
+                    articles.push(last);
+                }
+            }
+        }
+        let xml = nzb(&posted
+            .iter()
+            .map(|(n, a, len)| {
+                let len = if matches!(post_as, Post::LastTwice) {
+                    *len + ARTICLE
+                } else {
+                    *len
+                };
+                (n.as_str(), a.as_slice(), len, ARTICLE)
+            })
+            .collect::<Vec<_>>());
+        let all: Vec<Article> = posted.iter().flat_map(|(_, a, _)| a.clone()).collect();
+        let sizes: std::collections::HashMap<String, usize> = all
+            .iter()
+            .map(|a| (a.message_id.clone(), a.wire.len()))
+            .collect();
+        let posted_bytes: usize = posted
+            .iter()
+            .map(|(_, a, _)| {
+                a[..a.len() - usize::from(matches!(post_as, Post::LastTwice))]
+                    .iter()
+                    .map(|a| a.wire.len())
+                    .sum::<usize>()
+            })
+            .sum();
+        let (server, queue) = setup(all).await;
+        let db = queue.db().clone();
+        let history = run(&queue, &db, &xml).await;
+        let counts = server.body_counts();
+        let per_volume = (0..volumes.len())
+            .map(|v| {
+                let prefix = format!("v{v}-");
+                counts
+                    .iter()
+                    .filter(|(id, _)| id.starts_with(&prefix))
+                    .map(|(_, n)| n)
+                    .sum()
+            })
+            .collect();
+        let fetched: usize = counts.iter().map(|(id, n)| sizes[id] * n).sum();
+        (
+            per_volume,
+            fetched * 100 / posted_bytes,
+            history.status == JobStatus::Completed,
+        )
+    }
+
+    fn report(label: &str, per_volume: &[usize], percent: usize, ok: bool) {
+        let total: usize = per_volume.iter().sum();
+        println!(
+            "{label:<28} ok={ok:<5} articles/volume={} (min {} max {}) total={total} fetched={}% of posted",
+            total / per_volume.len(),
+            per_volume.iter().min().unwrap(),
+            per_volume.iter().max().unwrap(),
+            percent,
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_an_import_reads_of_a_packed_release() {
+        // 8 articles per volume, so a read of every article is easy to tell from two.
+        let video = mkv(VOLUMES * 8 * ARTICLE, 5);
+        let rar = rar5_set("Clip.mkv", &video, VOLUMES);
+        let rar_names: Vec<String> = (0..rar.len())
+            .map(|i| format!("k3j9x0q2.part{:02}.rar", i + 1))
+            .collect();
+        for post_as in [Post::Clean, Post::WrongSize, Post::LastTwice] {
+            let (per_volume, share, ok) = read(&rar_names, &rar, post_as).await;
+            report(&format!("rar5 {post_as:?}"), &per_volume, share, ok);
+            if matches!(post_as, Post::Clean) {
+                assert!(ok);
+                assert!(per_volume.iter().all(|&n| n == 2), "{per_volume:?}");
+            }
+        }
+        let archive = sevenzip(&[("Clip.mkv", &video)]);
+        let chunk = archive.len().div_ceil(VOLUMES);
+        let parts: Vec<Vec<u8>> = archive.chunks(chunk).map(<[u8]>::to_vec).collect();
+        let names: Vec<String> = (0..parts.len())
+            .map(|i| format!("x.7z.{:03}", i + 1))
+            .collect();
+        let (per_volume, share, ok) = read(&names, &parts, Post::Clean).await;
+        report("7z Clean", &per_volume, share, ok);
+    }
+}
