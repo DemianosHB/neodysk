@@ -1268,6 +1268,7 @@ async fn list_history(state: &Sab, view: &SabView, p: &Params) -> Result<Value, 
             search: search.as_deref(),
             status,
             failed_since: None,
+            completed_after: None,
             offset: start,
             limit: Some(limit),
         })

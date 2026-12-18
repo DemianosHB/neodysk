@@ -699,6 +699,16 @@ async fn exercise(db: &Db) {
         history_ids(db, at_cutoff_ids).await,
         (vec![stored_failure], 1)
     );
+    let seen = HistoryQuery {
+        completed_after: Some(history.created_at),
+        ..at_cutoff
+    };
+    assert_eq!(history_ids(db, seen).await, (vec![stored_failure], 1));
+    let unseen = HistoryQuery {
+        completed_after: Some(history.created_at - 1),
+        ..recent
+    };
+    assert_eq!(history_ids(db, unseen).await, (both.clone(), 2));
     assert_eq!(
         db.delete_history(&[stored_failure]).await.expect("delete"),
         1
