@@ -16,7 +16,7 @@
 - Colors: background `#070e1c`, gradient `#0194f7` → `#23a336`, accent `#139c8f`. Dark-first; a light theme exists for Starlight's toggle.
 - Never write media, show or release titles anywhere (copy, alt text, illustrations).
 - The responsible-use note is visible on the landing page and links the legal section of the README.
-- Docs text comes only from `rust/docs`; generated content under `site/src/content/docs/docs/` is gitignored.
+- Docs text comes only from `rust/docs`; generated content under `site/src/content/docs/docs/` is gitignored. The same script writes `site/public/llms.txt`, `llms-full.txt` and one Markdown copy per page under `site/public/docs/`, also gitignored.
 - Workflows: actions pinned to commit SHAs, `persist-credentials: false`, minimal `permissions`.
 - Commits: Conventional Commits, `chore(site): …` for site and workflow work.
 

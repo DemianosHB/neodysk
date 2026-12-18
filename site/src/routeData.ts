@@ -1,5 +1,6 @@
 import { defineRouteMiddleware } from "@astrojs/starlight/route-data";
 import { docsSeo } from "../scripts/seo.mjs";
+import { markdownPath } from "../scripts/llms.mjs";
 import { pageSlug } from "../scripts/wiki.mjs";
 
 const SITE = "https://neodysk.stream";
@@ -42,5 +43,45 @@ export const onRequest = defineRouteMiddleware((context) => {
     );
   }
   head.push({ tag: "meta", attrs: { property: "og:locale", content: OG_LOCALE[locale] ?? "en_US" } });
+
+  // The English docs pages point to their Markdown copy and describe themselves as an
+  // article inside the docs, for search engines and language models.
+  if (!isCopy) {
+    const link = slug ? `/docs/${slug}/` : "/docs/";
+    const url = `${SITE}${link}`;
+    const pageTitle = route.entry.data.title;
+    head.push({
+      tag: "link",
+      attrs: { rel: "alternate", type: "text/markdown", href: `${SITE}${markdownPath(link)}` },
+    });
+    const jsonLd = [
+      {
+        "@context": "https://schema.org",
+        "@type": "TechArticle",
+        headline: pageTitle,
+        description: route.entry.data.description,
+        url,
+        inLanguage: "en",
+        isPartOf: { "@type": "WebSite", name: "neodysk", url: SITE },
+        about: { "@type": "SoftwareApplication", name: "neodysk" },
+      },
+      {
+        "@context": "https://schema.org",
+        "@type": "BreadcrumbList",
+        itemListElement: [
+          { "@type": "ListItem", position: 1, name: "neodysk", item: `${SITE}/` },
+          { "@type": "ListItem", position: 2, name: "Docs", item: `${SITE}/docs/` },
+          ...(slug ? [{ "@type": "ListItem", position: 3, name: pageTitle, item: url }] : []),
+        ],
+      },
+    ];
+    for (const entry of jsonLd) {
+      head.push({
+        tag: "script",
+        attrs: { type: "application/ld+json" },
+        content: JSON.stringify(entry).replace(/</g, "\\u003c"),
+      });
+    }
+  }
   route.head = head;
 });
