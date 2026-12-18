@@ -36,6 +36,16 @@ pub enum Reader {
 }
 
 impl Reader {
+    /// The length this reader serves now, when it knows one that can differ from the file's
+    /// claimed size: a plain NZB file whose posted geometry was measured (#946). `None` for
+    /// readers whose length is their metadata's.
+    pub(crate) fn effective_len(&self) -> Option<u64> {
+        match self {
+            Self::Segments(reader) => Some(reader.effective_len()),
+            _ => None,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)] // Source identity accompanies the existing reader options.
     pub(crate) fn new(
         meta: &FileMeta,

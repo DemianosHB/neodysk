@@ -14,9 +14,11 @@ mod hide;
 mod live;
 mod pack;
 pub mod rar;
+pub use subhash::{HASH_WINDOW, SubtitleHashes, opensubtitles_hash};
 mod reader;
 mod scope;
 mod session;
+mod subhash;
 mod subs;
 
 use std::collections::{HashMap, HashSet};
@@ -366,6 +368,8 @@ pub struct Vfs {
     /// Posted geometry provider quorums measured, keyed by a file's content hash, so an
     /// ephemeral adhoc reader starts healed (#358, #360).
     geometry: Arc<GeometryCache>,
+    /// `OpenSubtitles` hashes of files whose geometry is measured, by content hash (#942).
+    subtitle_hashes: Arc<SubtitleHashes>,
     /// Mid-stream release failover (#61): per open item, the inbox a swap target arrives on.
     failovers: Mutex<HashMap<ItemId, live::FailoverSlot>>,
     /// Releases a direct-play failover swaps open adhoc streams to, held in memory (#660).
@@ -599,6 +603,7 @@ impl Vfs {
             subs_cache: subs::Subtitles::disabled(),
             gaps: Arc::default(),
             geometry: Arc::new(GeometryCache::new(DEFAULT_GEOMETRY_TTL)),
+            subtitle_hashes: Arc::default(),
             failovers: Mutex::new(HashMap::new()),
             swap_targets: Arc::default(),
             mount_dir: mount_dir.trim_end_matches('/').to_owned(),
@@ -980,6 +985,56 @@ impl Vfs {
             ),
             _ => format!("{}/completed-symlinks/{}", self.mount_dir, below.join("/")),
         })
+    }
+
+    /// The `OpenSubtitles` hashes computed so far, keyed by file content hash (#942).
+    pub fn subtitle_hashes(&self) -> &Arc<SubtitleHashes> {
+        &self.subtitle_hashes
+    }
+
+    /// Computes and stores the `OpenSubtitles` hash of a plain NZB file whose posted geometry
+    /// is measured (#942): the first and the last [`HASH_WINDOW`] bytes are read through an
+    /// unstored reader, so nothing shows up as a playback. Returns the hash; `None` when
+    /// the geometry of `geometry_key` is not measured for this run of segments, the file is
+    /// under 128 KiB, a read failed or a segment had to be filled. Costs two segment reads:
+    /// call it for releases that are warmed, never while a stream list is built.
+    pub async fn warm_subtitle_hash(
+        &self,
+        meta: &Arc<FileMeta>,
+        name: &str,
+        geometry_key: &str,
+    ) -> Option<String> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let FileMeta::Nzb(file) = &**meta else {
+            return None;
+        };
+        let healed = self.geometry.get(geometry_key)?;
+        if healed.segments != file.segments.items.len() || healed.file_size < subhash::MIN_FILE {
+            return None;
+        }
+        if let Some(hash) = self.subtitle_hashes.get(geometry_key, healed.file_size) {
+            return Some(hash);
+        }
+        let filled = Arc::new(AtomicBool::new(false));
+        let observer: Report = {
+            let filled = Arc::clone(&filled);
+            Arc::new(move |_, _| filled.store(true, Ordering::Relaxed))
+        };
+        let mut reader = self
+            .open_unstored(meta, name, Some(geometry_key), Some(observer))
+            .ok()?;
+        let (mut head, mut tail) = (vec![0u8; HASH_WINDOW], vec![0u8; HASH_WINDOW]);
+        reader.read_exact(&mut head).await.ok()?;
+        let tail_at = healed.file_size.checked_sub(HASH_WINDOW as u64)?;
+        reader.seek(std::io::SeekFrom::Start(tail_at)).await.ok()?;
+        reader.read_exact(&mut tail).await.ok()?;
+        if filled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let hash = opensubtitles_hash(healed.file_size, &head, &tail)?;
+        self.subtitle_hashes
+            .store(geometry_key, healed.file_size, hash.clone());
+        Some(hash)
     }
 
     /// The cache of posted geometry provider quorums measured, keyed by file content hash.
@@ -1835,6 +1890,47 @@ impl Vfs {
             None,
         )?
         .into_strict())
+    }
+
+    /// A reader for analysing a file that is not stored, such as the seek index a failover
+    /// swap builds for a release nobody plays yet (#947). It reads the way
+    /// [`open_adhoc`](Self::open_adhoc) does, with the same posted-geometry cache and key and
+    /// the same gap handling, so the bytes at an offset are the bytes the playback serves at
+    /// it; but it starts no session, arms no watch, has no failover inbox and takes the
+    /// bulk lane, so nothing it reads shows up as a playback. `observer` hears every
+    /// zero-filled segment, so the caller can refuse a result built on filler.
+    pub fn open_unstored(
+        &self,
+        meta: &Arc<FileMeta>,
+        name: &str,
+        geometry_key: Option<&str>,
+        observer: Option<Report>,
+    ) -> Result<Reader, Error> {
+        live::Opened {
+            db: self.db.clone(),
+            item: adhoc_item(ItemId::new(), meta, name),
+            client: Arc::clone(&self.client),
+            budget: self.budget(),
+            cache: self.cache.clone(),
+            read_ahead: 0,
+            read_ahead_repair: None,
+            read_ahead_hedges: infinidysk_stream::DEFAULT_READ_AHEAD_HEDGES,
+            max_connections: 0,
+            trace: None,
+            report: None,
+            gaps: Some((
+                Arc::clone(&self.gaps),
+                self.gap_tolerance.load(Ordering::Relaxed),
+            )),
+            geometry: geometry_key.map(|key| (Arc::clone(&self.geometry), key.to_owned())),
+            watch: None,
+            fences: self.fences.clone(),
+            failover: None,
+            swaps: None,
+            bulk: true,
+            observer,
+        }
+        .reader(meta, None, None)
     }
 
     /// Opens a file that is not in the tree — e.g. a play candidate streamed straight from

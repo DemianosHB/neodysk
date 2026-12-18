@@ -783,6 +783,14 @@ impl SegmentReader {
         self
     }
 
+    /// The file's length as this reader serves it now: the posted length once a quorum
+    /// measured the run (from the geometry cache at open or adopted while reading), else
+    /// the layout's. A late measurement changes it.
+    #[must_use]
+    pub fn effective_len(&self) -> u64 {
+        self.file_len()
+    }
+
     /// Limits read-ahead to bytes before `end`, where the caller's range stops. Reads
     /// past it still work, one segment at a time.
     pub fn set_end(&mut self, end: u64) {

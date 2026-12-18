@@ -13,6 +13,7 @@ How a play click becomes a stream: `play.stream_mode=direct` (the default) serve
   episode does not become the stream, and when an NZB holds both a small video and the packed
   release, the archive's member plays when it is the bigger one.
 - A head of filler is not a stream: when the release's first segment is zero-filled at every provider, the play URL answers a retryable `503` with `Retry-After` instead of handing the player a poisoned container header, and the batch fires the next verified candidate — including the ones the hedge had not reached yet.
+- **Hedged batches start the backups whenever the primary cannot play the click.** A batch starts only the best-ranked release and holds the others back for `play.hedge_delay_seconds`. If that release ends before the delay with nothing to play (its NZB could not be fetched, every article is missing, or it verified but its stream or queue commit failed), the held-back releases start at once instead of waiting for a timer that no longer matters. A release that verifies and streams starts no backup at all. A release counts as an attempt only after it has really been started.
 - The head read has a deadline of its own: if no provider delivers the first byte by the end of the click's `play.total_budget_seconds` (and at least 5 s after the read started), the play URL answers the same retryable `503` as for an unreadable head, so the batch moves on to the next candidate instead of leaving the player waiting.
 - A streamed release's **sidecar subtitles** are listed by the addon's `subtitles` resource: read from the
   NZB the click verified and served through the play route itself (`…/play/{nzbToken}/<name>.srt`), so a
@@ -35,10 +36,14 @@ Now the first served response pins the token to what it streams: the release, it
 
 - It goes straight to range parsing and the open. It resolves no candidate, reads no mark, runs no batch and parses no NZB, so a seek costs no database query and no indexer request.
 - It is not a new click. The watchdog trail keeps the one click the playback started with; a seek adds no row. `infinidysk_play_direct_total` still counts every request.
+- **Clicks that happen together.** Clicks at the same time on the same release of the same profile (a double click, a player that opens two connections) share one resolution: one batch, one stream or queue job, each click still counted on its own. Clicks on different releases of one search list, or on one title from two profiles, never share one: each starts the release it was on. A click waits for another only when both are for the same release.
+- **Which candidates a swap uses.** A direct stream swaps along the list of the play token it was opened on: that token's entry, checked against the token's profile and content group. The candidate that token was clicked on starts the order, so two tokens of one search list can fail over in a different order, and another profile that searched the same title never lends its candidates or its pins. After a swap the stream keeps the token and the profile it started with. A library stream that an earlier click committed has no token any more; it finds the list that holds its release, the newest one first, the same way every time. A token that has left the cache (`play.resolution_cache_ttl_hours`) fails over to nothing: the stream keeps the release it has.
 - A mid-stream failover swap moves the pin to the release the stream swapped to, so the next seek serves what the player is reading now, under that release's `ETag`.
-- A pinned release that proves unservable (the first read fails) drops its pin, and the token resolves the click again.
+- A pinned release that proves unservable (the first read fails) drops its pin, and the token resolves the click again. A short read in the middle of the file that fails (a bounded range of at most 8 MB that does not start at byte 0, such as the file's tail a player reads for a subtitle hash) says nothing about the release: it answers its own `503`, logs at `debug` that the pin was kept, and the next request streams the same release. Filler at the start, a failed open and an open-ended or long range still drop the pin. The stall failover is unaffected: it watches the session, not one request.
 
 ## A swap to another encode keeps the position
+
+**One length for the response, the swap and the resume.** Every part of a swap uses the same length of a release: the measured one once a provider quorum measured the file's posted geometry (see "Measured before the first byte"), else the NZB's claim. The response headers, the check whether the new release has the length of the old one, the open reader's decision whether it may continue the running response, and the choice whether the position needs a seek-index mapping all read it, so two releases whose NZBs claim one size but whose files differ in length are not taken for the same file, and two with different claims but one real length are. The release a swap moves to is measured first (within the same bounded wait as a first click). A measurement that lands after a response began is read at the swap too: a release that is shorter than the length the response already promised ends that response instead of running past its `Content-Length`.
 
 When a stall swaps a stream to another encode (another size, other container), byte offsets of the old file mean nothing in the new one. The swap ends the open response, and the player reconnects on the same play token. Before the swap, infinidysk reads the seek index of both files (the `Cues` of a Matroska file, the sample tables of an MP4) and maps the byte the reader stood at to a playback time and from there to the keyframe of the new file at or before it. A reconnect then continues at that scene:
 
@@ -46,6 +51,7 @@ When a stall swaps a stream to another encode (another size, other container), b
 - A reconnect with an open-ended `Range` and no `If-Range` is taken for the continuation once, if it starts at most 256 MB before the byte the reader stood at (what the player buffered and had not played) and within two minutes of the swap. Any other request, and every request after that one, is a seek into the new file.
 - A request without `Range` gets the whole new release from its start, as before.
 - The new release has to be a Matroska or WebM file: a cluster is self-contained, so the player can continue at a cluster boundary with the tracks it already knows. An MP4 cannot be continued mid-file (its `moov` is missing), so a swap onto an MP4 keeps the old behavior: the reconnect serves the new release from the start. The old release may be Matroska or MP4.
+- The two indexes are read the way the playback reads the files: with the same measured geometry from the geometry cache, so an offset in an index is an offset of the bytes the player is served, whatever the NZB claims about its segment sizes. The read starts no session, arms no stall watch and changes no pin, so it never shows up as a playback. An index is never built on zero-filled segments: a missing article ends the attempt and the swap goes on without a mapping.
 - Without a usable index in either file, or when reading them takes more than 10 seconds, the swap goes on without a mapping. It never waits longer for this, and never serves a guessed position.
 - The mapping lives in memory with the play token's pin and applies to direct play. A stream from the library has no play token, so its player reconnects on the file path, as before.
 - A player that does not reconnect on its own, or ignores the new `Content-Range`, restarts from the head: the server cannot make a client seek.
@@ -106,7 +112,14 @@ Two things avoid that:
   `Content-Length`, `Content-Range` and range checks use the measured length (also for a HEAD
   and for later requests on the same play link), so a player's probe of the last bytes gets
   them instead of an empty read past the real end (#916). When the measurement is not done in
-  time, the response still uses the NZB's length. If a range then starts at or past the real
+  time, the response still uses the NZB's length.
+  **A `HEAD` never starts a measurement.** It answers with the measured length when an
+  earlier request left one in the cache, and with the NZB's length otherwise, without any
+  provider traffic (a cold `HEAD`, also with `Range` or `If-Range`, costs no segment fetch). Many players
+  send a `HEAD` before the `GET`, and a probe should stay cheap. The next request that reads
+  the release measures it, and a `Range` that then starts at or past the real end gets the `416`
+  with the real length described below, so a client that planned its ranges from the longer
+  length of a cold `HEAD` recovers. If a range then starts at or past the real
   end, which the reader has learned by then, direct play answers `416 Range Not Satisfiable`
   with the real length in `Content-Range` (`bytes */<length>`) instead of the retryable `503`,
   so the click is not moved to another release that is not at fault.

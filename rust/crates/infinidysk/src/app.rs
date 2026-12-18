@@ -930,6 +930,7 @@ pub async fn serve(
         benchmark.clone(),
     )
     .await;
+    watchtower.set_vfs(Arc::clone(&vfs));
     let watchtower_task = tokio::spawn({
         let watchtower = Arc::clone(&watchtower);
         let cancel = cancel.clone();

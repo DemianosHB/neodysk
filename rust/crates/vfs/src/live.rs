@@ -465,6 +465,16 @@ impl LiveReader {
         }
     }
 
+    /// The length of the release this reader serves now. A healed reader knows the
+    /// measured one, also when the measurement landed after the response began; every
+    /// other reader's length is its metadata's (#946).
+    fn current_len(&self) -> u64 {
+        self.inner
+            .as_ref()
+            .and_then(Reader::effective_len)
+            .unwrap_or(self.size)
+    }
+
     /// Listens for a mid-stream release failover swap (#61).
     pub(crate) fn with_failover(mut self, failover: Option<FailoverInbox>) -> Self {
         self.shared_pos = failover.as_ref().map(|f| Arc::clone(&f.position));
@@ -572,7 +582,13 @@ impl LiveReader {
                     // and the client's next request gets a coherent entity with the new
                     // ETag (#526). A release of the same length keeps the stream going
                     // from the cursor (#61).
-                    if swap.size != self.size {
+                    // Both lengths are the effective ones: a healed reader's measured
+                    // length, not the NZB's claim, so two releases of the same claimed
+                    // size but another real length do not splice (#946). The response
+                    // also promised its `end`: a release shorter than that cannot keep it.
+                    let next_len = swap.reader.effective_len().unwrap_or(swap.size);
+                    if next_len != self.current_len() || self.end.is_some_and(|end| end > next_len)
+                    {
                         self.swapped_length = true;
                         self.inner = None;
                         self.loading = None;
@@ -583,7 +599,7 @@ impl LiveReader {
                     self.inner = Some(swap.reader);
                     self.version = swap.version;
                     self.changed = Box::pin(self.version.clone().changed());
-                    self.size = swap.size;
+                    self.size = next_len;
                     self.positioned = false;
                     if let Some(end) = self.end {
                         self.reader()?.set_end(end);
@@ -654,7 +670,7 @@ impl AsyncSeek for LiveReader {
         let pos = match position {
             SeekFrom::Start(pos) => Some(pos),
             SeekFrom::Current(by) => this.pos.checked_add_signed(by),
-            SeekFrom::End(by) => this.size.checked_add_signed(by),
+            SeekFrom::End(by) => this.current_len().checked_add_signed(by),
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid file seek"))?;
         this.pos = pos;

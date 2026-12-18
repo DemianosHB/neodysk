@@ -237,7 +237,7 @@ pub struct Play {
     /// Play-owned queue items and when a click last touched them (orphan cleanup).
     last_seen: Mutex<HashMap<JobId, Timestamp>>,
     /// In-flight leader leases per content group (v1 `PlayResolutionCoalescer`, simplified).
-    coalescer: Arc<Coalescer<Published>>,
+    coalescer: Arc<Coalescer<Publication>>,
     /// The NZBs clicks fetched and verified, kept for the followers, the sidecar
     /// subtitles and the seeks of the same playback (#657).
     nzbs: NzbStore,
@@ -374,6 +374,10 @@ struct StreamItem {
 struct StreamBehaviorHints {
     filename: String,
     video_size: i64,
+    /// The `OpenSubtitles` hash of the streamed file, only when it was computed for the
+    /// measured size sent as `videoSize` (#942).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    video_hash: Option<String>,
     binge_group: String,
     not_web_ready: bool,
     /// The indexer that listed the release; `AIOStreams` reads it before falling back to the
@@ -874,9 +878,12 @@ fn create_streams(
     let par2 = nzb_details.as_ref().map(|d| d.par2);
     let base = base_url.trim_end_matches('/');
     let publish_date = c.posted.or(c.usenet_date).map(|t| t.to_string());
+    let (video_size, video_hash) =
+        stream_video_size(state, nzb_details.as_ref(), &c.nzb_url, c.size);
     let hints = |binge_group: String, service: Option<&'static str>| StreamBehaviorHints {
         filename: search::sanitize_file_name(&c.title),
-        video_size: c.size.max(0),
+        video_size,
+        video_hash: video_hash.clone(),
         binge_group,
         not_web_ready: true,
         indexer: indexer.clone(),
@@ -1474,6 +1481,29 @@ enum Published {
     Stream { url: String, has_sidecar_subs: bool },
 }
 
+/// What a leader publishes: its outcome and the release the click that led was for. A
+/// follower takes the outcome only for the same release (#945).
+#[derive(Clone, Debug)]
+struct Publication {
+    /// The canonical NZB URL of the clicked candidate ([`Entry::primary`]).
+    release: String,
+    published: Published,
+}
+
+/// The coalescer key of a click: the profile, the play content group and the release that
+/// was clicked. Two clicks on the same release share one resolution; two releases of one
+/// content group, or one content id of two profiles, each resolve their own, so a click
+/// starts the release it was on and not the one a concurrent click happened to start
+/// (#945).
+fn coalescer_key(entry: &Entry) -> Option<String> {
+    let group = content_group_key(&entry.r#type, &entry.id)?;
+    Some(format!(
+        "{}\n{group}\n{}",
+        entry.profile_token,
+        entry.primary().nzb_url
+    ))
+}
+
 /// The publication for a direct-stream winner: its NZB URL plus the sidecar verdict the
 /// pre-verify measured.
 fn published_stream(pv: &PreVerifyResult) -> Published {
@@ -1503,6 +1533,13 @@ impl Play {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(click_id)
             .cloned()
+    }
+
+    /// Whether the play link of `nzb_token` under `profile_token` still streams a pinned
+    /// release (#656). Tests read it to tell a kept pin from a click resolved again (#940).
+    #[must_use]
+    pub fn is_pinned(&self, profile_token: &str, nzb_token: &str) -> bool {
+        self.pins.get(profile_token, nzb_token).is_some()
     }
 
     /// Sets the least the head read of a direct stream is given when the click's budget is
@@ -1669,9 +1706,10 @@ async fn resolve_and_commit(
     prefix: &str,
     req: &DirectReq<'_>,
 ) -> Response {
-    let Some(key) = content_group_key(&entry.r#type, &entry.id) else {
+    let Some(key) = coalescer_key(&entry) else {
         return leader_body(state, nzb_token, &entry, settings, prefix, None, req).await;
     };
+    let release = entry.primary().nzb_url.clone();
     let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
     let lease = state.coalescer.acquire(&key);
     if !lease.is_leader {
@@ -1689,7 +1727,12 @@ async fn resolve_and_commit(
         // stats count it instead of losing it behind the leader (#388).
         let click_id = uuid::Uuid::new_v4().as_simple().to_string();
         state.note_click(&click_id, req.label);
-        if let Some(published) = published {
+        // The key already names the release; the leader's publication names it again, and
+        // a follower takes nothing that is for another one.
+        if let Some(published) = published
+            .filter(|p| p.release == release)
+            .map(|p| p.published)
+        {
             match published {
                 Published::Queue(id) => {
                     if let Some(waited) =
@@ -1751,7 +1794,7 @@ async fn resolve_and_commit(
         )
         .await;
         if lease.is_leader {
-            lease.publish(resolved);
+            lease.publish(publication(&release, resolved));
         }
         return response;
     }
@@ -1766,8 +1809,15 @@ async fn resolve_and_commit(
         req,
     )
     .await;
-    lease.publish(resolved);
+    lease.publish(publication(&release, resolved));
     response
+}
+
+fn publication(release: &str, published: Option<Published>) -> Option<Publication> {
+    published.map(|published| Publication {
+        release: release.to_owned(),
+        published,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2311,6 +2361,52 @@ fn spawn_preverify(
     ));
 }
 
+/// Fires every pending candidate the hedge has not started yet.
+///
+/// A batch only starts `pool[0]` and holds the backups back for `hedge_delay`. Whenever the
+/// batch has no winner to commit and would wait for a result, the backups it still holds
+/// back are the only way left to play the click, so they start now (#526, #943). Spawning
+/// goes through here so `starts_at`, `spawned` and the join handles stay in step: a
+/// candidate counted as attempted has always been spawned.
+#[expect(clippy::too_many_arguments, reason = "v1 RunBatchAsync shape")]
+fn spawn_waiting(
+    state: &Arc<Play>,
+    pool: &[Candidate],
+    pending: &HashSet<usize>,
+    spawned: &mut HashSet<usize>,
+    starts_at: &mut HashMap<String, Timestamp>,
+    handles: &mut Vec<(usize, tokio::task::JoinHandle<()>)>,
+    tx: &tokio::sync::mpsc::Sender<(usize, PreVerifyResult)>,
+    ct: &CancellationToken,
+    verify_mode: &str,
+    sample_count: u32,
+    prefer_subtitles: bool,
+    settings: &PlayView,
+) {
+    let mut waiting: Vec<usize> = pending
+        .iter()
+        .copied()
+        .filter(|i| !spawned.contains(i))
+        .collect();
+    waiting.sort_unstable();
+    for i in waiting {
+        spawned.insert(i);
+        starts_at.insert(pool[i].nzb_url.clone(), Timestamp::now());
+        spawn_preverify(
+            state,
+            handles,
+            i,
+            pool[i].clone(),
+            tx,
+            ct,
+            verify_mode,
+            sample_count,
+            prefer_subtitles,
+            settings,
+        );
+    }
+}
+
 /// v1 `RunBatchAsync`: hedged pre-verify, then commit the best-ranked verified candidate.
 #[expect(clippy::too_many_arguments, reason = "v1 RunBatchAsync shape")]
 #[allow(
@@ -2376,12 +2472,9 @@ async fn run_batch(
                 }
             }
             () = tokio::time::sleep(hedge_delay) => {
-                for (i, c) in pool.iter().enumerate().skip(1) {
-                    starts_at.insert(c.nzb_url.clone(), Timestamp::now());
-                    spawned.insert(i);
-                    spawn_preverify(state, &mut handles, i, c.clone(), &tx, &batch_ct,
-                        verify_mode, verify_sample_count, prefer_subtitles, settings);
-                }
+                spawn_waiting(state, pool, &pending, &mut spawned, starts_at, &mut handles,
+                    &tx, &batch_ct, verify_mode, verify_sample_count, prefer_subtitles,
+                    settings);
             }
         }
     }
@@ -2450,28 +2543,20 @@ async fn run_batch(
                         // The winner's head read failed, so the candidates the hedge never
                         // fired are the batch's only remaining way to play this click: fire
                         // them now instead of ending with nothing (#526).
-                        let waiting: Vec<usize> = pool
-                            .iter()
-                            .enumerate()
-                            .map(|(i, _)| i)
-                            .filter(|i| pending.contains(i) && !spawned.contains(i))
-                            .collect();
-                        for i in waiting {
-                            spawned.insert(i);
-                            starts_at.insert(pool[i].nzb_url.clone(), Timestamp::now());
-                            spawn_preverify(
-                                state,
-                                &mut handles,
-                                i,
-                                pool[i].clone(),
-                                &tx,
-                                &batch_ct,
-                                verify_mode,
-                                verify_sample_count,
-                                prefer_subtitles,
-                                settings,
-                            );
-                        }
+                        spawn_waiting(
+                            state,
+                            pool,
+                            &pending,
+                            &mut spawned,
+                            starts_at,
+                            &mut handles,
+                            &tx,
+                            &batch_ct,
+                            verify_mode,
+                            verify_sample_count,
+                            prefer_subtitles,
+                            settings,
+                        );
                         (None, reason, None)
                     }
                     None => commit(state, &best, entry, settings, prefix, deadline, total_ct).await,
@@ -2589,6 +2674,23 @@ async fn run_batch(
         if Instant::now() >= deadline {
             break;
         }
+        // About to wait with no winner to commit: a primary that ended early without a
+        // usable release, or a commit that failed, must not leave the backups unstarted
+        // behind a hedge timer that is already used up (#943).
+        spawn_waiting(
+            state,
+            pool,
+            &pending,
+            &mut spawned,
+            starts_at,
+            &mut handles,
+            &tx,
+            &batch_ct,
+            verify_mode,
+            verify_sample_count,
+            prefer_subtitles,
+            settings,
+        );
         tokio::select! {
             () = batch_ct.cancelled() => break,
             r = rx.recv() => match r {
@@ -3453,6 +3555,27 @@ enum HeadFailure {
     ZeroFilled,
 }
 
+/// The longest range a failed read may ask for and still count as a side request of a
+/// player (a subtitle hash reads the last 64 KB, a probe a few segments) rather than the
+/// playback itself (#940). A bigger or open-ended range is the stream.
+const SIDE_REQUEST_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The range a `503` was answered for, in the response's extensions: a pinned link keeps
+/// its pin when a short read in the middle of the file fails (#940).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ServedRange {
+    start: u64,
+    remaining: u64,
+}
+
+impl ServedRange {
+    /// A bounded read that does not start the file: what fails alone, without saying
+    /// anything about the release.
+    fn is_side_request(self) -> bool {
+        self.start > 0 && self.remaining <= SIDE_REQUEST_MAX_BYTES
+    }
+}
+
 fn head_failed(kind: HeadFailure) -> Response {
     let mut response = unservable();
     response.extensions_mut().insert(kind);
@@ -3658,6 +3781,15 @@ fn measured_size(state: &Play, resolved: &Resolved) -> Option<u64> {
         .then_some(healed.file_size)
 }
 
+impl Resolved {
+    /// The length of the file this release streams: the measured one once a provider
+    /// quorum measured it, else the NZB's claim. The one size the response, the failover
+    /// resume decision and the reader's swap decision share (#946).
+    pub(crate) fn effective_size(&self, state: &Play) -> u64 {
+        measured_size(state, self).unwrap_or(self.size)
+    }
+}
+
 /// How a failed head read is named in the log (#916): no byte before the window ended, a read
 /// error, or a read that ended with no byte at the start of the file.
 const fn head_failure_kind(timed_out: bool, errored: bool) -> &'static str {
@@ -3686,7 +3818,6 @@ async fn serve_resolved(
         meta,
         name,
         geometry_key,
-        size,
         etag,
         modified,
         disposition,
@@ -3696,12 +3827,19 @@ async fn serve_resolved(
     // The measurement runs before any header is built: it can show that the file is
     // shorter than the NZB claims, and every header and range below must use the
     // length the reader will serve (#916).
-    if let Some(measure) = measure {
+    //
+    // A `HEAD` is the exception: it never costs provider traffic (#526). It answers with
+    // the length a measurement already left in the cache, or else the NZB's claim, and a
+    // later `GET` that measures a shorter file answers a probe past the real end with
+    // `416` and the real size (#936), so a client that ranges by the claim recovers.
+    if let Some(measure) = measure
+        && !req.head
+    {
         state
             .measure_geometry_before_open(measure.bytes, measure.key, measure.deadline, measure.ct)
             .await;
     }
-    let size = measured_size(state, resolved).unwrap_or(*size);
+    let size = resolved.effective_size(state);
     let mut out = HeaderMap::new();
     out.insert(
         header::CONTENT_TYPE,
@@ -3910,7 +4048,11 @@ async fn serve_resolved(
         );
         state.counters.record(PlayOutcome::Unservable);
         close_session(&session);
-        return Some(head_failed(HeadFailure::Unreadable));
+        let mut response = head_failed(HeadFailure::Unreadable);
+        response
+            .extensions_mut()
+            .insert(ServedRange { start, remaining });
+        return Some(response);
     }
     first.truncate(head.unwrap_or(0));
     // The release's first segment was zero-filled at every provider, so the head of this
@@ -3960,10 +4102,46 @@ async fn serve_pinned(
         return None;
     }
     let budget = Duration::from_secs(u64::from(settings.play.total_budget_seconds()));
-    let response =
-        serve_resolved(state, &pinned, req, settings, None, Instant::now() + budget).await;
+    let deadline = Instant::now() + budget;
+    // A `HEAD` pinned the release without measuring it (#948). The first request that
+    // reads it measures, so the stream opens healed and its length is the measured one.
+    // The measurement is a no-op when the geometry is cached already.
+    let nzb_bytes = (!req.head && pinned.measure_key.is_some())
+        .then(|| cached_nzb_bytes(state, &pinned.nzb_url))
+        .flatten();
+    let measure_ct = nzb_bytes.is_some().then(|| budget_token(budget));
+    let measure = match (&pinned.measure_key, &nzb_bytes, &measure_ct) {
+        (Some(key), Some(bytes), Some(ct)) => Some(Measure {
+            bytes,
+            key: key.clone(),
+            deadline,
+            ct,
+        }),
+        _ => None,
+    };
+    let response = serve_resolved(state, &pinned, req, settings, measure, deadline).await;
+    if let Some(ct) = &measure_ct {
+        ct.cancel();
+    }
     match response {
         Some(response) if response.status() != StatusCode::SERVICE_UNAVAILABLE => Some(response),
+        // A short read in the middle of the file that failed says nothing about the
+        // release: the player's side request (a subtitle hash reads the file's tail) gets
+        // its own 503 and the stream keeps its pin (#940). A failed file start, filler or
+        // a failed open drops it as before.
+        Some(response)
+            if response.extensions().get::<HeadFailure>() == Some(&HeadFailure::Unreadable)
+                && response
+                    .extensions()
+                    .get::<ServedRange>()
+                    .is_some_and(|range| range.is_side_request()) =>
+        {
+            debug!(
+                url = %redact::credentials(&pinned.nzb_url),
+                "play direct stream: a short read of the pinned release failed; keeping the pin"
+            );
+            Some(response)
+        }
         _ => {
             state.pins.remove(token, nzb_token);
             debug!(
@@ -3986,14 +4164,18 @@ pub(crate) async fn plan_resume(
     next: &Resolved,
 ) -> Option<ResumePlan> {
     let pinned = state.pins.get(&old.profile_token, &old.nzb_token)?;
-    if pinned.size == next.size {
+    // Both lengths are the effective ones, the same the response and the reader's swap
+    // use: two releases of one claimed size can differ in their real length, and two of
+    // different claims can be the same file (#946).
+    let (old_size, next_size) = (pinned.effective_size(state), next.effective_size(state));
+    if old_size == next_size {
         return None;
     }
     let build = async {
-        let new = index_of(&state.vfs, &next.meta).await?;
+        let new = index_of(&state.vfs, next, next_size).await?;
         let (old_index, carried) = match &pinned.resume {
             Some(resume) => (Arc::clone(&resume.to), resume.from.clone()),
-            None => (index_of(&state.vfs, &pinned.meta).await?, Vec::new()),
+            None => (index_of(&state.vfs, &pinned, old_size).await?, Vec::new()),
         };
         Some(ResumePlan {
             old: old_index,
@@ -4015,10 +4197,29 @@ pub(crate) async fn plan_resume(
     plan
 }
 
-async fn index_of(vfs: &Vfs, meta: &Arc<FileMeta>) -> Option<Arc<timeline::SeekIndex>> {
-    let mut reader = vfs.open_meta(meta).ok()?;
-    let index = timeline::build(&mut reader, meta.size()).await.ok()??;
-    Some(Arc::new(index))
+/// The seek index of a release whose file is `size` bytes long (its effective size).
+///
+/// The file is read through [`Vfs::open_unstored`]: the posted-geometry cache, the key and the
+/// gap handling of the playback, so an offset of the index is an offset of the bytes the
+/// player is served, whatever the NZB claims (#947). `None` when the read had to fill a
+/// missing segment with zeros: an index is never built on filler. The read starts no
+/// playback session and no watch, and touches no pin.
+async fn index_of(vfs: &Vfs, release: &Resolved, size: u64) -> Option<Arc<timeline::SeekIndex>> {
+    let filled = Arc::new(AtomicBool::new(false));
+    let observer: Report = {
+        let filled = Arc::clone(&filled);
+        Arc::new(move |_, _| filled.store(true, Ordering::Relaxed))
+    };
+    let mut reader = vfs
+        .open_unstored(
+            &release.meta,
+            &release.name,
+            release.geometry_key.as_deref(),
+            Some(observer),
+        )
+        .ok()?;
+    let index = timeline::build(&mut reader, size).await.ok()??;
+    (!filled.load(Ordering::Relaxed)).then(|| Arc::new(index))
 }
 
 /// Moves the pin of a play token onto the release a mid-stream failover swapped its stream
@@ -4485,12 +4686,93 @@ fn small_part_of(size: u64, declared: u64) -> bool {
     size > 0 && declared > 0 && size.saturating_mul(5) < declared
 }
 
+/// The plain video file a release streams, as the geometry measurement and the
+/// `OpenSubtitles` hash see it (#942): `None` for a packed release, whose streamed file is
+/// an archive member, and for an NZB without a streamable video.
+pub struct PlainStreamFile {
+    pub meta: Arc<FileMeta>,
+    pub name: String,
+    /// The file's content hash, the key of the geometry cache.
+    pub key: String,
+}
+
+pub fn plain_stream_file(nzb_bytes: &[u8]) -> Option<PlainStreamFile> {
+    let doc = nzb::parse(nzb_bytes).ok()?;
+    if packed_release(&doc) {
+        return None;
+    }
+    let file = pick_stream_file(&doc)?;
+    Some(PlainStreamFile {
+        meta: Arc::new(nzb_file_meta(file)),
+        name: file.name().to_owned(),
+        key: file.content_hash(),
+    })
+}
+
 /// The streamed video file of a cached NZB: where it sits, what it is called, and whether
 /// the release carries PAR2 recovery blocks (#314, #315).
 struct NzbStreamDetails {
     file_index: u32,
     file_name: String,
     par2: bool,
+    /// The streamed plain video file's size as the NZB lists it (its articles' bytes, with
+    /// the encoding overhead), its content hash (the geometry cache's key) and its segment
+    /// count. `None` for a packed release: the file the play URL streams is then an
+    /// archive's member and not the plain file picked here (#941).
+    file: Option<NzbFileSize>,
+}
+
+/// The size facts of the picked file, for [`stream_video_size`] (#941).
+struct NzbFileSize {
+    nzb_bytes: u64,
+    content_hash: String,
+    segments: usize,
+}
+
+/// The `videoSize` of a stream entry: the size of the file the play URL streams, which a
+/// client uses as that file's size (the `OpenSubtitles` hash, size filters), not the size of
+/// the release. In order: the length a provider quorum measured (when it is for this
+/// file's run of segments), else the picked file's NZB bytes (above the real size by the
+/// encoding overhead, but far closer than the release with its PAR2 files and samples),
+/// else the release size `release_size` itself. With a measured size, the `OpenSubtitles` hash
+/// computed for it comes along when the cache has one (#942). No provider is asked: only
+/// caches (#941).
+fn stream_video_size(
+    state: &Play,
+    details: Option<&NzbStreamDetails>,
+    nzb_url: &str,
+    release_size: i64,
+) -> (i64, Option<String>) {
+    let Some(file) = details.and_then(|d| d.file.as_ref()) else {
+        return (
+            inspected_member_size(state, nzb_url).unwrap_or_else(|| release_size.max(0)),
+            None,
+        );
+    };
+    let measured = state
+        .vfs
+        .geometry()
+        .get(&file.content_hash)
+        .filter(|healed| healed.segments == file.segments && healed.file_size > 0)
+        .map(|healed| healed.file_size);
+    // A hash goes out only with the measured size it was computed over, never with the
+    // NZB's claim: the hash of a size the file does not have matches nothing (#942).
+    let hash = measured.and_then(|size| state.vfs.subtitle_hashes().get(&file.content_hash, size));
+    let size =
+        i64::try_from(measured.unwrap_or(file.nzb_bytes)).unwrap_or_else(|_| release_size.max(0));
+    (size, hash)
+}
+
+/// The size of the stored archive member a packed release streams, when an earlier click
+/// inspected the archive and the inspection is still held: the member's exact length from
+/// the archive headers, far closer to the file than the release with its volumes' overhead
+/// and PAR2 files (#941). No provider is asked. The inspection is keyed by the
+/// `stream_compressed` setting too; either mode's member has the same streamed length.
+fn inspected_member_size(state: &Play, nzb_url: &str) -> Option<i64> {
+    [true, false].into_iter().find_map(|compressed| {
+        let known = state.inspections.get(&format!("{nzb_url}|{compressed}"))?;
+        i64::try_from(known.0.size()).ok().filter(|size| *size > 0)
+    })
 }
 
 /// The details above from a cached NZB; `None` when the NZB does not parse or has no
@@ -4503,6 +4785,11 @@ fn nzb_stream_details(nzb_bytes: &[u8]) -> Option<NzbStreamDetails> {
         file_index: u32::try_from(idx).ok()?,
         file_name: picked.name().to_owned(),
         par2: doc.files.iter().any(is_par2_file),
+        file: (!packed_release(&doc)).then(|| NzbFileSize {
+            nzb_bytes: picked.bytes(),
+            content_hash: picked.content_hash(),
+            segments: picked.segments.len(),
+        }),
     })
 }
 
@@ -4789,6 +5076,14 @@ pub(crate) async fn resolve_fallback(
         )
         .await
         {
+            // The swap compares the new release's length with the old one's, so the new
+            // one is measured first, the way the first response measured the old one:
+            // both sides then speak of the same kind of length (#946).
+            if let (Some(key), Some(bytes)) = (&resolved.measure_key, pv.nzb_bytes.as_deref()) {
+                state
+                    .measure_geometry_before_open(bytes, key.clone(), deadline, ct)
+                    .await;
+            }
             return Some((resolved, c));
         }
     }
@@ -5440,6 +5735,47 @@ mod tests {
     }
 
     #[test]
+    fn the_coalescer_key_names_the_profile_the_group_and_the_clicked_release() {
+        let list = || {
+            vec![
+                candidate("A", 1000, "u1"),
+                candidate("B", 900, "u2"),
+                candidate("C", 1200, "u3"),
+            ]
+        };
+        let a = coalescer_key(&entry(list(), 0)).expect("key");
+        // Two tokens of one list clicked on different releases never share a resolution.
+        assert_ne!(a, coalescer_key(&entry(list(), 1)).expect("key"));
+        assert_ne!(
+            coalescer_key(&entry(list(), 1)),
+            coalescer_key(&entry(list(), 2))
+        );
+        // The same release clicked through a repeated search (another token, another
+        // list) still coalesces.
+        let again = Entry {
+            token: "other".into(),
+            created_at: Timestamp::now(),
+            ..entry(
+                vec![candidate("B", 900, "u2"), candidate("A", 1000, "u1")],
+                0,
+            )
+        };
+        assert_eq!(coalescer_key(&entry(list(), 1)), coalescer_key(&again));
+        // Another profile with the same content id keeps its own.
+        let other_profile = Entry {
+            profile_token: "tok2".into(),
+            ..entry(list(), 0)
+        };
+        assert_ne!(Some(a), coalescer_key(&other_profile));
+        // No content group, no coalescing.
+        let no_id = Entry {
+            id: String::new(),
+            ..entry(list(), 0)
+        };
+        assert_eq!(coalescer_key(&no_id), None);
+    }
+
+    #[test]
     fn a_published_stream_carries_the_leader_sidecar_verdict() {
         let mut pv = PreVerifyResult {
             candidate: candidate("A", 1000, "u1"),
@@ -5691,6 +6027,7 @@ mod tests {
 
     fn entry(candidates: Vec<Candidate>, start_index: usize) -> Entry {
         Entry {
+            token: format!("token{start_index}"),
             candidates: Arc::new(candidates),
             start_index,
             r#type: "movie".into(),

@@ -45,6 +45,10 @@ pub struct Candidate {
 /// v1 `NzbResolutionCache.Entry`.
 #[derive(Debug, Clone)]
 pub struct Entry {
+    /// The play token this entry answers to. Every candidate of a group has its own token,
+    /// and the token is the entry's exact identity: a failover carries it instead of
+    /// searching the cache by content group (#944).
+    pub token: String,
     pub candidates: Arc<Vec<Candidate>>,
     pub start_index: usize,
     pub r#type: String,
@@ -104,6 +108,7 @@ impl ResolutionCache {
             entries.insert(
                 token.clone(),
                 Entry {
+                    token: token.clone(),
                     candidates: Arc::clone(&candidates),
                     start_index: i,
                     r#type: r#type.to_owned(),
@@ -121,15 +126,46 @@ impl ResolutionCache {
         self.entries.read().expect("lock").get(token).cloned()
     }
 
-    /// The live entry of a play content group (`{type}:{id}`), for a mid-stream release
-    /// failover that must find the group's fallback candidates (#61).
+    /// The entry of `token`, only when it belongs to `profile_token` and to the play
+    /// content group `content_group_key` (`{type}:{id}`). A failover that carries the exact
+    /// token of the stream it serves finds the candidates of that click and no other: not
+    /// another token's `start_index`, not another profile's candidates (#944).
     #[must_use]
-    pub fn get_by_content_group(&self, content_group_key: &str) -> Option<Entry> {
+    pub fn get_exact(
+        &self,
+        token: &str,
+        profile_token: &str,
+        content_group_key: &str,
+    ) -> Option<Entry> {
+        self.get(token)
+            .filter(|e| e.profile_token == profile_token && group_key(e) == content_group_key)
+    }
+
+    /// The entry of a play content group for a stream that only knows its release, such as a
+    /// library item committed by an earlier click: its queue row stores the content group
+    /// and the file name, not the token. An entry qualifies when it belongs to the group and
+    /// `has_release` accepts one of its candidates, so another profile's list of releases is
+    /// not taken. Among those the choice is fixed, never the map's iteration order: the
+    /// newest group first, then the token whose own release is the stream's, then the lowest
+    /// `start_index`, then the token (#944).
+    #[must_use]
+    pub fn find_for_release(
+        &self,
+        content_group_key: &str,
+        has_release: impl Fn(&Candidate) -> bool,
+    ) -> Option<Entry> {
         self.entries
             .read()
             .expect("lock")
             .values()
-            .find(|e| format!("{}:{}", e.r#type, e.id) == content_group_key)
+            .filter(|e| group_key(e) == content_group_key && e.candidates.iter().any(&has_release))
+            .min_by(|a, b| {
+                b.created_at
+                    .cmp(&a.created_at)
+                    .then_with(|| has_release(b.primary()).cmp(&has_release(a.primary())))
+                    .then_with(|| a.start_index.cmp(&b.start_index))
+                    .then_with(|| a.token.cmp(&b.token))
+            })
             .cloned()
     }
 
@@ -221,6 +257,7 @@ impl ResolutionCache {
                     entries.insert(
                         token.clone(),
                         Entry {
+                            token: token.clone(),
                             candidates: Arc::clone(&candidates),
                             start_index: i,
                             r#type: row.r#type.clone(),
@@ -241,6 +278,11 @@ impl ResolutionCache {
     pub fn is_empty(&self) -> bool {
         self.entries.read().expect("lock").is_empty()
     }
+}
+
+/// `{type}:{id}`, the play content group an entry belongs to.
+fn group_key(entry: &Entry) -> String {
+    format!("{}:{}", entry.r#type, entry.id)
 }
 
 /// A play token: all 16 bytes of a random `UUIDv4` as lowercase hex (32 chars, 128 bits). The play URL
@@ -325,6 +367,7 @@ mod tests {
         cache.entries.write().expect("lock").insert(
             legacy.to_owned(),
             Entry {
+                token: legacy.to_owned(),
                 candidates: Arc::new(vec![candidate("u1")]),
                 start_index: 0,
                 r#type: "movie".to_owned(),
@@ -338,6 +381,124 @@ mod tests {
         assert_eq!(fresh[0].len(), 32);
         assert!(cache.get(&fresh[0]).is_some());
         assert!(cache.get(legacy).is_some(), "old and new tokens coexist");
+    }
+
+    #[test]
+    fn an_entry_knows_its_own_token() {
+        let cache = ResolutionCache::new();
+        let tokens = cache.add_group(
+            vec![candidate("u1"), candidate("u2")],
+            "movie",
+            "tok",
+            "tt1",
+            now(),
+        );
+        for token in &tokens {
+            assert_eq!(cache.get(token).expect("entry").token, *token);
+        }
+    }
+
+    #[test]
+    fn get_exact_answers_only_for_the_tokens_own_profile_and_group() {
+        let cache = ResolutionCache::new();
+        let a = cache.add_group(
+            vec![candidate("a1"), candidate("a2")],
+            "movie",
+            "pa",
+            "tt1",
+            now(),
+        );
+        let b = cache.add_group(
+            vec![candidate("b1"), candidate("b2")],
+            "movie",
+            "pb",
+            "tt1",
+            now(),
+        );
+        let hit = cache
+            .get_exact(&a[1], "pa", "movie:tt1")
+            .expect("own entry");
+        assert_eq!(hit.start_index, 1);
+        assert_eq!(hit.candidates[0].nzb_url, "a1");
+        // Another profile's token, the other group's key and an unknown token all miss.
+        assert!(cache.get_exact(&b[1], "pa", "movie:tt1").is_none());
+        assert!(cache.get_exact(&a[1], "pb", "movie:tt1").is_none());
+        assert!(cache.get_exact(&a[1], "pa", "movie:tt2").is_none());
+        assert!(cache.get_exact("nope", "pa", "movie:tt1").is_none());
+    }
+
+    #[test]
+    fn find_for_release_is_deterministic_and_never_takes_another_profiles_list() {
+        let cache = ResolutionCache::new();
+        let t0 = now();
+        // Two profiles with the same content id and different candidate lists, and an
+        // older group of the first profile with a third list.
+        let old = cache.add_group(
+            vec![candidate("o1"), candidate("o2"), candidate("o3")],
+            "movie",
+            "pa",
+            "tt1",
+            t0,
+        );
+        let a = cache.add_group(
+            vec![candidate("a1"), candidate("a2"), candidate("a3")],
+            "movie",
+            "pa",
+            "tt1",
+            t0 + Span::new().seconds(10),
+        );
+        let b = cache.add_group(
+            vec![candidate("b1"), candidate("b2")],
+            "movie",
+            "pb",
+            "tt1",
+            t0 + Span::new().seconds(20),
+        );
+        // The release `a2` is only in the first profile's newer group, and its own token
+        // is the one whose primary it is.
+        for _ in 0..50 {
+            let hit = cache
+                .find_for_release("movie:tt1", |c| c.nzb_url == "a2")
+                .expect("the group that holds the release");
+            assert_eq!(hit.token, a[1], "the token whose release is the stream's");
+            assert_eq!(hit.profile_token, "pa");
+        }
+        // A release of the older group does not resolve to the newer groups.
+        let hit = cache
+            .find_for_release("movie:tt1", |c| c.nzb_url == "o3")
+            .expect("old group");
+        assert_eq!(hit.token, old[2]);
+        // Another profile's list is found only for its own release.
+        let hit = cache
+            .find_for_release("movie:tt1", |c| c.nzb_url == "b2")
+            .expect("profile b");
+        assert_eq!(hit.token, b[1]);
+        assert!(
+            cache
+                .find_for_release("movie:tt1", |c| c.nzb_url == "x")
+                .is_none()
+        );
+        assert!(
+            cache
+                .find_for_release("movie:tt2", |c| c.nzb_url == "a2")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn find_for_release_prefers_the_newest_group_when_two_lists_hold_the_release() {
+        let cache = ResolutionCache::new();
+        let t0 = now();
+        let list = || vec![candidate("r1"), candidate("r2"), candidate("r3")];
+        let older = cache.add_group(list(), "movie", "pa", "tt1", t0);
+        let newer = cache.add_group(list(), "movie", "pa", "tt1", t0 + Span::new().seconds(5));
+        assert_ne!(older[0], newer[0]);
+        for _ in 0..50 {
+            let hit = cache
+                .find_for_release("movie:tt1", |c| c.nzb_url == "r3")
+                .expect("hit");
+            assert_eq!(hit.token, newer[2]);
+        }
     }
 
     #[test]

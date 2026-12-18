@@ -30,6 +30,8 @@ Watchtower waits up to 60 seconds for a candidate's NZB from the indexer, so a l
 
 Every release that lands in an item's shortlist is warmed for direct play, not just the winner: its NZB is cached, its verification is recorded in the preflight cache, and its posted geometry is pre-measured in the background — so a play click on any of them, including a stall-failover swap onto a backup, starts pre-healed (see [Direct play and failover](Direct-play-and-failover) › Healed geometry).
 
+Once a warmed release's geometry is measured, Watchtower also reads its first and last 64 KB (two to a few segment reads, through a read that is no playback and shows on no Sessions page) and keeps the `OpenSubtitles` hash of the video file in memory, so the addon can send it as `behaviorHints.videoHash` (see [Stremio addons](Stremio-Addons)). A release that is packed in an archive, or a video under 128 KiB, gets none. Building a stream list never reads a segment for this.
+
 Admin routes (API-key gated, see [API reference](API-Reference)): `GET /api/get-watchtower`, `POST /api/watchtower-mutate`, `POST /api/watchtower-discover-catalogs`.
 
 ## Preflight — background verification
