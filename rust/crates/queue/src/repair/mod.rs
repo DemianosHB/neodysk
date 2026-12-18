@@ -1305,7 +1305,7 @@ impl<'a> Early<'a> {
     /// posting per attempt.
     /// ponytail: on a path where a later posting can still rescue the set, the provider
     /// serves each probed part twice; holding the probed body for that read would save
-    /// one read per posting, at the cost of evicting it under memory pressure.
+    /// one read per posting, at the cost of evicting it under memory pressure. (#353)
     async fn probe(
         &self,
         client: &Client,
