@@ -240,9 +240,11 @@ function DepthChart({ run }: { run: Run }) {
             : t("providers.test.not_saved", { depth: num(run.recommended_depth) })}
         </p>
       )}
-      <p className="text-muted-foreground text-xs">
-        {t("providers.test.connections_testing", { count: run.connections })}
-      </p>
+      {run.depth_connections != null && (
+        <p className="text-muted-foreground text-xs">
+          {t("providers.test.connections_testing", { count: run.depth_connections })}
+        </p>
+      )}
     </div>
   );
 }

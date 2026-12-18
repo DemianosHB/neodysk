@@ -1001,6 +1001,14 @@ impl Client {
     /// provider's limit. `None` if work is still running after `drain` or playback
     /// started meanwhile.
     pub async fn exclusive(&self, close: &str, drain: Duration) -> Option<Lease> {
+        self.exclusive_inner(Some(close), drain).await
+    }
+
+    pub async fn exclusive_all(&self, drain: Duration) -> Option<Lease> {
+        self.exclusive_inner(None, drain).await
+    }
+
+    async fn exclusive_inner(&self, close: Option<&str>, drain: Duration) -> Option<Lease> {
         let gate = Arc::clone(&self.gate).write_owned().await;
         let token = CancellationToken::new();
         *self.preempt.lock().unwrap_or_else(PoisonError::into_inner) = Some(token.clone());
@@ -1019,14 +1027,37 @@ impl Client {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        if let Some(entry) = providers.iter().find(|e| e.provider.key == close) {
-            let pool = &entry.provider.pool;
-            pool.close_idle();
-            while pool.live() > 0 && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let selected: Vec<_> = providers
+            .iter()
+            .filter(|entry| close.is_none_or(|key| entry.provider.key == key))
+            .collect();
+        while selected
+            .iter()
+            .any(|entry| entry.provider.pool.occupied() > 0)
+            && Instant::now() < deadline
+        {
+            if lease.token.is_cancelled() {
+                return None;
             }
+            for entry in &selected {
+                entry.provider.pool.close_idle();
+            }
+            if selected
+                .iter()
+                .all(|entry| entry.provider.pool.occupied() == 0)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        (!lease.token.is_cancelled()).then_some(lease)
+        if selected
+            .iter()
+            .any(|entry| entry.provider.pool.occupied() > 0)
+            || lease.token.is_cancelled()
+        {
+            return None;
+        }
+        Some(lease)
     }
 
     fn cancel_lease(&self) {

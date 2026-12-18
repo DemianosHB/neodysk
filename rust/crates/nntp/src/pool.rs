@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use infinidysk_core::trace::{Outcome, Probe, Reason, Step, duration_ns};
 use tokio::sync::{Notify, mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use crate::article::{Body, Expect};
 use crate::breaker::{Attempt, Outcome as BreakerOutcome};
@@ -81,6 +82,82 @@ pub struct PoolConfig {
     pub min_connections: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolConnectErrorKind {
+    ConnectionLimit,
+    AuthRejected,
+    Unsupported,
+    Timeout,
+    Other,
+}
+
+#[derive(Clone, Debug)]
+pub struct PoolConnectError {
+    pub kind: PoolConnectErrorKind,
+    pub message: String,
+}
+
+impl PoolConnectError {
+    fn new(error: &Error) -> Self {
+        let kind = match error {
+            Error::ConnectionLimit { .. } => PoolConnectErrorKind::ConnectionLimit,
+            Error::AuthRejected { .. } => PoolConnectErrorKind::AuthRejected,
+            Error::Timeout => PoolConnectErrorKind::Timeout,
+            Error::Io(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                PoolConnectErrorKind::Unsupported
+            }
+            Error::Status { reply, .. } if unsupported_reply(reply) => {
+                PoolConnectErrorKind::Unsupported
+            }
+            _ => PoolConnectErrorKind::Other,
+        };
+        Self {
+            kind,
+            message: error.connect_problem(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PrewarmReport {
+    pub requested: usize,
+    pub opened: usize,
+    pub last_error: Option<PoolConnectError>,
+    /// An explicit login or connection-limit refusal during this prewarm, even when a
+    /// later, concurrent dial failed for another reason.
+    pub fatal_error: Option<PoolConnectError>,
+}
+
+fn unsupported_reply(reply: &str) -> bool {
+    let reply = reply.to_ascii_lowercase();
+    [
+        "not supported",
+        "unsupported",
+        "does not support",
+        "not available on this port",
+    ]
+    .iter()
+    .any(|phrase| reply.contains(phrase))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuitReport {
+    pub succeeded: usize,
+    pub failed: usize,
+    /// The socket closed without a QUIT exchange, for example after an abort.
+    pub skipped: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ShutdownReport {
+    pub clean: bool,
+    pub aborted: bool,
+    pub closing: usize,
+    pub closed: usize,
+    pub remaining: usize,
+    pub quit: QuitReport,
+}
+
 /// Connections to one provider. Each connection is owned by its own task, which
 /// pipelines requests and reads every reply to completion, so a caller that stops
 /// waiting never desynchronises the connection.
@@ -95,6 +172,7 @@ pub struct Pool {
     busy: Arc<AtomicUsize>,
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
+    shutdown: CancellationToken,
     /// Counts every failed connect, background ones included.
     stats: Arc<Stats>,
     stream_wait: Duration,
@@ -128,6 +206,24 @@ struct State {
     probes: u64,
     /// [`Pool::retry`] logins in flight; another retry waits for them.
     retrying: usize,
+    last_connect_failure: Option<PoolConnectError>,
+    last_fatal_connect_failure: Option<(u64, PoolConnectError)>,
+    connect_failure_serial: u64,
+    /// Detached dials started by a request, so shutdown can abort them too.
+    detached_dials: Vec<tokio::task::AbortHandle>,
+    quit_succeeded: usize,
+    quit_failed: usize,
+    quit_skipped: usize,
+}
+
+impl State {
+    fn quit_report(&self) -> QuitReport {
+        QuitReport {
+            succeeded: self.quit_succeeded,
+            failed: self.quit_failed,
+            skipped: self.quit_skipped,
+        }
+    }
 }
 
 struct Pause {
@@ -581,6 +677,7 @@ impl Pool {
             busy: Arc::default(),
             state: Arc::default(),
             changed: Arc::default(),
+            shutdown: CancellationToken::new(),
             stats: Arc::default(),
             stream_wait: STREAM_WAIT,
             weight_large: false,
@@ -685,11 +782,45 @@ impl Pool {
         .await;
     }
 
+    /// Opens up to `want` authenticated connections and reports the capacity actually
+    /// available. Unlike production prewarming, callers can require every requested
+    /// connection before starting a measurement.
+    pub async fn prewarm_report(&self, want: usize) -> PrewarmReport {
+        let serial = self.lock().connect_failure_serial;
+        self.prewarm(want).await;
+        let state = self.lock();
+        let last_error = if state.connect_failure_serial == serial {
+            None
+        } else {
+            state.last_connect_failure.clone()
+        };
+        let fatal_error = state
+            .last_fatal_connect_failure
+            .as_ref()
+            .filter(|(failed, _)| *failed > serial)
+            .map(|(_, error)| error.clone());
+        PrewarmReport {
+            requested: want,
+            opened: state.live(),
+            last_error,
+            fatal_error,
+        }
+    }
+
     /// Ends every connection now, abandoning the requests on them.
     pub fn abort(&self) {
-        let workers = std::mem::take(&mut self.lock().workers);
+        let (workers, dials) = {
+            let mut state = self.lock();
+            (
+                std::mem::take(&mut state.workers),
+                std::mem::take(&mut state.detached_dials),
+            )
+        };
         for worker in workers {
             worker.task.abort();
+        }
+        for dial in dials {
+            dial.abort();
         }
     }
 
@@ -707,6 +838,60 @@ impl Pool {
         state.workers.clear();
         drop(state);
         self.changed.notify_waiters();
+    }
+
+    fn close_for_shutdown(&self) -> (Vec<tokio::task::AbortHandle>, QuitReport) {
+        self.shutdown.cancel();
+        let (workers, handles, before) = {
+            let mut state = self.lock();
+            let before = state.quit_report();
+            state.closing = true;
+            let workers = std::mem::take(&mut state.workers);
+            let mut handles: Vec<_> = workers.iter().map(|worker| worker.task.clone()).collect();
+            handles.extend(std::mem::take(&mut state.detached_dials));
+            drop(state);
+            (workers, handles, before)
+        };
+        drop(workers);
+        self.changed.notify_waiters();
+        (handles, before)
+    }
+
+    /// Stops new requests, drains running ones and waits for QUIT and socket close.
+    /// Aborts workers and connecting dials left after `wait`; `clean` is false when an
+    /// abort was needed or any socket remains. The QUIT outcome is reported separately.
+    pub async fn shutdown(&self, wait: Duration) -> ShutdownReport {
+        let (handles, before) = self.close_for_shutdown();
+        let closing = self.occupied();
+        let deadline = Instant::now() + wait;
+        while self.occupied() > 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let aborted = self.occupied() > 0;
+        if aborted {
+            for handle in handles {
+                handle.abort();
+            }
+            let abort_deadline = Instant::now() + Duration::from_millis(100);
+            while self.occupied() > 0 && Instant::now() < abort_deadline {
+                tokio::task::yield_now().await;
+            }
+        }
+        let remaining = self.occupied();
+        let after = self.lock().quit_report();
+        let quit = QuitReport {
+            succeeded: after.succeeded.saturating_sub(before.succeeded),
+            failed: after.failed.saturating_sub(before.failed),
+            skipped: after.skipped.saturating_sub(before.skipped),
+        };
+        ShutdownReport {
+            clean: remaining == 0 && !aborted,
+            aborted,
+            closing,
+            closed: closing.saturating_sub(remaining),
+            remaining,
+            quit,
+        }
     }
 
     /// Why the last connect failed while none was open; `None` once one opens.
@@ -1017,7 +1202,7 @@ impl Pool {
                 recorded: false,
                 _ticket: ticket,
             };
-            match dispatch(&tx, request).await {
+            match dispatch(tx, request).await {
                 // Playback fails over to the next provider rather than wait out another stall.
                 Some(Err(Error::Timeout)) if stream => {
                     return Err(Failure::Request(Error::Timeout));
@@ -1165,8 +1350,17 @@ impl Pool {
                     if let Ok(opened) = tokio::time::timeout_at(patience, &mut open).await {
                         opened
                     } else {
-                        // Joins the pool idle if it ever connects.
-                        tokio::spawn(open);
+                        // Joins the pool idle if it ever connects. Register the task while
+                        // checking `closing`, so shutdown cannot miss a just-spawned dial.
+                        let task = tokio::spawn(open);
+                        let mut state = self.lock();
+                        if state.closing {
+                            task.abort();
+                        } else {
+                            state.detached_dials.retain(|dial| !dial.is_finished());
+                            state.detached_dials.push(task.abort_handle());
+                        }
+                        drop(state);
                         impatient = true;
                         continue;
                     }
@@ -1208,13 +1402,14 @@ impl Pool {
     /// The connect ends by `until` or the endpoint timeout, whichever comes first.
     fn open(
         &self,
-        slot: Slot,
+        mut slot: Slot,
         until: Option<tokio::time::Instant>,
     ) -> impl Future<Output = Result<Option<(mpsc::Sender<Request>, Load, u32)>, Failure>> + Send + 'static
     {
         let (endpoint, config) = (self.endpoint.clone(), self.config);
         let usage = endpoint.usage().cloned();
         let stats = Arc::clone(&self.stats);
+        let shutdown = self.shutdown.clone();
         async move {
             let started = Instant::now();
             // Capture whether this dial is a retry within the same failure sequence after
@@ -1230,12 +1425,26 @@ impl Pool {
             };
             let limit = tokio::time::Instant::now() + endpoint.timeout();
             let until = until.map_or(limit, |until| until.min(limit));
-            let conn = match Connection::connect_staged_until(&endpoint, until).await {
+            let connected = tokio::select! {
+                () = shutdown.cancelled() => return Err(Failure::Request(Error::Closed)),
+                connected = Connection::connect_staged_until(&endpoint, until) => connected,
+            };
+            let conn = match connected {
                 Ok(conn) => conn,
                 Err((stage, error)) => {
                     let mut state = slot.lock();
                     if state.closing {
                         return Err(Failure::Request(Error::Closed));
+                    }
+                    state.connect_failure_serial = state.connect_failure_serial.wrapping_add(1);
+                    let serial = state.connect_failure_serial;
+                    let failure = PoolConnectError::new(&error);
+                    state.last_connect_failure = Some(failure.clone());
+                    if matches!(
+                        failure.kind,
+                        PoolConnectErrorKind::ConnectionLimit | PoolConnectErrorKind::AuthRejected
+                    ) {
+                        state.last_fatal_connect_failure = Some((serial, failure));
                     }
                     stats.connect_failed();
                     let live = state.workers.iter().filter(|w| !w.tx.is_closed()).count();
@@ -1411,7 +1620,11 @@ impl Pool {
                 }
             }
             // Shutdown won the race with the handshake. Never publish its sender.
-            conn.quit().await;
+            if shutdown.is_cancelled() {
+                finish_skipped(&mut slot, conn, endpoint.host());
+            } else {
+                finish_quit(&mut slot, conn, endpoint.host()).await;
+            }
             Err(Failure::Request(Error::Closed))
         }
     }
@@ -1424,6 +1637,7 @@ impl Pool {
             state: Arc::clone(&self.state),
             changed: Arc::clone(&self.changed),
             connecting: true,
+            quit_recorded: false,
             _global: global,
             probe,
         }
@@ -1456,10 +1670,11 @@ pub(crate) async fn join_all<F: Future>(futures: impl IntoIterator<Item = F>) {
 }
 
 /// `None` when the connection went away before this request was answered.
-async fn dispatch(tx: &mpsc::Sender<Request>, mut request: Request) -> Option<Reply> {
+async fn dispatch(tx: mpsc::Sender<Request>, mut request: Request) -> Option<Reply> {
     let (reply, response) = oneshot::channel();
     request.reply = Some(reply);
     tx.send(request).await.ok()?;
+    drop(tx);
     response.await.ok()
 }
 
@@ -1469,6 +1684,7 @@ struct Slot {
     state: Arc<Mutex<State>>,
     changed: Arc<Notify>,
     connecting: bool,
+    quit_recorded: bool,
     _global: Option<ConnectionSlot>,
     /// The one connect after a pause, by id; ending it in any way lets the next one go.
     probe: Option<u64>,
@@ -1533,6 +1749,8 @@ impl Drop for Slot {
         state.slots -= 1;
         if self.connecting {
             state.connecting -= 1;
+        } else if state.closing && !self.quit_recorded {
+            state.quit_skipped += 1;
         }
         if let Some(id) = self.probe {
             state.end_probe(id);
@@ -1568,13 +1786,57 @@ enum Idle {
     TimedOut,
 }
 
+fn finish_skipped(slot: &mut Slot, conn: Connection, host: &str) {
+    let connection = conn.link().id;
+    slot.quit_recorded = true;
+    let mut state = slot.lock();
+    if state.closing {
+        state.quit_skipped += 1;
+    }
+    drop(state);
+    drop(conn);
+    tracing::debug!(
+        host,
+        connection,
+        outcome = "skipped",
+        "provider connection closed"
+    );
+}
+
+async fn finish_quit(slot: &mut Slot, conn: Connection, host: &str) {
+    let connection = conn.link().id;
+    let result = conn.quit_inner().await;
+    let (outcome, reason) = match &result {
+        Ok(true) => ("succeeded", None),
+        Ok(false) => ("skipped", None),
+        Err(error) => ("failed", Some(error.connect_problem())),
+    };
+    slot.quit_recorded = true;
+    let mut state = slot.lock();
+    if state.closing {
+        match result {
+            Ok(true) => state.quit_succeeded += 1,
+            Ok(false) => state.quit_skipped += 1,
+            Err(_) => state.quit_failed += 1,
+        }
+    }
+    drop(state);
+    tracing::debug!(
+        host,
+        connection,
+        outcome,
+        reason = reason.as_deref().unwrap_or(""),
+        "provider connection closed"
+    );
+}
+
 /// Owns one connection: keeps up to `pipeline_depth` requests in flight and answers
 /// them in order. On idle timeout above the warm floor or when the pool lets go of it,
 /// it says QUIT and exits; it also exits when the provider hangs up or on a
 /// connection-level error. Any requests still queued are dropped, which callers see
 /// as unanswered and retry.
 async fn run(
-    slot: Slot,
+    mut slot: Slot,
     mut conn: Connection,
     mut rx: mpsc::Receiver<Request>,
     config: PoolConfig,
@@ -1598,7 +1860,7 @@ async fn run(
             match idle {
                 Idle::Received => match received {
                     Some(request) => enqueue(&mut conn, &mut in_flight, request),
-                    None => return conn.quit().await,
+                    None => return finish_quit(&mut slot, conn, &host).await,
                 },
                 Idle::HungUp => {
                     drop(rx);
@@ -1620,7 +1882,7 @@ async fn run(
                     if slot.retire(&mut rx, floor) {
                         // Closed before QUIT, so no request is sent to this connection.
                         drop(rx);
-                        return conn.quit().await;
+                        return finish_quit(&mut slot, conn, &host).await;
                     }
                     // A warm connection waits on, silent like a downloader's.
                     continue;
@@ -2409,6 +2671,36 @@ mod tests {
         }));
         assert!(!is_refusal(&Error::Closed));
         assert!(!is_refusal(&Error::Timeout));
+    }
+
+    #[test]
+    fn unsupported_classification_needs_concrete_error_or_provider_text() {
+        assert_eq!(
+            PoolConnectError::new(&Error::Status {
+                code: 502,
+                reply: "port not supported".into(),
+            })
+            .kind,
+            PoolConnectErrorKind::Unsupported
+        );
+        assert_eq!(
+            PoolConnectError::new(&Error::Io(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "closed port",
+            )))
+            .kind,
+            PoolConnectErrorKind::Unsupported
+        );
+        for reply in ["service unavailable", "download quota exceeded"] {
+            assert_eq!(
+                PoolConnectError::new(&Error::Status {
+                    code: 502,
+                    reply: reply.into(),
+                })
+                .kind,
+                PoolConnectErrorKind::Other
+            );
+        }
     }
 
     #[tokio::test]

@@ -36,7 +36,10 @@ pub use client::{
 pub use connection::{Connection, ConnectionStats, Endpoint, Phase, Progress, Timing, TlsMode};
 pub use connections::Connections;
 pub use downloads::{Demand, Downloads, Lane};
-pub use pool::{Pool, PoolConfig};
+pub use pool::{
+    Pool, PoolConfig, PoolConnectError, PoolConnectErrorKind, PrewarmReport, QuitReport,
+    ShutdownReport,
+};
 pub use stats::{
     LATENCY_BUCKETS, PauseKind, Paused, ProviderStats, Rescue, Workload, WorkloadStats,
 };

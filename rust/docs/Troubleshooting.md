@@ -139,6 +139,13 @@ Damage that playback reports stays on record even when a health check is running
 
 A replacement an Arr has already accepted keeps its place when playback reports damage afterwards. The file stays visible for the confirming check, and the download the Arr queued carries on in the same history entry and on the same share of the replacement limit, also when that limit is already used up. Only that queued download can use the charge, and a check that finds the file whole ends the wait.
 
+## Provider speed tests and tuning
+
+- **A tune refuses to start with "the providers are busy".** A tune holds every enabled provider pool exclusively and drains their production connections for the whole run, so playback, imports or health checks must be idle first. Stop what is running and start the tune again; starting playback during a tune cancels the tune instead.
+- **A tune stops with the provider's reason instead of showing a slow number.** Every measurement first opens all requested connections. When the account hit its connection limit (`502 connection limit … reached`), the login was refused or the quota is exhausted, the tune aborts with that reason. Raise the account's connection limit or lower the provider's maximum connections, then tune again. A port or connection count the provider does not support is skipped; a combo that only times out is skipped once, and a second timeout stops the run.
+- **The connection hint during the depth sweep names the recommended combo.** The depths are measured at the recommended port, security and connection count, and the dialog shows that count while the sweep runs; before the sweep starts, no hint is shown.
+- **Sample log lines carry one UUID per measurement** with the requested, opened, closing, closed and remaining connection counts, whether connections had to be aborted, and how many QUIT commands succeeded, failed or were skipped. Include those lines in a support request when a tune misbehaves.
+
 ## Memory
 
 ### The log warns that the memory settings exceed the limit
