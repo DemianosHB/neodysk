@@ -200,7 +200,7 @@ impl Db {
             .rows_affected()
                 > 0;
             if inserted {
-                sqlx::query("UPDATE queue SET retry_at = NULL, last_error = NULL WHERE id = $1")
+                sqlx::query("UPDATE queue SET retry_at = NULL, waiting_par2_job = NULL, last_error = NULL WHERE id = $1")
                     .bind(job.0)
                     .execute(&mut *tx)
                     .await?;

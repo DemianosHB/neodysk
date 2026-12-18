@@ -2510,6 +2510,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unrar-rs",
+ "uuid",
 ]
 
 [[package]]
