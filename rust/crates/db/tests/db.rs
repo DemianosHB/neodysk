@@ -699,16 +699,24 @@ async fn exercise(db: &Db) {
         history_ids(db, at_cutoff_ids).await,
         (vec![stored_failure], 1)
     );
+    // Marking finished jobs as seen hides both completions and failures at or before the cutoff.
     let seen = HistoryQuery {
-        completed_after: Some(history.created_at),
+        finished_after: Some(history.created_at),
         ..at_cutoff
     };
-    assert_eq!(history_ids(db, seen).await, (vec![stored_failure], 1));
+    assert_eq!(history_ids(db, seen).await, (vec![], 0));
     let unseen = HistoryQuery {
-        completed_after: Some(history.created_at - 1),
+        finished_after: Some(history.created_at - 1),
+        ..at_cutoff
+    };
+    let (rows, total) = history_ids(db, unseen).await;
+    assert_eq!(total, 3);
+    assert!(rows.contains(&stored_failure));
+    let unseen_recent = HistoryQuery {
+        finished_after: Some(history.created_at - 1),
         ..recent
     };
-    assert_eq!(history_ids(db, unseen).await, (both.clone(), 2));
+    assert_eq!(history_ids(db, unseen_recent).await, (both.clone(), 2));
     assert_eq!(
         db.delete_history(&[stored_failure]).await.expect("delete"),
         1
