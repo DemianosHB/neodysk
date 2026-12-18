@@ -3624,6 +3624,23 @@ async fn resolve_stream(
     })
 }
 
+/// The length of a plain video file once a provider quorum measured its posted geometry
+/// (#916). An NZB's segment `bytes` count the posted articles with their encoding, so
+/// their sum is a few percent above the decoded file. A reader opened with the measured
+/// geometry ends at the measured length, so `Content-Length`, `Content-Range` and range
+/// checks must use it too: with the NZB's length, a player's probe near the claimed end
+/// starts past the real end and reads nothing, and a full read ends early. `None` when
+/// nothing was measured for the file, or the measurement is for another run of segments.
+fn measured_size(state: &Play, resolved: &Resolved) -> Option<u64> {
+    let key = resolved.measure_key.as_deref()?;
+    let FileMeta::Nzb(file) = &*resolved.meta else {
+        return None;
+    };
+    let healed = state.vfs.geometry().get(key)?;
+    (healed.segments == file.segments.items.len() && healed.file_size > 0)
+        .then_some(healed.file_size)
+}
+
 /// How a failed head read is named in the log (#916): no byte before the window ended, a read
 /// error, or a read that ended with no byte at the start of the file.
 const fn head_failure_kind(timed_out: bool, errored: bool) -> &'static str {
@@ -3659,7 +3676,15 @@ async fn serve_resolved(
         link,
         ..
     } = resolved;
-    let size = *size;
+    // The measurement runs before any header is built: it can show that the file is
+    // shorter than the NZB claims, and every header and range below must use the
+    // length the reader will serve (#916).
+    if let Some(measure) = measure {
+        state
+            .measure_geometry_before_open(measure.bytes, measure.key, measure.deadline, measure.ct)
+            .await;
+    }
+    let size = measured_size(state, resolved).unwrap_or(*size);
     let mut out = HeaderMap::new();
     out.insert(
         header::CONTENT_TYPE,
@@ -3747,11 +3772,6 @@ async fn serve_resolved(
             );
         })
     };
-    if let Some(measure) = measure {
-        state
-            .measure_geometry_before_open(measure.bytes, measure.key, measure.deadline, measure.ct)
-            .await;
-    }
     let mut handle =
         match state
             .vfs

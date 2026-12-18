@@ -67,6 +67,10 @@ A very high bitrate file, such as a 4K remux, can outrun the read-ahead window. 
 
 A read asked for a byte inside the file, but no segment serves that position, so the read answers end of data and a play click answers its retryable `503`. The known cause is the file's posted geometry moving while the reader holds bytes measured against the old one: NZB segment sizes are approximate, and once providers have measured where the file is actually posted, the reader works from those numbers (#916). The warning carries `segment`, `position`, `start`, `bytes` and `file_len`. Include them — and a support pack — when you report the line, because the state behind the numbers is what a fix needs.
 
+### A direct play fails with "the first read ended before any byte"
+
+Before 2.10, direct play answered with the length the NZB claims. That sum of segment sizes is a few percent above the real file, so a player that probed the last bytes asked for a position past the real end, read nothing, and got the retryable `503`; a full read also ended early. Direct play now answers with the length a provider quorum measured (#916). If the line still appears on a current version, include the play's trace and a support pack in the report.
+
 ### How the stream engine avoids stalls (internals)
 
 The rest of this section is what the engine does on its own; read it to interpret traces, not to configure anything.

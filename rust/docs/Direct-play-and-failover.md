@@ -101,6 +101,12 @@ Two things avoid that:
   running and still lands in the cache. One measurement is shared by every request for the same
   file, and a release whose copies fit the NZB's layout is not measured again for 10 minutes.
   Stored archive members are not pre-measured; they heal as before.
+  The measurement also fixes the file's length. An NZB's segment sizes count the encoded
+  articles, so their sum is a few percent above the real file. Once the geometry is measured,
+  `Content-Length`, `Content-Range` and range checks use the measured length (also for a HEAD
+  and for later requests on the same play link), so a player's probe of the last bytes gets
+  them instead of an empty read past the real end (#916). When the measurement is not done in
+  time, the response still uses the NZB's length.
   The measurement runs as stream work with a blocked reader, ahead of read-ahead and background fetches. The first segment it fetched is kept in the segment cache when it fits the NZB's layout, so the stream reads it from memory and downloads it once.
 - **One sweep at a time.** While the layout is unchecked, one read asks the providers where the
   file is posted and the other reads wait for its answer (at most 3 s) instead of each walking every
