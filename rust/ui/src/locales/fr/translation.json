@@ -1619,6 +1619,7 @@
       "media_scan_failed": "Échec du scan du serveur multimédia",
       "par2_failed": "Échec de la réparation PAR2",
       "par2_succeeded": "Réparation PAR2 réussie",
+      "provider_recovered": "Fournisseur de nouveau joignable",
       "provider_unreachable": "Fournisseur injoignable",
       "queue_forwarded": "Transmis à SABnzbd",
       "recommendation_warning": "Nouvel avertissement de recommandation",

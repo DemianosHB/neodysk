@@ -62,6 +62,7 @@ const eventLabels: Record<NotificationEventKind, MessageKey> = {
   "queue.import.completed": "notifications.event.import_completed",
   "media.scan.failed": "notifications.event.media_scan_failed",
   "provider.unreachable": "notifications.event.provider_unreachable",
+  "provider.recovered": "notifications.event.provider_recovered",
   takedown: "notifications.event.takedown",
   "write.rejected": "notifications.event.write_rejected",
   "recommendation.warning": "notifications.event.recommendation_warning",

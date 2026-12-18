@@ -39,6 +39,7 @@ mod monitoring;
 mod pin;
 pub mod preflight;
 mod probe;
+mod provider_alerts;
 mod provider_status;
 mod provider_test;
 mod quota;

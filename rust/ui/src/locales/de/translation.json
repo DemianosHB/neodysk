@@ -1530,6 +1530,7 @@
       "media_scan_failed": "Scan des Medienservers fehlgeschlagen",
       "par2_failed": "PAR2-Reparatur fehlgeschlagen",
       "par2_succeeded": "PAR2-Reparatur erfolgreich",
+      "provider_recovered": "Anbieter wieder erreichbar",
       "provider_unreachable": "Anbieter nicht erreichbar",
       "queue_forwarded": "An SABnzbd weitergeleitet",
       "backup_remote_failed": "Externe Backup-Kopie fehlgeschlagen",

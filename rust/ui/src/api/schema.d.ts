@@ -4018,7 +4018,7 @@ export interface components {
          * @description What happened. Serialized as the dotted name webhooks are subscribed to.
          * @enum {string}
          */
-        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device";
+        EventKind: "health.failed" | "health.repaired" | "par2.repair.succeeded" | "par2.repair.failed" | "watchtower.found" | "watchtower.grab.failed" | "queue.import.failed" | "queue.forwarded" | "queue.import.completed" | "media.scan.failed" | "provider.unreachable" | "provider.recovered" | "takedown" | "write.rejected" | "recommendation.warning" | "backup.remote.failed" | "ip.blocked" | "ip.unblocked" | "login.new_device";
         /** @description An unfinished change users may switch on while it is measured. */
         Experiment: {
             description: string;

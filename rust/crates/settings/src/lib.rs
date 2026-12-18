@@ -37,8 +37,13 @@ pub enum EventKind {
     /// A configured Plex, Jellyfin or Emby server did not accept the library scan.
     #[serde(rename = "media.scan.failed")]
     MediaScanFailed,
+    /// A provider has been down for several minutes: its breaker is open, or it keeps
+    /// failing to connect.
     #[serde(rename = "provider.unreachable")]
     ProviderUnreachable,
+    /// A provider that was reported as unreachable connects again.
+    #[serde(rename = "provider.recovered")]
+    ProviderRecovered,
     #[serde(rename = "takedown")]
     Takedown,
     #[serde(rename = "write.rejected")]
@@ -69,7 +74,7 @@ impl EventKind {
         !matches!(self, Self::QueueImportCompleted)
     }
 
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::HealthFailed,
         Self::HealthRepaired,
         Self::Par2RepairSucceeded,
@@ -81,6 +86,7 @@ impl EventKind {
         Self::QueueImportCompleted,
         Self::MediaScanFailed,
         Self::ProviderUnreachable,
+        Self::ProviderRecovered,
         Self::Takedown,
         Self::WriteRejected,
         Self::RecommendationWarning,
@@ -104,6 +110,7 @@ impl EventKind {
             Self::QueueImportCompleted => "queue.import.completed",
             Self::MediaScanFailed => "media.scan.failed",
             Self::ProviderUnreachable => "provider.unreachable",
+            Self::ProviderRecovered => "provider.recovered",
             Self::Takedown => "takedown",
             Self::WriteRejected => "write.rejected",
             Self::RecommendationWarning => "recommendation.warning",
@@ -132,6 +139,7 @@ impl EventKind {
             | Self::QueueForwarded
             | Self::QueueImportCompleted
             | Self::MediaScanFailed
+            | Self::ProviderRecovered
             | Self::WriteRejected
             | Self::IpBlocked
             | Self::IpUnblocked
@@ -155,6 +163,7 @@ impl EventKind {
             Self::QueueImportCompleted => "Import completed",
             Self::MediaScanFailed => "Media server scan failed",
             Self::ProviderUnreachable => "Provider unreachable",
+            Self::ProviderRecovered => "Provider recovered",
             Self::Takedown => "Takedown detected",
             Self::WriteRejected => "Write rejected (read-only)",
             Self::RecommendationWarning => "New recommendation warning",
