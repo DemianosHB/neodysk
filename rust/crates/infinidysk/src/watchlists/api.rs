@@ -322,15 +322,17 @@ fn test_target(body: &TestBody, saved: Option<&WatchlistSource>) -> Result<(Stri
         typed => typed,
     };
     let valid = reqwest::Url::parse(url)
-        .ok()
-        .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
     if !valid {
         return Err(Fail::Bad(
             "Enter the address of Overseerr or Jellyseerr, like http://host:5055".to_owned(),
         ));
     }
+    // The stored key belongs to the stored address: for another address it is not sent.
     let key = match body.seerr_api_key.trim() {
-        "" | MASK => saved.map_or("", |s| s.seerr_api_key.0.as_str()),
+        "" | MASK => saved
+            .filter(|s| s.seerr_url == url)
+            .map_or("", |s| s.seerr_api_key.0.as_str()),
         typed => typed,
     };
     if key.is_empty() {
@@ -570,9 +572,10 @@ mod tests {
                 ("http://seerr:5055", "stored")
             );
         }
-        // A changed address is tested as typed, with the stored key.
-        let (url, key) = target(&body("http://other:1", MASK), Some(&saved)).unwrap();
-        assert_eq!((url.as_str(), key.as_str()), ("http://other:1", "stored"));
+        // The stored key is not sent to another address.
+        assert!(target(&body("http://other:1", MASK), Some(&saved)).is_err());
+        let (_, key) = target(&body("http://other:1", "typed"), Some(&saved)).unwrap();
+        assert_eq!(key, "typed");
         // A typed key wins.
         let (_, key) = target(&body("", "new"), Some(&saved)).unwrap();
         assert_eq!(key, "new");
