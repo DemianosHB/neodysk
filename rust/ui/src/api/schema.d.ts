@@ -6665,7 +6665,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a287e6-2651-70e9-acf1-835871b8a8f4
+             * @default 01a28923-82ac-7150-afda-a2886a566fab
              */
             id: string;
             /**
@@ -7521,6 +7521,8 @@ export interface components {
             connections: number;
             /** Format: int32 */
             current_depth: number;
+            /** @description Connections used by the pipeline-depth sweep, once that sweep starts. */
+            depth_connections?: number | null;
             /** @description Auto-tune: one sample per pipeline depth tried, in order. */
             depths: components["schemas"]["Sample"][];
             error?: string | null;

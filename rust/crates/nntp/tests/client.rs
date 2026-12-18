@@ -2005,6 +2005,104 @@ async fn warm_keeps_the_floor_only_where_eligible_and_never_during_a_lease() {
 }
 
 #[tokio::test]
+async fn exclusive_all_drains_every_pool_and_restores_all_warm_floors() {
+    let servers = [
+        LoopbackServer::start([]).await.unwrap(),
+        LoopbackServer::start([]).await.unwrap(),
+    ];
+    let downloads = Downloads::new(16);
+    let floored = |server: &LoopbackServer, floor| {
+        let port = server.addr().port();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            port,
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 4,
+            pipeline_depth: 2,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: floor,
+        };
+        Provider {
+            pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+            ..provider(port, 0, None, &downloads)
+        }
+    };
+    let client = Client::new([floored(&servers[0], 2), floored(&servers[1], 1)]);
+    let open = || servers.each_ref().map(LoopbackServer::open_connections);
+    let settle = |want: [usize; 2]| async move {
+        for _ in 0..100 {
+            if open() == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(open(), want);
+    };
+
+    client.warm().await;
+    settle([2, 1]).await;
+    let lease = client.exclusive_all(Duration::from_secs(1)).await.unwrap();
+    settle([0, 0]).await;
+    assert_eq!(
+        servers.each_ref().map(LoopbackServer::quit_commands),
+        [2, 1]
+    );
+    client.warm().await;
+    settle([0, 0]).await;
+
+    drop(lease);
+    client.warm().await;
+    settle([2, 1]).await;
+}
+
+#[tokio::test]
+async fn exclusive_all_timeout_leaves_no_lease_and_opens_no_more_connections() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(16);
+    let client = Arc::new(Client::new([provider(
+        server.addr().port(),
+        0,
+        None,
+        &downloads,
+    )]));
+    let (arrived, release) = server.hold_article(&corpus.articles[0].message_id);
+    let running = tokio::spawn({
+        let client = Arc::clone(&client);
+        let id = corpus.articles[0].message_id.clone();
+        async move { client.body(&id, Workload::Queue, None).await }
+    });
+    arrived.await.unwrap();
+
+    let lease = client.exclusive_all(Duration::from_millis(50)).await;
+    assert!(lease.is_none(), "a busy pool must not yield a lease");
+    drop(lease);
+    assert_eq!(server.open_connections(), 1);
+    assert_eq!(server.peak_connections(), 1);
+    assert_eq!(server.body_commands(), 1);
+
+    release.send(()).unwrap();
+    running.await.unwrap().unwrap();
+    let lease = client.exclusive_all(Duration::from_secs(1)).await.unwrap();
+    for _ in 0..100 {
+        if server.open_connections() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(server.open_connections(), 0);
+    assert_eq!(server.peak_connections(), 1);
+    drop(lease);
+}
+
+#[tokio::test]
 async fn background_connects_that_fail_are_counted_without_a_trip() {
     let dead = TcpListener::bind("127.0.0.1:0")
         .await

@@ -3,7 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use infinidysk_nntp::{Connections, Downloads, Endpoint, Pool, PoolConfig, TlsMode, Usage};
+use infinidysk_nntp::{
+    Connections, Credentials, Downloads, Endpoint, Pool, PoolConfig, PoolConnectErrorKind, TlsMode,
+    Usage,
+};
 use infinidysk_testkit::{Corpus, Impairment, LoopbackServer};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -23,6 +26,35 @@ fn pool(server: &LoopbackServer, config: PoolConfig, downloads: &Arc<Downloads>)
     )
     .unwrap();
     Arc::new(Pool::new(endpoint, config, Arc::clone(downloads)).unwrap())
+}
+
+fn authenticated_pool(
+    server: &LoopbackServer,
+    config: PoolConfig,
+    downloads: &Arc<Downloads>,
+) -> Arc<Pool> {
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        Some(Credentials {
+            username: "reader".to_owned(),
+            password: "secret".to_owned(),
+        }),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    Arc::new(Pool::new(endpoint, config, Arc::clone(downloads)).unwrap())
+}
+
+async fn wait_open(server: &LoopbackServer, want: usize) {
+    for _ in 0..100 {
+        if server.open_connections() == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(server.open_connections(), want);
 }
 
 /// Fetches every article concurrently and checks each lands at its offset.
@@ -510,4 +542,189 @@ async fn a_shared_global_cap_bounds_connections_across_pools() {
     assert!(server.peak_connections() <= 8);
     first.abort();
     second.abort();
+}
+
+#[tokio::test]
+async fn prewarm_report_exposes_partial_connection_limit_before_any_body() {
+    let corpus = Arc::new(Corpus::generate(1025, 2, ARTICLE_SIZE));
+    let server = LoopbackServer::start_limited(corpus.articles.clone(), 2)
+        .await
+        .unwrap();
+    let downloads = Downloads::new(DOWNLOADS);
+    let config = PoolConfig {
+        max_connections: 4,
+        pipeline_depth: 2,
+        idle_timeout: Duration::from_secs(30),
+        min_connections: 4,
+    };
+    let pool = pool(&server, config, &downloads);
+
+    let report = pool.prewarm_report(4).await;
+    assert_eq!((report.requested, report.opened), (4, 2));
+    assert_eq!(
+        report.fatal_error.as_ref().map(|error| error.kind),
+        Some(PoolConnectErrorKind::ConnectionLimit)
+    );
+    assert!(
+        report
+            .fatal_error
+            .is_some_and(|error| error.message.contains("502"))
+    );
+    assert_eq!(server.body_commands(), 0);
+
+    let shutdown = pool.shutdown(Duration::from_secs(1)).await;
+    assert!(shutdown.clean, "{shutdown:?}");
+    assert_eq!(
+        (shutdown.closing, shutdown.closed, shutdown.remaining),
+        (2, 2, 0)
+    );
+    assert_eq!(shutdown.quit.succeeded, 2);
+    wait_open(&server, 0).await;
+    assert_eq!(server.quit_commands(), 2);
+}
+
+#[tokio::test]
+async fn prewarm_report_preserves_an_auth_rejection() {
+    let corpus = Arc::new(Corpus::generate(1025, 1, ARTICLE_SIZE));
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    server.refuse_logins(Some("481 Authentication failed"));
+    let downloads = Downloads::new(DOWNLOADS);
+    let config = PoolConfig {
+        max_connections: 2,
+        pipeline_depth: 1,
+        idle_timeout: Duration::from_secs(30),
+        min_connections: 2,
+    };
+    let pool = authenticated_pool(&server, config, &downloads);
+
+    let report = pool.prewarm_report(2).await;
+    assert_eq!((report.requested, report.opened), (2, 0));
+    assert_eq!(
+        report.fatal_error.as_ref().map(|error| error.kind),
+        Some(PoolConnectErrorKind::AuthRejected)
+    );
+    assert_eq!(server.body_commands(), 0);
+    assert!(pool.shutdown(Duration::from_secs(1)).await.clean);
+}
+
+#[tokio::test]
+async fn shutdown_drains_body_and_quits_before_the_next_authenticated_pool() {
+    let corpus = Arc::new(Corpus::generate(1025, 2, ARTICLE_SIZE));
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(DOWNLOADS);
+    let config = PoolConfig {
+        max_connections: 1,
+        pipeline_depth: 1,
+        idle_timeout: Duration::from_secs(30),
+        min_connections: 1,
+    };
+    let pool = authenticated_pool(&server, config, &downloads);
+    assert_eq!(pool.prewarm_report(1).await.opened, 1);
+    let (arrived, release) = server.hold_article(&corpus.articles[0].message_id);
+    let body = tokio::spawn({
+        let pool = Arc::clone(&pool);
+        let id = corpus.articles[0].message_id.clone();
+        async move { pool.body(&id).await }
+    });
+    arrived.await.unwrap();
+
+    let shutdown = tokio::spawn({
+        let pool = Arc::clone(&pool);
+        async move { pool.shutdown(Duration::from_secs(1)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!shutdown.is_finished(), "the running BODY must drain first");
+    release.send(()).unwrap();
+    let report = shutdown.await.unwrap();
+    assert!(report.clean, "{report:?}");
+    assert_eq!((report.closing, report.closed, report.remaining), (1, 1, 0));
+    assert_eq!(report.quit.succeeded, 1);
+    body.await.unwrap().unwrap();
+    wait_open(&server, 0).await;
+    assert_eq!((server.logins(), server.quit_commands()), (1, 1));
+
+    let next = authenticated_pool(&server, config, &downloads);
+    assert_eq!(next.prewarm_report(1).await.opened, 1);
+    assert_eq!((server.logins(), server.quit_commands()), (2, 1));
+    assert!(next.shutdown(Duration::from_secs(1)).await.clean);
+    wait_open(&server, 0).await;
+}
+
+#[tokio::test]
+async fn shutdown_timeout_aborts_a_held_body_and_reports_the_skipped_quit() {
+    let corpus = Arc::new(Corpus::generate(1025, 1, ARTICLE_SIZE));
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let downloads = Downloads::new(DOWNLOADS);
+    let config = PoolConfig {
+        max_connections: 1,
+        pipeline_depth: 1,
+        idle_timeout: Duration::from_secs(30),
+        min_connections: 1,
+    };
+    let pool = pool(&server, config, &downloads);
+    assert_eq!(pool.prewarm_report(1).await.opened, 1);
+    let (arrived, release) = server.hold_article(&corpus.articles[0].message_id);
+    let body = tokio::spawn({
+        let pool = Arc::clone(&pool);
+        let id = corpus.articles[0].message_id.clone();
+        async move { pool.body(&id).await }
+    });
+    arrived.await.unwrap();
+
+    let report = pool.shutdown(Duration::from_millis(20)).await;
+    assert!(!report.clean, "{report:?}");
+    assert_eq!(report.remaining, 0);
+    assert_eq!(report.quit.skipped, 1);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), body)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(server.quit_commands(), 0);
+    release.send(()).unwrap();
+    wait_open(&server, 0).await;
+}
+
+#[tokio::test]
+async fn shutdown_cancels_an_external_connect_that_never_gets_a_greeting() {
+    let corpus = Arc::new(Corpus::generate(1025, 1, ARTICLE_SIZE));
+    let server =
+        LoopbackServer::start_hanging(corpus.articles.clone(), 0, 0, Duration::from_secs(60))
+            .await
+            .unwrap();
+    let downloads = Downloads::new(DOWNLOADS);
+    let config = PoolConfig {
+        max_connections: 1,
+        pipeline_depth: 1,
+        idle_timeout: Duration::from_secs(30),
+        min_connections: 1,
+    };
+    let pool = pool(&server, config, &downloads);
+    let dialing = tokio::spawn({
+        let pool = Arc::clone(&pool);
+        async move { pool.prewarm_report(1).await }
+    });
+    wait_open(&server, 1).await;
+
+    let report = tokio::time::timeout(
+        Duration::from_millis(500),
+        pool.shutdown(Duration::from_millis(20)),
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.closing, report.closed, report.remaining), (1, 1, 0));
+    let prewarm = tokio::time::timeout(Duration::from_secs(1), dialing)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((prewarm.requested, prewarm.opened), (1, 0));
+    wait_open(&server, 0).await;
 }
