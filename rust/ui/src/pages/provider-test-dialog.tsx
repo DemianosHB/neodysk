@@ -102,7 +102,7 @@ export function ProviderTestDialog({ target, onClose }: { target: TestTarget | n
                 : t("providers.test.title_speed")}
           </DialogTitle>
           <DialogDescription>
-            {tune ? t("providers.test.description_tune") : t("providers.test.description_speed")}
+            {tune ? t("providers.test.description_tune_skipping") : t("providers.test.description_speed")}
           </DialogDescription>
         </DialogHeader>
         {tests.isError && <Failure error={tests.error} />}
@@ -277,7 +277,7 @@ function ComboChart({ run }: { run: Run }) {
                 style={{ width: `${(c.mb_per_s / top) * 100}%` }}
               />
             </div>
-            <span className={cn("text-right tabular-nums", best && "font-medium")}>{c.articles === 0 ? t("providers.test.combo.failed") : mbps(c.mb_per_s)}</span>
+            <span className={cn("text-right tabular-nums", best && "font-medium")}>{c.articles === 0 ? t("providers.test.combo.skipped") : mbps(c.mb_per_s)}</span>
           </div>
         );
       })}

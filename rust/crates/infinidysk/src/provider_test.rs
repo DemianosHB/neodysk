@@ -682,7 +682,8 @@ enum SampleError {
     Quota,
     /// Account, authentication, capacity, article or cleanup failures are fatal.
     Fatal(String),
-    /// One unsupported endpoint may be skipped during the combo sweep.
+    /// One unsupported or broken endpoint (refused, reset, failed TLS handshake) may be
+    /// skipped during the combo sweep.
     Unsupported(String),
     /// One unreachable endpoint may be skipped; a repeated timeout is fatal.
     Timeout(String),
@@ -728,6 +729,12 @@ fn validate_prewarm(report: &PrewarmReport) -> Result<(), SampleError> {
     let reason = capacity_reason(report, report.last_error.as_ref());
     match report.last_error.as_ref().map(|error| error.kind) {
         Some(PoolConnectErrorKind::Unsupported) => Err(SampleError::Unsupported(reason)),
+        // Nothing opened and the connection broke before login: this port or security
+        // setting is unusable (#966). After some connections opened it is a capacity
+        // problem of the account, so it stays fatal.
+        Some(PoolConnectErrorKind::Endpoint) if report.opened == 0 => {
+            Err(SampleError::Unsupported(reason))
+        }
         Some(PoolConnectErrorKind::Timeout) => Err(SampleError::Timeout(reason)),
         _ => Err(SampleError::Fatal(reason)),
     }
@@ -823,6 +830,9 @@ async fn measure(
             let total = PORTS.len() * CONNECTIONS.len() + 1;
             let mut tried = 1usize;
             let mut previous_timeout: Option<String> = None;
+            // Ports that could not be used at all: their other connection counts would
+            // fail the same way, so they are marked skipped without another connect.
+            let mut unusable: Vec<(bool, u16)> = Vec::new();
             for &(tls, port) in &PORTS {
                 for &count in &CONNECTIONS {
                     let count = usize::from(count).min(connections);
@@ -830,6 +840,17 @@ async fn measure(
                         .iter()
                         .any(|c| c.tls == tls && c.port == port && c.connections == count)
                     {
+                        continue;
+                    }
+                    if unusable.contains(&(tls, port)) {
+                        record_failed_combo(
+                            tls,
+                            port,
+                            count,
+                            "this port was already skipped",
+                            on_combo,
+                            &mut combos,
+                        );
                         continue;
                     }
                     phase(format!(
@@ -850,6 +871,9 @@ async fn measure(
                         {
                             Ok(measured) => measured,
                             Err(error) => {
+                                if matches!(error, SampleError::Unsupported(_)) {
+                                    unusable.push((tls, port));
+                                }
                                 let reason = match combo_skip_reason(
                                     error,
                                     &mut previous_timeout,
@@ -1439,6 +1463,16 @@ mod tests {
             validate_prewarm(&report(1, 0, Some(PoolConnectErrorKind::Timeout))),
             Err(SampleError::Timeout(_))
         ));
+        // A reset or failed TLS handshake with nothing opened skips the port (#966); after
+        // some connections opened it is still a capacity failure.
+        assert!(matches!(
+            validate_prewarm(&report(4, 0, Some(PoolConnectErrorKind::Endpoint))),
+            Err(SampleError::Unsupported(_))
+        ));
+        assert!(matches!(
+            validate_prewarm(&report(4, 2, Some(PoolConnectErrorKind::Endpoint))),
+            Err(SampleError::Fatal(_))
+        ));
         assert!(matches!(
             validate_prewarm(&report(1, 0, Some(PoolConnectErrorKind::Other))),
             Err(SampleError::Fatal(_))
@@ -1622,6 +1656,38 @@ mod tests {
         ));
         assert_eq!(server.body_commands(), 0);
         wait_closed(&server).await;
+    }
+
+    #[tokio::test]
+    async fn sample_skips_an_endpoint_that_resets_the_handshake() {
+        // A port that takes the connection and drops it, like 443 resetting a TLS hello.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                drop(socket);
+            }
+        });
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            port,
+            TlsMode::Unverified,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let error = sample(
+            endpoint,
+            &Arc::new(Usage::default()),
+            4,
+            1,
+            &["id".to_owned()],
+            (0, Duration::ZERO, Duration::from_millis(10)),
+            &|_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, SampleError::Unsupported(_)), "{error:?}");
     }
 
     #[tokio::test]

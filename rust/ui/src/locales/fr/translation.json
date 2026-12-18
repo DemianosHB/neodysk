@@ -2359,11 +2359,11 @@
         "ssl_other": "Appliquer le port {{port}} (SSL) · {{count, number}} connexions"
       },
       "combo": {
-        "failed": "échoué",
         "plain_one": "{{port}} clair · {{count, number}} connexion",
         "plain_other": "{{port}} clair · {{count, number}} connexions",
         "ssl_one": "{{port}} SSL · {{count, number}} connexion",
         "ssl_other": "{{port}} SSL · {{count, number}} connexions",
+        "skipped": "ignoré",
         "unchanged": "Les paramètres enregistrés correspondent déjà à la meilleure combinaison."
       },
       "combos_more_one": "{{count, number}} combinaison supplémentaire mesurée",
@@ -2372,7 +2372,7 @@
       "connections_testing_other": "{{count, number}} connexions pendant le test",
       "depth": "Profondeur {{depth, number}}",
       "description_speed": "Télécharge des articles de test avec les paramètres enregistrés du fournisseur : 5 secondes de chauffe, puis 20 mesurées. S'arrête si une lecture démarre. Les données comptent dans le quota du fournisseur ; une ligne rapide peut utiliser plusieurs Go.",
-      "description_tune": "Balaye les combinaisons port/sécurité (SSL 563/443/993, clair 119) x nombres de connexions (4/8/16/32, plafonnés par le compte) puis les profondeurs de pipeline 1, 4, 8 et 16 avec la combinaison recommandée, 13 secondes par mesure. Chaque mesure exige toutes les connexions demandées ; les ports non supportés sont ignorés, mais les erreurs de compte, d’authentification et les timeouts répétés arrêtent le réglage. Tous les pools de fournisseurs activés sont vidés pendant le réglage puis restaurés. Enregistre la profondeur la plus rapide ; la meilleure combinaison n'est appliquée que si vous choisissez Appliquer. S'arrête si une lecture démarre. Les données comptent dans le quota du fournisseur ; une ligne rapide peut utiliser plusieurs Go.",
+      "description_tune_skipping": "Balaye les combinaisons port/sécurité (SSL 563/443/993, clair 119) x nombres de connexions (4/8/16/32, plafonnés par le compte) puis les profondeurs de pipeline 1, 4, 8 et 16 avec la combinaison recommandée, 13 secondes par mesure. Chaque mesure exige toutes les connexions demandées ; un port non supporté ou qui réinitialise la connexion est ignoré, mais les erreurs de compte, d’authentification et les timeouts répétés arrêtent le réglage. Tous les pools de fournisseurs activés sont vidés pendant le réglage puis restaurés. Enregistre la profondeur la plus rapide ; la meilleure combinaison n'est appliquée que si vous choisissez Appliquer. S'arrête si une lecture démarre. Les données comptent dans le quota du fournisseur ; une ligne rapide peut utiliser plusieurs Go.",
       "not_saved": "Meilleure profondeur {{depth, number}} ; non enregistrée.",
       "plain_warning": "Connexion en clair sans TLS : l'identifiant et toutes les données d'articles sont envoyés non chiffrés.",
       "saved": "Profondeur {{depth, number}} enregistrée (était {{was, number}}).",
