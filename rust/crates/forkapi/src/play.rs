@@ -1827,6 +1827,10 @@ enum CommitReason {
     /// A direct stream's first read failed once. It may be a provider's hiccup, so the
     /// candidate is skipped for this click only and carries no mark (#658).
     HeadUnreadable,
+    /// A short read in the middle of the file failed on a click's first request (a player's
+    /// side request): the request answers its own `503`, no other release is tried for it
+    /// and nothing is marked (#940).
+    SideRequestFailed,
     EnqueueFailed,
     BudgetTimeout,
     Cancelled,
@@ -2526,6 +2530,13 @@ async fn run_batch(
                         streamed = true;
                         (Some(response), CommitReason::Completed, None)
                     }
+                    Some(unservable) if failed_side_request(&unservable) => {
+                        info!(
+                            url = %redact::credentials(&best.candidate.nzb_url),
+                            "play direct stream: a short mid-file read failed; answering this request only"
+                        );
+                        (Some(unservable), CommitReason::SideRequestFailed, None)
+                    }
                     Some(unservable) => {
                         // Filler at every provider marks the candidate for the failed TTL;
                         // a read that failed once marks nothing (#658).
@@ -2593,7 +2604,7 @@ async fn run_batch(
                 nzo.map(Published::Queue)
             };
             match reason {
-                CommitReason::Completed => {
+                CommitReason::Completed | CommitReason::SideRequestFailed => {
                     cancel_remaining_and_record(
                         state,
                         pool,
@@ -3576,6 +3587,16 @@ impl ServedRange {
     }
 }
 
+/// Whether a `503` is a failed short read in the middle of the file: no verdict on the
+/// release (#940).
+fn failed_side_request(response: &Response) -> bool {
+    response.extensions().get::<HeadFailure>() == Some(&HeadFailure::Unreadable)
+        && response
+            .extensions()
+            .get::<ServedRange>()
+            .is_some_and(|range| range.is_side_request())
+}
+
 fn head_failed(kind: HeadFailure) -> Response {
     let mut response = unservable();
     response.extensions_mut().insert(kind);
@@ -4129,13 +4150,7 @@ async fn serve_pinned(
         // release: the player's side request (a subtitle hash reads the file's tail) gets
         // its own 503 and the stream keeps its pin (#940). A failed file start, filler or
         // a failed open drops it as before.
-        Some(response)
-            if response.extensions().get::<HeadFailure>() == Some(&HeadFailure::Unreadable)
-                && response
-                    .extensions()
-                    .get::<ServedRange>()
-                    .is_some_and(|range| range.is_side_request()) =>
-        {
+        Some(response) if failed_side_request(&response) => {
             debug!(
                 url = %redact::credentials(&pinned.nzb_url),
                 "play direct stream: a short read of the pinned release failed; keeping the pin"
@@ -5421,7 +5436,9 @@ pub(crate) fn record_attempt(
 fn map_commit_reason(r: CommitReason) -> WatchdogOutcome {
     match r {
         CommitReason::Completed => WatchdogOutcome::QueueCompleted,
-        CommitReason::QueueFailed | CommitReason::HeadUnreadable => WatchdogOutcome::QueueFailed,
+        CommitReason::QueueFailed
+        | CommitReason::HeadUnreadable
+        | CommitReason::SideRequestFailed => WatchdogOutcome::QueueFailed,
         CommitReason::EnqueueFailed => WatchdogOutcome::EnqueueFailed,
         CommitReason::BudgetTimeout => WatchdogOutcome::BudgetTimeout,
         CommitReason::Cancelled | CommitReason::Aborted => WatchdogOutcome::Cancelled,
@@ -5436,6 +5453,9 @@ fn commit_reason_message(r: CommitReason) -> Option<&'static str> {
         CommitReason::HeadUnreadable => {
             Some("The first read failed — skipped for this click, not marked")
         }
+        CommitReason::SideRequestFailed => Some(
+            "A short read in the middle of the file failed — this request only, no other release tried",
+        ),
         CommitReason::EnqueueFailed => Some("Could not enqueue the NZB (DB or fetch error)"),
         CommitReason::BudgetTimeout => Some("Queue still processing when total budget elapsed"),
         CommitReason::Cancelled => Some("Client disconnected or request cancelled"),

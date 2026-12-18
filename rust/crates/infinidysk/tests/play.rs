@@ -2586,6 +2586,70 @@ async fn a_failed_tail_read_on_a_pinned_link_keeps_the_pin() {
     );
 }
 
+/// A short read in the middle of the file that fails on a click's very first request is the
+/// player's side request, not a verdict on the release (#940): it answers its own `503`
+/// instead of trying the next release of the group for it, and nothing is marked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_mid_file_read_on_a_first_click_tries_no_other_release() {
+    const ARTICLE: usize = 700;
+    let a = Corpus::generate(50, 30, ARTICLE).data;
+    let b = Corpus::generate(51, 30, ARTICLE).data;
+    let posted_a = post("rel50", "release-name.mkv", &a, ARTICLE);
+    let posted_b = post("rel51", "release-name.mkv", &b, ARTICLE);
+    let mut all = posted_a.clone();
+    all.extend(posted_b.clone());
+    let server = LoopbackServer::start(all).await.unwrap();
+    let xml_a = nzb_xml("release-name.mkv yEnc", &posted_a, ARTICLE, a.len());
+    let xml_b = nzb_xml("release-name.mkv yEnc", &posted_b, ARTICLE, b.len());
+    let (addr_a, _ta) = http_server(200, Box::leak(xml_a.into_boxed_str())).await;
+    let (addr_b, served_b) = http_server(200, Box::leak(xml_b.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{addr_a}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "2"),
+            ("INFINIDYSK__PLAY__WATCHDOG_ENABLED", "false"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    play.set_head_read_min(Duration::ZERO);
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate(
+                "<release-name>",
+                &format!("http://{addr_a}/rel50.nzb"),
+                i64::try_from(a.len()).unwrap(),
+            ),
+            candidate(
+                "<release-name> b",
+                &format!("http://{addr_b}/rel51.nzb"),
+                i64::try_from(b.len()).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt550",
+        Timestamp::now(),
+    );
+    server.stall_article(&posted_a[15].message_id, 10, Duration::from_secs(30));
+    let range = format!("bytes={}-{}", 15 * ARTICLE + 10, 15 * ARTICLE + 109);
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[("range", range.as_str())],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    assert!(
+        served_b.lock().unwrap().is_empty(),
+        "the second release was never asked for: {:?}",
+        served_b.lock().unwrap()
+    );
+}
+
 /// A HEAD on the direct play URL answers the metadata from the NZB alone: it opens no read,
 /// starts no stall watch and asks no provider for a segment (#526). With reaping disabled
 /// (`webdav.idle_timeout_seconds = 0`) a session left open would never end (#383).
