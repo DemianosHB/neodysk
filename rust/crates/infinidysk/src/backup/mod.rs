@@ -475,6 +475,12 @@ impl Backups {
         self.parts.live.clone().map(|live| boot::Paths { live })
     }
 
+    /// Whether Settings → Backups lists the undo copy, so it can be deleted there.
+    pub(crate) fn undo_listed(&self) -> bool {
+        self.paths()
+            .is_some_and(|paths| undo_size(&paths).is_some())
+    }
+
     fn set_attempt(
         &self,
         id: Uuid,

@@ -1862,6 +1862,21 @@
       },
       "verify_unknown": "Verfügbarkeit von {{file}}: <state>{{state}}</state>"
     },
+    "cleanup_paused": {
+      "open_backups": "Backup-Einstellungen öffnen",
+      "open_database": "Datenbank-Einstellungen öffnen",
+      "read_cutover": "infinidysk konnte die Datenbankkopie von vor dem PostgreSQL-Wechsel unter <code>{{path}}</code> nicht lesen, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "read_previous_sqlite": "infinidysk konnte die frühere SQLite-Datenbank unter <code>{{path}}</code> nicht lesen, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "read_undo": "infinidysk konnte die Datenbank für das Rückgängigmachen der Wiederherstellung unter <code>{{path}}</code> nicht lesen, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "resolve_backups": "Prüfe die Datei, mögliche -wal- oder -journal-Begleitdateien und die Ordnerrechte. Wenn du die Wiederherstellung nicht mehr rückgängig machen willst, lösche die Rückgängig-Kopie unter Einstellungen → Backups. infinidysk löscht Kopien zum Zurückgehen nie automatisch.",
+      "resolve_database": "Prüfe die Datei, mögliche -wal- oder -journal-Begleitdateien und die Rechte des Konfigurationsordners. Wenn du nicht mehr zu SQLite zurückgehen willst, lösche die gespeicherte Kopie unter Einstellungen → Datenbank. infinidysk löscht Kopien zum Zurückgehen nie automatisch.",
+      "resolve_manual": "Prüfe die Datei, mögliche -wal- oder -journal-Begleitdateien und die Ordnerrechte. Verschiebe oder entferne die gespeicherte Kopie nur von Hand, wenn du sie nicht mehr zum Zurückgehen brauchst. infinidysk löscht Kopien zum Zurückgehen nie automatisch.",
+      "resolve_sync": "Prüfe den Datenträger und die Ordnerrechte, damit infinidysk bestätigen kann, dass die entfernte Kopie zum Zurückgehen auf dem Datenträger wirklich weg ist. infinidysk löscht Kopien zum Zurückgehen nie automatisch.",
+      "sync_cutover": "infinidysk konnte nicht auf dem Datenträger bestätigen, dass die Datenbankkopie von vor dem PostgreSQL-Wechsel unter <code>{{path}}</code> weg ist, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "sync_previous_sqlite": "infinidysk konnte nicht auf dem Datenträger bestätigen, dass die frühere SQLite-Datenbank unter <code>{{path}}</code> weg ist, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "sync_undo": "infinidysk konnte nicht auf dem Datenträger bestätigen, dass die Datenbank für das Rückgängigmachen der Wiederherstellung unter <code>{{path}}</code> weg ist, deshalb bleiben ungenutzte Reparaturdateien erhalten, um ein Zurückgehen zu schützen.",
+      "title": "Die Reparatur-Bereinigung ist pausiert"
+    },
     "enable_hint": "Aktiviere zuerst die PAR2-Reparatur unter <link>Einstellungen → Experimente</link> und starte neu.",
     "jobs": {
       "cancel": "Aufgabe abbrechen",

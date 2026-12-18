@@ -1950,6 +1950,21 @@
       },
       "verify_unknown": "Disponibilité pour {{file}} : <state>{{state}}</state>"
     },
+    "cleanup_paused": {
+      "open_backups": "Ouvrir les réglages des sauvegardes",
+      "open_database": "Ouvrir les réglages de la base de données",
+      "read_cutover": "infinidysk n'a pas pu lire la copie de la base d'avant le passage à PostgreSQL à l'emplacement <code>{{path}}</code> ; les fichiers de réparation inutilisés sont donc conservés pour protéger un retour en arrière.",
+      "read_previous_sqlite": "infinidysk n'a pas pu lire l'ancienne base SQLite à l'emplacement <code>{{path}}</code> ; les fichiers de réparation inutilisés sont donc conservés pour protéger un retour en arrière.",
+      "read_undo": "infinidysk n'a pas pu lire la base conservée pour annuler la restauration à l'emplacement <code>{{path}}</code> ; les fichiers de réparation inutilisés sont donc conservés pour protéger un retour en arrière.",
+      "resolve_backups": "Vérifiez le fichier, les éventuels fichiers annexes -wal ou -journal et les droits du dossier. Si vous ne souhaitez plus annuler la restauration, supprimez la copie d'annulation sous Paramètres → Sauvegardes. infinidysk ne supprime jamais automatiquement les copies de retour en arrière.",
+      "resolve_database": "Vérifiez le fichier, les éventuels fichiers annexes -wal ou -journal et les droits du dossier de configuration. Si vous ne souhaitez plus revenir à SQLite, supprimez la copie conservée sous Paramètres → Base de données. infinidysk ne supprime jamais automatiquement les copies de retour en arrière.",
+      "resolve_manual": "Vérifiez le fichier, les éventuels fichiers annexes -wal ou -journal et les droits du dossier. Ne déplacez ou ne supprimez la copie conservée à la main que si vous n'en avez plus besoin pour un retour en arrière. infinidysk ne supprime jamais automatiquement les copies de retour en arrière.",
+      "resolve_sync": "Vérifiez le volume et les droits du dossier pour qu'infinidysk puisse confirmer sur le disque que la copie de retour en arrière supprimée a bien disparu. infinidysk ne supprime jamais automatiquement les copies de retour en arrière.",
+      "sync_cutover": "infinidysk n'a pas pu confirmer sur le disque que la copie de la base d'avant le passage à PostgreSQL à l'emplacement <code>{{path}}</code> a disparu ; les fichiers de réparation inutilisés sont donc conservés pour protéger un retour en arrière.",
+      "sync_previous_sqlite": "infinidysk n'a pas pu confirmer sur le disque que l'ancienne base SQLite à l'emplacement <code>{{path}}</code> a disparu ; les fichiers de réparation inutilisés sont donc conservés pour protéger un retour en arrière.",
+      "sync_undo": "infinidysk n'a pas pu confirmer sur le disque que la base conservée pour annuler la restauration à l'emplacement <code>{{path}}</code> a disparu ; les fichiers de réparation inutilisés sont donc conservés pour protéger un retour en arrière.",
+      "title": "Le nettoyage des réparations est suspendu"
+    },
     "enable_hint": "Activez la réparation PAR2 dans <link>Paramètres → Expérimentations</link> et redémarrez d'abord.",
     "jobs": {
       "cancel": "Annuler la tâche",

@@ -3638,6 +3638,8 @@ export interface components {
         CheckRepair: "none" | "replacement_requested" | "replaced" | "action_needed" | "deleted";
         /** @enum {string} */
         CheckResult: "healthy" | "missing" | "degraded" | "inconclusive" | "damaged";
+        /** @enum {string} */
+        CleanupResolution: "database_settings" | "backup_settings" | "manual" | "directory_sync";
         /** @description One port/security/connections combo measured during a tune. */
         Combo: {
             articles: number;
@@ -5893,6 +5895,7 @@ export interface components {
             verify_only: boolean;
         };
         Par2Jobs: {
+            cleanup_pause?: components["schemas"]["RepairCleanupPause"] | null;
             enabled: boolean;
             /** @description Pending jobs, then the latest finished ones. */
             jobs: components["schemas"]["Par2Job"][];
@@ -7342,6 +7345,16 @@ export interface components {
              */
             readahead_window_seconds: number;
         };
+        RepairCleanupPause: {
+            /** @description Which saved database prevented repair cleanup from running. */
+            database: components["schemas"]["RollbackDatabase"];
+            /** @description Path to the affected saved database on disk. */
+            path: string;
+            /** @description Why the saved database could not be read reliably. */
+            reason: string;
+            /** @description Where the operator can resolve the saved copy without automatic deletion. */
+            resolution: components["schemas"]["CleanupResolution"];
+        };
         RescueView: {
             /** Format: int64 */
             count: number;
@@ -7493,6 +7506,11 @@ export interface components {
          * @enum {string}
          */
         Role: "admin" | "read_only" | "user";
+        /**
+         * @description Which saved rollback database prevented repair cleanup from running.
+         * @enum {string}
+         */
+        RollbackDatabase: "previous_sqlite" | "cutover" | "undo";
         /** @description One provider's part of a job. */
         Run: {
             /** @description Whether `recommended_depth` was saved. */
