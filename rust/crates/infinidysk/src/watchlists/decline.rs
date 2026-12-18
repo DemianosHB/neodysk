@@ -65,7 +65,17 @@ impl Watchlists {
             return Err(DeclineError::Unknown);
         }
         if items.iter().any(|row| row.state == DECLINED) {
-            return Ok(());
+            // Seerr already declined it; a write that failed midway left some titles
+            // unmarked, so finish marking those.
+            let unmarked: Vec<&WatchlistItemRow> = items
+                .iter()
+                .copied()
+                .filter(|row| row.state == "gave_up")
+                .collect();
+            return self
+                .mark_declined(source, &unmarked)
+                .await
+                .map_err(DeclineError::Source);
         }
         if items.iter().any(|row| row.state != "gave_up") {
             return Err(DeclineError::NotGivenUp(
@@ -128,6 +138,14 @@ impl Watchlists {
         }
         .decline(request)
         .await?;
+        self.mark_declined(source, items).await
+    }
+
+    async fn mark_declined(
+        &self,
+        source: &WatchlistSource,
+        items: &[&WatchlistItemRow],
+    ) -> Result<(), SourceError> {
         let at = now_ms();
         for row in items {
             self.db
