@@ -2508,6 +2508,84 @@ async fn a_head_read_stalled_at_every_provider_ends_at_the_click_budget() {
     );
 }
 
+/// A short read in the middle of a pinned release that fails (a subtitle hash reads the
+/// file's tail) answers its own 503 and keeps the pin (#940): the next request on the link
+/// streams the same release, `ETag` unchanged; a failed read of the file's start still drops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_tail_read_on_a_pinned_link_keeps_the_pin() {
+    const ARTICLE: usize = 700;
+    let corpus = Corpus::generate(49, 30, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel49", "release-name.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len());
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            ("INFINIDYSK__PLAY__TOTAL_BUDGET_SECONDS", "2"),
+            ("INFINIDYSK__PLAY__WATCHDOG_ENABLED", "false"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    play.set_head_read_min(Duration::ZERO);
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel49.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt549",
+        Timestamp::now(),
+    );
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let first = send(&app, "GET", &url, &[("range", "bytes=0-99")]).await;
+    assert_eq!(first.code, StatusCode::PARTIAL_CONTENT, "{}", first.text());
+    let etag = first.headers.get(header::ETAG).cloned();
+    assert!(
+        play.is_pinned("tok", &tokens[0]),
+        "the first click pinned it"
+    );
+
+    // A segment in the middle stalls past the head deadline: that short read fails alone.
+    server.stall_article(&articles[15].message_id, 10, Duration::from_secs(30));
+    let tail = format!("bytes={}-{}", 15 * ARTICLE + 10, 15 * ARTICLE + 109);
+    let failed = send(&app, "GET", &url, &[("range", tail.as_str())]).await;
+    assert_eq!(
+        failed.code,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        failed.text()
+    );
+
+    assert!(
+        play.is_pinned("tok", &tokens[0]),
+        "a failed short read in the middle keeps the pin"
+    );
+    let again = send(&app, "GET", &url, &[("range", "bytes=0-99")]).await;
+    assert_eq!(again.code, StatusCode::PARTIAL_CONTENT, "{}", again.text());
+    assert_eq!(again.headers.get(header::ETAG).cloned(), etag);
+    assert!(again.body == data[..100], "the same release streams");
+    // The file's start failing is about the release itself: that drops the pin.
+    server.stall_article(&articles[0].message_id, 10, Duration::from_secs(30));
+    let at_start = send(&app, "GET", &url, &[("range", "bytes=0-99")]).await;
+    assert_eq!(
+        at_start.code,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        at_start.text()
+    );
+    assert!(
+        !play.is_pinned("tok", &tokens[0]),
+        "a failed read of the file's start drops the pin"
+    );
+}
+
 /// A HEAD on the direct play URL answers the metadata from the NZB alone: it opens no read,
 /// starts no stall watch and asks no provider for a segment (#526). With reaping disabled
 /// (`webdav.idle_timeout_seconds = 0`) a session left open would never end (#383).

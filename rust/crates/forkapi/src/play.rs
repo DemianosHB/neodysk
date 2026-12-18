@@ -1535,6 +1535,13 @@ impl Play {
             .cloned()
     }
 
+    /// Whether the play link of `nzb_token` under `profile_token` still streams a pinned
+    /// release (#656). Tests read it to tell a kept pin from a click resolved again (#940).
+    #[must_use]
+    pub fn is_pinned(&self, profile_token: &str, nzb_token: &str) -> bool {
+        self.pins.get(profile_token, nzb_token).is_some()
+    }
+
     /// Sets the least the head read of a direct stream is given when the click's budget is
     /// already spent (default [`HEAD_READ_MIN`]). Tests lower it to end a stalled head read
     /// before the provider layer's own watchdog does (#726).
@@ -3548,6 +3555,27 @@ enum HeadFailure {
     ZeroFilled,
 }
 
+/// The longest range a failed read may ask for and still count as a side request of a
+/// player (a subtitle hash reads the last 64 KB, a probe a few segments) rather than the
+/// playback itself (#940). A bigger or open-ended range is the stream.
+const SIDE_REQUEST_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The range a `503` was answered for, in the response's extensions: a pinned link keeps
+/// its pin when a short read in the middle of the file fails (#940).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ServedRange {
+    start: u64,
+    remaining: u64,
+}
+
+impl ServedRange {
+    /// A bounded read that does not start the file: what fails alone, without saying
+    /// anything about the release.
+    fn is_side_request(self) -> bool {
+        self.start > 0 && self.remaining <= SIDE_REQUEST_MAX_BYTES
+    }
+}
+
 fn head_failed(kind: HeadFailure) -> Response {
     let mut response = unservable();
     response.extensions_mut().insert(kind);
@@ -4020,7 +4048,11 @@ async fn serve_resolved(
         );
         state.counters.record(PlayOutcome::Unservable);
         close_session(&session);
-        return Some(head_failed(HeadFailure::Unreadable));
+        let mut response = head_failed(HeadFailure::Unreadable);
+        response
+            .extensions_mut()
+            .insert(ServedRange { start, remaining });
+        return Some(response);
     }
     first.truncate(head.unwrap_or(0));
     // The release's first segment was zero-filled at every provider, so the head of this
@@ -4093,6 +4125,23 @@ async fn serve_pinned(
     }
     match response {
         Some(response) if response.status() != StatusCode::SERVICE_UNAVAILABLE => Some(response),
+        // A short read in the middle of the file that failed says nothing about the
+        // release: the player's side request (a subtitle hash reads the file's tail) gets
+        // its own 503 and the stream keeps its pin (#940). A failed file start, filler or
+        // a failed open drops it as before.
+        Some(response)
+            if response.extensions().get::<HeadFailure>() == Some(&HeadFailure::Unreadable)
+                && response
+                    .extensions()
+                    .get::<ServedRange>()
+                    .is_some_and(|range| range.is_side_request()) =>
+        {
+            debug!(
+                url = %redact::credentials(&pinned.nzb_url),
+                "play direct stream: a short read of the pinned release failed; keeping the pin"
+            );
+            Some(response)
+        }
         _ => {
             state.pins.remove(token, nzb_token);
             debug!(
