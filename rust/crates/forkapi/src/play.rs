@@ -4601,6 +4601,7 @@ async fn run_inspection(job: Inspection) -> Found {
     let password = archive_password(&nzb_file_name, &doc);
     // The wait for a place is not part of the cap: the cap bounds the reads.
     let _place = state.inspection_slots.acquire().await.ok();
+    let progress = Arc::new(qimport::Progress::default());
     let imported = tokio::time::timeout(
         cap,
         qimport::import(
@@ -4610,13 +4611,27 @@ async fn run_inspection(job: Inspection) -> Found {
             &category,
             &rules,
             password,
-            Arc::new(qimport::Progress::default()),
+            Arc::clone(&progress),
             None,
             None,
             false,
         ),
     )
     .await;
+    // What the inspection read, whatever became of it: a cold start of a packed release
+    // that reads gigabytes shows here which volumes took the whole-volume path and why (#957).
+    let reads = progress.reads();
+    info!(
+        url = %redact::credentials(&url),
+        declared_bytes,
+        bodies = reads.bodies,
+        bytes_read = reads.bytes,
+        quick_volumes = reads.quick_volumes,
+        measured_repeated_article = reads.measured_repeated,
+        measured_last_article_mismatch = reads.measured_tail,
+        measured_size_unchecked = reads.measured_geometry,
+        "play direct stream: archive inspection read"
+    );
     let outputs = match imported {
         Err(_) => {
             info!(

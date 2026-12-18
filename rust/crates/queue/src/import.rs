@@ -123,6 +123,38 @@ pub struct Progress {
     step: AtomicU8,
     /// Highest percent reported, so the shown value never goes back.
     shown: AtomicU8,
+    /// Article bodies received, and their decoded bytes.
+    bodies: AtomicU64,
+    body_bytes: AtomicU64,
+    /// Volumes whose sizes came from the first and the last article, and those read whole.
+    quick: AtomicU64,
+    measured: [AtomicU64; 3],
+}
+
+/// Why a volume was read whole instead of from its first and last article.
+#[derive(Debug, Clone, Copy)]
+enum Measured {
+    /// The NZB lists an article more than once.
+    Repeated,
+    /// The last article did not confirm the size the first one implies.
+    Tail,
+    /// No size to check the last article against: another offset than 0 or no known length.
+    Geometry,
+}
+
+/// What the planner read of the providers' articles; the summary of an inspection (#957).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reads {
+    /// Article bodies received, and their decoded bytes.
+    pub bodies: u64,
+    pub bytes: u64,
+    /// Volumes laid out from their first and last article.
+    pub quick_volumes: u64,
+    /// Volumes read whole, by why: a repeated article, a last article that did not fit,
+    /// a size that could not be checked.
+    pub measured_repeated: u64,
+    pub measured_tail: u64,
+    pub measured_geometry: u64,
 }
 
 impl Default for Progress {
@@ -136,6 +168,10 @@ impl Default for Progress {
             expected: AtomicU64::new(0),
             step: AtomicU8::new(Step::Starting as u8),
             shown: AtomicU8::new(0),
+            bodies: AtomicU64::new(0),
+            body_bytes: AtomicU64::new(0),
+            quick: AtomicU64::new(0),
+            measured: Default::default(),
         }
     }
 }
@@ -151,6 +187,19 @@ pub struct Snapshot {
 }
 
 impl Progress {
+    /// What the planner has read so far.
+    pub fn reads(&self) -> Reads {
+        let at = |i: usize| self.measured[i].load(Ordering::Relaxed);
+        Reads {
+            bodies: self.bodies.load(Ordering::Relaxed),
+            bytes: self.body_bytes.load(Ordering::Relaxed),
+            quick_volumes: self.quick.load(Ordering::Relaxed),
+            measured_repeated: at(Measured::Repeated as usize),
+            measured_tail: at(Measured::Tail as usize),
+            measured_geometry: at(Measured::Geometry as usize),
+        }
+    }
+
     /// Provider requests answered so far.
     pub fn answered(&self) -> u64 {
         self.answered.load(Ordering::Relaxed)
@@ -173,6 +222,12 @@ impl Progress {
     /// are queued and none is out at a provider, so no answer is due and none is hung.
     pub fn only_waiting_for_check(&self) -> bool {
         self.waiting.load(Ordering::Relaxed) > 0 && self.in_flight() == 0
+    }
+
+    /// Counts a body received from a provider.
+    fn count_body(&self, bytes: usize) {
+        self.bodies.fetch_add(1, Ordering::Relaxed);
+        self.body_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
     fn request(&self) {
@@ -501,6 +556,7 @@ impl Articles for Job {
                         .provider_body_with(id, self.workload, Some(&probe), None, expect)
                         .await?
                 };
+                self.progress.count_body(body.data.len());
                 Ok(body.data)
             }
             .await;
@@ -1085,6 +1141,7 @@ async fn fetch(job: &Job, id: &str, begin: Option<u64>) -> Result<Option<Body>, 
     job.done(&probe);
     match body {
         Ok(body) => {
+            job.progress.count_body(body.data.len());
             job.received(id, body.data.len())?;
             Ok(Some(body))
         }
@@ -1477,12 +1534,27 @@ async fn layout(
                     {
                         short = gap;
                     }
-                    measure(job, &name, &ids, complete, short).await?
+                    let why = if repeated {
+                        Measured::Repeated
+                    } else {
+                        Measured::Tail
+                    };
+                    measure(job, &name, &ids, complete, short, why).await?
                 }
             }
         }
-        _ => measure(job, &name, &ids, complete, short).await?,
+        _ => {
+            let why = if repeated {
+                Measured::Repeated
+            } else {
+                Measured::Geometry
+            };
+            measure(job, &name, &ids, complete, short, why).await?
+        }
     };
+    if trusted {
+        job.progress.quick.fetch_add(1, Ordering::Relaxed);
+    }
     cached.push((head, first.offset, first.data));
     job.bodies().extend(
         cached
@@ -1532,10 +1604,12 @@ async fn measure(
     ids: &[String],
     complete: impl Fn(u64) -> bool,
     short: bool,
+    why: Measured,
 ) -> Result<Vec<(String, u64)>, Error> {
     if short {
         return Err(lacks(name));
     }
+    job.progress.measured[why as usize].fetch_add(1, Ordering::Relaxed);
     // Where each entry's article decodes to; `None` when no provider has a usable one.
     let bodies = join_all(ids.iter().map(|id| {
         let (job, id) = (Arc::clone(job), id.clone());

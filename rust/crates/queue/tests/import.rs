@@ -5146,7 +5146,8 @@ async fn inner_nzb_wrapper_ignores_disguised_par2() {
 }
 
 /// What an import reads of a packed release, per scenario (#957). The play inspection runs
-/// this same import, so its reads are these. The clean case is pinned; the others are
+/// this same import, so its reads are these. Clean posts and a wrong `size=` are pinned at two
+/// articles per volume, a repeated article by a ceiling; every case is also
 /// printed (`--nocapture`) as the measurement the issue asks for.
 mod reads {
     use super::*;
@@ -5170,7 +5171,7 @@ mod reads {
         names: &[String],
         volumes: &[Vec<u8>],
         post_as: Post,
-    ) -> (Vec<usize>, usize, bool) {
+    ) -> (Vec<usize>, usize, bool, infinidysk_queue::import::Reads) {
         let mut posted: Vec<_> = volumes
             .iter()
             .zip(names)
@@ -5229,7 +5230,9 @@ mod reads {
                     .sum::<usize>()
             })
             .sum();
-        let (server, queue) = setup(all).await;
+        let server = LoopbackServer::start(all).await.unwrap();
+        let path = std::env::temp_dir().join(format!("infinidysk-queue-{}.sqlite", ItemId::new()));
+        let (queue, client) = queue_budgeted(&[&server], &path, 5, 32).await;
         let db = queue.db().clone();
         let history = run(&queue, &db, &xml).await;
         let counts = server.body_counts();
@@ -5244,10 +5247,36 @@ mod reads {
             })
             .collect();
         let fetched: usize = counts.iter().map(|(id, n)| sizes[id] * n).sum();
+        // The same import once more, to read the summary the play inspection logs: it must
+        // agree with what the server was asked for (#957).
+        let before: usize = counts.values().sum();
+        let parsed = infinidysk_queue::nzb::parse(&xml).unwrap();
+        let progress = Arc::new(infinidysk_queue::import::Progress::default());
+        infinidysk_queue::import::import(
+            &client,
+            &parsed,
+            "job",
+            "tv",
+            &infinidysk_queue::import::Rules {
+                check_percent: 0,
+                ..Default::default()
+            },
+            None,
+            Arc::clone(&progress),
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let summary = progress.reads();
+        let asked = server.body_counts().values().sum::<usize>() - before;
+        assert_eq!(summary.bodies, asked as u64, "{summary:?}");
         (
             per_volume,
             fetched * 100 / posted_bytes,
             history.status == JobStatus::Completed,
+            summary,
         )
     }
 
@@ -5271,20 +5300,79 @@ mod reads {
             .map(|i| format!("k3j9x0q2.part{:02}.rar", i + 1))
             .collect();
         for post_as in [Post::Clean, Post::WrongSize, Post::LastTwice] {
-            let (per_volume, share, ok) = read(&rar_names, &rar, post_as).await;
+            let (per_volume, share, ok, summary) = read(&rar_names, &rar, post_as).await;
             report(&format!("rar5 {post_as:?}"), &per_volume, share, ok);
-            if matches!(post_as, Post::Clean) {
-                assert!(ok);
-                assert!(per_volume.iter().all(|&n| n == 2), "{per_volume:?}");
+            assert!(ok, "rar5 {post_as:?}");
+            let volumes = VOLUMES as u64;
+            match post_as {
+                // The first article and the last: two per volume, a seventh or less of the
+                // posted bytes.
+                Post::Clean | Post::WrongSize => {
+                    assert!(per_volume.iter().all(|&n| n == 2), "{per_volume:?}");
+                    assert!(share <= 15, "{share}% of the posted bytes");
+                    assert_eq!(
+                        (summary.quick_volumes, summary.measured_repeated),
+                        (volumes, 0),
+                        "{summary:?}"
+                    );
+                }
+                // A repeated article makes each volume read whole. Pinned as a ceiling so a
+                // change that reads more shows here; the exact count is what #957 measured:
+                // 13 bodies a volume, the 8 posted articles among them.
+                Post::LastTwice => {
+                    assert_eq!(
+                        (summary.quick_volumes, summary.measured_repeated),
+                        (0, volumes),
+                        "{summary:?}"
+                    );
+                    assert!(per_volume.iter().all(|&n| n <= 13), "{per_volume:?}");
+                    assert!(share <= 115, "{share}% of the posted bytes");
+                }
             }
         }
+        let rar4 = rar4_set(
+            "Clip.mkv",
+            &video,
+            video.len().div_ceil(VOLUMES),
+            0x30,
+            false,
+        );
+        let rar4_names: Vec<String> = (0..rar4.len())
+            .map(|i| format!("k3j9x0q2.part{:02}.rar", i + 1))
+            .collect();
+        let (per_volume, share, ok, summary) = read(&rar4_names, &rar4, Post::Clean).await;
+        report("rar4 Clean", &per_volume, share, ok);
+        assert_eq!(
+            (
+                summary.quick_volumes,
+                summary.measured_repeated + summary.measured_tail + summary.measured_geometry
+            ),
+            (VOLUMES as u64, 0),
+            "{summary:?}"
+        );
+
+        assert!(ok);
+        assert!(per_volume.iter().all(|&n| n == 2), "{per_volume:?}");
+        assert!(share <= 15, "{share}% of the posted bytes");
         let archive = sevenzip(&[("Clip.mkv", &video)]);
         let chunk = archive.len().div_ceil(VOLUMES);
         let parts: Vec<Vec<u8>> = archive.chunks(chunk).map(<[u8]>::to_vec).collect();
         let names: Vec<String> = (0..parts.len())
             .map(|i| format!("x.7z.{:03}", i + 1))
             .collect();
-        let (per_volume, share, ok) = read(&names, &parts, Post::Clean).await;
+        let (per_volume, share, ok, summary) = read(&names, &parts, Post::Clean).await;
         report("7z Clean", &per_volume, share, ok);
+        assert_eq!(
+            (
+                summary.quick_volumes,
+                summary.measured_repeated + summary.measured_tail + summary.measured_geometry
+            ),
+            (VOLUMES as u64, 0),
+            "{summary:?}"
+        );
+
+        assert!(ok);
+        assert!(per_volume.iter().all(|&n| n == 2), "{per_volume:?}");
+        assert!(share <= 15, "{share}% of the posted bytes");
     }
 }
