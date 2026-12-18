@@ -1031,6 +1031,40 @@ async fn play_streams_on_demand_by_default() {
     }
 }
 
+/// A client over two loopback providers on separate backbones, so their answers can
+/// form a placement quorum.
+fn two_provider_client(a: &LoopbackServer, b: &LoopbackServer) -> Arc<Client> {
+    let providers = [a, b].into_iter().zip(0..).map(|(server, priority)| {
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 4,
+                pipeline_depth: 4,
+                idle_timeout: Duration::from_secs(5),
+                min_connections: 0,
+            },
+            Downloads::new(32),
+        )
+        .unwrap();
+        Provider {
+            pool,
+            key: format!("p{priority}"),
+            name: String::new(),
+            priority,
+            backbone: Some(format!("b{priority}")),
+        }
+    });
+    Arc::new(Client::new(providers))
+}
+
 /// A fresh release whose NZB claims the wrong layout is measured before the first byte:
 /// one BODY of its first segment walks the providers, a quorum's placement lands in the
 /// geometry cache, and the stream then fetches every segment once instead of paying a
@@ -1044,37 +1078,7 @@ async fn play_measures_a_fresh_releases_geometry_before_the_first_byte() {
     let articles = post("rel9", "release-name.mkv", &data, ARTICLE);
     let a = LoopbackServer::start(articles.clone()).await.unwrap();
     let b = LoopbackServer::start(articles.clone()).await.unwrap();
-    let client = {
-        let providers = [&a, &b].into_iter().zip(0..).map(|(server, priority)| {
-            let endpoint = Endpoint::new(
-                "127.0.0.1",
-                server.addr().port(),
-                TlsMode::Plain,
-                None,
-                Duration::from_secs(5),
-            )
-            .unwrap();
-            let pool = Pool::new(
-                endpoint,
-                PoolConfig {
-                    max_connections: 4,
-                    pipeline_depth: 4,
-                    idle_timeout: Duration::from_secs(5),
-                    min_connections: 0,
-                },
-                Downloads::new(32),
-            )
-            .unwrap();
-            Provider {
-                pool,
-                key: format!("p{priority}"),
-                name: String::new(),
-                priority,
-                backbone: Some(format!("b{priority}")),
-            }
-        });
-        Arc::new(Client::new(providers))
-    };
+    let client = two_provider_client(&a, &b);
     // The NZB claims 4 bytes fewer for the first segment than were posted.
     let xml = nzb_xml("release-name.mkv yEnc", &articles, ARTICLE, data.len()).replacen(
         "bytes=\"700\"",
@@ -1694,6 +1698,74 @@ async fn play_direct_uses_the_measured_length_instead_of_the_nzb_claim() {
     assert_eq!(
         r.headers[header::CONTENT_RANGE],
         format!("bytes */{len}").as_str()
+    );
+}
+
+/// When the measurement does not end before the headers are built, the response uses the
+/// NZB's longer claim. A probe of its last bytes then starts past the real end and reads
+/// nothing. Once the real length is known, that probe is answered with a 416 that names it,
+/// not with the retryable 503 that sends the click to another release (#916).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn play_direct_answers_416_for_a_probe_past_the_measured_end() {
+    const ARTICLE: usize = 700;
+    const ARTICLES: usize = 6;
+    const OVERHEAD: usize = 30;
+    let corpus = Corpus::generate(97, ARTICLES, ARTICLE);
+    let data = corpus.data.clone();
+    let articles = post("rel416", "release-name.mkv", &data, ARTICLE);
+    let a = LoopbackServer::start(articles.clone()).await.unwrap();
+    let b = LoopbackServer::start(articles.clone()).await.unwrap();
+    // The second provider holds the first segment back, so the measurement ends late.
+    b.stall_article(&articles[0].message_id, 1, Duration::from_millis(500));
+    let client = two_provider_client(&a, &b);
+    let claimed = ARTICLES * (ARTICLE + OVERHEAD);
+    let xml = nzb_xml(
+        "release-name.mkv yEnc",
+        &articles,
+        ARTICLE + OVERHEAD,
+        claimed,
+    );
+    let key = {
+        let doc = nzb::parse(&nzb::decompress(xml.as_bytes()).unwrap()).unwrap();
+        doc.files[0].content_hash()
+    };
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db, _cache, _negative) = build_app_with_verifier(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        Arc::clone(&client),
+        client,
+    )
+    .await;
+    play.set_geometry_wait(Duration::from_millis(20));
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel416.nzb"),
+            i64::try_from(claimed).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt917",
+        Timestamp::now(),
+    );
+    let r = send(
+        &app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", tokens[0]),
+        &[("range", "bytes=-100")],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::RANGE_NOT_SATISFIABLE, "{}", r.text());
+    assert_eq!(
+        r.headers[header::CONTENT_RANGE],
+        format!("bytes */{}", data.len()).as_str()
+    );
+    assert_eq!(
+        play.vfs.geometry().get(&key).map(|healed| healed.file_size),
+        Some(data.len() as u64),
+        "the real length the 416 names is the measured one"
     );
 }
 

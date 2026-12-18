@@ -260,6 +260,9 @@ pub struct Play {
     /// The least the head read of a direct stream is given, in milliseconds; see
     /// [`HEAD_READ_MIN`] and [`Play::set_head_read_min`].
     head_read_min_ms: AtomicU64,
+    /// How long a request waits for the posted-geometry measurement, in milliseconds; see
+    /// [`PLAY_GEOMETRY_WAIT`] and [`Play::set_geometry_wait`].
+    geometry_wait_ms: AtomicU64,
     /// Who each recent click was for (#794): the label of its access token, by click id, so a
     /// watchdog row can name the person without every recording call carrying the request.
     click_labels: Mutex<HashMap<String, String>>,
@@ -301,6 +304,9 @@ pub fn build(
         measuring: Mutex::new(HashMap::new()),
         head_read_min_ms: AtomicU64::new(
             u64::try_from(HEAD_READ_MIN.as_millis()).unwrap_or(u64::MAX),
+        ),
+        geometry_wait_ms: AtomicU64::new(
+            u64::try_from(PLAY_GEOMETRY_WAIT.as_millis()).unwrap_or(u64::MAX),
         ),
         click_labels: Mutex::new(HashMap::new()),
     })
@@ -1509,6 +1515,16 @@ impl Play {
         );
     }
 
+    /// Sets how long a request waits for the posted-geometry measurement before it builds
+    /// its headers (default [`PLAY_GEOMETRY_WAIT`]). Tests shorten it to answer before a
+    /// slow measurement ends (#916).
+    pub fn set_geometry_wait(&self, wait: Duration) {
+        self.geometry_wait_ms.store(
+            u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
     /// Makes sure the posted geometry of a freshly released file is measured before its
     /// first segment is read (#634). An untrusted layout makes every prefetched segment
     /// walk all providers before a quorum adopts the posted layout; one BODY of the first
@@ -1566,7 +1582,8 @@ impl Play {
                 done
             }
         };
-        let wait = PLAY_GEOMETRY_WAIT.min(deadline.saturating_duration_since(Instant::now()));
+        let wait = Duration::from_millis(self.geometry_wait_ms.load(Ordering::Relaxed))
+            .min(deadline.saturating_duration_since(Instant::now()));
         tokio::select! {
             () = ct.cancelled() => {}
             _ = tokio::time::timeout(wait, done.wait_for(|finished| *finished)) => {}
@@ -3843,6 +3860,30 @@ async fn serve_resolved(
             "the first read produced no byte before the head deadline",
         ))
     });
+    // An empty read of a range that starts at or past the measured end is no fault of the
+    // release: the headers were built with the NZB's longer claim because the measurement
+    // ended late, and the reader then learned the real length. A 416 that names it lets the
+    // player ask again inside the file; a 503 would send the click to another release (#916).
+    if matches!(head, Ok(0))
+        && let Some(measured) = measured_size(state, resolved)
+        && start >= measured
+    {
+        debug!(
+            url = %redact::credentials(nzb_url),
+            name = %name,
+            start,
+            size,
+            measured,
+            "play direct stream: the range starts past the measured end; answering 416"
+        );
+        close_session(&session);
+        let mut out = HeaderMap::new();
+        if let Ok(value) = HeaderValue::try_from(format!("bytes */{measured}")) {
+            out.insert(header::CONTENT_RANGE, value);
+        }
+        state.counters.record(PlayOutcome::RangeUnsatisfiable);
+        return Some((StatusCode::RANGE_NOT_SATISFIABLE, out).into_response());
+    }
     let reason = match &head {
         Ok(0) => Some("the first read ended before any byte".to_owned()),
         Err(error) => Some(error.to_string()),
