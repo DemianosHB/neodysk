@@ -86,6 +86,9 @@ unaffected. See [Troubleshooting](Troubleshooting) if you expected a write to wo
 - Chat messages are shortened to 1000 characters and escaped for the target service.
 - Optionally set a **secret** per webhook: generic payloads are then signed (`X-Signature: sha256=HMAC(secret, body)`), ntfy receives `Authorization: Bearer <secret>`. The secret is never included in payloads or logs.
 - Delivery is best-effort (3 attempts with backoff) and never blocks playback or repair. The last delivery per webhook is shown in the UI.
+- A delivery counts as sent when the service confirms it. For **Discord** that means a message receipt (neodysk posts with `?wait=true`; a `204`, or a `200` without a message `id`, is reported as not confirmed); every other format counts any 2xx. A redirect is never followed and counts as a failure. On a `429` or `503` the `Retry-After` header (seconds or an HTTP date) is honoured for the next attempt, up to 30 seconds.
+- A blank event message is sent as the event title for **Gotify**, **ntfy** and **Pushover**, which refuse or mis-show an empty one.
+- **Pushover** `400` answers are not repeated. One that names only the notice (for example a message that is too long) fails that notice. One that names the application token or user key pauses the webhook for 10 minutes, so a wrong key does not fail every event; editing the webhook or pressing **Test** lifts the pause.
 - Webhook URLs follow the same SSRF protection as NZB fetches: link-local/cloud-metadata targets are always refused; private/loopback targets need `network.fetch_allow_private` (Settings → System → Network); the NZB-fetch allowlist does not apply to webhook hosts.
 
 See [Configuration](Configuration) → Notifications for the environment-variable form (`INFINIDYSK__NOTIFICATIONS__WEBHOOKS`, `INFINIDYSK__NOTIFICATIONS__MEDIA_SERVERS`).
