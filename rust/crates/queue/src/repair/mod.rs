@@ -1304,8 +1304,8 @@ impl<'a> Early<'a> {
     /// allowance it has without the early stop. Probes are bounded by one per later
     /// posting per attempt.
     /// ponytail: on a path where a later posting can still rescue the set, the provider
-    /// serves each probed part twice; holding the probed body for that read would save
-    /// one read per posting, at the cost of evicting it under memory pressure. (#353)
+    /// serves each probed part twice (#353); holding the probed body for that read would
+    /// save one read per posting, at the cost of evicting it under memory pressure.
     async fn probe(
         &self,
         client: &Client,
