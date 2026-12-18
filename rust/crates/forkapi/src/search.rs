@@ -1217,7 +1217,7 @@ fn catalog_description(candidate: &Candidate) -> String {
     if let Some(quality) = play::quality_label(&candidate.title) {
         parts.push(quality);
     }
-    if let Some(posted) = candidate.posted {
+    if let Some(posted) = play::release_date(candidate) {
         parts.push(format!(
             "📅 {}",
             play::format_age(Timestamp::now() - posted)

@@ -877,7 +877,7 @@ fn create_streams(
     let file_idx = nzb_details.as_ref().map(|d| d.file_index);
     let par2 = nzb_details.as_ref().map(|d| d.par2);
     let base = base_url.trim_end_matches('/');
-    let publish_date = c.posted.or(c.usenet_date).map(|t| t.to_string());
+    let publish_date = release_date(c).map(|t| t.to_string());
     let (video_size, video_hash) =
         stream_video_size(state, nzb_details.as_ref(), &c.nzb_url, c.size);
     let hints = |binge_group: String, service: Option<&'static str>| StreamBehaviorHints {
@@ -994,6 +994,12 @@ fn regex_escape(value: &str) -> String {
     out
 }
 
+/// When the release was posted: the indexer's date, else the Usenet date. A Watchtower
+/// shortlist pointer keeps only the Usenet date, so its candidates have no indexer date.
+pub(crate) fn release_date(c: &Candidate) -> Option<Timestamp> {
+    c.posted.or(c.usenet_date)
+}
+
 /// v1 `ProfileAddonFactory.BuildDescription`.
 fn build_description(
     c: &Candidate,
@@ -1007,7 +1013,7 @@ fn build_description(
     if let Some(q) = quality_label(&c.title) {
         details.push(q);
     }
-    if let Some(posted) = c.posted {
+    if let Some(posted) = release_date(c) {
         details.push(format!("📅 {}", format_age(Timestamp::now() - posted)));
     }
     let mut lines = vec![
@@ -5964,6 +5970,17 @@ mod tests {
         // A total budget below the reserve: only the total budget lifts the 1 s floor.
         play.total_budget_seconds = 3;
         assert_eq!(nzb_fetch_budget_setting(&play), "play.total_budget_seconds");
+    }
+
+    #[test]
+    fn the_age_falls_back_to_the_usenet_date() {
+        let mut c = candidate("t", 1, "u");
+        let two_days_ago = Timestamp::now() - jiff::SignedDuration::from_secs(2 * 86_400 + 60);
+        assert!(!build_description(&c, "idx", false, false, &[], &[]).contains('📅'));
+        c.usenet_date = Some(two_days_ago);
+        assert!(build_description(&c, "idx", false, false, &[], &[]).contains("📅 2d"));
+        c.posted = Some(Timestamp::now() - jiff::SignedDuration::from_secs(3 * 86_400 + 60));
+        assert!(build_description(&c, "idx", false, false, &[], &[]).contains("📅 3d"));
     }
 
     fn candidate(title: &str, size: i64, nzb_url: &str) -> Candidate {
