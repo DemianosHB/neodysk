@@ -34,6 +34,8 @@ pub struct ListItem {
     pub request: Option<u64>,
     /// A 4K request (Overseerr, Jellyseerr): it is searched with the source's 4K profile.
     pub is_4k: bool,
+    /// The media id Overseerr/Jellyseerr keeps for the title, which status reports name.
+    pub media_id: Option<u64>,
     /// The one season of a show this item is for; `None` is the first season.
     pub season: Option<u32>,
 }
@@ -149,6 +151,7 @@ mod tests {
             tvdb: Some(3),
             request: None,
             is_4k: false,
+            media_id: None,
             season: None,
         }
     }

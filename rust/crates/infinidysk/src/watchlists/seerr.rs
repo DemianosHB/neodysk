@@ -96,6 +96,37 @@ impl Seerr<'_> {
         }
     }
 
+    /// Tells Overseerr/Jellyseerr the status of a title (`POST /api/v1/media/{id}/{status}`,
+    /// body `{"is4k"}`), like `processing` once it is queued. The call is from the Overseerr
+    /// API documentation and not yet checked against a running instance (see the module
+    /// note).
+    pub async fn report(&self, media: u64, status: &str, is_4k: bool) -> Result<(), SourceError> {
+        let http_client = http::client(&http::host_of(self.base))?;
+        let reply = http::send(
+            http_client
+                .post(format!(
+                    "{}/api/v1/media/{media}/{status}",
+                    self.base.trim_end_matches('/')
+                ))
+                .header("X-Api-Key", self.api_key)
+                .json(&serde_json::json!({ "is4k": is_4k })),
+        )
+        .await?;
+        match reply.status.as_u16() {
+            401 | 403 => Err(SourceError::Failed(format!(
+                "Overseerr/Jellyseerr refused the API key (HTTP {}); reporting a status needs a key that may manage requests",
+                reply.status.as_u16()
+            ))),
+            404 => Err(SourceError::Failed(
+                "Overseerr/Jellyseerr does not know this title (HTTP 404)".to_owned(),
+            )),
+            _ if !reply.status.is_success() => {
+                Err(http::refusal(&reply, "Overseerr/Jellyseerr status"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn page(&self, client: &reqwest::Client, page: usize) -> Result<Page, SourceError> {
         let request = client
             .get(format!(
@@ -192,6 +223,7 @@ fn request_items(request: &Value, keep_4k: bool) -> Vec<ListItem> {
         tvdb: number("tvdbId"),
         request: Some(id),
         is_4k,
+        media_id: number("id"),
         season: None,
     };
     let named = match (base.tmdb, base.tvdb, &base.imdb) {
@@ -254,6 +286,27 @@ mod tests {
             (Some(1), Some("tt2"))
         );
         assert_eq!(all[0].title, "Request #4 (TMDB 1)");
+        assert_eq!(all[0].media_id, None, "no media id in the request");
+    }
+
+    #[test]
+    fn the_media_id_is_read_from_the_media_and_shared_by_every_season() {
+        let all = request_items(
+            &json!({
+                "id": 5, "type": "tv",
+                "media": {"id": 77, "tmdbId": 1, "status": 2},
+                "seasons": [{"seasonNumber": 1}, {"seasonNumber": 2}],
+            }),
+            false,
+        );
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|i| i.media_id == Some(77)));
+        // 0 is no id.
+        let none = request_items(
+            &json!({"id": 6, "type": "movie", "media": {"id": 0, "tmdbId": 1}}),
+            false,
+        );
+        assert_eq!(none[0].media_id, None);
     }
 
     #[test]
