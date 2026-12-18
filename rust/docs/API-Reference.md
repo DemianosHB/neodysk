@@ -49,7 +49,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | Addon access tokens | `/addon/tokens` (GET list, POST create; the secret is returned once), `/addon/tokens/{id}/revoke`, `/addon/tokens/{id}` (DELETE) |
 | NNTP tokens | `/nntp/tokens`, `/nntp/tokens/{id}`, `/nntp/tokens/{id}/revoke` |
 | Notifications | `/notifications`, `/notifications/test`, `/notifications/media-servers/test` |
-| Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |
+| Sessions, traces, reads | `/sessions`, `/sessions/{id}`, `/cold-starts`, `/traces`, `/traces/{id}`, `/traces/{id}/export`, `/reads`, `/tracing`, `/logs`, `/performance` |
 | NZB tools | `/nzb/preview`, `/nzb/inspect` |
 | Upgrade (1.x import) | `/upgrade/status`, `/upgrade/report`, `/upgrade/report/seen`, `/upgrade/retry`, `/upgrade/leftovers`, `/upgrade/leftovers/scan`, `/upgrade/leftovers/dismiss` |
 

@@ -3194,6 +3194,90 @@ async fn a_packed_releases_video_size_is_its_inspected_member_after_a_click() {
     );
 }
 
+/// While a packed release's archive is read before its first byte, the cold start is listed
+/// with its phase and the NZB's declared size, and it is gone once the inspection ends
+/// (#915).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cold_start_is_listed_while_its_archive_is_inspected() {
+    const ARTICLE: usize = 700;
+    let mut data = vec![0x1A, 0x45, 0xDF, 0xA3];
+    data.extend(Corpus::generate(52, 4, ARTICLE).data);
+    let vols = rar5_set("release-name.mkv", &data, 2);
+    let mut articles = Vec::new();
+    let mut files: Vec<(String, Vec<Article>, usize)> = Vec::new();
+    for (i, v) in vols.iter().enumerate() {
+        let posted = post(
+            &format!("cs{i}"),
+            &format!("x.part{:02}.rar", i + 1),
+            v,
+            ARTICLE,
+        );
+        files.push((
+            format!("x.part{:02}.rar yEnc", i + 1),
+            posted.clone(),
+            v.len(),
+        ));
+        articles.extend(posted);
+    }
+    let server = LoopbackServer::start_impaired(
+        articles,
+        Impairment {
+            response_delay: Duration::from_millis(250),
+            ..Impairment::default()
+        },
+    )
+    .await
+    .unwrap();
+    let xml = nzb_xml_multi(
+        &files
+            .iter()
+            .map(|(s, a, l)| (s.as_str(), a.as_slice(), ARTICLE, *l))
+            .collect::<Vec<_>>(),
+    );
+    let (nzb_addr, _t) = http_server(200, Box::leak(xml.into_boxed_str())).await;
+    let (app, play, _db) = build_app_with_client(
+        &format!("http://{nzb_addr}/api"),
+        PROFILES,
+        &[("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true")],
+        loopback_client(&server),
+    )
+    .await;
+    let tokens = play.search.service.cache().add_group(
+        vec![candidate(
+            "<release-name>",
+            &format!("http://{nzb_addr}/rel52.nzb"),
+            i64::try_from(data.len()).unwrap(),
+        )],
+        "movie",
+        "tok",
+        "tt552",
+        Timestamp::now(),
+    );
+    assert!(play.cold_starts().is_empty(), "nothing is being prepared");
+    let url = format!("/api/search/tok/play/{}.mkv", tokens[0]);
+    let click = tokio::spawn({
+        let app = app.clone();
+        async move { send(&app, "GET", &url, &[]).await }
+    });
+    let mut seen = None;
+    for _ in 0..200 {
+        if let Some(start) = play.cold_starts().into_iter().next() {
+            seen = Some(start);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let seen = seen.expect("the inspection is listed while it runs");
+    assert_eq!(seen.phase, "inspecting-archive");
+    assert_eq!(seen.title, "<release-name>");
+    let r = click.await.unwrap();
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert!(
+        play.cold_starts().is_empty(),
+        "the cold start ends with the inspection"
+    );
+}
+
 /// Direct play opens an encrypted-header archive the same way the queue's import path
 /// does: the password may come from the NZB's own `<head><meta type="password">`, not
 /// only from the `{{password}}` convention in the candidate's NZB file name (#517).

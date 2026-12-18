@@ -3994,6 +3994,14 @@
   },
   "system": {
     "api_docs": "Ouvrir le navigateur d'API",
+    "cold_starts": {
+      "declared": "{{size}} déclarés",
+      "elapsed_one": "{{count, number}} seconde",
+      "elapsed_other": "{{count, number}} secondes",
+      "hint": "Versions dont l'archive est lue avant que le premier octet puisse être lu. Cela continue quand un lecteur abandonne, la prochaine tentative trouve le résultat.",
+      "phase_inspecting-archive": "Lecture de l'archive",
+      "title": "En préparation"
+    },
     "description": "État de la version, du montage et du cache disque, utilisation CPU et mémoire, traces de lecture et logs récents",
     "disk": {
       "evictions_about": "À propos des expulsions",

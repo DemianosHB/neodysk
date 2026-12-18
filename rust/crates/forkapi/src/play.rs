@@ -82,8 +82,10 @@ use infinidysk_stream::Report;
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 
 use crate::failover::DirectLink;
+pub use crate::play_cache::ColdStart;
 use crate::play_cache::{
-    Coalescer, Flights, Found, Inspections, Join, NzbStore, Pins, StoredNzb, await_found,
+    Coalescer, ColdStarts, Flights, Found, Inspections, Join, NzbStore, Pins, StoredNzb,
+    await_found,
 };
 use crate::search::{self, Search};
 use crate::timeline;
@@ -242,6 +244,8 @@ pub struct Play {
     /// subtitles and the seeks of the same playback (#657).
     nzbs: NzbStore,
     inspections: Inspections,
+    /// The cold starts running now, for the admin API (#915).
+    cold_starts: Arc<ColdStarts>,
     /// The archive inspections running now, so a retried click joins one instead of
     /// starting it over and an aborted click does not lose it (#911).
     flights: Arc<Flights>,
@@ -297,6 +301,7 @@ pub fn build(
         coalescer: Arc::default(),
         nzbs: NzbStore::default(),
         inspections: Inspections::default(),
+        cold_starts: Arc::new(ColdStarts::default()),
         flights: Arc::default(),
         inspection_slots: Arc::new(tokio::sync::Semaphore::new(INSPECTIONS_AT_ONCE)),
         pins: Pins::new(PIN_IDLE_TTL),
@@ -1533,6 +1538,13 @@ impl Play {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(click_id)
             .cloned()
+    }
+
+    /// The cold starts running now, longest first: releases whose archive set is being
+    /// inspected before their first byte (#915).
+    #[must_use]
+    pub fn cold_starts(&self) -> Vec<ColdStart> {
+        self.cold_starts.snapshot()
     }
 
     /// Whether the play link of `nzb_token` under `profile_token` still streams a pinned
@@ -4459,7 +4471,12 @@ async fn pick_stream_meta(
                 "play direct stream: inspecting the archive set of this release (cold start); \
                  it goes on in the background if the player gives up"
             );
+            let cold_start =
+                state
+                    .cold_starts
+                    .begin(&job.title, "inspecting-archive", declared_bytes);
             tokio::spawn(async move {
+                let _cold_start = cold_start;
                 let started = Instant::now();
                 let found = run_inspection(job).await;
                 info!(

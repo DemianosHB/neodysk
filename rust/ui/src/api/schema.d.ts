@@ -706,6 +706,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cold-starts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Direct-play cold starts in progress, longest first: a packed release is inspected before
+         *     its first byte, which can take over a minute and goes on after a player has given up
+         *     (#915). Empty when nothing is being prepared.
+         */
+        get: operations["get_cold_starts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/database": {
         parameters: {
             query?: never;
@@ -3640,6 +3661,22 @@ export interface components {
         CheckResult: "healthy" | "missing" | "degraded" | "inconclusive" | "damaged";
         /** @enum {string} */
         CleanupResolution: "database_settings" | "backup_settings" | "manual" | "directory_sync";
+        ColdStartView: {
+            /**
+             * Format: int64
+             * @description What the NZB declares for the release, in bytes.
+             */
+            declared_bytes: number;
+            /**
+             * Format: int64
+             * @description Seconds since the phase began.
+             */
+            elapsed_secs: number;
+            /** @description `inspecting-archive`: the archive set is read before the first byte can be served. */
+            phase: string;
+            /** @description The release being prepared. */
+            title: string;
+        };
         /** @description One port/security/connections combo measured during a tune. */
         Combo: {
             articles: number;
@@ -10627,6 +10664,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Catalog"];
+                };
+            };
+        };
+    };
+    get_cold_starts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColdStartView"][];
                 };
             };
         };
