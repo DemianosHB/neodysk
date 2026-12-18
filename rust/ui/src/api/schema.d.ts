@@ -2723,6 +2723,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/watchlists/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reads one page of approved requests from an Overseerr or Jellyseerr instance and counts
+         *     them, so a wrong address or key shows before the watchlist is saved. A failure carries
+         *     the text a run would show, never the key or the address.
+         */
+        post: operations["post_watchlist_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/watchlists/{id}/connect": {
         parameters: {
             query?: never;
@@ -6596,7 +6617,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a284b0-f28a-7703-8054-429b87432778
+             * @default 01a287c3-898e-75be-bda3-edcc96f8bc04
              */
             id: string;
             /**
@@ -8265,6 +8286,16 @@ export interface components {
             name: string;
             reason: string;
         };
+        /** @description What to test: the address and key typed into the form, or those of a saved watchlist. */
+        TestBody: {
+            /**
+             * @description A saved Overseerr/Jellyseerr watchlist. An empty address, or a key that is empty or
+             *     still masked, is taken from it.
+             */
+            id?: string | null;
+            seerr_api_key?: string;
+            seerr_url?: string;
+        };
         TestRequest: {
             id: string;
         };
@@ -8279,6 +8310,13 @@ export interface components {
             speeds: {
                 [key: string]: components["schemas"]["Speed"];
             };
+        };
+        TestView: {
+            /**
+             * Format: int64
+             * @description The approved requests the instance reports.
+             */
+            requests: number;
         };
         /**
          * @description One TLS certificate for everything neodysk serves over TLS: the HTTPS web interface and
@@ -14063,6 +14101,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WatchlistsView"];
+                };
+            };
+        };
+    };
+    post_watchlist_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

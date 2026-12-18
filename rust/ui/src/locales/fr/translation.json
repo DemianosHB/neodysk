@@ -4492,6 +4492,12 @@
       "ready": "Prêt",
       "skipped": "Ignoré"
     },
+    "test": {
+      "button": "Tester la connexion",
+      "failed": "Échec de la connexion : {{reason}}",
+      "ok_one": "Connecté. Overseerr ou Jellyseerr signale {{count, number}} demande approuvée.",
+      "ok_other": "Connecté. Overseerr ou Jellyseerr signale {{count, number}} demandes approuvées."
+    },
     "title": "Listes de suivi",
     "toast": {
       "new_token": "Nouveau jeton de webhook créé. Collez-le dans Overseerr ou Jellyseerr.",

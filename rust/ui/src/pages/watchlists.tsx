@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Link2, Loader2, Play, Plus, RotateCcw, Trash2, Unlink } from "lucide-react";
+import { KeyRound, Link2, Loader2, Play, Plug, Plus, RotateCcw, Trash2, Unlink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { api, body, type Schemas } from "../api/client";
@@ -129,6 +129,7 @@ export function Watchlists() {
                         <Link2 className="size-4" /> {t("watchlists.connect")}
                       </Button>
                     ))}
+                  {view.kind === "seerr" && <TestConnection id={view.id} />}
                   <Button size="sm" variant="outline" disabled={run.isPending || view.running || !view.connected} onClick={() => run.mutate(view.id)}>
                     <Play className="size-4" /> {t("watchlists.run")}
                   </Button>
@@ -214,6 +215,25 @@ function RunLine({ view }: { view: View }) {
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * Reads one page of requests from Overseerr/Jellyseerr and says how many it found, or why not.
+ * A saved watchlist is tested by its id (the server holds the key); the add dialog sends what
+ * was typed.
+ */
+function TestConnection({ id, url = "", apiKey = "", disabled = false }: { id?: string; url?: string; apiKey?: string; disabled?: boolean }) {
+  const { t } = useTranslation();
+  const test = useMutation({
+    mutationFn: () => body(api.POST("/api/v1/watchlists/test", { body: { id, seerr_url: url, seerr_api_key: apiKey } })),
+    onSuccess: (result) => toast.success(t("watchlists.test.ok", { count: result.requests })),
+    onError: (e) => toast.error(t("watchlists.test.failed", { reason: (e as Error).message })),
+  });
+  return (
+    <Button size="sm" variant="outline" disabled={disabled || test.isPending} onClick={() => test.mutate()}>
+      {test.isPending ? <Loader2 className="size-4 animate-spin" /> : <Plug className="size-4" />} {t("watchlists.test.button")}
+    </Button>
   );
 }
 
@@ -500,6 +520,9 @@ function AddDialog({
               <Field id="wl-api-key" label={t("watchlists.field.seerr_api_key")} hint={t("watchlists.hint.seerr_api_key")}>
                 <Input id="wl-api-key" type="password" autoComplete="off" className="font-mono" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
               </Field>
+              <div>
+                <TestConnection url={seerrUrl.trim()} apiKey={apiKey.trim()} disabled={!URL.canParse(seerrUrl.trim()) || apiKey.trim() === ""} />
+              </div>
             </>
           ) : (
             <>

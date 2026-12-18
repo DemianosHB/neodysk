@@ -383,6 +383,11 @@ async fn seerr(pages: Vec<serde_json::Value>) -> (SocketAddr, Arc<Mutex<Vec<Stri
 
     let queries = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&queries);
+    let total: usize = pages
+        .iter()
+        .filter_map(|p| p.as_array())
+        .map(Vec::len)
+        .sum();
     let pages = Arc::new(pages);
     let app = Router::new().route(
         "/api/v1/request",
@@ -402,7 +407,10 @@ async fn seerr(pages: Vec<serde_json::Value>) -> (SocketAddr, Arc<Mutex<Vec<Stri
                 let page = pages.get(skip / 100).cloned().unwrap_or_else(|| json!([]));
                 (
                     StatusCode::OK,
-                    axum::Json(json!({"pageInfo": {"pages": pages.len()}, "results": page})),
+                    axum::Json(json!({
+                        "pageInfo": {"pages": pages.len(), "results": total},
+                        "results": page,
+                    })),
                 )
             }
         }),
@@ -500,4 +508,68 @@ async fn a_refused_seerr_key_is_named_as_such() {
         .unwrap_err();
     assert!(error.to_string().contains("refused the API key"), "{error}");
     assert!(!error.to_string().contains("wrong"), "{error}");
+}
+
+#[tokio::test]
+async fn the_connection_test_counts_the_approved_requests() {
+    use infinidysk::watchlists::seerr::Seerr;
+    use serde_json::json;
+
+    let first: Vec<serde_json::Value> = (1..=100)
+        .map(|id| json!({"id": id, "type": "movie", "media": {"tmdbId": id}}))
+        .collect();
+    let second = json!([{"id": 101, "type": "movie", "media": {"tmdbId": 101}}]);
+    let (addr, queries) = seerr(vec![json!(first), second]).await;
+    let base = format!("http://{addr}");
+    let count = Seerr {
+        base: &base,
+        api_key: "seerrkey",
+    }
+    .check()
+    .await
+    .unwrap();
+    assert_eq!(count, 101, "the whole list, from one page read");
+    assert_eq!(queries.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_connection_test_names_a_refused_key_and_an_unreachable_host_without_either() {
+    use infinidysk::watchlists::seerr::Seerr;
+
+    let (addr, _) = seerr(Vec::new()).await;
+    let base = format!("http://{addr}");
+    let refused = Seerr {
+        base: &base,
+        api_key: "wrong-key",
+    }
+    .check()
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("refused the API key"), "{refused}");
+    assert!(
+        !refused.contains("wrong-key") && !refused.contains(&base),
+        "{refused}"
+    );
+
+    // A port nothing listens on: bind one, then let it go.
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let base = format!("http://{closed}");
+    let unreachable = Seerr {
+        base: &base,
+        api_key: "seerrkey",
+    }
+    .check()
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        unreachable.contains("could not be reached"),
+        "{unreachable}"
+    );
+    assert!(!unreachable.contains("seerrkey") && !unreachable.contains(&closed.to_string()));
 }
