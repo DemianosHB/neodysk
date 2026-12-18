@@ -1337,6 +1337,159 @@ async fn a_candidate_whose_lead_article_is_gone_yields_to_the_next_one() {
     );
 }
 
+/// A group of three releases on loopback: `lead` first, then the two backups. Returns the
+/// app, the intact release's bytes and the NZB servers' request logs (lead, backup A,
+/// backup B). `lead_xml` / `backup_a_xml` are cached as verified; `None` leaves the release
+/// to its NZB server, which answers 404.
+struct HedgeGroup {
+    app: Router,
+    data: Vec<u8>,
+    fetched: [Arc<std::sync::Mutex<Vec<String>>>; 3],
+    token: String,
+}
+
+async fn hedge_group(
+    lead_xml: Option<&str>,
+    lead_intact: bool,
+    backup_a_intact: bool,
+) -> HedgeGroup {
+    const ARTICLE: usize = 700;
+    let data = Corpus::generate(91, 4, ARTICLE).data;
+    let articles = post("hedge", "hedge.mkv", &data, ARTICLE);
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let xml = nzb_xml("hedge.mkv yEnc", &articles, ARTICLE, data.len());
+    let (lead_addr, lead_log) = http_server(404, "gone").await;
+    let (a_addr, a_log) = http_server(404, "gone").await;
+    let (b_addr, b_log) = http_server(404, "gone").await;
+    let (app, play, _db, cache, _negative) = build_app_with_preflight(
+        &format!("http://{a_addr}/api"),
+        PROFILES,
+        &[
+            ("INFINIDYSK__NETWORK__FETCH_ALLOW_PRIVATE", "true"),
+            // The backups must not wait for this: a hedge that is already used up (or never
+            // needed) is the case under test.
+            ("INFINIDYSK__PLAY__HEDGE_DELAY_SECONDS", "30"),
+        ],
+        loopback_client(&server),
+    )
+    .await;
+    let lead_url = format!("http://{lead_addr}/lead.nzb");
+    let a_url = format!("http://{a_addr}/a.nzb");
+    let b_url = format!("http://{b_addr}/b.nzb");
+    let verified = |url: &str, bytes: Vec<u8>| {
+        cache.set_verified(
+            url,
+            Some(bytes),
+            infinidysk::preflight::Verdict::Available,
+            None,
+            Duration::from_secs(300),
+        );
+    };
+    if let Some(bytes) = lead_xml {
+        verified(&lead_url, bytes.as_bytes().to_vec());
+    } else if lead_intact {
+        verified(&lead_url, xml.clone().into_bytes());
+    }
+    if backup_a_intact {
+        verified(&a_url, xml.clone().into_bytes());
+    }
+    let size = i64::try_from(data.len()).unwrap();
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate("<lead-release>", &lead_url, size),
+            candidate("<backup-a>", &a_url, size - 1),
+            candidate("<backup-b>", &b_url, size - 2),
+        ],
+        "movie",
+        "tok",
+        "tt943",
+        Timestamp::now(),
+    );
+    // Keep the server alive for the whole test.
+    std::mem::forget(server);
+    HedgeGroup {
+        app,
+        data,
+        fetched: [lead_log, a_log, b_log],
+        token: tokens[0].clone(),
+    }
+}
+
+/// The primary ends early without a usable release (its NZB is gone). The hedge timer is
+/// far away, but the backups must start at once: an intact backup streams long before the
+/// timer, and its NZB is fetched (#943).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_that_ends_early_starts_the_backups_at_once() {
+    let g = hedge_group(None, false, true).await;
+    let started = std::time::Instant::now();
+    let r = send(
+        &g.app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", g.token),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body, g.data, "the intact backup streams");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the click did not wait for the hedge timer: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        g.fetched[0].lock().unwrap().len(),
+        1,
+        "the primary was tried"
+    );
+}
+
+/// The primary verifies, but it has no streamable file and its queue commit fails. The
+/// backups were never started, so the batch must start them then, not wait on a channel
+/// nothing feeds (#943).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_whose_commit_fails_starts_the_backups() {
+    let g = hedge_group(Some("this is not an nzb"), false, true).await;
+    let started = std::time::Instant::now();
+    let r = send(
+        &g.app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", g.token),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body, g.data, "the intact backup streams");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the click did not wait for the hedge timer: {:?}",
+        started.elapsed()
+    );
+}
+
+/// A primary that streams ends the click: the backups are not started, so no backup NZB is
+/// fetched (#943).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_that_streams_does_not_start_the_backups() {
+    let g = hedge_group(None, true, false).await;
+    let r = send(
+        &g.app,
+        "GET",
+        &format!("/api/search/tok/play/{}.mkv", g.token),
+        &[],
+    )
+    .await;
+    assert_eq!(r.code, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.body, g.data);
+    assert!(
+        g.fetched[1].lock().unwrap().is_empty(),
+        "backup A untouched"
+    );
+    assert!(
+        g.fetched[2].lock().unwrap().is_empty(),
+        "backup B untouched"
+    );
+}
+
 /// An adhoc direct-play open whose file has a cached quorum-measured geometry starts
 /// pre-healed: every segment is expected where it is posted, so each is fetched once
 /// (#358, #360). Without the cache entry the wrong claimed size pays the placement walk.

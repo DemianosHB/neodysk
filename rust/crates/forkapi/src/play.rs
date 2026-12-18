@@ -2311,6 +2311,52 @@ fn spawn_preverify(
     ));
 }
 
+/// Fires every pending candidate the hedge has not started yet.
+///
+/// A batch only starts `pool[0]` and holds the backups back for `hedge_delay`. Whenever the
+/// batch has no winner to commit and would wait for a result, the backups it still holds
+/// back are the only way left to play the click, so they start now (#526, #943). Spawning
+/// goes through here so `starts_at`, `spawned` and the join handles stay in step: a
+/// candidate counted as attempted has always been spawned.
+#[expect(clippy::too_many_arguments, reason = "v1 RunBatchAsync shape")]
+fn spawn_waiting(
+    state: &Arc<Play>,
+    pool: &[Candidate],
+    pending: &HashSet<usize>,
+    spawned: &mut HashSet<usize>,
+    starts_at: &mut HashMap<String, Timestamp>,
+    handles: &mut Vec<(usize, tokio::task::JoinHandle<()>)>,
+    tx: &tokio::sync::mpsc::Sender<(usize, PreVerifyResult)>,
+    ct: &CancellationToken,
+    verify_mode: &str,
+    sample_count: u32,
+    prefer_subtitles: bool,
+    settings: &PlayView,
+) {
+    let mut waiting: Vec<usize> = pending
+        .iter()
+        .copied()
+        .filter(|i| !spawned.contains(i))
+        .collect();
+    waiting.sort_unstable();
+    for i in waiting {
+        spawned.insert(i);
+        starts_at.insert(pool[i].nzb_url.clone(), Timestamp::now());
+        spawn_preverify(
+            state,
+            handles,
+            i,
+            pool[i].clone(),
+            tx,
+            ct,
+            verify_mode,
+            sample_count,
+            prefer_subtitles,
+            settings,
+        );
+    }
+}
+
 /// v1 `RunBatchAsync`: hedged pre-verify, then commit the best-ranked verified candidate.
 #[expect(clippy::too_many_arguments, reason = "v1 RunBatchAsync shape")]
 #[allow(
@@ -2376,12 +2422,9 @@ async fn run_batch(
                 }
             }
             () = tokio::time::sleep(hedge_delay) => {
-                for (i, c) in pool.iter().enumerate().skip(1) {
-                    starts_at.insert(c.nzb_url.clone(), Timestamp::now());
-                    spawned.insert(i);
-                    spawn_preverify(state, &mut handles, i, c.clone(), &tx, &batch_ct,
-                        verify_mode, verify_sample_count, prefer_subtitles, settings);
-                }
+                spawn_waiting(state, pool, &pending, &mut spawned, starts_at, &mut handles,
+                    &tx, &batch_ct, verify_mode, verify_sample_count, prefer_subtitles,
+                    settings);
             }
         }
     }
@@ -2450,28 +2493,20 @@ async fn run_batch(
                         // The winner's head read failed, so the candidates the hedge never
                         // fired are the batch's only remaining way to play this click: fire
                         // them now instead of ending with nothing (#526).
-                        let waiting: Vec<usize> = pool
-                            .iter()
-                            .enumerate()
-                            .map(|(i, _)| i)
-                            .filter(|i| pending.contains(i) && !spawned.contains(i))
-                            .collect();
-                        for i in waiting {
-                            spawned.insert(i);
-                            starts_at.insert(pool[i].nzb_url.clone(), Timestamp::now());
-                            spawn_preverify(
-                                state,
-                                &mut handles,
-                                i,
-                                pool[i].clone(),
-                                &tx,
-                                &batch_ct,
-                                verify_mode,
-                                verify_sample_count,
-                                prefer_subtitles,
-                                settings,
-                            );
-                        }
+                        spawn_waiting(
+                            state,
+                            pool,
+                            &pending,
+                            &mut spawned,
+                            starts_at,
+                            &mut handles,
+                            &tx,
+                            &batch_ct,
+                            verify_mode,
+                            verify_sample_count,
+                            prefer_subtitles,
+                            settings,
+                        );
                         (None, reason, None)
                     }
                     None => commit(state, &best, entry, settings, prefix, deadline, total_ct).await,
@@ -2589,6 +2624,23 @@ async fn run_batch(
         if Instant::now() >= deadline {
             break;
         }
+        // About to wait with no winner to commit: a primary that ended early without a
+        // usable release, or a commit that failed, must not leave the backups unstarted
+        // behind a hedge timer that is already used up (#943).
+        spawn_waiting(
+            state,
+            pool,
+            &pending,
+            &mut spawned,
+            starts_at,
+            &mut handles,
+            &tx,
+            &batch_ct,
+            verify_mode,
+            verify_sample_count,
+            prefer_subtitles,
+            settings,
+        );
         tokio::select! {
             () = batch_ct.cancelled() => break,
             r = rx.recv() => match r {
