@@ -54,6 +54,11 @@ async fn receiver() -> (u16, tokio::task::JoinHandle<(String, Vec<u8>)>) {
 
 /// A notifier over an in-memory db whose settings allow private fetch targets (the
 /// loopback receivers are private) and carry `webhooks`.
+async fn notifier_for(webhook: Webhook) -> Arc<Notifier> {
+    notifier(vec![webhook]).await
+}
+
+/// As [`notifier`], over `webhooks`.
 async fn notifier(webhooks: Vec<Webhook>) -> Arc<Notifier> {
     let db = Db::connect("sqlite::memory:").await.expect("db");
     let mut store = ConfigStore::load(db.clone(), std::iter::empty())
@@ -94,6 +99,60 @@ fn header(head: &str, name: &str) -> Option<String> {
             .strip_prefix(name)
             .map(|v| v.trim().to_owned())
     })
+}
+
+/// One request a [`scripted`] server saw.
+struct Seen {
+    head: String,
+    body: Vec<u8>,
+    at: std::time::Instant,
+}
+
+/// Answers its connections, one after another, with `answers` (raw HTTP responses, sent
+/// with `connection: close`), recording each request.
+async fn scripted(answers: Vec<String>) -> (u16, Arc<std::sync::Mutex<Vec<Seen>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener");
+    let port = listener.local_addr().expect("local addr").port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        for answer in answers {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if socket.read_exact(&mut byte).await.is_err() {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let length = header(&head, "content-length:")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            let _ = socket.read_exact(&mut body).await;
+            log.lock().expect("log").push(Seen {
+                head,
+                body,
+                at: std::time::Instant::now(),
+            });
+            let _ = socket.write_all(answer.as_bytes()).await;
+        }
+    });
+    (port, seen)
+}
+
+/// A raw response with a JSON body.
+fn answer(status: &str, extra: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n{extra}\r\n{body}",
+        body.len()
+    )
 }
 
 fn expected_signature(secret: &str, body: &[u8]) -> String {
@@ -249,10 +308,13 @@ async fn gotify_sends_title_message_priority() {
 /// The chat formats and Pushover build the body their service documents.
 #[tokio::test]
 async fn discord_sends_one_embed_colored_by_severity() {
-    let (port, server) = receiver().await;
+    let (port, seen) = scripted(vec![answer("200 OK", "", r#"{"id":"1"}"#)]).await;
     let notifier = notifier(vec![webhook("d", port, WebhookFormat::Discord, None, &[])]).await;
     notifier.test("d").await.expect("delivery");
-    let (head, body) = server.await.expect("server");
+    let (head, body) = {
+        let seen = seen.lock().expect("log");
+        (seen[0].head.clone(), seen[0].body.clone())
+    };
     assert!(
         head.to_ascii_lowercase().contains("application/json"),
         "{head}"
@@ -694,4 +756,171 @@ async fn the_recent_events_ring_keeps_the_newest_and_clears() {
     assert!(notifier.recent().is_empty());
     notifier.emit(EventKind::HealthRepaired, "repaired", None);
     assert_eq!(notifier.recent().len(), 1);
+}
+
+/// Discord's receipt is a 200 with the posted message: a 204 or a 200 without an `id` is
+/// not delivery, and the post asks for the message with `?wait=true`.
+#[tokio::test]
+async fn discord_counts_only_a_message_receipt_as_delivered() {
+    let (port, seen) = scripted(vec![answer("200 OK", "", r#"{"id":"1","channel_id":"2"}"#)]).await;
+    let notifier = notifier(vec![webhook("d", port, WebhookFormat::Discord, None, &[])]).await;
+    notifier.test("d").await.expect("a message receipt");
+    let head = seen.lock().expect("log")[0].head.clone();
+    assert!(head.starts_with("POST /hook?wait=true "), "{head}");
+
+    let (port, _) = scripted(vec![
+        answer("204 No Content", "", ""),
+        answer("204 No Content", "", ""),
+        answer("204 No Content", "", ""),
+    ])
+    .await;
+    let notifier = notifier_for(webhook("d", port, WebhookFormat::Discord, None, &[])).await;
+    let reason = notifier.test("d").await.expect_err("204 is no receipt");
+    assert!(reason.contains("did not confirm"), "{reason}");
+
+    let (port, _) = scripted(vec![
+        answer("200 OK", "", "{}"),
+        answer("200 OK", "", r#"{"id":null}"#),
+        answer("200 OK", "", "not json"),
+    ])
+    .await;
+    let notifier = notifier_for(webhook("d", port, WebhookFormat::Discord, None, &[])).await;
+    assert!(notifier.test("d").await.is_err(), "no message id");
+}
+
+/// A Pushover 400 about the notice's own parameters fails only that notice.
+#[tokio::test]
+async fn a_pushover_parameter_error_fails_only_that_notice() {
+    let (port, seen) = scripted(vec![answer(
+        "400 Bad Request",
+        "",
+        r#"{"message":"cannot be blank","errors":["message cannot be blank"],"status":0}"#,
+    )])
+    .await;
+    let mut hook = webhook("p", port, WebhookFormat::Pushover, Some("app-token"), &[]);
+    hook.recipient = "user-key".to_owned();
+    let notifier = notifier_for(hook).await;
+    let reason = notifier.test("p").await.expect_err("refused");
+    assert!(reason.contains("rejected this notice"), "{reason}");
+    assert!(!reason.contains("app-token") && !reason.contains("user-key"));
+    assert_eq!(seen.lock().expect("log").len(), 1, "a 400 is not repeated");
+}
+
+/// A Pushover 400 about the token or user key pauses the webhook instead of failing every
+/// notice again; testing it lifts the pause.
+#[tokio::test]
+async fn a_pushover_credential_error_pauses_the_webhook() {
+    let (port, seen) = scripted(vec![
+        answer(
+            "400 Bad Request",
+            "",
+            r#"{"token":"invalid","errors":["application token is invalid"],"status":0}"#,
+        ),
+        answer("200 OK", "", r#"{"status":1}"#),
+    ])
+    .await;
+    let mut hook = webhook("p", port, WebhookFormat::Pushover, Some("app-token"), &[]);
+    hook.recipient = "user-key".to_owned();
+    let notifier = notifier_for(hook).await;
+    let reason = notifier.test("p").await.expect_err("refused");
+    assert!(reason.contains("refused the application token"), "{reason}");
+
+    let cancel = CancellationToken::new();
+    let task = {
+        let notifier = Arc::clone(&notifier);
+        let cancel = cancel.clone();
+        tokio::spawn(async move { notifier.run(cancel).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    notifier.emit(EventKind::HealthRepaired, "one more", None);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(seen.lock().expect("log").len(), 1, "paused, not repeated");
+    notifier.test("p").await.expect("a test lifts the pause");
+    assert_eq!(seen.lock().expect("log").len(), 2);
+    cancel.cancel();
+    task.abort();
+}
+
+/// A blank message goes out as the title for the services that refuse or mis-show one.
+#[tokio::test]
+async fn a_blank_message_is_sent_as_the_title() {
+    let (gotify_port, gotify) = receiver().await;
+    let (ntfy_port, ntfy) = receiver().await;
+    let (pushover_port, pushover) = receiver().await;
+    let mut push = webhook(
+        "p",
+        pushover_port,
+        WebhookFormat::Pushover,
+        Some("app-token"),
+        &[],
+    );
+    push.recipient = "user-key".to_owned();
+    let notifier = notifier(vec![
+        webhook("g", gotify_port, WebhookFormat::Gotify, None, &[]),
+        webhook("n", ntfy_port, WebhookFormat::Ntfy, None, &[]),
+        push,
+    ])
+    .await;
+    let cancel = CancellationToken::new();
+    let task = {
+        let notifier = Arc::clone(&notifier);
+        let cancel = cancel.clone();
+        tokio::spawn(async move { notifier.run(cancel).await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    notifier.emit(EventKind::HealthRepaired, "  ", None);
+    let wait = Duration::from_secs(5);
+    let (_, body) = tokio::time::timeout(wait, gotify)
+        .await
+        .expect("gotify")
+        .expect("server");
+    let payload: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(payload["message"], "File repaired");
+    let (_, body) = tokio::time::timeout(wait, ntfy)
+        .await
+        .expect("ntfy")
+        .expect("server");
+    assert_eq!(body, b"File repaired");
+    let (_, body) = tokio::time::timeout(wait, pushover)
+        .await
+        .expect("pushover")
+        .expect("server");
+    let body = String::from_utf8(body).expect("utf-8");
+    assert!(body.contains("message=File%20repaired"), "{body}");
+    cancel.cancel();
+    task.abort();
+}
+
+/// A 429 with `Retry-After` is tried again no sooner than it says.
+#[tokio::test]
+async fn retry_after_stretches_the_wait_before_the_next_attempt() {
+    let (port, seen) = scripted(vec![
+        answer("429 Too Many Requests", "retry-after: 2\r\n", "{}"),
+        answer("200 OK", "", "{}"),
+    ])
+    .await;
+    let notifier = notifier_for(webhook("h", port, WebhookFormat::Generic, None, &[])).await;
+    notifier.test("h").await.expect("second attempt");
+    let seen = seen.lock().expect("log");
+    assert_eq!(seen.len(), 2);
+    let gap = seen[1].at.duration_since(seen[0].at);
+    assert!(gap >= Duration::from_millis(1900), "waited {gap:?}");
+    assert_eq!(seen[1].body, seen[0].body);
+}
+
+/// A redirect is not followed and is not delivery.
+#[tokio::test]
+async fn a_redirect_is_not_a_delivery() {
+    let redirect = |port: u16| {
+        answer(
+            "302 Found",
+            &format!("location: http://127.0.0.1:{port}/elsewhere\r\n"),
+            "",
+        )
+    };
+    let (port, seen) = scripted(vec![redirect(1), redirect(1), redirect(1)]).await;
+    let notifier = notifier_for(webhook("h", port, WebhookFormat::Generic, None, &[])).await;
+    let reason = notifier.test("h").await.expect_err("302");
+    assert!(reason.contains("302"), "{reason}");
+    assert_eq!(seen.lock().expect("log").len(), 3);
 }

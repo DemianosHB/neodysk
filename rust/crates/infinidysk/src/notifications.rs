@@ -35,6 +35,13 @@ const ATTEMPTS: u32 = 3;
 const BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
 /// One attempt may not hang the notifier.
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest a `Retry-After` can stretch the wait before the next attempt, so a test
+/// send or a busy bus is never held for long by a distant date.
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(30);
+/// Most of a receipt body that is read; a larger one is not a receipt.
+const RECEIPT_MAX: usize = 64 * 1024;
+/// How long a webhook whose credentials a service refused stays quiet.
+const CREDENTIAL_PAUSE: Duration = Duration::from_mins(10);
 /// Bus capacity; emitters never wait on it.
 const BUS: usize = 256;
 /// How long one (surface, path, client) stays quiet after its first `write.rejected`
@@ -84,6 +91,9 @@ pub struct Notifier {
     db: Db,
     /// Which refused writes already had their event.
     rejected: Throttle,
+    /// Webhooks whose service refused the credentials: the settings they were refused
+    /// with and when they may be tried again.
+    paused: Mutex<HashMap<String, (u64, Instant)>>,
     /// The newest events, oldest first, for the SAB API's `warnings` answer.
     recent: Mutex<VecDeque<Event>>,
     /// Tells media servers to rescan after an import (#568).
@@ -175,6 +185,7 @@ impl Notifier {
             config,
             db,
             rejected: Throttle::default(),
+            paused: Mutex::new(HashMap::new()),
             recent: Mutex::new(VecDeque::new()),
         })
     }
@@ -344,6 +355,9 @@ impl Notifier {
                 && (w.events.contains(&event.kind)
                     || (w.events.is_empty() && event.kind.in_default_set()))
         }) {
+            if self.is_paused(webhook) {
+                continue;
+            }
             match self.deliver(webhook, event).await {
                 Ok(()) => {
                     let _ = self
@@ -385,10 +399,21 @@ impl Notifier {
             &self.strict
         };
         let (body, content_type, signature, bearer) = encode(webhook, event)?;
+        let mut url = url;
+        if webhook.format == WebhookFormat::Discord
+            && !url.query_pairs().any(|(key, _)| key == "wait")
+        {
+            // Without it Discord answers 204 before it has a message to report.
+            url.query_pairs_mut().append_pair("wait", "true");
+        }
         let mut last = String::new();
+        let mut hint = None;
         for attempt in 0..ATTEMPTS {
             if attempt > 0 {
-                tokio::time::sleep(BACKOFF[(attempt - 1) as usize]).await;
+                let wait = BACKOFF[(attempt - 1) as usize]
+                    .max(hint.take().unwrap_or_default())
+                    .min(RETRY_AFTER_MAX);
+                tokio::time::sleep(wait).await;
             }
             let mut request = client
                 .post(url.clone())
@@ -401,15 +426,104 @@ impl Notifier {
                 request = request.header(reqwest::header::AUTHORIZATION, bearer);
             }
             match tokio::time::timeout(ATTEMPT_TIMEOUT, request.send()).await {
-                Ok(Ok(response)) if response.status().is_success() => return Ok(()),
-                Ok(Ok(response)) => {
-                    last = format!("The endpoint answered {}.", response.status());
-                }
+                Ok(Ok(response)) => match self.judge(webhook, response).await {
+                    Verdict::Delivered => return Ok(()),
+                    Verdict::Retry(reason, after) => {
+                        last = reason;
+                        hint = after;
+                    }
+                    Verdict::Stop(reason) => return Err(reason),
+                },
                 Ok(Err(error)) => last = delivery_reason(&error),
                 Err(_) => last = String::from("The endpoint did not answer within 10 seconds."),
             }
         }
         Err(last)
+    }
+
+    /// Reads what a service answered: delivered, worth another try, or not worth one.
+    async fn judge(&self, webhook: &Webhook, response: reqwest::Response) -> Verdict {
+        let status = response.status();
+        if status.is_success() {
+            if webhook.format != WebhookFormat::Discord {
+                return Verdict::Delivered;
+            }
+            // Only a 200 carrying the posted message is Discord's receipt.
+            let Some(body) = read_receipt(response).await else {
+                // The post went through; a retry could show it twice.
+                warn!(webhook = %webhook.id, "Discord's receipt could not be read");
+                return Verdict::Delivered;
+            };
+            let has_id = status == StatusCode::OK
+                && serde_json::from_slice::<serde_json::Value>(&body)
+                    .is_ok_and(|v| v.get("id").is_some_and(|id| !id.is_null()));
+            return if has_id {
+                Verdict::Delivered
+            } else {
+                Verdict::Retry(
+                    "Discord did not confirm the message; check the webhook URL.".to_owned(),
+                    None,
+                )
+            };
+        }
+        if webhook.format == WebhookFormat::Pushover && status == StatusCode::BAD_REQUEST {
+            let body = read_receipt(response).await.unwrap_or_default();
+            return match pushover_refusal(&body) {
+                Refusal::Notice(errors) => {
+                    Verdict::Stop(format!("Pushover rejected this notice: {errors}."))
+                }
+                Refusal::Credentials => {
+                    self.pause(webhook);
+                    Verdict::Stop(format!(
+                        "Pushover refused the application token or user key. Fix them and test the webhook; notices pause for {} minutes.",
+                        CREDENTIAL_PAUSE.as_secs() / 60
+                    ))
+                }
+            };
+        }
+        let after = (status == StatusCode::TOO_MANY_REQUESTS
+            || status == StatusCode::SERVICE_UNAVAILABLE)
+            .then(|| {
+                let value = response.headers().get(reqwest::header::RETRY_AFTER)?;
+                retry_after(value.to_str().ok()?, SystemTime::now())
+            })
+            .flatten();
+        Verdict::Retry(format!("The endpoint answered {status}."), after)
+    }
+
+    /// What identifies the settings a service refused.
+    fn fingerprint(webhook: &Webhook) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        webhook.url.hash(&mut hasher);
+        webhook.recipient.hash(&mut hasher);
+        webhook.secret.as_ref().map(|s| &s.0).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn pause(&self, webhook: &Webhook) {
+        self.paused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                webhook.id.clone(),
+                (
+                    Self::fingerprint(webhook),
+                    Instant::now() + CREDENTIAL_PAUSE,
+                ),
+            );
+    }
+
+    /// Whether a service refused these very credentials a moment ago; editing the webhook
+    /// or testing it lifts the pause.
+    fn is_paused(&self, webhook: &Webhook) -> bool {
+        self.paused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&webhook.id)
+            .is_some_and(|(print, until)| {
+                *print == Self::fingerprint(webhook) && Instant::now() < *until
+            })
     }
 
     /// Sends a test event to one webhook, whatever its subscriptions; returns the
@@ -432,6 +546,10 @@ impl Notifier {
             timestamp_ms: now_ms(),
             item: None,
         };
+        self.paused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&webhook.id);
         let result = self.deliver(&webhook, &event).await;
         let _ = self
             .db
@@ -474,6 +592,76 @@ impl Notifier {
                 webhook,
             })
             .collect()
+    }
+}
+
+/// What one answer means for the delivery.
+enum Verdict {
+    Delivered,
+    /// Worth another attempt, after at least the given wait.
+    Retry(String, Option<Duration>),
+    /// A repeat cannot help.
+    Stop(String),
+}
+
+/// The body of an answer, `None` when it is larger than [`RECEIPT_MAX`] or cut off.
+async fn read_receipt(mut response: reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > RECEIPT_MAX {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
+}
+
+/// Why Pushover answered 400.
+enum Refusal {
+    /// Only this notice's parameters are wrong (the errors).
+    Notice(String),
+    /// The token or user key is wrong, or the answer says nothing readable.
+    Credentials,
+}
+
+fn pushover_refusal(body: &[u8]) -> Refusal {
+    let errors: Vec<String> = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("errors")?.as_array().cloned())
+        .map_or_else(Vec::new, |list| {
+            list.iter()
+                .filter_map(|e| e.as_str().map(str::to_owned))
+                .collect()
+        });
+    let about_credentials = |e: &String| {
+        let e = e.to_ascii_lowercase();
+        e.contains("token") || e.contains("user") || e.contains("device")
+    };
+    if errors.is_empty() || errors.iter().any(about_credentials) {
+        Refusal::Credentials
+    } else {
+        Refusal::Notice(clip(&errors.join("; "), 200))
+    }
+}
+
+/// A `Retry-After` value (delay seconds or an HTTP date) as a wait from `now`; a date
+/// in the past is no wait.
+fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let date = httpdate::parse_http_date(value).ok()?;
+    Some(date.duration_since(now).unwrap_or_default())
+}
+
+/// The message to send: a blank one is replaced by the title, for the services that
+/// refuse or mis-show an empty one.
+fn message_or_title(event: &Event) -> &str {
+    if event.message.trim().is_empty() {
+        event.kind.title()
+    } else {
+        &event.message
     }
 }
 
@@ -547,7 +735,7 @@ fn encode(webhook: &Webhook, event: &Event) -> Result<Encoded, String> {
             }
             let body = serde_json::to_vec(&Gotify {
                 title: event.kind.title(),
-                message: &event.message,
+                message: message_or_title(event),
                 priority: 5,
             })
             .map_err(|_| "The payload could not be serialized.".to_owned())?;
@@ -625,7 +813,7 @@ fn encode(webhook: &Webhook, event: &Event) -> Result<Encoded, String> {
                 ("token", token),
                 ("user", user),
                 ("title", event.kind.title()),
-                ("message", &clip(&event.message, CHAT_TEXT_MAX)),
+                ("message", &clip(message_or_title(event), CHAT_TEXT_MAX)),
                 ("priority", priority),
             ]);
             Ok((
@@ -642,8 +830,10 @@ fn encode(webhook: &Webhook, event: &Event) -> Result<Encoded, String> {
                 .filter(|s| !s.0.is_empty())
                 .map(|secret| format!("Bearer {}", secret.0));
             let mut body = event.kind.title().as_bytes().to_vec();
-            body.extend_from_slice(b": ");
-            body.extend_from_slice(event.message.as_bytes());
+            if !event.message.trim().is_empty() {
+                body.extend_from_slice(b": ");
+                body.extend_from_slice(event.message.as_bytes());
+            }
             Ok((body, "text/plain", None, bearer))
         }
     }
@@ -795,6 +985,44 @@ pub fn router() -> Router<Arc<crate::admin::Admin>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_reads_seconds_and_http_dates() {
+        let now = httpdate::parse_http_date("Fri, 18 Dec 2026 10:00:00 GMT").expect("date");
+        assert_eq!(retry_after("7", now), Some(Duration::from_secs(7)));
+        assert_eq!(retry_after(" 0 ", now), Some(Duration::ZERO));
+        // IMF-fixdate, the obsolete RFC 850 form and asctime are all HTTP dates.
+        for date in [
+            "Fri, 18 Dec 2026 10:00:09 GMT",
+            "Friday, 18-Dec-26 10:00:09 GMT",
+            "Fri Dec 18 10:00:09 2026",
+        ] {
+            assert_eq!(
+                retry_after(date, now),
+                Some(Duration::from_secs(9)),
+                "{date}"
+            );
+        }
+        // A date in the past means retry now; anything else is ignored.
+        assert_eq!(
+            retry_after("Fri, 18 Dec 2026 09:00:00 GMT", now),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(retry_after("soon", now), None);
+        assert_eq!(retry_after("-5", now), None);
+    }
+
+    #[test]
+    fn pushover_400s_tell_a_bad_notice_from_a_bad_credential() {
+        let notice = br#"{"errors":["message cannot be blank"],"status":0}"#;
+        assert!(matches!(pushover_refusal(notice), Refusal::Notice(e) if e.contains("blank")));
+        let token = br#"{"errors":["application token is invalid"],"status":0}"#;
+        assert!(matches!(pushover_refusal(token), Refusal::Credentials));
+        let user = br#"{"errors":["message cannot be blank","user identifier is invalid"]}"#;
+        assert!(matches!(pushover_refusal(user), Refusal::Credentials));
+        assert!(matches!(pushover_refusal(b"<html>"), Refusal::Credentials));
+        assert!(matches!(pushover_refusal(b""), Refusal::Credentials));
+    }
 
     #[test]
     fn event_kinds_serialize_as_dotted_names() {
