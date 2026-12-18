@@ -42,7 +42,7 @@ Add a watchlist of kind **Plex**, press **Connect**, open `plex.tv/link`, sign i
 A watchlist of kind **Overseerr / Jellyseerr** reads the **approved requests** of one Overseerr, Jellyseerr or Seerr instance (they share one API). It is the request flow of an Arr setup for [streaming-only](Streaming-Only) installs: a request approved there is searched and prepared or queued here.
 
 1. In Overseerr or Jellyseerr, copy the API key from **Settings → General**.
-2. In neodysk, **Watchlists → Add watchlist → Overseerr / Jellyseerr**: enter its address as neodysk reaches it (for example `http://overseerr:5055`) and the API key.
+2. In neodysk, **Watchlists → Add watchlist → Overseerr / Jellyseerr**: enter its address as neodysk reaches it (for example `http://overseerr:5055`) and the API key. **Test connection** reads one page of approved requests and tells you how many it found, or why it could not (a wrong address, a refused key). It is also on a saved Overseerr / Jellyseerr watchlist, which uses the stored key.
 3. Optional, so a request is handled within seconds instead of at the next run: the watchlist shows a **Webhook URL** and a token. In Overseerr or Jellyseerr open **Settings → Notifications → Webhook**, paste the URL as **Webhook URL** and the token as **Authorization Header** (bare or as `Bearer <token>`), and turn on **Request Approved** and **Request Automatically Approved**. Keep the default JSON payload or change it; neodysk does not read it. **New token** makes a new one; paste it again afterwards.
 
 What it does:
@@ -74,5 +74,7 @@ The `watchlists` list in the [settings document](Settings-Reference#watchlists) 
 ## API
 
 `GET /api/v1/watchlists`, `POST /api/v1/watchlists/{id}/run`, `GET /api/v1/watchlists/{id}/items`, `POST /api/v1/watchlists/{id}/retry`, `POST /api/v1/watchlists/{id}/connect` (start the Trakt or Plex login), `POST /api/v1/watchlists/{id}/connect/poll` and `DELETE /api/v1/watchlists/{id}/connect`. They need the admin key like the rest of the [API](API-Reference). `GET /api/v1/settings/keys/watchlists.{id}.hook_token` reveals a webhook token to an admin.
+
+`POST /api/v1/watchlists/test` checks an Overseerr / Jellyseerr address and key without saving anything. The body is `{"id", "seerr_url", "seerr_api_key"}`; `id` names a saved watchlist, and an empty address or a key that is empty or still masked (`********`) is taken from it. It answers `{"requests": n}`, the approved requests the instance reports, or the same error text a run shows. The text never contains the key or the address.
 
 `POST /api/v1/watchlists/{id}/hook` is Overseerr's and Jellyseerr's webhook. It needs no admin key: the `Authorization` header carries the watchlist's token instead. It answers `204` and wakes the watchlist (not for a `TEST_NOTIFICATION`), `401` for a missing or wrong token, and `404` when no enabled Overseerr/Jellyseerr watchlist has that id. Below a `network.url_base` it lives below the base like every route.

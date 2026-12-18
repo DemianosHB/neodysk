@@ -28,68 +28,96 @@ const MAX_PAGES: usize = 5;
 /// `media.status` of a title the media server already has.
 const AVAILABLE: u64 = 5;
 
+/// One page of the request list, with what the reply says about the whole list.
+struct Page {
+    results: Vec<Value>,
+    /// Pages in the whole list.
+    pages: usize,
+    /// Requests in the whole list, when the reply says.
+    total: Option<u64>,
+}
+
 impl Seerr<'_> {
     /// The approved requests, one item per movie and one per requested season of a show.
     pub async fn items(&self) -> Result<Vec<ListItem>, SourceError> {
-        let http_client = http::client(&http::host_of(self.base))?;
         let mut out = Vec::new();
         for page in 0..MAX_PAGES {
-            let request = http_client
-                .get(format!(
-                    "{}/api/v1/request",
-                    self.base.trim_end_matches('/')
-                ))
-                .header("X-Api-Key", self.api_key)
-                .query(&[
-                    ("take", PAGE.to_string()),
-                    ("skip", (page * PAGE).to_string()),
-                    ("filter", "approved".to_owned()),
-                    ("sort", "added".to_owned()),
-                    ("sortDirection", "desc".to_owned()),
-                ]);
-            let reply = http::send(request).await?;
-            match reply.status.as_u16() {
-                401 | 403 => {
-                    return Err(SourceError::Failed(format!(
-                        "Overseerr/Jellyseerr refused the API key (HTTP {})",
-                        reply.status.as_u16()
-                    )));
-                }
-                404 => {
-                    return Err(SourceError::Failed(
-                        "No Overseerr or Jellyseerr answered at this address (HTTP 404)".to_owned(),
-                    ));
-                }
-                _ if !reply.status.is_success() => {
-                    return Err(http::refusal(&reply, "Overseerr/Jellyseerr requests"));
-                }
-                _ => {}
-            }
-            let value: Value = serde_json::from_slice(&reply.body).map_err(|_| {
-                SourceError::Failed(
-                    "Overseerr/Jellyseerr answered with something unexpected".to_owned(),
-                )
-            })?;
-            let results = value
-                .get("results")
-                .and_then(Value::as_array)
-                .ok_or_else(|| {
-                    SourceError::Failed(
-                        "Overseerr/Jellyseerr answered without a list of requests".to_owned(),
-                    )
-                })?;
+            let Page { results, pages, .. } = self.page(page).await?;
             out.extend(results.iter().flat_map(request_items));
-            let pages = value
-                .get("pageInfo")
-                .and_then(|info| info.get("pages"))
-                .and_then(Value::as_u64)
-                .and_then(|pages| usize::try_from(pages).ok())
-                .unwrap_or(0);
             if results.len() < PAGE || page + 1 >= pages {
                 break;
             }
         }
         Ok(out)
+    }
+
+    /// Reads one page of approved requests and counts them: the connection test of the
+    /// add dialog. It takes the same road as a run, so it fails with the same text.
+    pub async fn check(&self) -> Result<u64, SourceError> {
+        let Page { results, total, .. } = self.page(0).await?;
+        Ok(total.unwrap_or(results.len() as u64))
+    }
+
+    async fn page(&self, page: usize) -> Result<Page, SourceError> {
+        let http_client = http::client(&http::host_of(self.base))?;
+        let request = http_client
+            .get(format!(
+                "{}/api/v1/request",
+                self.base.trim_end_matches('/')
+            ))
+            .header("X-Api-Key", self.api_key)
+            .query(&[
+                ("take", PAGE.to_string()),
+                ("skip", (page * PAGE).to_string()),
+                ("filter", "approved".to_owned()),
+                ("sort", "added".to_owned()),
+                ("sortDirection", "desc".to_owned()),
+            ]);
+        let reply = http::send(request).await?;
+        match reply.status.as_u16() {
+            401 | 403 => {
+                return Err(SourceError::Failed(format!(
+                    "Overseerr/Jellyseerr refused the API key (HTTP {})",
+                    reply.status.as_u16()
+                )));
+            }
+            404 => {
+                return Err(SourceError::Failed(
+                    "No Overseerr or Jellyseerr answered at this address (HTTP 404)".to_owned(),
+                ));
+            }
+            _ if !reply.status.is_success() => {
+                return Err(http::refusal(&reply, "Overseerr/Jellyseerr requests"));
+            }
+            _ => {}
+        }
+        let mut value: Value = serde_json::from_slice(&reply.body).map_err(|_| {
+            SourceError::Failed(
+                "Overseerr/Jellyseerr answered with something unexpected".to_owned(),
+            )
+        })?;
+        let info = value.get("pageInfo");
+        let pages = info
+            .and_then(|info| info.get("pages"))
+            .and_then(Value::as_u64)
+            .and_then(|pages| usize::try_from(pages).ok())
+            .unwrap_or(0);
+        let total = info
+            .and_then(|info| info.get("results"))
+            .and_then(Value::as_u64);
+        let results = match value.get_mut("results").map(Value::take) {
+            Some(Value::Array(results)) => results,
+            _ => {
+                return Err(SourceError::Failed(
+                    "Overseerr/Jellyseerr answered without a list of requests".to_owned(),
+                ));
+            }
+        };
+        Ok(Page {
+            results,
+            pages,
+            total,
+        })
     }
 }
 

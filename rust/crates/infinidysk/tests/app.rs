@@ -4662,6 +4662,64 @@ async fn serve_seerr(reads: Arc<AtomicUsize>) -> SocketAddr {
     addr
 }
 
+#[tokio::test]
+async fn the_seerr_connection_test_restores_a_masked_key_and_never_echoes_secrets() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let seerr = serve_seerr(Arc::clone(&reads)).await;
+    let (addr, cancel, server, _) = start_with(None, []).await;
+    let (_, body) = send(addr, &admin_request("GET", "/api/v1/settings", "")).await;
+    let mut settings = serde_json::from_str::<Value>(&body).unwrap()["settings"].take();
+    settings["watchlists"] = json!([
+        {"id": "req", "kind": "seerr", "name": "Requests", "profile_token": "p",
+         "seerr_url": format!("http://{seerr}"), "seerr_api_key": "seerrkey"},
+    ]);
+    let put = admin_request("PUT", "/api/v1/settings", &settings.to_string());
+    let (code, body) = send(addr, &put).await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+
+    let test = |body: Value| admin_request("POST", "/api/v1/watchlists/test", &body.to_string());
+    // A typed address and key.
+    let (code, body) = send(
+        addr,
+        &test(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "seerrkey"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["requests"], 1);
+    // A saved source, its key masked as the settings page holds it.
+    let (code, body) = send(
+        addr,
+        &test(json!({"id": "req", "seerr_url": "", "seerr_api_key": "********"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["requests"], 1);
+    // A wrong key is reported by name; neither it nor the address comes back.
+    let (code, body) = send(
+        addr,
+        &test(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "wrong-key"})),
+    )
+    .await;
+    assert_ne!(code, "HTTP/1.1 200 OK", "{body}");
+    assert!(body.contains("refused the API key"), "{body}");
+    assert!(
+        !body.contains("wrong-key") && !body.contains(&seerr.to_string()),
+        "{body}"
+    );
+    // A masked key with no saved source to restore it from is not sent on.
+    let (code, _) = send(
+        addr,
+        &test(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "********"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request");
+    let (code, _) = send(addr, &test(json!({"id": "nope"}))).await;
+    assert_eq!(code, "HTTP/1.1 404 Not Found");
+
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+}
+
 async fn wait_for_reads(reads: &AtomicUsize, at_least: usize) {
     for _ in 0..100 {
         if reads.load(Ordering::SeqCst) >= at_least {

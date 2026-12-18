@@ -16,7 +16,7 @@ use super::plex::{self, Checked};
 use super::trakt::{Poll, Trakt};
 use super::{Device, Watchlists};
 use crate::admin::{Admin, Fail};
-use crate::config::{WatchlistAction, WatchlistKind, WatchlistSource};
+use crate::config::{MASK, WatchlistAction, WatchlistKind, WatchlistSource};
 
 #[derive(Serialize, ToSchema, Default)]
 pub struct WatchlistCounts {
@@ -97,6 +97,25 @@ pub struct ConnectState {
 #[derive(Deserialize, ToSchema)]
 pub struct RetryBody {
     pub key: String,
+}
+
+/// What to test: the address and key typed into the form, or those of a saved watchlist.
+#[derive(Deserialize, ToSchema)]
+pub struct TestBody {
+    /// A saved Overseerr/Jellyseerr watchlist. An empty address, or a key that is empty or
+    /// still masked, is taken from it.
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub seerr_url: String,
+    #[serde(default)]
+    pub seerr_api_key: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TestView {
+    /// The approved requests the instance reports.
+    pub requests: u64,
 }
 
 impl Watchlists {
@@ -294,6 +313,34 @@ async fn source(admin: &Admin, id: &str) -> Result<WatchlistSource, Fail> {
         .ok_or(Fail::NotFound)
 }
 
+/// The address and key to test: what the form sent, with a masked or missing key and a
+/// missing address restored from the saved source.
+fn test_target(body: &TestBody, saved: Option<&WatchlistSource>) -> Result<(String, String), Fail> {
+    let saved = saved.filter(|s| s.kind == WatchlistKind::Seerr);
+    let url = match body.seerr_url.trim().trim_end_matches('/') {
+        "" => saved.map_or("", |s| s.seerr_url.as_str()),
+        typed => typed,
+    };
+    let valid = reqwest::Url::parse(url)
+        .ok()
+        .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+    if !valid {
+        return Err(Fail::Bad(
+            "Enter the address of Overseerr or Jellyseerr, like http://host:5055".to_owned(),
+        ));
+    }
+    let key = match body.seerr_api_key.trim() {
+        "" | MASK => saved.map_or("", |s| s.seerr_api_key.0.as_str()),
+        typed => typed,
+    };
+    if key.is_empty() {
+        return Err(Fail::Bad(
+            "Overseerr and Jellyseerr need their API key".to_owned(),
+        ));
+    }
+    Ok((url.to_owned(), key.to_owned()))
+}
+
 async fn connect_source(admin: &Admin, id: &str) -> Result<WatchlistSource, Fail> {
     let source = source(admin, id).await?;
     if matches!(source.kind, WatchlistKind::Trakt | WatchlistKind::Plex) {
@@ -314,6 +361,32 @@ pub async fn get_watchlists(State(admin): State<Arc<Admin>>) -> Result<Json<Watc
     Ok(Json(WatchlistsView {
         watchlists: admin.watchlists.views(&sources, &public_address).await?,
     }))
+}
+
+/// Reads one page of approved requests from an Overseerr or Jellyseerr instance and counts
+/// them, so a wrong address or key shows before the watchlist is saved. A failure carries
+/// the text a run would show, never the key or the address.
+#[utoipa::path(post, path = "/api/v1/watchlists/test", tag = "watchlists",
+    request_body = TestBody,
+    responses((status = 200, body = TestView), (status = 400, body = crate::admin::ApiError),
+              (status = 404, body = crate::admin::ApiError)))]
+pub async fn post_watchlist_test(
+    State(admin): State<Arc<Admin>>,
+    Json(body): Json<TestBody>,
+) -> Result<Json<TestView>, Fail> {
+    let saved = match body.id.as_deref() {
+        Some(id) => Some(source(&admin, id).await?),
+        None => None,
+    };
+    let (url, key) = test_target(&body, saved.as_ref())?;
+    let requests = super::seerr::Seerr {
+        base: &url,
+        api_key: &key,
+    }
+    .check()
+    .await
+    .map_err(|e| failed(&e))?;
+    Ok(Json(TestView { requests }))
 }
 
 /// Runs a watchlist now instead of at its next turn.
@@ -435,6 +508,7 @@ pub async fn delete_watchlist_connect(
 pub fn router() -> Router<Arc<Admin>> {
     Router::new()
         .route("/api/v1/watchlists", get(get_watchlists))
+        .route("/api/v1/watchlists/test", post(post_watchlist_test))
         .route("/api/v1/watchlists/{id}/run", post(post_watchlist_run))
         .route("/api/v1/watchlists/{id}/items", get(get_watchlist_items))
         .route("/api/v1/watchlists/{id}/retry", post(post_watchlist_retry))
@@ -450,4 +524,74 @@ pub fn router() -> Router<Arc<Admin>> {
             "/api/v1/watchlists/{id}/connect/poll",
             post(post_watchlist_connect_poll),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Secret;
+
+    fn saved() -> WatchlistSource {
+        WatchlistSource {
+            kind: WatchlistKind::Seerr,
+            seerr_url: "http://seerr:5055".to_owned(),
+            seerr_api_key: Secret("stored".to_owned()),
+            ..WatchlistSource::default()
+        }
+    }
+
+    /// `Fail` has no `Debug`, so `unwrap` is out.
+    fn target(body: &TestBody, saved: Option<&WatchlistSource>) -> Result<(String, String), ()> {
+        test_target(body, saved).map_err(|_| ())
+    }
+
+    fn body(url: &str, key: &str) -> TestBody {
+        TestBody {
+            id: None,
+            seerr_url: url.to_owned(),
+            seerr_api_key: key.to_owned(),
+        }
+    }
+
+    #[test]
+    fn what_was_typed_is_tested_as_it_is() {
+        let (url, key) = target(&body(" http://a:1/ ", " k "), None).unwrap();
+        assert_eq!((url.as_str(), key.as_str()), ("http://a:1", "k"));
+    }
+
+    #[test]
+    fn a_masked_or_empty_key_and_an_empty_address_come_from_the_saved_source() {
+        let saved = saved();
+        for key in [MASK, "", "  "] {
+            let (url, sent) = target(&body("", key), Some(&saved)).unwrap();
+            assert_eq!(
+                (url.as_str(), sent.as_str()),
+                ("http://seerr:5055", "stored")
+            );
+        }
+        // A changed address is tested as typed, with the stored key.
+        let (url, key) = target(&body("http://other:1", MASK), Some(&saved)).unwrap();
+        assert_eq!((url.as_str(), key.as_str()), ("http://other:1", "stored"));
+        // A typed key wins.
+        let (_, key) = target(&body("", "new"), Some(&saved)).unwrap();
+        assert_eq!(key, "new");
+    }
+
+    #[test]
+    fn nothing_is_restored_without_a_saved_seerr_source() {
+        assert!(target(&body("http://a:1", MASK), None).is_err());
+        assert!(target(&body("http://a:1", ""), None).is_err());
+        let other = WatchlistSource {
+            kind: WatchlistKind::Mdblist,
+            ..saved()
+        };
+        assert!(target(&body("", MASK), Some(&other)).is_err());
+    }
+
+    #[test]
+    fn an_address_that_is_no_http_address_is_refused() {
+        for url in ["", "seerr:5055", "ftp://seerr", "http://"] {
+            assert!(target(&body(url, "k"), None).is_err(), "{url}");
+        }
+    }
 }

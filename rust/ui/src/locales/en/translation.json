@@ -4492,6 +4492,12 @@
       "ready": "Ready",
       "skipped": "Skipped"
     },
+    "test": {
+      "button": "Test connection",
+      "failed": "Connection failed: {{reason}}",
+      "ok_one": "Connected. Overseerr or Jellyseerr reports {{count, number}} approved request.",
+      "ok_other": "Connected. Overseerr or Jellyseerr reports {{count, number}} approved requests."
+    },
     "title": "Watchlists",
     "toast": {
       "new_token": "New webhook token made. Paste it into Overseerr or Jellyseerr.",

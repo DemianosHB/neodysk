@@ -177,6 +177,7 @@ pub struct Admin {
         crate::feeds::get_matches,
         crate::feeds::post_enqueue,
         crate::watchlists::get_watchlists,
+        crate::watchlists::post_watchlist_test,
         crate::watchlists::post_watchlist_run,
         crate::watchlists::get_watchlist_items,
         crate::watchlists::post_watchlist_retry,

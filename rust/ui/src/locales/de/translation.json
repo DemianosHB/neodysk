@@ -4830,6 +4830,12 @@
       "token_hint": "Füge das Token so ein, wie es ist, oder als Bearer gefolgt vom Token.",
       "url": "Webhook-URL"
     },
-    "intro": "Titel auf einer Trakt-, Plex- oder MDBList-Liste oder die genehmigten Anfragen von Overseerr oder Jellyseerr werden mit einem Suchprofil gesucht und dann vorbereitet, damit das Addon sie als bereit zeigt, oder in die Bibliothek eingereiht."
+    "intro": "Titel auf einer Trakt-, Plex- oder MDBList-Liste oder die genehmigten Anfragen von Overseerr oder Jellyseerr werden mit einem Suchprofil gesucht und dann vorbereitet, damit das Addon sie als bereit zeigt, oder in die Bibliothek eingereiht.",
+    "test": {
+      "button": "Verbindung testen",
+      "failed": "Verbindung fehlgeschlagen: {{reason}}",
+      "ok_one": "Verbunden. Overseerr oder Jellyseerr meldet {{count, number}} genehmigte Anfrage.",
+      "ok_other": "Verbunden. Overseerr oder Jellyseerr meldet {{count, number}} genehmigte Anfragen."
+    }
   }
 }
