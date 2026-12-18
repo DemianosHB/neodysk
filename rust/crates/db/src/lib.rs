@@ -405,7 +405,7 @@ macro_rules! on {
 
 pub(crate) use on;
 
-/// `FROM … WHERE …` of [`Db::history_page`], then `$extra`; binds `$1`-`$4`.
+/// `FROM … WHERE …` of [`Db::history_page`], then `$extra`; binds `$1`-`$5`.
 macro_rules! history_filter {
     ($extra:expr) => {
         format!(
@@ -415,7 +415,8 @@ macro_rules! history_filter {
                   OR h.file_name_folded LIKE $2 ESCAPE '\\') \
              AND ($3 IS NULL \
                   OR (CASE WHEN h.status = 1 AND i.id IS NOT NULL THEN 1 ELSE 2 END) = $3) \
-             AND ($4 IS NULL OR h.created_at >= $4 OR h.status <> 2){}",
+             AND ($4 IS NULL OR h.created_at >= $4 OR h.status <> 2) \
+             AND ($5 IS NULL OR h.created_at > $5 OR h.status <> 1){}",
             $extra
         )
     };

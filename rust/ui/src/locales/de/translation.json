@@ -2396,6 +2396,8 @@
   "queue": {
     "action": {
       "download_nzb": "NZB herunterladen",
+      "mark_seen": "Alle als gesehen markieren",
+      "mark_seen_hint": "Abgeschlossene Importe auf allen Seiten in diesem Browser ausblenden. Mit Suche oder Statusfilter findest du sie wieder.",
       "pause": "Pausieren",
       "remove": "Entfernen",
       "remove_history_message": "Die importierten Dateien bleiben erhalten; nur der Verlaufseintrag wird entfernt.",
@@ -2505,9 +2507,10 @@
       "title": "Direktwiedergaben"
     },
     "quiet": {
-      "description": "Fehlgeschlagene Importe, die älter als einen Tag sind, werden hier ausgeblendet.",
-      "show_failed": "Fehlgeschlagene Importe anzeigen",
-      "title": "Nichts in den letzten 24 Stunden"
+      "hidden_history": "Diese Ansicht blendet als gesehen markierte abgeschlossene Importe und Fehlschläge, die älter als einen Tag sind, aus.",
+      "no_new_imports": "Keine neuen Importe",
+      "show_completed": "Abgeschlossene Importe anzeigen",
+      "show_failed": "Fehlgeschlagene Importe anzeigen"
     },
     "resume_queue": "Warteschlange fortsetzen",
     "retry": "Erneut versuchen",
@@ -2528,7 +2531,9 @@
     },
     "title": "Warteschlange",
     "toast": {
-      "queued_again": "Erneut eingereiht"
+      "marked_seen": "Abgeschlossene Importe als gesehen markiert",
+      "queued_again": "Erneut eingereiht",
+      "seen_not_saved": "Abgeschlossene Importe bleiben nur ausgeblendet, bis du die Warteschlange verlässt. Erlaube dieser Website, Daten zu speichern, oder gib Browser-Speicher frei, damit sie ausgeblendet bleiben."
     }
   },
   "recommendations": {

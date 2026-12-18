@@ -106,6 +106,8 @@ pub struct HistoryQuery<'a> {
     pub status: Option<JobStatus>,
     /// Leaves out jobs stored as failed that were created before this (Unix ms).
     pub failed_since: Option<i64>,
+    /// Only show stored completions newer than this finish time (Unix ms).
+    pub completed_after: Option<i64>,
     pub offset: usize,
     /// `None` means all.
     pub limit: Option<usize>,
@@ -246,7 +248,7 @@ impl Db {
                 if i > 0 {
                     list.push_str(", ");
                 }
-                let _ = write!(list, "${}", i + 5);
+                let _ = write!(list, "${}", i + 6);
             }
             let extra = if ids.is_empty() {
                 " AND 1 = 0".to_owned()
@@ -258,7 +260,8 @@ impl Db {
                 .bind(q.category)
                 .bind(search.as_deref())
                 .bind(status)
-                .bind(q.failed_since);
+                .bind(q.failed_since)
+                .bind(q.completed_after);
                 for id in ids {
                     query = query.bind(id.0);
                 }
@@ -271,7 +274,7 @@ impl Db {
             let rows = rows.into_iter().skip(q.offset).take(limit).collect();
             (rows, total)
         } else {
-            let page = select!(" ORDER BY h.created_at DESC, h.id LIMIT $5 OFFSET $6");
+            let page = select!(" ORDER BY h.created_at DESC, h.id LIMIT $6 OFFSET $7");
             let count = format!("SELECT COUNT(*) {}", history_filter!(""));
             let (rows, total): (Vec<HistoryListRow>, i64) = on!(self, pool => {
                 let rows = sqlx::query_as(sqlx::AssertSqlSafe(page))
@@ -279,6 +282,7 @@ impl Db {
                     .bind(search.as_deref())
                     .bind(status)
                     .bind(q.failed_since)
+                    .bind(q.completed_after)
                     .bind(i64::try_from(limit).unwrap_or(i64::MAX))
                     .bind(i64::try_from(q.offset).unwrap_or(i64::MAX))
                     .fetch_all(pool)
@@ -288,6 +292,7 @@ impl Db {
                     .bind(search.as_deref())
                     .bind(status)
                     .bind(q.failed_since)
+                    .bind(q.completed_after)
                     .fetch_one(pool)
                     .await?;
                 (rows, total)

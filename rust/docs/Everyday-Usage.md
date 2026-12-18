@@ -8,7 +8,7 @@ Open your media server (Plex, Jellyfin, Emby, Kodi) as usual and play the item. 
 
 ## Request new content
 
-In Sonarr/Radarr (or another Arr app), search and request as usual. neodysk picks up the release, and a symlink or STRM file appears in your library folder within moments — see [Connect Arr apps](Connect-Arr-Apps). The Queue page in neodysk shows progress; the Overview page shows what is being read right now and, with a Plex, Jellyfin or Emby server set up under Notifications, who is watching and whether it is paused ([Media servers](Media-Servers#who-is-watching)).
+In Sonarr/Radarr (or another Arr app), search and request as usual. neodysk picks up the release, and a symlink or STRM file appears in your library folder within moments — see [Connect Arr apps](Connect-Arr-Apps). The Queue page in neodysk shows progress, and **Mark all as seen** hides the completed imports you have looked at (kept per browser; search or filter by status to find them again, nothing is deleted from the history); the Overview page shows what is being read right now and, with a Plex, Jellyfin or Emby server set up under Notifications, who is watching and whether it is paused ([Media servers](Media-Servers#who-is-watching)).
 
 ## Search and grab manually
 
