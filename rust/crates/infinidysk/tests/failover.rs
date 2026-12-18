@@ -33,7 +33,8 @@ use infinidysk_nntp::{Articles, Client, Downloads, Endpoint, Pool, PoolConfig, P
 use infinidysk_profiles::cache::Candidate;
 use infinidysk_queue::Queue;
 use infinidysk_queue::import::{self, Output, Verifier};
-use infinidysk_stream::{Budget, Fault};
+use infinidysk_queue::nzb;
+use infinidysk_stream::{Budget, Fault, HealedGeometry};
 use infinidysk_testkit::{Article, LoopbackServer, mkv_with_cues, post};
 use infinidysk_vfs::{Delivery, Origin, Vfs};
 use jiff::Timestamp;
@@ -926,6 +927,149 @@ async fn a_swap_to_a_release_of_another_length_ends_the_read() {
     );
 }
 
+/// Opens release A (claimed `len_a`, measured `eff_a`) as a direct stream, stalls it and
+/// swaps to release B (claimed `len_b`, measured `eff_b`). Returns what the read of the
+/// rest of A's response gave after the swap, the bytes read in all, and B's data.
+async fn measured_swap(
+    len_a: usize,
+    len_b: usize,
+    eff_a: usize,
+    eff_b: usize,
+) -> (std::io::Result<usize>, Vec<u8>, Vec<u8>) {
+    let mk = |len: usize, seed: usize| {
+        let mut data: Vec<u8> = (0..len)
+            .map(|i| u8::try_from((i % 251) + seed).unwrap())
+            .collect();
+        data[..4].copy_from_slice(&[0x1A, 0x45, 0xDF, 0xA3]);
+        data
+    };
+    let (data_a, data_b) = (mk(len_a, 1), mk(len_b, 2));
+    let arts_a = post("a", "rel-a", &data_a, ARTICLE);
+    let arts_b = post("b", "rel-b", &data_b, ARTICLE);
+    let server = LoopbackServer::start([arts_a[0].clone()].into_iter().chain(arts_b.clone()))
+        .await
+        .unwrap();
+    let nzb_a = nzb_xml_exact(&arts_a, len_a, "a.mkv");
+    let nzb_b = nzb_xml_exact(&arts_b, len_b, "b.mkv");
+    let key =
+        |xml: &[u8]| nzb::parse(&nzb::decompress(xml).unwrap()).unwrap().files[0].content_hash();
+    let (key_a, key_b) = (key(&nzb_a), key(&nzb_b));
+    let indexer = nzb_server(&[("/a.nzb", nzb_a), ("/b.nzb", nzb_b)]).await;
+    let path = std::env::temp_dir().join(format!(
+        "infinidysk-failover-measured-{}.sqlite",
+        ItemId::new()
+    ));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let (play, vfs, failover, _queue, _preflight) =
+        build(db.clone(), client(&server), format!("http://{indexer}")).await;
+    // Posted geometry measured for both releases: what a provider quorum showed.
+    for (key, segments, eff) in [(&key_a, arts_a.len(), eff_a), (&key_b, arts_b.len(), eff_b)] {
+        vfs.geometry().store(
+            key,
+            HealedGeometry {
+                part_len: ARTICLE as u64,
+                file_size: eff as u64,
+                segments,
+            },
+        );
+    }
+    let file_a = infinidysk_forkapi::search::to_nzb_file_name("Release A 2026 1080p");
+    let tokens = play.search.service.cache().add_group(
+        vec![
+            candidate(
+                "Release A 2026 1080p",
+                &format!("http://{indexer}/a.nzb"),
+                i64::try_from(len_a).unwrap(),
+            ),
+            candidate(
+                "Release B 2026 1080p",
+                &format!("http://{indexer}/b.nzb"),
+                i64::try_from(len_b).unwrap(),
+            ),
+        ],
+        "movie",
+        "tok",
+        "tt0000946",
+        Timestamp::now(),
+    );
+    let mut handle = vfs
+        .open_adhoc(
+            &Arc::new(FileMeta::Nzb(NzbFile {
+                segments: segments(&arts_a, len_a),
+                proof: None,
+            })),
+            "a.mkv",
+            Origin {
+                delivery: Delivery::Play,
+                client: "test".into(),
+                player: None,
+            },
+            Some(&key_a),
+            None,
+        )
+        .unwrap();
+    let item = handle.session().unwrap().item;
+    failover.track(
+        item,
+        failover::DirectLink {
+            content_group_key: "movie:tt0000946".to_owned(),
+            file_name: file_a,
+            nzb_url: format!("http://{indexer}/a.nzb"),
+            click_id: "click".to_owned(),
+            content_type: "movie".to_owned(),
+            requested_title: "<release-name>".to_owned(),
+            profile_token: "tok".to_owned(),
+            nzb_token: tokens[0].clone(),
+            direct: true,
+        },
+    );
+    let mut head = vec![0; ARTICLE];
+    handle.read_exact(&mut head).await.unwrap();
+    failover.observe(item, &[1, 2, 3, 4], &[]);
+    let swapped = vfs.failover_inbox(item);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !swapped.has_changed().unwrap_or(false) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the fallback release was not committed in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut all = head;
+    let read = handle.read_to_end(&mut all).await;
+    (read, all, data_b)
+}
+
+/// Two releases with the same claimed length but another measured one: the swap compares
+/// the lengths the readers serve, so the response ends instead of splicing B's bytes under
+/// A's entity (#946).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_swap_compares_measured_lengths_not_claimed_ones() {
+    let n = 5 * ARTICLE;
+    let (read, bytes, _) = measured_swap(n, n, n, n - 100).await;
+    assert!(
+        read.is_err(),
+        "same claim, another measured length: the read must end ({} bytes read)",
+        bytes.len()
+    );
+}
+
+/// Two releases with another claimed length but the same measured one are the same file:
+/// the swap keeps the response and continues from the cursor in B's bytes (#946).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_swap_between_one_measured_length_continues_whatever_the_claims() {
+    let (len_a, len_b) = (5 * ARTICLE, 4 * ARTICLE + 1000);
+    let (read, all, data_b) = measured_swap(len_a, len_b, len_b, len_b).await;
+    read.expect("the swap keeps the response");
+    assert_eq!(all.len(), len_b, "the measured length ends the read");
+    assert!(
+        all[ARTICLE..] == data_b[ARTICLE..],
+        "from the cursor on, release B's bytes"
+    );
+}
+
 /// A second stall fails over again: after a mid-stream swap to the second candidate, the
 /// next stall on the same stream swaps to the third candidate, and a further stall finds
 /// the `tried` chain exhausted (#382).
@@ -1247,32 +1391,57 @@ fn etag(reply: &Reply) -> String {
 /// cluster on a handle of the same stream, and lets a stall swap that stream to B: another
 /// length, other cluster boundaries. Returns once the token streams B.
 async fn swapped_stream(name: &str) -> Swapped {
+    swapped_stream_with(name, false).await
+}
+
+/// As [`swapped_stream`]. With `same_claim`, B is a shorter encode of the same article
+/// count whose NZB claims A's length: only the measured geometry tells the two lengths
+/// apart (#946).
+#[allow(clippy::too_many_lines)] // One scenario: the two encodes, the stream, the stall.
+async fn swapped_stream_with(name: &str, same_claim: bool) -> Swapped {
     // A: four clusters of 20 000 bytes at 0, 4, 8 and 12 s. B: six of 30 000 at 0, 3, 6, 9,
-    // 12 and 15 s.
+    // 12 and 15 s; or, with `same_claim`, four of 19 000 at 0, 3, 6 and 9 s.
     let (data_a, _) = mkv_with_cues(&[
         (0, 20_000),
         (4_000, 20_000),
         (8_000, 20_000),
         (12_000, 20_000),
     ]);
-    let (data_b, points_b) = mkv_with_cues(&[
-        (0, 30_000),
-        (3_000, 30_000),
-        (6_000, 30_000),
-        (9_000, 30_000),
-        (12_000, 30_000),
-        (15_000, 30_000),
-    ]);
+    let (data_b, points_b) = if same_claim {
+        mkv_with_cues(&[
+            (0, 19_000),
+            (3_000, 19_000),
+            (6_000, 19_000),
+            (9_000, 19_000),
+        ])
+    } else {
+        mkv_with_cues(&[
+            (0, 30_000),
+            (3_000, 30_000),
+            (6_000, 30_000),
+            (9_000, 30_000),
+            (12_000, 30_000),
+            (15_000, 30_000),
+        ])
+    };
     let arts_a = post("a", "rel-a", &data_a, ARTICLE);
     let arts_b = post("b", "rel-b", &data_b, ARTICLE);
     let server = LoopbackServer::start(arts_a.iter().chain(&arts_b).cloned())
         .await
         .unwrap();
-    let indexer = nzb_server(&[
-        ("/a.nzb", nzb_xml_exact(&arts_a, data_a.len(), "a.mkv")),
-        ("/b.nzb", nzb_xml_exact(&arts_b, data_b.len(), "b.mkv")),
-    ])
-    .await;
+    let claim_b = if same_claim {
+        assert_eq!(arts_a.len(), arts_b.len(), "one article count");
+        assert!(data_b.len() < data_a.len());
+        data_a.len()
+    } else {
+        data_b.len()
+    };
+    let nzb_a = nzb_xml_exact(&arts_a, data_a.len(), "a.mkv");
+    let nzb_b = nzb_xml_exact(&arts_b, claim_b, "b.mkv");
+    let key =
+        |xml: &[u8]| nzb::parse(&nzb::decompress(xml).unwrap()).unwrap().files[0].content_hash();
+    let (key_a, key_b) = (key(&nzb_a), key(&nzb_b));
+    let indexer = nzb_server(&[("/a.nzb", nzb_a), ("/b.nzb", nzb_b)]).await;
     let path = std::env::temp_dir().join(format!(
         "infinidysk-failover-{name}-{}.sqlite",
         ItemId::new()
@@ -1282,6 +1451,22 @@ async fn swapped_stream(name: &str) -> Swapped {
         .unwrap();
     let (play, vfs, failover, _queue, _preflight) =
         build(db.clone(), client(&server), format!("http://{indexer}")).await;
+    if same_claim {
+        // The providers' quorum measured both: the NZBs claim one length, the files have two.
+        for (key, segments, size) in [
+            (&key_a, arts_a.len(), data_a.len()),
+            (&key_b, arts_b.len(), data_b.len()),
+        ] {
+            vfs.geometry().store(
+                key,
+                HealedGeometry {
+                    part_len: ARTICLE as u64,
+                    file_size: size as u64,
+                    segments,
+                },
+            );
+        }
+    }
     let tokens = play.search.service.cache().add_group(
         vec![
             candidate(
@@ -1292,7 +1477,7 @@ async fn swapped_stream(name: &str) -> Swapped {
             candidate(
                 "Release B 2026 1080p",
                 &format!("http://{indexer}/b.nzb"),
-                i64::try_from(data_b.len()).unwrap(),
+                i64::try_from(claim_b).unwrap(),
             ),
         ],
         "movie",
@@ -1322,7 +1507,7 @@ async fn swapped_stream(name: &str) -> Swapped {
                 client: "test".into(),
                 player: None,
             },
-            None,
+            same_claim.then_some(key_a.as_str()),
             None,
         )
         .unwrap();
@@ -1415,6 +1600,34 @@ async fn a_reconnect_after_a_swap_to_another_encode_continues_at_the_same_time()
     let whole = get(&s.app, &s.uri, &[("if-range", &s.etag_a)]).await;
     assert_eq!(whole.code, StatusCode::OK);
     assert_eq!(whole.body, s.data_b);
+}
+
+/// Two encodes whose NZBs claim one length but whose files have two: the swap ends the
+/// response, and the reconnect still continues at the same time, because the resume
+/// decision compares the measured lengths, not the claimed ones (#946).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_after_a_swap_between_equal_claims_still_maps_the_position() {
+    let s = swapped_stream_with("resume-claim", true).await;
+    let range = format!("bytes={}-", s.position);
+    let reply = get(
+        &s.app,
+        &s.uri,
+        &[("range", &range), ("if-range", &s.etag_a)],
+    )
+    .await;
+    assert_eq!(
+        reply.code,
+        StatusCode::PARTIAL_CONTENT,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(etag(&reply), s.etag_b);
+    let total = s.data_b.len();
+    assert_eq!(
+        reply.headers.get(header::CONTENT_RANGE).unwrap(),
+        &format!("bytes {}-{}/{total}", s.resume_at, total - 1)
+    );
+    assert!(reply.body == s.data_b[s.resume_at..]);
 }
 
 /// A reconnect without validator at the byte the ended response stopped is taken for its

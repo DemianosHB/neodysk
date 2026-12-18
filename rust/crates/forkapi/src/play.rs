@@ -3746,6 +3746,15 @@ fn measured_size(state: &Play, resolved: &Resolved) -> Option<u64> {
         .then_some(healed.file_size)
 }
 
+impl Resolved {
+    /// The length of the file this release streams: the measured one once a provider
+    /// quorum measured it, else the NZB's claim. The one size the response, the failover
+    /// resume decision and the reader's swap decision share (#946).
+    pub(crate) fn effective_size(&self, state: &Play) -> u64 {
+        measured_size(state, self).unwrap_or(self.size)
+    }
+}
+
 /// How a failed head read is named in the log (#916): no byte before the window ended, a read
 /// error, or a read that ended with no byte at the start of the file.
 const fn head_failure_kind(timed_out: bool, errored: bool) -> &'static str {
@@ -3774,7 +3783,6 @@ async fn serve_resolved(
         meta,
         name,
         geometry_key,
-        size,
         etag,
         modified,
         disposition,
@@ -3796,7 +3804,7 @@ async fn serve_resolved(
             .measure_geometry_before_open(measure.bytes, measure.key, measure.deadline, measure.ct)
             .await;
     }
-    let size = measured_size(state, resolved).unwrap_or(*size);
+    let size = resolved.effective_size(state);
     let mut out = HeaderMap::new();
     out.insert(
         header::CONTENT_TYPE,
@@ -4100,14 +4108,21 @@ pub(crate) async fn plan_resume(
     next: &Resolved,
 ) -> Option<ResumePlan> {
     let pinned = state.pins.get(&old.profile_token, &old.nzb_token)?;
-    if pinned.size == next.size {
+    // Both lengths are the effective ones, the same the response and the reader's swap
+    // use: two releases of one claimed size can differ in their real length, and two of
+    // different claims can be the same file (#946).
+    let (old_size, next_size) = (pinned.effective_size(state), next.effective_size(state));
+    if old_size == next_size {
         return None;
     }
     let build = async {
-        let new = index_of(&state.vfs, &next.meta).await?;
+        let new = index_of(&state.vfs, &next.meta, next_size).await?;
         let (old_index, carried) = match &pinned.resume {
             Some(resume) => (Arc::clone(&resume.to), resume.from.clone()),
-            None => (index_of(&state.vfs, &pinned.meta).await?, Vec::new()),
+            None => (
+                index_of(&state.vfs, &pinned.meta, old_size).await?,
+                Vec::new(),
+            ),
         };
         Some(ResumePlan {
             old: old_index,
@@ -4129,9 +4144,10 @@ pub(crate) async fn plan_resume(
     plan
 }
 
-async fn index_of(vfs: &Vfs, meta: &Arc<FileMeta>) -> Option<Arc<timeline::SeekIndex>> {
+/// The seek index of a release whose file is `size` bytes long (its effective size).
+async fn index_of(vfs: &Vfs, meta: &Arc<FileMeta>, size: u64) -> Option<Arc<timeline::SeekIndex>> {
     let mut reader = vfs.open_meta(meta).ok()?;
-    let index = timeline::build(&mut reader, meta.size()).await.ok()??;
+    let index = timeline::build(&mut reader, size).await.ok()??;
     Some(Arc::new(index))
 }
 
@@ -4903,6 +4919,14 @@ pub(crate) async fn resolve_fallback(
         )
         .await
         {
+            // The swap compares the new release's length with the old one's, so the new
+            // one is measured first, the way the first response measured the old one:
+            // both sides then speak of the same kind of length (#946).
+            if let (Some(key), Some(bytes)) = (&resolved.measure_key, pv.nzb_bytes.as_deref()) {
+                state
+                    .measure_geometry_before_open(bytes, key.clone(), deadline, ct)
+                    .await;
+            }
             return Some((resolved, c));
         }
     }
