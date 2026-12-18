@@ -67,6 +67,8 @@ pub struct Admin {
     pub queue: Arc<Queue>,
     pub client: Arc<Client>,
     pub vfs: Arc<Vfs>,
+    /// Direct play, for the cold starts it has running (#915).
+    pub play: Arc<infinidysk_forkapi::play::Play>,
     pub health: Arc<Health>,
     /// The one manual library-wide availability scan that may run at a time.
     pub scanner: Arc<crate::health_scan::Scanner>,
@@ -214,6 +216,7 @@ pub struct Admin {
         support::post_support_pack,
         get_reads,
         get_sessions,
+        get_cold_starts,
         get_playback,
         get_session,
         get_tracing,
@@ -487,6 +490,7 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route("/api/v1/support-pack", post(support::post_support_pack))
         .route("/api/v1/reads", get(get_reads))
         .route("/api/v1/sessions", get(get_sessions))
+        .route("/api/v1/cold-starts", get(get_cold_starts))
         .route("/api/v1/playback", get(get_playback))
         .route("/api/v1/sessions/{id}", get(get_session))
         .route("/api/v1/tracing", get(get_tracing).put(put_tracing))
@@ -3053,6 +3057,39 @@ async fn get_sessions(
             .filter(|s| query.player.is_none() || s.player == query.player)
             .take(MAX_SESSIONS)
             .map(|s| session_view(s, now))
+            .collect(),
+    )
+}
+
+#[derive(Serialize, ToSchema)]
+struct ColdStartView {
+    /// The release being prepared.
+    title: String,
+    /// `inspecting-archive`: the archive set is read before the first byte can be served.
+    phase: String,
+    /// What the NZB declares for the release, in bytes.
+    declared_bytes: u64,
+    /// Seconds since the phase began.
+    elapsed_secs: u64,
+}
+
+/// Direct-play cold starts in progress, longest first: a packed release is inspected before
+/// its first byte, which can take over a minute and goes on after a player has given up
+/// (#915). Empty when nothing is being prepared.
+#[utoipa::path(get, path = "/api/v1/cold-starts", tag = "sessions",
+    responses((status = 200, body = [ColdStartView])))]
+async fn get_cold_starts(State(admin): State<Arc<Admin>>) -> Json<Vec<ColdStartView>> {
+    Json(
+        admin
+            .play
+            .cold_starts()
+            .into_iter()
+            .map(|c| ColdStartView {
+                title: c.title,
+                phase: c.phase.to_owned(),
+                declared_bytes: c.declared_bytes,
+                elapsed_secs: c.elapsed_secs,
+            })
             .collect(),
     )
 }

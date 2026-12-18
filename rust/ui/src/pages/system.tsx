@@ -124,6 +124,7 @@ export function System() {
         <Leftovers />
       </div>
       <Tracing />
+      <ColdStarts />
       <Sessions />
       <Logs />
     </>
@@ -717,6 +718,50 @@ async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(withBase(path), { credentials: "same-origin" });
   if (!response.ok) throw new HttpError(response.status, response.statusText);
   return (await response.json()) as T;
+}
+
+type ColdStartDto = { title: string; phase: string; declared_bytes: number; elapsed_secs: number };
+
+/** Releases being prepared before their first byte can play (#915); renders nothing while none are. */
+function ColdStarts() {
+  const { t } = useTranslation();
+  const starts = useQuery({
+    queryKey: ["cold-starts"],
+    queryFn: () => getJson<ColdStartDto[]>("/api/v1/cold-starts"),
+    refetchInterval: 5_000,
+  });
+  if (!starts.data || starts.data.length === 0) return null;
+  return (
+    <section className="mb-6">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <h2 className="mr-auto font-medium">{t("system.cold_starts.title")}</h2>
+        <span className="text-muted-foreground text-xs">{t("system.cold_starts.hint")}</span>
+      </div>
+      <Panel>
+        <Table>
+          <TableBody>
+            {starts.data.map((c, i) => (
+              <TableRow key={`${i}-${c.title}`}>
+                <TableCell className="w-full max-w-0">
+                  <span className="block truncate font-medium" title={c.title}>
+                    {c.title}
+                  </span>
+                  <div className="text-muted-foreground text-xs">
+                    {c.phase === "inspecting-archive" ? t("system.cold_starts.phase_inspecting-archive") : c.phase}
+                    {" · "}
+                    {t("system.cold_starts.declared", { size: bytes(c.declared_bytes) })}
+                  </div>
+                </TableCell>
+                <TableCell className="text-right tabular-nums whitespace-nowrap">
+                  {t("system.cold_starts.elapsed", { count: c.elapsed_secs })}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Panel>
+    </section>
+  );
 }
 
 /** Live and recent read sessions — FUSE, WebDAV and addon play URLs (#193). */

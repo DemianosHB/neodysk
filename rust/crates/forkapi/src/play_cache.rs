@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -859,5 +860,114 @@ mod tests {
             store.put(&format!("k{i}"), &meta, "m.mkv", Duration::from_secs(60));
         }
         assert!(locked(&store.held).len() <= INSPECTION_ENTRIES);
+    }
+}
+
+/// A cold start in progress: a release whose archive set is being inspected before its
+/// first byte can be served (#915). It lives in the registry for as long as the inspection
+/// runs, whatever became of the click that started it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColdStart {
+    /// The release title, as the Sessions page names a read.
+    pub title: String,
+    /// What the phase is doing: `inspecting-archive`.
+    pub phase: &'static str,
+    /// The size the NZB declares, in bytes.
+    pub declared_bytes: u64,
+    /// Seconds since the inspection began.
+    pub elapsed_secs: u64,
+}
+
+struct ColdStartRow {
+    title: String,
+    phase: &'static str,
+    declared_bytes: u64,
+    started: Instant,
+}
+
+/// The cold starts running now, for the admin API (#915).
+#[derive(Default)]
+pub(crate) struct ColdStarts {
+    next: AtomicU64,
+    running: Mutex<HashMap<u64, ColdStartRow>>,
+}
+
+/// Keeps one row in [`ColdStarts`] until it is dropped, so a task that ends in any way
+/// (finished, panicked, cancelled) never leaves a cold start showing.
+pub(crate) struct ColdStartGuard {
+    owner: Arc<ColdStarts>,
+    id: u64,
+}
+
+impl ColdStarts {
+    pub(crate) fn begin(
+        self: &Arc<Self>,
+        title: &str,
+        phase: &'static str,
+        declared_bytes: u64,
+    ) -> ColdStartGuard {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        locked(&self.running).insert(
+            id,
+            ColdStartRow {
+                title: title.to_owned(),
+                phase,
+                declared_bytes,
+                started: Instant::now(),
+            },
+        );
+        ColdStartGuard {
+            owner: Arc::clone(self),
+            id,
+        }
+    }
+
+    /// The running cold starts, longest running first.
+    pub(crate) fn snapshot(&self) -> Vec<ColdStart> {
+        let now = Instant::now();
+        let mut rows: Vec<(Instant, ColdStart)> = locked(&self.running)
+            .values()
+            .map(|r| {
+                (
+                    r.started,
+                    ColdStart {
+                        title: r.title.clone(),
+                        phase: r.phase,
+                        declared_bytes: r.declared_bytes,
+                        elapsed_secs: now.saturating_duration_since(r.started).as_secs(),
+                    },
+                )
+            })
+            .collect();
+        rows.sort_by_key(|(started, _)| *started);
+        rows.into_iter().map(|(_, row)| row).collect()
+    }
+}
+
+impl Drop for ColdStartGuard {
+    fn drop(&mut self) {
+        locked(&self.owner.running).remove(&self.id);
+    }
+}
+
+#[cfg(test)]
+mod cold_start_tests {
+    use super::*;
+
+    #[test]
+    fn a_cold_start_shows_until_its_guard_is_dropped() {
+        let starts = Arc::new(ColdStarts::default());
+        assert_eq!(starts.snapshot(), Vec::<ColdStart>::new());
+        let first = starts.begin("one", "inspecting-archive", 10);
+        let second = starts.begin("two", "inspecting-archive", 20);
+        let shown = starts.snapshot();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown[0].title, "one", "longest running first");
+        drop(first);
+        let shown = starts.snapshot();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].declared_bytes, 20);
+        drop(second);
+        assert_eq!(starts.snapshot(), Vec::<ColdStart>::new());
     }
 }

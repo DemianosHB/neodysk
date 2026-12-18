@@ -3994,6 +3994,14 @@
   },
   "system": {
     "api_docs": "Open the API browser",
+    "cold_starts": {
+      "declared": "{{size}} declared",
+      "elapsed_one": "{{count, number}} second",
+      "elapsed_other": "{{count, number}} seconds",
+      "hint": "Releases whose archive is read before the first byte can play. It goes on after a player gives up, so the next try finds it.",
+      "phase_inspecting-archive": "Reading the archive",
+      "title": "Being prepared"
+    },
     "description": "Version, mount and disk cache status, CPU and memory use, read traces and recent logs",
     "disk": {
       "evictions_about": "About evictions",

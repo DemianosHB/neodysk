@@ -1174,6 +1174,7 @@ pub async fn serve(
         queue: Arc::clone(&queue),
         client: Arc::clone(&client),
         vfs,
+        play: Arc::clone(&play),
         health: Arc::clone(&health),
         scanner: Arc::new(crate::health_scan::Scanner::new(Arc::clone(&health))),
         search: Arc::clone(&search.service),

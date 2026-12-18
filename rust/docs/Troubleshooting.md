@@ -107,7 +107,7 @@ NZB links an indexer returns in search results follow the same network safety ru
 
 ### The first play of a packed release is slow, or answers a `503` at the start
 
-A packed (archive) release that was never played has to be inspected before its first byte, which reads gigabytes. The log shows it: `inspecting the archive set of this release (cold start)` when it begins (with `declared_bytes` and the `cap_s` it is allowed) and `archive inspection finished` when it ends (with `found` and `elapsed_ms`). It goes on in the background when the player gives up, so the next try finds the result.
+A packed (archive) release that was never played has to be inspected before its first byte, which reads gigabytes. The log shows it: `inspecting the archive set of this release (cold start)` when it begins (with `declared_bytes` and the `cap_s` it is allowed) and `archive inspection finished` when it ends (with `found` and `elapsed_ms`). It goes on in the background when the player gives up, so the next try finds the result. **System → Sessions** lists the inspections running now above the sessions (the release, the phase, the size the NZB declares and the seconds since it began) and the same list is `GET /api/v1/cold-starts`; an entry that stays for minutes is a cold start in progress, not a dead server, and it disappears when the inspection ends. A player gets no answer in between: it cannot tell a cold start from a stall, so it may time out and ask again.
 
 When the first bytes of the stream cannot be read, the play answers a retryable `503` and logs `the head could not be read` with:
 

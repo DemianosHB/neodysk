@@ -3929,6 +3929,14 @@
   },
   "system": {
     "api_docs": "API-Browser öffnen",
+    "cold_starts": {
+      "declared": "{{size}} angegeben",
+      "elapsed_one": "{{count, number}} Sekunde",
+      "elapsed_other": "{{count, number}} Sekunden",
+      "hint": "Releases, deren Archiv gelesen wird, bevor das erste Byte laufen kann. Das läuft weiter, wenn ein Player aufgibt, der nächste Versuch findet das Ergebnis.",
+      "phase_inspecting-archive": "Archiv wird gelesen",
+      "title": "Wird vorbereitet"
+    },
     "description": "Version, Status von Mount und Festplatten-Cache, CPU- und Speichernutzung, Lese-Traces und aktuelle Protokolle",
     "disk": {
       "evictions_about": "Info zur Verdrängung",
