@@ -791,6 +791,14 @@ impl Migrator {
         }
     }
 
+    pub const fn is_postgres(&self) -> bool {
+        self.db.is_postgres()
+    }
+
+    pub const fn is_env_managed(&self) -> bool {
+        matches!(self.source, Source::Env)
+    }
+
     /// Shutdown: stops the worker and waits for it.
     pub async fn stop(&self) {
         self.stop_run().await;
@@ -1519,6 +1527,7 @@ pub async fn delete_rollback(
     tokio::task::spawn_blocking(move || database.delete_rollback(&revision))
         .await
         .map_err(|_| Fail::Internal)??;
+    admin.repairs.wake_cleanup();
     Ok(StatusCode::NO_CONTENT)
 }
 
