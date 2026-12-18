@@ -893,6 +893,17 @@ fn watchlist_rules(settings: &Settings, out: &mut Vec<Recommendation>) {
                 ),
         );
     }
+    // A 4K profile that is the normal profile gives a 4K request the same search, so a
+    // normal copy could be queued for it (#906).
+    if settings.watchlists.iter().any(|w| {
+        w.enabled && !w.profile_token_4k.is_empty() && w.profile_token_4k == w.profile_token
+    }) {
+        out.push(Recommendation::new(
+            "watchlists.profile_4k.same",
+            Severity::Warning,
+            Area::Other,
+        ));
+    }
 }
 
 /// A numeric setting with a range that makes sense. Anything outside it gets a finding
@@ -1610,6 +1621,27 @@ mod tests {
             ..crate::config::WatchlistSource::default()
         };
         assert!(analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn a_4k_profile_equal_to_the_normal_one_is_a_warning() {
+        let id = "watchlists.profile_4k.same";
+        let mut s = complete();
+        s.watchlists.push(crate::config::WatchlistSource {
+            kind: crate::config::WatchlistKind::Seerr,
+            profile_token: "p".to_owned(),
+            ..crate::config::WatchlistSource::default()
+        });
+        // No 4K profile: 4K requests are skipped, nothing to say.
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.watchlists[0].profile_token_4k = "uhd".to_owned();
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.watchlists[0].profile_token_4k = "p".to_owned();
+        let recs = analyze(&s, &Probes::default());
+        assert_eq!(find(&recs, id).severity, Severity::Warning);
+        // A paused source is not in use.
+        s.watchlists[0].enabled = false;
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
     }
 
     #[test]

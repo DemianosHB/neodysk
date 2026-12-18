@@ -26,6 +26,8 @@ const POLL_MS = 10_000;
 const MIN_INTERVAL = 15;
 const MAX_INTERVAL = 1440;
 const MAX_LIMIT = 100;
+/** The "no 4K profile" choice: a select item cannot hold an empty value. */
+const NO_4K = "none";
 
 const stateTone: Record<string, Tone> = {
   ready: "success",
@@ -446,6 +448,7 @@ function AddDialog({
   const [kind, setKind] = useState<Source["kind"]>("trakt");
   const [name, setName] = useState("");
   const [profile, setProfile] = useState("");
+  const [profile4k, setProfile4k] = useState(NO_4K);
   const [action, setAction] = useState<Source["action"]>("preflight");
   const [category, setCategory] = useState("");
   const [list, setList] = useState("");
@@ -548,6 +551,23 @@ function AddDialog({
               </SelectContent>
             </Select>
           </Field>
+          {kind === "seerr" && (
+            <Field id="wl-profile-4k" label={t("watchlists.field.profile_4k")} hint={t("watchlists.hint.profile_4k")}>
+              <Select value={profile4k} onValueChange={setProfile4k}>
+                <SelectTrigger id="wl-profile-4k">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_4K}>{t("watchlists.profile_4k.none")}</SelectItem>
+                  {profiles.map((p) => (
+                    <SelectItem key={p.token} value={p.token}>
+                      {p.name || p.token}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          )}
           <Field id="wl-action" label={t("watchlists.field.action")} hint={action === "preflight" ? t("watchlists.hint.preflight") : t("watchlists.hint.enqueue")}>
             <Select value={action} onValueChange={(v) => setAction(v as Source["action"])}>
               <SelectTrigger id="wl-action">
@@ -619,6 +639,7 @@ function AddDialog({
                 kind,
                 name: name.trim(),
                 profile_token: chosen,
+                profile_token_4k: kind === "seerr" && profile4k !== NO_4K ? profile4k : "",
                 action,
                 enabled: true,
                 poll_interval_minutes: interval,

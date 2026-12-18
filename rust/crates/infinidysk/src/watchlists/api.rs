@@ -382,6 +382,7 @@ pub async fn post_watchlist_test(
     let requests = super::seerr::Seerr {
         base: &url,
         api_key: &key,
+        keep_4k: false,
     }
     .check()
     .await

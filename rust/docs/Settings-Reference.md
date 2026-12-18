@@ -57,6 +57,7 @@ A list of Trakt, MDBList or Plex watchlists, or Overseerr/Jellyseerr instances, 
 | `watchlists[].kind` | Required | `trakt`, `mdblist`, `plex` or `seerr` (Overseerr, Jellyseerr, Seerr). |
 | `watchlists[].name` | Required | A label, 1–64 characters. |
 | `watchlists[].profile_token` | Required | The [search profile](Search-and-Profiles) used to find releases. |
+| `watchlists[].profile_token_4k` | Empty | `seerr`: the search profile for 4K requests. Empty skips 4K requests. It must be an existing profile and should differ from `profile_token`. |
 | `watchlists[].action` | `preflight` | `preflight` prepares the title; `enqueue` queues the best release. |
 | `watchlists[].enabled` | `true` | Turns the watchlist on or off. |
 | `watchlists[].poll_interval_minutes` | `30` | Minutes between runs, 15–1440. |

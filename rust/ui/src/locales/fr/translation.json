@@ -2663,6 +2663,9 @@
       "watchlists": {
         "preflight": {
           "off": "Une liste de suivi est réglée pour préparer les titres, mais le preflight est désactivé, donc rien n'est préparé. Activez le preflight."
+        },
+        "profile_4k": {
+          "same": "Une watchlist recherche les demandes 4K avec le même profil que les demandes normales : une version non 4K pourrait être mise en file pour une demande 4K. Choisissez un profil qui cherche des versions 4K."
         }
       }
     },
@@ -4419,6 +4422,7 @@
       "mdblist_list": "Liste",
       "name": "Nom",
       "profile": "Profil de recherche",
+      "profile_4k": "Profil de recherche pour les demandes 4K",
       "seerr_api_key": "Clé API Overseerr/Jellyseerr",
       "seerr_url": "Adresse d'Overseerr/Jellyseerr",
       "trakt_list": "Liste"
@@ -4434,6 +4438,7 @@
       "plex": "Lit la liste de suivi de votre compte Plex. Après l'avoir ajoutée, appuyez sur Connecter et approuvez le code sur plex.tv/link. Rien d'autre n'est nécessaire.",
       "preflight": "Recherche et vérifie les meilleures releases pour que l'addon affiche le titre comme prêt. Nécessite que le preflight soit activé. Rien n'est téléchargé.",
       "profile": "Le profil dont les indexeurs et les filtres trouvent les releases.",
+      "profile_4k": "Les demandes faites en 4K sont recherchées avec ce profil. Sans profil, elles sont ignorées, car le profil normal ne distingue pas une copie 4K d'une autre.",
       "seerr": "Les demandes de films et de séries approuvées sont recherchées comme les titres d'une liste : un élément par film et par saison demandée. Les demandes 4K sont ignorées. Son webhook peut lancer une exécution dès qu'une demande est approuvée.",
       "seerr_api_key": "Paramètres → Général → Clé API dans Overseerr ou Jellyseerr.",
       "seerr_url": "L'adresse à laquelle neodysk le joint, avec le port.",
@@ -4474,6 +4479,9 @@
     "not_connected": "Pas encore connecté",
     "not_run": "Pas encore exécutée",
     "on": "Activé",
+    "profile_4k": {
+      "none": "Aucun, ignorer les demandes 4K"
+    },
     "remove": "Supprimer",
     "remove_dialog": {
       "confirm": "Supprimer",

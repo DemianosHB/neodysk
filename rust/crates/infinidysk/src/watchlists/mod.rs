@@ -363,6 +363,7 @@ impl Watchlists {
                 seerr::Seerr {
                     base: &source.seerr_url,
                     api_key: &source.seerr_api_key.0,
+                    keep_4k: !source.profile_token_4k.is_empty(),
                 }
                 .items()
                 .await
@@ -472,6 +473,15 @@ fn outcome(handled: &Handled, attempts: i32) -> (&'static str, String, i32) {
     }
 }
 
+/// The search profile for an item: the 4K one for a 4K request, else the source's own.
+fn profile_of<'a>(source: &'a WatchlistSource, item: &ListItem) -> &'a str {
+    if item.is_4k {
+        &source.profile_token_4k
+    } else {
+        &source.profile_token
+    }
+}
+
 /// The server's handler: searches with the source's profile, then prepares or queues.
 pub struct AdminHandler(pub Arc<Admin>);
 
@@ -483,12 +493,9 @@ impl Handler for AdminHandler {
     ) -> BoxFuture<'a, Handled> {
         Box::pin(async move {
             let admin = &self.0;
-            if admin
-                .search
-                .get_profile(&source.profile_token)
-                .await
-                .is_none()
-            {
+            // A 4K request is searched with the source's 4K profile.
+            let profile = profile_of(source, item);
+            if profile.is_empty() || admin.search.get_profile(profile).await.is_none() {
                 return Handled::Failed("The search profile no longer exists".to_owned());
             }
             let enqueue = source.action == WatchlistAction::Enqueue;
@@ -499,7 +506,7 @@ impl Handler for AdminHandler {
                 let ct = admin.cancel.child_token();
                 let Some(found) = admin
                     .search
-                    .search_by_imdb(&source.profile_token, kind, &id, &ct, None, false, !enqueue)
+                    .search_by_imdb(profile, kind, &id, &ct, None, false, !enqueue)
                     .await
                 else {
                     continue;
@@ -575,6 +582,32 @@ mod tests {
         assert!(is_due(&row("not_found", 2, at - 2 * DAY_MS), false, at));
         assert!(!is_due(&row("error", 1, at - HOUR_MS + 1), false, at));
         assert!(is_due(&row("error", 1, at - HOUR_MS), false, at));
+    }
+
+    #[test]
+    fn a_4k_request_is_searched_with_the_4k_profile() {
+        let source = WatchlistSource {
+            profile_token: "normal".to_owned(),
+            profile_token_4k: "uhd".to_owned(),
+            ..WatchlistSource::default()
+        };
+        let item = ListItem {
+            media: item::Media::Movie,
+            title: String::new(),
+            year: None,
+            imdb: None,
+            tmdb: Some(1),
+            tvdb: None,
+            request: Some(1),
+            is_4k: false,
+            season: None,
+        };
+        assert_eq!(profile_of(&source, &item), "normal");
+        let uhd = ListItem {
+            is_4k: true,
+            ..item
+        };
+        assert_eq!(profile_of(&source, &uhd), "uhd");
     }
 
     #[test]

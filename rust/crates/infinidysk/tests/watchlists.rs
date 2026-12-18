@@ -524,6 +524,7 @@ async fn the_connection_test_counts_the_approved_requests() {
     let count = Seerr {
         base: &base,
         api_key: "seerrkey",
+        keep_4k: false,
     }
     .check()
     .await
@@ -541,6 +542,7 @@ async fn the_connection_test_names_a_refused_key_and_an_unreachable_host_without
     let refused = Seerr {
         base: &base,
         api_key: "wrong-key",
+        keep_4k: false,
     }
     .check()
     .await
@@ -562,6 +564,7 @@ async fn the_connection_test_names_a_refused_key_and_an_unreachable_host_without
     let unreachable = Seerr {
         base: &base,
         api_key: "seerrkey",
+        keep_4k: false,
     }
     .check()
     .await
@@ -572,4 +575,51 @@ async fn the_connection_test_names_a_refused_key_and_an_unreachable_host_without
         "{unreachable}"
     );
     assert!(!unreachable.contains("seerrkey") && !unreachable.contains(&closed.to_string()));
+}
+
+/// Remembers which items it was asked to handle, 4K or not.
+struct Recording(Mutex<Vec<(String, bool)>>);
+
+impl Handler for Recording {
+    fn handle<'a>(&'a self, _: &'a WatchlistSource, item: &'a ListItem) -> BoxFuture<'a, Handled> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((item.key().unwrap_or_default(), item.is_4k));
+        Box::pin(async { Handled::Queued })
+    }
+}
+
+#[tokio::test]
+async fn a_4k_request_is_handled_only_by_a_source_with_a_4k_profile() {
+    use serde_json::json;
+
+    let page = json!([
+        {"id": 1, "type": "movie", "media": {"tmdbId": 1, "status": 3}},
+        {"id": 2, "type": "movie", "is4k": true, "media": {"tmdbId": 2, "status": 5, "status4k": 3}},
+        // The 4K copy is there already.
+        {"id": 3, "type": "movie", "is4k": true, "media": {"tmdbId": 3, "status": 3, "status4k": 5}},
+    ]);
+    let (addr, _) = seerr(vec![page]).await;
+    let lists = Arc::new(Watchlists::new(db().await));
+    let cancel = CancellationToken::new();
+
+    let without = Recording(Mutex::new(Vec::new()));
+    lists
+        .run_source(&seerr_source(addr, "seerrkey"), &without, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(*without.0.lock().unwrap(), [("seerr:1".to_owned(), false)]);
+
+    let with_4k = WatchlistSource {
+        id: "wl4k".to_owned(),
+        profile_token_4k: "uhd".to_owned(),
+        ..seerr_source(addr, "seerrkey")
+    };
+    let seen = Recording(Mutex::new(Vec::new()));
+    lists.run_source(&with_4k, &seen, &cancel).await.unwrap();
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        [("seerr:1".to_owned(), false), ("seerr:2".to_owned(), true)]
+    );
 }

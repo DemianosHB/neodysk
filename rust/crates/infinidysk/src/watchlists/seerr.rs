@@ -15,6 +15,9 @@ pub struct Seerr<'a> {
     /// The instance's address, without a trailing slash.
     pub base: &'a str,
     pub api_key: &'a str,
+    /// Read 4K requests too (the source has a 4K profile); off, they are skipped, because
+    /// one profile cannot tell a 4K copy from a normal one (#906).
+    pub keep_4k: bool,
 }
 
 /// Requests per page and pages per read. The read asks for the newest requests first
@@ -25,7 +28,8 @@ pub struct Seerr<'a> {
 /// first seen, then key), the same as for every list.
 const PAGE: usize = 100;
 const MAX_PAGES: usize = 5;
-/// `media.status` of a title the media server already has.
+/// `media.status` (`media.status4k` for a 4K request) of a title the media server already
+/// has.
 const AVAILABLE: u64 = 5;
 
 /// One page of the request list, with what the reply says about the whole list.
@@ -43,7 +47,11 @@ impl Seerr<'_> {
         let mut out = Vec::new();
         for page in 0..MAX_PAGES {
             let Page { results, pages, .. } = self.page(page).await?;
-            out.extend(results.iter().flat_map(request_items));
+            out.extend(
+                results
+                    .iter()
+                    .flat_map(|request| request_items(request, self.keep_4k)),
+            );
             if results.len() < PAGE || page + 1 >= pages {
                 break;
             }
@@ -123,18 +131,20 @@ impl Seerr<'_> {
 
 /// The items of one request: none when it cannot be used, one for a movie, one per season
 /// of a show.
-fn request_items(request: &Value) -> Vec<ListItem> {
+fn request_items(request: &Value, keep_4k: bool) -> Vec<ListItem> {
     let Some(id) = request.get("id").and_then(Value::as_u64) else {
         return Vec::new();
     };
-    // A 4K request asks for a second copy a profile cannot tell apart; the profile already
-    // decides the quality of a normal one.
-    if request.get("is4k").and_then(Value::as_bool) == Some(true) {
+    // A 4K request asks for a second copy that the normal profile cannot tell apart: it is
+    // searched with the source's 4K profile, or skipped when there is none.
+    let is_4k = request.get("is4k").and_then(Value::as_bool) == Some(true);
+    if is_4k && !keep_4k {
         return Vec::new();
     }
     let media = request.get("media");
     let field = |name: &str| media.and_then(|m| m.get(name));
-    if field("status").and_then(Value::as_u64) == Some(AVAILABLE) {
+    let status = if is_4k { "status4k" } else { "status" };
+    if field(status).and_then(Value::as_u64) == Some(AVAILABLE) {
         return Vec::new();
     }
     let kind = request
@@ -155,6 +165,7 @@ fn request_items(request: &Value) -> Vec<ListItem> {
         tmdb: number("tmdbId"),
         tvdb: number("tvdbId"),
         request: Some(id),
+        is_4k,
         season: None,
     };
     let named = match (base.tmdb, base.tvdb, &base.imdb) {
@@ -203,10 +214,13 @@ mod tests {
 
     #[test]
     fn a_movie_request_is_one_item_keyed_by_the_request() {
-        let all = request_items(&json!({
-            "id": 4, "type": "movie", "is4k": false,
-            "media": {"tmdbId": 1, "imdbId": "tt2", "tvdbId": null, "status": 3},
-        }));
+        let all = request_items(
+            &json!({
+                "id": 4, "type": "movie", "is4k": false,
+                "media": {"tmdbId": 1, "imdbId": "tt2", "tvdbId": null, "status": 3},
+            }),
+            false,
+        );
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].key().as_deref(), Some("seerr:4"));
         assert_eq!(
@@ -218,11 +232,14 @@ mod tests {
 
     #[test]
     fn a_show_request_is_split_into_its_seasons() {
-        let all = request_items(&json!({
-            "id": 5, "type": "tv",
-            "media": {"tmdbId": 1, "tvdbId": 3, "imdbId": null, "status": 2},
-            "seasons": [{"seasonNumber": 2}, {"seasonNumber": 1}, {"seasonNumber": 2}],
-        }));
+        let all = request_items(
+            &json!({
+                "id": 5, "type": "tv",
+                "media": {"tmdbId": 1, "tvdbId": 3, "imdbId": null, "status": 2},
+                "seasons": [{"seasonNumber": 2}, {"seasonNumber": 1}, {"seasonNumber": 2}],
+            }),
+            false,
+        );
         let keys: Vec<_> = all.iter().filter_map(ListItem::key).collect();
         assert_eq!(keys, ["seerr:5:s1", "seerr:5:s2"]);
         assert_eq!(all[1].season, Some(2));
@@ -240,15 +257,46 @@ mod tests {
             json!({"id": 1, "type": "movie", "media": {"tmdbId": 0}}),
             json!({"id": 1, "type": "movie"}),
         ] {
-            assert!(request_items(&request).is_empty(), "{request}");
+            assert!(request_items(&request, false).is_empty(), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_4k_request_is_kept_for_a_source_with_a_4k_profile_and_judged_by_its_4k_status() {
+        let request = |status: u64, status_4k: u64| {
+            json!({
+                "id": 8, "type": "movie", "is4k": true,
+                "media": {"tmdbId": 1, "status": status, "status4k": status_4k},
+            })
+        };
+        // Without a 4K profile the request is skipped, as before.
+        assert!(request_items(&request(3, 3), false).is_empty());
+        let kept = request_items(&request(3, 3), true);
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].is_4k);
+        assert_eq!(kept[0].key().as_deref(), Some("seerr:8"));
+        // The normal copy being there does not make the 4K copy available, and the other
+        // way round.
+        assert_eq!(request_items(&request(5, 3), true).len(), 1);
+        assert!(request_items(&request(3, 5), true).is_empty());
+        // A normal request is unaffected by the switch, and not 4K.
+        let normal =
+            json!({"id": 9, "type": "movie", "media": {"tmdbId": 1, "status": 3, "status4k": 5}});
+        for keep in [false, true] {
+            let all = request_items(&normal, keep);
+            assert_eq!(all.len(), 1);
+            assert!(!all[0].is_4k);
         }
     }
 
     #[test]
     fn the_media_type_is_read_from_the_media_when_the_request_lacks_it() {
-        let all = request_items(&json!({
-            "id": 6, "media": {"mediaType": "tv", "tvdbId": 3},
-        }));
+        let all = request_items(
+            &json!({
+                "id": 6, "media": {"mediaType": "tv", "tvdbId": 3},
+            }),
+            false,
+        );
         assert_eq!(all.len(), 1);
         assert_eq!(
             (all[0].season, all[0].title.as_str()),
