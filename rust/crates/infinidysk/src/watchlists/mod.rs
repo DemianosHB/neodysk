@@ -541,13 +541,20 @@ fn outcome(handled: &Handled, attempts: i32) -> (&'static str, String, i32) {
     }
 }
 
-/// The search profile for an item: the 4K one for a 4K request, else the source's own.
+/// The search profile for an item: the 4K one for a 4K request, else the one mapped to the
+/// user who made it (#909), else the source's own.
 fn profile_of<'a>(source: &'a WatchlistSource, item: &ListItem) -> &'a str {
     if item.is_4k {
-        &source.profile_token_4k
-    } else {
-        &source.profile_token
+        return &source.profile_token_4k;
     }
+    item.requested_by
+        .and_then(|user| {
+            source
+                .seerr_user_profiles
+                .iter()
+                .find(|m| m.user_id == user)
+        })
+        .map_or(&source.profile_token, |m| &m.profile_token)
 }
 
 /// The server's handler: searches with the source's profile, then prepares or queues.
@@ -671,6 +678,7 @@ mod tests {
             request: Some(1),
             is_4k: false,
             media_id: None,
+            requested_by: None,
             season: None,
         };
         assert_eq!(profile_of(&source, &item), "normal");

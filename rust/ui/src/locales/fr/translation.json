@@ -2669,6 +2669,9 @@
         },
         "profile_4k": {
           "same": "Une watchlist recherche les demandes 4K avec le même profil que les demandes normales : une version non 4K pourrait être mise en file pour une demande 4K. Choisissez un profil qui cherche des versions 4K."
+        },
+        "user_profile": {
+          "missing": "Une watchlist associe un utilisateur Overseerr ou Jellyseerr à un profil de recherche qui n'existe plus, donc ses demandes échouent. Choisissez un autre profil pour cet utilisateur."
         }
       }
     },
@@ -4524,6 +4527,15 @@
       "new_token": "Nouveau jeton de webhook créé. Collez-le dans Overseerr ou Jellyseerr.",
       "retry": "Le titre sera réessayé à la prochaine exécution",
       "running": "La liste de suivi s'exécute maintenant"
+    },
+    "user_profiles": {
+      "default": "Profil par défaut",
+      "for_user": "Profil pour {{name}}",
+      "hint": "Les demandes d'un utilisateur ayant un profil ici sont recherchées avec celui-ci. Tous les autres utilisent le profil ci-dessus. Les demandes 4K utilisent le profil 4K.",
+      "load": "Charger les utilisateurs",
+      "none": "L'instance n'a aucun utilisateur.",
+      "title": "Profils par utilisateur",
+      "unknown": "Utilisateur n° {{id}}"
     }
   },
   "watchtower": {

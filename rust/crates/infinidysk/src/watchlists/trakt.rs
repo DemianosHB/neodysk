@@ -197,6 +197,7 @@ fn item(row: &Value) -> Option<ListItem> {
         request: None,
         is_4k: false,
         media_id: None,
+        requested_by: None,
         season: None,
     })
 }

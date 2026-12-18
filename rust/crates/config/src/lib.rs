@@ -552,6 +552,17 @@ pub enum WatchlistAction {
     Enqueue,
 }
 
+/// Which search profile the requests of one Overseerr/Jellyseerr user are searched with
+/// (#909).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+pub struct SeerrUserProfile {
+    /// The user's id in Overseerr/Jellyseerr (`requestedBy.id`).
+    pub user_id: u64,
+    /// The search profile (its URL token) for that user's requests.
+    pub profile_token: String,
+}
+
 /// A list watched for titles to prepare or queue (#800). Fork-only, no v1 mapping.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
@@ -566,6 +577,9 @@ pub struct WatchlistSource {
     /// Seerr: the search profile for 4K requests (`is4k`). Empty: 4K requests are skipped,
     /// because one profile cannot tell a 4K copy from a normal one (#906).
     pub profile_token_4k: String,
+    /// Seerr: the profile of each mapped user's requests; the requests of any other user
+    /// use `profile_token` (#909). A 4K request uses `profile_token_4k` whoever asked.
+    pub seerr_user_profiles: Vec<SeerrUserProfile>,
     /// Seerr: decline a request in Overseerr/Jellyseerr once every title of it was given up
     /// for lack of a release (#907). Off by default: the requester sees a decline, and
     /// neodysk cannot undo it.
@@ -608,6 +622,8 @@ pub const WATCHLIST_LIMIT: RangeInclusive<u32> = 1..=100;
 pub const DEFAULT_WATCHLIST_LIMIT: u32 = 20;
 /// The most watchlist sources that can be configured.
 pub const MAX_WATCHLISTS: usize = 10;
+/// The most users one Overseerr/Jellyseerr watchlist maps to a profile.
+pub const MAX_SEERR_USER_PROFILES: usize = 100;
 
 impl Default for WatchlistSource {
     fn default() -> Self {
@@ -617,6 +633,7 @@ impl Default for WatchlistSource {
             name: String::new(),
             profile_token: String::new(),
             profile_token_4k: String::new(),
+            seerr_user_profiles: Vec::new(),
             decline_given_up: false,
             action: WatchlistAction::default(),
             enabled: true,
@@ -674,6 +691,34 @@ impl WatchlistSource {
                 "watchlists.decline_given_up",
                 "Only an Overseerr or Jellyseerr watchlist can decline requests".to_owned(),
             ));
+        }
+        if !self.seerr_user_profiles.is_empty() && self.kind != WatchlistKind::Seerr {
+            return Err(invalid(
+                "watchlists.seerr_user_profiles",
+                "Only an Overseerr or Jellyseerr watchlist maps users to profiles".to_owned(),
+            ));
+        }
+        if self.seerr_user_profiles.len() > MAX_SEERR_USER_PROFILES {
+            return Err(invalid(
+                "watchlists.seerr_user_profiles",
+                format!("At most {MAX_SEERR_USER_PROFILES} users can be mapped to a profile"),
+            ));
+        }
+        let mut mapped = std::collections::HashSet::new();
+        for mapping in &mut self.seerr_user_profiles {
+            mapping.profile_token = mapping.profile_token.trim().to_owned();
+            if mapping.user_id == 0 || mapping.profile_token.is_empty() {
+                return Err(invalid(
+                    "watchlists.seerr_user_profiles",
+                    "Each mapped user needs an id and a search profile".to_owned(),
+                ));
+            }
+            if !mapped.insert(mapping.user_id) {
+                return Err(invalid(
+                    "watchlists.seerr_user_profiles",
+                    "A user is mapped to a profile twice".to_owned(),
+                ));
+            }
         }
         check(
             "watchlists.poll_interval_minutes",
@@ -789,6 +834,16 @@ fn validate_watchlists(
             return Err(invalid(
                 "watchlists.profile_token_4k",
                 "The 4K search profile does not exist".to_owned(),
+            ));
+        }
+        if source
+            .seerr_user_profiles
+            .iter()
+            .any(|m| !profiles.profiles.iter().any(|p| p.token == m.profile_token))
+        {
+            return Err(invalid(
+                "watchlists.seerr_user_profiles",
+                "A search profile a user is mapped to does not exist".to_owned(),
             ));
         }
     }
@@ -4739,6 +4794,51 @@ mod seerr_watchlist_tests {
         other.kind = WatchlistKind::Plex;
         let error = other.validate(&sab).unwrap_err();
         assert_eq!(error.path(), Some("watchlists.profile_token_4k"));
+    }
+
+    #[test]
+    fn users_are_mapped_to_existing_profiles_once_and_for_seerr_only() {
+        let sab = Sab::default();
+        let profiles = ProfileConfig {
+            profiles: ["p", "kids"]
+                .iter()
+                .map(|token| infinidysk_search::profile::Profile {
+                    token: (*token).to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        let mapping = |user_id: u64, token: &str| SeerrUserProfile {
+            user_id,
+            profile_token: token.to_owned(),
+        };
+        let mut source = seerr();
+        source.seerr_user_profiles = vec![mapping(3, " kids "), mapping(5, "p")];
+        let mut sources = [source.clone()];
+        validate_watchlists(&mut sources, &sab, &profiles).unwrap();
+        assert_eq!(sources[0].seerr_user_profiles[0].profile_token, "kids");
+
+        let path = |source: &WatchlistSource, profiles: &ProfileConfig| {
+            validate_watchlists(&mut [source.clone()], &sab, profiles)
+                .unwrap_err()
+                .path()
+                .map(str::to_owned)
+        };
+        let want = Some("watchlists.seerr_user_profiles".to_owned());
+        let mut bad = source.clone();
+        bad.seerr_user_profiles = vec![mapping(3, "nope")];
+        assert_eq!(path(&bad, &profiles), want, "the profile must exist");
+        bad.seerr_user_profiles = vec![mapping(3, "p"), mapping(3, "kids")];
+        assert_eq!(path(&bad, &profiles), want, "one profile per user");
+        bad.seerr_user_profiles = vec![mapping(0, "p")];
+        assert_eq!(path(&bad, &profiles), want, "no user 0");
+        bad.seerr_user_profiles = vec![mapping(3, " ")];
+        assert_eq!(path(&bad, &profiles), want, "no empty profile");
+        bad.seerr_user_profiles = (1..=101).map(|id| mapping(id, "p")).collect();
+        assert_eq!(path(&bad, &profiles), want, "at most 100");
+        let mut other = source;
+        other.kind = WatchlistKind::Plex;
+        assert_eq!(path(&other, &profiles), want, "Seerr only");
     }
 
     #[test]

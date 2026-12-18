@@ -2656,6 +2656,9 @@
         },
         "profile_4k": {
           "same": "Eine Watchlist sucht 4K-Anfragen mit demselben Profil wie normale, sodass für eine 4K-Anfrage eine Version ohne 4K eingereiht werden könnte. Wähle ein Profil, das 4K-Releases sucht."
+        },
+        "user_profile": {
+          "missing": "Eine Watchlist ordnet einen Overseerr- oder Jellyseerr-Nutzer einem Suchprofil zu, das es nicht mehr gibt, daher schlagen die Anfragen dieses Nutzers fehl. Wähle ein anderes Profil für den Nutzer."
         }
       }
     },
@@ -4857,6 +4860,15 @@
       "confirm": "Anfrage ablehnen",
       "message": "Die Anfrage wird in Overseerr oder Jellyseerr abgelehnt. Die Person, die sie gestellt hat, sieht das, und neodysk kann es nicht rückgängig machen. Eine Anfrage für mehrere Staffeln wird nur abgelehnt, wenn für jede Staffel aufgegeben wurde.",
       "title": "Diese Anfrage ablehnen?"
+    },
+    "user_profiles": {
+      "default": "Standardprofil",
+      "for_user": "Profil für {{name}}",
+      "hint": "Anfragen eines Nutzers mit einem Profil hier werden damit gesucht. Alle anderen nutzen das Profil oben. 4K-Anfragen nutzen das 4K-Profil.",
+      "load": "Nutzer laden",
+      "none": "Die Instanz hat keine Nutzer.",
+      "title": "Profile pro Nutzer",
+      "unknown": "Nutzer #{{id}}"
     }
   }
 }

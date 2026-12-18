@@ -893,6 +893,23 @@ fn watchlist_rules(settings: &Settings, out: &mut Vec<Recommendation>) {
                 ),
         );
     }
+    // A user mapped to a profile that is gone: the request would fail every run (#909).
+    if settings.watchlists.iter().any(|w| {
+        w.enabled
+            && w.seerr_user_profiles.iter().any(|m| {
+                !settings
+                    .profiles
+                    .profiles
+                    .iter()
+                    .any(|p| p.token == m.profile_token)
+            })
+    }) {
+        out.push(Recommendation::new(
+            "watchlists.user_profile.missing",
+            Severity::Warning,
+            Area::Other,
+        ));
+    }
     // A source that declines on its own tells requesters "no" without an admin looking at
     // each request, and neodysk cannot undo a decline (#907).
     if settings
@@ -1634,6 +1651,34 @@ mod tests {
             ..crate::config::WatchlistSource::default()
         };
         assert!(analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+    }
+
+    #[test]
+    fn a_user_mapped_to_a_missing_profile_is_a_warning() {
+        let id = "watchlists.user_profile.missing";
+        let mut s = complete();
+        let known = "known".to_owned();
+        s.profiles
+            .profiles
+            .push(infinidysk_search::profile::Profile {
+                token: known.clone(),
+                ..Default::default()
+            });
+        let mut source = crate::config::WatchlistSource {
+            kind: crate::config::WatchlistKind::Seerr,
+            ..crate::config::WatchlistSource::default()
+        };
+        source.seerr_user_profiles = vec![crate::config::SeerrUserProfile {
+            user_id: 3,
+            profile_token: known,
+        }];
+        s.watchlists.push(source);
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
+        s.watchlists[0].seerr_user_profiles[0].profile_token = "gone".to_owned();
+        let recs = analyze(&s, &Probes::default());
+        assert_eq!(find(&recs, id).severity, Severity::Warning);
+        s.watchlists[0].enabled = false;
+        assert!(!analyze(&s, &Probes::default()).iter().any(|r| r.id == id));
     }
 
     #[test]

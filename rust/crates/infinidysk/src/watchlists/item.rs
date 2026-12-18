@@ -36,6 +36,8 @@ pub struct ListItem {
     pub is_4k: bool,
     /// The media id Overseerr/Jellyseerr keeps for the title, which status reports name.
     pub media_id: Option<u64>,
+    /// The Overseerr/Jellyseerr user who made the request, which can route it to a profile.
+    pub requested_by: Option<u64>,
     /// The one season of a show this item is for; `None` is the first season.
     pub season: Option<u32>,
 }
@@ -152,6 +154,7 @@ mod tests {
             request: None,
             is_4k: false,
             media_id: None,
+            requested_by: None,
             season: None,
         }
     }

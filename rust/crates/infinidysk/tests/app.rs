@@ -4638,24 +4638,39 @@ async fn the_security_headers_can_be_switched_off_and_made_strict() {
 
 /// A fake Overseerr: counts the request reads made with the key `seerrkey`.
 async fn serve_seerr(reads: Arc<AtomicUsize>) -> SocketAddr {
-    let app = axum::Router::new().route(
-        "/api/v1/request",
-        axum::routing::get(move |headers: axum::http::HeaderMap| {
-            let reads = Arc::clone(&reads);
-            async move {
+    let app = axum::Router::new()
+        .route(
+            "/api/v1/user",
+            axum::routing::get(|headers: axum::http::HeaderMap| async move {
                 if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
                     return (axum::http::StatusCode::UNAUTHORIZED, Json(Value::Null));
                 }
-                reads.fetch_add(1, Ordering::SeqCst);
                 (
                     axum::http::StatusCode::OK,
                     Json(json!({"pageInfo": {"pages": 1}, "results": [
-                        {"id": 1, "type": "movie", "media": {"tmdbId": 1, "status": 3}},
+                        {"id": 3, "displayName": "Ann", "email": "ann@example.invalid"},
                     ]})),
                 )
-            }
-        }),
-    );
+            }),
+        )
+        .route(
+            "/api/v1/request",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                let reads = Arc::clone(&reads);
+                async move {
+                    if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("seerrkey") {
+                        return (axum::http::StatusCode::UNAUTHORIZED, Json(Value::Null));
+                    }
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::OK,
+                        Json(json!({"pageInfo": {"pages": 1}, "results": [
+                            {"id": 1, "type": "movie", "media": {"tmdbId": 1, "status": 3}},
+                        ]})),
+                    )
+                }
+            }),
+        );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await });
@@ -4706,6 +4721,33 @@ async fn the_seerr_connection_test_restores_a_masked_key_and_never_echoes_secret
         !body.contains("wrong-key") && !body.contains(&seerr.to_string()),
         "{body}"
     );
+    // The users of the instance, for mapping them to profiles: typed, and by saved id.
+    let users =
+        |body: Value| admin_request("POST", "/api/v1/watchlists/seerr-users", &body.to_string());
+    let (code, body) = send(
+        addr,
+        &users(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "seerrkey"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["users"],
+        json!([{"id": 3, "name": "Ann"}])
+    );
+    assert!(!body.contains("example.invalid"), "{body}");
+    let (code, body) = send(
+        addr,
+        &users(json!({"id": "req", "seerr_api_key": "********"})),
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 200 OK", "{body}");
+    let (code, body) = send(
+        addr,
+        &users(json!({"seerr_url": format!("http://{seerr}"), "seerr_api_key": "wrong-key"})),
+    )
+    .await;
+    assert_ne!(code, "HTTP/1.1 200 OK", "{body}");
+    assert!(!body.contains("wrong-key"), "{body}");
     // A masked key with no saved source to restore it from is not sent on.
     let (code, _) = send(
         addr,

@@ -32,6 +32,16 @@ const MAX_PAGES: usize = 5;
 /// has.
 const AVAILABLE: u64 = 5;
 
+/// A user of the Overseerr/Jellyseerr instance, to map to a profile by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeerrUser {
+    pub id: u64,
+    pub name: String,
+}
+
+/// The most users one read takes: five pages of [`PAGE`].
+const MAX_USERS: usize = PAGE * MAX_PAGES;
+
 /// One page of the request list, with what the reply says about the whole list.
 struct Page {
     results: Vec<Value>,
@@ -64,6 +74,59 @@ impl Seerr<'_> {
     pub async fn check(&self) -> Result<u64, SourceError> {
         let Page { results, total, .. } = self.page(0).await?;
         Ok(total.unwrap_or(results.len() as u64))
+    }
+
+    /// The users of the instance (`GET /api/v1/user`), by id and name, so the UI can map a
+    /// user to a profile without typing ids. A very large instance is cut at [`MAX_USERS`]. The call is from the Overseerr API documentation
+    /// and not yet checked against a running instance (see the module note).
+    pub async fn users(&self) -> Result<Vec<SeerrUser>, SourceError> {
+        let http_client = http::client(&http::host_of(self.base))?;
+        let mut out = Vec::new();
+        for page in 0..MAX_PAGES {
+            let reply = http::send(
+                http_client
+                    .get(format!("{}/api/v1/user", self.base.trim_end_matches('/')))
+                    .header("X-Api-Key", self.api_key)
+                    .query(&[
+                        ("take", PAGE.to_string()),
+                        ("skip", (page * PAGE).to_string()),
+                    ]),
+            )
+            .await?;
+            match reply.status.as_u16() {
+                401 | 403 => {
+                    return Err(SourceError::Failed(format!(
+                        "Overseerr/Jellyseerr refused the API key (HTTP {}); listing users needs a key that may manage users",
+                        reply.status.as_u16()
+                    )));
+                }
+                404 => {
+                    return Err(SourceError::Failed(
+                        "No Overseerr or Jellyseerr answered at this address (HTTP 404)".to_owned(),
+                    ));
+                }
+                _ if !reply.status.is_success() => {
+                    return Err(http::refusal(&reply, "Overseerr/Jellyseerr users"));
+                }
+                _ => {}
+            }
+            let value: Value = serde_json::from_slice(&reply.body).map_err(|_| {
+                SourceError::Failed(
+                    "Overseerr/Jellyseerr answered with something unexpected".to_owned(),
+                )
+            })?;
+            let Some(results) = value.get("results").and_then(Value::as_array) else {
+                return Err(SourceError::Failed(
+                    "Overseerr/Jellyseerr answered without a list of users".to_owned(),
+                ));
+            };
+            out.extend(results.iter().filter_map(user_of));
+            if results.len() < PAGE || out.len() >= MAX_USERS {
+                break;
+            }
+        }
+        out.truncate(MAX_USERS);
+        Ok(out)
     }
 
     /// Declines the request in Overseerr/Jellyseerr (`POST /api/v1/request/{id}/decline`).
@@ -188,6 +251,26 @@ impl Seerr<'_> {
     }
 }
 
+/// A user's id and the first name the instance gives; never the e-mail address.
+fn user_of(user: &Value) -> Option<SeerrUser> {
+    let id = user
+        .get("id")
+        .and_then(Value::as_u64)
+        .filter(|id| *id > 0)?;
+    let name = [
+        "displayName",
+        "username",
+        "jellyfinUsername",
+        "plexUsername",
+    ]
+    .iter()
+    .filter_map(|field| user.get(*field).and_then(Value::as_str))
+    .map(str::trim)
+    .find(|name| !name.is_empty())
+    .map_or_else(|| format!("User #{id}"), str::to_owned);
+    Some(SeerrUser { id, name })
+}
+
 /// The items of one request: none when it cannot be used, one for a movie, one per season
 /// of a show.
 fn request_items(request: &Value, keep_4k: bool) -> Vec<ListItem> {
@@ -226,6 +309,11 @@ fn request_items(request: &Value, keep_4k: bool) -> Vec<ListItem> {
         request: Some(id),
         is_4k,
         media_id: number("id"),
+        requested_by: request
+            .get("requestedBy")
+            .and_then(|user| user.get("id"))
+            .and_then(Value::as_u64)
+            .filter(|id| *id > 0),
         season: None,
     };
     let named = match (base.tmdb, base.tvdb, &base.imdb) {
@@ -309,6 +397,41 @@ mod tests {
             false,
         );
         assert_eq!(none[0].media_id, None);
+    }
+
+    #[test]
+    fn the_user_who_asked_is_read_from_the_request() {
+        let request = |by: serde_json::Value| {
+            request_items(
+                &json!({"id": 4, "type": "movie", "requestedBy": by, "media": {"tmdbId": 1}}),
+                false,
+            )
+        };
+        assert_eq!(
+            request(json!({"id": 7, "displayName": "x"}))[0].requested_by,
+            Some(7)
+        );
+        assert_eq!(request(json!(null))[0].requested_by, None);
+        assert_eq!(request(json!({"id": 0}))[0].requested_by, None);
+    }
+
+    #[test]
+    fn a_user_is_named_by_display_name_then_account_names_and_never_by_mail() {
+        let name = |user: serde_json::Value| user_of(&user).map(|u| (u.id, u.name));
+        assert_eq!(
+            name(json!({"id": 1, "displayName": " Ann ", "username": "a", "email": "a@x"})),
+            Some((1, "Ann".to_owned()))
+        );
+        assert_eq!(
+            name(json!({"id": 2, "displayName": "", "plexUsername": "p", "email": "b@x"})),
+            Some((2, "p".to_owned()))
+        );
+        assert_eq!(
+            name(json!({"id": 3, "email": "c@x"})),
+            Some((3, "User #3".to_owned()))
+        );
+        assert_eq!(name(json!({"displayName": "no id"})), None);
+        assert_eq!(name(json!({"id": 0})), None);
     }
 
     #[test]

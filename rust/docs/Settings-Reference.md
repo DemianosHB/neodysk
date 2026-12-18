@@ -58,6 +58,7 @@ A list of Trakt, MDBList or Plex watchlists, or Overseerr/Jellyseerr instances, 
 | `watchlists[].name` | Required | A label, 1–64 characters. |
 | `watchlists[].profile_token` | Required | The [search profile](Search-and-Profiles) used to find releases. |
 | `watchlists[].profile_token_4k` | Empty | `seerr`: the search profile for 4K requests. Empty skips 4K requests. It must be an existing profile and should differ from `profile_token`. |
+| `watchlists[].seerr_user_profiles` | Empty | `seerr`: a list of `{ "user_id", "profile_token" }`. The requests of a mapped Overseerr/Jellyseerr user are searched with that profile; everyone else uses `profile_token`. A 4K request uses `profile_token_4k`. At most 100 users, one profile each; every profile must exist. |
 | `watchlists[].decline_given_up` | `false` | `seerr`: decline a request in Overseerr/Jellyseerr once every title of it gave up for lack of a release. The requester sees the decline; it cannot be undone from neodysk. |
 | `watchlists[].action` | `preflight` | `preflight` prepares the title; `enqueue` queues the best release. |
 | `watchlists[].enabled` | `true` | Turns the watchlist on or off. |
