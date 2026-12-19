@@ -37,6 +37,8 @@ pub struct Repairs {
     /// Set when an operator retires a rollback database so cleanup runs promptly.
     cleanup_due: AtomicBool,
     cleanup_wake: Arc<Notify>,
+    /// Woken after a repair is published, so the bucket copy loop looks for new work.
+    copy_wake: Notify,
     /// Outbound notifier for repair outcomes; set once after startup.
     notifier: Mutex<Option<Arc<crate::notifications::Notifier>>>,
     /// Held by tests to stop the worker before its next cancellation poll.
@@ -103,6 +105,7 @@ fn install_with(
         cleanup_pause: Mutex::new(None),
         cleanup_due: AtomicBool::new(false),
         cleanup_wake: Arc::new(Notify::new()),
+        copy_wake: Notify::new(),
         notifier: Mutex::new(None),
         #[cfg(test)]
         poll_gate: tokio::sync::Mutex::new(()),

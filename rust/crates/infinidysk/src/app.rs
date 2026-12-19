@@ -370,6 +370,11 @@ pub async fn serve(
     repairs
         .bucket()
         .start(&settings.par2_bucket, cancel.clone());
+    tokio::spawn(crate::repair::bucket::copy::follow(
+        Arc::clone(&repairs),
+        repairs.bucket().changes(),
+        cancel.clone(),
+    ));
     repairs
         .restore_embedded()
         .await

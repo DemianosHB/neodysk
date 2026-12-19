@@ -27,6 +27,7 @@
 #![allow(dead_code)]
 
 pub mod api;
+pub(crate) mod copy;
 pub mod format;
 mod probe;
 mod runtime;

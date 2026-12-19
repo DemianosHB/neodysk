@@ -401,3 +401,53 @@ async fn turning_off_keeps_the_binding_and_a_stale_or_retargeted_change_commits_
     assert_eq!(server.fake.seen().len(), quiet);
     db.close().await;
 }
+
+#[tokio::test]
+async fn resuming_uploads_copies_repairs_published_while_paused() {
+    use crate::repair::tests::Fixture;
+    let f = Fixture::new().await;
+    let server = server().await;
+    let shutdown = CancellationToken::new();
+    let runtime = runtime(&server, &f.db);
+    runtime.start(&off(&server), shutdown.clone());
+    activate(&server, &runtime).await;
+    runtime
+        .set_uploads(false)
+        .await
+        .unwrap_or_else(|_| panic!("pause"));
+    let client = infinidysk_nntp::Client::new([]);
+    let repairs = crate::repair::install(&client, f.db.clone(), f.root.join("repairs"));
+    let task = tokio::spawn(super::super::copy::follow(
+        repairs,
+        runtime.changes(),
+        shutdown.clone(),
+    ));
+    let before = puts(&server);
+    f.publish().await;
+    assert_eq!(puts(&server), before);
+    runtime
+        .set_uploads(true)
+        .await
+        .unwrap_or_else(|_| panic!("resume"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while f
+            .db
+            .patch_copy(f.patch.id)
+            .await
+            .unwrap()
+            .is_none_or(|c| c.verified_at.is_none())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(puts(&server), before + 1);
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(client);
+    f.close().await;
+}
