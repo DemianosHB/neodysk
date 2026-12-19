@@ -11,7 +11,7 @@ use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Json, Router};
 use futures_util::stream;
 use infinidysk_core::gate::BenchmarkGate;
@@ -612,12 +612,21 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
             "/api/v1/backups/{name}/restore",
             post(backup::api::post_restore),
         )
+        // Keep unmatched `/api/v1` paths off the WebDAV fallback and its Basic challenge.
+        // `{*path}` needs a non-empty tail, so `/api/v1` and `/api/v1/` get their own routes.
+        .route("/api/v1", any(not_found))
+        .route("/api/v1/", any(not_found))
+        .route("/api/v1/{*path}", any(not_found))
         .route_layer(axum::middleware::from_fn_with_state(auth, auth::require))
         .route("/api/v1/upgrade/status", get(upgrade::get_upgrade_status))
         .route("/api/v1/database/cutover", get(database::get_cutover_none))
         .route("/api/v1/openapi.json", get(openapi))
         .merge(docs)
         .with_state(admin)
+}
+
+async fn not_found() -> Fail {
+    Fail::NotFound
 }
 
 async fn openapi() -> Json<utoipa::openapi::OpenApi> {
