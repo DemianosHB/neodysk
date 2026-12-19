@@ -1617,7 +1617,7 @@
       "backup_remote_failed": "Échec de la copie de sauvegarde externe",
       "health_failed": "Échec du contrôle d'intégrité",
       "health_repaired": "Fichier réparé",
-      "import_completed": "Import terminé (chaque import)",
+      "import_completed_grouped": "Import terminé (regroupés sur 30 secondes)",
       "import_failed": "Échec de l'import",
       "ip_blocked": "Adresse bloquée après des connexions échouées",
       "ip_unblocked": "Adresse débloquée",
