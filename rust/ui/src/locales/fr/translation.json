@@ -1275,7 +1275,9 @@
       "review": "Vérifier",
       "run_now": "Exécuter maintenant",
       "save_first": "Enregistrez d'abord ces paramètres",
-      "save_first_to_run": "Enregistrez d'abord ces paramètres pour l'exécuter."
+      "save_first_to_run": "Enregistrez d'abord ces paramètres pour l'exécuter.",
+      "how_it_works": "Comment ça marche",
+      "waits_for_other": "Une autre tâche est en cours. « Exécuter maintenant » et « Essai à blanc » attendent qu’elle se termine."
     },
     "jobs": {
       "backup_database": {
@@ -1285,7 +1287,17 @@
         "run_now": "Sauvegarder la base maintenant ?",
         "schedule": "Exécution quotidienne : Sauvegarder la base",
         "tip": "Copie la base SQLite de la bibliothèque (paramètres, identifiants, téléchargements, historique et détails des fichiers) et les octets de réparation vérifiés pendant que neodysk tourne. Chaque copie est vérifiée et reçoit une somme SHA-256. Après une bonne copie, les plus anciennes sauvegardes planifiées et manuelles au-delà de « Copies à conserver » sont supprimées ; celles épinglées, envoyées et ajoutées restent. Elle s'arrête sans rien supprimer si le dossier de sauvegarde n'a pas la place pour la copie plus une réserve. Elle tourne en premier dans la fenêtre, avant les tâches qui suppriment. La sauvegarde et la restauration intégrées ne couvrent que SQLite. Pour PostgreSQL, arrêtez neodysk, faites un dump avec pg_dump et copiez le répertoire de réparations de votre dossier de configuration (/config/repairs par défaut) comme paire assortie. Pour restaurer, chargez le dump dans une base neuve et vide, vérifiez que l'import s'est terminé sans erreur, puis remettez cette base et le répertoire de réparations correspondant en place avant de redémarrer neodysk. Un dump seul ne peut pas récupérer les octets de réparation. Les drapeaux de démarrage signalent les réparations manquantes pour revérification.",
-        "title": "Sauvegarder la base"
+        "title": "Sauvegarder la base",
+        "how": "Comment ça marche : Sauvegarder la base de données",
+        "rules": {
+          "checksum": "Chaque copie est vérifiée et reçoit une somme de contrôle SHA-256.",
+          "order": "La tâche s’exécute en premier dans la fenêtre, avant les tâches qui suppriment.",
+          "postgres": "La sauvegarde et la restauration intégrées ne gèrent que SQLite. Avec PostgreSQL, cette page liste les étapes pour sauvegarder et restaurer à la main.",
+          "prune": "Après une bonne copie, les plus anciennes sauvegardes planifiées et manuelles au-delà de « Copies à conserver » sont supprimées ; les sauvegardes épinglées, téléversées et ajoutées restent.",
+          "room": "Elle s’arrête sans rien supprimer si le dossier de sauvegarde manque de place pour la copie et une réserve.",
+          "what": "Copie la base de données SQLite de la bibliothèque (réglages, connexions, téléchargements, historique et détails des fichiers) et les octets de réparation vérifiés pendant que neodysk continue de tourner."
+        },
+        "why": "Elle s’exécute avant les tâches qui suppriment, pour qu’une copie récente existe si vous voulez annuler leur travail."
       },
       "compact_database": {
         "about": "À propos de Compacter la base",
@@ -1294,7 +1306,15 @@
         "run_now": "Compacter la base maintenant ?",
         "schedule": "Exécution quotidienne : Compacter la base",
         "tip": "Tourne dans chaque fenêtre une fois qu'au moins 25 % et 100 Mo d'un fichier de base peuvent être récupérés ; « Exécuter maintenant » récupère n'importe quel montant. Couvre la base de la bibliothèque et le magasin de métriques, et saute un fichier quand son disque n'a pas la place pour deux fois sa taille ou que le dossier temporaire n'a pas la place pour sa taille. Elle attend pendant les imports, et les écritures attendent pendant elle. Une base PostgreSQL est sautée ; PostgreSQL récupère l'espace lui-même.",
-        "title": "Compacter la base"
+        "title": "Compacter la base",
+        "how": "Comment ça marche : Compacter la base de données",
+        "rules": {
+          "postgres": "Une base PostgreSQL est ignorée ; PostgreSQL récupère l’espace lui-même.",
+          "scope": "Elle couvre la base de la bibliothèque et le stockage des métriques, et ignore un fichier si son disque manque de place pour le double de sa taille ou si le dossier temporaire manque de place pour sa taille.",
+          "threshold": "S’exécute dans chaque fenêtre dès qu’au moins 25 % et 100 Mo d’un fichier de base peuvent être récupérés ; « Exécuter maintenant » récupère n’importe quelle quantité.",
+          "waits": "Elle attend pendant les imports, et les écritures attendent pendant qu’elle s’exécute."
+        },
+        "why": "Un fichier de base garde l’espace des données supprimées jusqu’à son compactage."
       },
       "remove_dead_links": {
         "about": "À propos de Supprimer les liens morts",
@@ -1303,7 +1323,16 @@
         "run_now": "Supprimer les liens morts maintenant ?",
         "schedule": "Exécution quotidienne : Supprimer les liens morts",
         "tip": "Un lien est mort quand le fichier vers lequel il pointe a été supprimé de neodysk, par exemple par un contrôle d'intégrité. La tâche supprime le lien, puis fait en sorte que chaque Sonarr ou Radarr qui le liste retire ce fichier et recherche ses épisodes ou son film surveillés. Les recherches comptent dans la même limite que celle des contrôles d'intégrité ; un lien dont le média a été recherché trop souvent récemment attend une exécution ultérieure. Elle s'arrête sans rien changer si un dossier de la bibliothèque est illisible ou qu'un Arr ne répond pas. Si plus de 5 % des liens sont morts, elle attend que vous vérifiiez la liste. Dans le rapport, vous pouvez aussi faire rechercher un lien listé à nouveau : le lien reste et seule la recherche est envoyée.",
-        "title": "Supprimer les liens morts"
+        "title": "Supprimer les liens morts",
+        "how": "Comment ça marche : Supprimer les liens morts",
+        "rules": {
+          "limit": "Les recherches comptent dans la même limite que les contrôles de santé ; un lien dont le média a été trop souvent recherché récemment attend une exécution ultérieure.",
+          "meaning": "Un lien est mort quand le fichier vers lequel il pointe a été supprimé de neodysk, par exemple par un contrôle de santé.",
+          "review": "Si plus de 5 % des liens sont morts, la tâche attend que vous relisiez la liste.",
+          "search": "La tâche supprime le lien, puis chaque Sonarr ou Radarr qui le liste abandonne ce fichier et cherche ses épisodes ou son film suivis.",
+          "stops": "Elle s’arrête sans rien modifier si un dossier de bibliothèque est illisible ou si un Arr ne répond pas."
+        },
+        "why": "Un lien vers un fichier supprimé ne lit rien : la tâche le supprime et fait chercher à nouveau le média par l’Arr."
       },
       "remove_unlinked": {
         "about": "À propos de Supprimer les fichiers non liés",
@@ -1311,7 +1340,17 @@
         "confirm": "Les fichiers qu'une exécution a trouvés non liés depuis au moins 20 heures sont supprimés de neodysk et ne peuvent pas être restaurés. Les fichiers trouvés non liés pour la première fois attendent une exécution ultérieure. Faites d'abord une simulation pour voir la liste.",
         "schedule": "Exécution quotidienne : Supprimer les fichiers non liés",
         "tip": "Un fichier est non lié quand aucun lien symbolique ni fichier STRM de vos dossiers de bibliothèque ne pointe vers lui et qu'il n'est plus dans l'historique des téléchargements. Les fichiers que vous ne lisez que depuis le montage ou WebDAV comptent comme non liés. Un fichier ne part qu'une fois que deux exécutions espacées d'au moins 20 heures l'ont toutes deux trouvé non lié, donc un dossier de bibliothèque absent pendant une exécution ne coûte rien. Une simulation liste ce qui partirait sans rien supprimer ni enregistrer. La tâche s'arrête sans rien supprimer si un dossier de bibliothèque est vide ou illisible, ou si un dossier racine d'Arr est hors de vos dossiers de bibliothèque. Elle attend que vous vérifiiez la liste quand plus de 90 % des fichiers vérifiés sont nouvellement non liés, quand un dossier de bibliothèque a été retiré des paramètres depuis la dernière exécution, ou quand plus de 20 fichiers sont nouvellement non liés et représentent plus de 10 % des fichiers que la dernière exécution a trouvés liés ; la confirmation lance alors l'attente de 20 heures pour ces fichiers. Après le retrait d'un dossier de bibliothèque, l'attente de chaque fichier recommence à zéro.",
-        "title": "Supprimer les fichiers non liés"
+        "title": "Supprimer les fichiers non liés",
+        "how": "Comment ça marche : Supprimer les fichiers non liés",
+        "rules": {
+          "dry_run": "Un essai à blanc liste ce qui partirait sans rien supprimer ni enregistrer.",
+          "folder_removed": "Après la suppression d’un dossier de bibliothèque, l’attente de chaque fichier repart de zéro.",
+          "meaning": "Un fichier est non lié quand aucun lien symbolique ni fichier STRM de vos dossiers de bibliothèque ne pointe vers lui et qu’il n’est plus dans l’historique des téléchargements. Les fichiers que vous lisez uniquement depuis le montage ou WebDAV comptent comme non liés.",
+          "review": "Elle attend que vous relisiez la liste quand plus de 90 % des fichiers contrôlés sont nouvellement non liés, quand un dossier de bibliothèque a été retiré des réglages depuis la dernière exécution, ou quand plus de 20 fichiers sont nouvellement non liés et représentent plus de 10 % des fichiers que la dernière exécution a trouvés liés. La confirmation démarre l’attente de 20 heures pour ces fichiers.",
+          "stops": "La tâche s’arrête sans rien supprimer si un dossier de bibliothèque est vide ou illisible, ou si un dossier racine d’Arr se trouve hors de vos dossiers de bibliothèque.",
+          "two_runs": "Un fichier ne part que lorsque deux exécutions espacées d’au moins 20 heures l’ont toutes deux trouvé non lié ; un dossier de bibliothèque absent pendant une exécution ne coûte donc rien."
+        },
+        "why": "Deux exécutions espacées d’au moins 20 heures doivent toutes deux trouver un fichier non lié ; un dossier de bibliothèque absent pendant une exécution ne coûte donc rien."
       },
       "remove_unread_downloads": {
         "about": "À propos de Supprimer les téléchargements non lus",
@@ -1320,7 +1359,23 @@
         "run_now": "Supprimer les téléchargements non lus maintenant ?",
         "schedule": "Exécution quotidienne : Supprimer les téléchargements non lus",
         "tip": "Pour les téléchargements qu'aucun Arr n'importe, comme ceux que vous ajoutez à la main et lisez depuis le montage ou WebDAV. Un téléchargement part avec son historique une fois qu'aucun de ses fichiers n'a été lu via FUSE ou WebDAV pendant les jours que vous avez définis. Une lecture compte quand une ouverture d'un fichier lit 10 Mo ou 1 % du fichier, selon ce qui est le plus petit ; les temps de lecture sont enregistrés au plus une fois par jour et par fichier, un téléchargement reste donc au moins un jour de plus que le réglage. Dans les dossiers utilisés par un Arr activé, seuls les téléchargements ajoutés par un client de streaming avec la clé de nettoyage des non lus des Paramètres › Client de téléchargement sont éligibles. Si vous listez des dossiers de catégorie, le nettoyage ne vérifie que ces dossiers. Un téléchargement reste entier quand l'un de ses fichiers est ouvert, importé par un Arr, ou lié depuis vos dossiers de bibliothèque, ou quand l'historique d'un autre téléchargement pointe dedans. Les liens comptent selon la dernière lecture de vos dossiers de bibliothèque, juste avant que l'exécution ne supprime quoi que ce soit, et les catégories d'Arr selon la dernière vérification de chaque Arr, donc un lien ou une catégorie créé après cela ne retient pas un téléchargement. Chaque exécution supprime au plus 100 téléchargements, du plus ancien au plus récent. Les temps de lecture sont enregistrés depuis le premier démarrage d'une version avec cette tâche, et à nouveau à zéro après une restauration ; tant qu'une fenêtre entière n'est pas enregistrée, une exécution ne supprime rien et dit quand elle pourra. Une lecture juste avant un crash peut ne pas être enregistrée. Une fois l'historique vidé, l'heure de fin du téléchargement est celle de la création de son dossier.",
-        "title": "Supprimer les téléchargements non lus"
+        "title": "Supprimer les téléchargements non lus",
+        "blurb_days": "Supprime les téléchargements éligibles quand personne ne les a lus pendant le nombre de jours réglé ci-dessous.",
+        "confirm_period": "Les téléchargements que personne n’a lus pendant la période sans lecture sont supprimés de neodysk avec leur historique et ne peuvent pas être récupérés. Faites d’abord un essai à blanc pour voir la liste.",
+        "how": "Comment ça marche : Supprimer les téléchargements non lus",
+        "rules": {
+          "arr_folders": "Dans les dossiers utilisés par un Arr activé, seuls les téléchargements ajoutés par un client de streaming avec la clé de nettoyage des non lus de Réglages › Client de téléchargement sont éligibles. Si vous listez des dossiers de catégories, le nettoyage ne contrôle que ces dossiers.",
+          "cap": "Chaque exécution supprime au plus 100 téléchargements, les plus anciens d’abord.",
+          "crash": "Une lecture juste avant un plantage peut ne pas être enregistrée.",
+          "finish_time": "Une fois l’historique effacé, l’heure de fin du téléchargement est celle de la création de son dossier.",
+          "links_as_of": "Les liens comptent tels qu’à la dernière lecture de vos dossiers de bibliothèque, juste avant que l’exécution ne supprime quoi que ce soit, et les catégories d’Arr telles qu’à la dernière vérification de chaque Arr ; un lien ou une catégorie créé après ne retient pas un téléchargement.",
+          "play_counts": "Une lecture compte quand une ouverture d’un fichier en lit 10 Mo ou 1 %, selon la plus petite valeur. Les heures de lecture sont enregistrées au plus une fois par jour et par fichier, un téléchargement reste donc au moins un jour de plus que le réglage.",
+          "played": "Un téléchargement part avec son historique quand aucun de ses fichiers n’a été lu via FUSE ou WebDAV pendant le nombre de jours réglé.",
+          "recording": "Les heures de lecture sont enregistrées dès le premier démarrage d’une version avec cette tâche, et de nouveau depuis zéro après une restauration. Tant qu’une période sans lecture entière n’est pas enregistrée, une exécution ne supprime rien et indique quand elle le pourra.",
+          "scope": "Pour les téléchargements qu’aucun Arr n’importe, par exemple ceux que vous ajoutez à la main et lisez depuis le montage ou WebDAV.",
+          "stays": "Un téléchargement reste entier quand l’un de ses fichiers est ouvert, importé par un Arr ou lié depuis vos dossiers de bibliothèque, ou quand l’historique d’un autre téléchargement pointe vers lui."
+        },
+        "why": "Aucun Arr ne nettoie les téléchargements qu’il n’a pas importés ; cette tâche les supprime donc quand plus personne ne les lit."
       }
     },
     "jobs_heading": "Tâches",
@@ -1355,7 +1410,12 @@
       "total_files_other": "{{count, number}} fichiers",
       "total_links_one": "{{count, number}} lien",
       "total_links_other": "{{count, number}} liens",
-      "unread_confirm_note": "Seuls les téléchargements listés qui remplissent encore les conditions au moment de la confirmation sont supprimés, avec leur historique : toujours non lus, et hors des dossiers d'Arr sauf s'ils ont été ajoutés avec la clé de nettoyage des non lus."
+      "unread_confirm_note": "Seuls les téléchargements listés qui remplissent encore les conditions au moment de la confirmation sont supprimés, avec leur historique : toujours non lus, et hors des dossiers d'Arr sauf s'ils ont été ajoutés avec la clé de nettoyage des non lus.",
+      "confirm": {
+        "downloads": "Les téléchargements listés qui sont encore éligibles sont supprimés de neodysk avec leur historique et ne peuvent pas être récupérés.",
+        "files": "Les fichiers supprimés ne peuvent pas être récupérés.",
+        "links": "Chaque lien listé est supprimé, et les Arr qui le listent cherchent à nouveau son média."
+      }
     },
     "review": {
       "note_later_one": "{{count, number}} fichier partira une fois 20 heures écoulées depuis qu'une exécution l'a trouvé non lié pour la première fois.",
@@ -1383,7 +1443,8 @@
       "title": "Exécutions récentes",
       "waiting_one": "{{count, number}} en attente",
       "waiting_other": "{{count, number}} en attente",
-      "wrote": "Écrit {{size}}"
+      "wrote": "Écrit {{size}}",
+      "shown": "{{shown, number}} sur {{total, number}}"
     },
     "schedule": {
       "always": "Tourne tous les jours",
@@ -1472,6 +1533,11 @@
       "open_until": "Ouverte maintenant jusqu'à {{end}}.",
       "start": "Début de la fenêtre",
       "to": "à"
+    },
+    "delete_unread": {
+      "confirm": "Supprimer les téléchargements non lus",
+      "title": "Supprimer maintenant les téléchargements non lus ?",
+      "word": "supprimer"
     }
   },
   "media_servers": {
