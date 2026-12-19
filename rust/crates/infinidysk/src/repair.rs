@@ -37,11 +37,15 @@ pub struct Repairs {
     /// Set when an operator retires a rollback database so cleanup runs promptly.
     cleanup_due: AtomicBool,
     cleanup_wake: Arc<Notify>,
+    /// Woken after a repair is published, so the bucket copy loop looks for new work.
+    copy_wake: Notify,
     /// Outbound notifier for repair outcomes; set once after startup.
     notifier: Mutex<Option<Arc<crate::notifications::Notifier>>>,
     /// Held by tests to stop the worker before its next cancellation poll.
     #[cfg(test)]
     poll_gate: tokio::sync::Mutex<()>,
+    /// The bucket connection; does nothing without the `par2-bucket` experiment.
+    bucket: Arc<bucket::Runtime>,
 }
 
 impl Repairs {
@@ -66,20 +70,46 @@ impl Repairs {
 
 /// Install once per client; publishers must retain this same service/store owner.
 pub fn install(client: &Client, db: Db, path: PathBuf) -> Arc<Repairs> {
+    install_with(
+        client,
+        db,
+        path,
+        Arc::new(bucket::Bucket::connect),
+        bucket::Experiments::current(),
+    )
+}
+
+/// [`install`] with a bucket client builder and experiments of the caller's choice.
+fn install_with(
+    client: &Client,
+    db: Db,
+    path: PathBuf,
+    connect: bucket::Connect,
+    experiments: bucket::Experiments,
+) -> Arc<Repairs> {
+    let lifecycle = Arc::new(tokio::sync::Mutex::new(None));
+    let bucket = Arc::new(bucket::Runtime::new(
+        db.clone(),
+        Arc::clone(&lifecycle),
+        connect,
+        experiments,
+    ));
     let repairs = Arc::new(Repairs {
         db,
         path,
         store: Mutex::new(None),
         readers: Arc::new(Semaphore::new(READERS)),
-        lifecycle: Arc::new(tokio::sync::Mutex::new(None)),
+        lifecycle,
         known: Mutex::new(None),
         refresh: Arc::new(tokio::sync::Mutex::new(())),
         cleanup_pause: Mutex::new(None),
         cleanup_due: AtomicBool::new(false),
         cleanup_wake: Arc::new(Notify::new()),
+        copy_wake: Notify::new(),
         notifier: Mutex::new(None),
         #[cfg(test)]
         poll_gate: tokio::sync::Mutex::new(()),
+        bucket,
     });
     client.set_repairs(Box::new({
         let repairs = Arc::clone(&repairs);
@@ -106,6 +136,16 @@ fn same_body(a: &Patch, b: &Patch) -> bool {
 }
 
 impl Repairs {
+    /// The current bucket session; `None` while the bucket may not be used.
+    pub(crate) fn bucket_session(&self) -> Option<Arc<bucket::Session>> {
+        self.bucket.session()
+    }
+
+    /// Activation, pause and status of the bucket.
+    pub(crate) const fn bucket(&self) -> &Arc<bucket::Runtime> {
+        &self.bucket
+    }
+
     pub async fn used_bytes(self: &Arc<Self>) -> anyhow::Result<u64> {
         let repairs = Arc::clone(self);
         tokio::task::spawn_blocking(move || {

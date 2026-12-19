@@ -166,6 +166,9 @@ pub struct Admin {
         crate::repair::api::delete_par2_repair,
         crate::repair::api::delete_par2_verify,
         crate::repair::api::get_par2_jobs,
+        crate::repair::bucket::api::get_bucket,
+        crate::repair::bucket::api::put_bucket_uploads,
+        crate::repair::bucket::api::post_bucket_check,
         crate::repair::api::delete_par2_job,
         files::post_analyze,
         files::get_nzb,
@@ -403,6 +406,18 @@ pub fn router(admin: Arc<Admin>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/health/par2",
             get(crate::repair::api::get_par2_jobs),
+        )
+        .route(
+            "/api/v1/health/par2/bucket",
+            get(crate::repair::bucket::api::get_bucket),
+        )
+        .route(
+            "/api/v1/health/par2/bucket/uploads",
+            put(crate::repair::bucket::api::put_bucket_uploads),
+        )
+        .route(
+            "/api/v1/health/par2/bucket/check",
+            post(crate::repair::bucket::api::post_bucket_check),
         )
         .route(
             "/api/v1/files/{id}/par2",
@@ -763,7 +778,7 @@ async fn save_settings(
     store: &mut ConfigStore,
     settings: Settings,
     probed: Option<String>,
-) -> Result<SettingsView, Fail> {
+) -> Result<(SettingsView, Option<Fail>), Fail> {
     if let Some(dir) = wanted_strm_dir(&store.settings().imports, &settings.imports)
         && probed.as_ref() != Some(&dir)
     {
@@ -774,10 +789,67 @@ async fn save_settings(
     }
     store.save(settings).await?;
     store.generate_missing_secrets().await?;
-    if let Err(error) = admin.live.apply(store.settings()).await {
-        return Err(Fail::Bad(format!("saved, but could not apply: {error:#}")));
+    // The save is committed: a bucket change commits with it even if applying fails.
+    let applied = admin
+        .live
+        .apply(store.settings())
+        .await
+        .err()
+        .map(|error| Fail::Bad(format!("saved, but could not apply: {error:#}")));
+    Ok((view(admin, store), applied))
+}
+
+/// Saves `settings` and commits the bucket change it makes, if any. The bucket does its
+/// network I/O here, before any lock, and commits only if no other save came between.
+/// `probed` is the STRM dir checked before the lock; `expected` the settings revision the
+/// caller built on.
+async fn save_with_bucket(
+    admin: Arc<Admin>,
+    settings: Settings,
+    probed: Option<String>,
+    expected: Option<Uuid>,
+) -> Result<SettingsView, Fail> {
+    let (saved_bucket, revision) = {
+        let store = admin.config.read().await;
+        (store.settings().par2_bucket.clone(), store.revision())
+    };
+    let bucket = admin.repairs.bucket();
+    let planned = bucket
+        .prepare(&saved_bucket, &settings.par2_bucket, revision)
+        .await?;
+    let changing = planned.is_some();
+    let save = async move {
+        let bucket = admin.repairs.bucket();
+        let transition = match &planned {
+            Some(_) => Some(bucket.lock().await),
+            None => None,
+        };
+        let mut store = admin.config.write().await;
+        if store.settings().par2_bucket != saved_bucket
+            || expected.is_some_and(|revision| revision != store.revision())
+            || planned
+                .as_ref()
+                .is_some_and(|planned| planned.revision() != store.revision())
+        {
+            return Err(Fail::Conflict(STALE_REVISION.to_owned()));
+        }
+        let (view, applied) = Box::pin(save_settings(&admin, &mut store, settings, probed)).await?;
+        let saved_bucket = store.settings().par2_bucket.clone();
+        drop(store);
+        // Outside the settings lock: the commit waits for staging.
+        if let Some(planned) = planned {
+            bucket.commit(planned, &saved_bucket).await?;
+        }
+        drop(transition);
+        applied.map_or(Ok(view), Err)
+    };
+    // After the first durable write a disconnected caller must not leave the old bucket
+    // running with settings that have already changed.
+    if changing {
+        tokio::spawn(save).await.map_err(|_| Fail::Internal)?
+    } else {
+        save.await
     }
-    Ok(view(admin, store))
 }
 
 /// Replaces every setting; provider, `WebDAV` and Arr changes apply at once.
@@ -805,9 +877,7 @@ async fn put_settings(
             format!("Cannot write STRM files in {dir:?}: {reason}"),
         ));
     }
-    let mut store = admin.config.write().await;
-    let view = Box::pin(save_settings(&admin, &mut store, settings, probed)).await?;
-    drop(store);
+    let view = Box::pin(save_with_bucket(admin, settings, probed, None)).await?;
     Ok(Json(view))
 }
 
@@ -837,7 +907,7 @@ async fn patch_settings(
     Json(patch): Json<SettingsPatch>,
 ) -> Result<Json<SettingsView>, Fail> {
     // The probe can hang on a dead share, so it runs before the settings lock.
-    let (probed, mut imports) = {
+    let (probed, mut imports, merged) = {
         let store = admin.config.read().await;
         // A stale patch is refused before its probe creates the folder with modes nobody
         // will save; the check below stays for a save that lands during the probe.
@@ -849,9 +919,8 @@ async fn patch_settings(
             .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
         let probed = wanted_strm_dir(&store.settings().imports, &merged.imports);
         let imports = merged.imports.clone();
-        drop(merged);
         drop(store);
-        (probed, imports)
+        (probed, imports, merged)
     };
     // A mode the write cannot parse would make the probed folder with the default one.
     imports.check_modes()?;
@@ -863,15 +932,14 @@ async fn patch_settings(
             format!("Cannot write STRM files in {dir:?}: {reason}"),
         ));
     }
-    let mut store = admin.config.write().await;
-    if store.revision() != patch.revision {
-        return Err(Fail::Conflict(STALE_REVISION.to_owned()));
-    }
-    let merged = store
-        .merged(&patch.changes)
-        .map_err(|error| Fail::Bad(format!("invalid changes: {error}")))?;
-    let view = Box::pin(save_settings(&admin, &mut store, merged, probed)).await?;
-    drop(store);
+    // `merged` was built on `patch.revision`, which the save checks again under the lock.
+    let view = Box::pin(save_with_bucket(
+        admin,
+        merged,
+        probed,
+        Some(patch.revision),
+    ))
+    .await?;
     Ok(Json(view))
 }
 
