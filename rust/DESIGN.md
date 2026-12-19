@@ -264,7 +264,7 @@ The palette is the one already implemented in the app; keep it. It comes from th
 | Divider | `border` | Every 1px divider (`border`, `border-b`, `divide-y` default to it) |
 | Control outline | `input` | Inputs, selects, tag inputs, outline toggles, switch off-track |
 | Accent | `primary` | Main action, links, selection, in-progress state, health checks series |
-| Focus | `ring` | Focus rings (`ring-ring/50`, `outline-ring/50`) |
+| Focus | `ring` | Focus rings (`border-ring` with `ring-ring/50`; the base `outline-ring`) |
 | Status | `success`, `warning`, `destructive`; `success-text`, `warning-text` | Healthy or completed; degraded or needs a look; failed, blocking or destructive. The `-text` pair is for status-colored text |
 | Data | `chart-playback`, `chart-imports`, `stall-*`, backbone hues | Chart series and categories (Data palettes) |
 | Shell | `sidebar`, `sidebar-foreground`, `sidebar-accent`, `sidebar-accent-foreground`, `sidebar-primary`, `sidebar-border`, `sidebar-ring` | Sidebar and mobile top bar |
@@ -587,6 +587,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 
 - Segmented control (Supabase Toggle Group › Segmented): never empty (ignore deselection), filters get an explicit "All", `aria-label` names the axis. One look app-wide: `variant="outline"`, selected item `bg-primary/15 text-primary`. Swapping whole panels is navigation or tabs; persisted settings use a switch or option cards.
 - Option cards: `bg-card rounded-lg border p-3 text-left`, title `font-medium`, blurb `text-xs text-muted-foreground`, selected `border-primary ring-1 ring-primary`, hover `bg-accent/60`. One Tab stop with arrow keys between options (Accessibility).
+- `Switch`: the off track (`input`) is 1.4:1 on a light card, so the off thumb carries the 3:1: `muted-foreground` in light, `foreground` in dark. `Slider`: a `muted` track with an inset `ring-muted-foreground/80` (3:1 on cards in both themes) that the `primary` range covers.
 
 ### Panels and cards
 
@@ -605,7 +606,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 
 (Supabase: [Badge](https://supabase.com/design-system/docs/components/badge), Status Codes)
 
-- `Status`: an 8px dot and a label (`gap-2`, no wrap), toned per Colors › Status. Extra detail follows a middle dot in muted text ("Failed · Replacement requested", `CheckStatus`). In table state columns pass `compact`: below `sm` the label drops to `text-xs` with a tighter gap but always shows, and the column head goes `sr-only`.
+- `Status`: an 8px dot and a label (`gap-2`, no wrap), toned per Colors › Status. Extra detail follows a middle dot in muted text ("Failed · Replacement requested", `CheckStatus`). `CheckStatus` passes `wrap`, so the detail wraps under the label in narrow columns instead of widening them; its tables are `table-fixed`. In table state columns pass `compact`: below `sm` the label drops to `text-xs` with a tighter gap but always shows, and the column head goes `sr-only`. A column that is only a dot wide on phones also passes `dot`: below `sm` only the dot shows and the label stays `sr-only`, so the row must show the state in words elsewhere.
 - `Badge` (`h-5 rounded-full text-xs font-medium`): static qualifiers of one or two words (Set by environment, Dry run, Backup, Custom, Removed). `outline` for neutral qualifiers, `secondary` for quiet categories, `destructive` for blocking problems (Quota used up). Badges stand out by design, so use them sparingly; never restyle them at the call site (case, radius, size) and never use them for live state (that is `Status`).
 - Nav counters: `min-w-5 rounded-full px-1.5 text-xs leading-5 tabular-nums`; neutral `bg-foreground/10 text-muted-foreground`, needs action `bg-warning/10 text-warning-text` (`/15` drops below 4.5:1 on the active nav row). The pill is `aria-hidden` and `sr-only` text inside the link states the meaning ("Health, 3 need action"); an `aria-label` on a plain `span` is not announced.
 
@@ -621,7 +622,7 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 ### Tooltips
 
 - Tooltip: inverted (`bg-foreground text-background`), `text-xs`, `rounded-md px-3 py-1.5 max-w-xs`, no delay.
-- `InfoTip`: an `Info` icon (`size-3.5 text-muted-foreground`) with an enlarged hit area that opens on hover, focus and tap. Content: one sentence that explains why (Copywriting).
+- `InfoTip`: an `Info` icon (`size-3.5 text-muted-foreground`) with an enlarged hit area that opens on hover, focus and tap. Content: one sentence that explains why (Copywriting). Beside a field label it goes in the `aside` of `Field` or `Toggle`, never inside the `<Label>`, so its name does not join the control's name.
 - Icon-only buttons carry a tooltip with the same text as their `aria-label`.
 - `title` attributes only repeat what is visible (a full timestamp, the full value of a truncated name). Anything users need must be reachable by keyboard and touch.
 
@@ -634,6 +635,8 @@ Reuse these before writing new markup; a second hand-rolled copy of an existing 
 ### Dialogs
 
 - `Dialog`: `bg-popover rounded-xl ring-1 ring-foreground/10 p-4`, close button top right. Header: title and description. Footer: `border-t bg-muted/50`, buttons right-aligned with the primary last; stacked below `sm` with the primary on top.
+- Dialogs, alert dialogs and sheets return focus on close to the element that had it when they opened, or to the menu trigger when that element was a menu item (`useReturnFocus` in the primitives).
+- Dialog content is one `minmax(0,1fr)` grid column, so long unbroken text wraps instead of widening the dialog.
 - Widths: `sm:max-w-sm` (default, confirmations); `sm:max-w-md` or `sm:max-w-lg` (short forms); `sm:max-w-2xl` or `sm:max-w-3xl` (previews, reports, lists); `sm:max-w-5xl` (player). The body scrolls within `100dvh - 2rem`.
 - Which dialog to use: UI Patterns › Modality.
 
@@ -792,7 +795,7 @@ Modals interrupt, so use them sparingly: to confirm, to collect input an action 
 
 - Repeat the verb: the title and confirm button echo the button that opened the dialog (Remove → "Remove this provider?" → Remove).
 - Keep it simple: no subtitles or extra callouts unless needed.
-- `AlertDialog`: clicking outside does nothing; Escape and Cancel back out; the description is one paragraph without lists or inputs (otherwise use `Dialog`). Destructive confirms use `variant="destructive"`; Cancel is always there.
+- `AlertDialog`: clicking outside does nothing; Escape and Cancel back out; the description is one paragraph without lists or inputs (otherwise use `Dialog`). Destructive confirms use `variant="destructive"`; a confirmation that deletes nothing (back up, compact) uses the default variant (`ConfirmButton confirmVariant="default"`). Cancel is always there.
 - When the action can fail and the user should retry from the dialog, keep it open with a pending confirm button and show the error inside (Supabase async Alert Dialog). Otherwise close it and report with a toast.
 - Forms in dialogs follow Forms › Forms in dialogs.
 - Don't stack modals, except a confirmation over the form that opened it. Use the smallest width that fits (Components › Dialogs).
@@ -991,7 +994,7 @@ Before shipping: every interactive element is keyboard-focusable; unavailable ac
 **Focus**
 
 - Native elements first (`button`, `a href`, inputs). `tabIndex={0}` only on custom interactive elements, with Enter and Space handlers.
-- One focus style, tinted by `ring`: controls use the primitives' `focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50`; everything else inherits `outline-ring/50` from the base layer. Variants never change the focus color.
+- One focus style, tinted by `ring`: controls use the primitives' `focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50`; everything else inherits the base layer's `:focus-visible` outline (2px full-strength `ring`, 2px offset). `ring-ring/50` alone is 2.2:1, so a custom ring also needs `border-ring` or the base outline. Variants never change the focus color.
 - `:focus-visible`, not `:focus`. Never `outline-none` or `outline-hidden` without a visible replacement.
 - Interactive table rows use an inset outline (`focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring`), never `ring-*`: box-shadow doesn't reliably paint on `<tr>`, notably in Safari.
 - Don't animate focus indicators; prefer `transition-colors` to `transition-all` on custom focusable elements.

@@ -185,7 +185,13 @@ function SupportPack() {
         parseAs: "blob",
       });
       if (!response.ok || !data) {
-        throw new HttpError(response.status, (error as { error?: string } | undefined)?.error ?? response.statusText);
+        throw new HttpError(
+          response.status,
+          (error as { error?: string } | undefined)?.error ?? response.statusText,
+          undefined,
+          undefined,
+          true,
+        );
       }
       const name = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "")?.[1];
       const a = document.createElement("a");
