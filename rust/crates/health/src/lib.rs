@@ -243,6 +243,8 @@ impl Health {
         #[allow(clippy::disallowed_methods)]
         // The Arr API client is built once, for configured Arr hosts that are usually on the LAN (#630).
         let http = reqwest::Client::builder()
+            // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
+            .http1_only()
             .timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self {

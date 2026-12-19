@@ -113,7 +113,10 @@ fn lock() -> std::sync::MutexGuard<'static, HashMap<Key, Client>> {
 
 #[allow(clippy::disallowed_methods)] // This module is the one place that builds clients.
 fn build(key: &Key) -> Result<Client, Error> {
-    let mut builder = Client::builder().connect_timeout(CONNECT_TIMEOUT);
+    // The S3 client turns on reqwest's HTTP/2; these clients stay on HTTP/1.1.
+    let mut builder = Client::builder()
+        .http1_only()
+        .connect_timeout(CONNECT_TIMEOUT);
     if key.skip_tls_verification {
         // Intentional opt-in escape hatch for self-signed indexers, ported from v1's
         // per-indexer `IndexerConfig.SkipTlsVerification`; off by default and documented

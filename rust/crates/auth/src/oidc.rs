@@ -263,6 +263,8 @@ impl Sso {
         #[allow(clippy::disallowed_methods)]
         // The sign-in client is built once and must not follow redirects (SSRF) (#630).
         let http = reqwest::Client::builder()
+            // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
+            .http1_only()
             .user_agent(format!("infinidysk/{}", infinidysk_core::version::VERSION))
             // Following redirects would let a provider send us anywhere (SSRF).
             .redirect(reqwest::redirect::Policy::none())

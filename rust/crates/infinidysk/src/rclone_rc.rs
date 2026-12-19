@@ -149,6 +149,8 @@ impl RcClient {
         #[allow(clippy::disallowed_methods)]
         // The rclone RC client targets one configured host and refuses redirects (#630).
         let mut http = reqwest::Client::builder()
+            // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
+            .http1_only()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(ATTEMPT_TIMEOUT);
         // Plain HTTP is only allowed to loopback; a proxy would take it off the host.

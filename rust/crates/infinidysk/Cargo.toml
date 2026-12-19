@@ -11,9 +11,12 @@ publish.workspace = true
 age.workspace = true
 anyhow.workspace = true
 argon2.workspace = true
+async-trait.workspace = true
 axum = { workspace = true, features = ["form", "http1", "json", "multipart", "query", "tokio"] }
 base64.workspace = true
+bytes.workspace = true
 hmac.workspace = true
+http-body-util.workspace = true
 httpdate.workspace = true
 infinidysk-allocator.workspace = true
 infinidysk-arr.workspace = true
@@ -21,7 +24,7 @@ infinidysk-auth.workspace = true
 infinidysk-config.workspace = true
 infinidysk-core.workspace = true
 flate2.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 infinidysk-db.workspace = true
 infinidysk-forkapi.workspace = true
 infinidysk-health.workspace = true
@@ -40,6 +43,7 @@ infinidysk-vfs.workspace = true
 infinidysk-webdav.workspace = true
 jiff.workspace = true
 nix = { workspace = true, features = ["fs"] }
+object_store.workspace = true
 openidconnect.workspace = true
 percent-encoding.workspace = true
 rcgen.workspace = true
@@ -73,7 +77,6 @@ infinidysk-archive.workspace = true
 infinidysk-par2.workspace = true
 infinidysk-profiles.workspace = true
 simd-yenc.workspace = true
-http-body-util.workspace = true
 infinidysk-testkit.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "test-util"] }
