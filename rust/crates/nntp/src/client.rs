@@ -11,6 +11,7 @@ use infinidysk_core::trace::{self, Probe};
 use tokio::sync::OwnedRwLockWriteGuard;
 use tokio_util::sync::CancellationToken;
 
+use crate::RunBudget;
 use crate::article::{Body, Expect, Placement};
 use crate::breaker::{Attempt, Breaker, Outcome};
 use crate::connection::validate_message_id;
@@ -217,6 +218,9 @@ enum Walked {
     Answered(Option<Body>),
     /// Keep walking the remaining providers.
     Next,
+    /// The run's download budget cannot cover another transfer: the walk stops without
+    /// blaming the article or a provider.
+    Spent,
 }
 
 /// How one walk over a snapshot of the providers ended.
@@ -873,6 +877,27 @@ impl Client {
         self.body_tagged(&message_id, tag).await
     }
 
+    /// [`provider_body_with`](Self::provider_body_with) charging every transfer, retries
+    /// and other providers included, to `run` when given. Once `run` cannot cover another
+    /// transfer the request ends with [`Error::BudgetSpent`]: no further provider is
+    /// tried, and no miss or provider failure is recorded for it.
+    pub async fn provider_body_within(
+        &self,
+        message_id: &str,
+        workload: Workload,
+        probe: Option<&Probe>,
+        run: Option<&Arc<RunBudget>>,
+    ) -> Result<Body, Error> {
+        let tag = Tag {
+            workload,
+            probe: probe.cloned(),
+            run: run.cloned(),
+            ..Tag::UNTRACKED
+        };
+        let message_id = Arc::<str>::from(message_id);
+        self.provider_body_tagged(&message_id, tag).await
+    }
+
     /// Provider-only BODY after a caller has checked repairs, or for diagnostics.
     pub async fn provider_body_with(
         &self,
@@ -1201,11 +1226,13 @@ impl Client {
             while next < order.len() {
                 let entry = &order[next];
                 next += 1;
-                if let Walked::Answered(body) = self
+                match self
                     .attempt(entry, command, message_id, base, force, &mut walk)
                     .await
                 {
-                    return Round::Done(Ok(body));
+                    Walked::Answered(body) => return Round::Done(Ok(body)),
+                    Walked::Spent => return Round::Done(Err(Error::BudgetSpent)),
+                    Walked::Next => {}
                 }
                 if placement_quorum(&walk) {
                     break;
@@ -1232,10 +1259,12 @@ impl Client {
                             }))
                             .await;
                         for (entry, attempt, result) in replies {
-                            if let Walked::Answered(body) = self
+                            match self
                                 .fold_attempt(entry, message_id, base, &mut walk, &attempt, result)
                             {
-                                return Round::Done(Ok(body));
+                                Walked::Answered(body) => return Round::Done(Ok(body)),
+                                Walked::Spent => return Round::Done(Err(Error::BudgetSpent)),
+                                Walked::Next => {}
                             }
                         }
                         // Every reply is folded, so misses are remembered and failures
@@ -1284,11 +1313,13 @@ impl Client {
                             .probe_all(&candidates, message_id, base, force, &mut walk)
                             .await;
                         for entry in have {
-                            if let Walked::Answered(body) = self
+                            match self
                                 .attempt(entry, command, message_id, base, force, &mut walk)
                                 .await
                             {
-                                return Round::Done(Ok(body));
+                                Walked::Answered(body) => return Round::Done(Ok(body)),
+                                Walked::Spent => return Round::Done(Err(Error::BudgetSpent)),
+                                Walked::Next => {}
                             }
                             if placement_quorum(&walk) {
                                 break;
@@ -1462,6 +1493,10 @@ impl Client {
             walk.flags.skip_transient();
             return Walked::Next;
         }
+        // The caller's limit, not the provider's: the attempt drops unrecorded.
+        if matches!(result, Err(Failure::Request(Error::BudgetSpent))) {
+            return Walked::Spent;
+        }
         // The quota ran out while the request waited for a permit: nothing reached the
         // provider, and the user's limit says nothing about the article.
         if matches!(result, Err(Failure::Request(Error::QuotaExhausted))) {
@@ -1582,10 +1617,12 @@ impl Client {
         let Some(attempt) = entry.breaker.attempt(force) else {
             return Probed::Skipped;
         };
+        // A STAT moves almost no bytes: probes are never charged to a run.
         let tag = Tag {
             provider: entry.id,
             stats: Some(Arc::clone(&entry.stats)),
             attempt: Some(attempt.clone()),
+            run: None,
             ..base.clone()
         };
         let result = entry
@@ -2461,5 +2498,106 @@ mod tests {
         assert!(matches!(result, Err(Error::NotFound)), "{result:?}");
         assert_eq!(primary.body_commands(), 0);
         assert_eq!(empty.body_commands(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_budget_charges_every_transfer_and_stops_without_blaming_a_provider() {
+        use crate::usage::wire_estimate;
+        const RESERVE: u64 = RunBudget::RESERVE;
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let id = corpus.articles[0].message_id.clone();
+        let primary = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let backup = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let mut fallback = provider(&backup, &downloads);
+        fallback.priority = 1;
+        let client = Arc::new(Client::new([provider(&primary, &downloads), fallback]));
+        let body = wire_estimate(corpus.data.len());
+
+        // A body costs its estimate, a clean miss on every provider nothing, and a
+        // dropped transfer its whole reservation before the retry's body.
+        let run = Arc::new(RunBudget::new(4 * RESERVE));
+        let read = client.provider_body_within(&id, Workload::Health, None, Some(&run));
+        assert_eq!(read.await.unwrap().data, corpus.data);
+        assert_eq!(run.spent(), body);
+        let missing =
+            client.provider_body_within("gone@loopback", Workload::Health, None, Some(&run));
+        assert!(matches!(missing.await, Err(Error::NotFound)));
+        assert_eq!(backup.body_commands(), 1, "the miss failed over");
+        assert_eq!(run.spent(), body);
+        assert_eq!(run.spent(), body);
+        assert_eq!(run.remaining(), 4 * RESERVE - run.spent());
+
+        // A run with room for one transfer: its body spends enough that no further
+        // transfer fits, so the next request stops without asking any provider and
+        // records nothing against one.
+        let run = Arc::new(RunBudget::new(RESERVE + 1));
+        let first = client.provider_body_within(&id, Workload::Health, None, Some(&run));
+        assert_eq!(first.await.unwrap().data, corpus.data);
+        assert!(run.exhausted());
+        let (sent, backup_sent) = (primary.body_commands(), backup.body_commands());
+        let spent = client.provider_body_within(&id, Workload::Health, None, Some(&run));
+        assert!(matches!(spent.await, Err(Error::BudgetSpent)));
+        assert_eq!(
+            (primary.body_commands(), backup.body_commands()),
+            (sent, backup_sent),
+            "a spent run sends nothing"
+        );
+        assert_eq!(client.stats()[0].workloads[2].failed, 0);
+
+        // Requests without the budget are untouched, and no miss was remembered.
+        let body = client.provider_body_with(&id, Workload::Health, None, None, None);
+        assert_eq!(body.await.unwrap().data, corpus.data);
+        assert_eq!(primary.body_commands(), sent + 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_budget_holds_transfers_in_flight_and_charges_abandoned_ones() {
+        use crate::usage::wire_estimate;
+        const RESERVE: u64 = RunBudget::RESERVE;
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let id = corpus.articles[0].message_id.clone();
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let body = wire_estimate(corpus.data.len());
+        let run = Arc::new(RunBudget::new(RESERVE + RESERVE / 2));
+        let read = || {
+            let (client, id, run) = (Arc::clone(&client), id.clone(), Arc::clone(&run));
+            tokio::spawn(async move {
+                client
+                    .provider_body_within(&id, Workload::Health, None, Some(&run))
+                    .await
+            })
+        };
+
+        // Room for one transfer at a time: the second waits for the first to settle.
+        let (arrived, release) = server.hold_article(&id);
+        let first = read();
+        arrived.await.unwrap();
+        let second = read();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(server.body_commands(), 1);
+        assert_eq!(run.remaining(), RESERVE / 2);
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap().unwrap().data, corpus.data);
+        assert_eq!(second.await.unwrap().unwrap().data, corpus.data);
+        assert_eq!(run.spent(), 2 * body);
+
+        // A caller that leaves mid-transfer is charged the whole reservation.
+        let (arrived, release) = server.hold_article(&id);
+        let third = read();
+        arrived.await.unwrap();
+        third.abort();
+        assert!(third.await.unwrap_err().is_cancelled());
+        assert_eq!(run.spent(), 2 * body + RESERVE);
+        assert!(run.exhausted());
+        drop(release);
     }
 }
