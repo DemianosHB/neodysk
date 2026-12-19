@@ -200,7 +200,8 @@
       "incomplete_tip": "Die Datei ist kürzer, als ihr Header angibt.",
       "newer": "Neuere Version",
       "newer_tip": "Von einer neueren neodysk-Version erstellt; diese Version kann es nicht wiederherstellen.",
-      "unchecked": "Nicht geprüft"
+      "unchecked": "Nicht geprüft",
+      "failed_reason": "Die Prüfung ist fehlgeschlagen: <reason>{{reason}}</reason>"
     },
     "delete": {
       "confirm": "Backup löschen",
@@ -241,7 +242,8 @@
       "kind": "Art",
       "pinned": "Angeheftet",
       "size": "Größe",
-      "title": "Gespeicherte Backups"
+      "title": "Gespeicherte Backups",
+      "upload_hint": "„Backup hochladen“ nimmt eine .sqlite-Datei aus einem Backup-Download. Sie erscheint in dieser Liste, und die Wiederherstellung prüft sie zuerst."
     },
     "not_applied": "neodysk wurde neu gestartet, aber die Wiederherstellung wurde nicht übernommen. Prüfe die Protokolle.",
     "note": {
@@ -322,8 +324,7 @@
       "failed_unreachable": "Hochladen von {{name}} fehlgeschlagen: Der Upload hat neodysk nicht erreicht.",
       "file": "Backup-Datei",
       "hint": "Ein Reverse-Proxy kann die Upload-Größe begrenzen. Du kannst die Datei auch in den Backup-Ordner kopieren; dann erscheint sie in dieser Liste.",
-      "progress": "{{name}} wird hochgeladen",
-      "tip": "Eine .sqlite-Datei aus einem Backup-Download. Sie erscheint in der Liste; die Wiederherstellung prüft sie zuerst."
+      "progress": "{{name}} wird hochgeladen"
     },
     "wait": {
       "reload": "neodysk startet neu, sobald es bereit ist; diese Seite lädt ihre Daten dann neu.",
@@ -386,7 +387,8 @@
       "confirm": "Umzug abbrechen",
       "message": "neodysk hört auf zu kopieren und leert die PostgreSQL-Datenbank wieder. Es läuft weiter mit SQLite.",
       "pending": "Wird abgebrochen…",
-      "title": "Umzug abbrechen?"
+      "title": "Umzug abbrechen?",
+      "button": "Umzug abbrechen"
     },
     "copy": {
       "button": "Nach PostgreSQL kopieren",
@@ -406,7 +408,6 @@
       "synced": "Zuletzt synchronisiert",
       "target": "Nach <target>{{target}}</target>"
     },
-    "not_now": "Nicht jetzt",
     "rollback": {
       "delete": "SQLite-Kopie löschen",
       "deleted": "SQLite-Kopie gelöscht",
@@ -433,7 +434,9 @@
       "hint": "postgres://user:password@host:5432/database. Verwende eine neue, leere Datenbank. Füge ?sslmode=require für einen Server auf einem anderen Rechner hinzu. Sonderzeichen im Passwort müssen URL-kodiert (Prozentkodierung) sein.",
       "label": "PostgreSQL-URL",
       "ready": "Bereit",
-      "test": "Verbindung testen"
+      "test": "Verbindung testen",
+      "hide": "URL verbergen",
+      "reveal": "URL anzeigen"
     }
   },
   "explorer": {

@@ -241,7 +241,8 @@
       "incomplete_tip": "Le fichier est plus court que son en-tête l'indique.",
       "newer": "Version plus récente",
       "newer_tip": "Un neodysk plus récent l'a écrit ; cette version ne peut pas le restaurer.",
-      "unchecked": "Non vérifié"
+      "unchecked": "Non vérifié",
+      "failed_reason": "La vérification a échoué : <reason>{{reason}}</reason>"
     },
     "delete": {
       "confirm": "Supprimer la sauvegarde",
@@ -282,7 +283,8 @@
       "kind": "Type",
       "pinned": "Épinglé",
       "size": "Taille",
-      "title": "Sauvegardes enregistrées"
+      "title": "Sauvegardes enregistrées",
+      "upload_hint": "« Téléverser une sauvegarde » accepte un fichier .sqlite issu d’un téléchargement de sauvegarde. Il apparaît dans cette liste, et la restauration le vérifie d’abord."
     },
     "not_applied": "neodysk a redémarré, mais la restauration n'a pas été appliquée. Consultez les logs.",
     "note": {
@@ -363,8 +365,7 @@
       "failed_unreachable": "Échec de l'envoi de {{name}} : l'envoi n'a pas atteint neodysk.",
       "file": "Fichier de sauvegarde",
       "hint": "Un proxy inverse peut limiter la taille des envois. Vous pouvez aussi copier le fichier dans le dossier de sauvegarde ; il apparaîtra alors dans cette liste.",
-      "progress": "Envoi de {{name}} en cours",
-      "tip": "Un fichier .sqlite venant d'un téléchargement de sauvegarde. Il apparaîtra dans la liste ; la restauration le vérifie d'abord."
+      "progress": "Envoi de {{name}} en cours"
     },
     "wait": {
       "reload": "neodysk redémarre quand il est prêt ; cette page rechargera ses données ensuite.",
@@ -426,7 +427,8 @@
       "confirm": "Annuler la migration",
       "message": "neodysk arrête la copie et vide à nouveau la base PostgreSQL. Il continue de tourner sur SQLite.",
       "pending": "Annulation…",
-      "title": "Annuler la migration ?"
+      "title": "Annuler la migration ?",
+      "button": "Annuler le transfert"
     },
     "copy": {
       "button": "Copier vers PostgreSQL",
@@ -446,7 +448,6 @@
       "synced": "Dernière synchro",
       "target": "Vers <target>{{target}}</target>"
     },
-    "not_now": "Pas maintenant",
     "rollback": {
       "delete": "Supprimer la copie SQLite",
       "deleted": "Copie SQLite supprimée",
@@ -473,7 +474,9 @@
       "hint": "postgres://utilisateur:motdepasse@hôte:5432/base. Utilisez une base neuve et vide. Ajoutez ?sslmode=require pour un serveur sur une autre machine. Encodez en pourcentage les caractères spéciaux du mot de passe.",
       "label": "URL PostgreSQL",
       "ready": "Prêt",
-      "test": "Tester la connexion"
+      "test": "Tester la connexion",
+      "hide": "Masquer l’URL",
+      "reveal": "Afficher l’URL"
     }
   },
   "explorer": {
