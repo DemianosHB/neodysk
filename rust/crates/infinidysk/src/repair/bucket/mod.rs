@@ -28,11 +28,14 @@
 
 pub mod api;
 pub(crate) mod copy;
+pub mod detach;
 pub mod format;
+pub(crate) mod idle;
 mod probe;
 pub(crate) mod read;
 mod runtime;
 mod transport;
+pub(crate) mod trim;
 
 #[cfg(test)]
 mod tests;

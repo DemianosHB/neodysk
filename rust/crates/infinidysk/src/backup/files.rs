@@ -411,13 +411,19 @@ pub(super) const fn reserve(bytes: u64) -> u64 {
     }
 }
 
+/// The size of one filesystem block, for the space a small file takes.
+pub(crate) const BLOCK_BYTES: u64 = 4096;
+
+/// What to tell people when the repair folder is short of space.
+pub(crate) const REPAIR_ADVICE: &str = "Free some space on its disk.";
+
 /// `12.3 GB`, decimal.
-pub(super) fn gb(bytes: u64) -> String {
+pub(crate) fn gb(bytes: u64) -> String {
     format!("{}.{} GB", bytes / GB, bytes % GB / (GB / 10))
 }
 
 /// `Err` says how much `place` has and needs. `bytes` excludes the reserve.
-pub(super) fn room(free: Option<u64>, bytes: u64, place: &str, advice: &str) -> Result<(), String> {
+pub(crate) fn room(free: Option<u64>, bytes: u64, place: &str, advice: &str) -> Result<(), String> {
     let reserve = reserve(bytes);
     let need = bytes.saturating_add(reserve);
     match free {
