@@ -1750,6 +1750,18 @@
     "import_report": {
       "copied": "Copied",
       "copy": "Copy",
+      "count": {
+        "directories": "Directories",
+        "files": "Files",
+        "history": "History entries",
+        "nzbs": "NZBs",
+        "queued": "Queued jobs"
+      },
+      "full_report": "Full report",
+      "not_carried_over": "Not carried over",
+      "notes": "Notes",
+      "nothing_left_behind": "Every file and queued job was carried over.",
+      "queued_jobs": "Queued jobs",
       "summary": "What the import carried over and what it left behind.",
       "title": "Import report"
     },
@@ -1795,7 +1807,6 @@
       }
     },
     "now": {
-      "active_reads": "Active reads",
       "article_cap": "of {{size}} cap",
       "article_memory": "Article memory",
       "busy_connections_one": "{{count, number}} busy connection",
@@ -1803,6 +1814,7 @@
       "empty": "Nothing is being read. Files opened through the mount or WebDAV show up here.",
       "fetch_errors": "Fetch errors",
       "fetch_errors_hint": "failed requests / min",
+      "open_files": "Open files",
       "opened": "opened {{ago}}",
       "position": "Position",
       "rate": "Rate",

@@ -1663,7 +1663,19 @@
       "copied": "Kopiert",
       "copy": "Kopieren",
       "summary": "Was der Import übernommen hat und was zurückgeblieben ist.",
-      "title": "Importbericht"
+      "title": "Importbericht",
+      "count": {
+        "directories": "Ordner",
+        "files": "Dateien",
+        "history": "Verlaufseinträge",
+        "nzbs": "NZBs",
+        "queued": "Jobs in der Warteschlange"
+      },
+      "full_report": "Vollständiger Bericht",
+      "not_carried_over": "Nicht übernommen",
+      "notes": "Hinweise",
+      "nothing_left_behind": "Alle Dateien und Jobs in der Warteschlange wurden übernommen.",
+      "queued_jobs": "Jobs in der Warteschlange"
     },
     "indexers": {
       "column": {
@@ -1727,7 +1739,8 @@
       "warm_one": "{{count, number}} bereit",
       "warm_other": "{{count, number}} bereit",
       "warm_about": "Info zu bereiten Verbindungen",
-      "warm_tip": "Offene Verbindungen, die auf Arbeit warten; eine Wiedergabe nutzt sie ohne neuen Handshake."
+      "warm_tip": "Offene Verbindungen, die auf Arbeit warten; eine Wiedergabe nutzt sie ohne neuen Handshake.",
+      "open_files": "Offene Dateien"
     },
     "reads": {
       "closed": "Geschlossen",

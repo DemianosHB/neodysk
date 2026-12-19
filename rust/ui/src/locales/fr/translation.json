@@ -1751,7 +1751,19 @@
       "copied": "Copié",
       "copy": "Copier",
       "summary": "Ce que l'import a repris et ce qu'il a laissé de côté.",
-      "title": "Rapport d'import"
+      "title": "Rapport d'import",
+      "count": {
+        "directories": "Dossiers",
+        "files": "Fichiers",
+        "history": "Entrées d’historique",
+        "nzbs": "NZB",
+        "queued": "Tâches en file d’attente"
+      },
+      "full_report": "Rapport complet",
+      "not_carried_over": "Non repris",
+      "notes": "Remarques",
+      "nothing_left_behind": "Tous les fichiers et toutes les tâches en file d’attente ont été repris.",
+      "queued_jobs": "Tâches en file d’attente"
     },
     "indexers": {
       "column": {
@@ -1815,7 +1827,8 @@
       "warm_one": "{{count, number}} chaude",
       "warm_other": "{{count, number}} chaudes",
       "warm_about": "À propos des connexions chaudes",
-      "warm_tip": "Connexions ouvertes en attente de travail ; une lecture les réutilise sans nouvelle négociation."
+      "warm_tip": "Connexions ouvertes en attente de travail ; une lecture les réutilise sans nouvelle négociation.",
+      "open_files": "Fichiers ouverts"
     },
     "reads": {
       "closed": "Fermée",
