@@ -175,6 +175,29 @@ pub struct ShutdownReport {
     pub quit: QuitReport,
 }
 
+/// Sockets of retired pools of one provider that are still open, shared by every
+/// generation of that provider. The current pool counts them against its connection
+/// limit, so saving settings never has the provider see more sockets than it allows.
+#[derive(Default)]
+pub(crate) struct Retired {
+    open: AtomicUsize,
+    /// The current pool's `changed`, woken when a retired socket has closed.
+    wake: Mutex<Option<Arc<Notify>>>,
+}
+
+impl Retired {
+    pub(crate) fn open(&self) -> usize {
+        self.open.load(Ordering::Acquire)
+    }
+
+    fn closed(&self) {
+        self.open.fetch_sub(1, Ordering::AcqRel);
+        if let Some(wake) = &*self.wake.lock().unwrap_or_else(PoisonError::into_inner) {
+            wake.notify_waiters();
+        }
+    }
+}
+
 /// Connections to one provider. Each connection is owned by its own task, which
 /// pipelines requests and reads every reply to completion, so a caller that stops
 /// waiting never desynchronises the connection.
@@ -192,6 +215,8 @@ pub struct Pool {
     shutdown: CancellationToken,
     /// Counts every failed connect, background ones included.
     stats: Arc<Stats>,
+    /// Open sockets of the pools this one replaced; see [`Pool::retire`].
+    retired: Arc<Retired>,
     stream_wait: Duration,
     /// `weight-large` experiment: articles of [`LARGE_ARTICLE`] or more weigh a full depth.
     weight_large: bool,
@@ -207,6 +232,8 @@ struct State {
     slots: usize,
     connecting: usize,
     closing: bool,
+    /// The pool was replaced: its sockets count in [`Retired`] until each one closes.
+    retiring: bool,
     /// `(limit, since)` after the provider turned a connect away while others were up.
     throttle: Option<(usize, Instant)>,
     /// Set when a connect could not reach the provider while others were up.
@@ -696,6 +723,7 @@ impl Pool {
             changed: Arc::default(),
             shutdown: CancellationToken::new(),
             stats: Arc::default(),
+            retired: Arc::default(),
             stream_wait: STREAM_WAIT,
             weight_large: false,
         })
@@ -703,6 +731,40 @@ impl Pool {
 
     pub(crate) fn set_stats(&mut self, stats: Arc<Stats>) {
         self.stats = stats;
+    }
+
+    /// Makes this pool the one that [`Retired`] wakes, and counts the sockets of the pools
+    /// it replaces against its limit.
+    pub(crate) fn share_retired(&mut self, retired: Arc<Retired>) {
+        *retired.wake.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::clone(&self.changed));
+        self.retired = retired;
+    }
+
+    /// Sockets of replaced pools of this provider that have not closed yet.
+    pub(crate) fn retired_open(&self) -> usize {
+        self.retired.open()
+    }
+
+    /// Whether [`Pool::retire`] ended this pool.
+    pub(crate) fn is_retired(&self) -> bool {
+        self.lock().retiring
+    }
+
+    /// Ends a pool its provider's settings replaced. It takes no new connection or
+    /// request: idle sockets say QUIT now, busy ones after their requests are answered.
+    /// Each open socket stays counted in [`Retired`] until it has closed, so the pool that
+    /// follows never goes over the provider's connection limit while they finish.
+    pub(crate) fn retire(&self) {
+        let mut state = self.lock();
+        if !state.retiring {
+            state.retiring = true;
+            self.retired.open.fetch_add(state.slots, Ordering::AcqRel);
+        }
+        state.closing = true;
+        state.workers.clear();
+        drop(state);
+        self.changed.notify_waiters();
     }
 
     #[cfg(test)]
@@ -774,7 +836,9 @@ impl Pool {
                     .is_some_and(|at| at.elapsed() < CONNECT_BACKOFF);
             let mut probe = None;
             if !(backoff || state.held(open).is_some()) {
-                let want = want.min(self.limit(&state)).saturating_sub(open);
+                let want = want
+                    .min(self.limit(&state))
+                    .saturating_sub(open + self.retired.open());
                 // The global cap bounds the total across every provider's pool.
                 let want = want.min(self.connections.free());
                 while globals.len() < want {
@@ -957,8 +1021,9 @@ impl Pool {
                     return Ok(());
                 }
                 let probing = state.pause.as_ref().is_some_and(|p| p.probing.is_some());
-                let busy =
-                    probing || state.retrying > 0 || state.slots >= self.config.max_connections;
+                let busy = probing
+                    || state.retrying > 0
+                    || state.slots + self.retired.open() >= self.config.max_connections;
                 if joined && !busy {
                     // The probe this joined ended without opening a connection.
                     return Err(state
@@ -1073,7 +1138,7 @@ impl Pool {
             && state
                 .failed_at
                 .is_some_and(|at| at.elapsed() < CONNECT_BACKOFF);
-        let spare = open < self.limit(&state)
+        let spare = open + self.retired.open() < self.limit(&state)
             && !backed_off
             && state.held(open).is_none()
             && state.may_dial(Instant::now());
@@ -1275,6 +1340,8 @@ impl Pool {
                 }
                 state.workers.retain(|w| !w.tx.is_closed());
                 let open = state.slots;
+                // Sockets of the pool this one replaced count until they have closed.
+                let taken = open + self.retired.open();
                 let limit = self.limit(&state);
                 let held = state.held(open);
                 let dial = state.may_dial(Instant::now());
@@ -1284,7 +1351,7 @@ impl Pool {
                         .iter()
                         .filter(|worker| worker.load.load(Ordering::Relaxed) == 0)
                         .count();
-                    idle + limit.saturating_sub(open) <= 1
+                    idle + limit.saturating_sub(taken) <= 1
                 };
                 // The global cap's own headroom: with a cap of four or more, background
                 // work leaves one slot across all providers for playback, as it does
@@ -1295,7 +1362,7 @@ impl Pool {
                         .cap()
                         .is_some_and(|cap| cap >= STREAM_HEADROOM_MIN_CONNECTIONS)
                     && self.connections.free() <= 1;
-                let spare = open < limit
+                let spare = taken < limit
                     && !hold_headroom
                     && !global_hold
                     && self.connections.free() > 0
@@ -1658,6 +1725,7 @@ impl Pool {
             _global: global,
             probe,
             released: false,
+            retired: Arc::clone(&self.retired),
         }
     }
 
@@ -1708,6 +1776,8 @@ struct Slot {
     probe: Option<u64>,
     /// Its bookkeeping is already undone ([`Slot::release`]), so dropping it does nothing.
     released: bool,
+    /// Counts this socket while its pool is retired.
+    retired: Arc<Retired>,
 }
 
 impl Slot {
@@ -1770,6 +1840,9 @@ impl Slot {
     fn release_in(&mut self, state: &mut State) {
         self.released = true;
         state.slots -= 1;
+        if state.retiring {
+            self.retired.closed();
+        }
         if self.connecting {
             state.connecting -= 1;
         } else if state.closing && !self.quit_recorded {

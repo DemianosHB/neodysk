@@ -10,6 +10,8 @@ neodysk serves three HTTP surfaces on port `3000`, plus the adapter routes. The 
 - **SABnzbd API key** — what Arr apps use; also accepted as `?apikey=` or `X-Api-Key` on the adapter routes.
 - **Profile tokens** — the secret inside the addon and adapter URLs (`/adapters/…`). Treat them like passwords ([Accounts and access](Accounts-and-Access)).
 
+An unknown path under `/api/v1` never reaches `WebDAV`: without credentials it answers a JSON `401` (`{"error":"not signed in"}`), with admin credentials a JSON `404` (`{"error":"not found"}`), for every HTTP method. Neither answer carries a `WWW-Authenticate` challenge.
+
 ## Download client (SABnzbd-compatible)
 
 | Route | Purpose |

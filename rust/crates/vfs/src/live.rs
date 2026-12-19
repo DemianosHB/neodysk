@@ -121,6 +121,9 @@ pub(crate) struct Opened {
     pub swaps: Option<AdhocSwaps>,
     /// Bulk work that must never take a permit or lane a player waits for (#473).
     pub bulk: bool,
+    /// Serve only articles that decoded and matched their posted CRC, never a partial
+    /// body: bytes a FUSE reader takes can stay in the kernel page cache.
+    pub whole_articles: bool,
     /// Also told every zero-filled segment of this read, next to the repair report: a
     /// direct stream checks that its first bytes are the release's own (#526).
     pub observer: Option<Report>,
@@ -195,6 +198,11 @@ impl Opened {
                 .with_item(self.item.id)
         } else {
             reader.into_strict()
+        };
+        let reader = if self.whole_articles {
+            reader.with_whole_articles()
+        } else {
+            reader
         };
         Ok(match &self.watch {
             Some(watch) => reader.with_watch(Arc::clone(watch)),

@@ -1647,7 +1647,7 @@ impl Live {
                 current.clone_from(&settings.providers);
                 drop(current);
                 let client = Arc::clone(&self.client);
-                tokio::spawn(async move { client.warm().await });
+                tokio::spawn(async move { client.warm_after_retire().await });
             }
         }
         {

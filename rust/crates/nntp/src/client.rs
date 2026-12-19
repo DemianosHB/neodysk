@@ -16,7 +16,7 @@ use crate::breaker::{Attempt, Breaker, Outcome};
 use crate::connection::validate_message_id;
 use crate::downloads::Downloads;
 use crate::missing::Missing;
-use crate::pool::{Command, Failure, Load, Pool, Tag, join_all};
+use crate::pool::{Command, Failure, Load, Pool, Retired, Tag, join_all};
 use crate::stall::StallGuard;
 use crate::stats::{self, ProviderStats, Rescue, Stats, Workload, WorkloadStats};
 use crate::{ArticleFuture, Error, Progress};
@@ -111,6 +111,8 @@ struct Known {
     key: String,
     name: String,
     stats: Arc<Stats>,
+    /// Open sockets of this provider's replaced pools, shared by every generation.
+    retired: Arc<Retired>,
 }
 
 struct Entry {
@@ -175,6 +177,8 @@ struct Flags {
     skip: Skipped,
     /// A provider answered that it lacks the article, or it was remembered so.
     saw_miss: bool,
+    /// A pool that [`Client::replace`] retired turned the request away.
+    retired: bool,
 }
 
 impl Flags {
@@ -215,6 +219,20 @@ enum Walked {
     Next,
 }
 
+/// How one walk over a snapshot of the providers ended.
+enum Round {
+    /// The request's answer.
+    Done(Result<Option<Body>, Error>),
+    /// A pool that was replaced turned the request away: walk the current providers.
+    Replaced,
+}
+
+/// How long [`Client::warm_after_retire`] waits for replaced sockets to close.
+const RETIRE_WAIT: Duration = Duration::from_secs(30);
+
+/// Settings saves one request follows to the current providers before it gives up.
+const MAX_MOVES: usize = 16;
+
 /// What one parallel STAT probe answered.
 enum Probed {
     /// The provider has the article.
@@ -230,6 +248,8 @@ enum Probed {
     Skipped,
     /// The provider's quota ran out before the probe reached it; nothing recorded.
     Quota,
+    /// The provider's pool was replaced by a settings save; nothing recorded.
+    Retired,
 }
 
 /// One fetch's reply as the walk reads it.
@@ -312,7 +332,9 @@ impl Client {
         client
     }
 
-    /// Switches every new request to `providers`, with fresh circuit breakers.
+    /// Switches every new request to `providers`, with fresh circuit breakers. The pools it
+    /// replaces are retired: their sockets close once their requests are answered, and the
+    /// new pools leave room for them under each provider's connection limit.
     pub fn replace(&self, providers: impl IntoIterator<Item = Provider>) {
         let next = {
             let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
@@ -327,11 +349,15 @@ impl Client {
                                 key: provider.key.clone(),
                                 name: String::new(),
                                 stats: Arc::default(),
+                                retired: Arc::default(),
                             });
                             known.len() - 1
                         });
                     known[index].name.clone_from(&provider.name);
                     provider.pool.set_stats(Arc::clone(&known[index].stats));
+                    provider
+                        .pool
+                        .share_retired(Arc::clone(&known[index].retired));
                     Entry {
                         stats: Arc::clone(&known[index].stats),
                         id: u16::try_from(index).unwrap_or(u16::MAX),
@@ -349,6 +375,12 @@ impl Client {
                 .unwrap_or_else(PoisonError::into_inner),
             Arc::clone(&next),
         );
+        // The sockets of the replaced pools close as their requests finish, and count
+        // against each provider's limit until they have. A request still on the old
+        // snapshot moves to the new one instead of failing (see `request`).
+        for entry in previous.iter() {
+            entry.provider.pool.retire();
+        }
         let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
         for old in previous.iter().map(|e| e.provider.pool.downloads()) {
             let kept = next
@@ -743,6 +775,26 @@ impl Client {
         .await;
     }
 
+    /// [`warm`](Self::warm) after a [`replace`](Self::replace): tops the new pools up with
+    /// the room the limits leave now, waits (up to [`RETIRE_WAIT`]) until the sockets of
+    /// the replaced pools have closed, then tops them up again.
+    pub async fn warm_after_retire(&self) {
+        self.warm().await;
+        let deadline = Instant::now() + RETIRE_WAIT;
+        while Instant::now() < deadline {
+            let providers = self.snapshot();
+            if providers
+                .iter()
+                .all(|e| e.provider.pool.retired_open() == 0)
+            {
+                self.warm().await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.warm().await;
+    }
+
     /// Tries a login to the provider with settings id `key` now, ending its pause when
     /// it works, and closes its circuit once a connection is open. Shares a login
     /// already being tried. Refused while a [`Lease`] is held, as the login could take
@@ -1031,30 +1083,23 @@ impl Client {
             .iter()
             .filter(|entry| close.is_none_or(|key| entry.provider.key == key))
             .collect();
-        while selected
-            .iter()
-            .any(|entry| entry.provider.pool.occupied() > 0)
-            && Instant::now() < deadline
-        {
+        // Sockets of pools a settings save replaced still count against the provider.
+        let holding = |entry: &&Entry| {
+            entry.provider.pool.occupied() + entry.provider.pool.retired_open() > 0
+        };
+        while selected.iter().any(holding) && Instant::now() < deadline {
             if lease.token.is_cancelled() {
                 return None;
             }
             for entry in &selected {
                 entry.provider.pool.close_idle();
             }
-            if selected
-                .iter()
-                .all(|entry| entry.provider.pool.occupied() == 0)
-            {
+            if !selected.iter().any(holding) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        if selected
-            .iter()
-            .any(|entry| entry.provider.pool.occupied() > 0)
-            || lease.token.is_cancelled()
-        {
+        if selected.iter().any(holding) || lease.token.is_cancelled() {
             return None;
         }
         Some(lease)
@@ -1077,7 +1122,6 @@ impl Client {
         Load::acquire(&self.admitted)
     }
 
-    #[allow(clippy::significant_drop_tightening)] // False positive: `order` holds only references.
     async fn request(
         &self,
         command: Command,
@@ -1090,9 +1134,32 @@ impl Client {
         validate_message_id(message_id)?;
         let workload = base.workload;
         let _admitted = self.admit(workload).await;
-        let providers = self.snapshot();
+        let mut moved = 0;
+        loop {
+            let providers = self.snapshot();
+            match self
+                .walk_providers(&providers, command, message_id, &base)
+                .await
+            {
+                Round::Done(result) => return result,
+                Round::Replaced if moved < MAX_MOVES => moved += 1,
+                Round::Replaced => return Err(Error::Unavailable),
+            }
+        }
+    }
+
+    /// One walk over `providers`, a snapshot taken for this request.
+    #[allow(clippy::significant_drop_tightening)] // False positive: `order` holds only references.
+    async fn walk_providers(
+        &self,
+        providers: &Arc<[Entry]>,
+        command: Command,
+        message_id: &Arc<str>,
+        base: &Tag,
+    ) -> Round {
+        let workload = base.workload;
         if providers.is_empty() {
-            return Err(Error::Unavailable);
+            return Round::Done(Err(Error::Unavailable));
         }
         let avoided = base
             .avoid
@@ -1127,10 +1194,10 @@ impl Client {
                 let entry = &order[next];
                 next += 1;
                 if let Walked::Answered(body) = self
-                    .attempt(entry, command, message_id, &base, force, &mut walk)
+                    .attempt(entry, command, message_id, base, force, &mut walk)
                     .await
                 {
-                    return Ok(body);
+                    return Round::Done(Ok(body));
                 }
                 if placement_quorum(&walk) {
                     break;
@@ -1143,7 +1210,7 @@ impl Client {
                     let mut began = Vec::new();
                     for entry in &order[next..] {
                         if let Some((attempt, tag)) =
-                            self.begin_attempt(entry, command, message_id, &base, force, &mut walk)
+                            self.begin_attempt(entry, command, message_id, base, force, &mut walk)
                         {
                             began.push((*entry, attempt, tag));
                         }
@@ -1158,9 +1225,9 @@ impl Client {
                             .await;
                         for (entry, attempt, result) in replies {
                             if let Walked::Answered(body) = self
-                                .fold_attempt(entry, message_id, &base, &mut walk, &attempt, result)
+                                .fold_attempt(entry, message_id, base, &mut walk, &attempt, result)
                             {
-                                return Ok(body);
+                                return Round::Done(Ok(body));
                             }
                         }
                         // Every reply is folded, so misses are remembered and failures
@@ -1206,14 +1273,14 @@ impl Client {
                         let candidates: Vec<&Entry> =
                             candidate_at.iter().map(|&at| order[at]).collect();
                         let have = self
-                            .probe_all(&candidates, message_id, &base, force, &mut walk)
+                            .probe_all(&candidates, message_id, base, force, &mut walk)
                             .await;
                         for entry in have {
                             if let Walked::Answered(body) = self
-                                .attempt(entry, command, message_id, &base, force, &mut walk)
+                                .attempt(entry, command, message_id, base, force, &mut walk)
                                 .await
                             {
-                                return Ok(body);
+                                return Round::Done(Ok(body));
                             }
                             if placement_quorum(&walk) {
                                 break;
@@ -1228,6 +1295,10 @@ impl Client {
             }
             walk.flags.skip = Skipped::Nothing;
         }
+        // The pools of an earlier snapshot turned this request away: ask the current one.
+        if walk.flags.retired && !Arc::ptr_eq(&self.snapshot(), providers) {
+            return Round::Replaced;
+        }
         // A misplaced copy outranks another provider's corrupt one: it is the evidence
         // that the layout and the provider disagree.
         let last_error = match (walk.last_error.take(), walk.placed.take()) {
@@ -1241,7 +1312,7 @@ impl Client {
             }
             (last, _) => last,
         };
-        Err(match last_error {
+        Round::Done(Err(match last_error {
             // A quorum's misplaced copy is conclusive, not downgraded: no intact copy can
             // be where the layout looks when a quorum posted it elsewhere.
             Some((error, stats)) if matches!(&error, Error::Placement(p) if p.quorum()) => {
@@ -1272,7 +1343,7 @@ impl Client {
                 Error::QuotaExhausted
             }
             None => Error::NotFound,
-        })
+        }))
     }
 
     /// One attempt on `entry`: fetches `command` and folds the reply into `walk`.
@@ -1366,6 +1437,14 @@ impl Client {
         attempt: &Attempt,
         result: Result<Option<Body>, Failure>,
     ) -> Walked {
+        // A pool the settings replaced says nothing about the provider, which the current
+        // pool still serves: the attempt drops unrecorded and the request moves on.
+        if matches!(result, Err(Failure::Request(Error::Closed)))
+            && entry.provider.pool.is_retired()
+        {
+            walk.flags.retired = true;
+            return Walked::Next;
+        }
         // No slot in time, a failed proxy or a provider whose new connects wait says
         // nothing about the provider: the attempt drops unrecorded.
         if matches!(
@@ -1506,6 +1585,12 @@ impl Client {
             .pool
             .fetch(Command::Stat, message_id, &tag)
             .await;
+        // A pool the settings replaced: the walk asks the current providers instead.
+        if matches!(result, Err(Failure::Request(Error::Closed)))
+            && entry.provider.pool.is_retired()
+        {
+            return Probed::Retired;
+        }
         // No slot in time, a failed proxy or a provider whose new connects wait says
         // nothing about the provider: the probe drops unrecorded.
         if matches!(
@@ -1556,6 +1641,7 @@ impl Client {
                 }
                 Probed::Skipped => walk.flags.skip = Skipped::Transient,
                 Probed::Quota => walk.flags.skip = Skipped::Quota,
+                Probed::Retired => walk.flags.retired = true,
                 Probed::KnownMissing => {
                     walk.missed.extend(entry.provider.backbone.as_deref());
                     walk.first_miss

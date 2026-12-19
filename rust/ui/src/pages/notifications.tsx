@@ -59,7 +59,7 @@ const eventLabels: Record<NotificationEventKind, MessageKey> = {
   "watchtower.grab.failed": "notifications.event.watchtower_grab_failed",
   "queue.import.failed": "notifications.event.import_failed",
   "queue.forwarded": "notifications.event.queue_forwarded",
-  "queue.import.completed": "notifications.event.import_completed",
+  "queue.import.completed": "notifications.event.import_completed_grouped",
   "media.scan.failed": "notifications.event.media_scan_failed",
   "provider.unreachable": "notifications.event.provider_unreachable",
   "provider.recovered": "notifications.event.provider_recovered",
