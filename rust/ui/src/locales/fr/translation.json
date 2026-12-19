@@ -1120,33 +1120,15 @@
       "waiting": "En attente d'un rescan"
     },
     "imported_paths": {
-      "plain_one": "Les liens symboliques {{source}} sont encore acceptés. Utilisés {{count, number}} fois. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après un scan complet de la bibliothèque ou la dernière utilisation, selon ce qui arrive en dernier.",
-      "plain_other": "Les liens symboliques {{source}} sont encore acceptés. Utilisés {{count, number}} fois. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après un scan complet de la bibliothèque ou la dernière utilisation, selon ce qui arrive en dernier.",
-      "stop_altmount": "Lisez d'abord un élément migré pour vérifier la lecture. Les liens symboliques altmount non réécrits cessent de jouer immédiatement, et `import-rollback` n'est plus possible une fois les deux options altmount arrêtées.",
       "stop_confirm": "Arrêter d'accepter",
       "stop_decypharr": "Vérifiez d'abord la lecture. Les liens symboliques Decypharr restants cesseront de fonctionner, et vous perdrez la possibilité d'annuler les liens réécrits.",
       "stop_label": "Arrêter d'accepter maintenant",
-      "stop_title": "Arrêter d'accepter les liens symboliques {{source}} ?",
-      "stops_on_one": "Les liens symboliques {{source}} sont encore acceptés. Utilisés {{count, number}} fois. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
-      "stops_on_other": "Les liens symboliques {{source}} sont encore acceptés. Utilisés {{count, number}} fois. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
-      "used_one": "Les liens symboliques {{source}} sont encore acceptés. Utilisés {{count, number}} fois, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après un scan complet de la bibliothèque ou la dernière utilisation, selon ce qui arrive en dernier.",
-      "used_other": "Les liens symboliques {{source}} sont encore acceptés. Utilisés {{count, number}} fois, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après un scan complet de la bibliothèque ou la dernière utilisation, selon ce qui arrive en dernier.",
-      "used_stops_on_one": "Les liens symboliques {{source}} sont encore acceptés. Utilisés {{count, number}} fois, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
-      "used_stops_on_other": "Les liens symboliques {{source}} sont encore acceptés. Utilisés {{count, number}} fois, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés."
+      "stop_title": "Arrêter d'accepter les liens symboliques {{source}} ?"
     },
     "imported_strm": {
-      "plain_one": "Les liens STRM {{source}} jouent encore. {{count, number}} utilisation. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après qu'un balayage complet n'en trouve plus.",
-      "plain_other": "Les liens STRM {{source}} jouent encore. {{count, number}} utilisations. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après qu'un balayage complet n'en trouve plus.",
       "stop_confirm": "Arrêter d'accepter",
       "stop_label": "Arrêter d'accepter maintenant",
-      "stop_message": "Lisez d'abord un élément migré pour vérifier la lecture. Les fichiers STRM {{source}} non réécrits cessent de jouer immédiatement, et l'annulation STRM prend fin.",
-      "stop_title": "Arrêter d'accepter les liens STRM {{source}} ?",
-      "stops_on_one": "Les liens STRM {{source}} jouent encore. {{count, number}} utilisation. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
-      "stops_on_other": "Les liens STRM {{source}} jouent encore. {{count, number}} utilisations. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
-      "used_one": "Les liens STRM {{source}} jouent encore. {{count, number}} utilisation, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après qu'un balayage complet n'en trouve plus.",
-      "used_other": "Les liens STRM {{source}} jouent encore. {{count, number}} utilisations, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après qu'un balayage complet n'en trouve plus.",
-      "used_stops_on_one": "Les liens STRM {{source}} jouent encore. {{count, number}} utilisation, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
-      "used_stops_on_other": "Les liens STRM {{source}} jouent encore. {{count, number}} utilisations, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés."
+      "stop_title": "Arrêter d'accepter les liens STRM {{source}} ?"
     },
     "key": {
       "revoke_confirm": "Révoquer",
@@ -1254,6 +1236,38 @@
       "revoked": "Anciennes clés révoquées",
       "started": "Conversion démarrée",
       "stopping": "Arrêt après le fichier en cours"
+    },
+    "imported": {
+      "heading": "Liens importés encore acceptés",
+      "description": "Les liens au format de l’outil depuis lequel vous avez importé fonctionnent encore pendant que neodysk réécrit votre bibliothèque. Chaque type cesse séparément.",
+      "paths": {
+        "plain_one": "Utilisés {{count, number}} fois. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après un scan complet de la bibliothèque ou la dernière utilisation, selon ce qui arrive en dernier.",
+        "plain_other": "Utilisés {{count, number}} fois. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après un scan complet de la bibliothèque ou la dernière utilisation, selon ce qui arrive en dernier.",
+        "stops_on_one": "Utilisés {{count, number}} fois. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
+        "stops_on_other": "Utilisés {{count, number}} fois. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
+        "used_one": "Utilisés {{count, number}} fois, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après un scan complet de la bibliothèque ou la dernière utilisation, selon ce qui arrive en dernier.",
+        "used_other": "Utilisés {{count, number}} fois, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après un scan complet de la bibliothèque ou la dernière utilisation, selon ce qui arrive en dernier.",
+        "used_stops_on_one": "Utilisés {{count, number}} fois, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
+        "used_stops_on_other": "Utilisés {{count, number}} fois, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés."
+      },
+      "strm": {
+        "plain_one": "{{count, number}} utilisation. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après qu'un balayage complet n'en trouve plus.",
+        "plain_other": "{{count, number}} utilisations. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après qu'un balayage complet n'en trouve plus.",
+        "stops_on_one": "{{count, number}} utilisation. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
+        "stops_on_other": "{{count, number}} utilisations. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
+        "used_one": "{{count, number}} utilisation, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après qu'un balayage complet n'en trouve plus.",
+        "used_other": "{{count, number}} utilisations, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent 7 jours après qu'un balayage complet n'en trouve plus.",
+        "used_stops_on_one": "{{count, number}} utilisation, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés.",
+        "used_stops_on_other": "{{count, number}} utilisations, dernièrement {{last}}. {{rewritten, number}} réécrits dans la bibliothèque. Ils cessent le {{day}} sauf si réutilisés."
+      },
+      "stop_altmount_paths": "Lisez d'abord un élément migré pour vérifier la lecture. Les liens symboliques altmount non réécrits cessent de jouer immédiatement, et `import-rollback` n'est plus possible une fois les deux options altmount arrêtées.",
+      "stop_strm": "Lisez d'abord un élément migré pour vérifier la lecture. Les fichiers STRM {{source}} non réécrits cessent de jouer immédiatement, et l'annulation STRM prend fin.",
+      "title": {
+        "altmount_paths": "Liens symboliques altmount",
+        "altmount_strm": "Liens STRM altmount",
+        "decypharr_paths": "Liens symboliques Decypharr",
+        "decypharr_strm": "Liens STRM Decypharr"
+      }
     }
   },
   "maintenance": {
