@@ -3914,8 +3914,6 @@
       "busy_avg_tip": "Débit moyen pendant la réception.",
       "circuit_trips_one": "{{count, number}} déclenchement de disjoncteur",
       "circuit_trips_other": "{{count, number}} déclenchements de disjoncteur",
-      "connect_failures_one": "{{count, number}} connexion",
-      "connect_failures_other": "{{count, number}} connexions",
       "description": {
         "all": "Requêtes vers chaque fournisseur, depuis le début",
         "day": "Requêtes vers chaque fournisseur, dernières 24 h",
@@ -3950,7 +3948,9 @@
       "trip_count_one": "{{count, number}} déclenchement",
       "trip_count_other": "{{count, number}} déclenchements",
       "trips_about": "À propos des déclenchements",
-      "trips_tip": "Ouvertures du disjoncteur et connexions qui n'ont pas pu être ouvertes."
+      "trips_tip": "Ouvertures du disjoncteur et connexions qui n'ont pas pu être ouvertes.",
+      "connect_failure_count_one": "{{count, number}} échec de connexion",
+      "connect_failure_count_other": "{{count, number}} échecs de connexion"
     },
     "quiet": {
       "all": "Aucune lecture ni requête fournisseur pour le moment.",
@@ -3993,10 +3993,10 @@
       "saves_one": "<n>{{count, number}}</n> <unit>secours</unit>",
       "saves_other": "<n>{{count, number}}</n> <unit>secours</unit>",
       "share": "{{share}} de toutes les requêtes ont eu besoin d'un second fournisseur",
-      "title": "Secours de secours",
       "up": "En hausse",
       "vs_previous": "vs précédent",
-      "why": "Pourquoi ils ont manqué"
+      "why": "Pourquoi ils ont manqué",
+      "fallback_title": "Récupérations par repli"
     },
     "share": "Part",
     "title": "Statistiques",
