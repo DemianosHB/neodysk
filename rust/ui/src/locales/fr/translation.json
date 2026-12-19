@@ -814,7 +814,8 @@
       "showing_one": "{{count, number}} fichier · affichage de {{first, number}} à {{last, number}}",
       "showing_other": "{{count, number}} fichiers · affichage de {{first, number}} à {{last, number}}",
       "title": "Nécessite une action",
-      "unowned_deleted": "Un fichier qu'aucun Arr n'a importé est supprimé quand il est encore cassé."
+      "unowned_deleted": "Un fichier qu'aucun Arr n'a importé est supprimé quand il est encore cassé.",
+      "replace_off_about": "Pourquoi les remplaçants sont désactivés"
     },
     "check": {
       "damaged": "Conteneur cassé",

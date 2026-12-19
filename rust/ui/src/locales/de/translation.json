@@ -774,7 +774,8 @@
       "showing_one": "{{count, number}} Datei · Anzeige {{first, number}}–{{last, number}}",
       "showing_other": "{{count, number}} Dateien · Anzeige {{first, number}}–{{last, number}}",
       "title": "Eingreifen nötig",
-      "unowned_deleted": "Eine Datei, die kein Arr importiert hat, wird gelöscht, wenn sie noch defekt ist."
+      "unowned_deleted": "Eine Datei, die kein Arr importiert hat, wird gelöscht, wenn sie noch defekt ist.",
+      "replace_off_about": "Warum keine Ersatzvorschläge angeboten werden"
     },
     "check": {
       "damaged": "Defekter Container",

@@ -806,6 +806,7 @@
       "repair_on": "Re-check starts the check and repair again. Try another replacement queues a request to the Arr for a different release.",
       "replace": "Try another replacement",
       "replace_off": "Automatic repair is off, so replacements are not offered.",
+      "replace_off_about": "Why replacements are off",
       "requested_check": "Re-check requested {{time}}",
       "requested_replacement": "Replacement requested {{time}}",
       "select_all_failed": "Could not select every file: <error>{{error}}</error>",
