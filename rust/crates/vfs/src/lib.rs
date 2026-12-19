@@ -1687,6 +1687,9 @@ impl Vfs {
                     version,
                     _lease,
                 } = self.opening(item).await?;
+                // Bytes a FUSE reader takes can stay in the kernel page cache after a read
+                // fails, so it only gets articles that decoded and matched their CRC.
+                let whole_articles = origin.delivery == Delivery::Fuse;
                 let Some(session) =
                     self.sessions
                         .start(item.id, item.path.clone(), item.size.unwrap_or(0), origin)
@@ -1718,6 +1721,7 @@ impl Vfs {
                     failover: Some(self.failover_inbox(item.id)),
                     swaps: None,
                     bulk: false,
+                    whole_articles,
                     observer: None,
                 }
                 .reader(&meta, source, version)?;
@@ -1785,6 +1789,7 @@ impl Vfs {
             version,
             _lease,
         } = self.opening(&sub.parent).await?;
+        let whole_articles = origin.delivery == Delivery::Fuse;
         let Some(session) =
             self.sessions
                 .start(current.id, sub.path(), current.size.unwrap_or(0), origin)
@@ -1817,6 +1822,7 @@ impl Vfs {
             failover: Some(self.failover_inbox(failover_id)),
             swaps: None,
             bulk: true,
+            whole_articles,
             observer: None,
         }
         .reader(&meta, source, version)?;
@@ -1853,6 +1859,7 @@ impl Vfs {
             failover: None,
             swaps: None,
             bulk: false,
+            whole_articles: false,
             observer: None,
         }
         .reader(&meta, source, version)?;
@@ -1928,6 +1935,7 @@ impl Vfs {
             failover: None,
             swaps: None,
             bulk: true,
+            whole_articles: false,
             observer,
         }
         .reader(meta, None, None)
@@ -1948,6 +1956,7 @@ impl Vfs {
         observer: Option<Report>,
     ) -> Result<Handle, Error> {
         let item = adhoc_item(ItemId::new(), meta, name);
+        let whole_articles = origin.delivery == Delivery::Fuse;
         let Some(session) =
             self.sessions
                 .start_adhoc(item.id, item.path.clone(), item.size.unwrap_or(0), origin)
@@ -1983,6 +1992,7 @@ impl Vfs {
             failover: Some(self.failover_inbox(item_id)),
             swaps: Some(Arc::clone(&self.swap_targets)),
             bulk: false,
+            whole_articles,
             observer,
         }
         .reader(meta, None, Some(version))?;
