@@ -111,7 +111,7 @@ Under **Settings → System → Maintenance → Backups → Off-site copy** (`ma
 - **`s3`**: any S3-compatible service (AWS S3, MinIO, Backblaze B2, …). Set `endpoint`, `bucket`, `access_key` and `secret_key`; `region` defaults to `us-east-1` and `prefix` is an optional folder in the bucket. Requests use path-style addresses and `SigV4` signatures.
 - **`webdav`**: a WebDAV folder (a NAS share or a hosted service). Set `url` (the folder has to exist), and `username` and `password` when it needs them.
 
-Uploads go through the normal outbound HTTP client, so they follow the proxy setting. **Test connection** uploads and removes a small probe file with the saved settings.
+Uploads go through the normal outbound HTTP client, so they follow the proxy setting. **Test connection** uploads and removes a small probe file with the saved settings. Automation can run the same check with `POST /api/v1/backups/remote/test`; it answers `{"ok":true}` on success, or `{"ok":false,"error":"…"}` with a reason that names neither the remote address nor a credential. The test writes and removes only the probe file; it does not create, upload or rotate a backup ([API reference](API-Reference#admin-json-api-apiv1)).
 
 - **Encrypt first.** A backup holds provider logins and API keys. Set a passphrase above, or the copy leaves this machine as a readable file; the recommendations page warns about that (`security.backup_remote.unencrypted`).
 - **A failed upload never fails the backup.** The local backup stays. The panel shows the reason, `GET /api/v1/backups` returns it as `remote: { kind, last_ok_at, last_error }` (kept since startup), and a [`backup.remote.failed` notification](Notifications) is sent. Error messages name neither the address nor a credential.
