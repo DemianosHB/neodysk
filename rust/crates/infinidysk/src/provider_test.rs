@@ -203,6 +203,8 @@ impl Tests {
         #[allow(clippy::disallowed_methods)]
         // The catalog manifest client is built once with https-only and a redirect limit (#630).
         let http = reqwest::Client::builder()
+            // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
+            .http1_only()
             .user_agent(crate::fetch::USER_AGENT)
             .timeout(Duration::from_secs(30))
             .https_only(true)

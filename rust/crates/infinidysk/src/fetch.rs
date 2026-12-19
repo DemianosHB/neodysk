@@ -205,6 +205,8 @@ pub(crate) fn webhook_client(policy: &Policy) -> Result<Client, reqwest::Error> 
     #[allow(clippy::disallowed_methods)]
     let builder = Client::builder();
     builder
+        // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
+        .http1_only()
         .user_agent(concat!("neodysk/", env!("CARGO_PKG_VERSION")))
         .redirect(redirect::Policy::none())
         .no_proxy()

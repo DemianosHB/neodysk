@@ -35,6 +35,8 @@ pub async fn probe(listen: SocketAddr) -> anyhow::Result<String> {
     #[allow(clippy::disallowed_methods)]
     // A one-shot probe of the local listener; it must never use a proxy (#630).
     let http = reqwest::Client::builder()
+        // The S3 client turns on reqwest's HTTP/2; this one stays on HTTP/1.1.
+        .http1_only()
         .no_proxy()
         .timeout(PROBE_TIMEOUT)
         .build()?;

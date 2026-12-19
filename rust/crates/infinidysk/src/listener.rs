@@ -538,6 +538,17 @@ impl<S: Service<Request>> Service<Request> for Peer<S> {
     }
 }
 
+/// Answers HTTP/2 requests with 505. The S3 client's dependencies compile HTTP/2 into
+/// the server as well, which would then accept cleartext HTTP/2 (h2c). Its multiplexed
+/// requests would share one connection's write timeout and playback cutoff.
+pub async fn refuse_http2(request: Request) -> Result<Request, axum::http::StatusCode> {
+    if request.version() >= axum::http::Version::HTTP_2 {
+        Err(axum::http::StatusCode::HTTP_VERSION_NOT_SUPPORTED)
+    } else {
+        Ok(request)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,6 +560,31 @@ mod tests {
 
     fn shared(seconds: u64) -> SharedTimeout {
         Arc::new(AtomicU64::new(seconds))
+    }
+
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods)] // The test talks to a loopback server directly (#630).
+    async fn cleartext_http2_gets_505_and_http1_is_served() {
+        let app = axum::Router::new().route("/", axum::routing::get(|| async { "ok" }));
+        let app = tower::Layer::layer(&axum::middleware::map_request(refuse_http2), app);
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", tcp.local_addr().unwrap());
+        let listener = Listener::new(tcp, shared(60));
+        tokio::spawn(async move { axum::serve(listener, WithPeer(app)).await });
+        let get = |client: reqwest::Client| {
+            let url = url.clone();
+            async move { client.get(url).send().await.unwrap().status() }
+        };
+        let h2 = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
+        assert_eq!(
+            get(h2).await,
+            axum::http::StatusCode::HTTP_VERSION_NOT_SUPPORTED
+        );
+        let h1 = reqwest::Client::builder().http1_only().build().unwrap();
+        assert_eq!(get(h1).await, axum::http::StatusCode::OK);
     }
 
     #[tokio::test(start_paused = true)]

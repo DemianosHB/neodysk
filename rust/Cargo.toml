@@ -21,6 +21,7 @@ argon2 = "0.6.0"
 axum = { version = "0.8.9", default-features = false }
 base64 = "0.23.1"
 bzip2 = "0.6.1"
+async-trait = "0.1.92"
 bytes = "1.12.1"
 crc = "3.4.0"
 crc32fast = "1.5.2"
@@ -39,6 +40,7 @@ jiff = { version = "1.0.1", default-features = false, features = ["serde", "std"
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std"] }
 md-5 = "0.11.0"
 nix = { version = "0.32.0", default-features = false, features = ["mount", "user"] }
+object_store = { version = "0.14.3", default-features = false, features = ["aws"] }
 openidconnect = { version = "4.1.0", default-features = false }
 percent-encoding = "2.3.2"
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
