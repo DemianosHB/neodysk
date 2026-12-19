@@ -3765,3 +3765,26 @@ fn file_meta_heap_bytes_includes_multipart_and_sliced_container_capacities() {
         16 * size_of::<Slice>() + 32 * size_of::<FilePart>() + part_inner
     );
 }
+
+#[test]
+fn storage_deferrals_are_found_at_any_depth_and_never_count_as_attempts() {
+    let outage = anyhow::Error::new(infinidysk_nntp::Error::RepairUnavailable)
+        .context("reading a stored repair")
+        .context("repairing");
+    assert_eq!(worker::blocked(&outage), Some(Blocked::Storage));
+    assert_eq!(
+        worker::blocked(&Blocked::Uploads.into()),
+        Some(Blocked::Uploads)
+    );
+    assert_eq!(
+        worker::blocked(&anyhow::Error::new(infinidysk_nntp::Error::NotFound)),
+        None
+    );
+
+    let finish = worker::Outcome::Blocked(Blocked::Storage, 60_000)
+        .finish(3, 1_000)
+        .unwrap();
+    assert!(finish.yielded, "the attempt is returned");
+    assert_eq!(finish.retry, Some(61_000));
+    assert_eq!(finish.state, 4);
+}
