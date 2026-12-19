@@ -1175,6 +1175,7 @@ async fn legacy_candidates_become_patches_only_after_complete_par2_verification(
             progress: None,
             metadata: None,
             parity: None,
+            run: None,
         },
         &CancellationToken::new(),
     )

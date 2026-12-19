@@ -1,11 +1,16 @@
 //! Read-only matching of complete posted files to PAR2 recovery sources.
 
+mod archive;
 mod execute;
 mod identity;
 mod layout;
 mod metadata;
 
-pub use execute::{Execution, check_release_size, execute};
+pub use archive::{
+    ArchiveOutcomes, ArchiveReport, ArchivedRecovery, Capture, Captured, Collection, Fetched,
+    RecoveryFetch, Seed, Seeded, collect_recovery, discover_seeded,
+};
+pub use execute::{Execution, Supplement, check_release_size, execute, execute_with};
 pub use infinidysk_par2::MAX_PADDING_BYTES;
 pub use metadata::{VerifiedSource, refresh_metadata, refresh_metadata_bounded};
 
@@ -15,9 +20,17 @@ pub use metadata::{VerifiedSource, refresh_metadata, refresh_metadata_bounded};
 pub struct ParityFiles {
     non_parity: HashSet<usize>,
     sets: std::collections::HashMap<usize, Id>,
+    stopped_early: bool,
 }
 
 impl ParityFiles {
+    /// A work limit stopped a volume probe. Its known sets can still repair a
+    /// file, but they cannot stand in for a full discovery on the next run.
+    #[must_use]
+    pub const fn stopped_early(&self) -> bool {
+        self.stopped_early
+    }
+
     /// Estimated heap bytes held by the discovery classification maps.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
@@ -114,25 +127,21 @@ pub async fn discover_with_parity(
     context: Context,
     cancel: &CancellationToken,
 ) -> Result<(infinidysk_par2::Reader, ParityFiles, Limits, u64), Error> {
-    let mut budget = Budget {
-        limits,
-        scratch: 0,
-        cancel: cancel.clone(),
-        network_bytes: 0,
-        source: context.source,
-        candidates: context.candidates,
-        probe: context.probe,
-        progress: context.progress,
-        legacy_ids: std::collections::BTreeSet::new(),
-        legacy_bytes: 0,
-    };
+    let mut budget = Budget::new(limits, cancel.clone(), context);
     budget.scratch(MAX_DECODED_LEN)?;
-    let (reader, parity) = read_parity(client, nzb, &mut budget).await?;
+    let reader = discovery_reader(&budget);
+    let (reader, parity) = read_parity(client, nzb, reader, 0, &mut budget).await?;
     budget.scratch(0)?;
     if reader.sets().is_empty() {
         return Err(Error::Unavailable("no verified PAR2 packets are available"));
     }
     Ok((reader, parity, budget.limits, budget.network_bytes))
+}
+
+/// Discovery keeps some recovery rows, since a provider may not serve them again, but
+/// redundant volumes must not crowd out the metadata of a set read later.
+fn discovery_reader(budget: &Budget) -> infinidysk_par2::Reader {
+    infinidysk_par2::Reader::with_recovery_limit(budget.available() / 4)
 }
 
 fn volume_stem(name: &str) -> Option<&str> {
@@ -141,9 +150,12 @@ fn volume_stem(name: &str) -> Option<&str> {
     (start.parse::<u32>().is_ok() && count.parse::<u32>().is_ok()).then_some(stem)
 }
 
+/// `charged` is what `budget` already holds for `reader`.
 async fn read_parity(
     client: &Client,
     nzb: &nzb::Nzb,
+    reader: infinidysk_par2::Reader,
+    charged: usize,
     budget: &mut Budget,
 ) -> Result<(infinidysk_par2::Reader, ParityFiles), Error> {
     let mut order = Vec::new();
@@ -155,7 +167,7 @@ async fn read_parity(
         names += name.len() + 64;
         order.push((index, file, name));
     }
-    let result = read_volumes(client, order, budget).await?;
+    let result = read_volumes(client, order, reader, charged, budget).await?;
     // The sorted names are gone; the reader stays charged for what it keeps.
     budget.refund(names);
     // Damaged PAR2 data can exhaust the scanner's rescan budget; the packets it skipped
@@ -219,14 +231,12 @@ fn end_volume(
 async fn read_volumes(
     client: &Client,
     mut order: Vec<(usize, &nzb::File, String)>,
+    mut reader: infinidysk_par2::Reader,
+    mut charged: usize,
     budget: &mut Budget,
 ) -> Result<(infinidysk_par2::Reader, ParityFiles), Error> {
-    // Discovery keeps some recovery rows, since a provider may not serve them again, but
-    // redundant volumes must not crowd out the metadata of a set read later.
-    let mut reader = infinidysk_par2::Reader::with_recovery_limit(budget.available() / 4);
     let mut found_files = ParityFiles::default();
-    // Bytes of `reader` and `found_files` already charged to the budget.
-    let mut charged = 0;
+    // `charged` is what the budget holds for `reader`; `parity_charged` for `found_files`.
     let mut parity_charged = 0;
     order.sort_by_key(|(_, file, name)| (volume_stem(name).is_some(), file.segments.len()));
     let mut indexes = HashSet::new();
@@ -261,7 +271,10 @@ async fn read_volumes(
             }
             let body = match budget.body(client, &segment.id).await {
                 Ok(body) => body,
-                Err(Error::Limit(_)) if probe => return Ok((reader, found_files)),
+                Err(Error::Limit(_)) if probe => {
+                    found_files.stopped_early = true;
+                    return Ok((reader, found_files));
+                }
                 Err(Error::Source(
                     infinidysk_nntp::Error::NotFound
                     | infinidysk_nntp::Error::Yenc(_)
@@ -517,6 +530,10 @@ pub struct Context {
     pub metadata: Option<Arc<infinidysk_core::FileMeta>>,
     /// Parity classification recorded during discovery to avoid re-probing non-PAR2 files.
     pub parity: Option<Arc<ParityFiles>>,
+    /// Provider download budget shared by a whole run, across calls, sets and sources.
+    /// Every provider transfer is charged, retries included; once it cannot cover
+    /// another, reads stop with [`Error::Limit`]. `None` leaves reads uncharged.
+    pub run: Option<Arc<infinidysk_nntp::RunBudget>>,
 }
 
 /// Completed provider read requests and definitive misses, including cached misses and repeated reads.
@@ -536,7 +553,7 @@ impl Progress {
 }
 
 /// Per-call work bounds. Caller-owned NZB/PAR2 buffers and NNTP transport buffers are separate.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub requests: usize,
     /// Accepted decoded payload; uncertain failures reserve a full article allowance.
@@ -556,6 +573,10 @@ pub struct Limits {
 pub enum Error {
     #[error("source resolution cancelled")]
     Cancelled,
+    /// Kept recovery data could not be read and the repair lacked other rows. No verdict
+    /// on the source was reached.
+    #[error("kept PAR2 data is unavailable: {0}")]
+    Archive(&'static str),
     #[error("source resolution exceeds its {0} limit")]
     Limit(&'static str),
     #[error(
@@ -785,12 +806,29 @@ struct Budget {
     candidates: Option<Arc<infinidysk_nntp::RepairLookup>>,
     probe: Option<infinidysk_core::trace::Probe>,
     progress: Option<Arc<Progress>>,
+    run: Option<Arc<infinidysk_nntp::RunBudget>>,
     legacy_ids: std::collections::BTreeSet<String>,
     /// Charged bytes of `legacy_ids`.
     legacy_bytes: usize,
 }
 
 impl Budget {
+    fn new(limits: Limits, cancel: CancellationToken, context: Context) -> Self {
+        Self {
+            limits,
+            scratch: 0,
+            cancel,
+            network_bytes: 0,
+            source: context.source,
+            candidates: context.candidates,
+            probe: context.probe,
+            progress: context.progress,
+            run: context.run,
+            legacy_ids: std::collections::BTreeSet::new(),
+            legacy_bytes: 0,
+        }
+    }
+
     fn available(&self) -> usize {
         self.limits.memory_bytes.saturating_sub(self.scratch)
     }
@@ -853,6 +891,7 @@ impl Budget {
                     candidates: self.candidates.clone(),
                     probe: self.probe.clone(),
                     progress: self.progress.clone(),
+                    run: self.run.clone(),
                     legacy_ids: std::collections::BTreeSet::new(),
                     legacy_bytes: 0,
                 };
@@ -950,11 +989,15 @@ impl Budget {
             () = self.cancel.cancelled() => return Err(Error::Cancelled),
             result = client.repaired(id, None) => result,
         };
+        // A repair that storage could not read is no evidence of loss: a provider failure
+        // after it reports the outage, never a missing article.
+        let mut outage = false;
         match local {
             Ok(Some(body)) => return Ok(body),
             Ok(None) => {}
             // A damaged local repair must not hide a provider's copy of this article.
             Err(error) => {
+                outage = matches!(error, infinidysk_nntp::Error::RepairUnavailable);
                 tracing::debug!(reason = %error, "a stored repair cannot be read; asking providers");
             }
         }
@@ -978,6 +1021,7 @@ impl Budget {
                 }
                 Ok(None) => {}
                 Err(error) => {
+                    outage |= matches!(error, infinidysk_nntp::Error::RepairUnavailable);
                     tracing::debug!(reason = %error, "a legacy repair cannot be read; asking providers");
                 }
             }
@@ -993,10 +1037,14 @@ impl Budget {
         let result = tokio::select! {
             biased;
             () = self.cancel.cancelled() => return Err(Error::Cancelled),
-            result = client.provider_body_with(id, Workload::Health, self.probe.as_ref(), None, None) => result,
+            result = client.provider_body_within(id, Workload::Health, self.probe.as_ref(), self.run.as_ref()) => result,
         };
+        // The run's limit: no verdict on the article, like the decoded-byte limit.
+        if matches!(result, Err(infinidysk_nntp::Error::BudgetSpent)) {
+            return Err(Error::Limit("provider download"));
+        }
         if let Some(progress) = &self.progress {
-            progress.finish(matches!(result, Err(infinidysk_nntp::Error::NotFound)));
+            progress.finish(!outage && matches!(result, Err(infinidysk_nntp::Error::NotFound)));
         }
         let bytes = match &result {
             Ok(body) => body.data.len().min(MAX_DECODED_LEN),
@@ -1017,7 +1065,13 @@ impl Budget {
         {
             return Err(Error::Source(infinidysk_nntp::Error::TooLarge));
         }
-        result.map_err(Error::Source)
+        result.map_err(|error| {
+            Error::Source(if outage {
+                infinidysk_nntp::Error::RepairUnavailable
+            } else {
+                error
+            })
+        })
     }
 }
 
@@ -1038,18 +1092,7 @@ fn snapshot(
     limits: Limits,
     cancel: CancellationToken,
 ) -> Result<(Vec<File>, usize, Budget), Error> {
-    let mut budget = Budget {
-        limits,
-        scratch: 0,
-        cancel,
-        network_bytes: 0,
-        source: None,
-        candidates: None,
-        probe: None,
-        progress: None,
-        legacy_ids: std::collections::BTreeSet::new(),
-        legacy_bytes: 0,
-    };
+    let mut budget = Budget::new(limits, cancel, Context::default());
     // Conservatively covers per-source working metadata while resolution runs.
     let mut sources_bytes = set
         .sources()
@@ -1723,6 +1766,7 @@ mod tests {
             candidates: Some(Arc::new(lookup)),
             probe: None,
             progress: None,
+            run: None,
             legacy_ids: std::collections::BTreeSet::new(),
             legacy_bytes: 0,
         };
