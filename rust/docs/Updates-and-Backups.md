@@ -6,7 +6,7 @@ Plain-language guide to keeping neodysk current and safe.
 
 Everything neodysk stores lives in the **config directory** (`/config` in the container, `./config` in the quick-start compose file): the database, settings, download history, backups, logs and the `repairs/` folder. **Back up the whole directory before every upgrade.** Moving to a new machine means copying this directory — nothing else.
 
-You can also let neodysk back itself up: scheduled backups are configured under Settings → System → Maintenance and cover the database (SQLite file copy or `pg_dump` for PostgreSQL, each paired with the `repairs/` folder). Restores run from the UI and verify the backup before touching the current data. See [Configuration](Configuration) → Database.
+You can also let neodysk back itself up: scheduled backups are configured under Settings → System → Maintenance and cover the database (SQLite file copy or `pg_dump` for PostgreSQL, each paired with the `repairs/` folder). Restores run from the UI and verify the backup before touching the current data. A SQLite backup is self-contained: it carries the bytes of every saved repair, and repairs kept only in a [repair bucket](Configuration) are fetched from it while the backup is made, so a backup fails rather than silently leaving one out. The backup list shows how many repair files and bytes a restore writes. A backup with more than the normal 4 GB of repair storage asks for an extra confirmation (`expand_repairs=true` on the API) and needs room for the expanded files in the repair folder; neodysk checks both before it restarts. See [Configuration](Configuration) → Database.
 
 ## Encrypted backups
 
@@ -129,7 +129,7 @@ pg_dump --format=custom --file=neodysk.dump "postgres://<user>@<host>:5432/<data
 cp -a ./config/repairs ./neodysk.repairs
 ```
 
-To restore, stop neodysk, load the dump into an empty database with `pg_restore --clean --if-exists --dbname="postgres://…" neodysk.dump`, put the matching `repairs/` folder back into `/config`, and start neodysk again. A dump restored without its `repairs/` folder is safe: the files whose repair bytes are missing go back to health checks.
+To restore, stop neodysk, load the dump into an empty database with `pg_restore --clean --if-exists --dbname="postgres://…" neodysk.dump`, put the matching `repairs/` folder back into `/config`, and start neodysk again. A dump restored without its `repairs/` folder is safe: the files whose repair bytes are missing go back to health checks. When repairs use a [repair bucket](Configuration), also keep the bucket objects the dump references and access to that bucket.
 
 ## Restoring
 

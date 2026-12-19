@@ -251,6 +251,12 @@
       "title": "Delete this backup?"
     },
     "dismiss": "Dismiss",
+    "expand": {
+      "confirm": "Expand and continue",
+      "message_one": "This backup holds {{count, number}} repair files ({{size}}), {{over}} more than the normal {{quota}} of repair storage. The restore writes all of them, so repair storage grows past its normal size. neodysk checks that the disk has room before it restarts.",
+      "message_other": "This backup holds {{count, number}} repair files ({{size}}), {{over}} more than the normal {{quota}} of repair storage. The restore writes all of them, so repair storage grows past its normal size. neodysk checks that the disk has room before it restarts.",
+      "title": "Expand repair storage for this restore?"
+    },
     "kind": {
       "added": "Added",
       "manual": "Manual",
@@ -282,6 +288,10 @@
       "items": "Items",
       "kind": "Kind",
       "pinned": "Pinned",
+      "repairs_one": "{{count, number}} repair files · {{size}}",
+      "repairs_other": "{{count, number}} repair files · {{size}}",
+      "repairs_over_one": "{{count, number}} repair files · {{size}}, more than the normal {{quota}}",
+      "repairs_over_other": "{{count, number}} repair files · {{size}}, more than the normal {{quota}}",
       "size": "Size",
       "title": "Saved backups",
       "upload_hint": "Upload backup takes a .sqlite file from a backup download. It shows up in this list, and restore checks it first."
@@ -325,7 +335,14 @@
       "message": "Restore {{name}} from {{date}}? neodysk restarts into this backup. Settings, logins, downloads and history go back to how they were then; anything added since is gone, and imports queued then start again. You sign in with the password you had then. The current database is kept as an undo copy and replaces any earlier undo copy. Afterwards, run Remove dead links to clean up library links to downloads added since the backup.",
       "passphrase": "Backup passphrase",
       "passphrase_hint": "Leave empty to use the passphrase saved in the settings. Needed when this backup was encrypted with another one.",
+      "repairs_one": "It also restores {{count, number}} repair files ({{size}}).",
+      "repairs_other": "It also restores {{count, number}} repair files ({{size}}).",
+      "repairs_expand_one": "It restores {{count, number}} repair files ({{size}}), more than the normal {{quota}} of repair storage, as you confirmed.",
+      "repairs_expand_other": "It restores {{count, number}} repair files ({{size}}), more than the normal {{quota}} of repair storage, as you confirmed.",
+      "repairs_unknown": "This version has not checked this backup, so the size of its repair files is unknown. If they are more than the normal {{quota}} of repair storage, the restore stops before anything changes. Verify the backup first to see the size.",
       "title": "Restore this backup?",
+      "unmeasured_failed": "If {{name}} holds more than the normal {{quota}} of repair files, verify it to measure them, then restore it again and confirm the larger repair storage.",
+      "verify_first": "Verify backup",
       "word": "restore"
     },
     "storage": {
