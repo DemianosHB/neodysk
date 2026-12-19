@@ -1017,8 +1017,12 @@
   "layout": {
     "account": {
       "auth_off": "Authentication off",
+      "local_no_sign_in": "No sign-in on LAN",
       "menu": "{{name}}, theme and language",
       "menu_auth_off": "Authentication off, theme and language",
+      "menu_local_no_sign_in": "No sign-in on LAN, theme and language",
+      "menu_no_sign_in": "No sign-in needed, theme and language",
+      "no_sign_in": "No sign-in needed",
       "sign_out": "Sign out"
     },
     "count": {
@@ -1080,7 +1084,8 @@
     },
     "version": {
       "link": "neodysk {{version}}. System",
-      "link_update": "neodysk {{version}}. System. Update available"
+      "link_update": "neodysk {{version}}. System. Update available",
+      "update_available": "Update available"
     }
   },
   "library": {
@@ -2178,6 +2183,10 @@
       "seeking": "Seeking",
       "waiting": "Waiting"
     },
+    "stream_failed": "The server could not send the stream (HTTP {{status}}).",
+    "stream_failed_detail": "The server could not send the stream (HTTP {{status}}): <server>{{detail}}</server>",
+    "stream_failed_hint": "Close the player and open it again to retry. If it fails again, the logs on the System page say why.",
+    "stream_unreachable": "The server did not answer the stream request.",
     "stuck": "no data for {{seconds}} s",
     "trace": "Trace this playback",
     "trace_again": "Trace again",
@@ -4191,6 +4200,7 @@
     "outcome": {
       "cancelled": "cancelled",
       "failed": "failed ({{reason}})",
+      "failed_server": "failed (<server>{{reason}}</server>)",
       "not_found": "not found",
       "retrieved": "retrieved",
       "unfinished": "unfinished"
@@ -4313,6 +4323,7 @@
         "transfer": "transfer {{time}}"
       },
       "provider": "provider {{index}}",
+      "row": "Segment {{segment}} timings",
       "segment": "Segment",
       "served": "Served at {{time}}",
       "stalled": "Reader stalled {{time}}"

@@ -1019,7 +1019,11 @@
       "auth_off": "Authentification désactivée",
       "menu": "{{name}}, thème et langue",
       "menu_auth_off": "Authentification désactivée, thème et langue",
-      "sign_out": "Se déconnecter"
+      "sign_out": "Se déconnecter",
+      "local_no_sign_in": "Pas de connexion sur le réseau local",
+      "menu_local_no_sign_in": "Pas de connexion sur le réseau local, thème et langue",
+      "menu_no_sign_in": "Aucune connexion requise, thème et langue",
+      "no_sign_in": "Aucune connexion requise"
     },
     "count": {
       "action_needed_one": "{{count, number}} nécessite une action",
@@ -1080,7 +1084,8 @@
     },
     "version": {
       "link": "neodysk {{version}}. Système",
-      "link_update": "neodysk {{version}}. Système. Mise à jour disponible"
+      "link_update": "neodysk {{version}}. Système. Mise à jour disponible",
+      "update_available": "Mise à jour disponible"
     }
   },
   "library": {
@@ -2183,7 +2188,11 @@
     "trace_again": "Tracer à nouveau",
     "trace_hint": "Active le traçage des lectures pendant 15 minutes et recharge, pour que cette lecture soit tracée",
     "unsupported_format": "Le navigateur ne peut pas lire ce format ({{message}}).",
-    "yes": "oui"
+    "yes": "oui",
+    "stream_failed": "Le serveur n'a pas pu envoyer le flux (HTTP {{status}}).",
+    "stream_failed_detail": "Le serveur n'a pas pu envoyer le flux (HTTP {{status}}) : <server>{{detail}}</server>",
+    "stream_failed_hint": "Fermez le lecteur et rouvrez-le pour réessayer. Si cela échoue encore, les journaux de la page Système en donnent la raison.",
+    "stream_unreachable": "Le serveur n'a pas répondu à la demande de flux."
   },
   "preview": {
     "access": {
@@ -4193,7 +4202,8 @@
       "failed": "échec ({{reason}})",
       "not_found": "non trouvé",
       "retrieved": "récupéré",
-      "unfinished": "inachevé"
+      "unfinished": "inachevé",
+      "failed_server": "échec (<server>{{reason}}</server>)"
     },
     "page": {
       "export": "Exporter pour un rapport de bug",
@@ -4315,7 +4325,8 @@
       "provider": "fournisseur {{index}}",
       "segment": "Segment",
       "served": "Servi à {{time}}",
-      "stalled": "Lecteur bloqué {{time}}"
+      "stalled": "Lecteur bloqué {{time}}",
+      "row": "Durées du segment {{segment}}"
     }
   },
   "warden": {
