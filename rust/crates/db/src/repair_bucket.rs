@@ -27,7 +27,7 @@ const MAX_SETS: usize = 1024;
 /// Repair candidates one delivered file's coverage may read.
 pub const MAX_FILE_REPAIRS: usize = 65_536;
 /// Message IDs per `IN` list, well under SQLite's 32,766 bound parameters.
-// ponytail: one indexed query per 4,000 of a file's articles on every status read.
+// ponytail: one indexed query per 4,000 of a file's articles on every status read. (#353)
 // Upgrade: skip IDs the repair reader's message-ID set already rules out.
 const ID_BATCH: usize = 4000;
 

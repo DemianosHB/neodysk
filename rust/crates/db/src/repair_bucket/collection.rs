@@ -237,7 +237,7 @@ macro_rules! collection_page {
 }
 
 // ponytail: each page groups every file item and checks coverage per source, with no
-// index on `items.created_at`. Fine for a job that spends minutes per source on Usenet.
+// index on `items.created_at`. Fine for a job that spends minutes per source on Usenet. (#353)
 // Upgrade: an index on (nzb_blob, created_at) or a stored per-blob import time.
 const NEW: &str = collection_page!(
     "(MAX(i.created_at) > $2 OR (MAX(i.created_at) = $2 AND b.id > $3))",
