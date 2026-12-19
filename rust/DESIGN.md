@@ -1049,6 +1049,8 @@ Before shipping: every interactive element is keyboard-focusable; unavailable ac
 - Dialogs: full width minus 32px, at most `100dvh - 2rem` tall, body scrolls.
 - No hover-only affordances: row actions stay visible; tooltips that carry information open on tap (`InfoTip`).
 - Only the shell and the settings save bar are sticky.
+- Shell: Escape closes the mobile menu and returns focus to its button (a 44px hit area). A new version shows a visible "Update available" line under the sidebar version link, not only a colour. The account label says "No sign-in needed" when sign-in is off. Status-block values wrap whole instead of truncating.
+- Player and traces: a failed stream shows the HTTP status and the server's own reason, with a hint to reopen the player; each waterfall row is a button with an accessible name; stat values wrap.
 
 ## Do's and Don'ts
 

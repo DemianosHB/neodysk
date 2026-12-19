@@ -979,7 +979,11 @@
       "auth_off": "Anmeldung deaktiviert",
       "sign_out": "Abmelden",
       "menu": "{{name}}, Design und Sprache",
-      "menu_auth_off": "Anmeldung deaktiviert, Design und Sprache"
+      "menu_auth_off": "Anmeldung deaktiviert, Design und Sprache",
+      "local_no_sign_in": "Keine Anmeldung im LAN",
+      "menu_local_no_sign_in": "Keine Anmeldung im LAN, Design und Sprache",
+      "menu_no_sign_in": "Keine Anmeldung nötig, Design und Sprache",
+      "no_sign_in": "Keine Anmeldung nötig"
     },
     "count": {
       "action_needed_one": "Bei {{count, number}} Datei ist Eingreifen nötig",
@@ -1044,7 +1048,8 @@
       "link": "neodysk {{version}}. System",
       "link_channel": "neodysk-Build {{version}} ({{channel}}). System",
       "link_channel_update": "neodysk-Build {{version}} ({{channel}}). System. Update verfügbar",
-      "link_update": "neodysk {{version}}. System. Update verfügbar"
+      "link_update": "neodysk {{version}}. System. Update verfügbar",
+      "update_available": "Update verfügbar"
     }
   },
   "library": {
@@ -2117,7 +2122,11 @@
     "trace_again": "Lese-Trace erneut aufzeichnen",
     "trace_hint": "Schaltet den Lese-Trace für 15 Minuten ein und lädt neu, damit diese Wiedergabe aufgezeichnet wird",
     "unsupported_format": "Der Browser kann dieses Format nicht abspielen ({{message}}).",
-    "yes": "ja"
+    "yes": "ja",
+    "stream_failed": "Der Server konnte den Stream nicht senden (HTTP {{status}}).",
+    "stream_failed_detail": "Der Server konnte den Stream nicht senden (HTTP {{status}}): <server>{{detail}}</server>",
+    "stream_failed_hint": "Schließe den Player und öffne ihn erneut, um es noch einmal zu versuchen. Schlägt es wieder fehl, nennen die Logs auf der Seite System den Grund.",
+    "stream_unreachable": "Der Server hat die Stream-Anfrage nicht beantwortet."
   },
   "preview": {
     "access": {
@@ -4129,7 +4138,8 @@
       "failed": "fehlgeschlagen ({{reason}})",
       "not_found": "nicht gefunden",
       "retrieved": "abgerufen",
-      "unfinished": "nicht beendet"
+      "unfinished": "nicht beendet",
+      "failed_server": "fehlgeschlagen (<server>{{reason}}</server>)"
     },
     "page": {
       "export": "Für Fehlerbericht exportieren",
@@ -4251,7 +4261,8 @@
       "provider": "Anbieter {{index}}",
       "segment": "Segment",
       "served": "Ausgeliefert nach {{time}}",
-      "stalled": "Leser hing {{time}}"
+      "stalled": "Leser hing {{time}}",
+      "row": "Zeiten von Segment {{segment}}"
     }
   },
   "update": {
