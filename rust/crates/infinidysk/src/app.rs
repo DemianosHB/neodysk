@@ -1139,6 +1139,9 @@ pub async fn serve(
     );
     let maintenance = crate::maintenance::Maintenance::load(crate::maintenance::Parts {
         db: db.clone(),
+        repairs: Arc::clone(&repairs),
+        client: Arc::clone(&client),
+        health: Arc::clone(&health),
         vfs: Arc::clone(&vfs),
         handoff,
         config: Arc::clone(&config),

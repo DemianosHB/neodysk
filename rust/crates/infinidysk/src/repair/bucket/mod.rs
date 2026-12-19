@@ -28,6 +28,7 @@
 
 pub mod api;
 pub(crate) mod archive;
+pub(crate) mod collect;
 pub(crate) mod copy;
 pub mod detach;
 pub mod estimate;
