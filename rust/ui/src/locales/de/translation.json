@@ -1755,7 +1755,8 @@
       "test_failed": "Test fehlgeschlagen: {{error}}",
       "test_failed_unknown": "Test fehlgeschlagen. Der Server hat keinen Grund genannt."
     },
-    "unnamed": "Unbenannter Webhook"
+    "unnamed": "Unbenannter Webhook",
+    "action_for": "{{action}}: {{name}}"
   },
   "overview": {
     "activity": {

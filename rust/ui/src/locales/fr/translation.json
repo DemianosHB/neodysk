@@ -1860,7 +1860,8 @@
       "test_failed": "Échec du test : {{error}}",
       "test_failed_unknown": "Échec du test. Le serveur n'a donné aucune raison."
     },
-    "unnamed": "Webhook sans nom"
+    "unnamed": "Webhook sans nom",
+    "action_for": "{{action}} : {{name}}"
   },
   "overview": {
     "activity": {
