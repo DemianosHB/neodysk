@@ -171,6 +171,7 @@ async fn waiting_readers_share_one_verified_get_of_a_bucket_only_repair() {
         Ok(None)
     ));
     assert_eq!(r.gets(), 1);
+<<<<<<< HEAD
     // Once a verified refill is durable, the same request needs no second GET.
     drop(r.repairs.lifecycle.lock().await);
     assert!(
@@ -185,6 +186,8 @@ async fn waiting_readers_share_one_verified_get_of_a_bucket_only_repair() {
     let body = r.client.body(ID, Workload::Stream, None).await.unwrap();
     assert_eq!(body.data.as_ref(), DATA);
     assert_eq!(r.gets(), 1);
+=======
+>>>>>>> origin/rust
     r.close().await;
 }
 

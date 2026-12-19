@@ -21,8 +21,11 @@ pub struct BucketStatus {
     needs_write_test: bool,
     /// A read outage can coexist with a connected session and working pause controls.
     read_problem: Option<Problem>,
+<<<<<<< HEAD
     /// The running or last detach since startup.
     detach: Option<super::detach::Progress>,
+=======
+>>>>>>> origin/rust
     /// Since this client connected. Independent of the provider statistics window.
     transfers: Option<super::transport::Transfers>,
 }
@@ -32,7 +35,10 @@ pub(super) fn status(repairs: &crate::repair::Repairs) -> BucketStatus {
     BucketStatus {
         connection: repairs.bucket().state(),
         read_problem: session.as_ref().and_then(|s| s.reads.problem()),
+<<<<<<< HEAD
         detach: repairs.bucket().detach_progress(),
+=======
+>>>>>>> origin/rust
         needs_write_test: session.as_ref().is_some_and(|s| s.tested_mode.is_none()),
         transfers: session.map(|s| s.client.transfers()),
     }
