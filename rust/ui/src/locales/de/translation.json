@@ -243,7 +243,11 @@
       "pinned": "Angeheftet",
       "size": "Größe",
       "title": "Gespeicherte Backups",
-      "upload_hint": "„Backup hochladen“ nimmt eine .sqlite-Datei aus einem Backup-Download. Sie erscheint in dieser Liste, und die Wiederherstellung prüft sie zuerst."
+      "upload_hint": "„Backup hochladen“ nimmt eine .sqlite-Datei aus einem Backup-Download. Sie erscheint in dieser Liste, und die Wiederherstellung prüft sie zuerst.",
+      "repairs_one": "{{count, number}} Reparaturdateien · {{size}}",
+      "repairs_other": "{{count, number}} Reparaturdateien · {{size}}",
+      "repairs_over_one": "{{count, number}} Reparaturdateien · {{size}}, mehr als die normalen {{quota}}",
+      "repairs_over_other": "{{count, number}} Reparaturdateien · {{size}}, mehr als die normalen {{quota}}"
     },
     "not_applied": "neodysk wurde neu gestartet, aber die Wiederherstellung wurde nicht übernommen. Prüfe die Protokolle.",
     "note": {
@@ -285,7 +289,14 @@
       "passphrase": "Backup-Passphrase",
       "passphrase_hint": "Leer lassen, um die in den Einstellungen gespeicherte Passphrase zu nutzen. Nötig, wenn dieses Backup mit einer anderen verschlüsselt wurde.",
       "title": "Dieses Backup wiederherstellen?",
-      "word": "wiederherstellen"
+      "word": "wiederherstellen",
+      "repairs_one": "Es stellt außerdem {{count, number}} Reparaturdateien ({{size}}) wieder her.",
+      "repairs_other": "Es stellt außerdem {{count, number}} Reparaturdateien ({{size}}) wieder her.",
+      "repairs_expand_one": "Es stellt {{count, number}} Reparaturdateien ({{size}}) wieder her, mehr als die normalen {{quota}} Reparaturspeicher, wie du bestätigt hast.",
+      "repairs_expand_other": "Es stellt {{count, number}} Reparaturdateien ({{size}}) wieder her, mehr als die normalen {{quota}} Reparaturspeicher, wie du bestätigt hast.",
+      "repairs_unknown": "Diese Version hat das Backup noch nicht geprüft, daher ist die Größe seiner Reparaturdateien unbekannt. Sind es mehr als die normalen {{quota}} Reparaturspeicher, bricht die Wiederherstellung ab, bevor sich etwas ändert. Prüfe das Backup zuerst, um die Größe zu sehen.",
+      "unmeasured_failed": "Falls {{name}} mehr als die normalen {{quota}} Reparaturdateien enthält, prüfe es, um sie zu messen, stelle es dann erneut wieder her und bestätige den größeren Reparaturspeicher.",
+      "verify_first": "Backup prüfen"
     },
     "storage": {
       "dir": "Backup-Ordner",
@@ -333,6 +344,12 @@
       "step": "<step>{{step}}</step>.",
       "step_progress": "<step>{{step}}</step>: {{done}} / {{total}}.",
       "undoing": "Wiederherstellung wird rückgängig gemacht"
+    },
+    "expand": {
+      "confirm": "Erweitern und fortfahren",
+      "title": "Reparaturspeicher für diese Wiederherstellung erweitern?",
+      "message_one": "Dieses Backup enthält {{count, number}} Reparaturdateien ({{size}}), {{over}} mehr als die normalen {{quota}} Reparaturspeicher. Die Wiederherstellung schreibt alle, der Reparaturspeicher wächst also über seine normale Größe hinaus. neodysk prüft vor dem Neustart, ob der Datenträger genug Platz hat.",
+      "message_other": "Dieses Backup enthält {{count, number}} Reparaturdateien ({{size}}), {{over}} mehr als die normalen {{quota}} Reparaturspeicher. Die Wiederherstellung schreibt alle, der Reparaturspeicher wächst also über seine normale Größe hinaus. neodysk prüft vor dem Neustart, ob der Datenträger genug Platz hat."
     }
   },
   "common": {
