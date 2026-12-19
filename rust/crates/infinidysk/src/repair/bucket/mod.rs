@@ -29,6 +29,7 @@
 pub mod api;
 pub(crate) mod copy;
 pub mod detach;
+pub mod estimate;
 pub mod format;
 pub(crate) mod idle;
 mod probe;
