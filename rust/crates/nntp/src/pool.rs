@@ -18,7 +18,7 @@ use crate::connections::{ConnectionSlot, Connections};
 use crate::downloads::{Downloads, Lane, Permit};
 use crate::stall::{PROMPT_REPLY, SLOW_STALL, StallAttempt, StallOutcome};
 use crate::stats::{PauseKind, Paused, Stats, Workload, outcome};
-use crate::{Connection, Endpoint, Error, Progress, Usage};
+use crate::{Connection, Endpoint, Error, Progress, RunBudget, Usage};
 
 /// Retries after this request's own read failed at the connection level (stale idle
 /// socket, stall) before giving up.
@@ -474,6 +474,8 @@ pub(crate) struct Tag {
     /// priority level: a hedge repeats a provider's answer instead of racing it when it
     /// lands on the same one.
     pub(crate) avoid: Option<u16>,
+    /// Charged for every transfer of this request, retries included.
+    pub(crate) run: Option<Arc<RunBudget>>,
 }
 
 impl Tag {
@@ -491,6 +493,7 @@ impl Tag {
         fresh: false,
         remember: true,
         avoid: None,
+        run: None,
     };
 
     fn step(&self, step: Step) {
@@ -1234,6 +1237,15 @@ impl Pool {
         // Shared by retries; only admission waits spend it, not transfers.
         let mut budget = self.stream_wait;
         loop {
+            // Reserved before admission, so a spent run takes no permit or connection.
+            let mut charge = match &tag.run {
+                Some(run) => Some(
+                    run.reserve()
+                        .await
+                        .ok_or(Failure::Request(Error::BudgetSpent))?,
+                ),
+                None => None,
+            };
             let admitted = tokio::time::Instant::now();
             let deadline = stream.then(|| admitted + budget);
             // A fetch whose reader is blocked on it outranks read-ahead bulk in the
@@ -1284,7 +1296,14 @@ impl Pool {
                 recorded: false,
                 _ticket: ticket,
             };
-            match dispatch(tx, request).await {
+            if let Some(charge) = &mut charge {
+                charge.send();
+            }
+            let reply = dispatch(tx, request).await;
+            if let Some(charge) = charge {
+                charge.settle(reply.as_ref());
+            }
+            match reply {
                 // Playback fails over to the next provider rather than wait out another stall.
                 Some(Err(Error::Timeout)) if stream => {
                     return Err(Failure::Request(Error::Timeout));
