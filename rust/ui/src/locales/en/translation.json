@@ -579,6 +579,8 @@
       "repair_none": "None"
     },
     "list": {
+      "matching_one": "{{count, number}} match",
+      "matching_other": "{{count, number}} matches",
       "no_match": "No files match “{{term}}” with these filters.",
       "no_match_filters": "No files match these filters.",
       "showing_one": "{{count, number}} matching · showing {{first, number}}–{{last, number}}",

@@ -542,7 +542,9 @@
       "no_match": "Keine Datei passt mit diesen Filtern zu „{{term}}“.",
       "no_match_filters": "Keine Datei passt zu diesen Filtern.",
       "showing_one": "{{count, number}} Treffer · Anzeige {{first, number}}–{{last, number}}",
-      "showing_other": "{{count, number}} Treffer · Anzeige {{first, number}}–{{last, number}}"
+      "showing_other": "{{count, number}} Treffer · Anzeige {{first, number}}–{{last, number}}",
+      "matching_one": "{{count, number}} Treffer",
+      "matching_other": "{{count, number}} Treffer"
     },
     "loading": "Wird geladen…",
     "media": {

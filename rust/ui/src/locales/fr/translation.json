@@ -582,7 +582,9 @@
       "no_match": "Aucun fichier ne correspond à « {{term}} » avec ces filtres.",
       "no_match_filters": "Aucun fichier ne correspond à ces filtres.",
       "showing_one": "{{count, number}} correspondant · affichage de {{first, number}} à {{last, number}}",
-      "showing_other": "{{count, number}} correspondants · affichage de {{first, number}} à {{last, number}}"
+      "showing_other": "{{count, number}} correspondants · affichage de {{first, number}} à {{last, number}}",
+      "matching_one": "{{count, number}} résultat",
+      "matching_other": "{{count, number}} résultats"
     },
     "loading": "Chargement…",
     "media": {
