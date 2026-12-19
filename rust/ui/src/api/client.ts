@@ -14,6 +14,8 @@ export class HttpError extends Error {
     readonly path?: string,
     /** The whole error body, for the few answers that carry more than a message. */
     readonly details?: unknown,
+    /** The message is the server's, so English whatever the UI language. Errors the browser builds are translated. */
+    readonly server = false,
   ) {
     super(message);
   }
@@ -26,7 +28,7 @@ export async function body<T>(
   const { data, error, response } = await request;
   if (!response.ok) {
     const fail = error as { error?: string; path?: string | null } | undefined;
-    throw new HttpError(response.status, fail?.error ?? response.statusText, fail?.path ?? undefined, error);
+    throw new HttpError(response.status, fail?.error ?? response.statusText, fail?.path ?? undefined, error, true);
   }
   return data as T;
 }
