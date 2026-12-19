@@ -191,6 +191,9 @@ impl Copier<'_> {
                 };
                 match self.copy(work, cancel).await? {
                     Step::Copied => {
+                        // Idle trim checks whether the store needs room; it never runs
+                        // a cleanup per copy.
+                        self.repairs.trim_wake.notify_one();
                         if self.outage.take().is_some() {
                             tracing::info!("repair bucket copies resumed");
                         }

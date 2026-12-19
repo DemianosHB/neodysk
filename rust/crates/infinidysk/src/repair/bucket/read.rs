@@ -297,6 +297,52 @@ impl Reads {
         lock(&self.outage).problem
     }
 
+    /// At most one refill. Never wait for publication or keep a queue of article bytes.
+    /// The lifecycle guard and the receipt both survive until catalog reconciliation.
+    pub(crate) fn refill(
+        self: &Arc<Self>,
+        repairs: &Arc<crate::repair::Repairs>,
+        patch: Patch,
+        data: Bytes,
+    ) {
+        let Ok(guard) = Arc::clone(&repairs.lifecycle).try_lock_owned() else {
+            return;
+        };
+        let reads = Arc::clone(self);
+        let repairs = Arc::clone(repairs);
+        let verified_at = now_ms();
+        tokio::spawn(async move {
+            let id = patch.id;
+            let cancel = reads.cancel.clone();
+            let db = repairs.db.clone();
+            let stored = tokio::task::spawn_blocking(move || {
+                let capacity = crate::repair::worker::STORE_BYTES - super::trim::RESERVE_BYTES;
+                let store = repairs.store(capacity).ok()?;
+                if store
+                    .used_bytes()
+                    .ok()?
+                    .checked_add(infinidysk_nntp::patch::Store::charge(&patch).ok()?)?
+                    > capacity
+                {
+                    return None;
+                }
+                let receipt = store
+                    .restore(&patch, &data, || cancel.is_cancelled())
+                    .ok()?;
+                Some((guard, receipt))
+            })
+            .await;
+            if let Ok(Some(_held)) = stored
+                && !reads.cancel.is_cancelled()
+                && let Err(error) = db
+                    .record_patch_refill(&reads.binding, id, verified_at)
+                    .await
+            {
+                tracing::debug!(reason = %error, "the local repair refill could not be recorded");
+            }
+        });
+    }
+
     /// No transfer runs and no admission is held.
     #[cfg(test)]
     pub(super) fn idle(&self) -> bool {

@@ -37,6 +37,10 @@ pub struct Repairs {
     /// Set when an operator retires a rollback database so cleanup runs promptly.
     cleanup_due: AtomicBool,
     cleanup_wake: Arc<Notify>,
+    /// Wakes idle trim: a confirmed upload, or [`Self::wake_cleanup`].
+    trim_wake: Notify,
+    /// Set with [`Self::wake_cleanup`]: a paused trim round starts early.
+    trim_urgent: AtomicBool,
     /// Woken after a repair is published, so the bucket copy loop looks for new work.
     copy_wake: Notify,
     /// Outbound notifier for repair outcomes; set once after startup.
@@ -105,6 +109,8 @@ fn install_with(
         cleanup_pause: Mutex::new(None),
         cleanup_due: AtomicBool::new(false),
         cleanup_wake: Arc::new(Notify::new()),
+        trim_wake: Notify::new(),
+        trim_urgent: AtomicBool::new(false),
         copy_wake: Notify::new(),
         notifier: Mutex::new(None),
         #[cfg(test)]
@@ -188,10 +194,13 @@ impl Repairs {
         self.db.notify(infinidysk_db::Change::Health);
     }
 
-    /// Asks the repair worker to recheck rollback copies and clean up unused repairs soon.
+    /// Asks the repair worker to recheck rollback copies and clean up unused repairs soon,
+    /// and idle trim to free room for staging without waiting out its pause.
     pub fn wake_cleanup(&self) {
         self.cleanup_due.store(true, Ordering::Release);
         self.cleanup_wake.notify_one();
+        self.trim_urgent.store(true, Ordering::Release);
+        self.trim_wake.notify_one();
     }
 
     pub(super) fn take_cleanup_wake(&self) -> bool {
@@ -426,10 +435,13 @@ impl Repairs {
             return Err(Error::Repair("committed article identities changed"));
         }
         // Bucket bytes are delivered only while the revision that read them is current.
-        if let Some(reads) = remote
-            && !reads.current(&self.db).await
-        {
-            return Err(Error::RepairUnavailable);
+        if let Some(reads) = remote {
+            if !reads.current(&self.db).await {
+                return Err(Error::RepairUnavailable);
+            }
+            if current.contains(&selected) {
+                reads.refill(self, selected, body.data.clone());
+            }
         }
         // Every current copy has the selected body, so a replaced copy still serves it.
         // Revocation of every copy still reports a miss.
