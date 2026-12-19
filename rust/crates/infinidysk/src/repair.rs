@@ -7,7 +7,7 @@ mod storage;
 mod worker;
 pub use publish::Publisher;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -211,6 +211,80 @@ impl Repairs {
         opened.as_ref().expect("opened above").limited(capacity)
     }
 
+    /// After every local copy failed: the bucket copies of the same candidates. A copy
+    /// the bucket cannot answer for now gives [`Error::RepairUnavailable`], never the local
+    /// failure, so no caller takes an outage for a missing repair. Holds no local permit.
+    async fn read_bucket(
+        &self,
+        patches: &[Patch],
+        local: Error,
+    ) -> Result<(Body, Patch, Arc<bucket::read::Reads>), Error> {
+        use bucket::read::Failure;
+        let deadline = tokio::time::Instant::now() + bucket::Lane::Playback.total();
+        let session = self.bucket_session();
+        let mut unavailable = false;
+        let mut tried = HashMap::new();
+        let mut lost = Vec::new();
+        for patch in patches {
+            let copy = self
+                .db
+                .patch_copy(patch.id)
+                .await
+                .map_err(|_| Error::Repair("repair catalog cannot be read"))?;
+            // A copy still on disk and not yet confirmed in the bucket is local only.
+            let Some(copy) = copy.filter(|copy| !copy.on_disk || copy.verified_at.is_some()) else {
+                continue;
+            };
+            // A completed detach keeps historical copy records. These articles are
+            // local-only until another binding verifies them. A disabled binding,
+            // however, still owns its copies and must report a storage outage.
+            if copy.on_disk
+                && self
+                    .db
+                    .repair_bucket()
+                    .await
+                    .map_err(|_| Error::Repair("repair catalog cannot be read"))?
+                    .is_none_or(|binding| binding.destination != copy.destination)
+            {
+                continue;
+            }
+            let Some(session) = &session else {
+                unavailable = true;
+                continue;
+            };
+            match session.reads.read(patch, &copy, deadline, &mut tried).await {
+                Ok(body) => return Ok((body, patch.clone(), Arc::clone(&session.reads))),
+                Err(failure @ (Failure::Missing | Failure::Corrupt)) => {
+                    if !bucket::read::retry_later(&copy) {
+                        lost.push((patch.id, copy, failure));
+                    }
+                }
+                Err(_) => unavailable = true,
+            }
+        }
+        // Don't reset Health if another candidate might still work, or if the local
+        // store could not be inspected. A stale verdict is inconclusive too.
+        if !unavailable
+            && matches!(local, Error::DamagedRepair(_))
+            && let Some(session) = &session
+        {
+            for (id, copy, failure) in lost {
+                if !session
+                    .reads
+                    .record_loss(&self.db, id, &copy, failure)
+                    .await
+                {
+                    unavailable = true;
+                }
+            }
+        }
+        Err(if unavailable {
+            Error::RepairUnavailable
+        } else {
+            local
+        })
+    }
+
     /// `Some(false)` is a known miss: no stored repair names `id` in the current epoch.
     fn cached(&self, id: &str) -> Option<bool> {
         let (epoch, ids) = self
@@ -294,8 +368,9 @@ impl Repairs {
         if patches.iter().any(|p| !same_body(first, p)) {
             return Err(Error::Repair("committed article identities conflict"));
         }
+        let equivalent = patches.clone();
         let repairs = Arc::clone(self);
-        let (body, selected, _permit) = tokio::task::spawn_blocking(move || {
+        let local = tokio::task::spawn_blocking(move || {
             // Keep admission inside the blocking task if its async caller is cancelled.
             let store = {
                 let mut opened = repairs
@@ -320,9 +395,9 @@ impl Repairs {
             };
             let mut failure = None;
             let mut consumed = 0;
-            for patch in patches {
-                match store.read_counted(&patch, &mut consumed) {
-                    Ok(body) => return Ok((body, patch, permit)),
+            for patch in &patches {
+                match store.read_counted(patch, &mut consumed) {
+                    Ok(body) => return Ok((body, patch.clone(), permit)),
                     Err(
                         infinidysk_nntp::patch::Error::Integrity(_)
                         | infinidysk_nntp::patch::Error::Descriptor(_),
@@ -332,14 +407,29 @@ impl Repairs {
                     Err(_) => failure = Some(Error::Repair("stored article cannot be read")),
                 }
             }
+            // The reader permit is released here, before any bucket request.
             Err(failure.unwrap_or(Error::DamagedRepair(consumed)))
         })
         .await
-        .map_err(|_| Error::Repair("local reader stopped unexpectedly"))??;
+        .map_err(|_| Error::Repair("local reader stopped unexpectedly"))
+        .flatten();
+        let (body, selected, _permit, remote) = match local {
+            Ok((body, selected, permit)) => (body, selected, Some(permit), None),
+            Err(local) => {
+                let (body, selected, reads) = self.read_bucket(&equivalent, local).await?;
+                (body, selected, None, Some(reads))
+            }
+        };
         // Ownership or NZB bytes may have changed while the file was read and hashed.
         let current = self.candidates(key).await?;
         if current.iter().any(|patch| !same_body(patch, &selected)) {
             return Err(Error::Repair("committed article identities changed"));
+        }
+        // Bucket bytes are delivered only while the revision that read them is current.
+        if let Some(reads) = remote
+            && !reads.current(&self.db).await
+        {
+            return Err(Error::RepairUnavailable);
         }
         // Every current copy has the selected body, so a replaced copy still serves it.
         // Revocation of every copy still reports a miss.

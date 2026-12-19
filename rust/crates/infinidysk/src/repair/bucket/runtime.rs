@@ -53,6 +53,8 @@ pub(crate) type Connect = Arc<dyn Fn(&Par2Bucket) -> Result<Bucket, Problem> + S
 /// What workers may do with the bucket now. Replaced, never changed: a new binding
 /// revision, client or mode publishes a new session and cancels the old one.
 pub(crate) struct Session {
+    /// One outage state and set of in-flight reads per connection revision.
+    pub(crate) reads: Arc<super::read::Reads>,
     /// Carry this into every database write that follows bucket I/O.
     pub(crate) binding: Binding,
     pub(crate) client: Bucket,
@@ -300,6 +302,11 @@ impl Runtime {
         let next = binding.map(|(binding, client, write_mode)| {
             let cancel = shared.root.child_token();
             Arc::new(Session {
+                reads: Arc::new(super::read::Reads::new(
+                    binding.clone(),
+                    client.clone(),
+                    cancel.clone(),
+                )),
                 tested_mode: write_mode,
                 write_mode: write_mode.filter(|_| binding.mode == Mode::Active),
                 binding,
