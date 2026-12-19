@@ -122,6 +122,17 @@ macro_rules! reset_patch_items {
         )
     };
 }
+pub(super) use reset_patch_items;
+
+/// One repair descriptor as startup sees it: decoded on its own, so one bad row does not
+/// hide the rest.
+pub struct StartupRepair {
+    pub id: infinidysk_core::PatchId,
+    pub patch: Result<Patch, Error>,
+    pub embedded: bool,
+    /// Local presence, only for a verified copy at the bound destination.
+    pub on_disk: Option<bool>,
+}
 
 macro_rules! capture {
     ($executor:expr, $owner:expr) => {
@@ -307,6 +318,40 @@ impl Db {
         Ok(rows
             .iter()
             .map(|row| (infinidysk_core::PatchId(row.id), decode(row)))
+            .collect())
+    }
+
+    /// Like [`Self::repair_file_page`], with what startup needs to decide each repair's
+    /// fate: whether a payload is embedded and, for a verified copy at the bound
+    /// destination, whether the article is still on disk. Each descriptor decodes on its own.
+    pub async fn startup_repairs(
+        &self,
+        after: Option<infinidysk_core::PatchId>,
+    ) -> Result<Vec<StartupRepair>, Error> {
+        #[derive(sqlx::FromRow)]
+        struct Entry {
+            #[sqlx(flatten)]
+            row: Row,
+            embedded: bool,
+            on_disk: Option<bool>,
+        }
+        const PAGE: &str = concat!(
+            columns!(),
+            ", p.backup_payload IS NOT NULL AS embedded, c.on_disk FROM repair_patches p \
+             LEFT JOIN repair_patch_copies c ON c.patch_id = p.id AND c.verified_at IS NOT NULL \
+             AND c.destination = (SELECT destination FROM repair_bucket WHERE id = 1) \
+             WHERE p.id >= $1 AND (p.id > $1 OR $2) ORDER BY p.id LIMIT 64"
+        );
+        let rows: Vec<Entry> = on!(self, pool => sqlx::query_as(PAGE)
+            .bind(after.map_or(Uuid::nil(), |id| id.0)).bind(after.is_none()).fetch_all(pool).await?);
+        Ok(rows
+            .into_iter()
+            .map(|entry| StartupRepair {
+                id: infinidysk_core::PatchId(entry.row.id),
+                patch: decode(&entry.row),
+                embedded: entry.embedded,
+                on_disk: entry.on_disk,
+            })
             .collect())
     }
 

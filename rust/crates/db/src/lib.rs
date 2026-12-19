@@ -37,6 +37,7 @@ pub mod notifications;
 pub mod passkeys;
 pub mod play;
 pub mod repair;
+pub mod repair_bucket;
 pub mod repair_jobs;
 pub mod replacements;
 pub mod resolution;
@@ -159,6 +160,8 @@ pub enum Error {
     InvalidName(String),
     #[error("stored row is invalid: {0}")]
     Corrupt(&'static str),
+    #[error("repair bucket reference has an invalid {0}")]
+    BucketReference(&'static str),
     #[error("this needs a SQLite database")]
     NotSqlite,
     #[error("stopped on request")]
