@@ -3606,6 +3606,7 @@ export interface components {
             connection: components["schemas"]["RepairBucketState"];
             /** @description A marker read succeeded, but this connection has no tested write mode. */
             needs_write_test: boolean;
+            read_problem?: components["schemas"]["BucketProblem"] | null;
             transfers?: components["schemas"]["Transfers"] | null;
         };
         BucketUploads: {
@@ -6855,7 +6856,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a28f4b-c7e9-733e-a009-ab0029e23d7c
+             * @default 01a28f68-8b2b-722d-9e31-05fe088b75fd
              */
             id: string;
             /**
