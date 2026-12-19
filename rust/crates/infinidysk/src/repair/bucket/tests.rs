@@ -26,6 +26,7 @@ mod activation;
 mod archive;
 mod backup;
 mod copy;
+mod delivery;
 mod parity;
 mod read;
 

@@ -22,10 +22,6 @@
 //! Errors never carry service text, URLs, keys or the bucket name, so a [`Problem`]
 //! may be logged and shown as it is.
 
-// The runtime, upload and read layers of #987 use these next; until they land only the
-// loopback tests do.
-#![allow(dead_code)]
-
 pub mod api;
 pub(crate) mod archive;
 pub(crate) mod collect;

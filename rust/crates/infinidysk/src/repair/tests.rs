@@ -3800,3 +3800,537 @@ fn storage_deferrals_are_found_at_any_depth_and_never_count_as_attempts() {
     assert_eq!(finish.retry, Some(61_000));
     assert_eq!(finish.state, 4);
 }
+
+#[tokio::test]
+async fn a_bound_bucket_lets_staging_reclaim_only_unused_files_and_defers_the_rest() {
+    use infinidysk_db::repair_bucket::Mode;
+    let f = Fixture::new().await;
+    let client = Client::new([]);
+    let repairs = install(&client, f.db.clone(), f.root.join("repairs"));
+    let (stale, _) = two_read_repairs(&f, &repairs).await;
+    // Even a bucket turned off may hold the only other copy. Live files stay.
+    f.db.bind_repair_bucket([7; 32], "v1/marker/1", [8; 32], Mode::Off, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    let store = repairs.store(u64::MAX).unwrap();
+    let mut spare = f.patch.clone();
+    spare.id = PatchId::new();
+    drop(store.write(&spare, DATA, || false).unwrap());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mut next = f.patch.clone();
+    next.id = PatchId::new();
+    // Another NZB's article. Unbound, the least recently read live repair would go.
+    let receipts = repairs
+        .stage(
+            vec![(next, DATA.to_vec())],
+            BlobId::new(),
+            store.used_bytes().unwrap(),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(store.read(&spare).is_err(), "the unused file makes room");
+    // Live repairs and the pending receipt leave no candidate. Write nothing and wait.
+    let mut extra = f.patch.clone();
+    extra.id = PatchId::new();
+    // Half the usage is a restored store over its quota: it must not grow either.
+    let full = store.used_bytes().unwrap();
+    for capacity in [full, full / 2] {
+        assert!(!repairs.take_cleanup_wake());
+        let error = repairs
+            .stage(
+                vec![(extra.clone(), DATA.to_vec())],
+                BlobId::new(),
+                capacity,
+                &cancel,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(worker::blocked(&error), Some(Blocked::Uploads), "{error:#}");
+        assert!(
+            repairs.take_cleanup_wake(),
+            "cleanup may find newly unused files"
+        );
+        assert_eq!(store.used_bytes().unwrap(), full);
+        assert!(store.read(&extra).is_err());
+    }
+    for patch in [&f.patch, &stale, receipts[0].patch()] {
+        assert_eq!(store.read(patch).unwrap().data.as_ref(), DATA);
+    }
+    assert_eq!(
+        f.db.article_repairs("stale@loopback").await.unwrap(),
+        [stale]
+    );
+    drop((receipts, store, repairs));
+    f.close().await;
+}
+
+#[tokio::test]
+async fn a_known_shortfall_defers_without_reading_the_source_until_something_changes() {
+    use infinidysk_db::repair_bucket::Mode;
+    use tokio::sync::watch;
+    let f = Fixture::new().await;
+    f.publish().await;
+    let (repairs, vfs, reader) = delivery(&f).await;
+    drop(reader);
+    let client = Arc::new(Client::new([]));
+    let (_arr_tx, arr) = watch::channel(vec![]);
+    let (_settings_tx, settings) = watch::channel(infinidysk_health::Settings::default());
+    let health =
+        infinidysk_health::Health::new(f.db.clone(), Arc::clone(&client), arr, settings).unwrap();
+    let publisher = Publisher::new(Arc::clone(&repairs), vfs).unwrap();
+    let paused =
+        f.db.bind_repair_bucket([7; 32], "v1/marker/1", [8; 32], Mode::Paused, 1)
+            .await
+            .unwrap()
+            .unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let full = repairs.used_bytes().await.unwrap();
+    let mut next = f.patch.clone();
+    next.id = PatchId::new();
+    let shortfall = repairs
+        .stage(vec![(next, DATA.to_vec())], BlobId::new(), full, &cancel)
+        .await
+        .unwrap_err();
+    let item =
+        f.db.item_by_path("/content/source.bin")
+            .await
+            .unwrap()
+            .unwrap();
+    f.db.request_par2(Owner::Item(item.id), false, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    let job =
+        f.db.claim_par2_lane(1, false, false, true)
+            .await
+            .unwrap()
+            .unwrap();
+    repairs.remember_shortfall(&job, &shortfall);
+    let mut short = worker::Progress::default();
+    short.store_bytes = full;
+    macro_rules! perform {
+        ($progress:expr) => {
+            repairs
+                .perform(&client, &publisher, &health, &job, &cancel, $progress)
+                .await
+                .unwrap_err()
+        };
+    }
+    // This fixture's NZB is unreadable, so any read of the source fails on it.
+    let reread = |error: anyhow::Error| error.to_string().contains("original NZB");
+    let error = perform!(&short);
+    assert_eq!(worker::blocked(&error), Some(Blocked::Uploads), "{error:#}");
+    assert!(
+        reread(perform!(&worker::Progress::default())),
+        "room appeared"
+    );
+    let error = perform!(&short);
+    assert_eq!(worker::blocked(&error), Some(Blocked::Uploads), "{error:#}");
+    f.db.revise_repair_bucket(&paused, Mode::Active)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reread(perform!(&short)), "the binding changed");
+    drop(repairs);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn a_repair_storage_outage_defers_both_lanes_with_a_refund_and_backoff() {
+    use tokio::sync::watch;
+    let f = Fixture::new().await;
+    let (repairs, vfs, _reader) = delivery(&f).await;
+    // Every stored repair sits behind unreadable storage, and no provider has a copy.
+    let client = Arc::new(Client::new([]));
+    client.set_repairs(Box::new(|_| {
+        Some(Box::pin(async {
+            Err(infinidysk_nntp::Error::RepairUnavailable)
+        }))
+    }));
+    let (_arr_tx, arr) = watch::channel(vec![]);
+    let (_health_tx, settings) = watch::channel(infinidysk_health::Settings::default());
+    let health = Arc::new(
+        infinidysk_health::Health::new(f.db.clone(), client.clone(), arr, settings).unwrap(),
+    );
+    let publisher = Publisher::new(repairs.clone(), vfs).unwrap();
+    let item =
+        f.db.item_by_path("/content/source.bin")
+            .await
+            .unwrap()
+            .unwrap();
+    // Discovery reads the PAR2 index first, through the same outage.
+    let xml = "<nzb>\
+        <file subject=\"source.bin\"><segments>\
+        <segment bytes=\"10\" number=\"1\">repair@loopback</segment>\
+        </segments></file>\
+        <file subject=\"set.par2\"><segments>\
+        <segment bytes=\"10\" number=\"1\">index@loopback</segment>\
+        </segments></file></nzb>";
+    f.db.update_blob(
+        item.nzb_blob.unwrap(),
+        &blob::encode_nzb(xml.as_bytes()).unwrap(),
+    )
+    .await
+    .unwrap();
+    let owner = Owner::Item(item.id);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    for verify in [true, false] {
+        f.db.request_par2(owner, verify, 1).await.unwrap().unwrap();
+        let mut due = 1;
+        let mut waits = Vec::new();
+        for _ in 0..2 {
+            let job =
+                f.db.claim_par2_lane(due, verify, false, true)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(job.attempts, 1);
+            repairs
+                .attempt(&client, &publisher, &health, &job, &cancel)
+                .await;
+            let saved = f.db.par2_result(owner, verify).await.unwrap().unwrap();
+            assert_eq!(
+                (saved.state, saved.attempts, saved.outcome),
+                (4, 0, 0),
+                "deferred with the attempt refunded and no verdict: {saved:?}"
+            );
+            assert_eq!(saved.reason, "Waiting for repair storage; retrying later.");
+            waits.push(saved.next_at - saved.updated_at);
+            due = saved.next_at;
+        }
+        assert!(
+            (55_000..=60_000).contains(&waits[0]) && (115_000..=120_000).contains(&waits[1]),
+            "the wait doubles: {waits:?}"
+        );
+    }
+    f.close().await;
+}
+
+#[tokio::test]
+async fn a_repair_that_stops_early_wakes_the_import_waiting_for_it() {
+    worker_size_case(2, false, true).await;
+}
+
+#[tokio::test]
+async fn a_restore_that_cannot_write_keeps_the_embedded_bytes_for_the_next_start() {
+    let f = Fixture::new().await;
+    f.publish().await;
+    let client = Client::new([]);
+    let repairs = install(&client, f.db.clone(), f.root.join("repairs"));
+    let backup = f.root.join("backup.sqlite");
+    repairs
+        .backup_into(&backup, &tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
+    drop((repairs, client));
+    let restored = Db::connect(&crate::app::sqlite_url(&backup)).await.unwrap();
+    let dir = f.root.join("restored");
+    // Another owner holds the new store, so the restore cannot write the file.
+    let held = Store::open(&dir, u64::MAX).unwrap();
+    let client = Client::new([]);
+    let repairs = install(&client, restored.clone(), dir.clone());
+    repairs.restore_embedded().await.unwrap();
+    assert_eq!(
+        restored
+            .repair_payload(f.patch.id)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(DATA),
+        "the backup's bytes stay until their file is durable"
+    );
+    drop((repairs, client, held));
+
+    // The next start restores the file and only then lets the embedded bytes go.
+    let client = Client::new([]);
+    let repairs = install(&client, restored.clone(), dir);
+    repairs.restore_embedded().await.unwrap();
+    assert!(restored.repair_payload(f.patch.id).await.unwrap().is_none());
+    assert_eq!(
+        client
+            .repaired("repair@loopback", None)
+            .await
+            .unwrap()
+            .unwrap()
+            .data
+            .as_ref(),
+        DATA
+    );
+    drop((repairs, client));
+    restored.close().await;
+    f.close().await;
+}
+
+#[tokio::test]
+async fn startup_reconciles_bucket_copies_offline_without_resetting_health() {
+    use infinidysk_db::{
+        HealthState, Recheck,
+        repair_bucket::{Mode, Object},
+    };
+    let f = Fixture::new().await;
+    f.publish().await;
+    let db = &f.db;
+    let item = db
+        .item_by_path("/content/source.bin")
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, mut health) = db.health(item.id).await.unwrap().unwrap();
+    health.state = HealthState::Healthy;
+    db.set_health(item.id, &health, Recheck::None)
+        .await
+        .unwrap();
+    let before = db.health(item.id).await.unwrap();
+    let binding = db
+        .bind_repair_bucket([1; 32], "marker/1", [2; 32], Mode::Active, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = db
+        .pending_patch_copies(&binding, None, 1, 1)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let envelope = bucket::format::Envelope::patch(&f.patch, DATA).unwrap();
+    let object = Object {
+        key: envelope.key(),
+        sha256: *envelope.digest(),
+        encoded_bytes: envelope.object_len(),
+    };
+    assert!(db.plan_patch_copy(&binding, &work, &object).await.unwrap());
+    assert!(
+        db.confirm_patch_copy(&binding, &work, &object, 2)
+            .await
+            .unwrap()
+    );
+    // A stop after the commit but before the unlink leaves a verified file.
+    assert!(
+        db.release_patch_copy(&binding, &work, &object, 3)
+            .await
+            .unwrap()
+    );
+    db.revise_repair_bucket(&binding, Mode::Off)
+        .await
+        .unwrap()
+        .unwrap();
+    let client = Client::new([]);
+    let repairs = install(&client, db.clone(), f.root.join("repairs"));
+    let id = f.patch.id;
+    repairs.restore_embedded().await.unwrap();
+    assert!(db.patch_copy(id).await.unwrap().unwrap().on_disk);
+    drop((repairs, client));
+
+    // A moved database may be missing a local copy. On the next startup the
+    // absence is expected. In both cases only the bucket can provide the bytes.
+    let client = Client::new([]);
+    let moved = install(&client, db.clone(), f.root.join("moved"));
+    for _ in 0..2 {
+        moved.restore_embedded().await.unwrap();
+        assert!(!db.patch_copy(id).await.unwrap().unwrap().on_disk);
+        assert_eq!(db.health(item.id).await.unwrap(), before);
+    }
+    // An offline SQLite restore repairs the same record without bucket access.
+    db.set_repair_payload(&f.patch, Some(DATA)).await.unwrap();
+    moved.restore_embedded().await.unwrap();
+    assert!(db.patch_copy(id).await.unwrap().unwrap().on_disk);
+    assert!(db.repair_payload(id).await.unwrap().is_none());
+    assert_eq!(
+        moved
+            .store(u64::MAX)
+            .unwrap()
+            .read(&f.patch)
+            .unwrap()
+            .data
+            .as_ref(),
+        DATA
+    );
+    assert_eq!(db.health(item.id).await.unwrap(), before);
+    drop((moved, client));
+    f.close().await;
+}
+
+async fn worker_size_case(parity_bytes: u32, verify_only: bool, queued: bool) {
+    use std::time::Duration;
+
+    use infinidysk_core::{FileMeta, ItemKind, NzbFile, Segment, Segments, blob};
+    use infinidysk_db::Item;
+    use infinidysk_nntp::{Downloads, Endpoint, Pool, PoolConfig, Provider, TlsMode};
+    use infinidysk_testkit::{LoopbackServer, post};
+    use tokio::sync::watch;
+
+    let f = Fixture::new().await;
+    let index = post("oversized-index", "set.par2", b"PAR2\0PKT", 8);
+    let index_id = index[0].message_id.clone();
+    let size = |i| 8_000_000 - u32::from(i == 2_000);
+    let mut segments_xml = String::new();
+    for i in 1..=2_000u32 {
+        use std::fmt::Write as _;
+        let _ = write!(
+            segments_xml,
+            "<segment bytes=\"{}\" number=\"{i}\">big-{i}@test</segment>",
+            size(i)
+        );
+    }
+    let xml = format!(
+        "<nzb>\
+         <file subject=\"big.bin\"><segments>{segments_xml}</segments></file>\
+         <file subject=\"set.par2\"><segments>\
+         <segment bytes=\"{parity_bytes}\" number=\"1\">{index_id}</segment>\
+         </segments></file>\
+         </nzb>"
+    );
+    let meta = FileMeta::Nzb(NzbFile {
+        segments: Segments {
+            items: (1..=2_000u32)
+                .map(|i| Segment {
+                    id: format!("big-{i}@test"),
+                    size: size(i),
+                    fallbacks: Vec::new(),
+                })
+                .collect(),
+            sizes_trusted: false,
+            missing: Vec::new(),
+            corrupt: Vec::new(),
+        },
+        proof: None,
+    });
+    let (nzb, meta_id) = (BlobId::new(), BlobId::new());
+    let importing = infinidysk_db::QueueEntry {
+        id: infinidysk_core::JobId::new(),
+        created_at: 1,
+        file_name: "input.nzb".into(),
+        job_name: "input".into(),
+        category: String::new(),
+        priority: 0,
+        post_processing: 0,
+        nzb_blob: nzb,
+        nzb_size: xml.len() as u64,
+        total_bytes: 16_000_000_000,
+        paused: false,
+        retry_at: None,
+        attempts: 4,
+        stuck_count: 0,
+        last_error: None,
+        content_hash: None,
+        content_group_key: None,
+        indexer_name: None,
+    };
+    let owner = if queued {
+        f.db.enqueue(&importing, &blob::encode_nzb(xml.as_bytes()).unwrap())
+            .await
+            .unwrap();
+        Owner::Queue(importing.id)
+    } else {
+        let parent = f.db.item(ItemId::CONTENT).await.unwrap().unwrap();
+        let mut item = Item::child(&parent, "big.bin", ItemKind::NzbFile).unwrap();
+        item.nzb_blob = Some(nzb);
+        item.meta_blob = Some(meta_id);
+        item.size = Some(15_999_999_999);
+        f.db.insert(
+            &[item.clone()],
+            &[
+                (nzb, &blob::encode_nzb(xml.as_bytes()).unwrap()),
+                (meta_id, &blob::encode_meta(&meta).unwrap()),
+            ],
+        )
+        .await
+        .unwrap();
+        Owner::Item(item.id)
+    };
+
+    let server = LoopbackServer::start(index).await.unwrap();
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        server.addr().port(),
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(3),
+    )
+    .unwrap();
+    let pool = Pool::new(
+        endpoint,
+        PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 2,
+            idle_timeout: Duration::from_secs(3),
+            min_connections: 0,
+        },
+        Downloads::new(8),
+    )
+    .unwrap();
+    let client = Arc::new(Client::new([Provider {
+        pool,
+        key: String::new(),
+        name: String::new(),
+        priority: 0,
+        backbone: None,
+    }]));
+    let repairs = install(&client, f.db.clone(), f.root.join("repairs"));
+    let vfs = Arc::new(
+        infinidysk_vfs::Vfs::new(
+            f.db.clone(),
+            Arc::clone(&client),
+            infinidysk_stream::Budget::new(1_000_000),
+            0,
+            "/mnt",
+        )
+        .with_repair_publisher(),
+    );
+    let publisher = Publisher::new(Arc::clone(&repairs), vfs).unwrap();
+    let (_arr_tx, arr) = watch::channel(vec![]);
+    let (_settings_tx, settings) = watch::channel(infinidysk_health::Settings::default());
+    let health = Arc::new(
+        infinidysk_health::Health::new(f.db.clone(), Arc::clone(&client), arr, settings).unwrap(),
+    );
+    let repair =
+        f.db.request_par2(owner, verify_only, 0)
+            .await
+            .unwrap()
+            .unwrap();
+    if queued {
+        let parked = infinidysk_db::now_ms() + 900_000;
+        f.db.retry_job_after_par2(importing.id, repair, parked, "Waiting for PAR2 repair.")
+            .await
+            .unwrap();
+        assert_eq!(f.db.queue().await.unwrap()[0].retry_at, Some(parked));
+    }
+    let job = f.db.claim_par2(1).await.unwrap().unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        repairs.attempt(&client, &publisher, &health, &job, &cancel),
+    )
+    .await
+    .unwrap();
+    let saved = f.db.par2_result(owner, verify_only).await.unwrap().unwrap();
+    if verify_only {
+        assert!(server.stat_commands() > 0, "{saved:?}");
+        assert_eq!(saved.outcome, infinidysk_db::repair_jobs::DAMAGED);
+    } else if parity_bytes == 1 {
+        assert!(server.body_counts().contains_key(&index_id), "{saved:?}");
+        // The stub index is deliberately incomplete. Discovery really did start.
+        assert!(saved.reason.contains("Discovering PAR2 files"), "{saved:?}");
+    } else {
+        assert_eq!((saved.state, saved.attempts, saved.outcome), (5, 1, 0));
+        assert_eq!(saved.next_at, saved.updated_at);
+        assert_eq!((saved.transferred_bytes, saved.stored_bytes), (0, 0));
+        assert_eq!(server.peak_connections(), 0);
+        assert_eq!(server.body_commands(), 0);
+        assert_eq!(server.stat_commands(), 0);
+        assert_eq!(f.db.repair_files(None).await.unwrap(), []);
+        assert!(saved.reason.contains("16 GB release size"), "{saved:?}");
+        assert!(saved.reason.contains("Checking original NZB"), "{saved:?}");
+    }
+    if queued {
+        // The import fails at its next poll instead of waiting out its 15 minutes.
+        let woken = f.db.queue().await.unwrap();
+        assert_eq!(woken[0].retry_at, None, "{woken:?}");
+    }
+    drop(publisher);
+    drop(repairs);
+    drop(client);
+    f.close().await;
+}

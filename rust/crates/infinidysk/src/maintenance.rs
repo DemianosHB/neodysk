@@ -2357,12 +2357,11 @@ pub async fn post_run(
     Json(body): Json<MaintenanceRunRequest>,
 ) -> Result<Json<MaintenanceView>, Fail> {
     let view = admin.maintenance.view().await;
-    if let Some(reason) = view
-        .jobs
-        .iter()
-        .find(|j| j.job == job)
-        .and_then(|j| j.unavailable_reason.clone())
-    {
+    // A job the view leaves out, such as one behind an experiment that is off, cannot run.
+    let Some(listed) = view.jobs.iter().find(|j| j.job == job) else {
+        return Err(Fail::Bad("this job is not available".to_owned()));
+    };
+    if let Some(reason) = listed.unavailable_reason.clone() {
         return Err(Fail::Bad(reason));
     }
     if body.dry_run && !job.has_dry_run() {
