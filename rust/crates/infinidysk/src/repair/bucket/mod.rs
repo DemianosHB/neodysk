@@ -32,6 +32,7 @@ pub(crate) mod collect;
 pub(crate) mod copy;
 pub mod detach;
 pub mod estimate;
+pub(crate) mod fetch;
 pub mod format;
 pub(crate) mod idle;
 pub(crate) mod kept;

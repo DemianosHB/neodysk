@@ -284,7 +284,13 @@
       "pinned": "Épinglé",
       "size": "Taille",
       "title": "Sauvegardes enregistrées",
-      "upload_hint": "« Téléverser une sauvegarde » accepte un fichier .sqlite issu d’un téléchargement de sauvegarde. Il apparaît dans cette liste, et la restauration le vérifie d’abord."
+      "upload_hint": "« Téléverser une sauvegarde » accepte un fichier .sqlite issu d’un téléchargement de sauvegarde. Il apparaît dans cette liste, et la restauration le vérifie d’abord.",
+      "repairs_one": "{{count, number}} fichiers de réparation · {{size}}",
+      "repairs_many": "{{count, number}} fichiers de réparation · {{size}}",
+      "repairs_other": "{{count, number}} fichiers de réparation · {{size}}",
+      "repairs_over_one": "{{count, number}} fichiers de réparation · {{size}}, plus que les {{quota}} habituels",
+      "repairs_over_many": "{{count, number}} fichiers de réparation · {{size}}, plus que les {{quota}} habituels",
+      "repairs_over_other": "{{count, number}} fichiers de réparation · {{size}}, plus que les {{quota}} habituels"
     },
     "not_applied": "neodysk a redémarré, mais la restauration n'a pas été appliquée. Consultez les logs.",
     "note": {
@@ -326,7 +332,16 @@
       "passphrase": "Phrase de passe de la sauvegarde",
       "passphrase_hint": "Laissez vide pour utiliser la phrase de passe enregistrée dans les paramètres. Nécessaire quand cette sauvegarde a été chiffrée avec une autre.",
       "title": "Restaurer cette sauvegarde ?",
-      "word": "restaurer"
+      "word": "restaurer",
+      "repairs_one": "Elle restaure aussi {{count, number}} fichiers de réparation ({{size}}).",
+      "repairs_many": "Elle restaure aussi {{count, number}} fichiers de réparation ({{size}}).",
+      "repairs_other": "Elle restaure aussi {{count, number}} fichiers de réparation ({{size}}).",
+      "repairs_expand_one": "Elle restaure {{count, number}} fichiers de réparation ({{size}}), plus que les {{quota}} habituels de stockage de réparation, comme vous l'avez confirmé.",
+      "repairs_expand_many": "Elle restaure {{count, number}} fichiers de réparation ({{size}}), plus que les {{quota}} habituels de stockage de réparation, comme vous l'avez confirmé.",
+      "repairs_expand_other": "Elle restaure {{count, number}} fichiers de réparation ({{size}}), plus que les {{quota}} habituels de stockage de réparation, comme vous l'avez confirmé.",
+      "repairs_unknown": "Cette version n'a pas vérifié cette sauvegarde ; la taille de ses fichiers de réparation est donc inconnue. S'ils dépassent les {{quota}} habituels de stockage de réparation, la restauration s'arrête avant tout changement. Vérifiez d'abord la sauvegarde pour voir la taille.",
+      "unmeasured_failed": "Si {{name}} contient plus que les {{quota}} habituels de fichiers de réparation, vérifiez-la pour les mesurer, puis restaurez-la à nouveau et confirmez le stockage de réparation agrandi.",
+      "verify_first": "Vérifier la sauvegarde"
     },
     "storage": {
       "dir": "Dossier de sauvegarde",
@@ -374,6 +389,13 @@
       "step": "<step>{{step}}</step>.",
       "step_progress": "<step>{{step}}</step> : {{done}} / {{total}}.",
       "undoing": "Annulation de la restauration"
+    },
+    "expand": {
+      "confirm": "Agrandir et continuer",
+      "title": "Agrandir le stockage de réparation pour cette restauration ?",
+      "message_one": "Cette sauvegarde contient {{count, number}} fichiers de réparation ({{size}}), soit {{over}} de plus que les {{quota}} habituels de stockage de réparation. La restauration les écrit tous, le stockage de réparation dépasse donc sa taille normale. neodysk vérifie qu'il y a assez de place sur le disque avant de redémarrer.",
+      "message_many": "Cette sauvegarde contient {{count, number}} fichiers de réparation ({{size}}), soit {{over}} de plus que les {{quota}} habituels de stockage de réparation. La restauration les écrit tous, le stockage de réparation dépasse donc sa taille normale. neodysk vérifie qu'il y a assez de place sur le disque avant de redémarrer.",
+      "message_other": "Cette sauvegarde contient {{count, number}} fichiers de réparation ({{size}}), soit {{over}} de plus que les {{quota}} habituels de stockage de réparation. La restauration les écrit tous, le stockage de réparation dépasse donc sa taille normale. neodysk vérifie qu'il y a assez de place sur le disque avant de redémarrer."
     }
   },
   "common": {
