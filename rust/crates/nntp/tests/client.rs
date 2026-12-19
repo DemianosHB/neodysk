@@ -85,6 +85,30 @@ async fn damaged_local_bytes_do_not_mask_a_definitive_health_miss() {
 }
 
 #[tokio::test]
+async fn a_repair_storage_outage_asks_providers_and_is_never_a_miss() {
+    let article = Corpus::generate(1025, 1, 1024).articles.remove(0);
+    let id = article.message_id.clone();
+    let server = LoopbackServer::start([article]).await.unwrap();
+    let client = Client::new([provider(server.addr().port(), 0, None, &Downloads::new(1))]);
+    client.set_repairs(Box::new(|_| {
+        Some(Box::pin(async { Err(Error::RepairUnavailable) }))
+    }));
+    // A provider copy answers; a provider miss returns the outage, never NotFound.
+    assert!(client.stat(&id, Workload::Health, None).await.is_ok());
+    assert!(client.body(&id, Workload::Health, None).await.is_ok());
+    for workload in [Workload::Health, Workload::Stream] {
+        assert!(matches!(
+            client.stat("outage-stat@test", workload, None).await,
+            Err(Error::RepairUnavailable)
+        ));
+        assert!(matches!(
+            client.body("outage-body@test", workload, None).await,
+            Err(Error::RepairUnavailable)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn repaired_bodies_and_effective_stat_use_no_provider_or_download_permit() {
     let server = LoopbackServer::start([]).await.unwrap();
     let downloads = Downloads::new(1);
