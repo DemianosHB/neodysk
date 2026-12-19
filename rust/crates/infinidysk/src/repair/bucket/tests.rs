@@ -22,6 +22,8 @@ use super::transport::Put;
 use super::*;
 use crate::config::{Par2Bucket, Secret};
 
+mod activation;
+
 const BUCKET: &str = "repairs";
 
 /// How the server answers `If-None-Match: *` on `PUT`.
@@ -571,6 +573,31 @@ async fn markers_are_written_outside_probe_and_checked_by_digest() {
         bucket.check_marker(Lane::Playback, &marker).await,
         Err(Problem::Missing)
     );
+}
+
+#[tokio::test]
+async fn a_check_reuses_a_saved_secret_only_for_the_saved_destination() {
+    let server = server().await;
+    let saved = server.settings();
+    let connect =
+        |s: &Par2Bucket| Ok(server.connect_trusting(s, std::slice::from_ref(&server.cert)));
+    let mut draft = saved.clone();
+    draft.access_key_id = Secret(crate::config::MASK.into());
+    draft.secret_access_key = Secret(crate::config::MASK.into());
+    let revision = uuid::Uuid::new_v4();
+    let check = api::check(draft.clone(), &saved, revision, connect).await;
+    let check = check.unwrap_or_else(|_| panic!("masked keys for the saved destination"));
+    assert!(check.probe.ok);
+    assert_eq!(check.revision, revision);
+    assert_eq!(check.fingerprint, api::fingerprint(&saved));
+
+    draft.bucket = "elsewhere".into();
+    let moved = api::check(draft, &saved, revision, connect).await;
+    assert!(
+        matches!(moved, Err(crate::admin::Fail::Setting(path, _)) if path == "par2_bucket.access_key_id")
+    );
+    // Create, read back, repeat, read back; nothing for the moved draft.
+    assert_eq!(server.fake.seen().len(), 4);
 }
 
 const PROXY_CHILD: &str = "INFINIDYSK_TEST_BUCKET_PROXY_CHILD";

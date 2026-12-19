@@ -368,6 +368,9 @@ pub async fn serve(
     )?));
     let repairs = crate::repair::install(&client, db.clone(), boot.config_dir.join("repairs"));
     repairs
+        .bucket()
+        .start(&settings.par2_bucket, cancel.clone());
+    repairs
         .restore_embedded()
         .await
         .context("restoring saved repair articles")?;

@@ -1212,6 +1212,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/health/par2/bucket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Current access and completed transfers. Reads no objects or credentials. */
+        get: operations["get_bucket"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/par2/bucket/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tests an S3-compatible bucket with settings, saved or not, and changes no settings.
+         *     Masked keys are the saved ones, only for the saved endpoint, bucket, prefix, region and
+         *     addressing (and, for the secret, the saved access key ID). Writes two small objects
+         *     under `probe/` below the prefix and never deletes them. Needs the `par2-bucket`
+         *     experiment.
+         */
+        post: operations["post_bucket_check"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/health/par2/bucket/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Pause or resume new uploads, recovery collection and live eviction. Reads continue. */
+        put: operations["put_bucket_uploads"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health/rejected": {
         parameters: {
             query?: never;
@@ -3528,6 +3585,32 @@ export interface components {
             /** @description The provider's key; none on outages stored before keys were. */
             provider_key?: string | null;
         };
+        BucketCheck: components["schemas"]["Probe"] & {
+            /**
+             * @description Names the tested destination, addressing and keys in this server run, without
+             *     revealing the keys. Equal settings give an equal value until a restart.
+             */
+            fingerprint: string;
+            /**
+             * Format: uuid
+             * @description The saved settings' revision when the test ran.
+             */
+            revision: string;
+        };
+        /**
+         * @description Why a bucket request failed, without any text from the service.
+         * @enum {string}
+         */
+        BucketProblem: "settings" | "unreachable" | "timeout" | "network" | "tls_untrusted" | "tls_name" | "tls_expired" | "tls" | "redirect" | "region" | "clock" | "credentials" | "permission" | "no_bucket" | "capacity" | "throttled" | "server" | "unsupported" | "rejected" | "missing" | "too_large" | "mismatch" | "absence_unclear" | "ambiguous";
+        BucketStatus: {
+            connection: components["schemas"]["RepairBucketState"];
+            /** @description A marker read succeeded, but this connection has no tested write mode. */
+            needs_write_test: boolean;
+            transfers?: components["schemas"]["Transfers"] | null;
+        };
+        BucketUploads: {
+            enabled: boolean;
+        };
         /**
          * @description Sizes are decimal megabytes (1 MB = 1,000,000 bytes), rounded down; all 0 while the
          *     disk cache is off.
@@ -3688,6 +3771,8 @@ export interface components {
             port: number;
             tls: boolean;
         };
+        /** @enum {string} */
+        Conditional: "supported" | "rejected" | "ignored" | "untested";
         ConnectStart: {
             /** Format: int64 */
             expires_in: number;
@@ -6590,6 +6675,29 @@ export interface components {
              */
             url?: string | null;
         };
+        /** @description What the connection test found. */
+        Probe: {
+            /** @description How the service treats `If-None-Match: *` on `PUT`. */
+            conditional_writes: components["schemas"]["Conditional"];
+            /**
+             * Format: int64
+             * @description Time for the whole test.
+             */
+            latency_ms: number;
+            /** @description `problem` as one sentence. */
+            message?: string | null;
+            /**
+             * Format: int32
+             * @description Objects the test left under `probe/` below the prefix. A lifecycle rule that
+             *     expires `probe/` alone removes them.
+             */
+            objects_left: number;
+            /** @description Reads and writes work and a safe write mode exists. */
+            ok: boolean;
+            problem?: components["schemas"]["BucketProblem"] | null;
+            steps: components["schemas"]["Step"][];
+            write_mode?: components["schemas"]["WriteMode"] | null;
+        };
         Problem: {
             path: string;
             reason: string;
@@ -6747,7 +6855,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a28f28-59af-7547-8cf6-78fad75de538
+             * @default 01a28f4b-c7e9-733e-a009-ab0029e23d7c
              */
             id: string;
             /**
@@ -7426,6 +7534,35 @@ export interface components {
              * @default 45
              */
             readahead_window_seconds: number;
+        };
+        /** @description Where the bucket stands, for status displays. */
+        RepairBucketState: {
+            /** @enum {string} */
+            state: "disabled";
+        } | {
+            bound: boolean;
+            /** @enum {string} */
+            state: "off";
+        } | {
+            /** @enum {string} */
+            state: "unbound";
+        } | {
+            /** @enum {string} */
+            state: "reconnect";
+        } | {
+            /** @enum {string} */
+            state: "connecting";
+        } | {
+            /** @enum {string} */
+            state: "ready";
+            uploads: boolean;
+        } | {
+            problem: components["schemas"]["BucketProblem"];
+            /** @enum {string} */
+            state: "unavailable";
+        } | {
+            /** @enum {string} */
+            state: "mismatch";
         };
         RepairCleanupPause: {
             /** @description Which saved database prevented repair cleanup from running. */
@@ -8457,6 +8594,15 @@ export interface components {
             update?: components["schemas"]["Update"] | null;
             version: string;
         };
+        Step: {
+            /** Format: int64 */
+            latency_ms: number;
+            name: components["schemas"]["StepName"];
+            /** @description The request got the answer the test needs. */
+            ok: boolean;
+        };
+        /** @enum {string} */
+        StepName: "create_only" | "read_back" | "repeat_create" | "plain_write" | "absent_read";
         /** @enum {string} */
         Storage: "nzb_file" | "multipart";
         SupportPackRequest: {
@@ -8700,6 +8846,22 @@ export interface components {
              * @description Unix milliseconds; absent while tracing is off.
              */
             until?: number | null;
+        };
+        /**
+         * @description Complete object bodies on this connection, including verification and marker reads.
+         *     A lost PUT reply cannot confirm an upload. These counts exclude partial transfers,
+         *     service errors and HTTP overhead, and never enter provider statistics.
+         */
+        Transfers: {
+            /** Format: int64 */
+            downloaded_bytes: number;
+            /**
+             * Format: int64
+             * @description Unix milliseconds of the last complete GET or acknowledged PUT.
+             */
+            last_success_at?: number | null;
+            /** Format: int64 */
+            uploaded_bytes: number;
         };
         /** @description Concrete performance values: a preset with its overrides applied. */
         Tuning: {
@@ -9314,6 +9476,11 @@ export interface components {
             /** @description `stream`, `queue` or `health`. */
             workload: string;
         };
+        /**
+         * @description How [`Bucket::store`] avoids replacing an object; the connection test picks it.
+         * @enum {string}
+         */
+        WriteMode: "conditional" | "check_then_write";
     };
     responses: never;
     parameters: never;
@@ -11851,6 +12018,103 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_bucket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketStatus"];
+                };
+            };
+        };
+    };
+    post_bucket_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Par2Bucket"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketCheck"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    put_bucket_uploads: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BucketUploads"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BucketStatus"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
             500: {
                 headers: {
