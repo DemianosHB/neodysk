@@ -27,10 +27,12 @@
 #![allow(dead_code)]
 
 pub mod api;
+pub(crate) mod archive;
 pub(crate) mod copy;
 pub mod detach;
 pub mod format;
 pub(crate) mod idle;
+pub(crate) mod kept;
 mod probe;
 pub(crate) mod read;
 mod runtime;
