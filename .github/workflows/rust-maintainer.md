@@ -12,7 +12,7 @@ permissions:
   issues: read
   pull-requests: read
 strict: true
-max-turns: 25
+max-turns: 50
 max-ai-credits: 150
 timeout-minutes: 10
 # Engine notes, verified against the compiled lock.
