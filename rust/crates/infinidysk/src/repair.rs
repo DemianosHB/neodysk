@@ -19,6 +19,18 @@ use tokio::sync::{Notify, Semaphore};
 
 const READERS: usize = 32;
 
+/// Repair storage blocks a job for now. Never a verdict: the worker defers the claim,
+/// refunds its attempt and retries with backoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Blocked {
+    /// Storage that holds a committed repair cannot be read now.
+    #[error("repair storage is unavailable")]
+    Storage,
+    /// Staging must wait for cleanup or verified copies to free local space.
+    #[error("the local repair store is full")]
+    Uploads,
+}
+
 /// Message IDs with a stored repair, as of one repair epoch.
 type Known = Option<(u64, Arc<HashSet<String>>)>;
 
@@ -45,6 +57,10 @@ pub struct Repairs {
     copy_wake: Notify,
     /// Outbound notifier for repair outcomes; set once after startup.
     notifier: Mutex<Option<Arc<crate::notifications::Notifier>>>,
+    /// Storage deferrals per job: their backoff and any known space shortfall. Lost on restart.
+    blocked: Mutex<HashMap<uuid::Uuid, worker::Deferral>>,
+    /// One optional batch at a time, including the one being assembled.
+    capture_slot: Arc<Semaphore>,
     /// Held by tests to stop the worker before its next cancellation poll.
     #[cfg(test)]
     poll_gate: tokio::sync::Mutex<()>,
@@ -113,6 +129,8 @@ fn install_with(
         trim_urgent: AtomicBool::new(false),
         copy_wake: Notify::new(),
         notifier: Mutex::new(None),
+        blocked: Mutex::new(HashMap::new()),
+        capture_slot: Arc::new(Semaphore::new(1)),
         #[cfg(test)]
         poll_gate: tokio::sync::Mutex::new(()),
         bucket,
