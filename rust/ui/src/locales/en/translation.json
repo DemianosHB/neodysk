@@ -1611,7 +1611,7 @@
       "backup_remote_failed": "Off-site backup copy failed",
       "health_failed": "Health check failed",
       "health_repaired": "File repaired",
-      "import_completed": "Import completed (every import)",
+      "import_completed_grouped": "Import completed (grouped for 30 seconds)",
       "import_failed": "Import failed",
       "ip_blocked": "Address blocked after failed sign-ins",
       "ip_unblocked": "Address unblocked",
