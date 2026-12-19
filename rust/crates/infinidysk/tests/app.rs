@@ -255,6 +255,7 @@ async fn unknown_admin_api_paths_answer_json_404_instead_of_a_webdav_challenge()
 
     let (addr, cancel, server, _) = start().await;
     let base = format!("http://{addr}");
+    #[allow(clippy::disallowed_methods)] // The test talks to a loopback server directly (#630).
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))
