@@ -49,6 +49,17 @@ pub struct Recovery<'a> {
     pub(super) data: &'a [u8],
 }
 
+impl Recovery<'_> {
+    pub const fn set(&self) -> Id {
+        self.set
+    }
+
+    /// The exponent as posted; rows with equal exponents mod 65535 are equal rows.
+    pub const fn exponent(&self) -> u32 {
+        self.exponent
+    }
+}
+
 impl<'a> Recovery<'a> {
     /// Verify one complete recovery packet without copying its data.
     pub fn read(packet: &'a [u8], set: Id, slice_size: usize) -> Result<Self, Error> {
@@ -96,6 +107,44 @@ pub struct OwnedRecovery {
 }
 
 impl OwnedRecovery {
+    /// Verifies one complete recovery packet of `(set, slice_size)` and keeps its
+    /// payload in the packet's own buffer, without copying it to a new allocation.
+    pub fn from_packet(mut packet: Vec<u8>, set: Id, slice_size: usize) -> Result<Self, Error> {
+        let exponent = Recovery::read(&packet, set, slice_size)?.exponent;
+        packet.drain(..HEADER + 4);
+        Ok(Self {
+            set,
+            exponent,
+            data: packet,
+        })
+    }
+
+    /// The exact recovery packet this row was read from. A recovery packet has no
+    /// optional fields, so its set, exponent and payload determine every byte.
+    pub fn to_packet(&self) -> Result<Vec<u8>, Error> {
+        let length = HEADER + 4 + self.data.len();
+        let mut packet = reserved(length)?;
+        packet.extend_from_slice(MAGIC);
+        packet.extend_from_slice(&(length as u64).to_le_bytes());
+        packet.extend_from_slice(&[0; 16]);
+        packet.extend_from_slice(&self.set);
+        packet.extend_from_slice(RECOVERY);
+        packet.extend_from_slice(&self.exponent.to_le_bytes());
+        packet.extend_from_slice(&self.data);
+        let digest: Id = Md5::digest(&packet[32..]).into();
+        packet[16..32].copy_from_slice(&digest);
+        Ok(packet)
+    }
+
+    /// Borrows this row for [`Rank::add`] or [`Repair::new`].
+    pub fn as_recovery(&self) -> Recovery<'_> {
+        Recovery {
+            set: self.set,
+            exponent: self.exponent,
+            data: &self.data,
+        }
+    }
+
     pub const fn exponent(&self) -> u32 {
         self.exponent
     }
@@ -294,6 +343,35 @@ impl<'a> Repair<'a> {
             cancelled: false,
             workspace_bytes: required,
         })
+    }
+
+    /// [`Self::workspace_bytes`] of a repair of `count` missing slices among `inputs`,
+    /// known before its rows are read.
+    pub fn workspace_for(slice_size: usize, inputs: usize, count: usize) -> Option<usize> {
+        let stripe = slice_size.min(FINISH_STRIPE);
+        // Covers the `count` row buffers, the in-place `finish` stripe scratch, selection/inversion
+        // matrices, and per-row/per-input bookkeeping.
+        count
+            .checked_mul(slice_size)
+            .and_then(|n| count.checked_mul(stripe).and_then(|s| n.checked_add(s)))
+            .and_then(|n| {
+                count
+                    .checked_mul(count)
+                    .and_then(|m| m.checked_mul(8))
+                    .and_then(|m| n.checked_add(m))
+            })
+            .and_then(|n| {
+                count
+                    .checked_mul(
+                        2 * size_of::<usize>()
+                            + size_of::<u32>()
+                            + 2 * size_of::<Vec<u8>>()
+                            + size_of::<Recovered>()
+                            + size_of::<u16>(),
+                    )
+                    .and_then(|m| n.checked_add(m))
+            })
+            .and_then(|n| n.checked_add(inputs))
     }
 
     /// Conservative admitted storage, including simultaneous recovery output.
@@ -577,6 +655,13 @@ impl<'a> Rank<'a> {
     /// Whether the rows seen so far can rebuild every missing input.
     pub fn full(&self) -> bool {
         self.pivots.len() == self.missing.len()
+    }
+
+    /// `true` when a row with `exponent` would be independent of the rows seen so far.
+    /// Leaves the rank unchanged, so a caller can check a row before it reads it.
+    pub fn adds(&mut self, exponent: u32) -> bool {
+        self.is_independent(exponent, &|| false)
+            .expect("an uncancellable rank check cannot fail")
     }
 
     /// `true` when `row` is independent of the rows seen so far.
