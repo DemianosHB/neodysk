@@ -2201,7 +2201,8 @@
       "failing": "Keine Verbindung möglich",
       "login_rejected": "Anmeldung abgelehnt",
       "paused": "Pausiert",
-      "waiting": "Noch nicht verbunden"
+      "waiting": "Noch nicht verbunden",
+      "about": "Über den Verbindungsstatus von {{name}}"
     },
     "connection_hint": {
       "connected": "Angemeldet; die letzte Verbindung wurde problemlos geöffnet.",
@@ -2285,7 +2286,10 @@
       "speed_socks5": "<rate>{{rate}}</rate> über SOCKS5 {{when}}",
       "speed_test": "Geschwindigkeitstest für {{name}}",
       "speed_title": "Letzter Geschwindigkeitstest {{when}}",
-      "twin": "Gleicher Backbone wie {{name}}: hilft bei dessen Ausfällen, nicht bei fehlenden Artikeln"
+      "twin": "Gleicher Backbone wie {{name}}: hilft bei dessen Ausfällen, nicht bei fehlenden Artikeln",
+      "move_down": "Eine Ebene nach unten",
+      "move_new": "Auf eine neue Ebene",
+      "move_up": "Eine Ebene nach oben"
     },
     "sheet": {
       "add_anyway": "Trotzdem hinzufügen",
@@ -2333,7 +2337,9 @@
       "title_edit": "{{name}} bearbeiten",
       "tls": "TLS verwenden",
       "use_custom": "Eigenen Server verwenden",
-      "username": "Benutzername"
+      "username": "Benutzername",
+      "profile_required": "Wähle deinen Anbieter. Für einen anderen Server wähle „Eigener Server“.",
+      "test_needs_server": "Wähle einen Anbieter oder gib einen Hostnamen ein, um die Anmeldung zu testen."
     },
     "test": {
       "already_fastest": "Tiefe {{depth, number}} ist bereits die schnellste.",
@@ -2394,7 +2400,8 @@
       "title_tune": "Pipeline automatisch abstimmen",
       "title_tune_named": "Verbindungen abstimmen: {{name}}",
       "via_socks5": "Über SOCKS5",
-      "warming": "Aufwärmen"
+      "warming": "Aufwärmen",
+      "runs_on": "Das Schließen lässt den Test weiterlaufen. Mit Stopp beendest du ihn."
     },
     "test_running": "Test läuft",
     "usage": {
@@ -2402,6 +2409,22 @@
       "of_cap": "{{used}} von {{cap}}",
       "resets": "wird am {{date}} zurückgesetzt",
       "since": "{{used}} seit {{date}}"
+    },
+    "dnd": {
+      "cancelled_fallback": "Verschieben abgebrochen. {{name}} bleibt in Ausweichstufe {{level, number}}.",
+      "cancelled_primary": "Verschieben abgebrochen. {{name}} bleibt in Primär.",
+      "instructions": "Drücke die Leertaste, um den Provider aufzunehmen. Verschiebe ihn mit den Pfeiltasten auf eine andere Ebene und lege ihn mit der Leertaste ab, oder brich mit Escape ab.",
+      "moved_fallback": "{{name}} nach Ausweichstufe {{level, number}} verschoben.",
+      "moved_new": "{{name}} auf eine neue Ausweichstufe verschoben.",
+      "moved_primary": "{{name}} nach Primär verschoben.",
+      "over_fallback": "{{name}} ist über Ausweichstufe {{level, number}}.",
+      "over_new": "{{name}} ist über dem Bereich für eine neue Ausweichstufe.",
+      "over_none": "{{name}} ist über keiner Ebene.",
+      "over_primary": "{{name}} ist über Primär.",
+      "start_fallback": "{{name}} aus Ausweichstufe {{level, number}} aufgenommen.",
+      "start_primary": "{{name}} aus Primär aufgenommen.",
+      "stays_fallback": "{{name}} bleibt in Ausweichstufe {{level, number}}.",
+      "stays_primary": "{{name}} bleibt in Primär."
     }
   },
   "queue": {

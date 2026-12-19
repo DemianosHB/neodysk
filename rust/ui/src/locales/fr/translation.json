@@ -2267,7 +2267,8 @@
       "failing": "Connexion impossible",
       "login_rejected": "Identifiants refusés",
       "paused": "En pause",
-      "waiting": "Pas encore connecté"
+      "waiting": "Pas encore connecté",
+      "about": "À propos de l'état de connexion de {{name}}"
     },
     "connection_hint": {
       "connected": "Connecté ; la dernière connexion s'est bien ouverte.",
@@ -2316,7 +2317,10 @@
       "last_speed_test": "Dernier test de vitesse {{when}}",
       "move": "Déplacer {{name}}",
       "no_tls": "sans TLS",
-      "twin": "Même backbone que {{name}} : couvre ses pannes, pas ses articles manquants"
+      "twin": "Même backbone que {{name}} : couvre ses pannes, pas ses articles manquants",
+      "move_down": "Descendre d'un niveau",
+      "move_new": "Vers un nouveau niveau",
+      "move_up": "Monter d'un niveau"
     },
     "sheet": {
       "add_anyway": "Ajouter quand même",
@@ -2358,7 +2362,9 @@
       "title_edit": "Modifier {{name}}",
       "tls": "Utiliser TLS",
       "use_custom": "Utiliser un serveur personnalisé",
-      "username": "Nom d'utilisateur"
+      "username": "Nom d'utilisateur",
+      "profile_required": "Choisissez votre fournisseur. Pour un autre serveur, choisissez « Serveur personnalisé ».",
+      "test_needs_server": "Choisissez un fournisseur ou saisissez un nom d'hôte pour tester la connexion."
     },
     "test": {
       "already_fastest": "La profondeur {{depth, number}} est déjà la plus rapide.",
@@ -2410,11 +2416,28 @@
       "stop": "Arrêter",
       "title_speed": "Test de vitesse",
       "title_speed_named": "Test de vitesse {{name}}",
-      "title_tune_named": "Réglage des connexions {{name}}"
+      "title_tune_named": "Réglage des connexions {{name}}",
+      "runs_on": "Fermer cette fenêtre laisse le test se poursuivre. Utilisez Arrêter pour le terminer."
     },
     "test_running": "Test en cours",
     "usage": {
       "exhausted": "Quota épuisé"
+    },
+    "dnd": {
+      "cancelled_fallback": "Déplacement annulé. {{name}} reste dans Secours {{level, number}}.",
+      "cancelled_primary": "Déplacement annulé. {{name}} reste dans Principal.",
+      "instructions": "Appuyez sur Espace pour saisir le fournisseur. Déplacez-le avec les flèches vers un autre niveau, puis appuyez sur Espace pour le déposer, ou sur Échap pour annuler.",
+      "moved_fallback": "{{name}} déplacé vers Secours {{level, number}}.",
+      "moved_new": "{{name}} déplacé vers un nouveau niveau de secours.",
+      "moved_primary": "{{name}} déplacé vers Principal.",
+      "over_fallback": "{{name}} est au-dessus de Secours {{level, number}}.",
+      "over_new": "{{name}} est au-dessus de la zone d'un nouveau niveau de secours.",
+      "over_none": "{{name}} n'est au-dessus d'aucun niveau.",
+      "over_primary": "{{name}} est au-dessus de Principal.",
+      "start_fallback": "{{name}} saisi depuis Secours {{level, number}}.",
+      "start_primary": "{{name}} saisi depuis Principal.",
+      "stays_fallback": "{{name}} reste dans Secours {{level, number}}.",
+      "stays_primary": "{{name}} reste dans Principal."
     }
   },
   "queue": {
