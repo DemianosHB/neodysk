@@ -3679,6 +3679,11 @@ export interface components {
             upload: components["schemas"]["UploadEstimate"];
         };
         /**
+         * @description Bucket access as the catalog records it.
+         * @enum {string}
+         */
+        BucketMode: "off" | "paused" | "active";
+        /**
          * @description Repairs whose only copy is in a bucket, bound or not. Turning bucket access off makes
          *     them unreadable; detaching or switching buckets first brings them back to disk.
          */
@@ -3708,6 +3713,49 @@ export interface components {
             needs_write_test: boolean;
             read_problem?: components["schemas"]["BucketProblem"] | null;
             transfers?: components["schemas"]["Transfers"] | null;
+        };
+        /**
+         * @description Referenced bucket storage and copy work from the local catalog. The provider may
+         *     bill more, such as old versions and objects no row references.
+         */
+        BucketStorage: {
+            /** Format: int64 */
+            bound_at?: number | null;
+            /**
+             * Format: int64
+             * @description Repairs whose only copy is in a bucket, bound or not.
+             */
+            bucket_only_articles: number;
+            /**
+             * Format: int64
+             * @description NZB sources with a bucket-only repair. One source can hold many files; files
+             *     are not counted, since that needs every file's metadata.
+             */
+            bucket_only_sources: number;
+            /**
+             * Format: int64
+             * @description Copies at the bound bucket whose last upload or check failed.
+             */
+            failed_copies: number;
+            /** @description Distinct PAR2 set indexes saved at the bound bucket. */
+            indexes: components["schemas"]["StoredObjects"];
+            /** Format: int64 */
+            last_verified_at?: number | null;
+            mode?: components["schemas"]["BucketMode"] | null;
+            /** @description Distinct repaired-article objects verified at the bound bucket. */
+            patches: components["schemas"]["StoredObjects"];
+            /**
+             * Format: int64
+             * @description Repairs in use without a verified copy at the bound bucket.
+             */
+            pending_uploads: number;
+            /** @description Distinct recovery packets saved at the bound bucket. */
+            recovery: components["schemas"]["StoredObjects"];
+            /**
+             * Format: int64
+             * @description Set indexes and recovery packets saved only at an earlier bucket.
+             */
+            references_elsewhere: number;
         };
         BucketUploads: {
             enabled: boolean;
@@ -3974,6 +4022,11 @@ export interface components {
         };
         /** @enum {string} */
         ConversionState: "idle" | "running" | "waiting" | "cancelled";
+        /**
+         * @description A current problem with reading the file's repaired articles.
+         * @enum {string}
+         */
+        CoverageIssue: "bucket_detached" | "bucket_off" | "bucket_unavailable" | "copy_failed" | "conflicting_repairs" | "unknown_mapping";
         CreateAddonToken: {
             /** @description Who the token is for, like "Anna's TV". */
             label: string;
@@ -4595,6 +4648,11 @@ export interface components {
              */
             umask: string | null;
         };
+        /**
+         * @description Where the private index of one PAR2 set the file reads is saved.
+         * @enum {string}
+         */
+        IndexState: "saved" | "elsewhere" | "missing";
         /** @description One indexer's hit counts in the current reset window (v1 `IndexerApiUsageRow`). */
         IndexerApiUsageRow: {
             /**
@@ -5550,6 +5608,11 @@ export interface components {
             /** Format: int64 */
             start_ms: number;
         };
+        /**
+         * @description How completely the file's articles were matched against the repair catalog.
+         * @enum {string}
+         */
+        Mapping: "complete" | "partial" | "unknown";
         Mark: {
             /**
              * Format: int64
@@ -6163,6 +6226,7 @@ export interface components {
             verify_only: boolean;
         };
         Par2Jobs: {
+            bucket?: components["schemas"]["BucketStorage"] | null;
             cleanup_pause?: components["schemas"]["RepairCleanupPause"] | null;
             enabled: boolean;
             /** @description Pending jobs, then the latest finished ones. */
@@ -6176,6 +6240,7 @@ export interface components {
             storage_used_bytes?: number | null;
         };
         Par2Status: {
+            coverage?: components["schemas"]["RepairCoverage"] | null;
             enabled: boolean;
             /**
              * @description A saved repair still waits for the FUSE mount to refresh, even when
@@ -6956,7 +7021,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a28f85-2340-7146-8938-f9db2a382445
+             * @default 01a28f95-f9fe-75c4-8a21-8a2228509b76
              */
             id: string;
             /**
@@ -7712,6 +7777,55 @@ export interface components {
             /** @description Where the operator can resolve the saved copy without automatic deletion. */
             resolution: components["schemas"]["CleanupResolution"];
         };
+        /**
+         * @description The repaired articles one file reads, by where their verified bytes are. Counts each
+         *     posted article once, including articles of an archive volume the file shares.
+         */
+        RepairCoverage: {
+            /**
+             * Format: int64
+             * @description On disk and verified at the bound bucket.
+             */
+            both: number;
+            /**
+             * Format: int64
+             * @description Only at the bound bucket.
+             */
+            bucket_only: number;
+            /** @description Reading the whole file needs a bucket. */
+            depends_on_bucket: boolean;
+            /**
+             * Format: int64
+             * @description Only at a bucket this install is not bound to now.
+             */
+            detached: number;
+            /**
+             * Format: int64
+             * @description Copies at the bound bucket whose last upload or check failed.
+             */
+            failed: number;
+            issues: components["schemas"]["CoverageIssue"][];
+            /**
+             * Format: int64
+             * @description Latest complete check of one of these articles at the bound bucket.
+             */
+            last_verified_at?: number | null;
+            /** Format: int64 */
+            local_only: number;
+            mapping: components["schemas"]["Mapping"];
+            /**
+             * Format: int64
+             * @description Posted files the file reads that name no PAR2 set.
+             */
+            posted_files_without_set: number;
+            /** @description The PAR2 sets the file reads, in file order. */
+            sets: components["schemas"]["SetCoverage"][];
+            /**
+             * Format: int64
+             * @description Placeholders whose repair state is unknown because their posted range is.
+             */
+            unknown_articles: number;
+        };
         RescueView: {
             /** Format: int64 */
             count: number;
@@ -8167,6 +8281,22 @@ export interface components {
         SessionView: components["schemas"]["ReadView"] & {
             /** @description Stall totals and their causes; present when the read was traced. */
             summary: Record<string, never>;
+        };
+        /** @description Saved PAR2 data of one set, separate from what the file's repairs depend on. */
+        SetCoverage: {
+            index: components["schemas"]["IndexState"];
+            /** Format: int64 */
+            index_verified_at?: number | null;
+            /**
+             * Format: int64
+             * @description Recovery packets saved with the index.
+             */
+            recovery_packets: number;
+            /**
+             * Format: int64
+             * @description Packets kept per set at most.
+             */
+            recovery_target: number;
         };
         Settings: {
             /**
@@ -8743,6 +8873,12 @@ export interface components {
         StepName: "create_only" | "read_back" | "repeat_create" | "plain_write" | "absent_read";
         /** @enum {string} */
         Storage: "nzb_file" | "multipart";
+        StoredObjects: {
+            /** Format: int64 */
+            encoded_bytes: number;
+            /** Format: int64 */
+            objects: number;
+        };
         SupportPackRequest: {
             /** @description Add the read traces the server still holds. */
             include_traces?: boolean;

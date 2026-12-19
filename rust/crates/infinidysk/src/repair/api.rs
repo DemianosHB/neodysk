@@ -18,6 +18,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::admin::{Admin, ApiError, Fail};
+use coverage::{BucketStorage, RepairCoverage};
 
 #[derive(Serialize, ToSchema)]
 pub struct Par2Job {
@@ -84,6 +85,8 @@ impl From<Job> for Par2Job {
     }
 }
 
+mod coverage;
+
 const WAITING: &str = "Waiting for the FUSE mount to refresh.";
 
 // An uncertain commit also needs invalidation. Preserve its error and never
@@ -115,13 +118,22 @@ pub struct Par2Status {
     /// A saved repair still waits for the FUSE mount to refresh, even when
     /// `repair` is absent because its coverage is stale. Repairs wait for it.
     refresh_pending: bool,
+    /// Where the saved repairs this file reads are kept, from the local catalog. Absent
+    /// when no repair, saved PAR2 data or bucket could apply to the file. A past job is
+    /// never coverage.
+    coverage: Option<RepairCoverage>,
 }
 
-async fn owner(db: &infinidysk_db::Db, id: Uuid) -> Result<(Owner, Option<BlobId>), Fail> {
+async fn file(db: &infinidysk_db::Db, id: Uuid) -> Result<infinidysk_db::Item, Fail> {
     let item = db.item(ItemId(id)).await?.ok_or(Fail::NotFound)?;
     if item.meta_blob.is_none() {
         return Err(Fail::Bad("Only files support PAR2 work.".into()));
     }
+    Ok(item)
+}
+
+async fn owner(db: &infinidysk_db::Db, id: Uuid) -> Result<(Owner, Option<BlobId>), Fail> {
+    let item = file(db, id).await?;
     Ok((Owner::Item(item.id), item.nzb_blob))
 }
 
@@ -131,9 +143,22 @@ pub async fn get_par2_status(
     State(admin): State<Arc<Admin>>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Par2Status>, Fail> {
-    par2_status(admin.queue.db(), &admin.vfs, id)
-        .await
-        .map(Json)
+    let mut status = par2_status(admin.queue.db(), &admin.vfs, id).await?;
+    if let Some(coverage) = &mut status.coverage
+        && coverage.bucket_only > 0
+        && !coverage
+            .issues
+            .contains(&coverage::CoverageIssue::BucketOff)
+        && admin
+            .repairs
+            .bucket_session()
+            .is_none_or(|session| session.reads.problem().is_some())
+    {
+        coverage
+            .issues
+            .push(coverage::CoverageIssue::BucketUnavailable);
+    }
+    Ok(Json(status))
 }
 
 pub(super) async fn par2_status(
@@ -141,7 +166,8 @@ pub(super) async fn par2_status(
     vfs: &Vfs,
     id: Uuid,
 ) -> Result<Par2Status, Fail> {
-    let (owner, nzb) = owner(db, id).await?;
+    let item = file(db, id).await?;
+    let (owner, nzb) = (Owner::Item(item.id), item.nzb_blob);
     Ok(Par2Status {
         enabled: infinidysk_core::experiment("par2-repair"),
         repair: db
@@ -150,6 +176,7 @@ pub(super) async fn par2_status(
             .map(|job| job_status(vfs, job)),
         verification: db.par2_result(owner, true).await?.map(Into::into),
         refresh_pending: nzb.is_some_and(|nzb| vfs.repair_refresh_pending(nzb)),
+        coverage: coverage::file_coverage(db, &item).await,
     })
 }
 
@@ -324,6 +351,10 @@ pub struct Par2Jobs {
     storage_used_bytes: Option<u64>,
     /// Set when repair cleanup paused to protect an unreadable rollback database.
     cleanup_pause: Option<RepairCleanupPause>,
+    /// Referenced bucket storage from the local catalog. Absent while no bucket is bound
+    /// and no repair or saved PAR2 data depends on an earlier one, or when the catalog
+    /// cannot be read; the jobs stay usable.
+    bucket: Option<BucketStorage>,
 }
 
 #[utoipa::path(get, path = "/api/v1/health/par2", tag = "health",
@@ -359,6 +390,16 @@ pub async fn get_par2_jobs(State(admin): State<Arc<Admin>>) -> Result<Json<Par2J
             })
             .ok(),
         cleanup_pause,
+        bucket: admin
+            .queue
+            .db()
+            .bucket_summary()
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(reason = %error, "repair bucket storage could not be read");
+            })
+            .ok()
+            .and_then(|summary| coverage::storage(&summary)),
     }))
 }
 
