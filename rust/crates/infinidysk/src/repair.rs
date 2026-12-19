@@ -435,7 +435,6 @@ impl Repairs {
             return Err(Error::Repair("committed article identities changed"));
         }
         // Bucket bytes are delivered only while the revision that read them is current.
-<<<<<<< HEAD
         if let Some(reads) = remote {
             if !reads.current(&self.db).await {
                 return Err(Error::RepairUnavailable);
@@ -443,12 +442,6 @@ impl Repairs {
             if current.contains(&selected) {
                 reads.refill(self, selected, body.data.clone());
             }
-=======
-        if let Some(reads) = remote
-            && !reads.current(&self.db).await
-        {
-            return Err(Error::RepairUnavailable);
->>>>>>> origin/rust
         }
         // Every current copy has the selected body, so a replaced copy still serves it.
         // Revocation of every copy still reports a miss.

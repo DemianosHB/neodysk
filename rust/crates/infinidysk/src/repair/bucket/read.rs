@@ -297,7 +297,6 @@ impl Reads {
         lock(&self.outage).problem
     }
 
-<<<<<<< HEAD
     /// At most one refill. Never wait for publication or keep a queue of article bytes.
     /// The lifecycle guard and the receipt both survive until catalog reconciliation.
     pub(crate) fn refill(
@@ -344,8 +343,6 @@ impl Reads {
         });
     }
 
-=======
->>>>>>> origin/rust
     /// No transfer runs and no admission is held.
     #[cfg(test)]
     pub(super) fn idle(&self) -> bool {
