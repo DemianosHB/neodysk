@@ -1528,7 +1528,7 @@
     "event": {
       "health_failed": "Integritätsprüfung fehlgeschlagen",
       "health_repaired": "Datei repariert",
-      "import_completed": "Import abgeschlossen (jeder Import)",
+      "import_completed_grouped": "Import abgeschlossen (30 Sekunden gebündelt)",
       "import_failed": "Import fehlgeschlagen",
       "ip_blocked": "Adresse nach Fehlversuchen gesperrt",
       "ip_unblocked": "Adresse entsperrt",
