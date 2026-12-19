@@ -462,6 +462,16 @@ struct Fetch {
     silent: bool,
 }
 
+/// Whether a segment's bytes may reach the reader before the article has fully decoded and
+/// any posted CRC has been checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArticleDelivery {
+    /// Bytes stream in as they arrive, so a segment is readable before it completes.
+    Streamed,
+    /// Nothing is served until the whole article decoded and its posted CRC matched.
+    Whole,
+}
+
 struct Partial {
     rx: mpsc::UnboundedReceiver<(usize, Bytes)>,
     /// Received chunks in arrival order, each with its offset in the article; together
@@ -575,6 +585,8 @@ pub struct SegmentReader {
     prewarm: bool,
     /// Background-priority reads that fail instead of filling, padding or cutting.
     strict: bool,
+    /// Whether segments stream in as they arrive or only once verified.
+    delivery: ArticleDelivery,
     budget: Option<Budget>,
     /// Connections this session may use at once; `None` is unlimited.
     cap: Option<ConnectionCap>,
@@ -662,6 +674,7 @@ impl SegmentReader {
             prefetch,
             prewarm: true,
             strict: false,
+            delivery: ArticleDelivery::Streamed,
             budget: None,
             cap: None,
             cache: None,
@@ -746,6 +759,24 @@ impl SegmentReader {
     pub const fn with_strict(mut self) -> Self {
         self.strict = true;
         self.prewarm = false;
+        self
+    }
+
+    /// Serves an article only once it has fully decoded and its posted CRC matched, never
+    /// its partial body. For readers whose bytes outlive a failed read, such as FUSE with
+    /// the kernel page cache. Prefetch, hedging and gap handling stay as they are. Streams
+    /// already in flight stop, and the ranges they served stay for the divergence check.
+    #[must_use]
+    pub fn with_whole_articles(mut self) -> Self {
+        self.delivery = ArticleDelivery::Whole;
+        for partial in self
+            .pending
+            .iter_mut()
+            .filter_map(|fetch| fetch.partial.as_mut())
+        {
+            partial.stopped = true;
+            partial.wanted.store(false, Ordering::Relaxed);
+        }
         self
     }
 
@@ -1200,27 +1231,9 @@ impl SegmentReader {
             let probe = self.probe(index, wait.clone(), false);
             probe.step(Step::Queued);
             // Bodies stream in once armed below, so a segment is readable before it
-            // fully arrives; strict reads never stream.
-            let (progress, partial) = if strict {
-                (None, None)
-            } else {
-                let wanted = Arc::new(AtomicBool::new(false));
-                let (tx, rx) = mpsc::unbounded_channel();
-                let progress = Progress {
-                    tx,
-                    wanted: Arc::clone(&wanted),
-                    demand: Arc::clone(&demand),
-                    watch: self.watch.clone(),
-                };
-                let partial = Partial {
-                    rx,
-                    chunks: VecDeque::new(),
-                    wanted,
-                    served: Vec::new(),
-                    stopped: false,
-                };
-                (Some(progress), Some(partial))
-            };
+            // fully arrives; strict and whole-article reads never stream.
+            let (progress, partial) =
+                self.partial_fetch(false, Arc::clone(&demand), self.watch.clone());
             self.pending.push_back(Fetch {
                 task: tokio::spawn(async move {
                     // Waiting for publication must not hold memory needed to drain other readers.
@@ -1589,6 +1602,36 @@ impl SegmentReader {
         }
     }
 
+    /// The progress channel and [`Partial`] of a fetch that streams its body in, or
+    /// `(None, None)` for a reader that serves only whole verified articles or fails on
+    /// anything not exactly as posted. `armed` starts the stream at once.
+    fn partial_fetch(
+        &self,
+        armed: bool,
+        demand: Arc<Demand>,
+        watch: Option<Arc<Watch>>,
+    ) -> (Option<Progress>, Option<Partial>) {
+        if self.strict || self.delivery == ArticleDelivery::Whole {
+            return (None, None);
+        }
+        let wanted = Arc::new(AtomicBool::new(armed));
+        let (tx, rx) = mpsc::unbounded_channel();
+        let progress = Progress {
+            tx,
+            wanted: Arc::clone(&wanted),
+            demand,
+            watch,
+        };
+        let partial = Partial {
+            rx,
+            chunks: VecDeque::new(),
+            wanted,
+            served: Vec::new(),
+            stopped: false,
+        };
+        (Some(progress), Some(partial))
+    }
+
     /// Replaces the head fetch with a new one that streams in and skips the budget, as a
     /// fetch the reader waits on may.
     fn refetch_head(&mut self) {
@@ -1603,15 +1646,8 @@ impl SegmentReader {
         let wait = Some(Arc::new(Wait::default()));
         let probe = self.probe(index, wait.clone(), false);
         probe.step(Step::Queued);
-        let wanted = Arc::new(AtomicBool::new(true));
-        let (tx, rx) = mpsc::unbounded_channel();
-        let progress = Progress {
-            tx,
-            wanted: Arc::clone(&wanted),
-            // The reader is blocked on this refetch from the start (#386).
-            demand: Demand::blocking(),
-            watch: self.watch.clone(),
-        };
+        // The reader is blocked on this refetch from the start (#386).
+        let (progress, partial) = self.partial_fetch(true, Demand::blocking(), self.watch.clone());
         let task = tokio::spawn(async move {
             probe.step(Step::Bypassed);
             let connection = connection_permit(cap.as_ref()).await;
@@ -1625,7 +1661,7 @@ impl SegmentReader {
                 source,
                 &layout.segments[index],
                 Some(&probe),
-                Some(progress),
+                progress,
                 &hole,
                 false,
             )
@@ -1650,12 +1686,9 @@ impl SegmentReader {
             task,
             started: Instant::now(),
             waited: true,
-            partial: Some(Partial {
-                rx,
+            partial: partial.map(|partial| Partial {
                 chunks: carried,
-                wanted,
-                served: Vec::new(),
-                stopped: false,
+                ..partial
             }),
             urgent: None,
             demand: Demand::blocking(),
