@@ -304,6 +304,7 @@ pub(crate) const fn outcome(error: &Error) -> Outcome {
         Error::Placement(_) => Reason::Placement,
         Error::Unavailable
         | Error::QuotaExhausted
+        | Error::BudgetSpent
         | Error::InvalidArgument(_)
         | Error::Repair(_)
         | Error::DamagedRepair(_)
