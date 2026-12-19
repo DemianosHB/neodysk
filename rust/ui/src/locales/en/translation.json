@@ -1759,6 +1759,7 @@
     }
   },
   "notifications": {
+    "action_for": "{{action}}: {{name}}",
     "add": "Add webhook",
     "all_events": "All events",
     "column": {

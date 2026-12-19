@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Send, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import type { MessageKey } from "../i18n";
 import { toast } from "sonner";
@@ -181,6 +181,9 @@ export function NotificationsPanel({ title, description }: { title: string; desc
           <TableBody>
             {webhooks.map((w) => {
               const last = lastById.get(w.id) ?? null;
+              // The icon buttons name the webhook they act on, so a row's buttons differ for a screen reader.
+              const named = (action: string) =>
+                t("notifications.action_for", { action, name: w.name || t("notifications.unnamed") });
               return (
                 <TableRow key={w.id}>
                   <TableCell>
@@ -195,8 +198,10 @@ export function NotificationsPanel({ title, description }: { title: string; desc
                         }
                       />
                       <div>
-                        <div className="font-medium">{w.name || t("notifications.unnamed")}</div>
-                        <div className="text-muted-foreground max-w-72 truncate text-xs">{w.url}</div>
+                        <div className="font-medium break-words">{w.name || t("notifications.unnamed")}</div>
+                        <div className="text-muted-foreground max-w-72 truncate text-xs" title={w.url}>
+                          {w.url}
+                        </div>
                       </div>
                     </div>
                   </TableCell>
@@ -223,13 +228,26 @@ export function NotificationsPanel({ title, description }: { title: string; desc
                   </TableCell>
                   <TableCell className="w-0">
                     <div className="flex items-center gap-1">
-                      <Button size="sm" variant="ghost" onClick={() => test.mutate(w.id)} disabled={test.isPending} title={t("notifications.send_test")}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => test.mutate(w.id)}
+                        disabled={test.isPending}
+                        title={t("notifications.send_test")}
+                        aria-label={named(t("notifications.send_test"))}
+                      >
                         <Send className="size-4" />
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setEditing(w)} title={t("notifications.edit")}>
+                      <Button size="sm" variant="ghost" onClick={() => setEditing(w)} title={t("notifications.edit")} aria-label={named(t("notifications.edit"))}>
                         <span className="text-xs underline">{t("notifications.edit")}</span>
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setDeleting(w.id)} title={t("notifications.delete_webhook")}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setDeleting(w.id)}
+                        title={t("notifications.delete_webhook")}
+                        aria-label={named(t("notifications.delete_webhook"))}
+                      >
                         <Trash2 className="size-4" />
                       </Button>
                     </div>
@@ -285,6 +303,9 @@ function WebhookDialog({
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<NotificationWebhook | null>(null);
+  // A missing address is said under its field and focus goes there: the buttons may be out of sight in a long dialog.
+  const [urlMissing, setUrlMissing] = useState(false);
+  const urlInput = useRef<HTMLInputElement>(null);
   const current = draft ?? webhook;
   if (!open || !current) return null;
   const set = (next: Partial<NotificationWebhook>) => setDraft({ ...current, ...next });
@@ -311,7 +332,24 @@ function WebhookDialog({
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="webhook-url">{t("notifications.field.url")}</Label>
-            <Input id="webhook-url" value={current.url} onChange={(e) => set({ url: e.target.value })} placeholder="https://…" {...notAPassword} />
+            <Input
+              id="webhook-url"
+              ref={urlInput}
+              value={current.url}
+              aria-invalid={urlMissing || undefined}
+              aria-describedby={urlMissing ? "webhook-url-error" : undefined}
+              onChange={(e) => {
+                set({ url: e.target.value });
+                setUrlMissing(false);
+              }}
+              placeholder="https://…"
+              {...notAPassword}
+            />
+            {urlMissing && (
+              <p id="webhook-url-error" role="alert" className="text-destructive text-xs">
+                {t("notifications.error.url_required")}
+              </p>
+            )}
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="webhook-format">{t("notifications.field.format")}</Label>
@@ -368,7 +406,18 @@ function WebhookDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("common.cancel")}</Button>
-          <Button onClick={() => onSave(current)}>{t("common.save")}</Button>
+          <Button
+            onClick={() => {
+              if (current.url.trim() === "") {
+                setUrlMissing(true);
+                urlInput.current?.focus();
+                return;
+              }
+              onSave(current);
+            }}
+          >
+            {t("common.save")}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
