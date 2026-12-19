@@ -8,7 +8,7 @@
 //! keeps the last attempt per webhook in the database for the UI. Payloads carry ids
 //! (`item`), never secrets.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -21,6 +21,7 @@ use infinidysk_db::Db;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, RwLock, broadcast};
+use tokio::time::sleep_until;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use utoipa::ToSchema;
@@ -51,6 +52,11 @@ pub(crate) const REJECTION_WINDOW: Duration = Duration::from_mins(10);
 const REJECTION_KEYS: usize = 1024;
 /// Events kept for the SAB API's `warnings` answer, newest last.
 const RECENT: usize = 32;
+/// How long finished imports are collected before one `queue.import.completed` event
+/// tells about all of them. The first import of a group opens the window.
+pub(crate) const IMPORT_GROUP_WINDOW: Duration = Duration::from_secs(30);
+/// Imports one group holds; a full group is sent at once.
+const IMPORT_GROUP_MAX: usize = 100;
 
 /// The kinds a webhook subscribes to, and the SAB `warnings` severities; the enum lives in
 /// `infinidysk-settings` because the notification settings list it.
@@ -104,6 +110,75 @@ pub struct Notifier {
     scan_timer: AtomicBool,
     /// Wakes the loop for a scan of folders an Arr imported into (#801).
     scan_wake: Notify,
+    /// How long [`ImportGroup`] collects finished imports.
+    import_window: Duration,
+}
+
+/// Finished imports waiting for their group to be sent as one event. The first import
+/// opens the window; a job counts once however often it is reported.
+#[derive(Default)]
+struct ImportGroup {
+    /// Jobs seen in this group, by id.
+    jobs: HashSet<String>,
+    /// Imports that carry no job id; each counts on its own.
+    anonymous: usize,
+    /// The only job's text, kept for a group of one.
+    first: Option<(String, Option<String>)>,
+    /// When the group is sent.
+    flush_at: Option<tokio::time::Instant>,
+}
+
+impl ImportGroup {
+    fn add(&mut self, event: &Event, window: Duration) {
+        let counted = if let Some(job) = &event.item {
+            self.jobs.insert(job.clone())
+        } else {
+            self.anonymous += 1;
+            true
+        };
+        if counted && self.first.is_none() {
+            self.first = Some((event.message.clone(), event.item.clone()));
+        }
+        if counted && self.flush_at.is_none() {
+            self.flush_at = Some(tokio::time::Instant::now() + window);
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.jobs.len() + self.anonymous
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn is_full(&self) -> bool {
+        self.len() >= IMPORT_GROUP_MAX
+    }
+
+    /// When the group is due; now for an empty one, which is never waited on.
+    fn deadline(&self) -> tokio::time::Instant {
+        self.flush_at.unwrap_or_else(tokio::time::Instant::now)
+    }
+
+    /// The event for everything collected, and an empty group. A group of one keeps its
+    /// own message and job; a larger one names the count.
+    fn take(&mut self) -> Option<Event> {
+        let count = self.len();
+        let first = self.first.take();
+        *self = Self::default();
+        let (message, item) = match (count, first) {
+            (0, _) => return None,
+            (1, Some((message, item))) => (message, item),
+            _ => (format!("{count} imports completed."), None),
+        };
+        Some(Event {
+            kind: EventKind::QueueImportCompleted,
+            message,
+            timestamp_ms: now_ms(),
+            item,
+        })
+    }
 }
 
 /// Remembers when each (surface, path, client) last fired a `write.rejected` event.
@@ -169,6 +244,13 @@ fn now_ms() -> i64 {
 }
 
 impl Notifier {
+    /// Collects finished imports for `window` instead of [`IMPORT_GROUP_WINDOW`].
+    #[must_use]
+    pub fn with_import_window(mut self, window: Duration) -> Self {
+        self.import_window = window;
+        self
+    }
+
     pub fn new(config: Arc<RwLock<ConfigStore>>, db: Db) -> Result<Self, reqwest::Error> {
         let (tx, _) = broadcast::channel(BUS);
         Ok(Self {
@@ -182,6 +264,7 @@ impl Notifier {
             playback: crate::playback::Playback::new(Arc::clone(&config))?,
             scan_timer: AtomicBool::new(false),
             scan_wake: Notify::new(),
+            import_window: IMPORT_GROUP_WINDOW,
             config,
             db,
             rejected: Throttle::default(),
@@ -258,9 +341,16 @@ impl Notifier {
     /// Receives events and delivers them until `cancel` ends the process.
     pub async fn run(self: Arc<Self>, cancel: CancellationToken) {
         let mut rx = self.tx.subscribe();
+        let mut imports = ImportGroup::default();
         loop {
             let event = tokio::select! {
                 () = cancel.cancelled() => return,
+                () = sleep_until(imports.deadline()), if !imports.is_empty() => {
+                    if let Some(event) = imports.take() {
+                        self.dispatch(&event).await;
+                    }
+                    continue;
+                }
                 () = self.scan_wake.notified() => {
                     let this = Arc::clone(&self);
                     let cancel = cancel.clone();
@@ -277,9 +367,18 @@ impl Notifier {
                 },
             };
             if event.kind == EventKind::QueueImportCompleted {
+                // The media servers hear of every import at once; only the message to the
+                // webhooks waits for its group.
                 let this = Arc::clone(&self);
                 let cancel = cancel.clone();
                 tokio::spawn(async move { this.scan_media(cancel, Trigger::Import).await });
+                imports.add(&event, self.import_window);
+                if imports.is_full()
+                    && let Some(event) = imports.take()
+                {
+                    self.dispatch(&event).await;
+                }
+                continue;
             }
             self.dispatch(&event).await;
         }
@@ -982,9 +1081,63 @@ pub fn router() -> Router<Arc<crate::admin::Admin>> {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    fn import(job: Option<&str>) -> Event {
+        Event {
+            kind: EventKind::QueueImportCompleted,
+            message: "Import completed.".to_owned(),
+            timestamp_ms: 0,
+            item: job.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn one_import_keeps_its_own_message_and_job() {
+        let mut group = ImportGroup::default();
+        group.add(&import(Some("7")), IMPORT_GROUP_WINDOW);
+        let event = group.take().expect("one import");
+        assert_eq!(event.message, "Import completed.");
+        assert_eq!(event.item.as_deref(), Some("7"));
+        assert!(group.is_empty() && group.take().is_none());
+    }
+
+    #[test]
+    fn many_imports_are_one_event_that_counts_each_job_once() {
+        let mut group = ImportGroup::default();
+        for job in ["1", "2", "2", "3"] {
+            group.add(&import(Some(job)), IMPORT_GROUP_WINDOW);
+        }
+        group.add(&import(None), IMPORT_GROUP_WINDOW);
+        let event = group.take().expect("a group");
+        assert_eq!(event.message, "4 imports completed.");
+        assert_eq!(event.item, None);
+        assert!(group.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_import_opens_the_window_and_later_ones_do_not_move_it() {
+        let mut group = ImportGroup::default();
+        group.add(&import(Some("1")), IMPORT_GROUP_WINDOW);
+        let due = group.deadline();
+        tokio::time::advance(Duration::from_secs(20)).await;
+        group.add(&import(Some("2")), IMPORT_GROUP_WINDOW);
+        assert_eq!(group.deadline(), due);
+        group.take();
+        group.add(&import(Some("3")), IMPORT_GROUP_WINDOW);
+        assert!(group.deadline() > due, "a new group opens a new window");
+    }
+
+    #[test]
+    fn a_full_group_is_due_at_once() {
+        let mut group = ImportGroup::default();
+        for job in 0..IMPORT_GROUP_MAX {
+            assert!(!group.is_full());
+            group.add(&import(Some(&job.to_string())), IMPORT_GROUP_WINDOW);
+        }
+        assert!(group.is_full());
+    }
 
     #[test]
     fn retry_after_reads_seconds_and_http_dates() {

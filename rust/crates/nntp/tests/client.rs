@@ -2161,3 +2161,156 @@ async fn requests_during_the_connect_backoff_count_one_connect_failure() {
         "every caller still saw its failure"
     );
 }
+
+fn limited_provider(
+    port: u16,
+    max_connections: usize,
+    min_connections: usize,
+    downloads: &Arc<Downloads>,
+) -> Provider {
+    let endpoint = Endpoint::new(
+        "127.0.0.1",
+        port,
+        TlsMode::Plain,
+        None,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let config = PoolConfig {
+        max_connections,
+        pipeline_depth: 1,
+        idle_timeout: Duration::from_secs(5),
+        min_connections,
+    };
+    Provider {
+        pool: Pool::new(endpoint, config, Arc::clone(downloads)).unwrap(),
+        key: port.to_string(),
+        name: port.to_string(),
+        priority: 0,
+        backbone: None,
+    }
+}
+
+/// Failed requests the provider's counters hold for every workload.
+fn failed(client: &Client) -> u64 {
+    client
+        .stats()
+        .iter()
+        .flat_map(|p| p.workloads.iter())
+        .map(|w| w.failed)
+        .sum()
+}
+
+#[tokio::test]
+async fn saving_settings_keeps_the_provider_within_its_connection_limit() {
+    let corpus = Corpus::generate(1025, 3, ARTICLE_SIZE);
+    // A third socket would be turned away, as a provider does with a 502.
+    let server = LoopbackServer::start_limited(corpus.articles.clone(), 2)
+        .await
+        .unwrap();
+    let port = server.addr().port();
+    let downloads = Downloads::new(8);
+    let client = Arc::new(Client::new([limited_provider(port, 2, 0, &downloads)]));
+    let ids: Vec<String> = corpus
+        .articles
+        .iter()
+        .map(|a| a.message_id.clone())
+        .collect();
+    let (arrived_a, release_a) = server.hold_article(&ids[0]);
+    let (arrived_b, release_b) = server.hold_article(&ids[1]);
+    let fetch = |id: String| {
+        let client = Arc::clone(&client);
+        tokio::spawn(async move { client.body(&id, Workload::Stream, None).await })
+    };
+    let first = fetch(ids[0].clone());
+    let second = fetch(ids[1].clone());
+    arrived_a.await.unwrap();
+    arrived_b.await.unwrap();
+    assert_eq!(server.open_connections(), 2);
+
+    // The save replaces the pool while both sockets are busy.
+    client.replace([limited_provider(port, 2, 0, &downloads)]);
+    let third = fetch(ids[2].clone());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !third.is_finished(),
+        "the new pool waits for the sockets of the old one"
+    );
+    assert_eq!(server.peak_connections(), 2);
+
+    // The old sockets finish their requests, say QUIT, and make room.
+    release_a.send(()).unwrap();
+    release_b.send(()).unwrap();
+    assert!(first.await.unwrap().is_ok());
+    assert!(second.await.unwrap().is_ok());
+    let third = tokio::time::timeout(Duration::from_secs(5), third)
+        .await
+        .expect("the new pool opens once the old sockets closed")
+        .unwrap();
+    assert!(third.is_ok());
+    assert_eq!(server.peak_connections(), 2, "never more than the limit");
+    assert_eq!(failed(&client), 0);
+    assert!(
+        server.quit_commands() >= 2,
+        "the old sockets said QUIT instead of lingering"
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_reaches_a_replaced_pool_follows_the_settings_to_the_new_one() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let id = corpus.articles[0].message_id.clone();
+    // The first provider lacks the article and answers late; the second has it.
+    let first = LoopbackServer::start([]).await.unwrap();
+    let second = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let (first_port, second_port) = (first.addr().port(), second.addr().port());
+    let downloads = Downloads::new(4);
+    let providers = || {
+        [
+            provider(first_port, 0, None, &downloads),
+            provider(second_port, 1, None, &downloads),
+        ]
+    };
+    let client = Arc::new(Client::new(providers()));
+    let (arrived, release) = first.hold_article(&id);
+    let request = {
+        let (client, id) = (Arc::clone(&client), id.clone());
+        tokio::spawn(async move { client.body(&id, Workload::Stream, None).await })
+    };
+    arrived.await.unwrap();
+
+    // The save lands while the request waits on the first provider. Its walk then
+    // reaches the second provider's replaced pool, which turns it away.
+    client.replace(providers());
+    release.send(()).unwrap();
+
+    let body = tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .expect("the request ends")
+        .unwrap()
+        .expect("the current second provider answers");
+    assert_eq!(body.data.as_ref(), corpus.data.as_slice());
+    assert_eq!(failed(&client), 0, "a replaced pool is no provider failure");
+}
+
+#[tokio::test]
+async fn warming_after_a_save_waits_for_the_old_sockets_and_fills_the_floor() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start_limited(corpus.articles.clone(), 2)
+        .await
+        .unwrap();
+    let port = server.addr().port();
+    let downloads = Downloads::new(4);
+    let client = Client::new([limited_provider(port, 2, 2, &downloads)]);
+    client.warm().await;
+    assert_eq!(server.open_connections(), 2);
+
+    client.replace([limited_provider(port, 2, 2, &downloads)]);
+    tokio::time::timeout(Duration::from_secs(10), client.warm_after_retire())
+        .await
+        .expect("warming ends");
+    assert_eq!(server.peak_connections(), 2, "old and new never overlap");
+    assert_eq!(server.open_connections(), 2, "the new pool has its floor");
+}

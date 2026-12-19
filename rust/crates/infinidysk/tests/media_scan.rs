@@ -113,7 +113,12 @@ async fn notifier(media_servers: Vec<MediaServer>, webhooks: Vec<Webhook>) -> Ar
         media_servers,
     };
     store.save(settings).await.expect("save settings");
-    Arc::new(Notifier::new(Arc::new(RwLock::new(store)), db).expect("notifier"))
+    // A short window, so a test sees the grouped event inside `settle`.
+    Arc::new(
+        Notifier::new(Arc::new(RwLock::new(store)), db)
+            .expect("notifier")
+            .with_import_window(Duration::from_millis(150)),
+    )
 }
 
 /// Runs the notifier loop; callers cancel it when done.
@@ -298,6 +303,78 @@ async fn import_completed_is_opt_in_for_webhooks() {
     cancel.cancel();
     assert!(all.lock().expect("heads").is_empty());
     assert_eq!(named.lock().expect("heads").len(), 1);
+}
+
+/// Imports that finish close together reach a webhook as one event with the count, while
+/// a media server still hears of the first at once.
+#[tokio::test]
+async fn finished_imports_reach_a_webhook_as_one_grouped_event() {
+    let (hook_port, hook) = mock(200).await;
+    let (plex_port, plex) = mock(200).await;
+    let notifier = notifier(
+        vec![server("plex", MediaServerKind::Plex, plex_port, "t")],
+        vec![Webhook {
+            id: "named".to_owned(),
+            name: "named".to_owned(),
+            url: format!("http://127.0.0.1:{hook_port}/hook"),
+            events: vec![EventKind::QueueImportCompleted],
+            ..Webhook::default()
+        }],
+    )
+    .await;
+    let cancel = running(&notifier).await;
+    for job in ["1", "2", "2", "3"] {
+        notifier.emit(
+            EventKind::QueueImportCompleted,
+            "Import completed.",
+            Some(job.into()),
+        );
+    }
+    // Inside the window nothing is sent to the webhook, but the media server already is.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(hook.lock().expect("heads").is_empty());
+    assert_eq!(plex.lock().expect("heads").len(), 1);
+    settle().await;
+    cancel.cancel();
+
+    let heads = hook.lock().expect("heads").clone();
+    assert_eq!(heads.len(), 1, "{heads:?}");
+    assert!(heads[0].contains("3 imports completed."), "{}", heads[0]);
+}
+
+/// A group of one is sent as the plain event it was, and a later import opens a new group.
+#[tokio::test]
+async fn a_lone_import_keeps_its_message_and_a_later_one_starts_a_new_group() {
+    let (hook_port, hook) = mock(200).await;
+    let notifier = notifier(
+        vec![],
+        vec![Webhook {
+            id: "named".to_owned(),
+            name: "named".to_owned(),
+            url: format!("http://127.0.0.1:{hook_port}/hook"),
+            events: vec![EventKind::QueueImportCompleted],
+            ..Webhook::default()
+        }],
+    )
+    .await;
+    let cancel = running(&notifier).await;
+    notifier.emit(
+        EventKind::QueueImportCompleted,
+        "Import completed.",
+        Some("1".into()),
+    );
+    settle().await;
+    notifier.emit(
+        EventKind::QueueImportCompleted,
+        "Import completed.",
+        Some("2".into()),
+    );
+    settle().await;
+    cancel.cancel();
+
+    let heads = hook.lock().expect("heads").clone();
+    assert_eq!(heads.len(), 2, "{heads:?}");
+    assert!(heads.iter().all(|head| head.contains("Import completed.")));
 }
 
 /// A `paths` Jellyfin gets the mapped folder an Arr imported into, and no full scan.
