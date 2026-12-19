@@ -322,6 +322,10 @@ Stall causes on trace timelines (`causes` in `pages/traces.tsx`):
 
 Backbone lanes in the provider priority editor (`pages/providers.tsx`): `oklch(0.66 0.15 h)` with `h = round(20 + i × 360 / n)`, where `i` is the backbone's position in the provider catalog and `n` the number of backbones in it, so a backbone keeps its color across visits.
 
+Rescue reasons in Stats (`pages/stats.tsx`): one color per reason on every window (`not_found` warning, `timeout` destructive, `corrupt` chart-imports, `network` primary, any other muted); the sort order only orders the legend. Provider miss counts are neutral: they include health checks, which miss by design.
+
+The logs list (`pages/system.tsx`) sets one timestamp width for all rows, the longest in characters, so the level and message columns line up.
+
 - Stall and backbone colors are the same in both themes. On light cards several sit below 3:1, so they never carry meaning alone: each comes with a label or legend.
 
 ### Contrast

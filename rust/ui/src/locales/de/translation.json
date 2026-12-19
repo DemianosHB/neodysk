@@ -3849,8 +3849,6 @@
       "busy_avg_tip": "Durchschnittliche Datenrate, während Daten empfangen werden.",
       "circuit_trips_one": "{{count, number}} Auslösung des Circuit Breakers",
       "circuit_trips_other": "{{count, number}} Auslösungen des Circuit Breakers",
-      "connect_failures_one": "{{count, number}} Verbindungsfehler",
-      "connect_failures_other": "{{count, number}} Verbindungsfehler",
       "description": {
         "all": "Anfragen an jeden Anbieter, gesamter Zeitraum",
         "day": "Anfragen an jeden Anbieter, letzte 24 h",
@@ -3885,7 +3883,9 @@
       "trip_count_one": "{{count, number}} Auslösung",
       "trip_count_other": "{{count, number}} Auslösungen",
       "trips_about": "Info zu Auslösungen",
-      "trips_tip": "Auslösungen des Circuit Breakers und Verbindungen, die nicht aufgebaut werden konnten."
+      "trips_tip": "Auslösungen des Circuit Breakers und Verbindungen, die nicht aufgebaut werden konnten.",
+      "connect_failure_count_one": "{{count, number}} Verbindungsfehler",
+      "connect_failure_count_other": "{{count, number}} Verbindungsfehler"
     },
     "quiet": {
       "all": "Noch keine Lesevorgänge oder Anbieter-Anfragen.",
@@ -3928,10 +3928,10 @@
       "saves_one": "<n>{{count, number}}</n> <unit>Rettung</unit>",
       "saves_other": "<n>{{count, number}}</n> <unit>Rettungen</unit>",
       "share": "{{share}} aller Anfragen brauchten einen zweiten Anbieter",
-      "title": "Rettungen durch Backup-Anbieter",
       "up": "Gestiegen",
       "vs_previous": "ggü. Vorzeitraum",
-      "why": "Gründe für Fehltreffer"
+      "why": "Gründe für Fehltreffer",
+      "fallback_title": "Rettungen durch Ausweichstufen"
     },
     "share": "Anteil",
     "title": "Statistik",

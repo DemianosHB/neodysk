@@ -256,7 +256,7 @@ function Providers({ history: h, live, span }: { history: History; live?: Live; 
                     <div className="text-muted-foreground mt-0.5 text-xs whitespace-normal tabular-nums md:hidden">
                       <span className={cn(s.failures > 0 && "text-destructive")}>{t("stats.providers.error_count", { count: s.failures })}</span> ·{" "}
                       <span className="whitespace-nowrap">
-                        <span className={cn(s.missing > 0 && "text-warning-text")}>{t("stats.providers.missing_count", { count: s.missing })}</span>{" "}
+                        {t("stats.providers.missing_count", { count: s.missing })}{" "}
                         <InfoTip label={t("stats.providers.missing_about")}>{t("stats.providers.missing_tip")}</InfoTip>
                       </span>
                       {s.trips > 0 && <> · {t("stats.providers.trip_count", { count: s.trips })}</>}
@@ -305,14 +305,15 @@ function Providers({ history: h, live, span }: { history: History; live?: Live; 
                   {s && (s.trips > 0 || s.connect_failures > 0) && (
                     <div className="text-muted-foreground flex items-center gap-1 text-xs tabular-nums">
                       <span>{t("stats.providers.trip_count", { count: s.trips })}</span> ·{" "}
-                      <span>{t("stats.providers.connect_failures", { count: s.connect_failures })}</span>
+                      <span>{t("stats.providers.connect_failure_count", { count: s.connect_failures })}</span>
                       <InfoTip label={t("stats.providers.trips_about")}>{t("stats.providers.trips_tip")}</InfoTip>
                     </div>
                   )}
                 </TableCell>
                 <TableCell className="hidden md:table-cell">
-                  <Spark values={points.map((p) => p.missing)} color="var(--color-warning)" />
-                  <div className={cn("text-xs tabular-nums", s && s.missing > 0 ? "text-warning-text" : "text-muted-foreground")}>{missing}</div>
+                  {/* Neutral: these misses include health checks, which miss by design, and the API has no per-provider playback count. */}
+                  <Spark values={points.map((p) => p.missing)} color="var(--color-muted-foreground)" />
+                  <div className="text-muted-foreground text-xs tabular-nums">{missing}</div>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
                   {latency(s?.p50_us)}
@@ -347,7 +348,8 @@ const Workloads = memo(function Workloads({ history: h, span }: { history: Histo
         <TableHeader>
           <TableRow>
             <TableHead>{t("stats.workloads.workload")}</TableHead>
-            <TableHead className="text-right">{t("stats.workloads.downloaded")}</TableHead>
+            {/* "Heruntergeladen" is one word wider than a phone column; it hyphenates instead. */}
+            <TableHead className="text-right whitespace-normal hyphens-auto">{t("stats.workloads.downloaded")}</TableHead>
             <TableHead className="hidden text-right sm:table-cell">{t("stats.requests")}</TableHead>
             <TableHead className="hidden text-right md:table-cell">{t("stats.errors")}</TableHead>
             <TableHead className="hidden text-right md:table-cell">{t("stats.missing")}</TableHead>
@@ -366,14 +368,17 @@ const Workloads = memo(function Workloads({ history: h, span }: { history: Histo
               <TableRow key={w.workload}>
                 <TableCell className="whitespace-normal">
                   <span className="flex items-center gap-2 font-medium">
-                    <span className="size-2 rounded-full" style={{ background: s?.color }} aria-hidden />
-                    {/* A workload this UI does not know yet shows as the server names it. */}
-                    {s ? t(s.label) : <span lang="en">{w.workload}</span>}
+                    <span className="size-2 shrink-0 rounded-full" style={{ background: s?.color }} aria-hidden />
+                    {/* Long single words ("Integritätsprüfungen") hyphenate by the page's `lang`, or break, instead of widening the table. */}
+                    <span className="min-w-0 hyphens-auto wrap-anywhere">
+                      {/* A workload this UI does not know yet shows as the server names it. */}
+                      {s ? t(s.label) : <span lang="en">{w.workload}</span>}
+                    </span>
                   </span>
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
                   {bytes(w.bytes)}
-                  <div className="text-muted-foreground text-xs">{share(w.bytes, total)}</div>
+                  <div className="text-muted-foreground hidden text-xs sm:block">{share(w.bytes, total)}</div>
                 </TableCell>
                 <TableCell className="hidden text-right tabular-nums sm:table-cell">{num(w.requests)}</TableCell>
                 <TableCell className={cn("hidden text-right tabular-nums md:table-cell", w.failures > 0 && "text-destructive")}>
@@ -493,6 +498,15 @@ const Apps = memo(function Apps({ history: h, span }: { history: History; span: 
   );
 });
 
+/** One color per reason on every window (DESIGN.md › Data palettes); the sort only orders the legend. */
+const reasonColors: Partial<Record<string, string>> = {
+  not_found: "var(--color-warning)",
+  timeout: "var(--color-destructive)",
+  corrupt: "var(--color-chart-imports)",
+  network: "var(--color-primary)",
+};
+const reasonColor = (reason: string) => reasonColors[reason] ?? "var(--color-muted-foreground)";
+
 function tally(items: { key: string; count: number }[]) {
   const by = new Map<string, number>();
   for (const { key, count } of items) by.set(key, (by.get(key) ?? 0) + count);
@@ -526,11 +540,10 @@ const Rescues = memo(function Rescues({ history: h, span }: { history: History; 
   const busiest = h.points.reduce<History["points"][number] | undefined>((best, p) => (p.rescues > (best?.rescues ?? 0) ? p : best), undefined);
   const prev = h.previous_rescues;
   const change = prev == null || prev === 0 ? null : Math.round(((totals.rescues - prev) / prev) * 100);
-  const reasonColors = ["var(--color-warning)", "var(--color-destructive)", "var(--color-chart-imports)", "var(--color-primary)", "var(--color-muted-foreground)"];
 
   return (
     <Card
-      title={t("stats.rescues.title")}
+      title={t("stats.rescues.fallback_title")}
       description={t(rescuesDescription[span])}
       action={
         change != null && (
@@ -581,18 +594,18 @@ const Rescues = memo(function Rescues({ history: h, span }: { history: History; 
           <div className="mt-5">
             <div className="text-muted-foreground mb-2 text-xs">{t("stats.rescues.why")}</div>
             <div className="bg-muted flex h-2 overflow-hidden rounded-full">
-              {reasons.map(([reason, n], i) => (
+              {reasons.map(([reason, n]) => (
                 <div
                   key={reason}
-                  style={{ width: `${(n / totals.rescues) * 100}%`, background: reasonColors[i % reasonColors.length] }}
+                  style={{ width: `${(n / totals.rescues) * 100}%`, background: reasonColor(reason) }}
                   title={t("stats.rescues.reason_count", { reason: reasonLabel(reason), rescues: n })}
                 />
               ))}
             </div>
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
-              {reasons.map(([reason, n], i) => (
+              {reasons.map(([reason, n]) => (
                 <span key={reason} className="inline-flex items-center gap-1.5">
-                  <span className="size-2 rounded-full" style={{ background: reasonColors[i % reasonColors.length] }} aria-hidden />
+                  <span className="size-2 rounded-full" style={{ background: reasonColor(reason) }} aria-hidden />
                   <span lang={reasonLabels[reason] ? undefined : "en"}>{reasonLabel(reason)}</span>{" "}
                   <span className="text-muted-foreground tabular-nums">{num(n)}</span>
                 </span>

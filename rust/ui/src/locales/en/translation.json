@@ -3914,8 +3914,8 @@
       "busy_avg_tip": "Average rate while receiving.",
       "circuit_trips_one": "{{count, number}} circuit trip",
       "circuit_trips_other": "{{count, number}} circuit trips",
-      "connect_failures_one": "{{count, number}} connect",
-      "connect_failures_other": "{{count, number}} connect",
+      "connect_failure_count_one": "{{count, number}} connect failure",
+      "connect_failure_count_other": "{{count, number}} connect failures",
       "description": {
         "all": "Requests to each provider, all time",
         "day": "Requests to each provider, last 24 h",
@@ -3971,6 +3971,7 @@
         "week": "Segments one provider could not deliver and another did, before playback noticed (last 7 days)"
       },
       "down": "Down",
+      "fallback_title": "Fallback rescues",
       "misses_one": "<n>{{count, number}}</n> <unit>miss</unit>",
       "misses_other": "<n>{{count, number}}</n> <unit>misses</unit>",
       "misses_column": "Misses",
@@ -3993,7 +3994,6 @@
       "saves_one": "<n>{{count, number}}</n> <unit>save</unit>",
       "saves_other": "<n>{{count, number}}</n> <unit>saves</unit>",
       "share": "{{share}} of all requests needed a second provider",
-      "title": "Backup rescues",
       "up": "Up",
       "vs_previous": "vs previous",
       "why": "Why they missed"
