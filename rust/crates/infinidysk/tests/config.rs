@@ -1,6 +1,6 @@
 use infinidysk::config::{
-    ArrInstance, ArrProfile, ConfigStore, Error, LibraryDir, MASK, Provider, RcloneRc, Secret,
-    Settings,
+    ArrInstance, ArrProfile, ConfigStore, Error, LibraryDir, MASK, Par2Bucket, Provider, RcloneRc,
+    Secret, Settings,
 };
 use infinidysk_db::Db;
 use nix::sys::stat::Mode;
@@ -1775,4 +1775,122 @@ fn feeds_reject_a_short_interval_an_unknown_category_a_bad_url_and_a_bad_regex()
         many.validate(),
         Err(Error::Invalid { path: "feeds", .. })
     ));
+}
+
+const OTHER: &str = "https://other.example.invalid";
+
+fn bucket_on() -> Par2Bucket {
+    Par2Bucket {
+        enabled: true,
+        endpoint: "https://s3.example.invalid".into(),
+        bucket: "repairs".into(),
+        access_key_id: Secret("key-id".into()),
+        secret_access_key: Secret("key-secret".into()),
+        ..Par2Bucket::default()
+    }
+}
+
+fn bucket_env(key: &str, value: &str) -> (String, String) {
+    (format!("INFINIDYSK__PAR2_BUCKET__{key}"), value.to_owned())
+}
+
+#[tokio::test]
+async fn saved_bucket_keys_never_go_to_another_destination() {
+    let _proxy_publish = PROXY_PUBLISH_LOCK.lock().await;
+    let path =
+        std::env::temp_dir().join(format!("infinidysk-config-{}.sqlite", uuid::Uuid::now_v7()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .expect("connect");
+    let mut store = ConfigStore::load(db.clone(), []).await.unwrap();
+    let mut settings = store.settings().clone();
+    settings.par2_bucket = bucket_on();
+    store.save(settings).await.unwrap();
+    let masked = store.settings().masked();
+    assert_eq!(masked.par2_bucket.access_key_id.0, MASK);
+    assert_eq!(masked.par2_bucket.secret_access_key.0, MASK);
+    store.save(masked.clone()).await.unwrap();
+    assert_eq!(store.settings().par2_bucket, bucket_on());
+    assert!(
+        store
+            .settings()
+            .secrets()
+            .contains(&"key-secret".to_owned())
+    );
+
+    let mut moved = masked.clone();
+    moved.par2_bucket.endpoint = OTHER.into();
+    let error = store.save(moved).await.unwrap_err();
+    assert_eq!(error.path(), Some("par2_bucket.access_key_id"));
+    let mut rotated = masked;
+    rotated.par2_bucket.access_key_id = Secret("other-id".into());
+    let error = store.save(rotated).await.unwrap_err();
+    assert_eq!(error.path(), Some("par2_bucket.secret_access_key"));
+
+    // A variable that points the saved keys elsewhere stops startup.
+    for env in [
+        vec![bucket_env("ENDPOINT", OTHER)],
+        vec![bucket_env("PREFIX", "different/")],
+        vec![bucket_env("REGION", "eu-central-1")],
+        vec![bucket_env("ACCESS_KEY_ID", "env-id")],
+    ] {
+        let error = ConfigStore::load(db.clone(), env).await.err().unwrap();
+        assert_eq!(error.path(), Some("par2_bucket.endpoint"));
+        assert!(!error.to_string().contains("key-secret"));
+    }
+    ConfigStore::load(
+        db.clone(),
+        [bucket_env("ENDPOINT", "https://S3.example.invalid/")],
+    )
+    .await
+    .expect("the same endpoint");
+    ConfigStore::load(
+        db.clone(),
+        [
+            bucket_env("ENDPOINT", OTHER),
+            bucket_env("ACCESS_KEY_ID", "env-id"),
+            bucket_env("SECRET_ACCESS_KEY", "env-secret"),
+        ],
+    )
+    .await
+    .expect("variables supply the keys for their endpoint");
+
+    // Keys entered under a variable's endpoint are stored with that endpoint.
+    db.write_config(&[], &["par2_bucket"]).await.unwrap();
+    let mut env_id = ConfigStore::load(db.clone(), [bucket_env("ACCESS_KEY_ID", "env-id")])
+        .await
+        .unwrap();
+    let mut mixed = env_id.settings().masked();
+    mixed.par2_bucket.secret_access_key = Secret("entered".into());
+    assert_eq!(
+        env_id.save(mixed).await.unwrap_err().path(),
+        Some("par2_bucket.secret_access_key")
+    );
+    assert_eq!(
+        ConfigStore::load(db.clone(), [])
+            .await
+            .unwrap()
+            .settings()
+            .par2_bucket,
+        Par2Bucket::default()
+    );
+    let mut store = ConfigStore::load(db.clone(), [bucket_env("ENDPOINT", OTHER)])
+        .await
+        .unwrap();
+    let mut entered = store.settings().masked();
+    entered.par2_bucket = Par2Bucket {
+        endpoint: OTHER.into(),
+        ..bucket_on()
+    };
+    store.save(entered).await.unwrap();
+    let without_env = ConfigStore::load(db.clone(), []).await.unwrap();
+    let saved = &without_env.settings().par2_bucket;
+    assert_eq!(
+        (saved.endpoint.as_str(), &saved.secret_access_key.0[..]),
+        (OTHER, "key-secret")
+    );
+    db.close().await;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    }
 }
