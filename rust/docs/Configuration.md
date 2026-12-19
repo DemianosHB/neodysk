@@ -50,6 +50,8 @@ corrupt copy is believed. Only when every provider that could still have an arti
 over its quota does a fetch report that the download quota is spent, which playback
 treats as a temporary outage and retries later instead of filling a gap with zeros.
 
+**Saving provider settings** never takes a provider over its connection limit. A save that changes a provider replaces its connection pool: the old sockets finish the requests they are answering, say `QUIT` and close, and the new pool counts them against the provider's limit until they have, so the provider sees no `502 Too many connections` and no limit pause. Requests that were waiting on the old pool follow the new settings, and the warm connections (`min_connections`) are opened again once the old sockets have closed.
+
 ## Network / proxy
 
 An optional process-wide **SOCKS5 outbound proxy** covers NNTP, indexer HTTP, Watchtower list and metadata requests **and NZB fetches** (`mode=addurl` from the SAB API and add-by-URL), with a bypass list:
