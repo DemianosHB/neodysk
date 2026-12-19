@@ -1084,33 +1084,15 @@
       "waiting": "Warten auf einen Rescan"
     },
     "imported_paths": {
-      "plain_one": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzung. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
-      "plain_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
-      "stop_altmount": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene Symlinks aus altmount lassen sich sofort nicht mehr abspielen, und `import-rollback` ist nicht mehr möglich, sobald beide altmount-Optionen beendet sind.",
       "stop_confirm": "Nicht mehr akzeptieren",
       "stop_decypharr": "Prüfe zuerst die Wiedergabe. Alle noch vorhandenen Symlinks aus Decypharr funktionieren dann nicht mehr, und du kannst die umgeschriebenen Links nicht mehr zurückrollen.",
       "stop_label": "Jetzt nicht mehr akzeptieren",
-      "stop_title": "Symlinks aus {{source}} nicht mehr akzeptieren?",
-      "stops_on_one": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzung. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "stops_on_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "used_one": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzung, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
-      "used_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
-      "used_stops_on_one": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzung, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "used_stops_on_other": "Symlinks aus {{source}} werden noch akzeptiert. {{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
+      "stop_title": "Symlinks aus {{source}} nicht mehr akzeptieren?"
     },
     "imported_strm": {
-      "plain_one": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "plain_other": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
       "stop_confirm": "Nicht mehr akzeptieren",
       "stop_label": "Jetzt nicht mehr akzeptieren",
-      "stop_message": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene STRM-Dateien aus {{source}} lassen sich sofort nicht mehr abspielen, und der STRM-Rollback endet.",
-      "stop_title": "STRM-Links aus {{source}} nicht mehr akzeptieren?",
-      "stops_on_one": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "stops_on_other": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "used_one": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "used_other": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
-      "used_stops_on_one": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
-      "used_stops_on_other": "STRM-Links aus {{source}} funktionieren noch: {{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
+      "stop_title": "STRM-Links aus {{source}} nicht mehr akzeptieren?"
     },
     "key": {
       "revoke_confirm": "Widerrufen",
@@ -1218,6 +1200,38 @@
       "revoked": "Vorherige Schlüssel widerrufen",
       "started": "Umwandlung gestartet",
       "stopping": "Wird nach der aktuellen Datei gestoppt"
+    },
+    "imported": {
+      "heading": "Importierte Links, die noch akzeptiert werden",
+      "description": "Links im Format des Tools, aus dem du importiert hast, funktionieren weiter, während neodysk deine Bibliothek umschreibt. Jede Art wird für sich abgeschaltet.",
+      "paths": {
+        "plain_one": "{{count, number}} Nutzung. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+        "plain_other": "{{count, number}} Nutzungen. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+        "stops_on_one": "{{count, number}} Nutzung. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "stops_on_other": "{{count, number}} Nutzungen. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "used_one": "{{count, number}} Nutzung, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+        "used_other": "{{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem sauberen Bibliotheksscan oder der letzten Nutzung abgeschaltet, je nachdem, was später liegt.",
+        "used_stops_on_one": "{{count, number}} Nutzung, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "used_stops_on_other": "{{count, number}} Nutzungen, zuletzt {{last}}. {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
+      },
+      "strm": {
+        "plain_one": "{{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+        "plain_other": "{{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+        "stops_on_one": "{{count, number}} Nutzung; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "stops_on_other": "{{count, number}} Nutzungen; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "used_one": "{{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+        "used_other": "{{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden 7 Tage nach einem vollständigen Durchlauf ohne Fund abgeschaltet.",
+        "used_stops_on_one": "{{count, number}} Nutzung, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden.",
+        "used_stops_on_other": "{{count, number}} Nutzungen, zuletzt {{last}}; {{rewritten, number}} in der Bibliothek umgeschrieben. Sie werden am {{day}} abgeschaltet, sofern sie nicht erneut genutzt werden."
+      },
+      "stop_altmount_paths": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene Symlinks aus altmount lassen sich sofort nicht mehr abspielen, und `import-rollback` ist nicht mehr möglich, sobald beide altmount-Optionen beendet sind.",
+      "stop_strm": "Spiele zuerst ein migriertes Element ab, um die Wiedergabe zu prüfen. Nicht umgeschriebene STRM-Dateien aus {{source}} lassen sich sofort nicht mehr abspielen, und der STRM-Rollback endet.",
+      "title": {
+        "altmount_paths": "altmount-Symlinks",
+        "altmount_strm": "altmount-STRM-Links",
+        "decypharr_paths": "Decypharr-Symlinks",
+        "decypharr_strm": "Decypharr-STRM-Links"
+      }
     }
   },
   "maintenance": {
