@@ -237,6 +237,7 @@
     "check": {
       "checked": "Checked {{time}}",
       "failed": "Check failed",
+      "failed_reason": "The check failed: <reason>{{reason}}</reason>",
       "incomplete": "Incomplete",
       "incomplete_tip": "The file is shorter than its header says.",
       "newer": "Newer version",
@@ -282,7 +283,8 @@
       "kind": "Kind",
       "pinned": "Pinned",
       "size": "Size",
-      "title": "Saved backups"
+      "title": "Saved backups",
+      "upload_hint": "Upload backup takes a .sqlite file from a backup download. It shows up in this list, and restore checks it first."
     },
     "not_applied": "neodysk restarted, but the restore was not applied. Check the logs.",
     "note": {
@@ -363,8 +365,7 @@
       "failed_unreachable": "Uploading {{name}} failed: The upload did not reach neodysk.",
       "file": "Backup file",
       "hint": "A reverse proxy may limit upload size. You can also copy the file into the backup folder; it then shows up in this list.",
-      "progress": "Uploading {{name}}",
-      "tip": "A .sqlite file from a backup download. It shows up in the list; restore checks it first."
+      "progress": "Uploading {{name}}"
     },
     "wait": {
       "reload": "neodysk restarts when it is ready; this page reloads its data then.",
@@ -423,6 +424,7 @@
   },
   "database": {
     "cancel": {
+      "button": "Cancel the move",
       "confirm": "Cancel the move",
       "message": "neodysk stops copying and empties the PostgreSQL database again. It keeps running on SQLite.",
       "pending": "Cancelling…",
@@ -446,7 +448,6 @@
       "synced": "Last synced",
       "target": "To <target>{{target}}</target>"
     },
-    "not_now": "Not now",
     "rollback": {
       "delete": "Delete SQLite copy",
       "deleted": "SQLite copy deleted",
@@ -470,9 +471,11 @@
       "title": "Switch to PostgreSQL?"
     },
     "url": {
+      "hide": "Hide URL",
       "hint": "postgres://user:password@host:5432/database. Use a new, empty database. Add ?sslmode=require for a server on another machine. Percent-encode special characters in the password.",
       "label": "PostgreSQL URL",
       "ready": "Ready",
+      "reveal": "Show URL",
       "test": "Test connection"
     }
   },

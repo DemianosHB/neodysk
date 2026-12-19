@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { withBase } from "./base";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
@@ -8,6 +8,7 @@ import { api, body, type Schemas } from "./api/client";
 import { ago, bytes, num, stamp } from "./format";
 import type { MessageKey } from "./i18n";
 import { JobCard, useMaintenance } from "./maintenance";
+import { CleanupPaused, useCleanupPause } from "./par2";
 import { type Settings as Doc, waitForRestart } from "./settings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -17,11 +18,13 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import {
   ConfirmButton,
   Empty,
   Failure,
   Field,
+  Locked,
   Panel,
   RowActions,
   SettingsPanel,
@@ -57,13 +60,22 @@ function useBackups(fast: boolean) {
   });
 }
 
-/** The check state of a backup: its label, tone and tooltip. A failed check's tooltip is the server's reason. */
-function check(t: TFunction, b: Backup): [string, Tone, string | undefined] {
-  if (b.incomplete) return [t("backups.check.incomplete"), "warning", t("backups.check.incomplete_tip")];
-  if (b.newer) return [t("backups.check.newer"), "warning", t("backups.check.newer_tip")];
-  if (b.verify_error) return [t("backups.check.failed"), "destructive", b.verify_error];
-  if (b.verified_ms != null) return [t("backups.check.checked", { time: ago(b.verified_ms) }), "success", stamp(b.verified_ms)];
-  return [t("backups.check.unchecked"), "muted", undefined];
+/**
+ * The check state of a backup: its label and tone, the visible reason a check failed or a restore is unavailable,
+ * and the full time of a passed check for the hover title.
+ */
+function check(t: TFunction, b: Backup): { label: string; tone: Tone; reason?: ReactNode; title?: string } {
+  if (b.incomplete) return { label: t("backups.check.incomplete"), tone: "warning", reason: t("backups.check.incomplete_tip") };
+  if (b.newer) return { label: t("backups.check.newer"), tone: "warning", reason: t("backups.check.newer_tip") };
+  if (b.verify_error) {
+    return {
+      label: t("backups.check.failed"),
+      tone: "destructive",
+      reason: <Trans i18nKey="backups.check.failed_reason" values={{ reason: b.verify_error }} components={{ reason: <span lang="en" /> }} />,
+    };
+  }
+  if (b.verified_ms != null) return { label: t("backups.check.checked", { time: ago(b.verified_ms) }), tone: "success", title: stamp(b.verified_ms) };
+  return { label: t("backups.check.unchecked"), tone: "muted" };
 }
 
 /** Settings → Backups: the backup job, where copies go, the backup list, restore and undo. */
@@ -91,6 +103,7 @@ export function BackupsPanel({
   const [applied, setApplied] = useState<Wait | null>(null);
   const [failure, setFailure] = useState<Error | null>(null);
   const view = useBackups(!!running || !!wait);
+  const { pause, error: pauseError } = useCleanupPause("backup_settings");
   const v = view.data;
   const busy = !!running || !!wait;
 
@@ -150,7 +163,9 @@ export function BackupsPanel({
     <SettingsSection title={title} description={description} actions={!v?.unavailable_reason && upload.button}>
       {v?.unavailable_reason ? (
         <Empty title={t("backups.unavailable")}>
-          <span lang="en">{v.unavailable_reason}</span>
+          <span lang="en" className="break-words">
+            {v.unavailable_reason}
+          </span>
         </Empty>
       ) : (
         <>
@@ -178,6 +193,8 @@ export function BackupsPanel({
               </AlertDescription>
             </Alert>
           )}
+          {pause && <CleanupPaused pause={pause} here />}
+          {pauseError && <Failure error={pauseError} />}
           {failure && <Failure error={failure} />}
           {applied?.action === "restore" && v && last?.attempt !== applied.attempt && (
             <Alert variant="destructive">
@@ -304,6 +321,7 @@ export function BackupsPanel({
             <h3 id="backup-list" className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
               {t("backups.list.title")}
             </h3>
+            <p className="text-muted-foreground text-xs">{t("backups.list.upload_hint")}</p>
             {upload.status}
             {view.isError ? (
               <Failure error={view.error} />
@@ -317,7 +335,17 @@ export function BackupsPanel({
           </section>
 
           <SettingsPanel title={t("backups.storage.title")}>
-            <Field id="backup-keep" layout="row" label={t("backups.storage.keep")} hint={t("backups.storage.keep_hint")}>
+            <Field
+              id="backup-keep"
+              layout="row"
+              label={
+                <>
+                  {t("backups.storage.keep")}
+                  <Locked locked={locked("maintenance.backup.keep")} />
+                </>
+              }
+              hint={t("backups.storage.keep_hint")}
+            >
               <Input
                 id="backup-keep"
                 type="number"
@@ -338,7 +366,12 @@ export function BackupsPanel({
             </Field>
             <Field
               id="backup-dir"
-              label={t("backups.storage.dir")}
+              label={
+                <>
+                  {t("backups.storage.dir")}
+                  <Locked locked={locked("maintenance.backup.dir")} />
+                </>
+              }
               error={v?.dir_error && <span lang="en">{v.dir_error}</span>}
               hint={t("backups.storage.dir_hint")}
             >
@@ -487,6 +520,8 @@ function RemotePanel({
   );
 }
 
+const reasonTone = (tone: Tone) => (tone === "destructive" ? "text-destructive" : "text-warning-text");
+
 function BackupList({
   backups,
   busy,
@@ -526,10 +561,10 @@ function BackupList({
           </TableHeader>
           <TableBody>
             {backups.map((b) => {
-              const [label, tone, tip] = check(t, b);
+              const { label, tone, reason, title } = check(t, b);
               return (
                 <TableRow key={b.name}>
-                  <TableCell className="max-w-0 min-w-0 whitespace-normal">
+                  <TableCell className="w-full max-w-0 min-w-0 whitespace-normal">
                     <div className="flex items-center gap-1.5">
                       <span className="tabular-nums" title={stamp(b.created_ms)}>
                         {ago(b.created_ms)}
@@ -540,10 +575,11 @@ function BackupList({
                       {b.name}
                     </div>
                     {b.note && <div className="text-muted-foreground text-xs break-words">{b.note}</div>}
+                    {reason && <p className={cn("text-xs break-words xl:hidden", reasonTone(tone))}>{reason}</p>}
                     <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs xl:hidden">
                       <Badge variant="outline">{t(kinds[b.kind])}</Badge>
                       <span>{bytes(b.size_bytes)}</span>
-                      <span title={tip}>
+                      <span title={title}>
                         <Status tone={tone}>{label}</Status>
                       </span>
                     </div>
@@ -553,10 +589,11 @@ function BackupList({
                   </TableCell>
                   <TableCell className="hidden text-right tabular-nums xl:table-cell">{bytes(b.size_bytes)}</TableCell>
                   <TableCell className="hidden text-right tabular-nums xl:table-cell">{b.items == null ? "–" : num(b.items)}</TableCell>
-                  <TableCell className="hidden xl:table-cell">
-                    <span title={tip}>
+                  <TableCell className="hidden w-64 min-w-56 whitespace-normal xl:table-cell">
+                    <span title={title}>
                       <Status tone={tone}>{label}</Status>
                     </span>
+                    {reason && <p className={cn("mt-0.5 text-xs break-words", reasonTone(tone))}>{reason}</p>}
                   </TableCell>
                   <TableCell>
                     <RowActions
@@ -747,7 +784,6 @@ function useUpload(busy: boolean, onUploaded: () => void) {
       <Button
         type="button"
         variant="outline"
-        title={t("backups.upload.tip")}
         disabled={busy || sent != null}
         onClick={() => input.current?.click()}
       >
