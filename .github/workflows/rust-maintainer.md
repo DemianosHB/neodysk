@@ -21,7 +21,7 @@ timeout-minutes: 10
 #    `engine.env.OPENAI_BASE_URL` is what points the AWF api-proxy's openai target at
 #    api.mistral.ai; `engine.api-target` would only redirect the *Copilot* target and sends the
 #    request to api.openai.com instead. The model id must be the provider's own
-#    (`deepseek-v4-1-flash-1017`), not the documentation slug.
+#    (`mistral-5-0-flash`), not the documentation slug.
 # 2. Goose has no credential-isolated route for a `mistral/...` model, and gh-aw manages
 #    `model_provider` itself, so the OpenAI-compatible path above plus the Goose engine is the
 #    only combination that speaks `/chat/completions` to Mistral with the firewall still on.
@@ -39,7 +39,7 @@ imports:
   - shared/goose.md
 engine:
   id: goose
-  model: openai/deepseek-v4-1-flash-1017
+  model: openai/mistral-5-0-flash
   env:
     OPENAI_BASE_URL: "https://api.mistral.ai/v1"
 models:
