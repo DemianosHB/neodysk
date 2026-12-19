@@ -443,7 +443,8 @@ async fn build(
     Ok((pack, redactor))
 }
 
-/// Settings with secrets, usernames and the rclone RC destination masked.
+/// Settings with secrets, usernames, the rclone RC destination and the repair bucket's
+/// endpoint, name and prefix masked.
 fn masked_copy(settings: &Settings) -> Settings {
     let mut settings = settings.masked();
     for p in &mut settings.providers {
@@ -454,7 +455,26 @@ fn masked_copy(settings: &Settings) -> Settings {
     for value in [&mut rc.user, &mut rc.url, &mut rc.fs] {
         mask(value);
     }
+    let bucket = &mut settings.par2_bucket;
+    for value in [&mut bucket.endpoint, &mut bucket.bucket, &mut bucket.prefix] {
+        mask(value);
+    }
     settings
+}
+
+/// The bucket keys and what names the bucket in logs: the endpoint host and the bucket.
+/// The prefix is masked in the settings only; the default would match the app's name.
+fn bucket_identifiers(bucket: &crate::config::Par2Bucket) -> [String; 4] {
+    let host = reqwest::Url::parse(&bucket.endpoint)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    [
+        bucket.access_key_id.0.clone(),
+        bucket.secret_access_key.0.clone(),
+        host,
+        bucket.bucket.clone(),
+    ]
 }
 
 fn mask(value: &mut String) {
@@ -691,6 +711,7 @@ impl Redactor {
             .into_iter()
             .chain(settings.providers.iter().map(|p| p.username.clone()))
             .chain([settings.rclone_rc.user.clone()])
+            .chain(bucket_identifiers(&settings.par2_bucket))
             .filter(|s| s.chars().count() >= 4)
             .flat_map(|s| {
                 // As it appears inside JSON strings too.
@@ -1006,6 +1027,38 @@ mod tests {
 
     /// A configured secret ending in `\` does not strip the escape from a quote inside a
     /// quoted API key header value.
+    #[test]
+    fn bucket_keys_endpoint_and_name_stay_out_of_support_packs() {
+        let settings = Settings {
+            par2_bucket: crate::config::Par2Bucket {
+                endpoint: "https://s3.storage.example.invalid".into(),
+                bucket: "private-repairs".into(),
+                prefix: "host-7/".into(),
+                access_key_id: Secret("AKIAEXAMPLEKEYID".into()),
+                secret_access_key: Secret("bucket/secret+key".into()),
+                ..crate::config::Par2Bucket::default()
+            },
+            ..Settings::default()
+        };
+        let safe = serde_json::to_string(&masked_copy(&settings)).unwrap();
+        for leak in [
+            "storage.example",
+            "private-repairs",
+            "host-7",
+            "AKIAEXAMPLE",
+            "secret+key",
+        ] {
+            assert!(!safe.contains(leak), "{leak} in {safe}");
+        }
+        let mut r = Redactor::new(&settings);
+        assert_eq!(
+            r.redact(
+                "PUT https://private-repairs.s3.storage.example.invalid/x Credential=AKIAEXAMPLEKEYID/ k=bucket/secret+key"
+            ),
+            "PUT https://[REDACTED].[REDACTED]/x Credential=[REDACTED]/ k=[REDACTED]"
+        );
+    }
+
     #[test]
     fn redacts_quoted_api_key_header_after_a_secret_ending_in_a_backslash() {
         let mut settings = Settings::default();
