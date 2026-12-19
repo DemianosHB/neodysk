@@ -115,6 +115,22 @@ A list of Trakt, MDBList or Plex watchlists, or Overseerr/Jellyseerr instances, 
 | `rclone_rc.user` | Empty | `INFINIDYSK__RCLONE_RC__USER` | Rclone RC user. | [Configuration](Configuration) |
 | `rclone_rc.password` | Empty | `INFINIDYSK__RCLONE_RC__PASSWORD` | Rclone RC password. | [Configuration](Configuration) |
 
+## `par2_bucket`
+
+Needs the `par2-bucket` experiment ([Configuration → Experiments](Configuration#experiments)). Everything is off by default. The two keys are write-only: the API shows them as `********`, and a saved key is reused only for the destination (endpoint, bucket, region, prefix, addressing) and key ID it was saved for.
+
+| Key | Default | Environment variable | What it does | More |
+|---|---|---|---|---|
+| `par2_bucket.enabled` | Off | `INFINIDYSK__PAR2_BUCKET__ENABLED` | Store verified PAR2 repairs in the bucket. | [Configuration](Configuration) |
+| `par2_bucket.save_recovery` | Off | `INFINIDYSK__PAR2_BUCKET__SAVE_RECOVERY` | Also keep PAR2 recovery data that repair already read. Applies only while the bucket is on. | [Configuration](Configuration) |
+| `par2_bucket.endpoint` | Empty | `INFINIDYSK__PAR2_BUCKET__ENDPOINT` | `https://` address of the S3-compatible service, without the bucket, a path, a login, a query or a fragment. | [Configuration](Configuration) |
+| `par2_bucket.bucket` | Empty | `INFINIDYSK__PAR2_BUCKET__BUCKET` | Bucket name. | [Configuration](Configuration) |
+| `par2_bucket.region` | `us-east-1` | `INFINIDYSK__PAR2_BUCKET__REGION` | The bucket's region; services without regions accept `us-east-1` or `auto`. | [Configuration](Configuration) |
+| `par2_bucket.prefix` | `neodysk/` | `INFINIDYSK__PAR2_BUCKET__PREFIX` | Folder for this installation's objects. Give each writer its own. | [Configuration](Configuration) |
+| `par2_bucket.path_style` | On | `INFINIDYSK__PAR2_BUCKET__PATH_STYLE` | Put the bucket in the path (`https://host/bucket/key`) instead of the host name. An IP address endpoint needs it. | [Configuration](Configuration) |
+| `par2_bucket.access_key_id` | Empty | `INFINIDYSK__PAR2_BUCKET__ACCESS_KEY_ID` | Access key ID. | [Configuration](Configuration) |
+| `par2_bucket.secret_access_key` | Empty | `INFINIDYSK__PAR2_BUCKET__SECRET_ACCESS_KEY` | Secret access key; never shown again. | [Configuration](Configuration) |
+
 ## `mount`
 
 | Key | Default | Environment variable | What it does | More |

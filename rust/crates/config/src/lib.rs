@@ -24,10 +24,12 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 pub mod modes;
+mod par2_bucket;
 
 pub use infinidysk_settings::{Play, Preflight, Watchtower};
 /// The file and folder modes a write applies (`imports.handoff_permissions`/`imports.umask`).
 pub use modes::Modes;
+pub use par2_bucket::{Destination, Par2Bucket};
 
 /// What every non-empty secret looks like outside the process. Saving it back keeps the
 /// stored secret.
@@ -1034,6 +1036,8 @@ pub struct Settings {
     /// Outbound notification webhooks (`notifications.webhooks`), with env overrides
     /// `INFINIDYSK__NOTIFICATIONS__*`.
     pub notifications: Notifications,
+    /// The S3-compatible bucket that keeps PAR2 repairs (`par2-bucket` experiment).
+    pub par2_bucket: Par2Bucket,
     /// Experiments switched on, by name; they apply after a restart.
     #[serde(deserialize_with = "known_experiments")]
     pub experiments: Vec<String>,
@@ -1241,11 +1245,16 @@ pub struct Experiment {
     pub description: &'static str,
 }
 
-pub const EXPERIMENTS: [Experiment; 3] = [
+pub const EXPERIMENTS: [Experiment; 4] = [
     Experiment {
         name: "par2-repair",
         title: "Repair original articles with PAR2",
         description: "Repairs damaged files with their PAR2 recovery data when Arr replacement cannot, and checks degraded files before they fail. Repairs are stored on disk. Kernel and throughput validation is still pending; back up your config before enabling.",
+    },
+    Experiment {
+        name: "par2-bucket",
+        title: "Keep PAR2 repairs in S3-compatible storage",
+        description: "Lets you connect your own S3-compatible bucket under Health → PAR2 and test it. Every bucket option stays off until you turn it on, and neodysk never deletes objects in the bucket. Storage, requests and downloads may cost money with your provider.",
     },
     Experiment {
         name: "weight-large",
@@ -2918,6 +2927,7 @@ impl Settings {
             out.maintenance.backup.remote.s3.secret_key.masked();
         out.maintenance.backup.remote.webdav.password =
             out.maintenance.backup.remote.webdav.password.masked();
+        out.par2_bucket.mask();
         out.prowlarr.api_key = out.prowlarr.api_key.masked();
         out.sab_fallback.api_key = out.sab_fallback.api_key.masked();
         for p in &mut out.providers {
@@ -3055,6 +3065,7 @@ impl Settings {
             .webdav
             .password
             .restore(&current.maintenance.backup.remote.webdav.password);
+        self.par2_bucket.restore(&current.par2_bucket);
         self.prowlarr.api_key.restore(&current.prowlarr.api_key);
         self.sab_fallback
             .api_key
@@ -3387,6 +3398,8 @@ impl Settings {
         }
         self.maintenance.backup.dir = backup_dir.to_owned();
         self.maintenance.backup.validate()?;
+        self.par2_bucket.check_values()?;
+        self.par2_bucket.validate()?;
         check(
             "maintenance.unread_days",
             "Unread for (days)",
@@ -4002,6 +4015,7 @@ impl ConfigStore {
             if !next.rclone_rc.password.0.is_empty() {
                 next.rclone_rc.password = Secret(MASK.to_owned());
             }
+            next.par2_bucket.mask();
             self.save(next).await?;
         }
         Ok(())
@@ -4067,6 +4081,74 @@ impl ConfigStore {
     /// Wakes on the next successful [`Self::save`] (v1 `ConfigManager.OnConfigChanged`).
     pub fn changed(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.changed)
+    }
+
+    /// Whether a variable sets `path` or an object above it.
+    fn env_owns<const N: usize>(&self, path: [&str; N]) -> bool {
+        overrides_path(&self.env, &path)
+    }
+
+    /// A bucket key entered while variables set part of its destination is stored with
+    /// the destination it was entered for, so a later startup sends it only there.
+    fn bind_entered_bucket_keys(&self, tree: &mut Value, new: &Par2Bucket, entered: [bool; 2]) {
+        let key_id = entered[0] && !self.env_owns(par2_bucket::KEY_ID);
+        let secret = entered[1] && !self.env_owns(par2_bucket::SECRET);
+        if !(key_id || secret) {
+            return;
+        }
+        let effective = serde_json::to_value(new).unwrap_or(Value::Null);
+        for path in par2_bucket::DESTINATION {
+            if self.env_owns(path)
+                && let Some(value) = effective.get(path[1])
+            {
+                set(tree, &path.map(str::to_owned), value.clone());
+            }
+        }
+    }
+
+    /// The bucket keys about to be stored stay with the destination they were stored
+    /// for, also when environment variables hide part of either.
+    fn check_stored_bucket(&self, tree: &Value, entered: [bool; 2]) -> Result<(), Error> {
+        let stored = Par2Bucket::from_tree(&Value::Object(self.stored.clone()));
+        let next = Par2Bucket::from_tree(tree);
+        let key_id_kept = !entered[0] || self.env_owns(par2_bucket::KEY_ID);
+        // A secret cannot outlive the key ID it was entered for. Never copy a
+        // variable's credential into the database to make that pairing persist.
+        if entered[1]
+            && !self.env_owns(par2_bucket::SECRET)
+            && self.env_owns(par2_bucket::KEY_ID)
+            && next.access_key_id != self.settings.par2_bucket.access_key_id
+        {
+            return Err(invalid(
+                "par2_bucket.secret_access_key",
+                "Set the secret access key in the environment alongside the access key ID, \
+                 or enter both keys here"
+                    .to_owned(),
+            ));
+        }
+        if key_id_kept
+            && !next.access_key_id.0.is_empty()
+            && next.access_key_id == stored.access_key_id
+            && next.destination() != stored.destination()
+        {
+            return Err(bucket_binding_error(
+                par2_bucket::KEY_ID,
+                "par2_bucket.access_key_id",
+            ));
+        }
+        let secret_kept = !entered[1] || self.env_owns(par2_bucket::SECRET);
+        if secret_kept
+            && !next.secret_access_key.0.is_empty()
+            && next.secret_access_key == stored.secret_access_key
+            && (next.destination() != stored.destination()
+                || next.access_key_id != stored.access_key_id)
+        {
+            return Err(bucket_binding_error(
+                par2_bucket::SECRET,
+                "par2_bucket.secret_access_key",
+            ));
+        }
+        Ok(())
     }
 
     /// The RC password about to be stored stays with the server it was stored for, also
@@ -4139,6 +4221,14 @@ impl ConfigStore {
                 )
             });
         }
+        let bucket = &new.par2_bucket;
+        bucket.check_kept_keys(
+            &self.settings.par2_bucket,
+            self.env_owns(par2_bucket::KEY_ID),
+            self.env_owns(par2_bucket::SECRET),
+        )?;
+        let bucket_entered = [&bucket.access_key_id, &bucket.secret_access_key]
+            .map(|key| key.0 != MASK && !key.0.is_empty());
         new.restore_secrets(&self.settings);
         new.hash_webdav_passwords(self.webdav_env());
         new.validate_in(&self.default_cache_dir)?;
@@ -4166,6 +4256,8 @@ impl ConfigStore {
             set(&mut tree, &path, Value::String(new.rclone_rc.url.clone()));
         }
         self.check_stored_rc(&tree, rc_password_entered)?;
+        self.bind_entered_bucket_keys(&mut tree, &new.par2_bucket, bucket_entered);
+        self.check_stored_bucket(&tree, bucket_entered)?;
 
         let defaults = serde_json::to_value(Settings::default())?;
         let mut next = Map::new();
@@ -4302,6 +4394,7 @@ fn effective(
     let mut settings = merged_layers(stored, env)?;
     settings.validate_in(default_cache_dir)?;
     check_rc_url_override(stored, env, &settings.rclone_rc)?;
+    check_bucket_override(stored, env, &settings.par2_bucket)?;
     Ok(settings)
 }
 
@@ -4310,6 +4403,53 @@ const RC_PASSWORD: [&str; 2] = ["rclone_rc", "password"];
 
 fn env_sets(env: &[Override], path: [&str; 2]) -> bool {
     env.iter().any(|o| o.path == path)
+}
+
+/// A saved bucket key whose saved destination differs from the one in effect.
+fn bucket_binding_error(key: [&str; 2], path: &'static str) -> Error {
+    let variable = format!("INFINIDYSK__{}", key.join("__").to_ascii_uppercase());
+    invalid(
+        path,
+        format!(
+            "Variables point the bucket somewhere other than where its saved key was \
+             entered for, so the saved key is not sent there. Set {variable} too, or remove \
+             the variables and enter the key again"
+        ),
+    )
+}
+
+/// The saved bucket keys belong to the saved destination; variables that point the
+/// bucket elsewhere stop startup instead of sending a saved key there.
+fn check_bucket_override(
+    stored: &Map<String, Value>,
+    env: &[Override],
+    bucket: &Par2Bucket,
+) -> Result<(), Error> {
+    let owns = |path: [&str; 2]| overrides_path(env, &path);
+    if !par2_bucket::DESTINATION.into_iter().any(owns) && !owns(par2_bucket::KEY_ID) {
+        return Ok(());
+    }
+    let saved = Par2Bucket::from_tree(&Value::Object(stored.clone()));
+    if !owns(par2_bucket::KEY_ID)
+        && !bucket.access_key_id.0.is_empty()
+        && saved.destination() != bucket.destination()
+    {
+        return Err(bucket_binding_error(
+            par2_bucket::KEY_ID,
+            "par2_bucket.endpoint",
+        ));
+    }
+    if !owns(par2_bucket::SECRET)
+        && !bucket.secret_access_key.0.is_empty()
+        && (saved.destination() != bucket.destination()
+            || saved.access_key_id != bucket.access_key_id)
+    {
+        return Err(bucket_binding_error(
+            par2_bucket::SECRET,
+            "par2_bucket.endpoint",
+        ));
+    }
+    Ok(())
 }
 
 /// The saved RC password belongs to the saved RC URL; an env URL for another server

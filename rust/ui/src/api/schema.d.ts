@@ -5898,6 +5898,51 @@ export interface components {
             workloads: components["schemas"]["WorkloadView"][];
             writer_error?: string | null;
         };
+        /**
+         * @description One private, writable S3-compatible destination. Everything is off by default, also
+         *     on installs that already repair with PAR2. The keys are write-only: the API returns
+         *     them masked, and a masked key is reused only for the destination it was saved for.
+         */
+        Par2Bucket: {
+            /** @default  */
+            access_key_id: components["schemas"]["Secret"];
+            /** @default  */
+            bucket: string;
+            /**
+             * @description Store verified repairs in the bucket. Needs the `par2-bucket` experiment.
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * @description HTTPS address of the service, without the bucket or a path, like
+             *     `https://s3.eu-central-1.example.com`.
+             * @default
+             */
+            endpoint: string;
+            /**
+             * @description Put the bucket in the path (`https://host/bucket/key`) instead of the host name
+             *     (`https://bucket.host/key`).
+             * @default true
+             */
+            path_style: boolean;
+            /**
+             * @description Folder for this installation's objects, ending in `/`. Give each writer its own.
+             * @default neodysk/
+             */
+            prefix: string;
+            /**
+             * @description The bucket's region; services without regions accept `us-east-1` or `auto`.
+             * @default us-east-1
+             */
+            region: string;
+            /**
+             * @description Keep PAR2 recovery data that repair already read. Applies only while `enabled`.
+             * @default false
+             */
+            save_recovery: boolean;
+            /** @default  */
+            secret_access_key: components["schemas"]["Secret"];
+        };
         Par2Job: {
             /** Format: int32 */
             attempts: number;
@@ -6702,7 +6747,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Stable across edits, so masked secrets can be matched back.
-             * @default 01a28923-82ac-7150-afda-a2886a566fab
+             * @default 01a28f28-59af-7547-8cf6-78fad75de538
              */
             id: string;
             /**
@@ -8063,6 +8108,21 @@ export interface components {
              *     }
              */
             notifications: components["schemas"]["Notifications"];
+            /**
+             * @description The S3-compatible bucket that keeps PAR2 repairs (`par2-bucket` experiment).
+             * @default {
+             *       "access_key_id": "",
+             *       "bucket": "",
+             *       "enabled": false,
+             *       "endpoint": "",
+             *       "path_style": true,
+             *       "prefix": "neodysk/",
+             *       "region": "us-east-1",
+             *       "save_recovery": false,
+             *       "secret_access_key": ""
+             *     }
+             */
+            par2_bucket: components["schemas"]["Par2Bucket"];
             /**
              * @default {
              *       "disk_cache_dir": null,

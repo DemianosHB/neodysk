@@ -1144,12 +1144,12 @@ mod tests {
 
     #[tokio::test]
     async fn adopt_linked_claims_pre_sweep_and_post_sweep_altmount_pointers_with_no_deletions() {
-        check_imported_pointers(false).await;
+        Box::pin(check_imported_pointers(false)).await;
     }
 
     #[tokio::test]
     async fn decypharr_adoption_resolves_old_aliases_and_native_links_without_deletion() {
-        check_imported_pointers(true).await;
+        Box::pin(check_imported_pointers(true)).await;
     }
 
     async fn check_imported_pointers(decypharr: bool) {
