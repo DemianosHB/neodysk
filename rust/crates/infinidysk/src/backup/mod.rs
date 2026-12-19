@@ -26,6 +26,7 @@ mod files;
 pub(crate) mod pg;
 mod remote;
 
+pub(crate) use files::{BLOCK_BYTES, REPAIR_ADVICE, gb, room};
 pub use files::{Backend, Kind, LegacyView};
 use files::{Entry, Manifest, Part};
 

@@ -484,6 +484,14 @@ pub async fn serve(
     vfs.set_subtitles(settings.library.subtitles);
     vfs.set_external_root(external_root(&settings.sab_fallback));
     vfs.set_season_pack_split(settings.imports.season_pack_split);
+    // Idle trim removes local repair copies the bucket verifiably holds.
+    tokio::spawn(crate::repair::bucket::idle::follow(
+        Arc::clone(&repairs),
+        Arc::clone(&vfs),
+        repairs.bucket().changes(),
+        cancel.clone(),
+        crate::repair::bucket::trim::Room::STORE,
+    ));
     vfs.set_max_connections_per_stream(settings.play.max_connections_per_stream());
     vfs.set_geometry_ttl(Duration::from_secs(u64::from(
         settings.play.geometry_cache_ttl_seconds(),
