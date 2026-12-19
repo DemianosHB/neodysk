@@ -2263,6 +2263,7 @@
       "tip": "Providers on the same backbone store the same articles, so a miss on one counts for all."
     },
     "connection": {
+      "about": "About the connection status of {{name}}",
       "connected": "Connected",
       "failing": "Can’t connect",
       "login_rejected": "Login rejected",
@@ -2278,6 +2279,22 @@
     },
     "connections_depth_one": "{{count, number}} connection · depth {{depth, number}}",
     "connections_depth_other": "{{count, number}} connections · depth {{depth, number}}",
+    "dnd": {
+      "cancelled_fallback": "Move cancelled. {{name}} stays in Fallback {{level, number}}.",
+      "cancelled_primary": "Move cancelled. {{name}} stays in Primary.",
+      "instructions": "Press Space to pick up the provider. Use the arrow keys to move it to another level, then press Space to drop it there, or Escape to cancel.",
+      "moved_fallback": "Moved {{name}} to Fallback {{level, number}}.",
+      "moved_new": "Moved {{name}} to a new fallback level.",
+      "moved_primary": "Moved {{name}} to Primary.",
+      "over_fallback": "{{name}} is over Fallback {{level, number}}.",
+      "over_new": "{{name}} is over the area for a new fallback level.",
+      "over_none": "{{name}} is not over a level.",
+      "over_primary": "{{name}} is over Primary.",
+      "start_fallback": "Picked up {{name}} from Fallback {{level, number}}.",
+      "start_primary": "Picked up {{name}} from Primary.",
+      "stays_fallback": "{{name}} stays in Fallback {{level, number}}.",
+      "stays_primary": "{{name}} stays in Primary."
+    },
     "empty": {
       "description": "Add a Usenet provider to start importing and streaming.",
       "title": "No providers yet"
@@ -2315,6 +2332,9 @@
       "drag": "Drag to another level",
       "last_speed_test": "Last speed test {{when}}",
       "move": "Move {{name}}",
+      "move_down": "Move to level below",
+      "move_new": "Move to a new level",
+      "move_up": "Move to level above",
       "no_tls": "no TLS",
       "twin": "Same backbone as {{name}}: covers its outages, not its missing articles"
     },
@@ -2345,6 +2365,7 @@
       "pipeline_hint": "Requests per connection; Auto-tune sets it.",
       "profile": "Provider",
       "profile_placeholder": "Pick your provider",
+      "profile_required": "Pick your provider. For another server, pick Custom server.",
       "quota": "Download quota",
       "quota_gb": "Quota (GB)",
       "quota_hint_block": "Usage only resets when you reset it. At the cap, other providers take over.",
@@ -2354,6 +2375,7 @@
       "reset_day": "Reset day",
       "save_anyway": "Save anyway",
       "server": "Server",
+      "test_needs_server": "Pick a provider or enter a hostname to test the login.",
       "title_add": "Add provider",
       "title_edit": "Edit {{name}}",
       "tls": "Use TLS",
@@ -2385,6 +2407,7 @@
       "description_tune_skipping": "Sweeps port/security combos (SSL 563/443/993, plain 119) x connection counts (4/8/16/32, capped by the account) and then pipeline depths 1, 4, 8 and 16 at the recommended combo, 13 seconds per measurement. Every measurement requires all requested connections; a port that is unsupported or resets the connection is skipped, but account, login and repeated timeout failures stop the tune. All enabled provider pools are drained during tuning and restored afterwards. Saves the fastest depth; the best combo is applied only when you choose Apply. Stops if playback starts. The data counts against a provider’s quota; a fast line can use several GB.",
       "not_saved": "Best depth {{depth, number}}; not saved.",
       "plain_warning": "Plain connection without TLS: the login and all article data are sent unencrypted.",
+      "runs_on": "Closing this keeps the test running. Use Stop to end it.",
       "saved": "Saved depth {{depth, number}} (was {{was, number}}).",
       "start_speed": "Start speed test",
       "start_tune": "Start auto-tune",
