@@ -1392,6 +1392,24 @@
           "stays": "Un téléchargement reste entier quand l’un de ses fichiers est ouvert, importé par un Arr ou lié depuis vos dossiers de bibliothèque, ou quand l’historique d’un autre téléchargement pointe vers lui."
         },
         "why": "Aucun Arr ne nettoie les téléchargements qu’il n’a pas importés ; cette tâche les supprime donc quand plus personne ne les lit."
+      },
+      "fetch_recovery_data": {
+        "title": "Récupérer les données de réparation",
+        "why": "Conserve les données de réparation PAR2 dans votre bucket de réparation, pour qu'une réparation ultérieure les ait encore après l'expiration des fichiers PAR2 postés.",
+        "how": "Comment ça marche : Récupérer les données de réparation",
+        "about": "À propos de Récupérer les données de réparation",
+        "blurb": "Télécharge des données de réparation PAR2 supplémentaires depuis Usenet et les garde dans votre bucket de réparation pour de futures réparations. Il ne répare rien lui-même.",
+        "confirm": "Télécharge des données de réparation PAR2 depuis vos fournisseurs Usenet vers votre bucket de réparation jusqu'à épuisement du budget. Les imports, la lecture et les réparations passent en premier. Annuler l'arrête, et ce qui est déjà enregistré reste.",
+        "schedule": "Exécution quotidienne : Récupérer les données de réparation",
+        "run_now": "Récupérer les données de réparation maintenant ?",
+        "rules": {
+          "needs": "Il faut la réparation PAR2, un bucket de réparation testé avec les envois activés, Enregistrer les données de réparation et un budget de téléchargement.",
+          "keeps": "Pour chaque ensemble PAR2, il garde un index vérifié et jusqu'à 16 paquets de réparation.",
+          "order": "Il traite d'abord les imports récents, puis poursuit avec les plus anciens là où l'exécution précédente s'est arrêtée, et passe en dernier dans la fenêtre.",
+          "skips": "Il ignore les ensembles ambigus, incomplets ou trop volumineux, ainsi que ceux sans sommes de contrôle de tranche ; une source ignorée n'est pas un import échoué.",
+          "stops": "Une exécution s'arrête au budget de téléchargement, sur Annuler ou à la fin de la fenêtre, et garde ce qu'elle a enregistré. La découverte des NZB et les nouvelles tentatives comptent dans le budget.",
+          "dry_run": "Une simulation lit seulement le catalogue local et ne télécharge rien."
+        }
       }
     },
     "jobs_heading": "Tâches",
@@ -1460,7 +1478,13 @@
       "waiting_one": "{{count, number}} en attente",
       "waiting_other": "{{count, number}} en attente",
       "wrote": "Écrit {{size}}",
-      "shown": "{{shown, number}} sur {{total, number}}"
+      "shown": "{{shown, number}} sur {{total, number}}",
+      "recovery_estimate_one": "environ {{count, number}} paquet · {{size}}",
+      "recovery_estimate_many": "environ {{count, number}} paquets · {{size}}",
+      "recovery_estimate_other": "environ {{count, number}} paquets · {{size}}",
+      "recovery_saved_one": "{{count, number}} paquet enregistré · {{size}} de budget utilisé",
+      "recovery_saved_many": "{{count, number}} paquets enregistrés · {{size}} de budget utilisé",
+      "recovery_saved_other": "{{count, number}} paquets enregistrés · {{size}} de budget utilisé"
     },
     "schedule": {
       "always": "Tourne tous les jours",
@@ -1523,6 +1547,9 @@
         "removed_other": "{{count, number}} téléchargements supprimés ({{size}}).",
         "would_remove_one": "Supprimerait {{count, number}} téléchargement ({{size}}).",
         "would_remove_other": "Supprimerait {{count, number}} téléchargements ({{size}})."
+      },
+      "recovery": {
+        "none": "Aucune estimation n'a été enregistrée."
       }
     },
     "trigger": {
@@ -1554,6 +1581,64 @@
       "confirm": "Supprimer les téléchargements non lus",
       "title": "Supprimer maintenant les téléchargements non lus ?",
       "word": "supprimer"
+    },
+    "recovery": {
+      "budget": "Budget de téléchargement par exécution (Mo)",
+      "budget_hint": "Indiquez au moins 36 Mo pour permettre un gros article. 0 désactive les téléchargements. La découverte et les nouvelles tentatives comptent dans le budget.",
+      "dry_run_first": "Lancez d'abord une simulation pour voir l'estimation",
+      "preview_first": "Lancez d'abord une simulation. Elle lit seulement le catalogue local, ne télécharge rien et fournit l'estimation dont Exécuter maintenant et Exécution quotidienne ont besoin.",
+      "estimate": {
+        "no_sized_packets": "Aucun paquet de réparation de taille connue n'est nécessaire.",
+        "no_sources": "Aucune source NZB à examiner.",
+        "packets_one": "Environ {{count, number}} paquet de réparation ({{size}}) est encore nécessaire.",
+        "packets_many": "Environ {{count, number}} paquets de réparation ({{size}}) sont encore nécessaires.",
+        "packets_other": "Environ {{count, number}} paquets de réparation ({{size}}) sont encore nécessaires.",
+        "sets_one": "{{count, number}} ensemble PAR2 connu : {{complete, number}} complet, {{unindexed, number}} sans index enregistré.",
+        "sets_many": "{{count, number}} ensembles PAR2 connus : {{complete, number}} complets, {{unindexed, number}} sans index enregistré.",
+        "sets_other": "{{count, number}} ensembles PAR2 connus : {{complete, number}} complets, {{unindexed, number}} sans index enregistré.",
+        "sources_one": "Sur {{count, number}} source NZB, {{covered, number}} ont un index et 16 paquets de réparation pour chaque ensemble.",
+        "sources_many": "Sur {{count, number}} sources NZB, {{covered, number}} ont un index et 16 paquets de réparation pour chaque ensemble.",
+        "sources_other": "Sur {{count, number}} sources NZB, {{covered, number}} ont un index et 16 paquets de réparation pour chaque ensemble.",
+        "uncertain": "Les téléchargements chez le fournisseur peuvent être plus élevés : la découverte des NZB, les nouvelles tentatives et l'en-tête des articles comptent aussi. Le nombre de paquets ne dit pas si un fichier restera réparable.",
+        "unknown_sources_one": "{{count, number}} source n'a pas encore d'ensemble PAR2 connu : une exécution lit d'abord son NZB, elle n'est donc pas dans cette estimation.",
+        "unknown_sources_many": "{{count, number}} sources n'ont pas encore d'ensemble PAR2 connu : une exécution lit d'abord leurs NZB, elles ne sont donc pas dans cette estimation.",
+        "unknown_sources_other": "{{count, number}} sources n'ont pas encore d'ensemble PAR2 connu : une exécution lit d'abord leurs NZB, elles ne sont donc pas dans cette estimation.",
+        "unsized_one": "{{count, number}} paquet de plus {{in_sets}} a une taille inconnue.",
+        "unsized_many": "{{count, number}} paquets de plus {{in_sets}} ont une taille inconnue.",
+        "unsized_other": "{{count, number}} paquets de plus {{in_sets}} ont une taille inconnue.",
+        "unsized_in_sets_one": "dans {{count, number}} ensemble sans index",
+        "unsized_in_sets_many": "dans {{count, number}} ensembles sans index",
+        "unsized_in_sets_other": "dans {{count, number}} ensembles sans index"
+      },
+      "note": {
+        "budget": "Chaque exécution dispose d'un budget de {{size}} pour le trafic Usenet estimé. Un transfert interrompu peut consommer toute l'allocation d'un article. Votre fournisseur peut mesurer le trafic autrement.",
+        "costs": "Les téléchargements comptent dans les quotas de vos fournisseurs, et les paquets enregistrés s'ajoutent à la facture de votre fournisseur de bucket. Les données enregistrées peuvent aider une réparation ultérieure sans la garantir.",
+        "estimated": "Estimé {{time}} :",
+        "no_budget": "Avec un budget de téléchargement de 0, la tâche ne s'exécute pas."
+      },
+      "run": {
+        "budget_exhausted": "Le budget restant ne couvre plus un article. La prochaine exécution reprend ici.",
+        "downloaded": "{{used}} utilisés sur un budget de {{budget}}.",
+        "partial": "La prochaine exécution conserve les données déjà enregistrées.",
+        "saved_indexes_one": "{{count, number}} index d'ensemble PAR2 enregistré.",
+        "saved_indexes_many": "{{count, number}} index d'ensembles PAR2 enregistrés.",
+        "saved_indexes_other": "{{count, number}} index d'ensembles PAR2 enregistrés.",
+        "saved_no_packets": "Aucun paquet de réparation enregistré.",
+        "saved_packets_one": "{{count, number}} paquet de réparation enregistré.",
+        "saved_packets_many": "{{count, number}} paquets de réparation enregistrés.",
+        "saved_packets_other": "{{count, number}} paquets de réparation enregistrés.",
+        "skipped_one": "{{count, number}} source ignorée : ensembles ambigus, incomplets ou trop volumineux, ou sans sommes de contrôle de tranche. Ignorer ne fait pas échouer un import.",
+        "skipped_many": "{{count, number}} sources ignorées : ensembles ambigus, incomplets ou trop volumineux, ou sans sommes de contrôle de tranche. Ignorer ne fait pas échouer un import.",
+        "skipped_other": "{{count, number}} sources ignorées : ensembles ambigus, incomplets ou trop volumineux, ou sans sommes de contrôle de tranche. Ignorer ne fait pas échouer un import.",
+        "visited_one": "{{count, number}} source NZB visitée sur {{total, number}}.",
+        "visited_many": "{{count, number}} sources NZB visitées sur {{total, number}}.",
+        "visited_other": "{{count, number}} sources NZB visitées sur {{total, number}}."
+      },
+      "schedule": {
+        "confirm": "Exécuter chaque jour",
+        "message": "Elle s'exécute dans chaque fenêtre quotidienne jusqu'à épuisement du budget, de la fenêtre ou du travail. Elle démarre dès que vous enregistrez vos réglages.",
+        "title": "Récupérer les données de réparation chaque jour ?"
+      }
     }
   },
   "media_servers": {

@@ -34,6 +34,7 @@ export function MaintenanceSettings() {
           draft.maintenance.unread_days !== saved.maintenance.unread_days ||
           !same(draft.maintenance.unread_categories, saved.maintenance.unread_categories)
         }
+        recoveryBudgetDirty={draft.maintenance.recovery_download_mb !== saved.maintenance.recovery_download_mb}
         onChange={(maintenance) => setDraft((d) => (d ? { ...d, maintenance } : d))}
       />
     </Section>
