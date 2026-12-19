@@ -1,5 +1,55 @@
 # Changelog
 
+## [2.11.0](https://github.com/DemianosHB/neodysk/compare/v2.10.0...v2.11.0) (2026-12-19)
+
+
+### Features
+
+* **config:** add the par2_bucket settings and the par2-bucket experiment ([#1011](https://github.com/DemianosHB/neodysk/issues/1011)) ([e1cdf16](https://github.com/DemianosHB/neodysk/commit/e1cdf1671f07868fc765905d16ce5d8315802ab1))
+* **db:** add the repair bucket catalog ([#1000](https://github.com/DemianosHB/neodysk/issues/1000)) ([557ae90](https://github.com/DemianosHB/neodysk/commit/557ae906f7711e554bcd00a5af7be0f3ab2d642d))
+* **nntp:** add a typed repair storage outage error ([#1001](https://github.com/DemianosHB/neodysk/issues/1001)) ([a0b9582](https://github.com/DemianosHB/neodysk/commit/a0b9582f3e3dd7258180a14922ea7fc0cebffe8f))
+* **notifications:** report provider outages and recoveries ([b66ad69](https://github.com/DemianosHB/neodysk/commit/b66ad6901a9d25d2c3e64e21722ec9366e93572d))
+* **notifications:** tell me when a provider is down and when it is back ([#968](https://github.com/DemianosHB/neodysk/issues/968)) ([b66ad69](https://github.com/DemianosHB/neodysk/commit/b66ad6901a9d25d2c3e64e21722ec9366e93572d))
+* **repair:** add the version 1 bucket object format ([#997](https://github.com/DemianosHB/neodysk/issues/997)) ([837a7ff](https://github.com/DemianosHB/neodysk/commit/837a7ffdbfc2789335dac801210ab52569130188))
+* **site:** add llms.txt, Markdown copies of the docs and article data for language models ([#977](https://github.com/DemianosHB/neodysk/issues/977)) ([cb0cbf7](https://github.com/DemianosHB/neodysk/commit/cb0cbf723b0f861b96e3bd21c82914425e0767ac))
+* **site:** index only the English docs and sharpen search titles and descriptions ([#975](https://github.com/DemianosHB/neodysk/issues/975)) ([e1242bc](https://github.com/DemianosHB/neodysk/commit/e1242bc959cbd83b259b93e4e2addaa8ede2485a))
+* **site:** show watchlists, notifications, backups and more on the home and compare pages ([#976](https://github.com/DemianosHB/neodysk/issues/976)) ([0d75f9f](https://github.com/DemianosHB/neodysk/commit/0d75f9fa2b44503d3084ce82825b86bd72d76e5a))
+* **ui:** clearer shell, player and trace pages ([#995](https://github.com/DemianosHB/neodysk/issues/995)) ([7474162](https://github.com/DemianosHB/neodysk/commit/74741629ccbe3c86058d32423969f3a60b44e67c))
+* **ui:** move providers between levels from the menu ([#998](https://github.com/DemianosHB/neodysk/issues/998)) ([b0e8db9](https://github.com/DemianosHB/neodysk/commit/b0e8db9d7f1f43c303f3212fc5fe31315e279ebd))
+
+
+### Bug Fixes
+
+* **api:** finished-import notifications are grouped in 30-second windows ([#992](https://github.com/DemianosHB/neodysk/issues/992)) ([8aa2303](https://github.com/DemianosHB/neodysk/commit/8aa2303771bd66c0a98a20dc2f354a635e2b01a0))
+* **api:** group completed import notifications in 30-second windows ([8aa2303](https://github.com/DemianosHB/neodysk/commit/8aa2303771bd66c0a98a20dc2f354a635e2b01a0))
+* **api:** unknown admin API paths answer JSON instead of a WebDAV password prompt ([#990](https://github.com/DemianosHB/neodysk/issues/990)) ([c020221](https://github.com/DemianosHB/neodysk/commit/c020221cfee2392b6b3052e1cda40e358d9c1c25))
+* **mount:** FUSE playback no longer serves or caches unverified partial articles ([#991](https://github.com/DemianosHB/neodysk/issues/991)) ([aaddebe](https://github.com/DemianosHB/neodysk/commit/aaddebefeaf6257be3f62b7bd9fdb3225b8e2b08))
+* **mount:** FUSE readers only get CRC-verified whole articles ([aaddebe](https://github.com/DemianosHB/neodysk/commit/aaddebefeaf6257be3f62b7bd9fdb3225b8e2b08))
+* **nntp:** do not lock the pool state twice when a connect finishes during shutdown ([15eed80](https://github.com/DemianosHB/neodysk/commit/15eed80f8a3b8e8a561a4fff407dccabd0744326))
+* **nntp:** no deadlock when a connect finishes while the runtime shuts down ([#972](https://github.com/DemianosHB/neodysk/issues/972)) ([15eed80](https://github.com/DemianosHB/neodysk/commit/15eed80f8a3b8e8a561a4fff407dccabd0744326))
+* **nntp:** saving provider settings no longer exceeds connection limits ([e1a2b22](https://github.com/DemianosHB/neodysk/commit/e1a2b2227cc2014c8a5ffc26c174832e73bc038e))
+* **nntp:** saving provider settings no longer exceeds connection limits or pauses the provider ([#993](https://github.com/DemianosHB/neodysk/issues/993)) ([e1a2b22](https://github.com/DemianosHB/neodysk/commit/e1a2b2227cc2014c8a5ffc26c174832e73bc038e))
+* **play:** wait only briefly for the queued import of another release ([#970](https://github.com/DemianosHB/neodysk/issues/970)) ([5d518be](https://github.com/DemianosHB/neodysk/commit/5d518bef6139753fe5a1420aeb8bfe503d89dc01))
+* **provider-test:** skip a port that resets the handshake instead of failing the tune ([449ecd8](https://github.com/DemianosHB/neodysk/commit/449ecd8d2a8e1b23e0bb04ddb6594c88b1616446))
+* **providers:** tuning skips a port that resets the connection ([#971](https://github.com/DemianosHB/neodysk/issues/971)) ([449ecd8](https://github.com/DemianosHB/neodysk/commit/449ecd8d2a8e1b23e0bb04ddb6594c88b1616446))
+* **queue:** filter all finished history entries with finished_after_ms ([df41842](https://github.com/DemianosHB/neodysk/commit/df418421d6a73ee7b2bf75108f7d1792b0403d43))
+* **queue:** Mark all as seen also hides failed imports ([#967](https://github.com/DemianosHB/neodysk/issues/967)) ([df41842](https://github.com/DemianosHB/neodysk/commit/df418421d6a73ee7b2bf75108f7d1792b0403d43))
+* **ui:** aligned logs and stable colors in Stats ([#999](https://github.com/DemianosHB/neodysk/issues/999)) ([bfe1cce](https://github.com/DemianosHB/neodysk/commit/bfe1cceae0a1d50aabf0393bbd78bdc90a0f3c5a))
+* **ui:** clearer Database and Backups settings ([#1002](https://github.com/DemianosHB/neodysk/issues/1002)) ([41706b9](https://github.com/DemianosHB/neodysk/commit/41706b9debb8d7c22ad5a1a53992c3b0a7a0b2bb))
+* **ui:** explain maintenance job rules on the card ([#1008](https://github.com/DemianosHB/neodysk/issues/1008)) ([fdef05d](https://github.com/DemianosHB/neodysk/commit/fdef05d59fa552dc647ba4394a10cbe3e90d11d6))
+* **ui:** health page readable on phones ([#996](https://github.com/DemianosHB/neodysk/issues/996)) ([f68a235](https://github.com/DemianosHB/neodysk/commit/f68a235e35ec701f3c3267b437a4400cd40b1bb4))
+* **ui:** keep Files rows readable on phones ([#1010](https://github.com/DemianosHB/neodysk/issues/1010)) ([b472ab9](https://github.com/DemianosHB/neodysk/commit/b472ab970db4b9dc369a08cc5f21b3b4ee192980))
+* **ui:** keyboard focus is visible, dialogs return focus, and light-theme switches and sliders are readable ([#994](https://github.com/DemianosHB/neodysk/issues/994)) ([77f627b](https://github.com/DemianosHB/neodysk/commit/77f627bfc2b694e8806a07c0282a281cb10802bb))
+* **ui:** list imported links as separate rows in Library ([#1007](https://github.com/DemianosHB/neodysk/issues/1007)) ([840e037](https://github.com/DemianosHB/neodysk/commit/840e037e64f50b6388c833ba61b4bdc2c2a68a13))
+* **ui:** summarize the import report on Overview ([#1009](https://github.com/DemianosHB/neodysk/issues/1009)) ([da04b48](https://github.com/DemianosHB/neodysk/commit/da04b48708a5fee026b69199ae3eb53eab06463d))
+* **ui:** visible focus, focus return and readable light-theme controls ([77f627b](https://github.com/DemianosHB/neodysk/commit/77f627bfc2b694e8806a07c0282a281cb10802bb))
+
+
+### Documentation
+
+* **config:** document the process environment variables ([#974](https://github.com/DemianosHB/neodysk/issues/974)) ([236ce09](https://github.com/DemianosHB/neodysk/commit/236ce0931055b8f18a195d41cc6ccf4780b997cb))
+* **config:** document the process environment variables and the admin provisioning variables ([236ce09](https://github.com/DemianosHB/neodysk/commit/236ce0931055b8f18a195d41cc6ccf4780b997cb))
+
 ## [2.10.0](https://github.com/DemianosHB/neodysk/compare/v2.9.0...v2.10.0) (2026-12-18)
 
 
