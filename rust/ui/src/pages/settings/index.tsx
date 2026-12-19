@@ -6,6 +6,9 @@ import { Navigate, useBlocker, useParams } from "react-router";
 import { toast } from "sonner";
 import { HttpError, type Schemas } from "../../api/client";
 import { useAuth } from "../../auth";
+import { useQueryClient } from "@tanstack/react-query";
+import { bucketGate, bucketShown } from "../../par2-bucket";
+import { bucketOffMessage, tested, useBucketCheck, useBucketEstimate } from "../par2-bucket";
 import { type Settings as Doc, useSaveSettings, useSettings } from "../../settings";
 import { PreviewDialog, previewKind, type PreviewRequest } from "../../library";
 import { DatabasePanel } from "../../database";
@@ -15,7 +18,7 @@ import { GrabSettings, PlaySettings, PreflightSettings, RepairSettings, SearchSe
 import { WardenPanel } from "../warden";
 import { NotificationsPanel } from "../notifications";
 import { Button } from "@/components/ui/button";
-import { DiscardDialog, Failure, InfoTip, Loading, Locked, PageHeader } from "../../ui";
+import { ConfirmDialog, DiscardDialog, Failure, InfoTip, Loading, Locked, PageHeader } from "../../ui";
 import { ArrInstances } from "../arr";
 import { Providers } from "../providers";
 import { AccessSettings } from "./access";
@@ -41,6 +44,11 @@ export function Settings() {
   const category = categories.find((c) => c.slug === slug);
   const settings = useSettings();
   const save = useSaveSettings();
+  const client = useQueryClient();
+  const bucketCheck = useBucketCheck();
+  const bucketTest = useRef<HTMLButtonElement>(null);
+  const [bucketOff, setBucketOff] = useState(false);
+  const bucketEstimate = useBucketEstimate(slug === "health" && !!settings.data && bucketShown(settings.data));
   const auth = useAuth();
   const status = useStatus(slug === "mount" || slug === "access");
   const [draft, setDraft] = useState<Doc | null>(null);
@@ -113,19 +121,44 @@ export function Settings() {
   const oidc = (v: Partial<Schemas["Oidc"]>) =>
     patch("auth", { oidc: { ...draft.auth.oidc, ...v }, ...(!ssoSaved && { local_login: true }) });
   const callback = `${draft.network.public_url || appOrigin()}${draft.network.public_url ? BASE_PATH : ""}/auth/oidc/callback`;
+  const bucket = bucketGate(view.settings.par2_bucket, view.revision, draft.par2_bucket, tested(bucketCheck));
+  const send = () => {
+    submitted.current = draft;
+    save.mutate(draft, {
+      onSuccess: (view) => {
+        reset(view.settings);
+        // The save moved the revision, so an earlier test no longer counts.
+        bucketCheck.reset();
+        void client.invalidateQueries({ queryKey: ["par2"] });
+        void client.invalidateQueries({ queryKey: ["par2-jobs"] });
+        toast.success(t("settings.save.done"));
+      },
+      // A bucket change commits after the settings are saved, so a failure may follow a save that went through.
+      onError: () => {
+        void client.invalidateQueries({ queryKey: ["settings"] });
+        void client.invalidateQueries({ queryKey: ["par2"] });
+      },
+    });
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (passwordOffRefusal) {
       toast.error(passwordOffRefusal);
       return;
     }
-    submitted.current = draft;
-    save.mutate(draft, {
-      onSuccess: (view) => {
-        reset(view.settings);
-        toast.success(t("settings.save.done"));
-      },
-    });
+    // The save bar says why; the test button is where the user fixes it.
+    if (bucket.blocked) {
+      bucketTest.current?.scrollIntoView({ block: "center" });
+      bucketTest.current?.focus({ preventScroll: true });
+      return;
+    }
+    // Eviction can change this count while the page is open. Always confirm.
+    if (bucket.turningOff) {
+      void bucketEstimate.refetch();
+      setBucketOff(true);
+      return;
+    }
+    send();
   };
   /** A setting's label. `tip.about` labels the tip button: "About library folders". */
   const label = (text: string, path: string, tip?: { about: string; text: ReactNode }) => (
@@ -163,6 +196,7 @@ export function Settings() {
   const form: SettingsForm = {
     category, draft, saved, view, locked, patch, label, rejected, invalid, fieldError, previewChange, address, addressHint,
     status, auth, indexerHosts, ssoSaved, proven, ssoEdited, passwordOff, passwordOffRefusal, oidc, callback, save, reset, submit, setDraft,
+    bucket, bucketCheck, bucketTest, dirty,
   };
 
   return (
@@ -238,6 +272,19 @@ export function Settings() {
         </div>
       </div>
       <PreviewDialog request={preview} onClose={() => setPreview(null)} />
+      <ConfirmDialog
+        open={bucketOff}
+        onOpenChange={setBucketOff}
+        variant="default"
+        title={t("settings.par2_bucket.off.title")}
+        message={
+          bucketEstimate.isFetching || bucketEstimate.isError
+            ? t("settings.par2_bucket.off.unknown")
+            : (bucketOffMessage(t, bucketEstimate.data, false) ?? t("settings.par2_bucket.off.unknown"))
+        }
+        confirm={t("settings.par2_bucket.off.confirm")}
+        onConfirm={send}
+      />
       <DiscardDialog
         open={blocker.state === "blocked"}
         description={t(categoryDiscards[category.slug])}
@@ -262,7 +309,9 @@ export function Settings() {
               )}
             </p>
           ) : (
-            <span className="text-muted-foreground mr-auto">{t("settings.save.unsaved")}</span>
+            <span className="text-muted-foreground mr-auto">
+              {bucket.blocked ? t("settings.par2_bucket.test.needed") : t("settings.save.unsaved")}
+            </span>
           )}
           <Button
             type="button"

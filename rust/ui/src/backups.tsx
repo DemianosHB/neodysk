@@ -9,6 +9,7 @@ import { ago, bytes, num, stamp } from "./format";
 import type { MessageKey } from "./i18n";
 import { JobCard, useMaintenance } from "./maintenance";
 import { CleanupPaused, useCleanupPause } from "./par2";
+import { BackupEstimate, useBucketEstimate } from "./pages/par2-bucket";
 import { type Settings as Doc, waitForRestart } from "./settings";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -96,6 +97,8 @@ export function BackupsPanel({
   const { t } = useTranslation();
   const value = maintenance.backup;
   const jobsView = useMaintenance();
+  // Loaded before Run now opens its confirmation, so the space and download sizes are there.
+  useBucketEstimate(true);
   const jobs = jobsView.data;
   const running = jobs?.running ?? null;
   const job = jobs?.jobs.find((j) => j.job === "backup-database");
@@ -345,6 +348,7 @@ export function BackupsPanel({
               running={running}
               scheduled={job.always_scheduled || maintenance.scheduled.includes(job.job)}
               locked={locked("maintenance.scheduled")}
+              confirmNote={<BackupEstimate />}
               onScheduled={(on) =>
                 onChange({
                   ...maintenance,

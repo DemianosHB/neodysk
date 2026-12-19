@@ -4,12 +4,14 @@ import { type Settings as Doc } from "../../settings";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Field, SettingsPanel, Toggle } from "../../ui";
+import { bucketShown } from "../../par2-bucket";
+import { BucketSettings } from "../par2-bucket";
 import { Section } from "./nav";
 import { useSettingsForm } from "./form";
 
 export function HealthSettings() {
   const { t } = useTranslation();
-  const { category, draft, fieldError, label, locked, patch } = useSettingsForm();
+  const { bucket, bucketCheck, bucketTest, category, dirty, draft, fieldError, label, locked, patch, view } = useSettingsForm();
   return (
     <Section category={category}>
       <SettingsPanel title={t("settings.health.checks")}>
@@ -98,6 +100,19 @@ export function HealthSettings() {
           onChange={(degraded_tolerance) => patch("health", { degraded_tolerance })}
         />
       </SettingsPanel>
+      {bucketShown(view) && (
+        <BucketSettings
+          view={view}
+          draft={draft.par2_bucket}
+          gate={bucket}
+          check={bucketCheck}
+          locked={locked}
+          dirty={dirty}
+          saveError={(path) => fieldError(path)}
+          testRef={bucketTest}
+          onChange={(value) => patch("par2_bucket", value)}
+        />
+      )}
     </Section>
   );
 }
