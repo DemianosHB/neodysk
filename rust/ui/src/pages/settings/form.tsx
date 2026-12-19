@@ -4,6 +4,8 @@ import { api, body, type Schemas } from "../../api/client";
 import type { useAuth } from "../../auth";
 import type { PreviewRequest } from "../../library";
 import type { Settings as Doc, useSaveSettings, useSettings } from "../../settings";
+import type { BucketGate } from "../../par2-bucket";
+import type { useBucketCheck } from "../par2-bucket";
 import type { Category } from "./model";
 
 /** The server status, read only by the categories that show it. */
@@ -47,6 +49,12 @@ export interface SettingsForm {
   reset: (doc: Doc) => void;
   setDraft: Dispatch<SetStateAction<Doc | null>>;
   submit: (event: React.FormEvent) => void;
+  /** The repair bucket's save rules: what the draft needs before it may be saved. */
+  bucket: BucketGate;
+  bucketCheck: ReturnType<typeof useBucketCheck>;
+  bucketTest: React.RefObject<HTMLButtonElement | null>;
+  /** The page has unsaved changes. */
+  dirty: boolean;
 }
 
 const SettingsFormContext = createContext<SettingsForm | null>(null);
