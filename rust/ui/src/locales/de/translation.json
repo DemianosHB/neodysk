@@ -1356,6 +1356,24 @@
           "stays": "Ein Download bleibt ganz, wenn eine seiner Dateien geöffnet ist, von einem Arr importiert wurde oder aus deinen Bibliotheksordnern verlinkt ist, oder wenn der Verlauf eines anderen Downloads in ihn zeigt."
         },
         "why": "Kein Arr räumt Downloads auf, die es nicht importiert hat, darum entfernt dieser Job sie, sobald sie niemand mehr abspielt."
+      },
+      "fetch_recovery_data": {
+        "title": "Wiederherstellungsdaten holen",
+        "why": "Hält PAR2-Wiederherstellungsdaten in deinem Reparatur-Bucket, damit eine spätere Reparatur sie auch nach Ablauf der geposteten PAR2-Dateien noch hat.",
+        "how": "So funktioniert es: Wiederherstellungsdaten holen",
+        "about": "Über Wiederherstellungsdaten holen",
+        "blurb": "Lädt zusätzliche PAR2-Wiederherstellungsdaten aus Usenet und bewahrt sie in deinem Reparatur-Bucket für spätere Reparaturen auf. Es repariert selbst nichts.",
+        "confirm": "Lädt PAR2-Wiederherstellungsdaten von deinen Usenet-Anbietern in deinen Reparatur-Bucket, bis das Budget aufgebraucht ist. Importe, Wiedergabe und Reparaturen haben Vorrang. Abbrechen beendet den Lauf, bereits Gespeichertes bleibt.",
+        "schedule": "Täglich ausführen: Wiederherstellungsdaten holen",
+        "run_now": "Wiederherstellungsdaten jetzt holen?",
+        "rules": {
+          "needs": "Es braucht PAR2-Reparatur, einen getesteten Reparatur-Bucket mit aktivierten Uploads, Wiederherstellungsdaten speichern und ein Download-Budget.",
+          "keeps": "Je PAR2-Set bewahrt es einen geprüften Set-Index und bis zu 16 Wiederherstellungspakete auf.",
+          "order": "Es besucht zuerst neue Importe und macht dann bei älteren dort weiter, wo der letzte Lauf aufgehört hat. Es läuft als Letztes im Fenster.",
+          "skips": "Es überspringt Sets, die mehrdeutig, unvollständig oder zu groß sind, sowie Sets ohne Slice-Prüfsummen. Eine übersprungene Quelle ist kein fehlgeschlagener Import.",
+          "stops": "Ein Lauf endet am Download-Budget, bei Abbrechen oder am Ende des Fensters und behält, was er gespeichert hat. NZB-Erkennung und Wiederholungen zählen zum Budget.",
+          "dry_run": "Ein Probelauf liest nur den lokalen Katalog und lädt nichts herunter."
+        }
       }
     },
     "jobs_heading": "Aufgaben",
@@ -1424,7 +1442,11 @@
       "waiting_one": "{{count, number}} wartet",
       "waiting_other": "{{count, number}} warten",
       "wrote": "{{size}} geschrieben",
-      "shown": "{{shown, number}} von {{total, number}}"
+      "shown": "{{shown, number}} von {{total, number}}",
+      "recovery_estimate_one": "etwa {{count, number}} Paket · {{size}}",
+      "recovery_estimate_other": "etwa {{count, number}} Pakete · {{size}}",
+      "recovery_saved_one": "{{count, number}} Paket gespeichert · {{size}} Budget verbraucht",
+      "recovery_saved_other": "{{count, number}} Pakete gespeichert · {{size}} Budget verbraucht"
     },
     "schedule": {
       "always": "Läuft immer täglich",
@@ -1487,6 +1509,9 @@
         "removed_other": "{{count, number}} Downloads entfernt ({{size}}).",
         "would_remove_one": "{{count, number}} Download würde entfernt ({{size}}).",
         "would_remove_other": "{{count, number}} Downloads würden entfernt ({{size}})."
+      },
+      "recovery": {
+        "none": "Es wurde keine Schätzung aufgezeichnet."
       }
     },
     "trigger": {
@@ -1518,6 +1543,54 @@
       "confirm": "Ungelesene Downloads löschen",
       "title": "Ungelesene Downloads jetzt löschen?",
       "word": "löschen"
+    },
+    "recovery": {
+      "budget": "Download-Budget pro Lauf (MB)",
+      "budget_hint": "Mindestens 36 MB, damit ein großer Artikel passt. 0 schaltet Downloads aus. Erkennung und Wiederholungen zählen zum Budget.",
+      "dry_run_first": "Zuerst einen Probelauf machen, um die Schätzung zu sehen",
+      "preview_first": "Mache zuerst einen Probelauf. Er liest nur den lokalen Katalog, lädt nichts herunter und liefert die Schätzung, die Jetzt ausführen und Täglich ausführen brauchen.",
+      "estimate": {
+        "no_sized_packets": "Es werden keine Wiederherstellungspakete bekannter Größe gebraucht.",
+        "no_sources": "Keine NZB-Quellen vorhanden.",
+        "packets_one": "Etwa {{count, number}} Wiederherstellungspaket ({{size}}) wird noch gebraucht.",
+        "packets_other": "Etwa {{count, number}} Wiederherstellungspakete ({{size}}) werden noch gebraucht.",
+        "sets_one": "{{count, number}} bekanntes PAR2-Set: {{complete, number}} vollständig, {{unindexed, number}} ohne gespeicherten Index.",
+        "sets_other": "{{count, number}} bekannte PAR2-Sets: {{complete, number}} vollständig, {{unindexed, number}} ohne gespeicherten Index.",
+        "sources_one": "Von {{count, number}} NZB-Quelle haben {{covered, number}} einen Index und 16 Wiederherstellungspakete für jedes Set.",
+        "sources_other": "Von {{count, number}} NZB-Quellen haben {{covered, number}} einen Index und 16 Wiederherstellungspakete für jedes Set.",
+        "uncertain": "Die Downloads beim Anbieter können höher ausfallen: NZB-Erkennung, Wiederholungen und Artikel-Overhead zählen mit. Paketzahlen sagen nicht, ob eine Datei reparierbar bleibt.",
+        "unknown_sources_one": "{{count, number}} Quelle hat noch keine bekannten PAR2-Sets: Ein Lauf liest zuerst ihre NZB, daher fehlt sie in dieser Schätzung.",
+        "unknown_sources_other": "{{count, number}} Quellen haben noch keine bekannten PAR2-Sets: Ein Lauf liest zuerst ihre NZBs, daher fehlen sie in dieser Schätzung.",
+        "unsized_one": "{{count, number}} weiteres Paket {{in_sets}} hat eine unbekannte Größe.",
+        "unsized_other": "{{count, number}} weitere Pakete {{in_sets}} haben eine unbekannte Größe.",
+        "unsized_in_sets_one": "in {{count, number}} Set ohne Index",
+        "unsized_in_sets_other": "in {{count, number}} Sets ohne Index"
+      },
+      "note": {
+        "budget": "Jeder Lauf hat ein Budget von {{size}} für geschätzten Usenet-Verkehr. Eine unterbrochene Übertragung kann für einen Artikel das volle Kontingent verbrauchen. Dein Anbieter misst den Verkehr eventuell anders.",
+        "costs": "Downloads zählen auf deine Anbieter-Kontingente, und gespeicherte Pakete erhöhen, was dein Bucket-Anbieter berechnet. Gespeicherte Wiederherstellungsdaten können einer späteren Reparatur helfen, garantieren sie aber nicht.",
+        "estimated": "Geschätzt {{time}}:",
+        "no_budget": "Bei einem Download-Budget von 0 läuft der Job nicht."
+      },
+      "run": {
+        "budget_exhausted": "Das restliche Budget reicht für keinen weiteren Artikel. Der nächste Lauf macht hier weiter.",
+        "downloaded": "{{used}} vom Budget von {{budget}} verbraucht.",
+        "partial": "Der nächste Lauf behält die bereits gespeicherten Daten.",
+        "saved_indexes_one": "{{count, number}} PAR2-Set-Index gespeichert.",
+        "saved_indexes_other": "{{count, number}} PAR2-Set-Indizes gespeichert.",
+        "saved_no_packets": "Keine Wiederherstellungspakete gespeichert.",
+        "saved_packets_one": "{{count, number}} Wiederherstellungspaket gespeichert.",
+        "saved_packets_other": "{{count, number}} Wiederherstellungspakete gespeichert.",
+        "skipped_one": "{{count, number}} Quelle übersprungen: mehrdeutige, unvollständige oder zu große Sets oder Sets ohne Slice-Prüfsummen. Das Überspringen lässt keinen Import fehlschlagen.",
+        "skipped_other": "{{count, number}} Quellen übersprungen: mehrdeutige, unvollständige oder zu große Sets oder Sets ohne Slice-Prüfsummen. Das Überspringen lässt keinen Import fehlschlagen.",
+        "visited_one": "{{count, number}} von {{total, number}} NZB-Quellen besucht.",
+        "visited_other": "{{count, number}} von {{total, number}} NZB-Quellen besucht."
+      },
+      "schedule": {
+        "confirm": "Täglich ausführen",
+        "message": "Er läuft in jedem täglichen Fenster, bis das Budget, das Fensterende oder die Arbeit aufgebraucht ist. Er startet, sobald du die Einstellungen speicherst.",
+        "title": "Wiederherstellungsdaten täglich holen?"
+      }
     }
   },
   "nntp": {

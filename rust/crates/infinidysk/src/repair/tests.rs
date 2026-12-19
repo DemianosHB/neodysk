@@ -12,6 +12,18 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+/// The deterministic source bytes `tests/fixtures/repair.par2` and its volume protect:
+/// `a.bin` is 100,000 bytes, `b.bin` 8192.
+pub(super) fn posted(length: usize) -> Vec<u8> {
+    let mut data = (0..length)
+        .map(|i| ((i * 31 + i / 251) % 256).to_le_bytes()[0])
+        .collect::<Vec<_>>();
+    if length == 100_000 {
+        data[..4].copy_from_slice(&[0x1a, 0x45, 0xdf, 0xa3]);
+    }
+    data
+}
+
 pub(crate) const DATA: &[u8] = b"repaired article";
 
 #[tokio::test]

@@ -1287,6 +1287,8 @@ pub struct Maintenance {
     #[serde(deserialize_with = "known_jobs")]
     pub scheduled: Vec<MaintenanceJob>,
     pub backup: BackupSettings,
+    /// Optional collection only. A zero allowance prevents new Usenet downloads.
+    pub recovery_download_mb: u32,
     /// Remove unread downloads: a download goes once none of its files was read through
     /// FUSE or `WebDAV` for this many days.
     pub unread_days: u16,
@@ -1301,9 +1303,19 @@ impl Default for Maintenance {
             window: MaintenanceWindow::default(),
             scheduled: vec![MaintenanceJob::RemoveDeadLinks],
             backup: BackupSettings::default(),
+            recovery_download_mb: 0,
             unread_days: 30,
             unread_categories: Vec::new(),
         }
+    }
+}
+
+/// A run must be able to reserve one large Usenet article. Zero disables downloads.
+pub const MIN_RECOVERY_MB: u64 = infinidysk_nntp::RunBudget::RESERVE.div_ceil(1_000_000);
+
+impl Maintenance {
+    const fn insufficient_budget(&self) -> bool {
+        self.recovery_download_mb != 0 && (self.recovery_download_mb as u64) < MIN_RECOVERY_MB
     }
 }
 
@@ -1526,15 +1538,18 @@ pub enum MaintenanceJob {
     RemoveDeadLinks,
     /// Rewrites the SQLite databases without their unused space; always scheduled.
     CompactDatabase,
+    /// Fetches useful PAR2 packets into the private bucket. Always runs last.
+    FetchRecoveryData,
 }
 
 impl MaintenanceJob {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::BackupDatabase,
         Self::RemoveUnlinked,
         Self::RemoveUnreadDownloads,
         Self::RemoveDeadLinks,
         Self::CompactDatabase,
+        Self::FetchRecoveryData,
     ];
 
     #[must_use]
@@ -1545,6 +1560,7 @@ impl MaintenanceJob {
             Self::RemoveUnreadDownloads => "remove-unread-downloads",
             Self::RemoveDeadLinks => "remove-dead-links",
             Self::CompactDatabase => "compact-database",
+            Self::FetchRecoveryData => "fetch-recovery-data",
         }
     }
 
@@ -1558,7 +1574,10 @@ impl MaintenanceJob {
     pub const fn has_dry_run(self) -> bool {
         matches!(
             self,
-            Self::RemoveUnlinked | Self::RemoveUnreadDownloads | Self::RemoveDeadLinks
+            Self::RemoveUnlinked
+                | Self::RemoveUnreadDownloads
+                | Self::RemoveDeadLinks
+                | Self::FetchRecoveryData
         )
     }
 }
@@ -3199,6 +3218,14 @@ impl Settings {
             );
             self.maintenance.window = d.maintenance.window;
         }
+        if self.maintenance.insufficient_budget() {
+            reset_warning(
+                "maintenance.recovery_download_mb",
+                &self.maintenance.recovery_download_mb,
+                &0,
+            );
+            self.maintenance.recovery_download_mb = 0;
+        }
         reset(
             "maintenance.backup.keep",
             &mut self.maintenance.backup.keep,
@@ -3375,6 +3402,14 @@ impl Settings {
         }
         self.maintenance.scheduled.sort_unstable();
         self.maintenance.scheduled.dedup();
+        if self.maintenance.insufficient_budget() {
+            return Err(invalid(
+                "maintenance.recovery_download_mb",
+                format!(
+                    "Set a budget of at least {MIN_RECOVERY_MB} MB or use 0 to turn off downloads."
+                ),
+            ));
+        }
         check(
             "maintenance.backup.keep",
             "Copies to keep",
@@ -4663,6 +4698,29 @@ mod import_strategy_tests {
 #[cfg(test)]
 mod backup_settings_tests {
     use super::*;
+
+    #[test]
+    fn recovery_downloads_require_opt_in_and_room_for_one_provider_transfer() {
+        let mut settings = Settings::default();
+        assert!(
+            !settings
+                .maintenance
+                .scheduled
+                .contains(&MaintenanceJob::FetchRecoveryData)
+        );
+        assert_eq!(settings.maintenance.recovery_download_mb, 0);
+        settings.validate().unwrap();
+        settings.maintenance.recovery_download_mb = 35;
+        assert!(matches!(
+            settings.validate(),
+            Err(Error::Invalid {
+                path: "maintenance.recovery_download_mb",
+                ..
+            })
+        ));
+        settings.maintenance.recovery_download_mb = 36;
+        settings.validate().unwrap();
+    }
 
     fn with_passphrase(pass: &str) -> Settings {
         let mut s = Settings::default();
