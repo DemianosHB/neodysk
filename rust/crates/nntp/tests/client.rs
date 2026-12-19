@@ -2338,3 +2338,51 @@ async fn warming_after_a_save_waits_for_the_old_sockets_and_fills_the_floor() {
     assert_eq!(server.peak_connections(), 2, "old and new never overlap");
     assert_eq!(server.open_connections(), 2, "the new pool has its floor");
 }
+
+#[tokio::test]
+async fn a_repair_storage_outage_falls_back_to_providers_and_is_never_a_miss() {
+    let corpus = Corpus::generate(1025, 1, ARTICLE_SIZE);
+    let server = LoopbackServer::start(corpus.articles.clone())
+        .await
+        .unwrap();
+    let client = Client::new([provider(server.addr().port(), 0, None, &Downloads::new(1))]);
+    client.set_repairs(Box::new(|_| {
+        Some(Box::pin(async { Err(Error::RepairUnavailable) }))
+    }));
+    let present = &corpus.articles[0].message_id;
+    for workload in [Workload::Health, Workload::Stream, Workload::Queue] {
+        // A provider's copy still serves a named article.
+        let body = client.body(present, workload, None).await.unwrap();
+        assert_eq!(body.data.as_ref(), &corpus.data[..]);
+        client.stat(present, workload, None).await.unwrap();
+        // A provider miss never stands in for the repair: Health stays inconclusive.
+        assert!(matches!(
+            client
+                .body(
+                    &format!("missing-body-{}@test", workload.label()),
+                    workload,
+                    None
+                )
+                .await,
+            Err(Error::RepairUnavailable)
+        ));
+        assert!(matches!(
+            client
+                .stat(
+                    &format!("missing-stat-{}@test", workload.label()),
+                    workload,
+                    None
+                )
+                .await,
+            Err(Error::RepairUnavailable)
+        ));
+    }
+    assert!(matches!(
+        client.hedge("missing-hedge@test", None, None, None).await,
+        Err(Error::RepairUnavailable)
+    ));
+    // The outage never reaches the provider's breaker or failure counters.
+    let stats = &client.stats()[0];
+    assert_eq!((stats.trips, stats.connect_failures), (0, 0));
+    assert!(stats.workloads.iter().all(|w| w.failed == 0));
+}

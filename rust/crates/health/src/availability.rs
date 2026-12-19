@@ -262,6 +262,8 @@ impl Health {
                                 return Ok(Probe::Present);
                             }
                             let mut result = None;
+                            // Repair storage could not be read; only a provider copy settles it.
+                            let mut outage = false;
                             if placed {
                                 let _permit = body_permits
                                     .acquire()
@@ -312,6 +314,10 @@ impl Health {
                                         }
                                         Ok(None) => Some(0),
                                         Err(SourceError::DamagedRepair(bytes)) => Some(bytes),
+                                        Err(SourceError::RepairUnavailable) => {
+                                            outage = true;
+                                            None
+                                        }
                                         Err(error) => {
                                             result = Some(Probe::Inconclusive(error));
                                             None
@@ -349,6 +355,10 @@ impl Health {
                                     .await
                                 {
                                     Ok(()) => Probe::Present,
+                                    // A provider miss is no hole while the repair is unread.
+                                    Err(_) if outage => {
+                                        Probe::Inconclusive(SourceError::RepairUnavailable)
+                                    }
                                     Err(SourceError::NotFound) => Probe::Missing,
                                     Err(error) => Probe::Inconclusive(error),
                                 },

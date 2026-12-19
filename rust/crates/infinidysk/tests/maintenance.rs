@@ -1883,3 +1883,33 @@ async fn a_start_that_stops_before_serving_keeps_the_unread_floor() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn recovery_cannot_spend_quota_without_an_active_bucket() {
+    let root = std::env::temp_dir().join(format!("infinidysk-recovery-{}", ItemId::new()));
+    fs::create_dir_all(&root).unwrap();
+    let (addr, server, cancel) = start(&root, &[("INFINIDYSK__MOUNT__FUSE", "false")]).await;
+    let (code, view) = admin(addr, "GET", "/api/v1/maintenance", "").await;
+    assert_eq!(code, "HTTP/1.1 200 OK");
+    let job = view["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|job| job["job"] == "fetch-recovery-data");
+    assert_eq!(job.is_some(), infinidysk_core::experiment("par2-bucket"));
+    if let Some(job) = job {
+        assert_eq!(job["scheduled"], false);
+        assert!(job["unavailable_reason"].is_string());
+    }
+    let (code, _) = admin(
+        addr,
+        "POST",
+        "/api/v1/maintenance/fetch-recovery-data/run",
+        "{}",
+    )
+    .await;
+    assert_eq!(code, "HTTP/1.1 400 Bad Request");
+    cancel.cancel();
+    server.await.unwrap().unwrap();
+    let _ = fs::remove_dir_all(root);
+}
