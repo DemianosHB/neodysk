@@ -2026,6 +2026,7 @@
       "open_files": "Fichiers ouverts"
     },
     "reads": {
+      "all_sessions": "Toutes les sessions",
       "closed": "Fermée",
       "closed_at": "fermée {{time}}",
       "empty": "Aucune lecture terminée pour le moment",
@@ -4634,9 +4635,11 @@
     "sessions": {
       "actions": "Actions",
       "attempts": "Tentatives du fournisseur",
+      "client": "Client",
       "closed": "fermé",
       "delivery": "Livraison",
       "details": "Détails de la session",
+      "details_short": "Détails",
       "dropped_one": "{{count, number}} événement du milieu de cette lecture a été perdu ; les totaux ne couvrent que ce qui a été conservé.",
       "dropped_other": "{{count, number}} événements du milieu de cette lecture ont été perdus ; les totaux ne couvrent que ce qui a été conservé.",
       "empty_body": "Ouvrez un fichier via le montage, WebDAV ou un lecteur pour le voir ici. Les lectures terminées restent listées 24 heures.",
@@ -4651,6 +4654,7 @@
       "hint": "Lectures ouvertes et les 100 plus récentes lectures terminées des 24 dernières heures — FUSE, WebDAV et URL de lecture de l'addon",
       "open": "ouvertes",
       "opened": "Ouvert",
+      "path": "Chemin",
       "pending": "Lectures FUSE en attente",
       "player": "Lecteur",
       "position": "Position",

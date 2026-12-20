@@ -1921,6 +1921,7 @@
       "open_files": "Offene Dateien"
     },
     "reads": {
+      "all_sessions": "Alle Sitzungen",
       "closed": "Geschlossen",
       "closed_at": "geschlossen um {{time}}",
       "empty": "Noch keine abgeschlossenen Lesevorgänge",
@@ -4528,9 +4529,11 @@
     "sessions": {
       "actions": "Aktionen",
       "attempts": "Anbieter-Versuche",
+      "client": "Client",
       "closed": "geschlossen",
       "delivery": "Zugriff",
       "details": "Sitzungsdetails",
+      "details_short": "Details",
       "dropped_one": "{{count, number}} Ereignis aus der Mitte dieses Lesevorgangs wurde verworfen; die Summen umfassen nur, was behalten wurde.",
       "dropped_other": "{{count, number}} Ereignisse aus der Mitte dieses Lesevorgangs wurden verworfen; die Summen umfassen nur, was behalten wurde.",
       "empty_body": "Öffne eine Datei über den Mount, WebDAV oder einen Player, um sie hier zu sehen. Beendete Zugriffe bleiben 24 Stunden gelistet.",
@@ -4545,6 +4548,7 @@
       "hint": "Offene Zugriffe und die neuesten 100 beendeten Zugriffe der letzten 24 Stunden – FUSE, WebDAV und Wiedergabe-URLs des Addons",
       "open": "offen",
       "opened": "Geöffnet",
+      "path": "Pfad",
       "pending": "Ausstehende FUSE-Lesevorgänge",
       "player": "Player",
       "position": "Position",

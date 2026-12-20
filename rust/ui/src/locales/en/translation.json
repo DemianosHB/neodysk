@@ -2004,6 +2004,7 @@
       "warm_tip": "Open connections waiting for work; a play reuses them without a new handshake."
     },
     "reads": {
+      "all_sessions": "All sessions",
       "closed": "Closed",
       "closed_at": "closed {{time}}",
       "empty": "No finished reads yet",
@@ -4594,9 +4595,11 @@
     "sessions": {
       "actions": "Actions",
       "attempts": "Provider attempts",
+      "client": "Client",
       "closed": "closed",
       "delivery": "Delivery",
       "details": "Session details",
+      "details_short": "Details",
       "dropped_one": "{{count, number}} event from the middle of this read was dropped; the totals cover only what was kept.",
       "dropped_other": "{{count, number}} events from the middle of this read were dropped; the totals cover only what was kept.",
       "empty_body": "Open a file over the mount, WebDAV or a player to see it here. Finished reads stay listed for 24 hours.",
@@ -4611,6 +4614,7 @@
       "hint": "Open reads and the newest 100 finished reads of the last 24 hours — FUSE, WebDAV and addon playback URLs",
       "open": "open",
       "opened": "Opened",
+      "path": "Path",
       "pending": "Pending FUSE reads",
       "player": "Player",
       "position": "Position",

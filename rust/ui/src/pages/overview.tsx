@@ -11,6 +11,7 @@ import type { MessageKey } from "../i18n";
 import { parseImportReport } from "../import-report";
 import { deliveryLabel } from "../lib/delivery";
 import { playbacks } from "../lib/playbacks";
+import { caller } from "../lib/sessions";
 import { ProbeBadge } from "../components/probe";
 import { nextReset, usageBar } from "../lib/indexer";
 import { copyText, useSettings } from "../settings";
@@ -1259,13 +1260,7 @@ function resetText(t: TFunction, resetAtMs: number, resetHourUtc: number | null 
 
 type Read = Schemas["RecentRead"];
 
-/** A FUSE caller's process name and, apart, the ids behind it; only the name when the process is hidden. */
-const caller = (client: string) => {
-  const m = /^(.+?) \((pid [^)]*)\) · (uid .*)$/.exec(client);
-  return m ? { name: m[1]!, ids: `${m[2]} · ${m[3]}` } : { name: client };
-};
-
-function Client({ client }: { client: string }) {
+export function Client({ client }: { client: string }) {
   const { t } = useTranslation();
   const { name, ids } = caller(client);
   if (!ids) return name || t("overview.reads.unknown_client");
@@ -1294,7 +1289,15 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
     });
   return (
     <section>
-      <h2 className="mb-3 font-medium">{t("overview.reads.title")}</h2>
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="mr-auto font-medium">{t("overview.reads.title")}</h2>
+        <Link
+          to="/system#sessions"
+          className="text-muted-foreground hover:text-foreground inline-flex h-6 items-center text-xs underline-offset-4 hover:underline"
+        >
+          {t("overview.reads.all_sessions")}
+        </Link>
+      </div>
       {reads.length === 0 ? (
         <Empty title={t("overview.reads.empty")} />
       ) : (
