@@ -31,7 +31,7 @@ Yes — create one account per person and give each the right role ([Accounts an
 The file streams from Usenet in real time. Give it a moment to ramp up; the read trace on the Traces page shows exactly where a stream stalled if problems persist ([Troubleshooting](Troubleshooting)).
 
 **A file shows as damaged/missing. What happens?**
-Scheduled health checks detect it, ask the Arr for a replacement if possible, and otherwise repair it with PAR2. You can also trigger a full **Scan library** on the Health page.
+Scheduled health checks detect it, ask the Arr for a replacement if possible, and otherwise repair it with PAR2. You can also trigger a full **Scan library** on the Library health page.
 
 **Can I watch something outside my home network?**
 Yes, safely via VPN or HTTPS (the built-in [HTTPS](HTTPS-and-Certificates) or a reverse proxy) — see [Remote access](Remote-Access). Never expose port 3000 with plain HTTP.

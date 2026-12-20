@@ -277,7 +277,7 @@ function Attention({ live }: { live?: Live }) {
     arr?.instances.flatMap((i) => i.queue_issues.flatMap((issue) => (issue.kind === "partial_queue" ? [{ name: i.name, total: issue.total }] : []))) ?? [];
   const down = live?.providers.filter((p) => p.open_for_ms != null) ?? [];
   const items: { id: string; to: string; tone: Tone; text: ReactNode }[] = [];
-  if (actionNeeded > 0) items.push({ id: "action-needed", to: "/health", tone: "warning", text: t("overview.attention.action_needed", { count: actionNeeded }) });
+  if (actionNeeded > 0) items.push({ id: "action-needed", to: "/health#health-attention", tone: "warning", text: t("overview.attention.action_needed", { count: actionNeeded }) });
   if (arrIssues > 0) items.push({ id: "arr-issues", to: "/queue", tone: "warning", text: t("overview.attention.arr_issues", { count: arrIssues }) });
   for (const q of partialQueues) {
     items.push({

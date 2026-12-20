@@ -806,11 +806,11 @@
       "unchecked": "About unchecked"
     },
     "adhoc": {
-      "description": "Streamed straight from Usenet and never imported, so no health state counts them and no library listing shows them.",
       "open_one": "{{count, number}} playing now",
       "open_other": "{{count, number}} playing now",
       "recent_one": "{{count, number}} finished",
       "recent_other": "{{count, number}} finished",
+      "scope": "Streamed straight from Usenet and never imported, so no health state counts them and no library listing shows them. Investigate their playback errors in <wd>Watchdog</wd> and <ss>Sessions</ss>.",
       "served": "{{size}} served",
       "stalled_one": "{{count, number}} stalled for {{seconds}} s",
       "stalled_other": "{{count, number}} stalled for {{seconds}} s",
@@ -894,7 +894,6 @@
       "unowned_maybe_many": "Files that no Arr imported are deleted if Health settings say so.",
       "unowned_maybe_single": "If no Arr imported this file and Health settings delete such files, it is deleted."
     },
-    "description": "Article checks against your providers from the last 30 days",
     "disabled": {
       "description": "Files are not checked on a schedule. New files stay unchecked and are not analyzed, unless the import sample size is 100%: then each import is a file’s first check. Re-checks you start and problems found during playback are still handled.",
       "locked": "The <code>{{variable}}</code> environment variable turns them off; remove it to turn them on.",
@@ -902,6 +901,7 @@
       "title": "Routine health checks are off",
       "turn_on": "Turn them on in Settings"
     },
+    "heading": "Library health",
     "hint": {
       "action_needed": "Automatic repair could not fix these files. They are listed under Needs action.",
       "degraded": "A few articles are missing, too few to stop playback: the file stays and plays, with a brief glitch where a gap is. It is not replaced automatically.",
@@ -1030,6 +1030,7 @@
       "state": "State",
       "title": "Schedule"
     },
+    "scope": "Checks of articles and library files against your providers from the last 30 days. To find out why a playback failed, use <wd>Watchdog</wd> and <ss>Sessions</ss>.",
     "state": {
       "action_needed": "Needs action",
       "degraded": "Degraded",
@@ -1039,8 +1040,7 @@
       "repairing": "Repairing",
       "suspect": "Suspect",
       "unchecked": "Unchecked"
-    },
-    "title": "Health"
+    }
   },
   "layout": {
     "account": {
@@ -1074,7 +1074,7 @@
     "nav": {
       "explorer": "Explorer",
       "feeds": "Feeds",
-      "health": "Health",
+      "library_health": "Library health",
       "overview": "Overview",
       "queue": "Queue",
       "recommendations": "Recommendations",

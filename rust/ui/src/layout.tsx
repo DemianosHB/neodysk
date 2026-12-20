@@ -62,7 +62,7 @@ const pages: { to: string; label: MessageKey; icon: LucideIcon }[] = [
   { to: "/overview", label: "layout.nav.overview", icon: Gauge },
   { to: "/queue", label: "layout.nav.queue", icon: ListOrdered },
   { to: "/explorer", label: "layout.nav.explorer", icon: FolderTree },
-  { to: "/health", label: "layout.nav.health", icon: Activity },
+  { to: "/health", label: "layout.nav.library_health", icon: Activity },
   { to: "/stats", label: "layout.nav.stats", icon: ChartColumn },
   { to: "/watchtower", label: "layout.nav.watchtower", icon: Telescope },
   { to: "/feeds", label: "layout.nav.feeds", icon: Rss },
