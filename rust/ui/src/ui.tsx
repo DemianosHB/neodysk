@@ -55,7 +55,7 @@ export function PageHeader({
   children,
 }: {
   title: string;
-  description?: string;
+  description?: ReactNode;
   tab?: (string | undefined)[];
   children?: ReactNode;
 }) {

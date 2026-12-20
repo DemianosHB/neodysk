@@ -38,7 +38,7 @@ Admin routes (API-key gated, see [API reference](API-Reference)): `GET /api/get-
 
 After a profile search, Preflight verifies the top candidates in the background: it fetches the NZB and probes sample segments on your Usenet providers (STAT/BODY), so the play path can skip dead releases. It checks them in rounds of `preflight.parallelChecks` (default 3) side by side. A round with an available candidate ends the check; a round where all are dead moves on to the next one. Dead releases near the top are therefore found in one round, not one after another, and are left out of the stream list (see [Stremio addons](Stremio-Addons) › Dead releases are left out of the stream list). The NZB fetch may take up to 60 seconds, so large releases are verified too, and a failed fetch logs a warning with `reason`, `elapsed_ms` and `budget_seconds`. Each candidate gets a verdict — *available*, *dead* or *timeout* — and dead candidates feed Warden's fingerprints. The `Ready`/`Verified` markers on streams and search results come from Preflight's cache (see [Stremio addons](Stremio-Addons)).
 
-Preflight is **off by default**. Settings under **Settings → Extras → Preflight**:
+Preflight is **off by default**. Settings under **Settings → Playback & streaming → Preflight**:
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -60,7 +60,18 @@ Manage it on the **Warden** page and under **Settings → Extras → Warden**. T
 
 Every play click lands in the **Watchdog** log with its own click id and outcome — the server-side counterpart of a player's diagnostics. The **Watchdog** page lists recent attempts and can clear the log; live and recent streaming sessions are on **System → Sessions** (see [Stremio addons](Stremio-Addons)).
 
-Each attempt shows the requested release, the candidate that was tried (when it differs) with a **winner** mark on the one that played, the outcome and the failure reason exactly as the server wrote it. **Details** opens the rest: the absolute time, the full release names, indexer, size, duration, provider and its host, and the click id. On a phone, and on any window narrower than 1280 px, attempts are cards whose text wraps; wider windows show a table, and its **Details** button opens the same facts in a row below.
+The page groups the attempts of one play click, so you see which release was requested, which candidates were checked, in what order, and how it ended. A short legend above the list explains the words:
+
+- **Requested** is the release that was selected for the click.
+- **Candidate** is a source Watchdog checked or tried for it. Attempts are numbered in the order they ran.
+- **Winner** is the candidate Watchdog selected (it streamed, or its queue job completed). It does not prove that a player played it: the log records what the server did, not what the client did.
+
+Each click has a header with the requested release, whether a winner was selected, how many attempts failed, and when the click began. A click without a winner, and one whose winner came after failed candidates, show as they are. An attempt without a click id stands alone; Watchdog never joins attempts by title or time. Each attempt shows its outcome and the failure reason exactly as the server wrote it. **Details** opens the rest: the absolute time, the full release names, indexer, size, duration, provider and its host, and the click id. On a phone, and on any window narrower than 1280 px, attempts are cards whose text wraps; wider windows show a table, and its **Details** button opens the same facts in a row below.
+
+Two controls sit above the list. They only change what the page shows, never the log:
+
+- **Only failures** shows the clicks with at least one failed attempt, and shows each of them whole, winner included. An attempt failed when it was found dead (*Pre-check: unavailable*), its queue job or enqueue failed, or it ran out of time (*Pre-check: timed out*, *Out of time budget*). *Cancelled* and *Excluded by pattern* are decisions and not failures, and neither are successes.
+- **Pause refresh** stops the automatic reload every five seconds, also when you return to the tab. The page keeps what it shows, and a status line says "Refresh paused". Turn it off and the page reloads at once.
 
 ## How they work together
 

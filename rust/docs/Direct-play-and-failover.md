@@ -81,7 +81,7 @@ same release never helps, so the server remembers it:
   after all instead of failing.
 - The server logs one warning with `reason = player_abandoned_head_only` when it sets a mark,
   and the skipped candidate shows in the watchdog trail as skipped for that reason.
-- **Settings → Play → Mark releases the player abandons** (`play.abandon_marking_enabled`,
+- **Settings → Playback & streaming → Playback → Mark releases the player abandons** (`play.abandon_marking_enabled`,
   default on) turns this off. It needs the watchdog (`play.watchdog_enabled`).
 - Stall and abandon marks also feed back into Watchtower (when it is enabled): a release so
   marked is demoted in every wanted shortlist that holds it, a demoted winner gets a backup
@@ -190,7 +190,7 @@ With everything left at its defaults, the most expensive step of a click happens
 NZB download from the indexer, which can take over 10 s for a large release and is capped at the
 click's budget. Two features move it into the background, and both are **off by default**:
 
-- **Preflight** (**Settings → Extras → Preflight**, see [Watchtower, Warden and
+- **Preflight** (**Settings → Playback & streaming → Preflight**, see [Watchtower, Warden and
   Preflight](Watchtower-Warden-and-Preflight)) verifies the top candidates of a search in the
   background: it fetches each candidate's NZB — with a 60 s budget of its own, so large
   releases are prefetched too — and probes sample segments on your providers. A click on a

@@ -56,23 +56,35 @@ import { liveRefresh } from "./live";
 import { MaintenanceNow } from "./maintenance";
 import { openFindings, useRecommendations } from "./settings";
 import { setTheme, type Theme, useTheme } from "./theme";
-import { Loading } from "./ui";
+import { InfoTip, Loading } from "./ui";
 
-const pages: { to: string; label: MessageKey; icon: LucideIcon }[] = [
-  { to: "/overview", label: "layout.nav.overview", icon: Gauge },
-  { to: "/queue", label: "layout.nav.queue", icon: ListOrdered },
-  { to: "/explorer", label: "layout.nav.explorer", icon: FolderTree },
-  { to: "/health", label: "layout.nav.health", icon: Activity },
-  { to: "/stats", label: "layout.nav.stats", icon: ChartColumn },
-  { to: "/watchtower", label: "layout.nav.watchtower", icon: Telescope },
-  { to: "/feeds", label: "layout.nav.feeds", icon: Rss },
-  { to: "/watchlists", label: "layout.nav.watchlists", icon: ListChecks },
-  { to: "/watchdog", label: "layout.nav.watchdog", icon: ShieldAlert },
-  { to: "/search", label: "layout.nav.search", icon: Search },
-  { to: "/system", label: "layout.nav.system", icon: Terminal },
-  { to: "/recommendations", label: "layout.nav.recommendations", icon: Lightbulb },
-  { to: "/settings", label: "layout.nav.settings", icon: Settings },
+
+/** The sidebar groups, in the order they are shown. Each page names its group, so the menu derives from this one list. */
+const navGroups = ["operate", "automate", "diagnose", "more"] as const;
+type NavGroup = (typeof navGroups)[number];
+
+const pages: { to: string; label: MessageKey; icon: LucideIcon; group: NavGroup }[] = [
+  { to: "/overview", label: "layout.nav.overview", icon: Gauge, group: "operate" },
+  { to: "/queue", label: "layout.nav.queue", icon: ListOrdered, group: "operate" },
+  { to: "/explorer", label: "layout.nav.explorer", icon: FolderTree, group: "operate" },
+  { to: "/watchtower", label: "layout.nav.watchtower", icon: Telescope, group: "automate" },
+  { to: "/feeds", label: "layout.nav.feeds", icon: Rss, group: "automate" },
+  { to: "/watchlists", label: "layout.nav.watchlists", icon: ListChecks, group: "automate" },
+  { to: "/health", label: "layout.nav.library_health", icon: Activity, group: "diagnose" },
+  { to: "/watchdog", label: "layout.nav.watchdog", icon: ShieldAlert, group: "diagnose" },
+  { to: "/stats", label: "layout.nav.stats", icon: ChartColumn, group: "diagnose" },
+  { to: "/system", label: "layout.nav.system", icon: Terminal, group: "diagnose" },
+  { to: "/search", label: "layout.nav.search", icon: Search, group: "more" },
+  { to: "/recommendations", label: "layout.nav.recommendations", icon: Lightbulb, group: "more" },
+  { to: "/settings", label: "layout.nav.settings", icon: Settings, group: "more" },
 ];
+
+const groupLabels: Record<NavGroup, MessageKey> = {
+  operate: "layout.nav_group.operate",
+  automate: "layout.nav_group.automate",
+  diagnose: "layout.nav_group.diagnose",
+  more: "layout.nav_group.more",
+};
 
 /** Refetches whatever the server says changed. */
 function useLiveUpdates() {
@@ -244,6 +256,12 @@ function Now() {
           </span>
         </span>
       </Link>
+      {warm > 0 && (
+        <div className="text-muted-foreground flex items-center gap-1 px-2 pb-1 pl-5 text-xs">
+          <span>{t("layout.now.warm_label")}</span>
+          <InfoTip label={t("overview.now.warm_about")}>{t("overview.now.warm_tip")}</InfoTip>
+        </div>
+      )}
     </>
   );
 }
@@ -389,45 +407,52 @@ export function Nav() {
   // A `user` account cannot open Settings, so its entry is left out.
   const hidden = useAuth().data?.role === "user" ? "/settings" : "";
   return (
-    <nav aria-label={t("layout.main_nav")} className="flex flex-col gap-0.5">
-      {pages.map(({ to, label, icon: Icon }) => {
-        if (to === hidden) return null;
-        return (
-          <NavLink
-            key={to}
-            to={to}
-            className={({ isActive }) =>
-              cn(
-                "flex h-8 items-center gap-2.5 rounded-md px-2 transition-colors",
-                isActive
-                  ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                  : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
-              )
-            }
-          >
-            {({ isActive }) => (
-              <>
-                <Icon className={cn("size-4", isActive && "text-primary")} />
-                <span className="flex-1">{t(label)}</span>
-                {counts[to]?.map((c) => (
-                  <span key={c.label} className="contents">
-                    <span
-                      aria-hidden
-                      className={cn(
-                        "min-w-5 rounded-full px-1.5 text-center text-xs leading-5 tabular-nums",
-                        c.warning ? "bg-warning/10 text-warning-text" : "bg-foreground/10 text-muted-foreground",
-                      )}
-                    >
-                      {num(c.count)}
-                    </span>
-                    <span className="sr-only">, {c.label}</span>
-                  </span>
-                ))}
-              </>
-            )}
-          </NavLink>
-        );
-      })}
+    <nav aria-label={t("layout.main_nav")} className="flex flex-col gap-3">
+      {navGroups.map((group) => (
+        <div key={group} role="group" aria-labelledby={`nav-group-${group}`} className="flex flex-col gap-0.5">
+          <div id={`nav-group-${group}`} className="text-muted-foreground px-2 pb-0.5 text-xs font-medium">
+            {t(groupLabels[group])}
+          </div>
+          {pages.map(({ to, label, icon: Icon, group: pageGroup }) => {
+            if (to === hidden || pageGroup !== group) return null;
+            return (
+              <NavLink
+                key={to}
+                to={to}
+                className={({ isActive }) =>
+                  cn(
+                    "flex h-8 items-center gap-2.5 rounded-md px-2 transition-colors",
+                    isActive
+                      ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                      : "text-sidebar-foreground/80 hover:bg-sidebar-accent/60 hover:text-sidebar-accent-foreground",
+                  )
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <Icon className={cn("size-4", isActive && "text-primary")} />
+                    <span className="flex-1">{t(label)}</span>
+                    {counts[to]?.map((c) => (
+                      <span key={c.label} className="contents">
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "min-w-5 rounded-full px-1.5 text-center text-xs leading-5 tabular-nums",
+                            c.warning ? "bg-warning/10 text-warning-text" : "bg-foreground/10 text-muted-foreground",
+                          )}
+                        >
+                          {num(c.count)}
+                        </span>
+                        <span className="sr-only">, {c.label}</span>
+                      </span>
+                    ))}
+                  </>
+                )}
+              </NavLink>
+            );
+          })}
+        </div>
+      ))}
     </nav>
   );
 }

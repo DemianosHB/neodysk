@@ -811,7 +811,6 @@
       "unchecked": "À propos de non vérifié"
     },
     "adhoc": {
-      "description": "Streamées directement depuis Usenet et jamais importées, donc aucun état d'intégrité ne les compte et aucune liste de la bibliothèque ne les affiche.",
       "open_one": "{{count, number}} en lecture maintenant",
       "open_other": "{{count, number}} en lecture maintenant",
       "recent_one": "{{count, number}} terminée",
@@ -819,7 +818,8 @@
       "served": "{{size}} servis",
       "stalled_one": "{{count, number}} bloquée depuis {{seconds}} s",
       "stalled_other": "{{count, number}} bloquées depuis {{seconds}} s",
-      "title": "Lecture directe"
+      "title": "Lecture directe",
+      "scope": "Streamées directement depuis Usenet et jamais importées, donc aucun état d'intégrité ne les compte et aucune liste de la bibliothèque ne les affiche. Examinez leurs erreurs de lecture dans <wd>Watchdog</wd> et <ss>Sessions</ss>."
     },
     "attention": {
       "count_one": "{{count, number}} fichier",
@@ -899,7 +899,6 @@
       "unowned_maybe_many": "Les fichiers qu'aucun Arr n'a importés sont supprimés si les paramètres d'intégrité le disent.",
       "unowned_maybe_single": "Si aucun Arr n'a importé ce fichier et que les paramètres d'intégrité suppriment ces fichiers, il est supprimé."
     },
-    "description": "Vérifications d'articles auprès de vos fournisseurs ces 30 derniers jours",
     "disabled": {
       "description": "Les fichiers ne sont pas vérifiés selon un planning. Les nouveaux fichiers restent non vérifiés et ne sont pas analysés, sauf si la taille d'échantillon d'import vaut 100 % : chaque import est alors la première vérification d'un fichier. Les revérifications que vous lancez et les problèmes trouvés pendant la lecture sont toujours traités.",
       "locked": "La variable d'environnement <code>{{variable}}</code> les désactive ; retirez-la pour les réactiver.",
@@ -1045,7 +1044,8 @@
       "suspect": "Suspect",
       "unchecked": "Non vérifié"
     },
-    "title": "Intégrité"
+    "heading": "Vérification de la bibliothèque",
+    "scope": "Vérifications des articles et des fichiers de la bibliothèque auprès de vos fournisseurs ces 30 derniers jours. Pour comprendre l'échec d'une lecture, utilisez <wd>Watchdog</wd> et <ss>Sessions</ss>."
   },
   "layout": {
     "account": {
@@ -1079,7 +1079,6 @@
     "nav": {
       "explorer": "Explorateur",
       "feeds": "Flux",
-      "health": "Intégrité",
       "overview": "Vue d'ensemble",
       "queue": "File d'attente",
       "recommendations": "Recommandations",
@@ -1089,7 +1088,8 @@
       "system": "Système",
       "watchdog": "Watchdog",
       "watchlists": "Listes de suivi",
-      "watchtower": "Watchtower"
+      "watchtower": "Watchtower",
+      "library_health": "Vérification de la bibliothèque"
     },
     "new_build": {
       "pending": "Cet onglet exécute encore la version précédente. Il se recharge quand vous changez de page.",
@@ -1102,7 +1102,8 @@
       "files_open_one": "{{count, number}} fichier ouvert",
       "files_open_other": "{{count, number}} fichiers ouverts",
       "warm_one": "{{count, number}} chaud",
-      "warm_other": "{{count, number}} chauds"
+      "warm_other": "{{count, number}} chauds",
+      "warm_label": "Connexions prêtes"
     },
     "page_error": {
       "reload": "Recharger la page",
@@ -1119,6 +1120,12 @@
       "link": "neodysk {{version}}. Système",
       "link_update": "neodysk {{version}}. Système. Mise à jour disponible",
       "update_available": "Mise à jour disponible"
+    },
+    "nav_group": {
+      "operate": "Exploitation",
+      "automate": "Automatisation",
+      "diagnose": "Diagnostic",
+      "more": "Autres"
     }
   },
   "library": {
@@ -2023,9 +2030,12 @@
       "warm_other": "{{count, number}} chaudes",
       "warm_about": "À propos des connexions chaudes",
       "warm_tip": "Connexions ouvertes en attente de travail ; une lecture les réutilise sans nouvelle négociation.",
-      "open_files": "Fichiers ouverts"
+      "open_files": "Fichiers ouverts",
+      "diagnose": "Diagnostiquer la lecture :",
+      "sessions": "Sessions"
     },
     "reads": {
+      "all_sessions": "Toutes les sessions",
       "closed": "Fermée",
       "closed_at": "fermée {{time}}",
       "empty": "Aucune lecture terminée pour le moment",
@@ -3579,7 +3589,8 @@
       "automation": "Automatisation",
       "extras": "Extras",
       "platform": "Plateforme",
-      "system": "Système"
+      "system": "Système",
+      "streaming": "Lecture et streaming"
     },
     "health": {
       "auto_repair": "Remplacer automatiquement les fichiers cassés",
@@ -3749,7 +3760,12 @@
       "status_unmounted": "Non monté"
     },
     "nav": {
-      "category": "Catégorie de paramètres"
+      "category": "Catégorie de paramètres",
+      "search": "Rechercher dans les paramètres",
+      "search_clear": "Effacer la recherche",
+      "results_one": "{{count, number}} catégorie trouvée",
+      "results_other": "{{count, number}} catégories trouvées",
+      "no_results": "Aucun paramètre ne correspond à « {{query}} »."
     },
     "network": {
       "fetch_allow_hosts": "Hôtes NZB autorisés",
@@ -4755,9 +4771,11 @@
     "sessions": {
       "actions": "Actions",
       "attempts": "Tentatives du fournisseur",
+      "client": "Client",
       "closed": "fermé",
       "delivery": "Livraison",
       "details": "Détails de la session",
+      "details_short": "Détails",
       "dropped_one": "{{count, number}} événement du milieu de cette lecture a été perdu ; les totaux ne couvrent que ce qui a été conservé.",
       "dropped_other": "{{count, number}} événements du milieu de cette lecture ont été perdus ; les totaux ne couvrent que ce qui a été conservé.",
       "empty_body": "Ouvrez un fichier via le montage, WebDAV ou un lecteur pour le voir ici. Les lectures terminées restent listées 24 heures.",
@@ -4772,6 +4790,7 @@
       "hint": "Lectures ouvertes et les 100 plus récentes lectures terminées des 24 dernières heures — FUSE, WebDAV et URL de lecture de l'addon",
       "open": "ouvertes",
       "opened": "Ouvert",
+      "path": "Chemin",
       "pending": "Lectures FUSE en attente",
       "player": "Lecteur",
       "position": "Position",
@@ -5025,12 +5044,14 @@
     }
   },
   "watchdog": {
+    "attempt": "Tentative {{position}}",
     "clear": "Effacer",
     "clear_all": "Tout effacer",
     "clear_message_one": "Supprimer {{count, number}} entrée affichée ? Les entrées sont aussi purgées automatiquement avec le temps.",
     "clear_message_other": "Supprimer les {{count, number}} entrées affichées ? Les entrées sont aussi purgées automatiquement avec le temps.",
     "clear_title": "Effacer les entrées du watchdog",
     "column": {
+      "attempt": "Tentative",
       "candidate": "Candidat",
       "indexer": "Indexeur",
       "outcome": "Résultat",
@@ -5048,8 +5069,22 @@
     },
     "details": "Détails",
     "empty": "Aucune entrée de watchdog pour le moment — elles apparaissent quand une lecture vérifie ou met des candidats en file d'attente.",
+    "group": {
+      "no_winner": "Pas de gagnant",
+      "summary_one": "{{count, number}} tentative, dont {{failed, number}} en échec",
+      "summary_other": "{{count, number}} tentatives, dont {{failed, number}} en échec",
+      "winner": "Gagnant sélectionné"
+    },
     "hint": "Les entrées enregistrent chaque tentative de lecture (pré-vérification, file d'attente, bascule). Les fournisseurs affichent leur surnom configuré.",
+    "legend": {
+      "candidate": "Une source que le watchdog a vérifiée ou essayée, dans l'ordre des tentatives.",
+      "requested": "La release sélectionnée pour le clic.",
+      "term_winner": "Gagnant",
+      "winner": "Le candidat sélectionné par le watchdog. Cela ne prouve pas qu'une lecture a eu lieu."
+    },
     "limit": "Limite",
+    "no_failures": "Aucun clic avec une tentative échouée.",
+    "only_failures": "Seulement les échecs",
     "outcome": {
       "budget_timeout": "Budget temps dépassé",
       "cancelled": "Annulé",
@@ -5062,6 +5097,9 @@
       "queue_failed": "Échec de la file d'attente",
       "streamed": "Streamé"
     },
+    "pause": "Suspendre l'actualisation",
+    "refresh_live": "Actualisation automatique",
+    "refresh_paused": "Actualisation suspendue",
     "shown_one": "{{count, number}} affichée",
     "shown_other": "{{count, number}} affichées",
     "title": "Watchdog",

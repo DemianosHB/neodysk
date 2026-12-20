@@ -806,11 +806,11 @@
       "unchecked": "About unchecked"
     },
     "adhoc": {
-      "description": "Streamed straight from Usenet and never imported, so no health state counts them and no library listing shows them.",
       "open_one": "{{count, number}} playing now",
       "open_other": "{{count, number}} playing now",
       "recent_one": "{{count, number}} finished",
       "recent_other": "{{count, number}} finished",
+      "scope": "Streamed straight from Usenet and never imported, so no health state counts them and no library listing shows them. Investigate their playback errors in <wd>Watchdog</wd> and <ss>Sessions</ss>.",
       "served": "{{size}} served",
       "stalled_one": "{{count, number}} stalled for {{seconds}} s",
       "stalled_other": "{{count, number}} stalled for {{seconds}} s",
@@ -894,7 +894,6 @@
       "unowned_maybe_many": "Files that no Arr imported are deleted if Health settings say so.",
       "unowned_maybe_single": "If no Arr imported this file and Health settings delete such files, it is deleted."
     },
-    "description": "Article checks against your providers from the last 30 days",
     "disabled": {
       "description": "Files are not checked on a schedule. New files stay unchecked and are not analyzed, unless the import sample size is 100%: then each import is a file’s first check. Re-checks you start and problems found during playback are still handled.",
       "locked": "The <code>{{variable}}</code> environment variable turns them off; remove it to turn them on.",
@@ -902,6 +901,7 @@
       "title": "Routine health checks are off",
       "turn_on": "Turn them on in Settings"
     },
+    "heading": "Library health",
     "hint": {
       "action_needed": "Automatic repair could not fix these files. They are listed under Needs action.",
       "degraded": "A few articles are missing, too few to stop playback: the file stays and plays, with a brief glitch where a gap is. It is not replaced automatically.",
@@ -1030,6 +1030,7 @@
       "state": "State",
       "title": "Schedule"
     },
+    "scope": "Checks of articles and library files against your providers from the last 30 days. To find out why a playback failed, use <wd>Watchdog</wd> and <ss>Sessions</ss>.",
     "state": {
       "action_needed": "Needs action",
       "degraded": "Degraded",
@@ -1039,8 +1040,7 @@
       "repairing": "Repairing",
       "suspect": "Suspect",
       "unchecked": "Unchecked"
-    },
-    "title": "Health"
+    }
   },
   "layout": {
     "account": {
@@ -1074,7 +1074,7 @@
     "nav": {
       "explorer": "Explorer",
       "feeds": "Feeds",
-      "health": "Health",
+      "library_health": "Library health",
       "overview": "Overview",
       "queue": "Queue",
       "recommendations": "Recommendations",
@@ -1085,6 +1085,12 @@
       "watchdog": "Watchdog",
       "watchlists": "Watchlists",
       "watchtower": "Watchtower"
+    },
+    "nav_group": {
+      "automate": "Automate",
+      "diagnose": "Diagnose",
+      "more": "More",
+      "operate": "Operate"
     },
     "new_build": {
       "pending": "This tab still runs the previous version. It reloads when you change pages.",
@@ -1097,7 +1103,8 @@
       "files_open_one": "{{count, number}} file open",
       "files_open_other": "{{count, number}} files open",
       "warm_one": "{{count, number}} warm",
-      "warm_other": "{{count, number}} warm"
+      "warm_other": "{{count, number}} warm",
+      "warm_label": "Warm connections"
     },
     "page_error": {
       "reload": "Reload page",
@@ -1985,6 +1992,7 @@
       "article_memory": "Article memory",
       "busy_connections_one": "{{count, number}} busy connection",
       "busy_connections_other": "{{count, number}} busy connections",
+      "diagnose": "Diagnose playback:",
       "empty": "Nothing is being read. Files opened through the mount or WebDAV show up here.",
       "fetch_errors": "Fetch errors",
       "fetch_errors_hint": "failed requests / min",
@@ -1993,6 +2001,7 @@
       "position": "Position",
       "rate": "Rate",
       "requests": "Requests / s",
+      "sessions": "Sessions",
       "source_articles_one": "{{count, number}} article, {{size}}",
       "source_articles_other": "{{count, number}} articles, {{size}}",
       "throughput": "Read throughput",
@@ -2004,6 +2013,7 @@
       "warm_tip": "Open connections waiting for work; a play reuses them without a new handshake."
     },
     "reads": {
+      "all_sessions": "All sessions",
       "closed": "Closed",
       "closed_at": "closed {{time}}",
       "empty": "No finished reads yet",
@@ -3546,6 +3556,7 @@
       "automation": "Automation",
       "extras": "Extras",
       "platform": "Platform",
+      "streaming": "Playback & streaming",
       "system": "System"
     },
     "health": {
@@ -3716,7 +3727,12 @@
       "status_unmounted": "Not mounted"
     },
     "nav": {
-      "category": "Settings category"
+      "category": "Settings category",
+      "no_results": "No settings match “{{query}}”.",
+      "results_one": "{{count, number}} category found",
+      "results_other": "{{count, number}} categories found",
+      "search": "Search settings",
+      "search_clear": "Clear search"
     },
     "network": {
       "fetch_allow_hosts": "Allowed NZB hosts",
@@ -4715,9 +4731,11 @@
     "sessions": {
       "actions": "Actions",
       "attempts": "Provider attempts",
+      "client": "Client",
       "closed": "closed",
       "delivery": "Delivery",
       "details": "Session details",
+      "details_short": "Details",
       "dropped_one": "{{count, number}} event from the middle of this read was dropped; the totals cover only what was kept.",
       "dropped_other": "{{count, number}} events from the middle of this read were dropped; the totals cover only what was kept.",
       "empty_body": "Open a file over the mount, WebDAV or a player to see it here. Finished reads stay listed for 24 hours.",
@@ -4732,6 +4750,7 @@
       "hint": "Open reads and the newest 100 finished reads of the last 24 hours — FUSE, WebDAV and addon playback URLs",
       "open": "open",
       "opened": "Opened",
+      "path": "Path",
       "pending": "Pending FUSE reads",
       "player": "Player",
       "position": "Position",
@@ -4985,12 +5004,14 @@
     }
   },
   "watchdog": {
+    "attempt": "Attempt {{position}}",
     "clear": "Clear",
     "clear_all": "Clear all",
     "clear_message_one": "Delete {{count, number}} shown entry? Entries are also purged automatically over time.",
     "clear_message_other": "Delete all {{count, number}} shown entries? Entries are also purged automatically over time.",
     "clear_title": "Clear watchdog entries",
     "column": {
+      "attempt": "Attempt",
       "candidate": "Candidate",
       "indexer": "Indexer",
       "outcome": "Outcome",
@@ -5008,8 +5029,22 @@
     },
     "details": "Details",
     "empty": "No watchdog entries yet — they appear when a play verifies or queues candidates.",
+    "group": {
+      "no_winner": "No winner",
+      "summary_one": "{{count, number}} attempt, {{failed, number}} failed",
+      "summary_other": "{{count, number}} attempts, {{failed, number}} failed",
+      "winner": "Winner selected"
+    },
     "hint": "Entries record every play attempt (pre-verify, queue, failover). Providers show their configured nickname.",
+    "legend": {
+      "candidate": "A source that Watchdog checked or tried for it, in the order of the attempts.",
+      "requested": "The release that was selected for the click.",
+      "term_winner": "Winner",
+      "winner": "The candidate Watchdog selected. This does not prove that anything was played."
+    },
     "limit": "Limit",
+    "no_failures": "No clicks with a failed attempt.",
+    "only_failures": "Only failures",
     "outcome": {
       "budget_timeout": "Out of time budget",
       "cancelled": "Cancelled",
@@ -5022,6 +5057,9 @@
       "queue_failed": "Queue failed",
       "streamed": "Streamed"
     },
+    "pause": "Pause refresh",
+    "refresh_live": "Refreshing automatically",
+    "refresh_paused": "Refresh paused",
     "shown_one": "{{count, number}} shown",
     "shown_other": "{{count, number}} shown",
     "title": "Watchdog",

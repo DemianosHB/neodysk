@@ -766,7 +766,6 @@
       "unchecked": "Info zu „Ungeprüft“"
     },
     "adhoc": {
-      "description": "Direkt aus Usenet gestreamt und nie importiert, deshalb zählt kein Integritätsstatus sie und keine Bibliotheksliste zeigt sie.",
       "open_one": "{{count, number}} läuft gerade",
       "open_other": "{{count, number}} laufen gerade",
       "recent_one": "{{count, number}} beendet",
@@ -774,7 +773,8 @@
       "served": "{{size}} ausgeliefert",
       "stalled_one": "{{count, number}} mit {{seconds}} s Wartezeit",
       "stalled_other": "{{count, number}} mit {{seconds}} s Wartezeit",
-      "title": "Direktwiedergabe"
+      "title": "Direktwiedergabe",
+      "scope": "Direkt aus Usenet gestreamt und nie importiert, daher zählt kein Integritätsstatus sie und keine Bibliotheksliste zeigt sie. Wiedergabefehler untersuchst du im <wd>Watchdog</wd> und unter <ss>Sitzungen</ss>."
     },
     "attention": {
       "count_one": "{{count, number}} Datei",
@@ -854,7 +854,6 @@
       "unowned_maybe_many": "Dateien, die kein Arr importiert hat, werden gelöscht, wenn die Integritätseinstellungen das vorsehen.",
       "unowned_maybe_single": "Hat kein Arr diese Datei importiert, wird sie gelöscht, wenn die Integritätseinstellungen das vorsehen."
     },
-    "description": "Artikelprüfungen bei deinen Anbietern aus den letzten 30 Tagen",
     "disabled": {
       "description": "Dateien werden nicht nach Zeitplan geprüft. Neue Dateien bleiben ungeprüft und werden nicht analysiert, es sei denn, die Stichprobe beim Import steht auf 100 %: Dann ist jeder Import die erste Prüfung einer Datei. Erneute Prüfungen, die du startest, und Probleme, die bei der Wiedergabe auffallen, werden weiterhin behandelt.",
       "locked": "Die Umgebungsvariable <code>{{variable}}</code> schaltet sie aus; entferne die Variable, um sie wieder einzuschalten.",
@@ -1000,7 +999,8 @@
       "suspect": "Verdächtig",
       "unchecked": "Ungeprüft"
     },
-    "title": "Integrität"
+    "heading": "Dateiprüfung",
+    "scope": "Prüfungen von Artikeln und Bibliotheksdateien bei deinen Anbietern aus den letzten 30 Tagen. Warum eine Wiedergabe fehlschlug, siehst du im <wd>Watchdog</wd> und unter <ss>Sitzungen</ss>."
   },
   "layout": {
     "account": {
@@ -1034,7 +1034,6 @@
     "nav": {
       "explorer": "Explorer",
       "feeds": "Feeds",
-      "health": "Integrität",
       "overview": "Übersicht",
       "queue": "Warteschlange",
       "recommendations": "Empfehlungen",
@@ -1044,7 +1043,8 @@
       "system": "System",
       "watchdog": "Watchdog",
       "watchtower": "Watchtower",
-      "watchlists": "Merklisten"
+      "watchlists": "Merklisten",
+      "library_health": "Dateiprüfung"
     },
     "new_build": {
       "pending": "In diesem Tab läuft noch die vorherige Version. Beim nächsten Seitenwechsel wird er neu geladen.",
@@ -1057,7 +1057,8 @@
       "files_open_one": "{{count, number}} Datei geöffnet",
       "files_open_other": "{{count, number}} Dateien geöffnet",
       "warm_one": "{{count, number}} bereit",
-      "warm_other": "{{count, number}} bereit"
+      "warm_other": "{{count, number}} bereit",
+      "warm_label": "Bereite Verbindungen"
     },
     "page_error": {
       "reload": "Seite neu laden",
@@ -1078,6 +1079,12 @@
       "link_channel_update": "neodysk-Build {{version}} ({{channel}}). System. Update verfügbar",
       "link_update": "neodysk {{version}}. System. Update verfügbar",
       "update_available": "Update verfügbar"
+    },
+    "nav_group": {
+      "operate": "Betrieb",
+      "automate": "Automatisierung",
+      "diagnose": "Diagnose",
+      "more": "Weiteres"
     }
   },
   "library": {
@@ -1918,9 +1925,12 @@
       "warm_other": "{{count, number}} bereit",
       "warm_about": "Info zu bereiten Verbindungen",
       "warm_tip": "Offene Verbindungen, die auf Arbeit warten; eine Wiedergabe nutzt sie ohne neuen Handshake.",
-      "open_files": "Offene Dateien"
+      "open_files": "Offene Dateien",
+      "diagnose": "Wiedergabe analysieren:",
+      "sessions": "Sitzungen"
     },
     "reads": {
+      "all_sessions": "Alle Sitzungen",
       "closed": "Geschlossen",
       "closed_at": "geschlossen um {{time}}",
       "empty": "Noch keine abgeschlossenen Lesevorgänge",
@@ -3532,7 +3542,8 @@
       "automation": "Automatisierung",
       "extras": "Extras",
       "platform": "Plattform",
-      "system": "System"
+      "system": "System",
+      "streaming": "Wiedergabe & Streaming"
     },
     "health": {
       "auto_repair": "Defekte Dateien automatisch ersetzen",
@@ -3702,7 +3713,12 @@
       "status_unmounted": "Nicht eingehängt"
     },
     "nav": {
-      "category": "Einstellungsbereich"
+      "category": "Einstellungsbereich",
+      "search": "Einstellungen durchsuchen",
+      "search_clear": "Suche löschen",
+      "results_one": "{{count, number}} Kategorie gefunden",
+      "results_other": "{{count, number}} Kategorien gefunden",
+      "no_results": "Keine Einstellungen passen zu „{{query}}“."
     },
     "network": {
       "fetch_allow_hosts": "Erlaubte NZB-Hosts",
@@ -4637,9 +4653,11 @@
     "sessions": {
       "actions": "Aktionen",
       "attempts": "Anbieter-Versuche",
+      "client": "Client",
       "closed": "geschlossen",
       "delivery": "Zugriff",
       "details": "Sitzungsdetails",
+      "details_short": "Details",
       "dropped_one": "{{count, number}} Ereignis aus der Mitte dieses Lesevorgangs wurde verworfen; die Summen umfassen nur, was behalten wurde.",
       "dropped_other": "{{count, number}} Ereignisse aus der Mitte dieses Lesevorgangs wurden verworfen; die Summen umfassen nur, was behalten wurde.",
       "empty_body": "Öffne eine Datei über den Mount, WebDAV oder einen Player, um sie hier zu sehen. Beendete Zugriffe bleiben 24 Stunden gelistet.",
@@ -4654,6 +4672,7 @@
       "hint": "Offene Zugriffe und die neuesten 100 beendeten Zugriffe der letzten 24 Stunden – FUSE, WebDAV und Wiedergabe-URLs des Addons",
       "open": "offen",
       "opened": "Geöffnet",
+      "path": "Pfad",
       "pending": "Ausstehende FUSE-Lesevorgänge",
       "player": "Player",
       "position": "Position",
@@ -4992,12 +5011,14 @@
     }
   },
   "watchdog": {
+    "attempt": "Versuch {{position}}",
     "clear": "Löschen",
     "clear_all": "Alle löschen",
     "clear_message_one": "{{count, number}} angezeigten Eintrag löschen? Einträge werden mit der Zeit auch automatisch entfernt.",
     "clear_message_other": "Alle {{count, number}} angezeigten Einträge löschen? Einträge werden mit der Zeit auch automatisch entfernt.",
     "clear_title": "Watchdog-Einträge löschen",
     "column": {
+      "attempt": "Versuch",
       "candidate": "Kandidat",
       "indexer": "Indexer",
       "outcome": "Ergebnis",
@@ -5015,8 +5036,22 @@
     },
     "details": "Details",
     "empty": "Noch keine Watchdog-Einträge — sie erscheinen, wenn eine Wiedergabe Kandidaten prüft oder einreiht.",
+    "group": {
+      "no_winner": "Kein Gewinner",
+      "summary_one": "{{count, number}} Versuch, {{failed, number}} fehlgeschlagen",
+      "summary_other": "{{count, number}} Versuche, {{failed, number}} fehlgeschlagen",
+      "winner": "Gewinner ausgewählt"
+    },
     "hint": "Einträge halten jeden Wiedergabeversuch fest (Vorabprüfung, Warteschlange, Ausweichen). Anbieter erscheinen mit ihrem hinterlegten Namen.",
+    "legend": {
+      "candidate": "Eine Quelle, die der Watchdog dafür geprüft oder versucht hat, in der Reihenfolge der Versuche.",
+      "requested": "Der Release, der für den Klick ausgewählt wurde.",
+      "term_winner": "Gewinner",
+      "winner": "Der Kandidat, den der Watchdog ausgewählt hat. Das belegt nicht, dass etwas abgespielt wurde."
+    },
     "limit": "Anzahl",
+    "no_failures": "Keine Klicks mit fehlgeschlagenem Versuch.",
+    "only_failures": "Nur Fehler",
     "outcome": {
       "budget_timeout": "Zeitbudget überschritten",
       "cancelled": "Abgebrochen",
@@ -5029,6 +5064,9 @@
       "queue_failed": "Warteschlange fehlgeschlagen",
       "streamed": "Gestreamt"
     },
+    "pause": "Aktualisierung pausieren",
+    "refresh_live": "Aktualisiert automatisch",
+    "refresh_paused": "Aktualisierung pausiert",
     "shown_one": "{{count, number}} angezeigt",
     "shown_other": "{{count, number}} angezeigt",
     "title": "Watchdog",

@@ -30,10 +30,15 @@ To keep a whole category (music, audiobooks) on disk, use **Pin everything insid
 
 ## Keep an eye on the library
 
+The menu groups the pages by task: **Operate** (Overview, Queue, Explorer), **Automate** (Watchtower, Feeds, Watchlists), **Diagnose** (Library health, Watchdog, Stats, System) and **More** (Search, Recommendations, Settings). Every page keeps its address. In the status block at the bottom, **warm** connections are open connections waiting for work; a play reuses them without a new handshake.
+
+**Settings** has a search box above its category list: type a word from a title, a description or a group name, in English or in the language you use, and the list narrows (Enter opens the first match, Escape clears). What happens while a stream plays or fails is together under **Playback & streaming**: Playback, Preflight, Stall failover and Repairs (the read-ahead repair of the file being read).
+
 ![The Overview page: what is being read right now and a day of activity](https://neodysk.stream/screenshots/overview.png)
 
 
-- **Health page:** the **Needs action** list of files automatic repair gave up on — with its count, a pager over all of them, why each needs action, and live updates as files change; re-check, replace or remove them one by one or in bulk — plus files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything. Automatic repair never replaces, hides or deletes a file that is open or was read in the last 15 minutes, because many players close a file between two requests; it waits and tries again. For 15 minutes after a start it also waits for files nobody has read yet. A repair you start yourself skips only that start-up wait.
+- **Overview:** what needs a decision comes first — files that need action, Arr queue problems, a paused provider or queue, an unmounted library — before the optional GitHub star notice, whose dismissal is remembered. The **Diagnose playback** links on the **Now** card go to **Watchdog** and **System → Sessions**; the files-that-need-action line opens the list on the Library health page.
+- **Library health page (nav: Health):** it covers article and library checks, not playback diagnosis, so a playback that failed is investigated in **Watchdog** and **System → Sessions**, which the page links to. Files that need action come first, and `/health#health-attention` jumps straight to them; the **Needs action** list of files automatic repair gave up on — with its count, a pager over all of them, why each needs action, and live updates as files change; re-check, replace or remove them one by one or in bulk — plus files that failed checks, repairs in progress, and a one-click **Scan library** to re-check everything. Automatic repair never replaces, hides or deletes a file that is open or was read in the last 15 minutes, because many players close a file between two requests; it waits and tries again. For 15 minutes after a start it also waits for files nobody has read yet. A repair you start yourself skips only that start-up wait.
 - **Watchtower:** upgrades it found and grabbed for you; the **Watchdog** log lists recent play attempts. See [Watchtower, Warden and Preflight](Watchtower-Warden-and-Preflight).
 - **System page:** version, mount, disk cache (including the pinned size), support pack (for bug reports), backups, maintenance.
 

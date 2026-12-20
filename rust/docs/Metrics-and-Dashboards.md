@@ -206,12 +206,22 @@ They are kept in memory only, so a restart empties the list. The remove-unread r
 reads finished reads from its own list, so the panel never competes with it. The direct-play
 summary on the Health page uses the same list.
 
-The table shows ten rows per page; use **Previous** and **Next** to move through the rest.
+The list shows ten playbacks per page; use **Previous** and **Next** to move through the rest.
+A playback is the reads of one file by one program, plus the short reads that belong to it.
 The list refreshes every few seconds and stays on the page you are reading.
 
-A short read is shown as a sub-row of its playback with the same **probe** label, dimmed,
-and keeps its own details button. An open read is never a probe: every playback starts
-small.
+A short read is shown under its playback with the same **probe** label, dimmed, and keeps
+its own details button. An open read is never a probe: every playback starts small.
+
+On a phone, and on any window narrower than 1280 px, each playback is a card: the file name
+(wrapping), the delivery, the client on one line, how many opens and probes it has, and
+whether a read is still open. Under it, every read and probe is a line with its time,
+bytes and stalls and its own **Details** button. **Details** shows the whole path, the whole
+client string (a long user agent wraps there), the exact time and the counters below.
+Wider windows show a table with a details row per session.
+
+`/system#sessions` opens System at this list and moves the keyboard focus to it. The
+**All sessions** link next to **Recent reads** on Overview goes there.
 
 The sessions panel shows counters of one read, next to a details row per session. They
 come from the read's own trace, not from `/metrics`, and cover that one read only:

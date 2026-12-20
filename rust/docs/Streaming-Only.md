@@ -58,7 +58,7 @@ What happens behind the click:
 A direct stream is not in the library, so it has no library health. You can still see it:
 
 - **Queue → Direct plays** lists recent direct streams.
-- **Health** reports the reads separately from library files.
+- **Library health** reports the reads separately from library files.
 - The API has `GET /api/v1/history/plays` (newest 200 of the last 90 days) and the `adhoc` section of `GET /api/v1/health/summary`.
 
 ## Optional: watchlists

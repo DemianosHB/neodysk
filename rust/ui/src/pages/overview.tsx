@@ -11,6 +11,7 @@ import type { MessageKey } from "../i18n";
 import { parseImportReport } from "../import-report";
 import { deliveryLabel } from "../lib/delivery";
 import { playbacks } from "../lib/playbacks";
+import { caller } from "../lib/sessions";
 import { ProbeBadge } from "../components/probe";
 import { nextReset, usageBar } from "../lib/indexer";
 import { copyText, useSettings } from "../settings";
@@ -180,6 +181,10 @@ export function Overview() {
   return (
     <>
       <PageHeader title={t("overview.title")} />
+      <Imported />
+      <Leftovers />
+      <WriterError error={live.data?.writer_error ?? history.data?.writer_error} />
+      <Attention live={live.data} />
       {!starNoticeDismissed && (
         <Alert className="mb-6">
           <Star className="text-primary" />
@@ -207,10 +212,6 @@ export function Overview() {
           </AlertDescription>
         </Alert>
       )}
-      <Imported />
-      <Leftovers />
-      <WriterError error={live.data?.writer_error ?? history.data?.writer_error} />
-      <Attention live={live.data} />
       <div className="space-y-6">
         {live.isPending ? (
           <Card title={t("overview.now.title")}>
@@ -276,7 +277,7 @@ function Attention({ live }: { live?: Live }) {
     arr?.instances.flatMap((i) => i.queue_issues.flatMap((issue) => (issue.kind === "partial_queue" ? [{ name: i.name, total: issue.total }] : []))) ?? [];
   const down = live?.providers.filter((p) => p.open_for_ms != null) ?? [];
   const items: { id: string; to: string; tone: Tone; text: ReactNode }[] = [];
-  if (actionNeeded > 0) items.push({ id: "action-needed", to: "/health", tone: "warning", text: t("overview.attention.action_needed", { count: actionNeeded }) });
+  if (actionNeeded > 0) items.push({ id: "action-needed", to: "/health#health-attention", tone: "warning", text: t("overview.attention.action_needed", { count: actionNeeded }) });
   if (arrIssues > 0) items.push({ id: "arr-issues", to: "/queue", tone: "warning", text: t("overview.attention.arr_issues", { count: arrIssues }) });
   for (const q of partialQueues) {
     items.push({
@@ -610,6 +611,19 @@ function Now({ live }: { live: Live }) {
         <Status tone={live.reads.length > 0 ? "success" : "muted"}>
           <span>{t("overview.now.title")}</span>
         </Status>
+      }
+      action={
+        <nav aria-label={t("overview.now.diagnose")} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className="text-muted-foreground">{t("overview.now.diagnose")}</span>
+          {[
+            ["/watchdog", t("layout.nav.watchdog")],
+            ["/system#sessions", t("overview.now.sessions")],
+          ].map(([to, label]) => (
+            <Link key={to} to={to!} className="text-foreground relative underline underline-offset-4 after:absolute after:-inset-y-2 after:inset-x-0">
+              {label}
+            </Link>
+          ))}
+        </nav>
       }
     >
       <Tiles
@@ -1259,13 +1273,7 @@ function resetText(t: TFunction, resetAtMs: number, resetHourUtc: number | null 
 
 type Read = Schemas["RecentRead"];
 
-/** A FUSE caller's process name and, apart, the ids behind it; only the name when the process is hidden. */
-const caller = (client: string) => {
-  const m = /^(.+?) \((pid [^)]*)\) · (uid .*)$/.exec(client);
-  return m ? { name: m[1]!, ids: `${m[2]} · ${m[3]}` } : { name: client };
-};
-
-function Client({ client }: { client: string }) {
+export function Client({ client }: { client: string }) {
   const { t } = useTranslation();
   const { name, ids } = caller(client);
   if (!ids) return name || t("overview.reads.unknown_client");
@@ -1294,7 +1302,15 @@ const Reads = memo(function Reads({ reads }: { reads: Read[] }) {
     });
   return (
     <section>
-      <h2 className="mb-3 font-medium">{t("overview.reads.title")}</h2>
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="mr-auto font-medium">{t("overview.reads.title")}</h2>
+        <Link
+          to="/system#sessions"
+          className="text-muted-foreground hover:text-foreground inline-flex h-6 items-center text-xs underline-offset-4 hover:underline"
+        >
+          {t("overview.reads.all_sessions")}
+        </Link>
+      </div>
       {reads.length === 0 ? (
         <Empty title={t("overview.reads.empty")} />
       ) : (
