@@ -4919,6 +4919,13 @@
       "took": "Durée",
       "when": "Quand"
     },
+    "detail": {
+      "attempted": "Tenté le",
+      "click_id": "ID du clic",
+      "fail_reason": "Raison de l'échec",
+      "provider_host": "Hôte du fournisseur"
+    },
+    "details": "Détails",
     "empty": "Aucune entrée de watchdog pour le moment — elles apparaissent quand une lecture vérifie ou met des candidats en file d'attente.",
     "hint": "Les entrées enregistrent chaque tentative de lecture (pré-vérification, file d'attente, bascule). Les fournisseurs affichent leur surnom configuré.",
     "limit": "Limite",

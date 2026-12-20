@@ -60,6 +60,8 @@ Manage it on the **Warden** page and under **Settings → Extras → Warden**. T
 
 Every play click lands in the **Watchdog** log with its own click id and outcome — the server-side counterpart of a player's diagnostics. The **Watchdog** page lists recent attempts and can clear the log; live and recent streaming sessions are on **System → Sessions** (see [Stremio addons](Stremio-Addons)).
 
+Each attempt shows the requested release, the candidate that was tried (when it differs) with a **winner** mark on the one that played, the outcome and the failure reason exactly as the server wrote it. **Details** opens the rest: the absolute time, the full release names, indexer, size, duration, provider and its host, and the click id. On a phone, and on any window narrower than 1280 px, attempts are cards whose text wraps; wider windows show a table, and its **Details** button opens the same facts in a row below.
+
 ## How they work together
 
 A search returns candidates → Preflight verifies the top ones and marks them `Verified` → Warden hides the ones known dead → Watchtower grabs only verified candidates for its wanted list → the Watchdog log records what each play attempt did. Every piece can run without the others; none of them is required for normal playback.

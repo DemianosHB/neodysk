@@ -4898,6 +4898,13 @@
       "took": "Dauer",
       "when": "Wann"
     },
+    "detail": {
+      "attempted": "Versucht am",
+      "click_id": "Klick-ID",
+      "fail_reason": "Fehlergrund",
+      "provider_host": "Anbieter-Host"
+    },
+    "details": "Details",
     "empty": "Noch keine Watchdog-Einträge — sie erscheinen, wenn eine Wiedergabe Kandidaten prüft oder einreiht.",
     "hint": "Einträge halten jeden Wiedergabeversuch fest (Vorabprüfung, Warteschlange, Ausweichen). Anbieter erscheinen mit ihrem hinterlegten Namen.",
     "limit": "Anzahl",
