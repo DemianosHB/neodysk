@@ -57,6 +57,8 @@ async fn require_api_key(State(state): State<Arc<Watchdog>>, req: Request, next:
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct EntryDto {
+    /// The row id of the attempt: unique and stable, so a client can key an attempt on it.
+    attempt_id: i64,
     click_id: String,
     /// Unix seconds, matching v1's `attemptedAtUnix`; the table stores Unix milliseconds.
     attempted_at_unix: i64,
@@ -104,6 +106,7 @@ async fn get_entries(
     let entries = recent
         .into_iter()
         .map(|a| EntryDto {
+            attempt_id: a.id,
             click_id: a.click_id,
             attempted_at_unix: a.attempted_at.div_euclid(1000),
             content_type: a.content_type,

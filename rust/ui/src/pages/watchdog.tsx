@@ -1,18 +1,20 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ShieldAlert, Trash2 } from "lucide-react";
+import { ChevronDown, Pause, ShieldAlert, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import { clearWatchdogEntries, getWatchdogEntries, type WatchdogEntry } from "../api/fork";
 import { useTranslation } from "react-i18next";
 import type { MessageKey } from "../i18n";
 import { ago, bytes, millis } from "../format";
-import { candidateDiffers, entryDetails, entryKey, providerName } from "../lib/watchdog";
+import { type ClickGroup, entryDetails, entryKey, groupAttempts, onlyFailures, providerName, refreshOptions } from "../lib/watchdog";
 import { cn } from "@/lib/utils";
 import { ConfirmButton, Failure, IconButton, Loading, Panel, ReleaseName, Status, type Tone } from "../ui";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Toggle } from "@/components/ui/toggle";
 
 const POLL_MS = 5000;
 
@@ -47,11 +49,13 @@ export function Watchdog() {
   const { t } = useTranslation();
   const client = useQueryClient();
   const [limit, setLimit] = useState("200");
+  const [failuresOnly, setFailuresOnly] = useState(false);
+  const [paused, setPaused] = useState(false);
   const query = useQuery({
     queryKey: ["watchdog", limit],
     queryFn: () => getWatchdogEntries(Number(limit)),
     placeholderData: keepPreviousData,
-    refetchInterval: POLL_MS,
+    ...refreshOptions(paused, POLL_MS),
   });
   const clear = useMutation({
     mutationFn: () => clearWatchdogEntries(),
@@ -65,14 +69,15 @@ export function Watchdog() {
   if (query.isPending) return <Loading />;
   if (query.isError) return <Failure error={query.error as Error} />;
   const entries = query.data.entries;
+  const all = groupAttempts(entries);
+  const groups = failuresOnly ? onlyFailures(all) : all;
+  const shown = groups.reduce((sum, g) => sum + g.attempts.length, 0);
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-xl font-semibold">{t("watchdog.title")}</h1>
-        <span className="text-muted-foreground text-sm tabular-nums">
-          {t("watchdog.shown", { count: entries.length })}
-        </span>
+        <span className="text-muted-foreground text-sm tabular-nums">{t("watchdog.shown", { count: shown })}</span>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <Label htmlFor="wd-limit" className="text-muted-foreground text-sm">
             {t("watchdog.limit")}
@@ -101,21 +106,57 @@ export function Watchdog() {
           />
         </div>
       </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex items-center gap-2">
+          <Switch id="wd-failures" checked={failuresOnly} onCheckedChange={setFailuresOnly} />
+          <Label htmlFor="wd-failures">{t("watchdog.only_failures")}</Label>
+        </div>
+        <div className="flex items-center gap-2">
+          {/* One label, and the pressed state says whether refresh is paused; the status text says it too. */}
+          <Toggle
+            variant="outline"
+            size="sm"
+            pressed={paused}
+            onPressedChange={(next) => {
+              setPaused(next);
+              if (!next) void query.refetch();
+            }}
+          >
+            <Pause aria-hidden />
+            {t("watchdog.pause")}
+          </Toggle>
+          <span role="status" className="text-muted-foreground text-xs">
+            {paused ? t("watchdog.refresh_paused") : t("watchdog.refresh_live")}
+          </span>
+        </div>
+      </div>
+      <Legend />
       <Panel>
-        {/* Below xl: one card per attempt, every fact wraps; the table, from xl, shows every column. */}
+        {/* Below xl: one card list per click, every fact wraps; the table, from xl, shows every column. */}
         <ul className="divide-y xl:hidden">
-          {entries.map((e) => (
-            <EntryCard key={entryKey(e)} entry={e} />
+          {groups.map((g) => (
+            <li key={g.key}>
+              <GroupHeader group={g} className="px-3 py-2.5" />
+              <ol className="divide-y border-t">
+                {g.attempts.map((e, i) => (
+                  <AttemptCard key={entryKey(e)} entry={e} position={i + 1} />
+                ))}
+              </ol>
+            </li>
           ))}
-          {entries.length === 0 && <li className="text-muted-foreground px-3 py-6 text-center text-sm">{t("watchdog.empty")}</li>}
+          {groups.length === 0 && (
+            <li className="text-muted-foreground px-3 py-6 text-center text-sm">
+              {entries.length > 0 ? t("watchdog.no_failures") : t("watchdog.empty")}
+            </li>
+          )}
         </ul>
         <div className="hidden xl:block">
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead>{t("watchdog.column.attempt")}</TableHead>
                 <TableHead>{t("watchdog.column.when")}</TableHead>
                 <TableHead>{t("watchdog.column.outcome")}</TableHead>
-                <TableHead>{t("watchdog.column.requested")}</TableHead>
                 <TableHead>{t("watchdog.column.candidate")}</TableHead>
                 <TableHead>{t("watchdog.column.indexer")}</TableHead>
                 <TableHead className="text-right">{t("watchdog.column.size")}</TableHead>
@@ -126,29 +167,75 @@ export function Watchdog() {
                 </TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
-              {entries.map((e) => (
-                <EntryRow key={entryKey(e)} entry={e} />
-              ))}
-              {entries.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={COLUMNS} className="text-muted-foreground py-6 text-center">
-                    {t("watchdog.empty")}
+            {groups.map((g) => (
+              <TableBody key={g.key}>
+                <TableRow className="bg-muted/50 hover:bg-muted/50">
+                  <TableCell colSpan={COLUMNS} className="whitespace-normal">
+                    <GroupHeader group={g} />
                   </TableCell>
                 </TableRow>
-              )}
-            </TableBody>
+                {g.attempts.map((e, i) => (
+                  <AttemptRow key={entryKey(e)} entry={e} position={i + 1} />
+                ))}
+              </TableBody>
+            ))}
+            {groups.length === 0 && (
+              <TableBody>
+                <TableRow>
+                  <TableCell colSpan={COLUMNS} className="text-muted-foreground py-6 text-center">
+                    {entries.length > 0 ? t("watchdog.no_failures") : t("watchdog.empty")}
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            )}
           </Table>
         </div>
       </Panel>
-      <p className="text-muted-foreground text-xs">
-        {t("watchdog.hint")}
-      </p>
+      <p className="text-muted-foreground text-xs">{t("watchdog.hint")}</p>
     </div>
   );
 }
 
 const COLUMNS = 9;
+
+/** What the three words mean, above the list. Winner claims no more than the server records. */
+function Legend() {
+  const { t } = useTranslation();
+  return (
+    <dl className="text-muted-foreground grid gap-x-3 gap-y-1 text-xs sm:grid-cols-[max-content_minmax(0,1fr)]">
+      <dt className="text-foreground font-medium">{t("watchdog.column.requested")}</dt>
+      <dd>{t("watchdog.legend.requested")}</dd>
+      <dt className="text-foreground font-medium">{t("watchdog.column.candidate")}</dt>
+      <dd>{t("watchdog.legend.candidate")}</dd>
+      <dt className="text-foreground font-medium">{t("watchdog.legend.term_winner")}</dt>
+      <dd>{t("watchdog.legend.winner")}</dd>
+    </dl>
+  );
+}
+
+/** One click: the release that was requested, whether a winner was selected, and how many attempts failed. */
+function GroupHeader({ group: g, className }: { group: ClickGroup; className?: string }) {
+  const { t } = useTranslation();
+  return (
+    <div className={cn("bg-muted/50 flex min-w-0 flex-col gap-1", className)}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Status tone={g.winner ? "success" : "muted"} compact>
+          {g.winner ? t("watchdog.group.winner") : t("watchdog.group.no_winner")}
+        </Status>
+        <span className="text-muted-foreground text-xs">
+          {t("watchdog.group.summary", { count: g.attempts.length, failed: g.failed })}
+        </span>
+        <span className="text-muted-foreground ml-auto text-xs whitespace-nowrap">{ago(g.startedAtUnix * 1000)}</span>
+      </div>
+      <div className="text-sm">
+        <span className="text-muted-foreground text-xs">{t("watchdog.column.requested")}</span>
+        <div className="break-all">
+          <ReleaseName name={g.requestedTitle} />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function OutcomeStatus({ entry: e }: { entry: WatchdogEntry }) {
   const { t } = useTranslation();
@@ -228,35 +315,25 @@ function DetailList({ entry, inline = false }: { entry: WatchdogEntry; inline?: 
   );
 }
 
-function EntryCard({ entry: e }: { entry: WatchdogEntry }) {
+/** An attempt on a phone: its number, outcome and time, the candidate, the reason and the secondary facts. */
+function AttemptCard({ entry: e, position }: { entry: WatchdogEntry; position: number }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const details = useId();
-  const differs = candidateDiffers(e);
   const provider = providerName(e);
   return (
     <li className="flex min-w-0 flex-col gap-1.5 px-3 py-2.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="text-muted-foreground text-xs">{t("watchdog.attempt", { position })}</span>
         <OutcomeStatus entry={e} />
         <span className="text-muted-foreground ml-auto text-xs whitespace-nowrap">{ago(e.attemptedAtUnix * 1000)}</span>
       </div>
-      <dl className="grid gap-y-1 text-sm">
-        <div>
-          <dt className="text-muted-foreground text-xs">{t("watchdog.column.requested")}</dt>
-          <dd className="break-all">
-            <ReleaseName name={e.requestedTitle} />
-            {e.isWinner && !differs && <Winner />}
-          </dd>
-        </div>
-        {differs && (
-          <div>
-            <dt className="text-muted-foreground text-xs">{t("watchdog.column.candidate")}</dt>
-            <dd className="break-all">
-              <ReleaseName name={e.candidateTitle} />
-              {e.isWinner && <Winner />}
-            </dd>
-          </div>
-        )}
+      <dl className="text-sm">
+        <dt className="text-muted-foreground text-xs">{t("watchdog.column.candidate")}</dt>
+        <dd className="break-all">
+          <ReleaseName name={e.candidateTitle} />
+          {e.isWinner && <Winner />}
+        </dd>
       </dl>
       {e.failReason && <FailReason reason={e.failReason} />}
       <dl className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
@@ -301,24 +378,21 @@ function TitleCell({ title, winner }: { title: string; winner: boolean }) {
   );
 }
 
-function EntryRow({ entry: e }: { entry: WatchdogEntry }) {
+function AttemptRow({ entry: e, position }: { entry: WatchdogEntry; position: number }) {
   const [open, setOpen] = useState(false);
   const details = useId();
-  const differs = candidateDiffers(e);
   return (
     <>
       <TableRow>
+        <TableCell className="text-muted-foreground tabular-nums">{position}</TableCell>
         <TableCell className="text-xs whitespace-nowrap">{ago(e.attemptedAtUnix * 1000)}</TableCell>
         <TableCell>
           <OutcomeStatus entry={e} />
           {e.failReason && <FailReason reason={e.failReason} className="mt-0.5 w-56" />}
         </TableCell>
-        {/* max-w-0 with a share of the width: the titles take what is left; Details has them whole. */}
-        <TableCell className="w-1/4 max-w-0">
-          <TitleCell title={e.requestedTitle} winner={e.isWinner && !differs} />
-        </TableCell>
-        <TableCell className="w-1/4 max-w-0">
-          {differs ? <TitleCell title={e.candidateTitle} winner={e.isWinner} /> : <span className="text-muted-foreground">–</span>}
+        {/* max-w-0 with a share of the width: the title takes what is left; Details has it whole. */}
+        <TableCell className="w-2/5 max-w-0">
+          <TitleCell title={e.candidateTitle} winner={e.isWinner} />
         </TableCell>
         <TableCell>{e.indexerName}</TableCell>
         <TableCell className="text-right tabular-nums">{bytes(e.size)}</TableCell>

@@ -4904,12 +4904,14 @@
     }
   },
   "watchdog": {
+    "attempt": "Tentative {{position}}",
     "clear": "Effacer",
     "clear_all": "Tout effacer",
     "clear_message_one": "Supprimer {{count, number}} entrée affichée ? Les entrées sont aussi purgées automatiquement avec le temps.",
     "clear_message_other": "Supprimer les {{count, number}} entrées affichées ? Les entrées sont aussi purgées automatiquement avec le temps.",
     "clear_title": "Effacer les entrées du watchdog",
     "column": {
+      "attempt": "Tentative",
       "candidate": "Candidat",
       "indexer": "Indexeur",
       "outcome": "Résultat",
@@ -4927,8 +4929,22 @@
     },
     "details": "Détails",
     "empty": "Aucune entrée de watchdog pour le moment — elles apparaissent quand une lecture vérifie ou met des candidats en file d'attente.",
+    "group": {
+      "no_winner": "Pas de gagnant",
+      "summary_one": "{{count, number}} tentative, dont {{failed, number}} en échec",
+      "summary_other": "{{count, number}} tentatives, dont {{failed, number}} en échec",
+      "winner": "Gagnant sélectionné"
+    },
     "hint": "Les entrées enregistrent chaque tentative de lecture (pré-vérification, file d'attente, bascule). Les fournisseurs affichent leur surnom configuré.",
+    "legend": {
+      "candidate": "Une source que le watchdog a vérifiée ou essayée, dans l'ordre des tentatives.",
+      "requested": "La release sélectionnée pour le clic.",
+      "term_winner": "Gagnant",
+      "winner": "Le candidat sélectionné par le watchdog. Cela ne prouve pas qu'une lecture a eu lieu."
+    },
     "limit": "Limite",
+    "no_failures": "Aucun clic avec une tentative échouée.",
+    "only_failures": "Seulement les échecs",
     "outcome": {
       "budget_timeout": "Budget temps dépassé",
       "cancelled": "Annulé",
@@ -4941,6 +4957,9 @@
       "queue_failed": "Échec de la file d'attente",
       "streamed": "Streamé"
     },
+    "pause": "Suspendre l'actualisation",
+    "refresh_live": "Actualisation automatique",
+    "refresh_paused": "Actualisation suspendue",
     "shown_one": "{{count, number}} affichée",
     "shown_other": "{{count, number}} affichées",
     "title": "Watchdog",

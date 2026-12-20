@@ -121,6 +121,8 @@ async fn entries_require_the_api_key_and_resolve_nicknames() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["outcome"], "QueueCompleted");
     assert_eq!(entries[0]["isWinner"], true);
+    // The row id travels with the attempt, so clients can key it.
+    assert!(entries[0]["attemptId"].as_i64().is_some_and(|id| id > 0));
     assert_eq!(entries[0]["attemptedAtUnix"], 1_800_000_000);
     assert_eq!(
         entries[0]["providerNickname"],
