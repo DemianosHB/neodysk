@@ -307,13 +307,14 @@ impl Sink {
     /// after the last queued line even when the guard could not send the stop message.
     ///
     /// `ponytail:` the guard waits at most 100 ms for a free slot and 1 s for the writer
-    /// thread, fixed upstream. When a wait runs out, `close` returns while the writer thread
+    /// thread, fixed upstream. (#353)
+    /// When a wait runs out, `close` returns while the writer thread
     /// still writes: direct writes share the file with it (every line whole, the order by
     /// `time`; a direct write waits for the write the writer thread is in), and the lines it
     /// has not written when the process ends are lost. When the 100 ms wait runs out (a full
     /// queue and one write over 100 ms), upstream also prints one raw line to stdout, whatever
     /// the log filter is, and `close` waits for that print when stdout blocks. Upgrade path:
-    /// our own channel with a flush acknowledgement. (#353)
+    /// our own channel with a flush acknowledgement.
     fn close(&self) {
         let mut queue = self.queue.write().unwrap_or_else(PoisonError::into_inner);
         if let Some((guard, sender)) = queue.take() {
