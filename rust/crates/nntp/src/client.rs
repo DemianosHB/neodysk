@@ -1986,6 +1986,133 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sustained_capped_playback_preempts_repeatedly_and_restores_permits() {
+        // Every connection is paced at 1 MB/s, so playback is sustained rather than
+        // instant, and each round's cut is observable against that trickle.
+        let corpus = Corpus::generate(1025, 4, 256 * 1024);
+        let server = LoopbackServer::start_impaired(
+            corpus.articles.clone(),
+            Impairment {
+                bandwidth: Some(1_000_000),
+                ..Impairment::default()
+            },
+        )
+        .await
+        .unwrap();
+        let downloads = Downloads::new(4);
+        let port = server.addr().port();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            port,
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 2,
+            pipeline_depth: 1,
+            idle_timeout: Duration::from_secs(1),
+            min_connections: 0,
+        };
+        let client = Arc::new(Client::new([Provider {
+            pool: Pool::new(endpoint, config, Arc::clone(&downloads)).unwrap(),
+            key: port.to_string(),
+            name: port.to_string(),
+            priority: 0,
+            backbone: None,
+        }]));
+        let key = port.to_string();
+        let total = downloads.total_permits();
+
+        for round in 0..2 {
+            let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+            // A held diagnostic body occupies one connection of the lent pool.
+            let article = &corpus.articles[round];
+            let (arrived, release) = server.hold_trailer(&article.message_id);
+            let held = diagnostic
+                .pool()
+                .body_diagnostic(&article.message_id, diagnostic.token().clone())
+                .unwrap();
+            let mut held = Box::pin(held);
+            tokio::select! {
+                _ = arrived => {}
+                reply = &mut held => panic!("round {round}: the held reply finished early: {reply:?}"),
+            }
+
+            // Sustained playback on the second connection; its first admit preempts.
+            let playback = tokio::spawn({
+                let client = Arc::clone(&client);
+                let ids: Vec<String> = corpus
+                    .articles
+                    .iter()
+                    .map(|a| a.message_id.clone())
+                    .collect();
+                async move {
+                    let mut served = 0usize;
+                    for id in ids.iter().cycle() {
+                        if client.body(id, Workload::Stream, None).await.is_err() {
+                            break;
+                        }
+                        served += 1;
+                        if served >= 2 {
+                            break;
+                        }
+                    }
+                    served
+                }
+            });
+            let start = Instant::now();
+            let reply = held.await;
+            let elapsed = start.elapsed();
+            assert!(
+                reply.result.is_err(),
+                "round {round}: the preempted reply ends: {reply:?}"
+            );
+            assert!(
+                elapsed < crate::HANDOVER_DRAIN + Duration::from_secs(2),
+                "round {round}: the cut took {elapsed:?}"
+            );
+            let served = playback.await.unwrap();
+            assert!(
+                served > 0,
+                "round {round}: capped playback made progress during the test"
+            );
+            // Let the server's held write hit the cut socket so its task ends.
+            drop(release);
+            drop(diagnostic);
+
+            // Permits and connection slots come back after every cancellation.
+            assert_eq!(
+                downloads.available_permits(),
+                total,
+                "round {round}: download permits restored"
+            );
+            for _ in 0..100 {
+                if server.open_connections() == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(
+                server.open_connections(),
+                0,
+                "round {round}: no connection slot leaks"
+            );
+        }
+
+        // The gate is free and the pool still serves after repeated cancellation.
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        let reply = diagnostic
+            .pool()
+            .body_diagnostic(&corpus.articles[3].message_id, diagnostic.token().clone())
+            .unwrap()
+            .await;
+        assert!(reply.result.is_ok(), "{reply:?}");
+        drop(diagnostic);
+    }
+
+    #[tokio::test]
     async fn diagnose_refuses_an_unknown_provider() {
         let corpus = Corpus::generate(1025, 1, 64 * 1024);
         let server = LoopbackServer::start(corpus.articles.clone())
