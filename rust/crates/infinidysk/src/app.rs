@@ -20,7 +20,7 @@ use infinidysk_health::{
 };
 use infinidysk_nntp::{
     Articles, Bandwidth, Client, Connections, Credentials, Downloads, Endpoint, IoRuntime,
-    IoRuntimeConfig, Pool, PoolConfig, Provider, TlsMode, Workload,
+    IoRuntimeConfig, Pool, PoolConfig, PrimaryHooks, Provider, TlsMode, Workload,
 };
 use infinidysk_queue::import::{self, Output, Verifier};
 use infinidysk_queue::{Queue, QueueEvent};
@@ -247,12 +247,28 @@ pub enum Exit {
 }
 
 /// Serves until `cancel` fires, then unmounts and closes the database.
-#[allow(clippy::significant_drop_tightening)] // False positive: `vfs` is moved into `WebDav`.
+///
+/// Compatibility wrapper for tests and embedders: NNTP socket I/O runs on dedicated
+/// shards. The binary calls [`serve_with_primary`] so the process primary runtime
+/// acts as shard 0.
 pub async fn serve(
     listener: TcpListener,
     boot: &Boot,
     vars: impl IntoIterator<Item = (String, String)>,
     cancel: CancellationToken,
+) -> anyhow::Result<Exit> {
+    Box::pin(serve_with_primary(listener, boot, vars, cancel, None)).await
+}
+
+/// [`serve`], attaching `primary` so the process's single-threaded Tokio runtime acts
+/// as shard 0 of [`IoRuntime`] and spills overflow NNTP shards only under saturation.
+#[allow(clippy::significant_drop_tightening)] // False positive: `vfs` is moved into `WebDav`.
+pub async fn serve_with_primary(
+    listener: TcpListener,
+    boot: &Boot,
+    vars: impl IntoIterator<Item = (String, String)>,
+    cancel: CancellationToken,
+    primary: Option<PrimaryHooks>,
 ) -> anyhow::Result<Exit> {
     crate::logs::mark_started();
     let pending = crate::backup::boot::apply_pending(boot)?;
@@ -360,17 +376,28 @@ pub async fn serve(
     };
     let bandwidth = Arc::new(Bandwidth::new(download_limit(&settings)));
     let connections = Connections::new(settings.network.max_connections.map(usize::from));
-    // Dedicated single-thread NNTP I/O shards (#1042): connection dials and socket
-    // workers run on their own `current_thread` runtimes, leaving the process primary
-    // runtime unchanged. Shards scale up lazily under sustained saturation.
-    let io_runtime = Arc::new(
-        IoRuntime::new(IoRuntimeConfig::default())
-            .context("starting the dedicated NNTP I/O runtime")?,
-    );
+    // NNTP I/O shards (#1042): connection dials and socket workers run on dedicated
+    // `current_thread` runtimes, or — when the binary attached its single-threaded
+    // primary runtime — on that primary as shard 0. Shards scale up lazily under
+    // sustained saturation either way.
+    let config = IoRuntimeConfig::default();
+    let (io_runtime, mode) = match &primary {
+        Some(hooks) => (
+            IoRuntime::with_primary(hooks, tokio::runtime::Handle::current(), config)
+                .context("starting the co-located NNTP I/O runtime")?,
+            "primary-overflow",
+        ),
+        None => (
+            IoRuntime::new(config).context("starting the dedicated NNTP I/O runtime")?,
+            "dedicated-shards",
+        ),
+    };
+    let io_runtime = Arc::new(io_runtime);
     info!(
+        mode,
         min_shards = io_runtime.config().min_shards,
         max_shards = io_runtime.config().max_shards,
-        "started dedicated NNTP I/O runtime"
+        "started NNTP I/O runtime"
     );
     let client = Arc::new(Client::with_io_runtime(
         providers(&settings.providers, &quotas, &bandwidth, &connections)?,

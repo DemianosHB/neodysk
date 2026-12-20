@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Request, State};
-use infinidysk::app::{Boot, Exit, serve};
+use infinidysk::app::{Boot, Exit, serve, serve_with_primary};
 use infinidysk_core::{ItemId, ItemKind, JobId};
 use infinidysk_db::{Db, HistoryEntry, Item, JobStatus, now_ms};
 use serde_json::{Value, json};
@@ -151,16 +151,76 @@ async fn launch_timed(
     .collect::<Vec<_>>();
     let cancel = CancellationToken::new();
     let database_url = boot.database_url.clone();
-    #[expect(
-        clippy::large_futures,
-        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
-    )]
     let server_fut = {
         let cancel = cancel.clone();
         async move { serve(listener, &boot, vars, cancel).await }
     };
     let server = tokio::spawn(server_fut);
     (addr, cancel, server, database_url)
+}
+
+/// Phase 4 of #1042: the app boots, serves and shuts down cleanly on the co-located
+/// wiring — a single-threaded primary runtime carrying shard 0 of the NNTP I/O runtime,
+/// with the park/unpark hooks wired the way `main` wires them.
+#[test]
+fn serves_on_the_colocated_primary_runtime() {
+    let hooks = infinidysk_nntp::PrimaryHooks::new(infinidysk_nntp::IoRuntimeConfig::default());
+    let park = hooks.clone();
+    let unpark = hooks.clone();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_park(move || park.on_park())
+        .on_thread_unpark(move || unpark.on_unpark())
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let path =
+            std::env::temp_dir().join(format!("infinidysk-app-primary-{}.sqlite", ItemId::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let boot = Boot {
+            listen: addr,
+            database_url: format!("sqlite:{}", path.display()),
+            database_source: infinidysk::database::Source::Env,
+            uid: 0,
+            gid: 0,
+            trace_minutes: 0,
+            metrics_path: path.with_extension("metrics.sqlite"),
+            log_dir: path.with_extension("logs"),
+            home: path.with_extension("config"),
+            config_dir: path.with_extension("config"),
+            ffprobe: "ffprobe".to_owned(),
+            api_docs: false,
+            arr_timing: infinidysk::arr::Timing::default(),
+        };
+        // No providers: a fresh install starts and is configured from the UI.
+        let vars = [
+            ("INFINIDYSK__WEBDAV__PASSWORD".to_owned(), "pw".to_owned()),
+            (
+                "INFINIDYSK__AUTH__API_KEY".to_owned(),
+                "adminkey".to_owned(),
+            ),
+            ("INFINIDYSK__SAB__API_KEY".to_owned(), "sabkey".to_owned()),
+        ];
+        let cancel = CancellationToken::new();
+        let server = {
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                Box::pin(serve_with_primary(
+                    listener,
+                    &boot,
+                    vars,
+                    cancel,
+                    Some(hooks),
+                ))
+                .await
+            })
+        };
+        let (head, _) = send(addr, &admin_request("GET", "/api/v1/status", "")).await;
+        assert!(head.contains("200"), "{head}");
+        cancel.cancel();
+        assert_eq!(server.await.unwrap().unwrap(), Exit::Stopped);
+    });
 }
 
 /// The response head, lowercased, and the body as bytes.
@@ -706,10 +766,6 @@ async fn keeps_the_boot_file_and_disk_cache_in_the_config_folder() {
         ),
     ];
     let cancel = CancellationToken::new();
-    #[expect(
-        clippy::large_futures,
-        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
-    )]
     let server_fut = {
         let cancel = cancel.clone();
         async move { serve(listener, &boot, vars, cancel).await }

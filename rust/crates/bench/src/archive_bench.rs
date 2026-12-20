@@ -20,7 +20,7 @@ use infinidysk_core::{
     ArchiveFile, ByteRange, Codec, FileMeta, FilePart, MultipartFile, Segment as MetaSegment,
     Segments,
 };
-use infinidysk_nntp::Client;
+use infinidysk_nntp::{Client, PrimaryHooks};
 use infinidysk_testkit::{Article, LoopbackServer, post};
 use infinidysk_vfs::open_with_client_window;
 use simd_yenc::crc32;
@@ -257,6 +257,7 @@ pub fn run(
     json_path: Option<&str>,
     server_rt: &Runtime,
     client_rt: &Runtime,
+    primary: Option<&PrimaryHooks>,
 ) -> Result<(), Box<dyn Error>> {
     let plain = plaintext(PLAINTEXT);
     let mut json = String::new();
@@ -266,7 +267,7 @@ pub fn run(
         let posted = articles.iter().map(|a| a.wire.len()).sum::<usize>();
         let server = server_rt.block_on(LoopbackServer::start_impaired(articles, PLAIN))?;
         let scenario = crate::plain("x", 1, 1, 20, 4, 0, None);
-        let client = client(&scenario, server.addr().port())?;
+        let client = client(&scenario, server.addr().port(), primary, client_rt)?;
         client_rt.block_on(async {
             // Warmup doubles as the correctness run.
             let (data, _) = read(&client, &meta, true).await?;

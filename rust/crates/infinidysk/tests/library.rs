@@ -224,10 +224,6 @@ async fn boot_with(
         ("INFINIDYSK__MOUNT__FUSE".to_owned(), fuse.to_string()),
     ];
     let cancel = CancellationToken::new();
-    #[expect(
-        clippy::large_futures,
-        reason = "serve is one large wiring future; Box::pin would require a 'static boot"
-    )]
     let server_fut = {
         let cancel = cancel.clone();
         async move { serve(listener, &boot, vars, cancel).await }
