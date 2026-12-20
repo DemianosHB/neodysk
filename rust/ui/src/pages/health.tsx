@@ -9,6 +9,7 @@ import { api, body, HttpError, type Schemas } from "../api/client";
 import { ago, bytes, fixed, num, stamp } from "../format";
 import type { MessageKey } from "../i18n";
 import { actOn, type Action, type ActionResult, errorText } from "../lib/action-batch";
+import { useHashTarget } from "../lib/hash-target";
 import { useSettings } from "../settings";
 import { Par2Jobs } from "../par2";
 import { cn } from "@/lib/utils";
@@ -144,7 +145,9 @@ function DirectPlay() {
   return (
     <section className="mb-6">
       <h2 className="mb-1 font-medium">{t("health.adhoc.title")}</h2>
-      <p className="text-muted-foreground mb-3">{t("health.adhoc.description")}</p>
+      <p className="text-muted-foreground mb-3">
+        <Trans i18nKey="health.adhoc.scope" components={{ wd: <Link to="/watchdog" className="text-foreground underline underline-offset-4" />, ss: <Link to="/system#sessions" className="text-foreground underline underline-offset-4" /> }} />
+      </p>
       <div className="flex flex-wrap gap-x-6 gap-y-2">
         {adhoc.open > 0 && <Status tone="primary">{t("health.adhoc.open", { count: adhoc.open })}</Status>}
         {adhoc.recent > 0 && <Status tone="muted">{t("health.adhoc.recent", { count: adhoc.recent })}</Status>}
@@ -439,6 +442,7 @@ function Outcome({
 
 function Attention() {
   const { t } = useTranslation();
+  useHashTarget("health-attention");
   const client = useQueryClient();
   // Each is `undefined` until the settings load, and stays so if they fail: no action guesses the policy.
   const settings = useSettings().data?.settings;
@@ -536,8 +540,8 @@ function Attention() {
   const closeDialog = (open: boolean) => !open && setAsking(undefined);
   const confirmAsked = () => asking && act.mutate(asking);
   return (
-    <section className="mb-6">
-      <h2 className="mb-1 font-medium">
+    <section id="health-attention" tabIndex={-1} aria-labelledby="health-attention-title" className="mb-6 scroll-mt-16 outline-none">
+      <h2 id="health-attention-title" className="mb-1 font-medium">
         {t("health.attention.title")}{" "}
         {data && <span className="text-muted-foreground tabular-nums">{num(total)}</span>}
       </h2>
@@ -995,12 +999,17 @@ export function Health() {
 
   return (
     <>
-      <PageHeader title={t("health.title")} description={t("health.description")} />
+      <PageHeader
+        title={t("health.heading")}
+        description={
+          <Trans i18nKey="health.scope" components={{ wd: <Link to="/watchdog" className="text-foreground underline underline-offset-4" />, ss: <Link to="/system#sessions" className="text-foreground underline underline-offset-4" /> }} />
+        }
+      />
       <Disabled />
+      <Attention />
       <Summary />
       <DirectPlay />
       <Reconcile />
-      <Attention />
       <ScanLibrary />
       <Schedule />
       <Par2Jobs />

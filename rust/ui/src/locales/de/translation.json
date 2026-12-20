@@ -766,7 +766,6 @@
       "unchecked": "Info zu „Ungeprüft“"
     },
     "adhoc": {
-      "description": "Direkt aus Usenet gestreamt und nie importiert, deshalb zählt kein Integritätsstatus sie und keine Bibliotheksliste zeigt sie.",
       "open_one": "{{count, number}} läuft gerade",
       "open_other": "{{count, number}} laufen gerade",
       "recent_one": "{{count, number}} beendet",
@@ -774,7 +773,8 @@
       "served": "{{size}} ausgeliefert",
       "stalled_one": "{{count, number}} mit {{seconds}} s Wartezeit",
       "stalled_other": "{{count, number}} mit {{seconds}} s Wartezeit",
-      "title": "Direktwiedergabe"
+      "title": "Direktwiedergabe",
+      "scope": "Direkt aus Usenet gestreamt und nie importiert, daher zählt kein Integritätsstatus sie und keine Bibliotheksliste zeigt sie. Wiedergabefehler untersuchst du im <wd>Watchdog</wd> und unter <ss>Sitzungen</ss>."
     },
     "attention": {
       "count_one": "{{count, number}} Datei",
@@ -854,7 +854,6 @@
       "unowned_maybe_many": "Dateien, die kein Arr importiert hat, werden gelöscht, wenn die Integritätseinstellungen das vorsehen.",
       "unowned_maybe_single": "Hat kein Arr diese Datei importiert, wird sie gelöscht, wenn die Integritätseinstellungen das vorsehen."
     },
-    "description": "Artikelprüfungen bei deinen Anbietern aus den letzten 30 Tagen",
     "disabled": {
       "description": "Dateien werden nicht nach Zeitplan geprüft. Neue Dateien bleiben ungeprüft und werden nicht analysiert, es sei denn, die Stichprobe beim Import steht auf 100 %: Dann ist jeder Import die erste Prüfung einer Datei. Erneute Prüfungen, die du startest, und Probleme, die bei der Wiedergabe auffallen, werden weiterhin behandelt.",
       "locked": "Die Umgebungsvariable <code>{{variable}}</code> schaltet sie aus; entferne die Variable, um sie wieder einzuschalten.",
@@ -1000,7 +999,8 @@
       "suspect": "Verdächtig",
       "unchecked": "Ungeprüft"
     },
-    "title": "Integrität"
+    "heading": "Dateiprüfung",
+    "scope": "Prüfungen von Artikeln und Bibliotheksdateien bei deinen Anbietern aus den letzten 30 Tagen. Warum eine Wiedergabe fehlschlug, siehst du im <wd>Watchdog</wd> und unter <ss>Sitzungen</ss>."
   },
   "layout": {
     "account": {
@@ -1034,7 +1034,6 @@
     "nav": {
       "explorer": "Explorer",
       "feeds": "Feeds",
-      "health": "Integrität",
       "overview": "Übersicht",
       "queue": "Warteschlange",
       "recommendations": "Empfehlungen",
@@ -1044,7 +1043,8 @@
       "system": "System",
       "watchdog": "Watchdog",
       "watchtower": "Watchtower",
-      "watchlists": "Merklisten"
+      "watchlists": "Merklisten",
+      "library_health": "Dateiprüfung"
     },
     "new_build": {
       "pending": "In diesem Tab läuft noch die vorherige Version. Beim nächsten Seitenwechsel wird er neu geladen.",

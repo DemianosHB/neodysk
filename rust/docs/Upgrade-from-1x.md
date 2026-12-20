@@ -167,5 +167,5 @@ For exports with stable file IDs, keep the original `strm.secret`, `strm.path`, 
 - Images are different: 1.x used `ghcr.io/demianoshb/neodysk`, 2.x uses `ghcr.io/demianoshb/neodysk-rust`.
 - Back up `/config` before every upgrade (for PostgreSQL: `pg_dump` plus the config directory including `repairs/`).
 - 1.x itself is archived on the [`v1-archive`](https://github.com/DemianosHB/neodysk/tree/v1-archive) tag and no longer receives bug fixes.
-- After a 1.x import, run **Scan library** once on the Health page: it checks every imported file's articles against your providers (STAT plus a few body spot checks, no full download) and lists the results in the health history.
+- After a 1.x import, run **Scan library** once on the Library health page: it checks every imported file's articles against your providers (STAT plus a few body spot checks, no full download) and lists the results in the health history.
 - STRM files and symlinks carried over from 1.x are tied to their download history and removed with it, and the count of files still using the 1.x STRM link form survives restarts, so the old link form retires on schedule ([infinidysk#2004](https://github.com/infinidysk/infinidysk/issues/2004), [infinidysk#2006](https://github.com/infinidysk/infinidysk/issues/2006)).

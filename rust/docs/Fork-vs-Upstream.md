@@ -27,7 +27,7 @@ New feat/fix/perf commits, dependency bumps (chore(deps), build(deps)) and chore
 | Remove Arr queue entries that can never be imported | — | **New** — `arr.remove_unimportable` (default off), `crates/arr` |
 | Dead library links: resolved against the database, **Search again** instead of removal | — | **New** — the **Remove dead links** maintenance job, `crates/infinidysk` (`maintenance.rs`) |
 | Refused writes on the read-only mount/WebDAV are logged and notified | — | **New** — `write.rejected` notification, `crates/mount`, `crates/webdav` |
-| Manual library-wide availability scan from the Health page | Not planned | **Added** — `crates/health/src/scan.rs`, `GET/POST/DELETE /api/v1/health/scan`, UI `health.tsx` |
+| Manual library-wide availability scan from the Library health page | Not planned | **Added** — `crates/health/src/scan.rs`, `GET/POST/DELETE /api/v1/health/scan`, UI `health.tsx` |
 
 This is the one full comparison table; the repository README keeps a short summary of it. Every row in detail: [Features](Features).
 
