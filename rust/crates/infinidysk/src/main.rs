@@ -121,6 +121,12 @@ async fn run(
             .set_default();
         own_config_folder(&app::home(setting.as_deref())).await?
     };
+    // Declared after `_instance`. Locals drop in reverse order, so on every return and
+    // unwind the log queue is closed first, and only then may a waiting server take the
+    // config folder. A close that ran out of time on a stalled log folder leaves the writer
+    // thread running: it may write its queued lines after that, for as long as this process
+    // lives.
+    let _logs = logs::CloseOnDrop;
     let boot = Boot::from_env(setting.as_deref())?;
     let (capture, unkept) = match Capture::persisted(&boot.log_dir, (boot.uid, boot.gid)) {
         Ok(capture) => (capture, None),
@@ -188,6 +194,9 @@ async fn run(
             } else {
                 eprintln!("{message}: {reason}");
             }
+            // `exit` runs no destructors: the queued lines, the warning above among them, are
+            // written here, on a best effort.
+            logs::close();
             std::process::exit(1);
         }
         Err(error) => return Err(error),
@@ -196,6 +205,8 @@ async fn run(
     if exit == Exit::Restart && !signalled.load(Ordering::Relaxed) {
         let exe = std::env::current_exe().context("finding the binary to restart")?;
         tracing::info!("starting again");
+        // `exec` runs no destructors: the queued lines are written here, on a best effort.
+        logs::close();
         let error = Command::new(exe).args(std::env::args_os().skip(1)).exec();
         return Err(error).context("restarting");
     }

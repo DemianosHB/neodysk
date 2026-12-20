@@ -63,6 +63,10 @@ Check the Traces page for where the read stalled, the provider priority levels, 
 
 A very high bitrate file, such as a 4K remux, can outrun the read-ahead window. **Read-ahead** (**Settings → Platform → Performance**) accepts 1–16000 MB — enough for a 16 GB window — and defaults to the selected preset's value (60 MB on Balanced, 150 MB on Max playback). A wider window asks the providers for more of the file ahead of the player, and how much of it may be held decoded is capped separately by **Read-ahead memory, all files** (`performance.read_ahead_memory_mb`), so raising the window alone does not raise memory use.
 
+### The log warns "the log file is missing lines"
+
+A slow or stalled log folder (NFS, a full disk, a slow USB drive) no longer blocks playback. Log lines queue to a dedicated writer thread; when the queue is full, new lines are dropped from the file and counted. At most once per 10 seconds a warning appears with `dropped=<total>` and `reason=the log folder is too slow`. The console output has every line; the Logs page and the log file only the newest. Fix the log folder (free space, fix the mount) and the gaps stop.
+
 ### The log warns "no segment serves the read position"
 
 A read asked for a byte inside the file, but no segment serves that position, so the read answers end of data and a play click answers its retryable `503`. The known cause is the file's posted geometry moving while the reader holds bytes measured against the old one: NZB segment sizes are approximate, and once providers have measured where the file is actually posted, the reader works from those numbers (#916). The warning carries `segment`, `position`, `start`, `bytes` and `file_len`. Include them — and a support pack — when you report the line, because the state behind the numbers is what a fix needs.
