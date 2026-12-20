@@ -999,11 +999,11 @@
       "title": "Nettoyage de la bibliothèque en attente"
     },
     "rejected": {
-      "description": "L'intégrité a demandé à un Arr de les remplacer. Un NZB du même nom ou avec les mêmes articles échoue à l'import tant que le blocage expire, pour que l'Arr choisisse une autre release.",
       "expires": "Expire",
       "rejected": "Rejeté",
       "release": "Release",
       "shown": "{{shown, number}} sur {{total, number}}",
+      "summary": "L'intégrité a demandé à un Arr de remplacer ces releases. Tant que le blocage expire, la file rejette un NZB si l'identifiant du premier article d'un fichier correspond à un identifiant mémorisé. Si seul le nom correspond, la file vérifie la disponibilité de chaque article.",
       "title": "Releases rejetées"
     },
     "repair": {
