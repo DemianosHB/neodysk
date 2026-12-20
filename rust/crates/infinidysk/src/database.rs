@@ -2650,10 +2650,6 @@ mod tests {
             ),
         ];
         let cancel = CancellationToken::new();
-        #[expect(
-            clippy::large_futures,
-            reason = "app::serve is one large wiring future; Box::pin would need a 'static boot"
-        )]
         let server_fut = {
             let (boot, cancel) = (boot(&dir.0), cancel.clone());
             async move { crate::app::serve(listener, &boot, vars, cancel).await }

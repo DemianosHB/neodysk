@@ -16,13 +16,26 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 fn main() -> anyhow::Result<()> {
     // Tune glibc arenas and thresholds before Tokio spawns worker threads.
     let allocator = infinidysk_allocator::configure();
-    tokio::runtime::Builder::new_multi_thread()
+    // Run the primary Tokio runtime on one `current_thread` reactor wired as shard 0 of
+    // `IoRuntime` so NNTP I/O, streaming, cache, and WebDAV/FUSE stay cache-hot without
+    // cross-core work-stealing contention; overflow shards spill onto dedicated OS
+    // threads if shard 0 saturates, while blocking work still uses `spawn_blocking`.
+    let config = infinidysk_nntp::IoRuntimeConfig::default();
+    let hooks = infinidysk_nntp::PrimaryHooks::new(config);
+    let park = hooks.clone();
+    let unpark = hooks.clone();
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .on_thread_park(move || park.on_park())
+        .on_thread_unpark(move || unpark.on_unpark())
         .build()?
-        .block_on(run(allocator))
+        .block_on(run(allocator, hooks))
 }
 
-async fn run(allocator: infinidysk_allocator::Applied) -> anyhow::Result<()> {
+async fn run(
+    allocator: infinidysk_allocator::Applied,
+    primary: infinidysk_nntp::PrimaryHooks,
+) -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("openapi") {
         println!("{}", infinidysk::admin::openapi_json()?);
         return Ok(());
@@ -152,7 +165,8 @@ async fn run(allocator: infinidysk_allocator::Applied) -> anyhow::Result<()> {
         signal_seen.store(true, Ordering::Relaxed);
         stop.cancel();
     });
-    let serve_fut = app::serve(listener, &boot, std::env::vars(), cancel);
+    let serve_fut =
+        app::serve_with_primary(listener, &boot, std::env::vars(), cancel, Some(primary));
     #[expect(
         clippy::large_futures,
         reason = "serve is one large wiring future; Box::pin would require a 'static boot"
