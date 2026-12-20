@@ -1086,6 +1086,12 @@
       "watchlists": "Watchlists",
       "watchtower": "Watchtower"
     },
+    "nav_group": {
+      "automate": "Automate",
+      "diagnose": "Diagnose",
+      "more": "More",
+      "operate": "Operate"
+    },
     "new_build": {
       "pending": "This tab still runs the previous version. It reloads when you change pages.",
       "reload": "Reload now",
@@ -1097,7 +1103,8 @@
       "files_open_one": "{{count, number}} file open",
       "files_open_other": "{{count, number}} files open",
       "warm_one": "{{count, number}} warm",
-      "warm_other": "{{count, number}} warm"
+      "warm_other": "{{count, number}} warm",
+      "warm_label": "Warm connections"
     },
     "page_error": {
       "reload": "Reload page",
