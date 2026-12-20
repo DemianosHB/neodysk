@@ -32,6 +32,8 @@ To keep a whole category (music, audiobooks) on disk, use **Pin everything insid
 
 The menu groups the pages by task: **Operate** (Overview, Queue, Explorer), **Automate** (Watchtower, Feeds, Watchlists), **Diagnose** (Library health, Watchdog, Stats, System) and **More** (Search, Recommendations, Settings). Every page keeps its address. In the status block at the bottom, **warm** connections are open connections waiting for work; a play reuses them without a new handshake.
 
+**Settings** has a search box above its category list: type a word from a title, a description or a group name, in English or in the language you use, and the list narrows (Enter opens the first match, Escape clears). What happens while a stream plays or fails is together under **Playback & streaming**: Playback, Preflight, Stall failover and Repairs (the read-ahead repair of the file being read).
+
 ![The Overview page: what is being read right now and a day of activity](https://neodysk.stream/screenshots/overview.png)
 
 

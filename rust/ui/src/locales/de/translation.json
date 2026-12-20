@@ -3433,7 +3433,8 @@
       "automation": "Automatisierung",
       "extras": "Extras",
       "platform": "Plattform",
-      "system": "System"
+      "system": "System",
+      "streaming": "Wiedergabe & Streaming"
     },
     "health": {
       "auto_repair": "Defekte Dateien automatisch ersetzen",
@@ -3603,7 +3604,12 @@
       "status_unmounted": "Nicht eingehängt"
     },
     "nav": {
-      "category": "Einstellungsbereich"
+      "category": "Einstellungsbereich",
+      "search": "Einstellungen durchsuchen",
+      "search_clear": "Suche löschen",
+      "results_one": "{{count, number}} Kategorie gefunden",
+      "results_other": "{{count, number}} Kategorien gefunden",
+      "no_results": "Keine Einstellungen passen zu „{{query}}“."
     },
     "network": {
       "fetch_allow_hosts": "Erlaubte NZB-Hosts",

@@ -1,5 +1,5 @@
 import type { MessageKey } from "../../i18n";
-import { type PreviewKind } from "../../library";
+import type { PreviewKind } from "../../library";
 
 export const inlineLink = "hover:text-foreground relative underline underline-offset-4 after:absolute after:-inset-y-1 after:inset-x-0";
 
@@ -15,12 +15,13 @@ export function rebase(draft: unknown, base: unknown, next: unknown): unknown {
   return Object.fromEntries(Object.keys(next).map((k) => [k, rebase(draft[k], base[k], next[k])]));
 }
 
-export type Group = "platform" | "automation" | "extras" | "system";
+export type Group = "platform" | "automation" | "streaming" | "extras" | "system";
 
 /** The shown name of each group. The group ID, not its name, keys and filters the lists. */
 export const groupLabels: Record<Group, MessageKey> = {
   platform: "settings.group.platform",
   automation: "settings.group.automation",
+  streaming: "settings.group.streaming",
   extras: "settings.group.extras",
   system: "settings.group.system",
 };
@@ -35,6 +36,13 @@ export const categories = [
   { group: "automation", slug: "imports" },
   { group: "automation", slug: "health" },
   { group: "automation", slug: "download-client" },
+  // What happens while a stream plays or fails: the pre-checks, the playback rules, the failover and the read-ahead
+  // repair of a file that is being read. Repairs sit here, not with Health monitoring, because its window repairs the
+  // stream in front of the player; the scheduled checks and PAR2 jobs it also touches are on Health and Experiments.
+  { group: "streaming", slug: "play" },
+  { group: "streaming", slug: "preflight" },
+  { group: "streaming", slug: "grab" },
+  { group: "streaming", slug: "repair" },
   { group: "extras", slug: "watchtower" },
   { group: "extras", slug: "indexers" },
   { group: "extras", slug: "profiles" },
@@ -42,11 +50,7 @@ export const categories = [
   { group: "extras", slug: "warden" },
   { group: "extras", slug: "nntp" },
   { group: "extras", slug: "notifications" },
-  { group: "extras", slug: "repair" },
   { group: "extras", slug: "search" },
-  { group: "extras", slug: "preflight" },
-  { group: "extras", slug: "play" },
-  { group: "extras", slug: "grab" },
   { group: "system", slug: "access" },
   { group: "system", slug: "network" },
   { group: "system", slug: "tls" },
