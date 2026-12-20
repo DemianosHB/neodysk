@@ -43,8 +43,8 @@ pub use connections::Connections;
 pub use downloads::{Demand, Downloads, Lane};
 pub use io_runtime::{IoRuntime, IoRuntimeConfig, IoRuntimeStats, PrimaryHooks};
 pub use pool::{
-    DiagnosticReply, Pool, PoolConfig, PoolConnectError, PoolConnectErrorKind, PrewarmReport,
-    QuitReport, ReplyMeter, ShutdownReport, TrackedRequest,
+    DiagnosticReply, HANDOVER_DRAIN, Pool, PoolConfig, PoolConnectError, PoolConnectErrorKind,
+    PrewarmReport, QuitReport, ReplyMeter, ShutdownReport, TrackedRequest,
 };
 pub use stats::{
     LATENCY_BUCKETS, PauseKind, Paused, ProviderStats, Rescue, Workload, WorkloadStats,

@@ -1944,7 +1944,11 @@ mod tests {
         let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
         // The lent pool is the production pool: a diagnostic request runs on it.
         let id = corpus.articles[0].message_id.clone();
-        let reply = diagnostic.pool().body_diagnostic(&id).unwrap().await;
+        let reply = diagnostic
+            .pool()
+            .body_diagnostic(&id, diagnostic.token().clone())
+            .unwrap()
+            .await;
         assert!(reply.result.unwrap().is_some());
         assert!(reply.wire_bytes > 0);
         assert!(!diagnostic.token().is_cancelled());

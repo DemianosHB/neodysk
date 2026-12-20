@@ -348,6 +348,62 @@ async fn budget_exhaustion_before_measurement_never_starts_a_zero_length_window(
     pool.abort();
 }
 
+#[tokio::test]
+async fn playback_preempts_the_window_and_the_cut_reconciles_every_ticket() {
+    let articles = posted(8);
+    let server = LoopbackServer::start(articles.clone())
+        .await
+        .expect("the loopback server starts");
+    let corpus = corpus(&articles);
+    let probe = cursor(Arc::clone(&corpus));
+    let first = probe.next_body();
+    let first_id = first.article.id.clone();
+    let setup = setup_bytes(&server).await;
+    let budget = setup + 4 * Command::Body(first.article).reservation();
+    let ledger = ledger(budget);
+    let pool = pool(&server, &ledger, 1);
+    open(&pool, &ledger, setup).await;
+    let cursor = cursor(corpus);
+    // The body is held mid-reply and never released: only the preempt cut ends it.
+    let (arrived, _release) = server.hold_trailer(&first_id);
+    let shutdown = CancellationToken::new();
+    let cancel = CancellationToken::new();
+    let playback = CancellationToken::new();
+    let preempt = playback.clone();
+    tokio::spawn(async move {
+        let _ = arrived.await;
+        preempt.cancel();
+    });
+    let started = Instant::now();
+    let measurement = measure_window(
+        &pool,
+        1,
+        1,
+        &ledger,
+        &cursor,
+        &shutdown,
+        &cancel,
+        &playback,
+        Duration::from_millis(50),
+        Duration::from_millis(250),
+        tokio::time::Instant::now() + Duration::from_secs(30),
+        &mut |_, _| {},
+    )
+    .await
+    .expect("the measurement runner itself does not fail");
+    let elapsed = started.elapsed();
+    let problem = measurement.halt.expect("playback stops the window");
+    assert_eq!(problem.reason, Reason::Playback, "{problem:?}");
+    assert!(
+        elapsed < infinidysk_nntp::HANDOVER_DRAIN + Duration::from_secs(2),
+        "the preempted drain took {elapsed:?}"
+    );
+    let spend = ledger.spend();
+    assert_eq!(spend.open, 0);
+    assert_eq!(spend.reconciled.abandoned, 0);
+    pool.abort();
+}
+
 #[test]
 fn empty_window_silence_is_omitted_but_a_real_stall_is_reported() {
     let start = Instant::now();
@@ -505,12 +561,13 @@ fn completion_time_keeps_a_late_reply_out_of_the_measured_window() {
     .expect("a dedicated test pool");
     let corpus = corpus(&articles);
     let cursor = cursor(corpus);
+    let preempt = CancellationToken::new();
     let mut flight = Flight::new(
         &pool,
         1,
-        1,
         &ledger,
         &cursor,
+        &preempt,
         Duration::ZERO,
         Duration::ZERO,
     );

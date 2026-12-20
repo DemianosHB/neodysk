@@ -45,6 +45,9 @@ const LIMIT_PAUSE: Duration = Duration::from_secs(5);
 const MAX_LIMIT_PAUSE: Duration = Duration::from_secs(60);
 /// Playback gives up waiting for a download slot and connection after this long.
 const STREAM_WAIT: Duration = Duration::from_secs(30);
+/// A preempted diagnostic reply drains at most this long before its socket is cut, so
+/// playback gets the connection back. One deadline per worker, shared by its replies.
+pub const HANDOVER_DRAIN: Duration = Duration::from_secs(5);
 /// Playback waits at most this long (or half the endpoint timeout) for a new connection
 /// while another is live, then pipelines on that one.
 const STREAM_CONNECT_WAIT: Duration = Duration::from_secs(3);
@@ -599,6 +602,9 @@ pub(crate) struct Tag {
     pub(crate) run: Option<Arc<RunBudget>>,
     /// Wire progress for one dedicated diagnostic request; disables internal retries.
     pub(crate) diagnostic: Option<Arc<ReplyMeter>>,
+    /// Preempts this diagnostic request: playback cancelled it, so no new command may
+    /// go out and an in-flight reply drains only within the handover bound.
+    pub(crate) preempt: Option<CancellationToken>,
 }
 
 impl Tag {
@@ -618,6 +624,7 @@ impl Tag {
         avoid: None,
         run: None,
         diagnostic: None,
+        preempt: None,
     };
 
     fn step(&self, step: Step) {
@@ -961,25 +968,37 @@ impl Pool {
     }
 
     /// A BODY whose exact wire progress can be reconciled while it is in flight.
-    pub fn body_diagnostic<'a>(&'a self, message_id: &'a str) -> Result<TrackedRequest<'a>, Error> {
-        self.tracked(Command::Body, message_id)
+    /// `preempt` is cancelled when playback takes the pool back: no new command goes
+    /// out then, and an in-flight reply drains only within the handover bound.
+    pub fn body_diagnostic<'a>(
+        &'a self,
+        message_id: &'a str,
+        preempt: CancellationToken,
+    ) -> Result<TrackedRequest<'a>, Error> {
+        self.tracked(Command::Body, message_id, preempt)
     }
 
     /// A STAT whose exact wire progress can be reconciled while it is in flight.
-    pub fn stat_diagnostic<'a>(&'a self, message_id: &'a str) -> Result<TrackedRequest<'a>, Error> {
-        self.tracked(Command::Stat, message_id)
+    pub fn stat_diagnostic<'a>(
+        &'a self,
+        message_id: &'a str,
+        preempt: CancellationToken,
+    ) -> Result<TrackedRequest<'a>, Error> {
+        self.tracked(Command::Stat, message_id, preempt)
     }
 
     fn tracked<'a>(
         &'a self,
         command: Command,
         message_id: &'a str,
+        preempt: CancellationToken,
     ) -> Result<TrackedRequest<'a>, Error> {
         validate_message_id(message_id)?;
         let meter = Arc::new(ReplyMeter::default());
         let tag = Tag {
             workload: Workload::Health,
             diagnostic: Some(Arc::clone(&meter)),
+            preempt: Some(preempt),
             ..Tag::UNTRACKED
         };
         let message_id = Arc::<str>::from(message_id);
@@ -2249,6 +2268,8 @@ struct WorkerRun {
     in_flight: VecDeque<Request>,
     shard: Option<ShardContext>,
     slot: Slot,
+    /// Shared handover deadline once playback preempted a diagnostic on this worker.
+    handover: Option<tokio::time::Instant>,
 }
 
 /// Owns one connection: keeps up to `pipeline_depth` requests in flight and answers
@@ -2279,6 +2300,7 @@ async fn run(
         in_flight,
         shard,
         slot,
+        handover: None,
     })
     .await;
 }
@@ -2441,6 +2463,7 @@ async fn run_loop(mut state: WorkerRun) {
         // The reply arrived here: how long the body then takes is its own throughput.
         let mut replied_at = None;
         let mut reply_wait = None;
+        let mut cut = false;
         let result = {
             let (command, tag) = (&request.command, &request.tag);
             let read = async {
@@ -2468,18 +2491,71 @@ async fn run_loop(mut state: WorkerRun) {
             };
             let mut read = pin!(read);
             // A caller that leaves mid-read shortens the wait for a silent provider.
-            match request.reply.as_mut().filter(|_| !abandoned) {
-                Some(reply) => tokio::select! {
+            let wait = async {
+                match request.reply.as_mut().filter(|_| !abandoned) {
+                    Some(reply) => tokio::select! {
+                        biased;
+                        result = &mut read => result,
+                        () = reply.closed() => {
+                            link.leave();
+                            read.await
+                        }
+                    },
+                    None => read.await,
+                }
+            };
+            let mut wait = pin!(wait);
+            // Playback preempting a diagnostic bounds the wait: the reply drains within
+            // the worker's shared handover deadline, then the socket is cut so playback
+            // gets the connection back.
+            match &tag.preempt {
+                Some(token) => tokio::select! {
                     biased;
-                    result = &mut read => result,
-                    () = reply.closed() => {
-                        link.leave();
-                        read.await
+                    result = &mut wait => result,
+                    () = token.cancelled() => {
+                        let deadline = *state.handover.get_or_insert_with(|| {
+                            tokio::time::Instant::now() + HANDOVER_DRAIN
+                        });
+                        if let Ok(result) = tokio::time::timeout_at(deadline, wait).await {
+                            result
+                        } else {
+                            cut = true;
+                            Err(Error::Closed)
+                        }
                     }
                 },
-                None => read.await,
+                None => wait.await,
             }
         };
+        if cut {
+            // The handover bound elapsed: cut the socket. Every request still owed a
+            // reply is answered exactly once; requests still queued in the pool are
+            // dropped, which their callers see as unanswered and retry.
+            if let Some(meter) = &diagnostic {
+                meter.mark_complete();
+            }
+            request.answer(
+                Err(Error::Closed),
+                Duration::ZERO,
+                Duration::ZERO,
+                None,
+                false,
+            );
+            while let Some(queued) = state.in_flight.pop_front() {
+                if let Some(meter) = &queued.tag.diagnostic {
+                    meter.mark_complete();
+                }
+                queued.answer(
+                    Err(Error::Closed),
+                    Duration::ZERO,
+                    Duration::ZERO,
+                    None,
+                    false,
+                );
+            }
+            dropped(&state.host, &Error::Closed, state.rx.len());
+            return;
+        }
         let drain_cut = state.conn.served();
         state.conn.arm_watchdog(None);
         let timing = match request.command {
@@ -2539,6 +2615,24 @@ fn enqueue(conn: &mut Connection, in_flight: &mut VecDeque<Request>, request: Re
         .as_ref()
         .is_none_or(oneshot::Sender::is_closed)
     {
+        return;
+    }
+    // Playback preempted this diagnostic while it was queued: the command must not go
+    // out. Answering unsent keeps the exactly-once completion; the meter never saw a
+    // send, so the reply reads sent = false.
+    if request
+        .tag
+        .preempt
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        request.answer(
+            Err(Error::Closed),
+            Duration::ZERO,
+            Duration::ZERO,
+            None,
+            false,
+        );
         return;
     }
     let sent = match request.command {
@@ -3410,7 +3504,9 @@ mod tests {
         .unwrap();
         pool.prewarm(1).await;
         let (arrived, release) = server.hold_trailer(&article.message_id);
-        let request = pool.body_diagnostic(&article.message_id).unwrap();
+        let request = pool
+            .body_diagnostic(&article.message_id, CancellationToken::new())
+            .unwrap();
         let meter = request.meter();
         let mut task = Box::pin(request);
         tokio::select! {
@@ -3466,10 +3562,287 @@ mod tests {
         )
         .unwrap();
         pool.prewarm(1).await;
-        let first = pool.body_diagnostic(&article.message_id).unwrap().await;
+        let first = pool
+            .body_diagnostic(&article.message_id, CancellationToken::new())
+            .unwrap()
+            .await;
         assert!(first.result.is_ok());
-        let second = pool.body_diagnostic(&article.message_id).unwrap().await;
+        let second = pool
+            .body_diagnostic(&article.message_id, CancellationToken::new())
+            .unwrap()
+            .await;
         assert!(second.result.is_err(), "{second:?}");
+        assert_eq!(server.body_commands(), 1);
+        pool.abort();
+    }
+
+    #[tokio::test]
+    async fn preempted_diagnostic_never_sends_a_queued_command() {
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 1, 100_000);
+        let article = &corpus.articles[0];
+        let server = infinidysk_testkit::LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 1,
+                pipeline_depth: 1,
+                idle_timeout: Duration::from_secs(60),
+                min_connections: 0,
+            },
+            Downloads::new(1),
+        )
+        .unwrap();
+        pool.prewarm(1).await;
+        let preempt = CancellationToken::new();
+        preempt.cancel();
+        let reply = pool
+            .body_diagnostic(&article.message_id, preempt)
+            .unwrap()
+            .await;
+        assert!(!reply.sent, "a preempted command never goes out: {reply:?}");
+        assert!(reply.result.is_err(), "{reply:?}");
+        assert_eq!(server.body_commands(), 0);
+        pool.abort();
+    }
+
+    #[tokio::test]
+    async fn preempted_diagnostic_drains_within_the_handover_bound() {
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 1, 100_000);
+        let article = &corpus.articles[0];
+        let server = infinidysk_testkit::LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 1,
+                pipeline_depth: 1,
+                idle_timeout: Duration::from_secs(60),
+                min_connections: 0,
+            },
+            Downloads::new(1),
+        )
+        .unwrap();
+        pool.prewarm(1).await;
+        let (arrived, release) = server.hold_trailer(&article.message_id);
+        let preempt = CancellationToken::new();
+        let request = pool
+            .body_diagnostic(&article.message_id, preempt.clone())
+            .unwrap();
+        let mut task = Box::pin(request);
+        tokio::select! {
+            _ = arrived => {}
+            reply = &mut task => panic!("the held reply finished early: {reply:?}"),
+        }
+        preempt.cancel();
+        release.send(()).unwrap();
+        let reply = task.await;
+        assert!(reply.result.is_ok(), "{reply:?}");
+        assert!(reply.sent);
+        assert_eq!(
+            server.open_connections(),
+            1,
+            "the drained connection stays open"
+        );
+        pool.abort();
+    }
+
+    #[tokio::test]
+    async fn preempted_diagnostic_is_cut_after_the_handover_bound() {
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 1, 100_000);
+        let article = &corpus.articles[0];
+        let server = infinidysk_testkit::LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 1,
+                pipeline_depth: 1,
+                idle_timeout: Duration::from_secs(60),
+                min_connections: 0,
+            },
+            Downloads::new(1),
+        )
+        .unwrap();
+        pool.prewarm(1).await;
+        let (arrived, release) = server.hold_trailer(&article.message_id);
+        let preempt = CancellationToken::new();
+        let request = pool
+            .body_diagnostic(&article.message_id, preempt.clone())
+            .unwrap();
+        let mut task = Box::pin(request);
+        tokio::select! {
+            _ = arrived => {}
+            reply = &mut task => panic!("the held reply finished early: {reply:?}"),
+        }
+        let start = Instant::now();
+        preempt.cancel();
+        let reply = task.await;
+        let elapsed = start.elapsed();
+        assert!(reply.result.is_err(), "{reply:?}");
+        assert!(reply.sent, "the command was on the wire before the preempt");
+        assert!(
+            reply.wire_bytes > 0,
+            "partial wire evidence survives the cut"
+        );
+        assert!(
+            elapsed < HANDOVER_DRAIN + Duration::from_secs(2),
+            "the cut came after {elapsed:?}"
+        );
+        // Let the server's held write hit the cut socket so its task ends.
+        drop(release);
+        for _ in 0..100 {
+            if server.open_connections() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(server.open_connections(), 0, "the cut closes the socket");
+        // The pool recovers: a fresh connection serves the next request.
+        pool.stat(&article.message_id).await.unwrap();
+        pool.abort();
+    }
+
+    #[tokio::test]
+    async fn preempt_cut_answers_every_owed_reply_within_one_bound() {
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 2, 100_000);
+        let server = infinidysk_testkit::LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 1,
+                pipeline_depth: 2,
+                idle_timeout: Duration::from_secs(60),
+                min_connections: 0,
+            },
+            Downloads::new(2),
+        )
+        .unwrap();
+        pool.prewarm(1).await;
+        // Both articles are held, so whichever command the worker reads first stays
+        // in flight until the cut; the other waits queued behind it. Every order ends
+        // the same way: both replies terminal within one handover bound.
+        let (arrived_first, _release_first) = server.hold_trailer(&corpus.articles[0].message_id);
+        let (arrived_second, _release_second) = server.hold_trailer(&corpus.articles[1].message_id);
+        let preempt = CancellationToken::new();
+        let first = pool
+            .body_diagnostic(&corpus.articles[0].message_id, preempt.clone())
+            .unwrap();
+        let second = pool
+            .body_diagnostic(&corpus.articles[1].message_id, preempt.clone())
+            .unwrap();
+        let mut first = Box::pin(first);
+        let mut second = Box::pin(second);
+        tokio::select! {
+            _ = arrived_first => {}
+            _ = arrived_second => {}
+            reply = &mut first => panic!("a held reply finished early: {reply:?}"),
+            reply = &mut second => panic!("a held reply finished early: {reply:?}"),
+        }
+        let start = Instant::now();
+        preempt.cancel();
+        let (first, second) = tokio::join!(first, second);
+        let elapsed = start.elapsed();
+        assert!(first.result.is_err(), "{first:?}");
+        assert!(second.result.is_err(), "{second:?}");
+        assert!(
+            elapsed < HANDOVER_DRAIN + Duration::from_secs(2),
+            "both replies took {elapsed:?}"
+        );
+        pool.abort();
+    }
+
+    #[tokio::test]
+    async fn preempt_fences_a_command_queued_behind_a_draining_reply() {
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 2, 100_000);
+        let server = infinidysk_testkit::LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 1,
+                pipeline_depth: 2,
+                idle_timeout: Duration::from_secs(60),
+                min_connections: 0,
+            },
+            Downloads::new(2),
+        )
+        .unwrap();
+        pool.prewarm(1).await;
+        let (arrived, release) = server.hold_trailer(&corpus.articles[0].message_id);
+        let preempt = CancellationToken::new();
+        let first = pool
+            .body_diagnostic(&corpus.articles[0].message_id, preempt.clone())
+            .unwrap();
+        let mut first = Box::pin(first);
+        tokio::select! {
+            _ = arrived => {}
+            reply = &mut first => panic!("the held reply finished early: {reply:?}"),
+        }
+        preempt.cancel();
+        // Queued while the worker is busy reading: it must never reach the wire.
+        let second = pool
+            .body_diagnostic(&corpus.articles[1].message_id, preempt.clone())
+            .unwrap();
+        let second = Box::pin(second);
+        release.send(()).unwrap();
+        let first = first.await;
+        assert!(
+            first.result.is_ok(),
+            "the drained reply completes: {first:?}"
+        );
+        let second = second.await;
+        assert!(second.result.is_err(), "{second:?}");
+        assert!(
+            !second.sent,
+            "the fenced command never goes out: {second:?}"
+        );
         assert_eq!(server.body_commands(), 1);
         pool.abort();
     }

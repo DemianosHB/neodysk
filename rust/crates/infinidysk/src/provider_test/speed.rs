@@ -27,6 +27,8 @@ use crate::metrics::unix_ms;
 
 const SECOND: Duration = Duration::from_secs(1);
 const HARD_LIMIT: Duration = Duration::from_secs(90);
+/// Backstop margin around the pool's handover bound for the cleanup drains.
+const DRAIN_MARGIN: Duration = Duration::from_secs(1);
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const MB: f64 = 1_000_000.0;
 
@@ -393,8 +395,14 @@ async fn measure(
     .await;
     // The lent pool stays open: cleanup means every diagnostic reply reconciled, bounded
     // by the hard deadline. Playback may keep the shared pool busy, so the ledger, not
-    // the pool, is the cleanup signal.
-    let drained = tokio::time::timeout_at(hard, async {
+    // the pool, is the cleanup signal. Once playback cancelled, the pool cuts preempted
+    // replies within its handover bound, and this drain tightens to that bound.
+    let drain_hard = if playback.is_cancelled() {
+        hard.min(tokio::time::Instant::now() + infinidysk_nntp::HANDOVER_DRAIN + DRAIN_MARGIN)
+    } else {
+        hard
+    };
+    let drained = tokio::time::timeout_at(drain_hard, async {
         while ledger.spend().open != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -620,7 +628,7 @@ async fn preflight(
             .admit_now(Command::Stat(article))
             .map_err(|reason| budget_problem(reason, ledger))?;
         let request = pool
-            .stat_diagnostic(&article.id)
+            .stat_diagnostic(&article.id, playback.clone())
             .map_err(|error| Problem::new(Reason::Internal, error.to_string()))?;
         let reply = tokio::select! {
             biased;
@@ -684,6 +692,7 @@ struct Flight<'a> {
     pool: &'a Pool,
     ledger: &'a Arc<Ledger>,
     cursor: &'a Cursor,
+    preempt: &'a CancellationToken,
     pending: FuturesUnordered<Pending<'a>>,
     active: HashMap<u64, Active>,
     workers: HashMap<u32, usize>,
@@ -700,10 +709,10 @@ struct Flight<'a> {
 impl<'a> Flight<'a> {
     fn new(
         pool: &'a Pool,
-        opened: usize,
-        depth: usize,
+        limit: usize,
         ledger: &'a Arc<Ledger>,
         cursor: &'a Cursor,
+        preempt: &'a CancellationToken,
         warmup: Duration,
         measured: Duration,
     ) -> Self {
@@ -717,12 +726,13 @@ impl<'a> Flight<'a> {
             pool,
             ledger,
             cursor,
+            preempt,
             pending: FuturesUnordered::new(),
             active: HashMap::new(),
             workers,
             order,
             next: 1,
-            limit: opened.saturating_mul(depth),
+            limit,
             warmup,
             measured,
             measuring: false,
@@ -775,7 +785,10 @@ impl<'a> Flight<'a> {
                     return Err(budget_problem(reason, self.ledger));
                 }
             };
-            let request = match self.pool.body_diagnostic(&draw.article.id) {
+            let request = match self
+                .pool
+                .body_diagnostic(&draw.article.id, self.preempt.clone())
+            {
                 Ok(request) => request,
                 Err(error) => {
                     let _ = ticket.finish(Outcome::Unsent);
@@ -896,7 +909,15 @@ async fn measure_window(
     hard: tokio::time::Instant,
     progress: &mut (dyn FnMut(Phase, Sample) + Send),
 ) -> Result<Measurement, Problem> {
-    let mut flight = Flight::new(pool, opened, depth, ledger, cursor, warmup, measured);
+    let mut flight = Flight::new(
+        pool,
+        opened.saturating_mul(depth),
+        ledger,
+        cursor,
+        playback,
+        warmup,
+        measured,
+    );
     let first = Instant::now();
     let base = ledger.spend().received;
     let warm = tokio::time::Instant::from_std(first + warmup);
@@ -1020,10 +1041,17 @@ async fn measure_window(
         }
     }
     progress(Phase::CleaningUp, frozen);
+    // Preempted diagnostics are cut by the pool within its handover bound; this drain
+    // is the backstop, so it tightens to that bound once playback cancelled.
+    let drain_hard = if playback.is_cancelled() {
+        hard.min(tokio::time::Instant::now() + infinidysk_nntp::HANDOVER_DRAIN + DRAIN_MARGIN)
+    } else {
+        hard
+    };
     while !flight.active.is_empty() {
         tokio::select! {
             biased;
-            () = tokio::time::sleep_until(hard) => {
+            () = tokio::time::sleep_until(drain_hard) => {
                 halt.get_or_insert_with(|| stop_reason(shutdown, cancel, Some(playback)));
                 break;
             }
