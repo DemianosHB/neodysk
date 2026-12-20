@@ -3,8 +3,11 @@
 //! quota even when every reply in flight arrives in full.
 //!
 //! Received bytes come from the job's meter, a [`Usage`] within the target entry's
-//! quota, so setup and other unreserved traffic count too. Bytes owed are the reserved
-//! bytes that have not arrived yet. A byte that arrives moves from owed to received, so
+//! quota, so setup and other unreserved traffic count too. On a pool lent from
+//! production the job's meter stays dark — the pool's own endpoints already feed the
+//! target's quota — so the bytes the tickets report count as received instead; a
+//! dedicated pool's meter always counts at least what its tickets report. Bytes owed
+//! are the reserved bytes that have not arrived yet. A byte that arrives moves from owed to received, so
 //! it is never charged twice. A new command needs both:
 //!
 //! - received + owed + reservation ≤ budget
@@ -19,7 +22,7 @@
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use infinidysk_nntp::{QUIT_MAX_BYTES, SETUP_ATTEMPT_MAX_BYTES, Usage};
+use infinidysk_nntp::{SETUP_ATTEMPT_MAX_BYTES, Usage};
 
 use super::policy::Account;
 use super::workload::Article;
@@ -52,8 +55,6 @@ pub enum Command<'a> {
     Setup(usize),
     Stat(&'a Article),
     Body(&'a Article),
-    /// The most sockets cleanup can close. Reserve before opening.
-    Quit(usize),
 }
 
 impl Command<'_> {
@@ -65,7 +66,6 @@ impl Command<'_> {
         let status = |article: &Article| STATUS_LINE_BYTES + article.id.len() as u64;
         match self {
             Self::Setup(attempts) => SETUP_ATTEMPT_MAX_BYTES.saturating_mul(attempts as u64),
-            Self::Quit(sockets) => QUIT_MAX_BYTES.saturating_mul(sockets as u64),
             Self::Stat(article) => status(article),
             Self::Body(article) => {
                 let declared = u64::from(article.bytes);
@@ -94,7 +94,8 @@ pub enum Outcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spend {
     pub budget: u64,
-    /// Bytes the job's connections read, setup included.
+    /// Bytes the job's connections read, setup included: the meter's count on a
+    /// dedicated pool, the tickets' reports on a lent one.
     pub received: u64,
     /// Reserved bytes not yet arrived.
     pub owed: u64,
@@ -131,7 +132,8 @@ pub struct Ledger {
 #[derive(Debug, Default)]
 struct State {
     owed: u64,
-    /// Metered bytes already reported by tickets.
+    /// Metered bytes already reported by tickets; on a lent pool they are the received
+    /// count, since the job's meter stays dark there.
     reported: u64,
     open: u64,
     refused: Option<Refused>,
@@ -157,6 +159,8 @@ impl Ledger {
     }
 
     /// The meter for the test's connections; see [`Endpoint::with_usage`](infinidysk_nntp::Endpoint::with_usage).
+    /// Only dedicated pools attach it; a lent production pool leaves it dark.
+    #[cfg(test)]
     #[must_use]
     pub const fn meter(&self) -> &Arc<Usage> {
         &self.meter
@@ -187,7 +191,8 @@ impl Ledger {
         if let Some(reason) = state.refused {
             return Err(reason);
         }
-        self.reserve(&mut state, reserved, self.meter.used(), wait)?;
+        let received = self.received(&state);
+        self.reserve(&mut state, reserved, received, wait)?;
         drop(state);
         Ok(Ticket {
             ledger: Arc::clone(self),
@@ -238,12 +243,20 @@ impl Ledger {
         }
     }
 
+    /// Bytes the job has read: the meter on a dedicated pool, whose endpoints carry it,
+    /// or the tickets' reports on a lent production pool, whose endpoints feed the
+    /// target's quota directly and leave the job's meter dark. The meter always counts
+    /// at least what the tickets report there, so the larger of the two is the count.
+    fn received(&self, state: &State) -> u64 {
+        self.meter.used().max(state.reported)
+    }
+
     #[must_use]
     pub fn spend(&self) -> Spend {
         let state = self.lock();
         Spend {
             budget: self.budget,
-            received: self.meter.used(),
+            received: self.received(&state),
             owed: state.owed,
             open: state.open,
             refused: state.refused,
@@ -257,7 +270,7 @@ impl Ledger {
     pub fn room(&self) -> (u64, Refused) {
         let state = self.lock();
         let owed = state.owed;
-        let received = self.meter.used();
+        let received = self.received(&state);
         let quota = self.account.remaining_quota_bytes(received);
         drop(state);
         let budget = self.budget.saturating_sub(received).saturating_sub(owed);
@@ -309,10 +322,11 @@ impl Ticket {
         self.reserved = reserved;
     }
 
-    /// `total` bytes of the reply have arrived so far. Call it only after the meter
-    /// counted them, so a byte is briefly counted twice, never zero times. A smaller
-    /// total than before changes nothing. Refused when the reply outgrows its
-    /// reservation; stop sending then.
+    /// `total` bytes of the reply have arrived so far. On a dedicated pool call it only
+    /// after the meter counted them, so a byte is briefly counted twice, never zero
+    /// times; on a lent pool the meter stays dark and this report is the received
+    /// count. A smaller total than before changes nothing. Refused when the reply
+    /// outgrows its reservation; stop sending then.
     pub fn arrived(&mut self, total: u64) -> Result<(), Refused> {
         let mut state = self.ledger.lock();
         arrive(self.reserved, &mut self.arrived, &mut state, total)
@@ -532,17 +546,22 @@ mod tests {
     #[test]
     fn a_shrunk_reservation_frees_only_what_cannot_arrive() {
         let ledger = Ledger::new(solo(), budget(100 * MB)).expect("no quota");
-        let mut quit = ledger.admit(Command::Quit(16)).expect("fits");
-        assert_eq!(ledger.spend().owed, 16 * QUIT_MAX_BYTES);
-        quit.shrink(Command::Quit(4));
-        assert_eq!(ledger.spend().owed, 4 * QUIT_MAX_BYTES);
-        quit.shrink(Command::Quit(8));
-        assert_eq!(ledger.spend().owed, 4 * QUIT_MAX_BYTES, "it never grows");
+        let mut setup = ledger.admit(Command::Setup(16)).expect("fits");
+        assert_eq!(ledger.spend().owed, 16 * SETUP_ATTEMPT_MAX_BYTES);
+        setup.shrink(Command::Setup(4));
+        assert_eq!(ledger.spend().owed, 4 * SETUP_ATTEMPT_MAX_BYTES);
+        setup.shrink(Command::Setup(8));
+        assert_eq!(
+            ledger.spend().owed,
+            4 * SETUP_ATTEMPT_MAX_BYTES,
+            "it never grows"
+        );
         receive(&ledger, 30);
-        quit.arrived(30).expect("within the reservation");
-        quit.shrink(Command::Quit(0));
+        setup.arrived(30).expect("within the reservation");
+        setup.shrink(Command::Setup(0));
         assert_eq!(ledger.spend().owed, 0, "never below what arrived");
-        quit.finish(Outcome::Complete { bytes: 30 })
+        setup
+            .finish(Outcome::Complete { bytes: 30 })
             .expect("within the reservation");
         let spend = ledger.spend();
         assert_eq!((spend.received, spend.owed, spend.open), (30, 0, 0));
@@ -616,7 +635,7 @@ mod tests {
             "capped at the sibling's quota left"
         );
         let body = Command::Body(&article(640_000));
-        let quit = ledger.admit(Command::Quit(1)).expect("room to close");
+        let setup = ledger.admit(Command::Setup(1)).expect("room to open");
         let first = ledger.admit(body).expect("fits");
         receive(&ledger, 640_000);
         first
@@ -629,7 +648,7 @@ mod tests {
         );
 
         // After another client spends 1.2 MB, 1,160,000 bytes remain for the
-        // next body and the already reserved QUIT.
+        // next body and the already reserved setup.
         sibling.set_used(1_200_000);
         let second = ledger.admit(body).expect("660,077 fit");
         // The budget alone would admit this body, but the sibling quota cannot.
@@ -639,11 +658,12 @@ mod tests {
             Some(Refused::Quota),
             "stays refused"
         );
-        // Cleanup still has its allowance after the refusal.
+        // The standing reservation keeps its allowance after the refusal.
         second.finish(Outcome::Closed).expect("ended");
-        assert_eq!(ledger.spend().owed, QUIT_MAX_BYTES);
+        assert_eq!(ledger.spend().owed, SETUP_ATTEMPT_MAX_BYTES);
         receive(&ledger, 30);
-        quit.finish(Outcome::Complete { bytes: 30 })
+        setup
+            .finish(Outcome::Complete { bytes: 30 })
             .expect("within the reservation");
         assert_eq!(sibling.used(), 1_200_000);
     }

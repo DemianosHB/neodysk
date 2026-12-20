@@ -32,7 +32,8 @@ pub use article::{
 };
 pub use bandwidth::Bandwidth;
 pub use client::{
-    BodySink, CheckSlot, Client, ImportChecks, Lease, Provider, RepairKey, RepairLookup,
+    BodySink, Busy, CheckSlot, Client, Diagnostic, ImportChecks, Lease, Provider, RepairKey,
+    RepairLookup,
 };
 pub use connection::{
     Connection, ConnectionStats, Endpoint, Phase, Progress, QUIT_MAX_BYTES,

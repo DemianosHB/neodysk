@@ -2,8 +2,8 @@ use std::num::NonZeroU64;
 
 use bytes::Bytes;
 use infinidysk_nntp::{
-    Body, Connection, Endpoint, QUIT_MAX_BYTES, ReplyMeter, SETUP_ATTEMPT_MAX_BYTES, Silence,
-    TlsMode, Usage,
+    Body, Connection, Downloads, Endpoint, PoolConfig, QUIT_MAX_BYTES, ReplyMeter,
+    SETUP_ATTEMPT_MAX_BYTES, Silence, TlsMode, Usage,
 };
 use infinidysk_testkit::{Article as Posted, Corpus as Generated, Impairment, LoopbackServer};
 
@@ -174,8 +174,24 @@ async fn run_full(
 ) -> Result<Verified, Problem> {
     let shutdown = CancellationToken::new();
     let playback = CancellationToken::new();
+    // A dedicated pool stands in for the lent production pool. The test owns it and
+    // closes it once the measurement ended, which the production caller never does.
+    // Like a production endpoint it carries no job meter, so the tickets' reports are
+    // the received count.
+    let (wanted, depth, _) = policy::plan_shape(provider, Reserve::None);
     let endpoint = crate::app::endpoint(provider).expect("a loopback provider endpoint");
-    measure(
+    let pool = Pool::new(
+        endpoint,
+        PoolConfig {
+            max_connections: wanted,
+            pipeline_depth: depth,
+            idle_timeout: Duration::from_secs(60),
+            min_connections: 0,
+        },
+        Downloads::new(wanted.saturating_mul(depth)),
+    )
+    .expect("a dedicated test pool");
+    let result = measure(
         job,
         provider,
         Route::Direct,
@@ -186,9 +202,7 @@ async fn run_full(
         cursor,
         min_body,
         7,
-        endpoint,
-        None,
-        None,
+        &pool,
         &shutdown,
         cancel,
         &playback,
@@ -196,7 +210,9 @@ async fn run_full(
         Duration::from_millis(80),
         Duration::from_secs(2),
     )
-    .await
+    .await;
+    pool.shutdown(Duration::from_secs(10)).await;
+    result
 }
 
 async fn wait_closed(server: &LoopbackServer) {
@@ -212,9 +228,9 @@ async fn wait_closed(server: &LoopbackServer) {
 #[test]
 fn pipeline_floor_uses_the_actual_cohort_and_reports_the_shortfall() {
     let ledger = ledger(10_000_000);
-    let _quit = ledger
-        .admit_now(Command::Quit(8))
-        .expect("the close reserve fits");
+    let _setup = ledger
+        .admit_now(Command::Setup(8))
+        .expect("the setup reserve fits");
     let article = Article {
         id: "a@example.com".to_owned(),
         bytes: 100_000,
@@ -450,11 +466,10 @@ async fn full_runner_marks_a_speed_storable_only_after_verified_cleanup() {
 
     let verified = run_full(&job, &provider, &ledger, &cursor, min_body, &cancel)
         .await
-        .expect("a complete window and clean QUIT verify the speed");
+        .expect("a complete window and a drained ledger verify the speed");
     assert!(verified.store);
     assert!(verified.speed.mb_per_s > 0.0);
     assert_eq!(verified.speed.corpus_seed.as_deref(), Some("7"));
-    assert_eq!(server.quit_commands(), 1);
     let spend = ledger.spend();
     assert_eq!(spend.open, 0);
     assert_eq!(spend.reconciled.abandoned, 0);
