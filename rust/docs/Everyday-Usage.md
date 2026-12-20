@@ -30,6 +30,8 @@ To keep a whole category (music, audiobooks) on disk, use **Pin everything insid
 
 ## Keep an eye on the library
 
+The menu groups the pages by task: **Operate** (Overview, Queue, Explorer), **Automate** (Watchtower, Feeds, Watchlists), **Diagnose** (Library health, Watchdog, Stats, System) and **More** (Search, Recommendations, Settings). Every page keeps its address. In the status block at the bottom, **warm** connections are open connections waiting for work; a play reuses them without a new handshake.
+
 ![The Overview page: what is being read right now and a day of activity](https://neodysk.stream/screenshots/overview.png)
 
 

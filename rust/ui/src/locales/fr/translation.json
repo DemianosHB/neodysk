@@ -1102,7 +1102,8 @@
       "files_open_one": "{{count, number}} fichier ouvert",
       "files_open_other": "{{count, number}} fichiers ouverts",
       "warm_one": "{{count, number}} chaud",
-      "warm_other": "{{count, number}} chauds"
+      "warm_other": "{{count, number}} chauds",
+      "warm_label": "Connexions prêtes"
     },
     "page_error": {
       "reload": "Recharger la page",
@@ -1119,6 +1120,12 @@
       "link": "neodysk {{version}}. Système",
       "link_update": "neodysk {{version}}. Système. Mise à jour disponible",
       "update_available": "Mise à jour disponible"
+    },
+    "nav_group": {
+      "operate": "Exploitation",
+      "automate": "Automatisation",
+      "diagnose": "Diagnostic",
+      "more": "Autres"
     }
   },
   "library": {
