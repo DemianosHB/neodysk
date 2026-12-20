@@ -2864,6 +2864,7 @@
       "download_nzb": "NZB herunterladen",
       "mark_finished_seen_hint": "Beendete Importe auf allen Seiten in diesem Browser ausblenden. Mit Suche oder Statusfilter findest du sie wieder.",
       "mark_seen": "Alle als gesehen markieren",
+      "mark_seen_about": "Info zum Als-gesehen-Markieren",
       "pause": "Pausieren",
       "remove": "Entfernen",
       "remove_history_message": "Die importierten Dateien bleiben erhalten; nur der Verlaufseintrag wird entfernt.",
@@ -2981,6 +2982,10 @@
     "resume_queue": "Warteschlange fortsetzen",
     "retry": "Erneut versuchen",
     "search": "Namen suchen",
+    "seen": {
+      "hidden": "Als gesehen markierte beendete Importe sind in diesem Browser ausgeblendet.",
+      "show_all": "Alle anzeigen"
+    },
     "status": {
       "completed": "Abgeschlossen",
       "failed": "Fehlgeschlagen",
@@ -2999,7 +3004,8 @@
     "toast": {
       "finished_seen_not_saved": "Beendete Importe bleiben nur ausgeblendet, bis du die Warteschlange verlässt. Erlaube dieser Website, Daten zu speichern, oder gib Browser-Speicher frei, damit sie ausgeblendet bleiben.",
       "marked_finished_seen": "Beendete Importe als gesehen markiert",
-      "queued_again": "Erneut eingereiht"
+      "queued_again": "Erneut eingereiht",
+      "undo": "Rückgängig"
     }
   },
   "recommendations": {

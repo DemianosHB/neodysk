@@ -45,7 +45,7 @@ Queue clearing is on by default. To handle stuck entries yourself, turn off **Cl
 
 **Remove unimportable** (`arr.remove_unimportable`, off by default) sits next to it. Some downloads never import, whatever their content: the Arr cannot match the release to a series, movie, album or book, or it cannot reach the download path because a root folder or remote path mapping is wrong. With the switch on, queue clearing removes those entries too. It removes only: nothing is blocklisted and no new search starts, because the release is usually sound and only the Arr's mapping is missing. The 5-minute grace period and the other rules stay as they are, and a download with any other message still stays for you to settle.
 
-The Queue page lists these downloads like any other entry that needs you, with a **Remove unimportable** button per Arr. That button works whether the switch is on or not, and asks before it removes anything.
+The Queue page lists these downloads like any other entry that needs you, with a **Remove unimportable** button per Arr. That button works whether the switch is on or not, and asks before it removes anything. The Overview page's attention list links to this list (`/queue#arr-issues`), which opens with the Arr's messages wrapped out in full (#1039).
 
 ### Behind a reverse proxy
 
