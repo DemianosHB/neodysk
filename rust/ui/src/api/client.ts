@@ -7,17 +7,21 @@ export type Schemas = components["schemas"];
 export const api = createClient<paths>({ baseUrl: BASE_PATH });
 
 export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    /** The dotted setting path a validation error is about, like `mount.dir`. */
-    readonly path?: string,
-    /** The whole error body, for the few answers that carry more than a message. */
-    readonly details?: unknown,
-    /** The message is the server's, so English whatever the UI language. Errors the browser builds are translated. */
-    readonly server = false,
-  ) {
+  readonly status: number;
+  /** The dotted setting path a validation error is about, like `mount.dir`. */
+  readonly path?: string;
+  /** The whole error body, for the few answers that carry more than a message. */
+  readonly details?: unknown;
+  /** The message is the server's, so English whatever the UI language. Errors the browser builds are translated. */
+  readonly server: boolean;
+  constructor(status: number, message: string, path?: string, details?: unknown, server = false) {
     super(message);
+    // Explicit assignments, not parameter properties: Node's strip-only TypeScript mode
+    // (what `npm test` runs) cannot erase those, and CI's Node has no transform flag.
+    this.status = status;
+    this.path = path;
+    this.details = details;
+    this.server = server;
   }
 }
 
