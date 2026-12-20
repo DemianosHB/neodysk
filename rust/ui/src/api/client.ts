@@ -32,3 +32,42 @@ export async function body<T>(
   }
   return data as T;
 }
+
+/** A 429 whose `Retry-After` says when sign-in opens again. */
+export class Throttled extends HttpError {
+  /** When the server refused (`at`) and when it takes sign-ins again (`until`), in Unix ms. */
+  readonly at = Date.now();
+  readonly until: number;
+  constructor(message: string, seconds: number) {
+    super(429, message);
+    this.until = this.at + seconds * 1000;
+  }
+}
+
+/** Seconds from a `Retry-After` header (seconds or an HTTP date); `null` when absent or bad. */
+export function retryAfter(value: string | null): number | null {
+  if (value === null || value.trim() === "") return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds);
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? null : Math.max(0, (date - Date.now()) / 1000);
+}
+
+/** The sign-in, setup or second-factor answer; a 429 whose `Retry-After` is over one second
+ * becomes `Throttled`, so the form can count the lockout down. A one-second wait is a busy
+ * refusal or the last second of a lockout: the server's own message says which, so only a
+ * longer lockout gets the countdown. */
+export async function signInAnswer<T>(
+  request: Promise<{ data?: T; error?: unknown; response: Response }>,
+): Promise<T> {
+  const result = await request;
+  try {
+    return await body(Promise.resolve(result));
+  } catch (error) {
+    const wait = retryAfter(result.response.headers.get("Retry-After"));
+    if (error instanceof HttpError && error.status === 429 && wait !== null && wait > 1) {
+      throw new Throttled(error.message, wait);
+    }
+    throw error;
+  }
+}
