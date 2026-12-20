@@ -178,6 +178,8 @@ export function wardenSourcesImport(doc: unknown): Promise<{ status: boolean; er
 // --- Watchdog (`/api/get-watchdog-entries`, `/api/clear-watchdog-entries`) ---
 
 export type WatchdogEntry = {
+  /** The row id of the attempt: unique and stable, the key of an attempt. */
+  attemptId: number;
   clickId: string;
   attemptedAtUnix: number;
   contentType: string;

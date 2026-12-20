@@ -4864,12 +4864,14 @@
     }
   },
   "watchdog": {
+    "attempt": "Attempt {{position}}",
     "clear": "Clear",
     "clear_all": "Clear all",
     "clear_message_one": "Delete {{count, number}} shown entry? Entries are also purged automatically over time.",
     "clear_message_other": "Delete all {{count, number}} shown entries? Entries are also purged automatically over time.",
     "clear_title": "Clear watchdog entries",
     "column": {
+      "attempt": "Attempt",
       "candidate": "Candidate",
       "indexer": "Indexer",
       "outcome": "Outcome",
@@ -4887,8 +4889,22 @@
     },
     "details": "Details",
     "empty": "No watchdog entries yet — they appear when a play verifies or queues candidates.",
+    "group": {
+      "no_winner": "No winner",
+      "summary_one": "{{count, number}} attempt, {{failed, number}} failed",
+      "summary_other": "{{count, number}} attempts, {{failed, number}} failed",
+      "winner": "Winner selected"
+    },
     "hint": "Entries record every play attempt (pre-verify, queue, failover). Providers show their configured nickname.",
+    "legend": {
+      "candidate": "A source that Watchdog checked or tried for it, in the order of the attempts.",
+      "requested": "The release that was selected for the click.",
+      "term_winner": "Winner",
+      "winner": "The candidate Watchdog selected. This does not prove that anything was played."
+    },
     "limit": "Limit",
+    "no_failures": "No clicks with a failed attempt.",
+    "only_failures": "Only failures",
     "outcome": {
       "budget_timeout": "Out of time budget",
       "cancelled": "Cancelled",
@@ -4901,6 +4917,9 @@
       "queue_failed": "Queue failed",
       "streamed": "Streamed"
     },
+    "pause": "Pause refresh",
+    "refresh_live": "Refreshing automatically",
+    "refresh_paused": "Refresh paused",
     "shown_one": "{{count, number}} shown",
     "shown_other": "{{count, number}} shown",
     "title": "Watchdog",

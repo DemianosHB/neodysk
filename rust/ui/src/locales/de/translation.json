@@ -4883,12 +4883,14 @@
     }
   },
   "watchdog": {
+    "attempt": "Versuch {{position}}",
     "clear": "Löschen",
     "clear_all": "Alle löschen",
     "clear_message_one": "{{count, number}} angezeigten Eintrag löschen? Einträge werden mit der Zeit auch automatisch entfernt.",
     "clear_message_other": "Alle {{count, number}} angezeigten Einträge löschen? Einträge werden mit der Zeit auch automatisch entfernt.",
     "clear_title": "Watchdog-Einträge löschen",
     "column": {
+      "attempt": "Versuch",
       "candidate": "Kandidat",
       "indexer": "Indexer",
       "outcome": "Ergebnis",
@@ -4906,8 +4908,22 @@
     },
     "details": "Details",
     "empty": "Noch keine Watchdog-Einträge — sie erscheinen, wenn eine Wiedergabe Kandidaten prüft oder einreiht.",
+    "group": {
+      "no_winner": "Kein Gewinner",
+      "summary_one": "{{count, number}} Versuch, {{failed, number}} fehlgeschlagen",
+      "summary_other": "{{count, number}} Versuche, {{failed, number}} fehlgeschlagen",
+      "winner": "Gewinner ausgewählt"
+    },
     "hint": "Einträge halten jeden Wiedergabeversuch fest (Vorabprüfung, Warteschlange, Ausweichen). Anbieter erscheinen mit ihrem hinterlegten Namen.",
+    "legend": {
+      "candidate": "Eine Quelle, die der Watchdog dafür geprüft oder versucht hat, in der Reihenfolge der Versuche.",
+      "requested": "Der Release, der für den Klick ausgewählt wurde.",
+      "term_winner": "Gewinner",
+      "winner": "Der Kandidat, den der Watchdog ausgewählt hat. Das belegt nicht, dass etwas abgespielt wurde."
+    },
     "limit": "Anzahl",
+    "no_failures": "Keine Klicks mit fehlgeschlagenem Versuch.",
+    "only_failures": "Nur Fehler",
     "outcome": {
       "budget_timeout": "Zeitbudget überschritten",
       "cancelled": "Abgebrochen",
@@ -4920,6 +4936,9 @@
       "queue_failed": "Warteschlange fehlgeschlagen",
       "streamed": "Gestreamt"
     },
+    "pause": "Aktualisierung pausieren",
+    "refresh_live": "Aktualisiert automatisch",
+    "refresh_paused": "Aktualisierung pausiert",
     "shown_one": "{{count, number}} angezeigt",
     "shown_other": "{{count, number}} angezeigt",
     "title": "Watchdog",
