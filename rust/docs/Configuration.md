@@ -16,7 +16,7 @@ Besides the application settings, the server reads a few **process variables** a
 | `INFINIDYSK_LISTEN` | `0.0.0.0:3000` | The address and port of the web UI and API. The HTTPS and NNTP listeners bind on the same address with their own ports. |
 | `INFINIDYSK_DATABASE_URL` | the URL in `database.toml`, else `infinidysk.sqlite` in the config directory | The database. A `postgres://` URL selects PostgreSQL (see [Database](#database)). |
 | `INFINIDYSK_METRICS_PATH` | `metrics.sqlite` in the config directory | Where the metrics database lives. |
-| `INFINIDYSK_LOG_DIR` | `logs` in the config directory | Where the log files are written. |
+| `INFINIDYSK_LOG_DIR` | `logs` in the config directory | Where the log files are written. A slow or stalled log folder (NFS, a full disk) no longer blocks playback: lines queue to a writer thread, and a `warn` with `dropped=<n>` marks lines the file is missing. |
 | `INFINIDYSK_FFPROBE` | `ffprobe` on `PATH` | The `ffprobe` binary used to probe media. |
 | `INFINIDYSK_TRACE_MINUTES` | `0` (off) | Turns on detailed tracing for this many minutes after boot. |
 | `INFINIDYSK_API_DOCS` | `false` | Serves the interactive API docs at `/api/v1/docs` (see [API reference](API-Reference)). |
