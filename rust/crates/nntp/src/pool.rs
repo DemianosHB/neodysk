@@ -1746,11 +1746,11 @@ impl Pool {
                         () = shutdown.cancelled() => return Err(Failure::Request(Error::Closed)),
                         connected = Connection::connect_staged_until(&endpoint, until) => connected,
                     };
-                    (Some(ShardContext::new(io, shard, lease)), connected)
+                    (Some(ShardContext::new(shard, lease)), connected)
                 } else {
                     let dial_endpoint = endpoint.clone();
                     let dial_shutdown = shutdown.clone();
-                    let ctx = ShardContext::new(io, Arc::clone(&shard), lease);
+                    let ctx = ShardContext::new(Arc::clone(&shard), lease);
                     let task = shard.handle().spawn(async move {
                         let result = tokio::select! {
                             () = dial_shutdown.cancelled() => None,
@@ -2239,6 +2239,10 @@ async fn finish_quit(slot: &mut Slot, conn: Connection, host: &str) {
 /// it says QUIT and exits; it also exits when the provider hangs up or on a
 /// connection-level error. Any requests still queued are dropped, which callers see
 /// as unanswered and retry.
+///
+/// `shard` holds the worker's shard lease so the I/O runtime's connection count stays
+/// up for the worker's lifetime. Live migration between shards rebalances it in a
+/// later phase (#1042); until then it is only held and dropped with the worker.
 async fn run(
     mut slot: Slot,
     mut conn: Connection,
