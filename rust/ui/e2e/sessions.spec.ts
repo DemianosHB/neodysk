@@ -2,6 +2,8 @@ import { expect, test } from "./fixtures";
 import { createAdmin } from "./helpers";
 
 const NOW = Date.now();
+// The card list (phones) and the table (from 1280px) are both in the page; CSS shows one of them.
+const visible = (l: import("@playwright/test").Locator) => l.filter({ visible: true });
 const session = (id: number) => ({
   id,
   item_id: `item-${id}`,
@@ -36,13 +38,13 @@ test("the sessions table shows ten sessions per page", async ({ page }) => {
   const rows = page.locator("section", { hasText: "film-01.mkv" }).getByRole("row");
   // Header row plus ten sessions.
   await expect(rows).toHaveCount(11);
-  await expect(page.getByText("film-10.mkv")).toBeVisible();
-  await expect(page.getByText("film-11.mkv")).toBeHidden();
+  await expect(visible(page.getByText("film-10.mkv"))).toBeVisible();
+  await expect(visible(page.getByText("film-11.mkv"))).toBeHidden();
 
   await page.getByRole("button", { name: "Next" }).click();
-  await expect(page.getByText("film-11.mkv")).toBeVisible();
-  await expect(page.getByText("film-01.mkv")).toBeHidden();
+  await expect(visible(page.getByText("film-11.mkv"))).toBeVisible();
+  await expect(visible(page.getByText("film-01.mkv"))).toBeHidden();
   await page.getByRole("button", { name: "Next" }).click();
-  await expect(page.getByText("film-25.mkv")).toBeVisible();
+  await expect(visible(page.getByText("film-25.mkv"))).toBeVisible();
   await expect(page.getByRole("button", { name: "Next" })).toBeDisabled();
 });
