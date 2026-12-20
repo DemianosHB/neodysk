@@ -3468,7 +3468,8 @@
       "automation": "Automatisation",
       "extras": "Extras",
       "platform": "Plateforme",
-      "system": "Système"
+      "system": "Système",
+      "streaming": "Lecture et streaming"
     },
     "health": {
       "auto_repair": "Remplacer automatiquement les fichiers cassés",
@@ -3638,7 +3639,12 @@
       "status_unmounted": "Non monté"
     },
     "nav": {
-      "category": "Catégorie de paramètres"
+      "category": "Catégorie de paramètres",
+      "search": "Rechercher dans les paramètres",
+      "search_clear": "Effacer la recherche",
+      "results_one": "{{count, number}} catégorie trouvée",
+      "results_other": "{{count, number}} catégories trouvées",
+      "no_results": "Aucun paramètre ne correspond à « {{query}} »."
     },
     "network": {
       "fetch_allow_hosts": "Hôtes NZB autorisés",

@@ -3435,6 +3435,7 @@
       "automation": "Automation",
       "extras": "Extras",
       "platform": "Platform",
+      "streaming": "Playback & streaming",
       "system": "System"
     },
     "health": {
@@ -3605,7 +3606,12 @@
       "status_unmounted": "Not mounted"
     },
     "nav": {
-      "category": "Settings category"
+      "category": "Settings category",
+      "no_results": "No settings match “{{query}}”.",
+      "results_one": "{{count, number}} category found",
+      "results_other": "{{count, number}} categories found",
+      "search": "Search settings",
+      "search_clear": "Clear search"
     },
     "network": {
       "fetch_allow_hosts": "Allowed NZB hosts",
