@@ -25,11 +25,18 @@ test("a wrong password is refused and the right one still works", async ({ page 
   await expect(page).toHaveURL(/overview/);
 });
 
-test("repeated wrong passwords lock sign-in for a while", async ({ page }) => {
+test("repeated wrong passwords lock sign-in with a countdown", async ({ page }) => {
   for (let i = 0; i < 5; i++) await signIn(page, `wrong ${i}`);
   await signIn(page);
-  await expect(page.getByText(/too many failed sign-in attempts/i)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sign in" })).toBeVisible();
+  // The lockout counts down and keeps Sign in disabled until it ends. The message exists
+  // twice (the ticking span and the sr-only first value), so take the visible one.
+  const countdown = page.getByText(/Too many sign-in attempts\. Try again in \d+ s\./).first();
+  await expect(countdown).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in" })).toBeDisabled();
+  const first = await countdown.textContent();
+  await expect
+    .poll(async () => (await countdown.textContent()) !== first, { timeout: 5_000 })
+    .toBe(true);
 });
 
 test("a user account has no Settings page", async ({ page }) => {

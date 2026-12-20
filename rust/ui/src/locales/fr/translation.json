@@ -177,6 +177,9 @@
       "setup": "Configurer",
       "sign_in": "Se connecter"
     },
+    "throttled": {
+      "message": "Trop de tentatives de connexion. Réessayez dans {{time}}."
+    },
     "title": {
       "setup": "Bienvenue sur <wordmark />",
       "sign_in": "Se connecter à <wordmark />"

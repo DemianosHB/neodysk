@@ -132,6 +132,9 @@
       "setup": "Einrichtung",
       "sign_in": "Anmelden"
     },
+    "throttled": {
+      "message": "Zu viele Anmeldeversuche. Versuch es in {{time}} erneut."
+    },
     "title": {
       "setup": "Willkommen bei <wordmark />",
       "sign_in": "Bei <wordmark /> anmelden"

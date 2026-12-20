@@ -4,7 +4,7 @@ import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "rea
 import { CircleAlert, KeyRound, Loader2, RotateCcw } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
-import { api, body, HttpError, type Schemas } from "./api/client";
+import { api, body, HttpError, signInAnswer, Throttled, type Schemas } from "./api/client";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -302,6 +302,29 @@ function UpgradeFailed({ status }: { status: Schemas["UpgradeStatus"] }) {
   );
 }
 
+/** "Try again in 25 s", counting down. Screen readers get the first value once, not every
+ * tick: the visible span is aria-hidden and the sr-only span never changes. */
+function ThrottledMessage({ error, onEnd }: { error: Throttled; onEnd: () => void }) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(error.at);
+  useEffect(() => {
+    const tick = () => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= error.until) onEnd();
+    };
+    const timer = setInterval(tick, 250);
+    return () => clearInterval(timer);
+  }, [error, onEnd]);
+  const left = (from: number) => duration(Math.max(1, Math.ceil((error.until - from) / 1000)));
+  return (
+    <>
+      <span aria-hidden="true">{t("auth.throttled.message", { time: left(Math.max(now, error.at)) })}</span>
+      <span className="sr-only">{t("auth.throttled.message", { time: left(error.at) })}</span>
+    </>
+  );
+}
+
 function credentialsError(t: TFunction, error: Error, setup: boolean, secondStep = false): ReactNode {
   if (!(error instanceof HttpError)) return t("auth.error.unreachable");
   if (error.status === 401 && secondStep) return t(expiredCode(error) ? "auth.error.expired" : "auth.error.wrong_code");
@@ -365,10 +388,10 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
   const mismatch = setup && confirm !== "" && confirm !== password;
   const submit = useMutation({
     mutationFn: async () => {
-      if (pending) return body(api.POST("/api/v1/auth/login/totp", { body: { pending, code } }));
+      if (pending) return signInAnswer(api.POST("/api/v1/auth/login/totp", { body: { pending, code } }));
       const login = { body: { username, password } };
       try {
-        return await body(setup ? api.POST("/api/v1/auth/setup", login) : api.POST("/api/v1/auth/login", login));
+        return await signInAnswer(setup ? api.POST("/api/v1/auth/setup", login) : api.POST("/api/v1/auth/login", login));
       } catch (error) {
         const token = pendingOf(error);
         if (!token) throw error;
@@ -412,6 +435,11 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
     },
   });
   const wrong = !setup && !pending && submit.error instanceof HttpError && submit.error.status === 401;
+  // Sign-in stays off until the server takes sign-ins again; the message then clears.
+  // Passkey and SSO keep their own flows: the countdown guards only the submits that
+  // produced the 429, so those flows are not broken by a password lockout.
+  const throttled = submit.error instanceof Throttled ? submit.error : null;
+  const { reset } = submit;
   useTitle(setup ? t("auth.tab.setup") : t("auth.tab.sign_in"));
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -484,7 +512,7 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
                   {t("auth.totp.hint")}
                 </p>
               </div>
-              <Button className="w-full" disabled={submit.isPending || code.trim() === ""}>
+              <Button className="w-full" disabled={submit.isPending || code.trim() === "" || throttled !== null}>
                 {submit.isPending && <Loader2 className="animate-spin" />}
                 {submit.isPending ? t("auth.submit.sign_in_pending") : t("auth.totp.submit")}
               </Button>
@@ -503,7 +531,13 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
               {submit.isError && (
                 <Alert variant="destructive">
                   <CircleAlert />
-                  <AlertDescription>{credentialsError(t, submit.error, false, true)}</AlertDescription>
+                  <AlertDescription>
+                    {throttled ? (
+                      <ThrottledMessage error={throttled} onEnd={reset} />
+                    ) : (
+                      credentialsError(t, submit.error, false, true)
+                    )}
+                  </AlertDescription>
                 </Alert>
               )}
             </>
@@ -562,7 +596,7 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
                   )}
                 </div>
               )}
-              <Button className="w-full" disabled={submit.isPending || mismatch}>
+              <Button className="w-full" disabled={submit.isPending || mismatch || throttled !== null}>
                 {submit.isPending && <Loader2 className="animate-spin" />}
                 {submit.isPending
                   ? setup
@@ -576,7 +610,13 @@ function Credentials({ setup, status }: { setup: boolean; status?: Schemas["Auth
                 <div id="credentials-error">
                   <Alert variant="destructive">
                     <CircleAlert />
-                    <AlertDescription>{credentialsError(t, submit.error, setup)}</AlertDescription>
+                    <AlertDescription>
+                      {throttled ? (
+                        <ThrottledMessage error={throttled} onEnd={reset} />
+                      ) : (
+                        credentialsError(t, submit.error, setup)
+                      )}
+                    </AlertDescription>
                   </Alert>
                 </div>
               )}
