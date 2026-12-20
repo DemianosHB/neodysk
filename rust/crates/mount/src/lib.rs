@@ -1220,7 +1220,7 @@ fn full_name(comm: &str, cmdline: Option<&str>) -> String {
     cmdline
         .and_then(|cmdline| cmdline.split('\0').next())
         .and_then(|argv0| argv0.rsplit('/').next())
-        .filter(|name| name.len() > prefix.len() && name.starts_with(prefix))
+        .filter(|name| !prefix.is_empty() && name.len() > prefix.len() && name.starts_with(prefix))
         .map_or_else(|| comm.trim_end().to_owned(), str::to_owned)
 }
 
@@ -2908,6 +2908,12 @@ mod tests {
         assert_eq!(
             full_name("worker-process-", Some("/bin/worker-process-\0")),
             "worker-process-"
+        );
+        let spaces = " ".repeat(COMM_MAX);
+        assert_eq!(
+            full_name(&spaces, Some("/opt/Media Server Main\0")),
+            "",
+            "an all-whitespace comm never borrows argv[0]"
         );
     }
 
