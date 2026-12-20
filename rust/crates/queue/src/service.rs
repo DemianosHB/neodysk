@@ -526,6 +526,11 @@ impl Queue {
         self.paused.load(Ordering::Relaxed)
     }
 
+    /// Wakes the dispatcher so due work starts promptly after a benchmark gate released.
+    pub fn wake_dispatcher(&self) {
+        self.wake.notify_one();
+    }
+
     /// Stops or restarts starting jobs, stored before it takes effect.
     pub async fn set_paused(&self, paused: bool) -> Result<(), Error> {
         if paused {
@@ -907,6 +912,32 @@ impl Queue {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Whether a provider test should wait before holding the benchmark gate: an import
+    /// is active, or due work is waiting while the queue is not paused. Due work gets
+    /// its turn first and the dispatcher is woken so it claims promptly; a read error
+    /// fails closed. Takes the same `serial` lock as [`claim`](Self::claim), so the
+    /// check cannot race a claim.
+    pub async fn diagnostic_wait(&self) -> bool {
+        let _serial = self.serial.lock().await;
+        if !self.lock_active().is_empty() {
+            return true;
+        }
+        if self.is_paused() {
+            return false;
+        }
+        match self.db.next_jobs(now_ms(), 1).await {
+            Ok(jobs) if jobs.is_empty() => false,
+            Ok(_) => {
+                self.wake.notify_one();
+                true
+            }
+            Err(error) => {
+                tracing::warn!(reason = %error, "could not read the queue");
+                true
+            }
         }
     }
 
@@ -1770,6 +1801,88 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn due_work_and_active_imports_make_a_diagnostic_wait() {
+        let articles = post("c", "Clip.mkv", &[7; 4000], 1000);
+        let mut xml = String::from("<nzb><file poster=\"p\" date=\"0\" subject=\"Clip.mkv\">");
+        xml.push_str("<groups><group>a.b</group></groups><segments>");
+        for (i, a) in articles.iter().enumerate() {
+            let number = i + 1;
+            let id = &a.message_id;
+            write!(
+                xml,
+                "<segment bytes=\"1100\" number=\"{number}\">{id}</segment>"
+            )
+            .unwrap();
+        }
+        xml.push_str("</segments></file></nzb>");
+        let server = LoopbackServer::start(articles).await.unwrap();
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let config = PoolConfig {
+            max_connections: 5,
+            pipeline_depth: 4,
+            idle_timeout: Duration::from_secs(5),
+            min_connections: 0,
+        };
+        let client = Client::new([Provider {
+            pool: Pool::new(endpoint, config, Downloads::new(32)).unwrap(),
+            key: "p0".to_owned(),
+            name: String::new(),
+            priority: 0,
+            backbone: None,
+        }]);
+        let path = std::env::temp_dir().join(format!(
+            "infinidysk-queue-{}.sqlite",
+            infinidysk_core::ItemId::new()
+        ));
+        let db = Db::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .unwrap();
+        let queue = Arc::new(Queue::new(db, Arc::new(client)));
+
+        // An idle, unpaused queue lets the test hold the gate at once.
+        assert!(!queue.diagnostic_wait().await, "nothing is due");
+
+        let job = Submission {
+            file_name: "job.nzb",
+            category: "tv",
+            priority: 0,
+            post_processing: 0,
+            indexer_name: None,
+        };
+        queue.enqueue(&job, xml.as_bytes()).await.unwrap();
+        assert!(
+            queue.diagnostic_wait().await,
+            "due work gets its turn before the hold"
+        );
+
+        // A stored pause claims nothing anyway, so the hold may proceed; the pause
+        // itself is never touched.
+        queue.set_paused(true).await.unwrap();
+        assert!(
+            !queue.diagnostic_wait().await,
+            "a paused queue claims nothing"
+        );
+        assert!(queue.is_paused(), "the saved pause is unchanged");
+
+        // An active import refuses the hold even while paused.
+        let serial = queue.serial.lock().await;
+        let job = queue.db.next_jobs(now_ms(), 1).await.unwrap().remove(0);
+        let _running = queue.activate(job.id);
+        drop(serial);
+        assert!(
+            queue.diagnostic_wait().await,
+            "an active import refuses the hold"
         );
     }
 

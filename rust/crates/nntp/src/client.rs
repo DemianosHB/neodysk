@@ -1967,6 +1967,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prewarm_preempts_a_diagnostic() {
+        let corpus = Corpus::generate(1025, 1, 64 * 1024);
+        let server = LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let downloads = Downloads::new(4);
+        let client = Arc::new(Client::new([provider(&server, &downloads)]));
+        let key = server.addr().port().to_string();
+
+        let diagnostic = client.diagnose(&key, Duration::from_secs(5)).await.unwrap();
+        assert!(!diagnostic.token().is_cancelled());
+
+        // Prewarm preempts without waiting for the gate, like playback does.
+        client.prewarm(1).await;
+        assert!(diagnostic.token().is_cancelled());
+        drop(diagnostic);
+    }
+
+    #[tokio::test]
     async fn diagnose_refuses_an_unknown_provider() {
         let corpus = Corpus::generate(1025, 1, 64 * 1024);
         let server = LoopbackServer::start(corpus.articles.clone())

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _};
+use infinidysk_core::gate::GateGuard;
 use infinidysk_nntp::{
     DiagnosticReply, Error as NntpError, Pool, PoolConnectErrorKind, ReplyMeter,
 };
@@ -54,6 +55,9 @@ pub(super) async fn run(
         Ok(verified) => commit(&admin, &job, revision, verified, &cancel).await,
         Err(problem) => Err(problem),
     };
+    // The benchmark gate is released by now; due queue work starts without waiting out
+    // the dispatcher's poll.
+    admin.queue.wake_dispatcher();
 
     let state = match &outcome {
         Ok(()) => RunState::Done,
@@ -87,7 +91,15 @@ async fn execute(
     reserve: Reserve,
     cancel: &CancellationToken,
 ) -> Result<LeasedVerified, Problem> {
-    let _gate = admin.benchmark.enter();
+    // Due queue work and active imports get their turn before the test holds the gate.
+    let gate = acquire_gate(admin, cancel).await?;
+    // New VFS reads preempt the test immediately; an open read refuses the start.
+    let Some(mut vfs_watch) = admin.vfs.sessions().watch_while_idle() else {
+        return Err(Problem::new(
+            Reason::Busy,
+            "playback is active; try again when nothing is playing",
+        ));
+    };
     let corpus = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(stop_problem(admin, cancel, None)),
@@ -140,6 +152,15 @@ async fn execute(
             diagnostic.map_err(|busy| Problem::new(Reason::Busy, busy_reason(busy)))?
         }
     };
+    // A VFS read that starts now preempts at once: cancelling the token cuts the test's
+    // sockets within the handover bound, and measure stops with Reason::Playback. A read
+    // that started since the watch was taken fires the changed() immediately.
+    let token = diagnostic.token().clone();
+    let watcher = tokio::spawn(async move {
+        if vfs_watch.changed().await.is_ok() {
+            token.cancel();
+        }
+    });
     let result = measure(
         job,
         &provider,
@@ -160,6 +181,7 @@ async fn execute(
         HARD_LIMIT,
     )
     .await;
+    watcher.abort();
     if cancel.is_cancelled() || diagnostic.token().is_cancelled() {
         return Err(stop_problem(admin, cancel, Some(&diagnostic)));
     }
@@ -167,7 +189,39 @@ async fn execute(
     Ok(LeasedVerified {
         verified,
         diagnostic,
+        gate,
     })
+}
+
+/// Due queue work and active imports get their turn before the test holds the benchmark
+/// gate; the hold then lasts through commit. Bounded, so a busy queue answers Busy
+/// instead of starving behind the test.
+async fn acquire_gate(
+    admin: &Arc<Admin>,
+    cancel: &CancellationToken,
+) -> Result<GateGuard, Problem> {
+    const ACQUIRE: Duration = Duration::from_secs(10);
+    const FIRST_PAUSE: Duration = Duration::from_millis(100);
+    const MAX_PAUSE: Duration = Duration::from_secs(1);
+    let deadline = Instant::now() + ACQUIRE;
+    let mut pause = FIRST_PAUSE;
+    loop {
+        if !admin.queue.diagnostic_wait().await {
+            return Ok(admin.benchmark.enter());
+        }
+        if Instant::now() >= deadline {
+            return Err(Problem::new(
+                Reason::Busy,
+                "due queue work has priority; try again when it has run",
+            ));
+        }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(stop_problem(admin, cancel, None)),
+            () = tokio::time::sleep(pause) => {}
+        }
+        pause = (pause * 2).min(MAX_PAUSE);
+    }
 }
 
 #[derive(Debug)]
@@ -179,6 +233,9 @@ struct Verified {
 struct LeasedVerified {
     verified: Verified,
     diagnostic: infinidysk_nntp::Diagnostic,
+    /// The benchmark gate, held through commit so queue claims stay parked until the
+    /// result is stored; drops exactly once.
+    gate: GateGuard,
 }
 
 async fn commit(
@@ -202,6 +259,7 @@ async fn commit(
     let LeasedVerified {
         verified: Verified { speed, store },
         diagnostic,
+        gate,
     } = verified;
     let id = speed_provider(job);
     let stored = if store {
@@ -226,6 +284,7 @@ async fn commit(
     drop(commit);
     drop(settings);
     drop(diagnostic);
+    drop(gate);
     Ok(())
 }
 

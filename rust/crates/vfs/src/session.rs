@@ -13,6 +13,7 @@ pub use infinidysk_core::trace::ReadStage;
 use infinidysk_core::trace::{Event, Reply, Trace};
 use infinidysk_core::wait::{Watch, age, now_ns};
 use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
+use tokio::sync::watch;
 
 use crate::Reader;
 
@@ -472,7 +473,6 @@ impl FuseOps {
     pub const KEPT: usize = KEPT_OPS;
 }
 
-#[derive(Default)]
 pub struct Sessions {
     next: AtomicU64,
     /// Bytes served since start, indexed like [`Delivery::ALL`].
@@ -484,7 +484,23 @@ pub struct Sessions {
     closing: AtomicU8,
     /// Fired when an external read is worth persisting again.
     read_hook: RwLock<Option<ReadHook>>,
+    /// Fires on every tracked read start; a provider test watches it to preempt.
+    started: watch::Sender<()>,
     inner: Mutex<Inner>,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            next: AtomicU64::default(),
+            served: Default::default(),
+            traced: AtomicBool::default(),
+            closing: AtomicU8::default(),
+            read_hook: RwLock::default(),
+            started: watch::Sender::new(()),
+            inner: Mutex::default(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -746,6 +762,22 @@ impl Sessions {
         !self.lock().open.is_empty()
     }
 
+    /// A watch that fires when the next tracked read starts, taken only while no read is
+    /// open. The check and the subscription run under the registry lock, so no start can
+    /// slip between them; `send_replace` marks every start, even one already closed
+    /// again before the receiver polls. `None` while a read is open or the registry is
+    /// sealed for shutdown. The watch only notifies; it blocks no new read.
+    pub fn watch_while_idle(&self) -> Option<watch::Receiver<()>> {
+        let inner = self.lock();
+        if inner.sealed || !inner.open.is_empty() {
+            return None;
+        }
+        // Subscribed under the same lock as the check, so no start slips between them.
+        let watch = self.started.subscribe();
+        drop(inner);
+        Some(watch)
+    }
+
     pub fn open(&self) -> Vec<Arc<Session>> {
         self.lock().open.clone()
     }
@@ -955,6 +987,9 @@ impl Sessions {
             reader_slot: Mutex::default(),
         });
         inner.open.push(Arc::clone(&session));
+        // Under the same lock as the registration, so a watch taken while idle cannot
+        // miss this start.
+        self.started.send_replace(());
         drop(inner);
         // A request that arrives after the sweep (a pipelined one on a kept-alive
         // connection) must not open a stream that never ends.
@@ -1650,6 +1685,48 @@ mod tests {
                 .start(ItemId::new(), "/after".into(), 8, origin(Delivery::WebDav))
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn watch_while_idle_refuses_open_reads_or_sees_the_next_start() {
+        let sessions = Arc::new(Sessions::default());
+        let origin = |delivery| Origin {
+            delivery,
+            client: "test".into(),
+            player: None,
+        };
+        let open = sessions
+            .start(ItemId::new(), "/open".into(), 8, origin(Delivery::WebDav))
+            .expect("session open");
+        assert!(
+            sessions.watch_while_idle().is_none(),
+            "an open read refuses the watch"
+        );
+        drop(open);
+
+        let mut watch = sessions
+            .watch_while_idle()
+            .expect("the idle registry watches");
+        assert!(!watch.has_changed().unwrap(), "no start has happened yet");
+
+        // A read that opens and closes again before the receiver polls still fires.
+        let brief = sessions
+            .start(ItemId::new(), "/brief".into(), 8, origin(Delivery::WebDav))
+            .expect("session open");
+        drop(brief);
+        assert!(watch.has_changed().unwrap(), "the start is not lost");
+        watch.changed().await.unwrap();
+
+        // A fresh watch sees no past start.
+        let fresh = sessions.watch_while_idle().expect("idle again");
+        assert!(!fresh.has_changed().unwrap());
+
+        assert!(sessions.seal_and_check_empty());
+        assert!(
+            sessions.watch_while_idle().is_none(),
+            "a sealed registry refuses the watch"
+        );
+        drop(fresh);
     }
 
     #[tokio::test]
