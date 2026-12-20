@@ -414,7 +414,6 @@ function SpeedDraft({
 }) {
   const { t } = useTranslation();
   const [budget, setBudget] = useState("");
-  const [ignoreLimit, setIgnoreLimit] = useState(false);
   const [allowBlock, setAllowBlock] = useState(false);
   const edit =
     <T,>(set: (value: T) => void) =>
@@ -430,9 +429,9 @@ function SpeedDraft({
   const usedUp = remaining === 0;
   const quotaTooLow = remaining != null && remaining > 0 && remaining <= preview.in_flight_bytes;
   const budgetTooLow = !quotaTooLow && budgetValid && submittedBudget(budgetBytes, remaining) <= preview.in_flight_bytes;
-  const estimate = shownEstimate(preview, ignoreLimit);
+  const estimate = shownEstimate(preview);
   const limited = preview.limit_mb_per_s != null;
-  const placeholderMb = String(suggestedBudgetMb(preview, ignoreLimit));
+  const placeholderMb = String(suggestedBudgetMb(preview));
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -441,7 +440,6 @@ function SpeedDraft({
     onStart({
       budget_bytes: submittedBudget(budgetBytes, remaining),
       allow_block: preview.block_consent_required && allowBlock,
-      ignore_download_limit: limited && ignoreLimit,
       revision: preview.revision,
     });
   };
@@ -454,11 +452,7 @@ function SpeedDraft({
           {preview.route === "socks5" ? t("providers.test.via_socks5") : t("providers.test.direct")}
         </Fact>
         <Fact label={t("providers.test.limit")}>
-          {!limited
-            ? t("providers.test.no_limit")
-            : ignoreLimit
-              ? t("providers.test.limit_ignored", { rate: mbps(preview.limit_mb_per_s ?? 0, 0) })
-              : mbps(preview.limit_mb_per_s ?? 0, 0)}
+          {!limited ? t("providers.test.no_limit") : mbps(preview.limit_mb_per_s ?? 0, 0)}
         </Fact>
         <Fact label={t("providers.test.remaining_quota")} tip={t("providers.test.remaining_quota_tip")}>
           {remaining == null ? t("providers.test.no_quota") : bytes(remaining)}
@@ -475,9 +469,7 @@ function SpeedDraft({
         <Fact label={t("providers.test.estimate")} tip={t("providers.test.estimate_download_tip")}>
           {estimate != null
             ? t("providers.test.estimate_about", { size: bytes(estimate) })
-            : ignoreLimit && limited
-              ? t("providers.test.estimate_unknown_unlimited")
-              : t("providers.test.estimate_unknown_comparable")}
+            : t("providers.test.estimate_unknown_comparable")}
         </Fact>
       </dl>
       {usedUp && (
@@ -545,9 +537,9 @@ function SpeedDraft({
         <Choice
           id="speed-ignore-limit"
           label={t("providers.test.ignore_limit")}
-          hint={t("providers.test.ignore_limit_hint")}
-          checked={ignoreLimit}
-          onChange={edit(setIgnoreLimit)}
+          hint={t("providers.test.ignore_limit_unavailable_hint")}
+          checked={false}
+          disabled
         />
       )}
       {preview.block_consent_required && (
@@ -582,13 +574,15 @@ function Choice({
   error,
   checked,
   onChange,
+  disabled,
 }: {
   id: string;
   label: string;
   hint: string;
   error?: string;
   checked: boolean;
-  onChange: (checked: boolean) => void;
+  onChange?: (checked: boolean) => void;
+  disabled?: boolean;
 }) {
   return (
     <div className="flex items-start gap-3">
@@ -597,11 +591,16 @@ function Choice({
         className="mt-0.5"
         aria-describedby={error ? `${id}-hint ${id}-error` : `${id}-hint`}
         aria-invalid={error ? true : undefined}
+        aria-disabled={disabled || undefined}
         checked={checked}
-        onCheckedChange={(on) => onChange(on === true)}
+        onCheckedChange={(on) => {
+          if (!disabled) onChange?.(on === true);
+        }}
       />
       <div className="space-y-0.5">
-        <Label htmlFor={id}>{label}</Label>
+        <Label htmlFor={id} className={disabled ? "text-muted-foreground" : undefined}>
+          {label}
+        </Label>
         <p id={`${id}-hint`} className="text-muted-foreground text-xs">
           {hint}
         </p>

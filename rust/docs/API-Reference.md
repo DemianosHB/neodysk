@@ -57,7 +57,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 
 (All prefixed with `/api/v1`.)
 
-`POST /providers/{id}/speed-test` takes a JSON body with `budget_bytes` and the `revision` of the preview returned by `GET /provider-tests`; `allow_block` and `ignore_download_limit` are optional and default to false. `DELETE /provider-tests/{id}` stops only that job, while `DELETE /provider-tests` stops the current one.
+`POST /providers/{id}/speed-test` takes a JSON body with `budget_bytes` and the `revision` of the preview returned by `GET /provider-tests`; `allow_block` and `ignore_download_limit` are optional and default to false. Because the test measures on the production workers, whose connections carry the shared download limiter, `ignore_download_limit: true` is refused with a budget error. `DELETE /provider-tests/{id}` stops only that job, while `DELETE /provider-tests` stops the current one.
 
 `GET /health/summary` answers `{ "states": [...], "adhoc": {...} }`: library files per health
 state, plus the direct-play reads, which are not library files and so have no health state of

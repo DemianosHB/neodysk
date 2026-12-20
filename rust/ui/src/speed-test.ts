@@ -36,8 +36,7 @@ export function afterStart(closed: boolean, id: string, now: number): { follow: 
   return closed ? { stop: id } : { follow: { kind: "job", id, since: now } };
 }
 
-export function shownEstimate(preview: Preview, ignoreLimit: boolean): number | null {
-  if (ignoreLimit && preview.limit_mb_per_s != null) return null;
+export function shownEstimate(preview: Preview): number | null {
   return preview.estimate_bytes ?? null;
 }
 
@@ -56,9 +55,9 @@ function roundUpMb(bytes: number): number {
   return Math.ceil(mb / 500) * 500;
 }
 
-export function suggestedBudgetMb(preview: Preview, ignoreLimit: boolean): number {
+export function suggestedBudgetMb(preview: Preview): number {
   const remaining = preview.remaining_quota_bytes;
-  const suggested = unheldBudgetMb(preview, ignoreLimit);
+  const suggested = unheldBudgetMb(preview);
   if (remaining === 0) return 0;
   if (remaining == null || remaining < 0) return suggested;
   const wholeMb = Math.floor(remaining / MB);
@@ -66,11 +65,11 @@ export function suggestedBudgetMb(preview: Preview, ignoreLimit: boolean): numbe
   return Math.min(suggested, wholeMb);
 }
 
-function unheldBudgetMb(preview: Preview, ignoreLimit: boolean): number {
+function unheldBudgetMb(preview: Preview): number {
   const floor = preview.in_flight_bytes;
-  const estimate = shownEstimate(preview, ignoreLimit);
+  const estimate = shownEstimate(preview);
   if (estimate != null) return roundUpMb(Math.max(estimate * 1.25, floor * 1.25));
-  if (!ignoreLimit && preview.limit_mb_per_s != null) {
+  if (preview.limit_mb_per_s != null) {
     return roundUpMb(preview.limit_mb_per_s * MB * TIMED_SECONDS + floor);
   }
   return roundUpMb(Math.max(DEFAULT_SUGGESTED_BYTES, floor * 2));
