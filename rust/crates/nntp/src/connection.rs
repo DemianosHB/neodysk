@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,8 @@ use infinidysk_core::wait::{Wait, age, now_ns};
 use rustls::pki_types::ServerName;
 use socket2::{SockRef, TcpKeepalive};
 use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf,
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+    ReadBuf,
 };
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
@@ -28,6 +29,10 @@ use crate::{Bandwidth, Credentials, Error, Usage, Workload, resolve, tls};
 const READ_BUFFER_LEN: usize = 128 * 1024;
 /// Longest header/status line accepted.
 const MAX_LINE_LEN: u64 = framing::MAX_LINE_LEN as u64;
+/// A conservative bound on the NNTP bytes one connect attempt counts, failed or not.
+pub const SETUP_ATTEMPT_MAX_BYTES: u64 = 3 * MAX_LINE_LEN + 2 * READ_BUFFER_LEN as u64;
+/// A conservative bound on the NNTP bytes one closing socket's QUIT counts.
+pub const QUIT_MAX_BYTES: u64 = MAX_LINE_LEN + 2 * READ_BUFFER_LEN as u64;
 /// RFC 3977 caps message-ids at 250 octets.
 const MAX_MESSAGE_ID_LEN: usize = 250;
 const OTHER_PART: Error = Error::Yenc("article is another part of the file");
@@ -72,6 +77,8 @@ struct TrackedTcp {
     link: Arc<Link>,
     /// The wait of the request being read, told each time socket bytes arrive.
     wait: Option<Arc<Wait>>,
+    /// Track pending socket reads only while serving a diagnostic reply.
+    watch: bool,
 }
 
 impl AsyncRead for TrackedTcp {
@@ -82,6 +89,9 @@ impl AsyncRead for TrackedTcp {
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
         let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if self.watch {
+            self.link.socket_wait(poll.is_pending(), now_ns());
+        }
         if buf.filled().len() > before {
             let now = now_ns();
             self.link.last_byte.store(now, Ordering::Relaxed);
@@ -185,6 +195,92 @@ impl AsyncRead for Metered {
     }
 }
 
+/// The buffered reader, with exact consumed-byte accounting for one diagnostic reply.
+/// Ordinary traffic does not update the counters.
+struct Reader {
+    inner: BufReader<Metered>,
+    consumed: u64,
+    diag_progress: Option<Arc<AtomicU64>>,
+    diag_base: u64,
+}
+
+impl Reader {
+    fn new(capacity: usize, metered: Metered) -> Self {
+        Self {
+            inner: BufReader::with_capacity(capacity, metered),
+            consumed: 0,
+            diag_progress: None,
+            diag_base: 0,
+        }
+    }
+
+    fn get_ref(&self) -> &Metered {
+        self.inner.get_ref()
+    }
+
+    fn get_mut(&mut self) -> &mut Metered {
+        self.inner.get_mut()
+    }
+
+    fn buffer(&self) -> &[u8] {
+        self.inner.buffer()
+    }
+
+    fn progressed(&mut self, bytes: usize) {
+        if let Some(progress) = &self.diag_progress {
+            self.consumed = self.consumed.saturating_add(bytes as u64);
+            progress.store(self.consumed - self.diag_base, Ordering::Release);
+        }
+    }
+}
+
+impl AsyncRead for Reader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        let read = buf.filled().len() - before;
+        if read > 0 {
+            self.progressed(read);
+        }
+        poll
+    }
+}
+
+impl AsyncBufRead for Reader {
+    fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
+        Pin::new(&mut self.get_mut().inner).poll_fill_buf(cx)
+    }
+
+    fn consume(mut self: Pin<&mut Self>, amt: usize) {
+        Pin::new(&mut self.inner).consume(amt);
+        if amt > 0 {
+            self.progressed(amt);
+        }
+    }
+}
+
+impl AsyncWrite for Reader {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 /// What a connection is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -250,6 +346,24 @@ impl Stage {
     }
 }
 
+/// Wire silence of a connection's diagnostic reads. Local bandwidth pacing, decode work
+/// and time without a request are not silence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Silence {
+    /// Longest silence, including one still in progress.
+    pub longest: Duration,
+    /// Silences of at least the configured threshold, including one still in progress.
+    pub stalls: u32,
+}
+
+#[derive(Default)]
+struct Quiet {
+    pending: Option<u64>,
+    stall: u64,
+    longest: u64,
+    stalls: u32,
+}
+
 /// Live state of one connection, shared with its pool.
 pub(crate) struct Link {
     pub(crate) id: u32,
@@ -264,6 +378,8 @@ pub(crate) struct Link {
     drain_cut: AtomicBool,
     /// Wakes a read waiting on the socket when `left` is set.
     leaving: Notify,
+    /// Wire silence of diagnostic reads.
+    quiet: Mutex<Quiet>,
 }
 
 impl Link {
@@ -277,6 +393,45 @@ impl Link {
             left: AtomicBool::new(false),
             drain_cut: AtomicBool::new(false),
             leaving: Notify::new(),
+            quiet: Mutex::default(),
+        }
+    }
+
+    /// Starts a new diagnostic silence window. A read already pending counts from now.
+    pub(crate) fn watch(&self, stall: Duration) {
+        let mut quiet = self.quiet.lock().unwrap_or_else(PoisonError::into_inner);
+        *quiet = Quiet {
+            pending: quiet.pending.map(|_| now_ns()),
+            stall: u64::try_from(stall.as_nanos()).unwrap_or(u64::MAX),
+            ..Quiet::default()
+        };
+    }
+
+    fn socket_wait(&self, pending: bool, now: u64) {
+        let mut quiet = self.quiet.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending {
+            quiet.pending.get_or_insert(now);
+        } else if let Some(start) = quiet.pending.take() {
+            let gap = now.saturating_sub(start);
+            quiet.longest = quiet.longest.max(gap);
+            quiet.stalls = quiet.stalls.saturating_add(u32::from(gap >= quiet.stall));
+        }
+    }
+
+    /// Counts a pending wait once, in the same snapshot as the completed waits.
+    pub(crate) fn silence(&self) -> Silence {
+        let quiet = self.quiet.lock().unwrap_or_else(PoisonError::into_inner);
+        if quiet.stall == 0 {
+            return Silence::default();
+        }
+        let ongoing = quiet
+            .pending
+            .map_or(0, |start| now_ns().saturating_sub(start));
+        Silence {
+            longest: Duration::from_nanos(quiet.longest.max(ongoing)),
+            stalls: quiet
+                .stalls
+                .saturating_add(u32::from(ongoing >= quiet.stall)),
         }
     }
 
@@ -458,7 +613,7 @@ impl Endpoint {
 /// names another article than the one its request asked for fails as
 /// [`Error::WrongArticle`].
 pub struct Connection {
-    stream: BufReader<Metered>,
+    stream: Reader,
     line: Vec<u8>,
     write_buf: Vec<u8>,
     /// Message-ids of the requests sent or queued and not yet answered, oldest first.
@@ -490,24 +645,43 @@ impl Connection {
     }
 
     /// Starts reading the reply to the oldest request: `wait` hears of its progress,
-    /// and `left` says its caller already left. Until [`served`](Self::served).
-    pub(crate) fn serve(&mut self, wait: Option<Arc<Wait>>, left: bool) {
-        let meter = self.stream.get_mut();
-        let tcp = match &mut meter.inner {
-            Either::Left(tcp) => tcp,
-            Either::Right(tls) => tls.get_mut().0,
-        };
-        tcp.wait.clone_from(&wait);
-        meter.wait = wait;
-        meter.link.left.store(left, Ordering::Relaxed);
-        meter.link.drain_cut.store(false, Ordering::Relaxed);
+    /// `left` says its caller already left, `watch` measures wire silence, and `progress`
+    /// records metered wire bytes consumed for this reply. Until [`served`](Self::served).
+    pub(crate) fn serve(
+        &mut self,
+        wait: Option<Arc<Wait>>,
+        left: bool,
+        watch: bool,
+        progress: Option<Arc<AtomicU64>>,
+    ) {
+        {
+            let meter = self.stream.get_mut();
+            let tcp = match &mut meter.inner {
+                Either::Left(tcp) => tcp,
+                Either::Right(tls) => tls.get_mut().0,
+            };
+            if tcp.watch || watch {
+                if tcp.watch && !watch {
+                    meter.link.socket_wait(false, now_ns());
+                }
+                tcp.watch = watch;
+            }
+            tcp.wait.clone_from(&wait);
+            meter.wait = wait;
+            meter.link.left.store(left, Ordering::Relaxed);
+            meter.link.drain_cut.store(false, Ordering::Relaxed);
+        }
+        if progress.is_some() || self.stream.diag_progress.is_some() {
+            self.stream.diag_base = self.stream.consumed;
+            self.stream.diag_progress = progress;
+        }
     }
 
     /// Ends what [`serve`](Self::serve) started; returns whether a read timed out on the
     /// local [`DRAIN_STALL`] cutoff before its own budget expired.
     pub(crate) fn served(&mut self) -> bool {
         let drain_cut = self.stream.get_ref().link.drain_cut.load(Ordering::Relaxed);
-        self.serve(None, false);
+        self.serve(None, false, false, None);
         drain_cut
     }
 
@@ -617,6 +791,7 @@ impl Connection {
             inner: tcp,
             link: Arc::clone(&link),
             wait: None,
+            watch: false,
         };
         let stream = match &endpoint.tls {
             None => Either::Left(tcp),
@@ -635,7 +810,7 @@ impl Connection {
         let secured = Instant::now();
 
         let mut conn = Self {
-            stream: BufReader::with_capacity(
+            stream: Reader::new(
                 READ_BUFFER_LEN,
                 Metered {
                     inner: stream,
@@ -1447,6 +1622,53 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::SeqCst);
         }
+    }
+
+    #[tokio::test]
+    async fn diagnostic_reader_counts_direct_reads_and_delegates_writes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let tcp = TcpStream::connect(listener.local_addr().expect("address"))
+            .await
+            .expect("connect");
+        let link = Arc::new(Link::new());
+        let tracked = TrackedTcp {
+            inner: tcp,
+            link: Arc::clone(&link),
+            wait: None,
+            watch: false,
+        };
+        let metered = Metered {
+            inner: Either::Left(tracked),
+            usage: None,
+            unpaid: 0,
+            link,
+            wait: None,
+        };
+        let mut reader = Reader::new(1024, metered);
+        let progress = Arc::new(AtomicU64::new(0));
+        reader.diag_progress = Some(Arc::clone(&progress));
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            socket.write_all(b"abc").await.expect("write greeting");
+            let mut ping = [0; 4];
+            socket.read_exact(&mut ping).await.expect("read ping");
+            assert_eq!(&ping, b"ping");
+        });
+
+        let mut greeting = [0; 3];
+        reader
+            .read_exact(&mut greeting)
+            .await
+            .expect("read greeting");
+        assert_eq!(&greeting, b"abc");
+        assert_eq!(reader.consumed, 3);
+        assert_eq!(progress.load(Ordering::Acquire), 3);
+        reader.write_all(b"ping").await.expect("write ping");
+        reader.flush().await.expect("flush ping");
+        reader.shutdown().await.expect("shutdown");
+        server.await.expect("server task");
     }
 
     #[tokio::test]

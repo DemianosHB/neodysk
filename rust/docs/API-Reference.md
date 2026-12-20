@@ -42,7 +42,7 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | Health | `/health`, `/health/summary`, `/health/action-needed`, `/health/action-needed/ids`, `/health/rejected`, `/health/par2` (jobs, local repair storage, referenced bucket storage), `/health/par2/bucket` (status), `/health/par2/bucket/uploads` (pause or resume), `/health/par2/bucket/check` (connection test; needs the `par2-bucket` experiment), `/health/par2/bucket/estimate` (what uploads, detaching and backups would move, from the local catalog alone; works without the experiment), `/health/par2/bucket/detach` (POST; brings repairs kept only in the bucket back to disk, then unbinds it; `expand_repairs=true` lets local storage grow past its normal size; objects in the bucket are never deleted), `/health/par2-jobs/{id}`, `/health/schedule`, `/health/scan` (GET/POST/DELETE) |
 | Library & links | `/library`, `/library/preview`, `/library/check`, `/library/confirm`, `/library/cancel`, `/library/keys/revoke`, `/library/legacy/stop`, `/library/altmount/paths/stop`, `/library/altmount/strm/stop`, `/links` |
 | Arr | `/arr/status`, `/arr/test`, `/arr/discover`, `/arr/reconcile`, `/arr/reconcile/{instance}/{at}`, `/arr/reconcile/{instance}/{at}/confirm`, `/arr/queue/remove-unimportable` |
-| Providers | `/providers/status`, `/providers/check`, `/providers/{id}/speed-test`, `/providers/{id}/tune-connections`, `/providers/{id}/retry`, `/providers/{id}/usage/reset`, `/providers/tune-pipeline`, `/provider-tests`, `/provider-usage` |
+| Providers | `/providers/status`, `/providers/check`, `/providers/{id}/speed-test`, `/providers/{id}/tune-connections`, `/providers/{id}/retry`, `/providers/{id}/usage/reset`, `/providers/tune-pipeline`, `/provider-tests`, `/provider-tests/{id}`, `/provider-usage` |
 | Backups & database | `/backups`, `/backups/{name}`, `/backups/{name}/file`, `/backups/{name}/restore`, `/backups/{name}/verify`, `/backups/upload`, `/backups/remote/test` (POST; uploads and removes a probe file using the saved off-site settings), `/backups/undo`, `/backups/last-restore`, `/backups/legacy`, `/database`, `/database/check`, `/database/cutover`, `/database/migration`, `/database/rollback/{revision}` (DELETE) |
 | Maintenance | `/maintenance`, `/maintenance/{job}/run`, `/maintenance/cancel`, `/maintenance/{job}/report`, `/maintenance/{job}/report/confirm`, `/maintenance/{job}/report/search` |
 | HTTPS certificate | `/tls`, `/tls/certificate` |
@@ -56,6 +56,8 @@ See [Connect Arr apps](Connect-Arr-Apps).
 | Upgrade (1.x import) | `/upgrade/status`, `/upgrade/report`, `/upgrade/report/seen`, `/upgrade/retry`, `/upgrade/leftovers`, `/upgrade/leftovers/scan`, `/upgrade/leftovers/dismiss` |
 
 (All prefixed with `/api/v1`.)
+
+`POST /providers/{id}/speed-test` takes a JSON body with `budget_bytes` and the `revision` of the preview returned by `GET /provider-tests`; `allow_block` and `ignore_download_limit` are optional and default to false. `DELETE /provider-tests/{id}` stops only that job, while `DELETE /provider-tests` stops the current one.
 
 `GET /health/summary` answers `{ "states": [...], "adhoc": {...} }`: library files per health
 state, plus the direct-play reads, which are not library files and so have no health state of

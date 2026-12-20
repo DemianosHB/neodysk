@@ -187,6 +187,20 @@ impl LoopbackServer {
         Self::start_with(articles, None, behavior).await
     }
 
+    /// Greets connections beyond `max_connections` with a refusal and paces article bodies.
+    pub async fn start_limited_impaired(
+        articles: impl IntoIterator<Item = Article>,
+        max_connections: usize,
+        impairment: Impairment,
+    ) -> io::Result<Self> {
+        let behavior = Behavior {
+            max_connections,
+            impairment,
+            ..Behavior::default()
+        };
+        Self::start_with(articles, None, behavior).await
+    }
+
     /// Every connection is closed abruptly after answering `bodies` BODY commands,
     /// discarding any further pipelined requests.
     pub async fn start_dropping(

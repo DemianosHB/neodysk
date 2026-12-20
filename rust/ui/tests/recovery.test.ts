@@ -59,7 +59,7 @@ test("a dry run shows the estimate, its unknown parts and its uncertainty", () =
     "maintenance.recovery.estimate.unknown_sources",
     "maintenance.recovery.estimate.uncertain",
   ]);
-  assert.match(text, /"size":"500\.0 MB"/);
+  assert.match(text, /"size":"500 MB"/);
   assert.equal(r.recoverySummary(t, report(true), { ...recovery, sources: 0 }), "maintenance.recovery.estimate.no_sources maintenance.recovery.estimate.uncertain");
 });
 

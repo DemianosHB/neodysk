@@ -48,10 +48,15 @@ test("English: sizes and rates in decimal units", () => {
     [f.bytes(0), "0 B"],
     [f.bytes(999), "999 B"],
     [f.bytes(1000), "1.0 KB"],
-    [f.bytes(999_949), "999.9 KB"],
+    [f.bytes(99_940), "99.9 KB"],
+    [f.bytes(99_960), "100 KB"],
+    [f.bytes(999_949), "1.0 MB"],
+    [f.bytes(999_499), "999 KB"],
+    [f.bytes(999_600), "1.0 MB"],
     [f.bytes(1_000_000), "1.0 MB"],
+    [f.bytes(99_960_000), "100 MB"],
     [f.bytes(1.4e12), "1.4 TB"],
-    [f.bytes(1e15), "1000.0 TB"],
+    [f.bytes(1e15), "1000 TB"],
     [f.bytes(9_949_000_000, true), "9.9 GB"],
     [f.bytes(9_950_000_000, true), "10 GB"],
     [f.bytes(83e9, true), "83 GB"],
@@ -128,6 +133,25 @@ test("a UTC hour of day keeps the 24-hour clock", () => {
   assert.equal(f.utcHour(23), "23:00");
   f.setLocale("de-DE", "de-DE");
   assert.equal(f.utcHour(6), "06:00");
+});
+
+test("a typed size converts to exact bytes", () => {
+  f.setLocale("en-US", "en");
+  assert.equal(f.typedBytes("2000", 6), 2_000_000_000);
+  assert.equal(f.typedBytes(" 1.1 ", 6), 1_100_000);
+  assert.equal(f.typedBytes(".5", 6), 500_000);
+  assert.equal(f.typedBytes("0.000001", 6), 1);
+  assert.equal(f.typedBytes("0", 6), 0);
+  assert.equal(f.typedBytes("9007199254.740991", 6), Number.MAX_SAFE_INTEGER);
+  assert.equal(f.typedBytes("9007199254.740992", 6), undefined);
+  assert.equal(f.typedBytes("9007199255", 6), undefined);
+  for (const text of ["0.0000001", "-1", "1e3", "1,000", "", ".", "MB"]) {
+    assert.equal(f.typedBytes(text, 6), undefined, text);
+  }
+  f.setLocale("de-DE", "de-DE");
+  assert.equal(f.typedBytes("1,5", 6), 1_500_000);
+  assert.equal(f.typedBytes("1.5", 6), 1_500_000);
+  f.setLocale("en-US", "en");
 });
 
 test("typed numbers accept what the page shows", () => {

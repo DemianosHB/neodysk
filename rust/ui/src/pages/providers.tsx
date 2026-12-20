@@ -14,7 +14,7 @@ import {
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -38,6 +38,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -72,6 +73,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ago, bytes, duration, gigabytes, mbps, monthDay, num } from "../format";
+import { active, speedConnections, speedDepth } from "../speed-test";
 import { Empty, Failure, Field, IconButton, InfoTip, Loading, SettingsSection, Status, type Tone } from "../ui";
 import { blankProvider, ProviderSheet } from "./provider-sheet";
 import { ProviderTestDialog, type TestTarget, useProviderTests } from "./provider-test-dialog";
@@ -127,6 +129,7 @@ export function Providers({ title, description }: { title: string; description: 
   const save = useSaveSettings();
   const [editing, setEditing] = useState<Provider | null>(null);
   const tests = useProviderTests();
+  const job = tests.data?.job;
   const [testing, setTesting] = useState<TestTarget | null>(null);
   const [resetting, setResetting] = useState<Provider | null>(null);
   const [removing, setRemoving] = useState<Provider | null>(null);
@@ -147,6 +150,16 @@ export function Providers({ title, description }: { title: string; description: 
     refetchInterval: 5_000,
   });
   const queryClient = useQueryClient();
+  const ran = useRef<string | null>(null);
+  useEffect(() => {
+    if (!job) return;
+    if (active(job.state)) ran.current = job.id;
+    else if (ran.current === job.id) {
+      ran.current = null;
+      void queryClient.invalidateQueries({ queryKey: USAGE });
+      void queryClient.invalidateQueries({ queryKey: STATUS });
+    }
+  }, [job, queryClient]);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor),
@@ -171,7 +184,7 @@ export function Providers({ title, description }: { title: string; description: 
   );
   const lanes = lanesOf(levels.flat(), colors);
   const existing = editing !== null && providers.some((p) => p.id === editing.id);
-  const busy = tests.data?.job?.state === "running";
+  const busy = active(job?.state);
   const speeds = tests.data?.speeds ?? {};
   const add = () => {
     save.reset();
@@ -274,12 +287,16 @@ export function Providers({ title, description }: { title: string; description: 
       description={description}
       actions={
         <>
-          {busy ? (
-            <Button variant="outline" onClick={() => setTesting({ id: null, view: true })}>
-              <Loader2 className="animate-spin" />
-              {t("providers.test_running")}
+          {job && (
+            <Button
+              variant="outline"
+              onClick={() => setTesting({ id: null, view: true, job: job.id, kind: job.kind })}
+            >
+              {busy ? <Loader2 className="animate-spin" /> : <Gauge />}
+              {busy ? t("providers.test_running") : t("providers.last_test")}
             </Button>
-          ) : (
+          )}
+          {!busy && (
             <Button
               variant="outline"
               disabled={locked || !providers.some((p) => p.enabled)}
@@ -372,7 +389,7 @@ export function Providers({ title, description }: { title: string; description: 
                         <IconButton
                           label={`Speed test ${p.name}`}
                           disabled={busy}
-                          onClick={() => setTesting({ id: p.id, name: p.name, kind: "speed" })}
+                          onClick={() => setTesting({ id: p.id, name: p.name, kind: "speed", enabled: p.enabled })}
                         >
                           <Gauge />
                         </IconButton>
@@ -739,6 +756,24 @@ function RetryLogin({ provider }: { provider: Provider }) {
   );
 }
 
+function SpeedDetails({ speed, provider }: { speed: Schemas["Speed"]; provider: Provider }) {
+  const { t } = useTranslation();
+  const connections = speedConnections(speed, provider.max_connections);
+  const depth = speedDepth(speed, provider.pipeline_depth);
+  const repeats = speed.repeats ?? 0;
+  const reserved = connections?.reserved ?? 0;
+  const parts = [
+    connections && t("providers.row.speed_productive", { count: connections.productive }),
+    reserved > 0 && t("providers.row.speed_reserved", { count: reserved }),
+    connections && t("providers.row.speed_configured", { count: connections.configured }),
+    depth != null && t("providers.row.speed_depth", { depth }),
+    speed.limit_mb_per_s != null && t("providers.row.speed_limit", { rate: mbps(speed.limit_mb_per_s, 0) }),
+    speed.ignore_download_limit === true && t("providers.row.speed_limit_ignored"),
+    repeats > 0 && t("providers.row.speed_repeats", { count: repeats }),
+  ].filter(Boolean);
+  return parts.length > 0 ? ` · ${parts.join(" · ")}` : null;
+}
+
 function Row({
   provider,
   backbone,
@@ -831,13 +866,25 @@ function Row({
             depth: num(provider.pipeline_depth),
           })}
           {provider.tls ? null : <span> · {t("providers.row.no_tls")}</span>}
-          {speed && (
-            <span title={t("providers.row.last_speed_test", { when: ago(speed.at) })}>
-              {" · "}
-              <span className="text-foreground tabular-nums">{mbps(speed.mb_per_s)}</span> {ago(speed.at)}
-            </span>
-          )}
         </div>
+        {speed && (
+          <div className="text-muted-foreground text-xs">
+            <span title={t("providers.row.last_speed_test", { when: ago(speed.at) })}>
+              <Trans
+                i18nKey={
+                  speed.route === "socks5"
+                    ? "providers.row.speed_socks5"
+                    : speed.route === "direct"
+                      ? "providers.row.speed_direct"
+                      : "providers.row.speed"
+                }
+                values={{ rate: mbps(speed.mb_per_s), when: ago(speed.at) }}
+                components={{ rate: <span className="text-foreground tabular-nums" /> }}
+              />
+            </span>
+            <SpeedDetails speed={speed} provider={provider} />
+          </div>
+        )}
         {twin && (
           <div className="text-muted-foreground text-xs">
             {t("providers.row.twin", { name: twin })}
