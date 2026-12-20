@@ -14,7 +14,7 @@ use infinidysk_core::{
     BlobId, FileMeta, ItemId, ItemKind, JobId, blob, gate::BenchmarkGate, media, name::fold,
 };
 use infinidysk_db::{
-    Change, Db, FirstCheck, Handoff, HistoryEntry, Item, JobStatus, QueueEntry, now_ms,
+    Change, Db, FirstCheck, Handoff, HistoryEntry, Item, JobStatus, QueueEntry, Rejection, now_ms,
 };
 use infinidysk_nntp::Client;
 use tokio::sync::{Notify, watch};
@@ -33,10 +33,8 @@ const BACKOFF_MINUTES: [u64; 5] = [1, 2, 4, 8, 15];
 /// Upper bound on idle sleeps, so jobs waiting to retry start without a wake-up.
 const POLL: Duration = Duration::from_secs(5);
 const MAX_DUPLICATES: u32 = 99;
-/// Files whose first article id is compared against releases health had replaced.
-const REJECTED_PROBES: usize = 1000;
 const REJECTED: &str =
-    "Rejected: this release was recently replaced because its articles are missing.";
+    "Rejected: this NZB shares an article with a release that health recently replaced.";
 /// Jobs importing at once unless configured.
 pub const CONCURRENCY: usize = 2;
 /// Config key holding the global pause, `true` or absent.
@@ -233,7 +231,8 @@ impl InspectionSlot<'_> {
         let mut inspector = Inspector::default();
         tokio::time::timeout_at(inspector.deadline(), async {
             for level in 0..=INNER_NZBS {
-                if queue.rejected(&job_name, &parsed).await? {
+                // A name match alone imports with a full check, which inspection does not run.
+                if queue.rejected(&job_name, &parsed).await? == Rejection::Articles {
                     return Ok(inspector.failed(FailureKind::Rejected, REJECTED.to_owned()));
                 }
                 let named = password
@@ -624,8 +623,10 @@ impl Queue {
 
     /// Validates and stores an NZB (plain, gzip or bzip2) and queues it; an identical stored
     /// NZB is reused. The same content already
-    /// queued returns that job instead. An invalid NZB is recorded as failed and returns its
-    /// error; a release health rejected is recorded as failed and returns that job.
+    /// queued returns that job instead, before any rejection applies. An invalid NZB is
+    /// recorded as failed and returns its error. An NZB in which some file's first article id
+    /// matches one health remembers is recorded as failed and returns that job; a name-only
+    /// match queues for a full availability check on import.
     pub async fn enqueue_owned(&self, job: &Submission<'_>, raw: Vec<u8>) -> Result<JobId, Error> {
         self.enqueue_with_unread_consent(job, raw, false).await
     }
@@ -684,12 +685,16 @@ impl Queue {
         };
         let total_bytes = parsed.files.iter().map(nzb::File::bytes).sum();
         let job_name = names::job_name(job.file_name);
+        // Keep the batched queries outside the submission lock. A queued duplicate
+        // takes precedence over both a rejection and a lookup error.
+        let rejection = self.rejected(&job_name, &parsed).await;
         let _submit = self.submit.lock().await;
         if let Some(id) = self.db.duplicate_submission(&content_hash, consent).await? {
             tracing::info!(job = %id, "same NZB already queued; returning that job");
             return Ok(Placement::Queued(id));
         }
-        if self.rejected(&job_name, &parsed).await? {
+        // A name match alone queues; the import checks every article.
+        if rejection? == Rejection::Articles {
             let id = self.refuse(job, total_bytes, REJECTED.to_owned()).await?;
             return Ok(Placement::Rejected(id));
         }
@@ -843,17 +848,17 @@ impl Queue {
         Ok(id)
     }
 
-    /// Whether health asked an Arr to replace this release.
-    async fn rejected(&self, job_name: &str, parsed: &nzb::Nzb) -> Result<bool, Error> {
-        // Health remembers each rejected file's leading ids, so a file's first id is enough.
+    /// How this NZB matches a release health asked an Arr to replace. Called at
+    /// submission, at inspection and at each worker attempt, including for inner NZBs.
+    async fn rejected(&self, job_name: &str, parsed: &nzb::Nzb) -> Result<Rejection, Error> {
+        // Compare just the first id of each file. A late file may be the only match.
         let ids: Vec<&str> = parsed
             .files
             .iter()
             .filter_map(|f| f.segments.first())
-            .take(REJECTED_PROBES)
             .map(|s| s.id.as_str())
             .collect();
-        Ok(self.db.is_rejected(job_name, &ids, now_ms()).await?)
+        Ok(self.db.rejection(job_name, &ids, now_ms()).await?)
     }
 
     /// Queues a failed history job again from its stored NZB, as a new job.
@@ -1308,12 +1313,23 @@ impl Queue {
             Ok(parsed) => parsed,
             Err(error) => return Ok(Outcome::Failed(error.to_string())),
         };
-        let rules = Arc::clone(&self.rules.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut rules = Arc::clone(&self.rules.lock().unwrap_or_else(PoisonError::into_inner));
         let mut inner: Option<Inner> = None;
         for _ in 0..=INNER_NZBS {
-            // A job queued before health rejected its release.
-            if self.rejected(&job.job_name, &parsed).await? {
-                return Ok(Outcome::Failed(REJECTED.to_owned()));
+            // Classified once per attempt and per inner NZB, before its import starts. A
+            // rejection health records while the import runs does not stop its publication.
+            match self.rejected(&job.job_name, &parsed).await? {
+                // A job queued before health rejected its release.
+                Rejection::Articles => return Ok(Outcome::Failed(REJECTED.to_owned())),
+                // The same name may be a new upload: check every article, for this job only.
+                Rejection::Name if rules.check_percent < 100 => {
+                    tracing::info!(
+                        job = %job.id,
+                        "name matches a release health recently replaced; checking every article"
+                    );
+                    Arc::make_mut(&mut rules).check_percent = 100;
+                }
+                Rejection::Name | Rejection::None => {}
             }
             // The password in the job's name opens what the job posted, not an inner NZB's files.
             let named = names::password(&job.file_name).filter(|_| inner.is_none());

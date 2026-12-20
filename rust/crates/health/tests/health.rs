@@ -662,6 +662,47 @@ async fn a_full_import_is_the_first_health_check() {
     );
 }
 
+#[tokio::test]
+async fn a_name_matched_import_is_the_first_health_check() {
+    let (articles, len) = mkv("name-matched");
+    let server = LoopbackServer::start(articles.clone()).await.unwrap();
+    let path = std::env::temp_dir().join(format!("infinidysk-health-{}.sqlite", ItemId::new()));
+    let db = Db::connect(&format!("sqlite:{}", path.display()))
+        .await
+        .unwrap();
+    let queue = Queue::new(db.clone(), client(&server));
+    queue.set_verifier(Arc::new(FirstCheck));
+    queue.update_rules(|r| r.check_percent = 5);
+    // Health remembers the release name with an article no NZB lists: a name-only match.
+    db.reject_release("job", &["replaced-0@loopback"], 0, i64::MAX)
+        .await
+        .unwrap();
+    let job = Submission {
+        file_name: "job.nzb",
+        category: "tv",
+        priority: 0,
+        post_processing: 0,
+        indexer_name: None,
+    };
+    queue
+        .enqueue(&job, &nzb(&articles, len, "a.mkv"))
+        .await
+        .unwrap();
+    assert!(queue.process_next().await);
+    let item = db
+        .item_by_path("/content/tv/job/job.mkv")
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, status) = db.health(item.id).await.unwrap().unwrap();
+    assert_eq!(
+        status.state,
+        HealthState::Healthy,
+        "the name forced a full check"
+    );
+    assert!(status.last_check.is_some());
+}
+
 /// A running [`sonarr`], as the only Arr instance.
 async fn fake_sonarr() -> (Log, watch::Receiver<Vec<Arr>>) {
     let log: Log = Arc::default();

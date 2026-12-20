@@ -954,11 +954,11 @@
       "title": "Bibliotheksbereinigung angehalten"
     },
     "rejected": {
-      "description": "Die Integritätsprüfung hat ein Arr gebeten, diese zu ersetzen. Eine NZB mit demselben Namen oder denselben Artikeln wird nicht importiert, bis die Sperre abläuft, damit das Arr ein anderes Release wählt.",
       "expires": "Läuft ab",
       "rejected": "Abgelehnt",
       "release": "Release",
       "shown": "{{shown, number}} von {{total, number}}",
+      "summary": "Die Integritätsprüfung hat ein Arr gebeten, diese Releases zu ersetzen. Bis die Sperre abläuft, lehnt die Warteschlange eine NZB ab, wenn die erste Artikel-ID einer Datei mit einer gespeicherten ID übereinstimmt. Stimmt nur der Name überein, prüft die Warteschlange jeden Artikel auf Verfügbarkeit.",
       "title": "Abgelehnte Releases"
     },
     "repair": {
