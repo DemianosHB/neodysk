@@ -10,6 +10,7 @@ mod connections;
 mod downloads;
 #[doc(hidden)] // Public for the `nntp_body` fuzz target; not a supported API.
 pub mod framing;
+mod io_runtime;
 mod missing;
 pub mod patch;
 mod pool;
@@ -39,6 +40,7 @@ pub use connection::{
 };
 pub use connections::Connections;
 pub use downloads::{Demand, Downloads, Lane};
+pub use io_runtime::{IoRuntime, IoRuntimeConfig, IoRuntimeStats, PrimaryHooks};
 pub use pool::{
     DiagnosticReply, Pool, PoolConfig, PoolConnectError, PoolConnectErrorKind, PrewarmReport,
     QuitReport, ReplyMeter, ShutdownReport, TrackedRequest,
