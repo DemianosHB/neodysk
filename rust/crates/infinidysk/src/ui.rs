@@ -1,13 +1,20 @@
 //! The embedded web UI. Browsers `GET` it from any path the APIs and `WebDAV` do not own;
 //! unknown paths get `index.html` so client-side routes survive a reload.
 
+use axum::body::Bytes;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use infinidysk_core::url::UrlBase;
 use rust_embed::RustEmbed;
-use std::sync::LazyLock;
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::io::Write as _;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 #[derive(RustEmbed)]
 #[folder = "../../ui/dist"]
@@ -147,21 +154,71 @@ pub async fn serve(request: Request, next: Next) -> Response {
     } else {
         file.metadata.mimetype().to_owned()
     };
-    let data = if mime.starts_with("text/html") {
-        page(&file.data, &base)
+    let embedded = file.metadata.sha256_hash();
+    let (data, hash) = served(file.data, embedded, mime.starts_with("text/html"), &base);
+    asset(data, hash, &mime, cache, request.headers()).await
+}
+
+/// The bytes a file answers with and the hash the gzip cache keys on. HTML goes through
+/// `page()` for the URL base first, so a page under a subfolder never reuses the root
+/// page's compressed copy; everything else is served as embedded.
+fn served(
+    data: Cow<'static, [u8]>,
+    embedded: [u8; 32],
+    html: bool,
+    base: &str,
+) -> (Cow<'static, [u8]>, [u8; 32]) {
+    if !html {
+        return (data, embedded);
+    }
+    let data = page(&data, base);
+    let digest = Sha256::digest(&data);
+    let mut hash = [0_u8; 32];
+    hash.copy_from_slice(&digest);
+    (Cow::Owned(data), hash)
+}
+
+/// One embedded file, gzipped when the browser accepts gzip and gzip makes it smaller.
+/// Only this middleware's own files come through here, so `WebDAV`, streams, SSE and the
+/// API stay uncompressed.
+async fn asset(
+    data: Cow<'static, [u8]>,
+    hash: [u8; 32],
+    mime: &str,
+    cache: &'static str,
+    headers: &HeaderMap,
+) -> Response {
+    let compressible = compressible(mime);
+    let gzipped = if compressible && accepts_gzip(headers) {
+        gzip_cached(&data, hash).await
     } else {
-        file.data.into_owned()
+        None
+    };
+    let body = match &gzipped {
+        Some(body) => axum::body::Body::from(body.clone()),
+        None => match data {
+            Cow::Borrowed(bytes) => axum::body::Body::from(bytes),
+            Cow::Owned(bytes) => axum::body::Body::from(bytes),
+        },
     };
     let mut response = (
         [
-            (header::CONTENT_TYPE, mime.as_str()),
+            (header::CONTENT_TYPE, mime),
             (header::CACHE_CONTROL, cache),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "same-origin"),
         ],
-        data,
+        body,
     )
         .into_response();
+    if compressible {
+        let headers = response.headers_mut();
+        // A shared cache must not hand a gzipped copy to a client that refused gzip.
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+        if gzipped.is_some() {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+    }
     if mime.starts_with("text/html") {
         let headers = response.headers_mut();
         headers.insert(
@@ -173,9 +230,248 @@ pub async fn serve(request: Request, next: Next) -> Response {
     response
 }
 
+/// Text the UI build emits. Fonts and images are compressed formats already.
+fn compressible(mime: &str) -> bool {
+    let essence = mime.split(';').next().unwrap_or(mime).trim();
+    essence.starts_with("text/")
+        || matches!(
+            essence,
+            "application/javascript"
+                | "application/json"
+                | "application/manifest+json"
+                | "application/wasm"
+                | "image/svg+xml"
+        )
+}
+
+/// `Accept-Encoding` names `gzip` (or `*`) with a nonzero `q`.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let mut star = false;
+    for coding in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+    {
+        let mut parts = coding.split(';');
+        let name = parts.next().unwrap_or_default().trim();
+        let allowed = parts
+            .filter_map(|p| {
+                let p = p.trim();
+                // Parameter names are case-insensitive: `Q=0` refuses gzip too.
+                (p.len() >= 2 && p[..2].eq_ignore_ascii_case("q=")).then(|| &p[2..])
+            })
+            .all(|q| q.trim().parse::<f32>().is_ok_and(|q| q > 0.0));
+        if name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip") {
+            return allowed;
+        }
+        if name == "*" {
+            star = allowed;
+        }
+    }
+    star
+}
+
+/// The gzipped copy of a file content, made once per content and kept for the life of
+/// the process. The map holds one entry per UI file and URL base, so it stays small.
+// ponytail: gzip only, since `flate2` is already here and every browser takes it. (#353)
+// Brotli or zstd would save another ~15% on the entry script; the upgrade path is a
+// precompressed build step.
+async fn gzip_cached(data: &[u8], hash: [u8; 32]) -> Option<Bytes> {
+    static CACHE: LazyLock<Mutex<HashMap<[u8; 32], Option<Bytes>>>> = LazyLock::new(Mutex::default);
+    let cached = CACHE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&hash)
+        .cloned();
+    if let Some(body) = cached {
+        return body;
+    }
+    // One copy per content, on the first request only. The compression runs off the async
+    // executor, and the task stores its result itself, so the work is kept when this
+    // request goes away while it runs. A task that panics stores nothing: the next
+    // request tries again.
+    let data = data.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let body = gzip(&data);
+        CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(hash, body.clone());
+        body
+    })
+    .await
+    .ok()?
+}
+
+/// `None` when gzip does not make the file smaller.
+fn gzip(data: &[u8]) -> Option<Bytes> {
+    let mut encoder = GzEncoder::new(Vec::with_capacity(data.len() / 3), Compression::best());
+    encoder.write_all(data).ok()?;
+    let body = encoder.finish().ok()?;
+    (body.len() < data.len()).then(|| Bytes::from(body))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::{HeaderMap, HeaderValue, header};
+    use flate2::read::GzDecoder;
+    use std::borrow::Cow;
+    use std::io::Read as _;
+
+    fn accept(value: &'static str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(value));
+        headers
+    }
+
+    async fn body_of(response: axum::response::Response) -> (HeaderMap, Vec<u8>) {
+        let headers = response.headers().clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        (headers, body)
+    }
+
+    fn inflate(body: &[u8]) -> Vec<u8> {
+        let mut inflated = Vec::new();
+        GzDecoder::new(body).read_to_end(&mut inflated).unwrap();
+        inflated
+    }
+
+    #[tokio::test]
+    async fn script_is_gzipped_only_when_the_browser_asks() {
+        let script: Vec<u8> = (0..4_000)
+            .flat_map(|i| format!("export const v{i} = {i};\n").into_bytes())
+            .collect();
+        let response = |headers: HeaderMap| {
+            let script = script.clone();
+            async move {
+                let response = super::asset(
+                    script.into(),
+                    [7; 32],
+                    "text/javascript",
+                    "public, max-age=31536000, immutable",
+                    &headers,
+                )
+                .await;
+                body_of(response).await
+            }
+        };
+
+        for accepted in ["gzip, deflate, br, zstd", "x-gzip", "br;q=1, *;q=0.5"] {
+            let (headers, body) = response(accept(accepted)).await;
+            assert_eq!(headers[header::CONTENT_ENCODING], "gzip", "{accepted}");
+            assert_eq!(headers[header::VARY], "accept-encoding", "{accepted}");
+            assert!(body.len() < script.len() / 4, "{accepted}");
+            assert_eq!(inflate(&body), script, "{accepted}");
+        }
+
+        for refused in ["identity", "br, gzip;q=0", "gzip;q=0.0, *", "gzip;Q=0"] {
+            let (headers, body) = response(accept(refused)).await;
+            assert!(headers.get(header::CONTENT_ENCODING).is_none(), "{refused}");
+            assert_eq!(headers[header::VARY], "accept-encoding", "{refused}");
+            assert_eq!(body, script, "{refused}");
+        }
+        let (headers, body) = response(HeaderMap::new()).await;
+        assert!(headers.get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(body, script);
+    }
+
+    #[tokio::test]
+    async fn fonts_and_images_go_out_as_they_are() {
+        for (hash, mime, data) in [
+            ([8; 32], "font/woff2", vec![0_u8; 8_000]),
+            ([9; 32], "image/png", vec![1_u8; 8_000]),
+        ] {
+            let response =
+                super::asset(data.clone().into(), hash, mime, "no-cache", &accept("gzip")).await;
+            assert!(
+                response.headers().get(header::CONTENT_ENCODING).is_none(),
+                "{mime}"
+            );
+            assert!(response.headers().get(header::VARY).is_none(), "{mime}");
+            let (_, body) = body_of(response).await;
+            assert_eq!(body, data, "{mime}");
+        }
+    }
+
+    #[tokio::test]
+    async fn html_is_gzipped_after_the_base_transformation() {
+        // Long enough that gzip clearly wins. Root first, then the subfolder: a cache
+        // keyed on the embedded file alone would hand the subfolder the root page's
+        // compressed copy, and the round trip below would fail.
+        let html = INDEX.repeat(20);
+        for base in ["", "/neodysk"] {
+            let (data, hash) =
+                super::served(Cow::Owned(html.clone().into_bytes()), [6; 32], true, base);
+            let expected = data.to_vec();
+            let response = super::asset(data, hash, "text/html", "no-cache", &accept("gzip")).await;
+            let (headers, body) = body_of(response).await;
+            assert_eq!(headers[header::CONTENT_ENCODING], "gzip", "{base}");
+            assert_eq!(headers[header::VARY], "accept-encoding", "{base}");
+            assert_eq!(
+                headers[header::CONTENT_SECURITY_POLICY],
+                super::CSP,
+                "{base}"
+            );
+            assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY", "{base}");
+            assert!(body.len() < expected.len(), "{base}");
+            assert_eq!(inflate(&body), expected, "{base}");
+            let page = String::from_utf8(expected).unwrap();
+            if base.is_empty() {
+                assert!(page.contains("src=\"/assets/index-a1.js\""), "{base}");
+            } else {
+                assert!(
+                    page.contains("src=\"/neodysk/assets/index-a1.js\""),
+                    "{base}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_embedded_dist_round_trips_through_gzip() {
+        // Every embedded file goes the way `serve()` sends it. CI runs this against the
+        // placeholder page `build.rs` writes when no UI build exists, so the "at least
+        // one file was gzipped" check only bites on a real `ui/dist`.
+        let names: Vec<String> = super::Assets::iter().map(Cow::into_owned).collect();
+        let mut gzipped = 0_usize;
+        for name in &names {
+            let Some(file) = super::Assets::get(name) else {
+                continue;
+            };
+            let mime = super::mime_for(name, file.metadata.mimetype());
+            let embedded = file.metadata.sha256_hash();
+            let (data, hash) = super::served(
+                file.data,
+                embedded,
+                mime.starts_with("text/html"),
+                "/neodysk",
+            );
+            let expected = data.to_vec();
+            let response = super::asset(data, hash, &mime, "no-cache", &accept("gzip")).await;
+            let (headers, body) = body_of(response).await;
+            assert_eq!(
+                headers.get(header::VARY).is_some(),
+                super::compressible(&mime),
+                "{name}"
+            );
+            if headers.get(header::CONTENT_ENCODING).is_some() {
+                assert_eq!(headers[header::CONTENT_ENCODING], "gzip", "{name}");
+                assert!(body.len() < expected.len(), "{name}");
+                assert_eq!(inflate(&body), expected, "{name}");
+                gzipped += 1;
+            } else {
+                assert_eq!(body, expected, "{name}");
+            }
+        }
+        // A real Vite build holds more than the single placeholder page.
+        if names.len() > 1 {
+            assert!(gzipped > 0, "no embedded file was gzipped");
+        }
+    }
 
     const INDEX: &str = "<head><link rel=\"icon\" href=\"./logo.svg\">\
         <link rel=\"manifest\" href=\"./manifest.webmanifest\">\

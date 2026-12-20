@@ -21,6 +21,7 @@ Two layers: the upstream 2.x base (vendored from [infinidysk](https://github.com
   STRM links keep playing after the import and are rewritten in place, with `import-rollback`
   to reverse that (see [Upgrade from 1.x](Upgrade-from-1x))
 - HTTPS web interface with a generated self-signed certificate or your own (#570) — Settings → System → HTTPS and certificates
+- A faster first UI load (#1039): the web UI's scripts, styles and pages go out **gzipped** when the browser's `Accept-Encoding` allows it, with `Vary: Accept-Encoding` so shared caches separate the variants; fonts and images are compressed formats already and stay untouched, and WebDAV, streams, SSE and the API are never compressed
 - Reader-only NNTP listener for external clients such as SABnzbd and NZBGet (#570): scoped, revocable tokens, `STARTTLS` with the shared certificate, articles fetched live through your providers — Settings → Extras → NNTP access
 - Indexer RSS/Atom feeds per category with include/exclude filters and one-click enqueue (#580) — Feeds page; see [Indexer feeds](Indexer-Feeds)
 - Watchlist sync (#800): titles on a Trakt, MDBList or Plex watchlist are searched and prepared with preflight (or queued on request), each only once — Watchlists page; see [Watchlists](Watchlists)
