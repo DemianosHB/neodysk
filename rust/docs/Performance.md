@@ -29,6 +29,15 @@ cargo run --release --locked -p infinidysk-bench -- --scenario par2- --json par2
 # numbers isolate decode cost; `plain` is the unpacked comparison, `rar` uses a small
 # fixture so compare its cpuMsPerMb, not throughput):
 cargo run --release --locked -p infinidysk-bench -- --scenario archive- --json archive.json
+
+# Select the client's NNTP I/O wiring (default `primary`, matching the app since the
+# #1042 phase-4 port): `primary` co-locates shard 0 on a single-threaded client runtime
+# with lazy overflow shards, `dedicated` runs NNTP I/O on separate shard threads beside
+# a multi-threaded client runtime. The loopback server keeps its own runtime either way:
+cargo run --release --locked -p infinidysk-bench -- --io dedicated --scenario plain-http-like-w4
+
+# Unimpaired TLS 1.3 loopback saturation, single- and multi-viewer, sharing one pool:
+cargo run --release --locked -p infinidysk-bench -- --scenario sat-tls
 ```
 
 The `sustained-plain-buffered-*` scenarios read a 1 GiB corpus and need roughly 4 GiB of
@@ -50,6 +59,11 @@ free memory. On a smaller machine, run them one at a time
 - 1.x baselines come from `backend.Benchmarks/Baselines/*.json` on the archived `v1` line (tag `v1-archive`), matched
   by scenario and metric name. The 1.x sustained-suite numbers are placeholders
   (30 MB/s), so they are not used as baselines here.
+- Since the #1042 phase-4 port the bench client mirrors the app's NNTP I/O wiring
+  (`--io primary` by default, `--io dedicated` for the previous wiring), where earlier
+  runs used a client with no I/O runtime at all — older published figures are therefore
+  not like-for-like with newer ones. Every run also prints shard telemetry next to the
+  metrics: active/max shards, socket migrations, per-shard connections and busy %.
 
 ## Published figures
 
@@ -107,6 +121,48 @@ par2-active recovered the one lost article (verified bytes 33.6 MB, retained pat
 | par2-availability | check answered in 342.6 ms, 3 BODY + 61 STAT commands, 1.6 MB provider bytes, 0 preemptions, permits restored |
 | par2-availability-active | check answered in 709.1 ms while playing at 183.9 MB/s (to 8 MB 86.0 ms), 132 BODY + 63 STAT commands, 2.1 MB provider bytes, 1 preemption, permits restored |
 | par2-availability-idle | check skipped (0 ms) while playing at 192.4 MB/s (to 8 MB 67.2 ms), 128 BODY + 0 STAT commands, 0 provider bytes, permits restored |
+
+### Phase-4 paired gate (#1042, co-located primary runtime)
+
+Measured 2026-12-20 on the same hardware class as the tables above (WSL2, 16 vCPU,
+15 GiB), corpus seed 1025, loopback only. Two interleaved rounds (AB, then BA) of
+`--io dedicated` (NNTP I/O on dedicated shard threads beside a multi-threaded client
+runtime — the wiring before the phase-4 port) versus `--io primary` (shard 0 co-located
+on a single-threaded client runtime — the wiring after it). Every scenario averages 3
+timed repetitions internally; `cpuMsPerMb` is process-wide and includes the loopback
+server, which both modes share.
+
+| Scenario | dedicated MB/s | primary MB/s | Δ MB/s | dedicated CPU ms/MB | primary CPU ms/MB | Δ CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| paced-256mib-w4 | 84.2 | 84.2 | −0.0% | 1.25 | 1.17 | −7.1% |
+| paced-256mib-w4-40conn | 151.6 | 151.6 | +0.0% | 1.23 | 1.14 | −7.7% |
+| paced-256mib-w4-4conn | 17.6 | 17.6 | −0.0% | 2.18 | 1.86 | −14.4% |
+| sat-tls-1v-20c | 1775 | 2163 | +21.9% | 1.34 | 1.22 | −8.5% |
+| sat-tls-1v-40c | 1656 | 3247 | +96.1% | 1.39 | 1.31 | −5.5% |
+| sat-tls-2v-40c | 2221 | 3335 | +50.2% | 1.45 | 1.43 | −1.3% |
+| sat-tls-4v-40c | 2139 | 2878 | +34.6% | 1.52 | 1.56 | +2.5% |
+
+Byte agreement held in every run (`sha256Match` true everywhere; `par2-verify` provider
+bytes identical at 35,132,428 with permits restored). Seek latency was unchanged within
+noise (bounded reads: ttfb p50 107–111 ms in both modes). `par2-verify` verified in
+695–700 ms in both modes at ~3% lower CPU on primary.
+
+Reading these figures:
+
+- Provider-paced scenarios are impairment-limited, so throughput is identical by
+  construction; CPU per MB drops 7–14% with the co-located primary, repeatable across
+  both rounds and all three paced variants.
+- The unimpaired TLS scenarios saturate a single core, so both modes scale overflow
+  shards (dedicated reached 2/4, primary up to 4/4); primary still delivers +22–96%
+  throughput at equal or lower CPU, with longest read gaps roughly halved.
+- Two unimpaired scenarios were too noisy to read on this virtualized host:
+  `plain-http-like-w4` is a 2 MB file (wall ≈ 1 ms, startup-dominated; its reversed
+  repeat favored primary), and `profile-plain-http-like-w4` swung ±11% CPU between
+  rounds. They are not evidence of a regression either way.
+- Not covered by this quick gate: cold-ramp, disk-hit, the 1 GiB sustained scenarios,
+  the full PAR2 suite (only `par2-verify` ran), archive decoding, and a WebDAV/FUSE
+  live smoke. No live-provider runs — those need maintainer approval and a quota
+  budget. CI runs the full workspace suite and the weekly loopback smoke.
 
 ## Reading the figures
 
