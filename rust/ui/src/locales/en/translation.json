@@ -4879,6 +4879,13 @@
       "took": "Took",
       "when": "When"
     },
+    "detail": {
+      "attempted": "Attempted at",
+      "click_id": "Click ID",
+      "fail_reason": "Failure reason",
+      "provider_host": "Provider host"
+    },
+    "details": "Details",
     "empty": "No watchdog entries yet — they appear when a play verifies or queues candidates.",
     "hint": "Entries record every play attempt (pre-verify, queue, failover). Providers show their configured nickname.",
     "limit": "Limit",

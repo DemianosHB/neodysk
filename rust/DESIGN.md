@@ -1048,11 +1048,13 @@ Before shipping: every interactive element is keyboard-focusable; unavailable ac
 | Dialog footer (`sm`) | Stacked, primary on top | One row, right-aligned |
 | Metric tiles (`sm`, `lg`) | 2 columns | 3–6 columns |
 | Tables (`sm` to `2xl`) | Tertiary columns hidden | All columns |
+| Diagnostic logs (`xl`, Watchdog) | Card list, every fact wraps, Details disclosure | Table with every column and a Details row |
 
 - Page headers and toolbars wrap (`flex-wrap`); search inputs grow to fill the row.
 - No page-level horizontal scrolling; wide content scrolls inside its panel.
 - Dialogs: full width minus 32px, at most `100dvh - 2rem` tall, body scrolls.
 - No hover-only affordances: row actions stay visible; tooltips that carry information open on tap (`InfoTip`).
+- A log whose rows exist to diagnose a failure (Watchdog) hides no column on a phone: below its breakpoint each row becomes a card in a `divide-y` list (status and relative time, then labelled titles that `break-all`, the server's reason in `text-destructive` with `lang="en"`, and a wrapping line of labelled secondary facts). A **Details** button (`aria-expanded`, `aria-controls`) opens a `dl` with every value whole, including the absolute time; in the table it is an `IconButton` that opens a full-width row below. Truncated table cells keep marks such as "winner" outside the truncated text.
 - Only the shell and the settings save bar are sticky.
 - Shell: Escape closes the mobile menu and returns focus to its button (a 44px hit area). A new version shows a visible "Update available" line under the sidebar version link, not only a colour. The account label says "No sign-in needed" when sign-in is off. Status-block values wrap whole instead of truncating.
 - Player and traces: a failed stream shows the HTTP status and the server's own reason, with a hint to reopen the player; each waterfall row is a button with an accessible name; stat values wrap.
