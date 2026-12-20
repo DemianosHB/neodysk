@@ -16,6 +16,7 @@ use crate::article::{Body, Expect, Placement};
 use crate::breaker::{Attempt, Breaker, Outcome};
 use crate::connection::validate_message_id;
 use crate::downloads::Downloads;
+use crate::io_runtime::{IoRuntime, IoRuntimeStats};
 use crate::missing::Missing;
 use crate::pool::{Command, Failure, Load, Pool, Retired, Tag, join_all};
 use crate::stall::StallGuard;
@@ -84,6 +85,8 @@ pub struct Client {
     retired: Mutex<Vec<Weak<Downloads>>>,
     /// The shared window of import existence checks.
     checks: checks::Checks,
+    /// Dedicated NNTP I/O runtime shared across all provider pools on this client.
+    io_runtime: Option<Arc<IoRuntime>>,
 }
 
 /// Exclusive use of the providers for a diagnostic: background requests wait at
@@ -316,6 +319,16 @@ async fn gather<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Outpu
 impl Client {
     /// Without providers, articles with no repair fail with [`Error::Unavailable`].
     pub fn new(providers: impl IntoIterator<Item = Provider>) -> Self {
+        Self::with_io_runtime(providers, None)
+    }
+
+    /// Builds a client whose provider pools default to `io_runtime` for NNTP socket I/O
+    /// when provided. Pools already bound via [`Pool::with_io_runtime`] keep their
+    /// explicit runtime.
+    pub fn with_io_runtime(
+        providers: impl IntoIterator<Item = Provider>,
+        io_runtime: Option<Arc<IoRuntime>>,
+    ) -> Self {
         let client = Self {
             providers: RwLock::new(Arc::new([])),
             known: Mutex::default(),
@@ -331,9 +344,16 @@ impl Client {
             repairs_served: AtomicU64::new(0),
             retired: Mutex::default(),
             checks: checks::Checks::default(),
+            io_runtime,
         };
         client.replace(providers);
         client
+    }
+
+    /// Live utilization and sharding metrics for the dedicated NNTP I/O runtime, if enabled.
+    #[must_use]
+    pub fn io_runtime_stats(&self) -> Option<IoRuntimeStats> {
+        self.io_runtime.as_ref().map(|io| io.stats())
     }
 
     /// Switches every new request to `providers`, with fresh circuit breakers. The pools it
@@ -362,6 +382,9 @@ impl Client {
                     provider
                         .pool
                         .share_retired(Arc::clone(&known[index].retired));
+                    if let Some(io) = &self.io_runtime {
+                        provider.pool.set_io_runtime(Arc::clone(io));
+                    }
                     Entry {
                         stats: Arc::clone(&known[index].stats),
                         id: u16::try_from(index).unwrap_or(u16::MAX),

@@ -16,6 +16,7 @@ use crate::client::BodySink;
 use crate::connection::{ConnectionStats, Link, Phase, Silence, Timing, validate_message_id};
 use crate::connections::{ConnectionSlot, Connections};
 use crate::downloads::{Downloads, Lane, Permit};
+use crate::io_runtime::{IoRuntime, ShardContext};
 use crate::stall::{PROMPT_REPLY, SLOW_STALL, StallAttempt, StallOutcome};
 use crate::stats::{PauseKind, Paused, Stats, Workload, outcome};
 use crate::{Connection, Endpoint, Error, Progress, RunBudget, Usage};
@@ -220,6 +221,8 @@ pub struct Pool {
     stream_wait: Duration,
     /// `weight-large` experiment: articles of [`LARGE_ARTICLE`] or more weigh a full depth.
     weight_large: bool,
+    /// Dedicated single-thread / adaptively core-sharded NNTP I/O runtime when enabled.
+    io_runtime: Option<Arc<IoRuntime>>,
 }
 
 /// Articles this large are never pipelined under `weight-large`.
@@ -850,6 +853,7 @@ impl Pool {
             retired: Arc::default(),
             stream_wait: STREAM_WAIT,
             weight_large: false,
+            io_runtime: None,
         })
     }
 
@@ -903,6 +907,19 @@ impl Pool {
     pub const fn with_weight_large(mut self, on: bool) -> Self {
         self.weight_large = on;
         self
+    }
+
+    /// Runs this pool's NNTP connection dials and socket workers on `runtime`.
+    #[must_use]
+    pub fn with_io_runtime(mut self, runtime: Arc<IoRuntime>) -> Self {
+        self.io_runtime = Some(runtime);
+        self
+    }
+
+    pub(crate) fn set_io_runtime(&mut self, runtime: Arc<IoRuntime>) {
+        if self.io_runtime.is_none() {
+            self.io_runtime = Some(runtime);
+        }
     }
 
     /// Shares a global connection cap with the other providers' pools: this pool never
@@ -1703,6 +1720,7 @@ impl Pool {
         let usage = endpoint.usage().cloned();
         let stats = Arc::clone(&self.stats);
         let shutdown = self.shutdown.clone();
+        let io_runtime = self.io_runtime.clone();
         async move {
             let started = Instant::now();
             // Capture whether this dial is a retry within the same failure sequence after
@@ -1718,9 +1736,40 @@ impl Pool {
             };
             let limit = tokio::time::Instant::now() + endpoint.timeout();
             let until = until.map_or(limit, |until| until.min(limit));
-            let connected = tokio::select! {
-                () = shutdown.cancelled() => return Err(Failure::Request(Error::Closed)),
-                connected = Connection::connect_staged_until(&endpoint, until) => connected,
+            let (shard_ctx, connected) = if let Some(io) = &io_runtime {
+                let (shard, lease) = io.pick_shard();
+                let on_shard = shard.is_primary()
+                    && tokio::runtime::Handle::try_current()
+                        .is_ok_and(|h| h.id() == shard.handle().id());
+                if on_shard {
+                    let connected = tokio::select! {
+                        () = shutdown.cancelled() => return Err(Failure::Request(Error::Closed)),
+                        connected = Connection::connect_staged_until(&endpoint, until) => connected,
+                    };
+                    (Some(ShardContext::new(io, shard, lease)), connected)
+                } else {
+                    let dial_endpoint = endpoint.clone();
+                    let dial_shutdown = shutdown.clone();
+                    let ctx = ShardContext::new(io, Arc::clone(&shard), lease);
+                    let task = shard.handle().spawn(async move {
+                        let result = tokio::select! {
+                            () = dial_shutdown.cancelled() => None,
+                            connected = Connection::connect_staged_until(&dial_endpoint, until) => Some(connected),
+                        };
+                        (result, ctx)
+                    });
+                    match task.await {
+                        Ok((Some(connected), ctx)) => (Some(ctx), connected),
+                        Ok((None, _ctx)) => return Err(Failure::Request(Error::Closed)),
+                        Err(_) => return Err(Failure::Request(Error::Closed)),
+                    }
+                }
+            } else {
+                let connected = tokio::select! {
+                    () = shutdown.cancelled() => return Err(Failure::Request(Error::Closed)),
+                    connected = Connection::connect_staged_until(&endpoint, until) => connected,
+                };
+                (None, connected)
             };
             let conn = match connected {
                 Ok(conn) => conn,
@@ -1905,8 +1954,14 @@ impl Pool {
                             "provider accepts new connections again"
                         );
                     }
-                    let worker =
-                        slot.start(&mut state, conn, config, usage, endpoint.host().to_owned());
+                    let worker = slot.start(
+                        &mut state,
+                        conn,
+                        config,
+                        usage,
+                        endpoint.host().to_owned(),
+                        shard_ctx,
+                    );
                     drop(state);
                     changed.notify_waiters();
                     return Ok(Some(worker));
@@ -2001,6 +2056,7 @@ impl Slot {
         config: PoolConfig,
         usage: Option<Arc<Usage>>,
         host: String,
+        shard: Option<ShardContext>,
     ) -> (mpsc::Sender<Request>, Load, u32) {
         state.connecting -= 1;
         self.connecting = false;
@@ -2012,8 +2068,9 @@ impl Slot {
         let acquired = Load::watched(&load, &self.changed);
         let link = Arc::clone(conn.link());
         let id = link.id;
-        let task = spawn_owning(self, state, move |slot| {
-            run(slot, conn, rx, config, usage, host)
+        let spawn_handle = shard.as_ref().map(|ctx| ctx.shard.handle().clone());
+        let task = spawn_owning(self, state, spawn_handle.as_ref(), move |slot| {
+            run(slot, conn, rx, config, usage, host, shard)
         });
         state.failed_at = None;
         state.connect_error = None;
@@ -2085,21 +2142,26 @@ impl Drop for Slot {
 fn spawn_owning<F>(
     slot: Slot,
     state: &mut State,
+    handle: Option<&tokio::runtime::Handle>,
     task: impl FnOnce(Slot) -> F + Send + 'static,
 ) -> tokio::task::AbortHandle
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let (give, taken) = oneshot::channel::<Slot>();
-    let handle = tokio::spawn(async move {
+    let fut = async move {
         if let Ok(slot) = taken.await {
             task(slot).await;
         }
-    });
+    };
+    let joined = match handle {
+        Some(handle) => handle.spawn(fut),
+        None => tokio::spawn(fut),
+    };
     if let Err(mut slot) = give.send(slot) {
         slot.release_in(state);
     }
-    handle.abort_handle()
+    joined.abort_handle()
 }
 
 /// Counts a [`Pool::retry`] login while it runs, and wakes retries that joined it.
@@ -2184,6 +2246,7 @@ async fn run(
     config: PoolConfig,
     usage: Option<Arc<Usage>>,
     host: String,
+    _shard: Option<ShardContext>,
 ) {
     let mut in_flight = VecDeque::with_capacity(config.pipeline_depth);
     loop {
@@ -2894,7 +2957,7 @@ mod tests {
             let _entered = handle.enter();
             let mut state = pool.lock();
             assert_eq!(state.slots, 1);
-            spawn_owning(slot, &mut state, |slot| async move { drop(slot) });
+            spawn_owning(slot, &mut state, None, |slot| async move { drop(slot) });
             assert_eq!(state.slots, 0, "released on the state in hand");
             assert_eq!(state.connecting, 0);
             drop(state);
