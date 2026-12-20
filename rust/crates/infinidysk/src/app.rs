@@ -19,8 +19,8 @@ use infinidysk_health::{
     Arr, CategoryMatch, Health, Profile, Settings as HealthSettings, UnownedAction, Unverified,
 };
 use infinidysk_nntp::{
-    Articles, Bandwidth, Client, Connections, Credentials, Downloads, Endpoint, Pool, PoolConfig,
-    Provider, TlsMode, Workload,
+    Articles, Bandwidth, Client, Connections, Credentials, Downloads, Endpoint, IoRuntime,
+    IoRuntimeConfig, Pool, PoolConfig, Provider, TlsMode, Workload,
 };
 use infinidysk_queue::import::{self, Output, Verifier};
 use infinidysk_queue::{Queue, QueueEvent};
@@ -360,12 +360,22 @@ pub async fn serve(
     };
     let bandwidth = Arc::new(Bandwidth::new(download_limit(&settings)));
     let connections = Connections::new(settings.network.max_connections.map(usize::from));
-    let client = Arc::new(Client::new(providers(
-        &settings.providers,
-        &quotas,
-        &bandwidth,
-        &connections,
-    )?));
+    // Dedicated single-thread NNTP I/O shards (#1042): connection dials and socket
+    // workers run on their own `current_thread` runtimes, leaving the process primary
+    // runtime unchanged. Shards scale up lazily under sustained saturation.
+    let io_runtime = Arc::new(
+        IoRuntime::new(IoRuntimeConfig::default())
+            .context("starting the dedicated NNTP I/O runtime")?,
+    );
+    info!(
+        min_shards = io_runtime.config().min_shards,
+        max_shards = io_runtime.config().max_shards,
+        "started dedicated NNTP I/O runtime"
+    );
+    let client = Arc::new(Client::with_io_runtime(
+        providers(&settings.providers, &quotas, &bandwidth, &connections)?,
+        Some(Arc::clone(&io_runtime)),
+    ));
     let repairs = crate::repair::install(&client, db.clone(), boot.config_dir.join("repairs"));
     repairs
         .bucket()
@@ -1383,6 +1393,7 @@ pub async fn serve(
     // Nothing reads files anymore: save the last read times before the database closes.
     unread_saver.finish(DRAIN, served.is_ok()).await;
     client.close(DRAIN).await;
+    io_runtime.shutdown();
     db.close().await;
     info!("stopped");
     served.map(|()| {

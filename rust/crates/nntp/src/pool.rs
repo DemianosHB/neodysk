@@ -2453,6 +2453,7 @@ fn enqueue(conn: &mut Connection, in_flight: &mut VecDeque<Request>, request: Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io_runtime::IoRuntimeConfig;
 
     #[tokio::test]
     async fn expired_admission_reuses_an_idle_connection_but_never_opens_one() {
@@ -3365,5 +3366,73 @@ mod tests {
         assert!(second.result.is_err(), "{second:?}");
         assert_eq!(server.body_commands(), 1);
         pool.abort();
+    }
+
+    #[tokio::test]
+    async fn dedicated_io_runtime_serves_bodies_and_cleans_up() {
+        const ARTICLE_SIZE: usize = 64 * 1024;
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 4, ARTICLE_SIZE);
+        let server = infinidysk_testkit::LoopbackServer::start(corpus.articles.clone())
+            .await
+            .unwrap();
+        let io = Arc::new(IoRuntime::new(IoRuntimeConfig::fixed(1)).expect("io runtime"));
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Plain,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 2,
+                pipeline_depth: 2,
+                idle_timeout: Duration::from_secs(30),
+                min_connections: 0,
+            },
+            Downloads::new(4),
+        )
+        .unwrap()
+        .with_io_runtime(Arc::clone(&io));
+
+        pool.prewarm(2).await;
+        assert_eq!(io.stats().active_shards, 1);
+        assert_eq!(io.stats().shard_connections, vec![2]);
+        for (index, article) in corpus.articles.iter().enumerate() {
+            let body = pool.body(&article.message_id).await.unwrap();
+            let start = index * ARTICLE_SIZE;
+            assert_eq!(body.data, corpus.data[start..start + ARTICLE_SIZE]);
+        }
+
+        let report = pool.shutdown(Duration::from_secs(5)).await;
+        assert!(report.clean, "{report:?}");
+        assert_eq!(
+            io.stats().shard_connections,
+            vec![0],
+            "every worker released its shard lease"
+        );
+        io.shutdown_and_join();
+    }
+
+    #[tokio::test]
+    async fn closed_io_runtime_fails_connect_and_releases_slot() {
+        let server = infinidysk_testkit::LoopbackServer::start(Vec::new())
+            .await
+            .unwrap();
+        let io = Arc::new(IoRuntime::new(IoRuntimeConfig::fixed(1)).expect("io runtime"));
+        io.shutdown_and_join();
+        let pool = login_pool(server.addr().port(), 2).with_io_runtime(Arc::clone(&io));
+        let error = pool.stat("missing@test").await.unwrap_err();
+        assert!(
+            matches!(error, Error::Closed),
+            "unexpected error: {error:?}"
+        );
+        let state = pool.lock();
+        assert_eq!(state.slots, 0);
+        assert_eq!(state.connecting, 0);
+        drop(state);
+        assert_eq!(io.stats().shard_connections, vec![0]);
     }
 }
