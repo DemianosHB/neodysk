@@ -16,7 +16,7 @@ use crate::client::BodySink;
 use crate::connection::{ConnectionStats, Link, Phase, Silence, Timing, validate_message_id};
 use crate::connections::{ConnectionSlot, Connections};
 use crate::downloads::{Downloads, Lane, Permit};
-use crate::io_runtime::{IoRuntime, ShardContext};
+use crate::io_runtime::{IoRuntime, Shard, ShardContext, ShardLease};
 use crate::stall::{PROMPT_REPLY, SLOW_STALL, StallAttempt, StallOutcome};
 use crate::stats::{PauseKind, Paused, Stats, Workload, outcome};
 use crate::{Connection, Endpoint, Error, Progress, RunBudget, Usage};
@@ -1746,11 +1746,11 @@ impl Pool {
                         () = shutdown.cancelled() => return Err(Failure::Request(Error::Closed)),
                         connected = Connection::connect_staged_until(&endpoint, until) => connected,
                     };
-                    (Some(ShardContext::new(shard, lease)), connected)
+                    (Some(ShardContext::new(io, shard, lease)), connected)
                 } else {
                     let dial_endpoint = endpoint.clone();
                     let dial_shutdown = shutdown.clone();
-                    let ctx = ShardContext::new(Arc::clone(&shard), lease);
+                    let ctx = ShardContext::new(io, Arc::clone(&shard), lease);
                     let task = shard.handle().spawn(async move {
                         let result = tokio::select! {
                             () = dial_shutdown.cancelled() => None,
@@ -2234,6 +2234,23 @@ async fn finish_quit(slot: &mut Slot, conn: Connection, host: &str) {
     );
 }
 
+/// Live state of one connection worker, bundled so it can migrate cleanly across
+/// NNTP I/O shards between replies without dropping the socket or TLS state.
+///
+/// Field order is load-bearing: Rust drops fields in declaration order, so `conn`
+/// and `shard` must precede `slot` so the socket, TLS buffer accounting, and shard
+/// lease finish tearing down before `Slot::drop` frees occupancy.
+struct WorkerRun {
+    conn: Connection,
+    rx: mpsc::Receiver<Request>,
+    config: PoolConfig,
+    usage: Option<Arc<Usage>>,
+    host: String,
+    in_flight: VecDeque<Request>,
+    shard: Option<ShardContext>,
+    slot: Slot,
+}
+
 /// Owns one connection: keeps up to `pipeline_depth` requests in flight and answers
 /// them in order. On idle timeout above the warm floor or when the pool lets go of it,
 /// it says QUIT and exits; it also exits when the provider hangs up or on a
@@ -2241,78 +2258,155 @@ async fn finish_quit(slot: &mut Slot, conn: Connection, host: &str) {
 /// as unanswered and retry.
 ///
 /// `shard` holds the worker's shard lease so the I/O runtime's connection count stays
-/// up for the worker's lifetime. Live migration between shards rebalances it in a
-/// later phase (#1042); until then it is only held and dropped with the worker.
+/// up for the worker's lifetime, and lets the worker migrate to another shard between
+/// replies when the runtime rebalances load (#1042).
 async fn run(
-    mut slot: Slot,
-    mut conn: Connection,
-    mut rx: mpsc::Receiver<Request>,
+    slot: Slot,
+    conn: Connection,
+    rx: mpsc::Receiver<Request>,
     config: PoolConfig,
     usage: Option<Arc<Usage>>,
     host: String,
-    _shard: Option<ShardContext>,
+    shard: Option<ShardContext>,
 ) {
-    let mut in_flight = VecDeque::with_capacity(config.pipeline_depth);
+    let in_flight = VecDeque::with_capacity(config.pipeline_depth);
+    run_loop(WorkerRun {
+        conn,
+        rx,
+        config,
+        usage,
+        host,
+        in_flight,
+        shard,
+        slot,
+    })
+    .await;
+}
+
+/// Moves a live worker's TCP socket to `target` shard while keeping `Pool::abort` and
+/// `Slot` release invariants intact. Returns `Some(state)` to stay on the current shard,
+/// or `None` if migration succeeded or the socket failed to detach/re-attach.
+fn try_migrate(
+    mut state: WorkerRun,
+    target: Arc<Shard>,
+    target_lease: ShardLease,
+) -> Option<WorkerRun> {
+    let link_id = state.conn.link().id;
+    let listed = {
+        let pool = state.slot.lock();
+        !pool.closing && pool.workers.iter().any(|w| w.link.id == link_id)
+    };
+    if !listed {
+        return Some(state);
+    }
+    if state.conn.detach_tcp().is_err() {
+        return None;
+    }
+    let (give, take) = oneshot::channel::<WorkerRun>();
+    let pool_lock = Arc::clone(&state.slot.state);
+    let mut pool = pool_lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let inner = &mut *pool;
+    if inner.closing {
+        drop(pool);
+        return state.conn.attach_tcp().ok().map(|()| state);
+    }
+    let worker = inner.workers.iter_mut().find(|w| w.link.id == link_id);
+    let Some(worker) = worker else {
+        drop(pool);
+        return state.conn.attach_tcp().ok().map(|()| state);
+    };
+    let task = target.handle().spawn(async move {
+        if let Ok(mut migrated) = take.await
+            && migrated.conn.attach_tcp().is_ok()
+        {
+            run_loop(migrated).await;
+        }
+    });
+    worker.task = task.abort_handle();
+    drop(pool);
+    let runtime = state.shard.as_ref().and_then(|ctx| ctx.runtime.upgrade());
+    if let Some(ctx) = state.shard.as_mut() {
+        ctx.swap(target, target_lease);
+    }
+    if give.send(state).is_ok()
+        && let Some(runtime) = runtime
+    {
+        runtime.record_migration();
+    }
+    None
+}
+
+async fn run_loop(mut state: WorkerRun) {
     loop {
-        if in_flight.is_empty() {
-            conn.link().set(Phase::Idle);
+        if state.in_flight.is_empty() {
+            state.conn.link().set(Phase::Idle);
             let mut received = None;
             let idle = tokio::select! {
                 biased;
-                request = rx.recv() => {
+                request = state.rx.recv() => {
                     received = request;
                     Idle::Received
                 }
-                () = conn.hung_up() => Idle::HungUp,
-                () = tokio::time::sleep(config.idle_timeout) => Idle::TimedOut,
+                () = state.conn.hung_up() => Idle::HungUp,
+                () = tokio::time::sleep(state.config.idle_timeout) => Idle::TimedOut,
             };
             match idle {
                 Idle::Received => match received {
-                    Some(request) => enqueue(&mut conn, &mut in_flight, request),
-                    None => return finish_quit(&mut slot, conn, &host).await,
+                    Some(request) => enqueue(&mut state.conn, &mut state.in_flight, request),
+                    None => {
+                        return finish_quit(&mut state.slot, state.conn, &state.host).await;
+                    }
                 },
                 Idle::HungUp => {
-                    drop(rx);
-                    slot.changed.notify_waiters();
-                    let reason = conn.hang_up_reason().await;
+                    drop(state.rx);
+                    state.slot.changed.notify_waiters();
+                    let reason = state.conn.hang_up_reason().await;
                     tracing::debug!(
-                        host = host.as_str(),
+                        host = state.host.as_str(),
                         %reason,
                         "provider closed an idle connection"
                     );
                     return;
                 }
                 Idle::TimedOut => {
-                    let floor = if usage.as_ref().is_some_and(|u| u.exhausted()) {
+                    let floor = if state.usage.as_ref().is_some_and(|u| u.exhausted()) {
                         0
                     } else {
-                        config.min_connections
+                        state.config.min_connections
                     };
-                    if slot.retire(&mut rx, floor) {
+                    if state.slot.retire(&mut state.rx, floor) {
                         // Closed before QUIT, so no request is sent to this connection.
-                        drop(rx);
-                        return finish_quit(&mut slot, conn, &host).await;
+                        drop(state.rx);
+                        return finish_quit(&mut state.slot, state.conn, &state.host).await;
                     }
                     // A warm connection waits on, silent like a downloader's.
+                    if let Some(ctx) = state.shard.as_mut()
+                        && let Some((target, target_lease)) = ctx.maybe_rebalance()
+                    {
+                        match try_migrate(state, target, target_lease) {
+                            Some(stayed) => state = stayed,
+                            None => return,
+                        }
+                    }
                     continue;
                 }
             }
         }
-        while in_flight.len() < config.pipeline_depth {
-            match rx.try_recv() {
-                Ok(request) => enqueue(&mut conn, &mut in_flight, request),
+        while state.in_flight.len() < state.config.pipeline_depth {
+            match state.rx.try_recv() {
+                Ok(request) => enqueue(&mut state.conn, &mut state.in_flight, request),
                 Err(_) => break,
             }
         }
-        if let Err(error) = conn.flush().await {
-            let head = in_flight.pop_front();
-            dropped(&host, &error, in_flight.len() + rx.len());
+        if let Err(error) = state.conn.flush().await {
+            let head = state.in_flight.pop_front();
+            dropped(&state.host, &error, state.in_flight.len() + state.rx.len());
             if let Some(request) = head {
                 request.answer(Err(error), Duration::ZERO, Duration::ZERO, None, false);
             }
             return;
         }
-        let Some(mut request) = in_flight.pop_front() else {
+        let Some(mut request) = state.in_flight.pop_front() else {
             continue;
         };
         let provider = request.tag.provider;
@@ -2321,7 +2415,7 @@ async fn run(
             .reply
             .as_ref()
             .is_none_or(oneshot::Sender::is_closed);
-        let link = Arc::clone(conn.link());
+        let link = Arc::clone(state.conn.link());
         link.set(if abandoned {
             Phase::Draining
         } else {
@@ -2329,7 +2423,7 @@ async fn run(
         });
         // A body read may not stall: no bytes for the watchdog budget ends it, so the
         // walk fails over to the next provider instead of waiting out a silent body.
-        conn.arm_watchdog(Some(watchdog_budget(
+        state.conn.arm_watchdog(Some(watchdog_budget(
             request.tag.stats.as_deref(),
             request.tag.workload,
         )));
@@ -2341,7 +2435,9 @@ async fn run(
             meter.connection.store(link.id, Ordering::Release);
         }
         let progress = diagnostic.as_ref().map(|meter| Arc::clone(&meter.consumed));
-        conn.serve(wait, abandoned, progress.is_some(), progress);
+        state
+            .conn
+            .serve(wait, abandoned, progress.is_some(), progress);
         // The reply arrived here: how long the body then takes is its own throughput.
         let mut replied_at = None;
         let mut reply_wait = None;
@@ -2349,7 +2445,8 @@ async fn run(
             let (command, tag) = (&request.command, &request.tag);
             let read = async {
                 match command {
-                    Command::Body => conn
+                    Command::Body => state
+                        .conn
                         .read_body_for(tag.workload, tag.progress.as_ref(), tag.expect, |wait| {
                             reply_wait = Some(wait);
                             tag.step(Step::Receiving { provider });
@@ -2357,7 +2454,8 @@ async fn run(
                         })
                         .await
                         .map(Some),
-                    Command::Head => conn
+                    Command::Head => state
+                        .conn
                         .read_head_with(tag.begin, || {
                             reply_wait = Some(Duration::ZERO);
                             tag.step(Step::Receiving { provider });
@@ -2365,7 +2463,7 @@ async fn run(
                         })
                         .await
                         .map(Some),
-                    Command::Stat => conn.read_stat().await.map(|()| None),
+                    Command::Stat => state.conn.read_stat().await.map(|()| None),
                 }
             };
             let mut read = pin!(read);
@@ -2382,10 +2480,10 @@ async fn run(
                 None => read.await,
             }
         };
-        let drain_cut = conn.served();
-        conn.arm_watchdog(None);
+        let drain_cut = state.conn.served();
+        state.conn.arm_watchdog(None);
         let timing = match request.command {
-            Command::Body => conn.timing(),
+            Command::Body => state.conn.timing(),
             Command::Head | Command::Stat => Timing::default(),
         };
         let reusable = result
@@ -2394,7 +2492,7 @@ async fn run(
         if let Err(error) = &result
             && !reusable
         {
-            dropped(&host, error, in_flight.len() + rx.len());
+            dropped(&state.host, error, state.in_flight.len() + state.rx.len());
         }
         // A dropped receiver means the caller was cancelled; the reply is drained anyway.
         let transfer = replied_at.map_or(Duration::ZERO, |at| at.elapsed());
@@ -2416,6 +2514,14 @@ async fn run(
         request.answer(result, timing.decode, transfer, reply_wait, drain_cut);
         if !reusable {
             return;
+        }
+        if let Some(ctx) = state.shard.as_mut()
+            && let Some((target, target_lease)) = ctx.maybe_rebalance()
+        {
+            match try_migrate(state, target, target_lease) {
+                Some(stayed) => state = stayed,
+                None => return,
+            }
         }
     }
 }
@@ -3434,5 +3540,77 @@ mod tests {
         assert_eq!(state.connecting, 0);
         drop(state);
         assert_eq!(io.stats().shard_connections, vec![0]);
+    }
+
+    #[tokio::test]
+    async fn dedicated_io_runtime_migrates_live_tls_socket_and_preserves_abort() {
+        const ARTICLE_SIZE: usize = 64 * 1024;
+        let corpus = infinidysk_testkit::Corpus::generate(1025, 24, ARTICLE_SIZE);
+        let server = infinidysk_testkit::LoopbackServer::start_tls(corpus.articles.clone())
+            .await
+            .unwrap();
+        let io = Arc::new(
+            IoRuntime::new(IoRuntimeConfig {
+                min_shards: 1,
+                max_shards: 2,
+                scale_up_busy_pct: 1,
+                scale_up_window: Duration::from_millis(10),
+            })
+            .expect("io runtime"),
+        );
+        let endpoint = Endpoint::new(
+            "127.0.0.1",
+            server.addr().port(),
+            crate::TlsMode::Unverified,
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let pool = Pool::new(
+            endpoint,
+            PoolConfig {
+                max_connections: 4,
+                pipeline_depth: 4,
+                idle_timeout: Duration::from_secs(30),
+                min_connections: 0,
+            },
+            Downloads::new(16),
+        )
+        .unwrap()
+        .with_io_runtime(Arc::clone(&io));
+        // Open 4 sockets upfront while shard 0 is idle so all 4 land on shard 0.
+        pool.prewarm(4).await;
+        assert_eq!(io.stats().active_shards, 1);
+        assert_eq!(io.stats().shard_connections, vec![4]);
+
+        // Drive continuous pipelined TLS reads so shard 0 crosses the busy threshold
+        // and live sockets migrate to shard 1 between replies.
+        let started = Instant::now();
+        while io.stats().migrations == 0 {
+            for (index, article) in corpus.articles.iter().enumerate() {
+                let body = pool.body(&article.message_id).await.unwrap();
+                let start = index * ARTICLE_SIZE;
+                assert_eq!(body.data, corpus.data[start..start + ARTICLE_SIZE]);
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "no migration under sustained load: {:?}",
+                io.stats()
+            );
+        }
+        let stats = io.stats();
+        assert_eq!(stats.active_shards, 2, "scaled up to 2 shards: {stats:?}");
+        assert!(
+            stats.migrations > 0,
+            "migrated at least one live socket: {stats:?}"
+        );
+
+        // `abort()` must still abort every worker, including migrated ones, and every
+        // completion must release its slot and shard lease exactly once.
+        pool.abort();
+        let report = pool.shutdown(Duration::from_secs(5)).await;
+        assert_eq!(report.remaining, 0, "all workers released: {report:?}");
+        assert_eq!(io.stats().shard_connections, vec![0, 0]);
+        io.shutdown_and_join();
     }
 }
