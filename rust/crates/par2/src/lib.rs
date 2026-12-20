@@ -505,13 +505,22 @@ impl Kept {
             return Ok(());
         }
         let digest: Id = packet[16..32].try_into().expect("16-byte slice");
-        let known = self.meta_digests.get(&digest).copied();
-        if known.is_some_and(|i| {
-            let f = &self.meta_found[i];
-            self.meta_bytes[f.body.start - HEADER..f.body.end] == *packet
-        }) {
-            return Ok(());
-        }
+        // UNICODE_NAME packets are never deduplicated: `build` lets each one overwrite the
+        // file name, so skipping a repeat changes the result when another UNICODE_NAME for
+        // the same file was processed in between. MAIN, FILE_DESC and IFSC are first-wins in
+        // `build`, so deduplicating them is safe.
+        let known = if kind == UNICODE_NAME {
+            None
+        } else {
+            let known = self.meta_digests.get(&digest).copied();
+            if known.is_some_and(|i| {
+                let f = &self.meta_found[i];
+                self.meta_bytes[f.body.start - HEADER..f.body.end] == *packet
+            }) {
+                return Ok(());
+            }
+            known
+        };
         // A digest shared by different bytes keeps both packets but maps only the first.
         let entry = if known.is_none() { MAP_ENTRY } else { 0 };
         let bytes_need = self
@@ -536,7 +545,7 @@ impl Kept {
         grow(&mut self.meta_bytes, packet.len(), spare)?;
         let spare = self.spare() - entry;
         grow(&mut self.meta_found, 1, spare)?;
-        if known.is_none() {
+        if known.is_none() && kind != UNICODE_NAME {
             self.meta_digests.insert(digest, self.meta_found.len());
         }
         let start = self.meta_bytes.len();
