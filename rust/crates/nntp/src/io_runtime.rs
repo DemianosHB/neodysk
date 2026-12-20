@@ -1,6 +1,6 @@
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering, fence};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,10 @@ use crate::Error;
 const DEFAULT_SCALE_UP_BUSY_PCT: u8 = 90;
 /// Default measurement window for shard busy ratio (1 s sustained saturation).
 const DEFAULT_SCALE_UP_WINDOW: Duration = Duration::from_secs(1);
+/// Minimum interval between connection migrations out of one shard so load moves smoothly.
+const REBALANCE_COOLDOWN: Duration = Duration::from_millis(50);
+/// Minimum interval between busy-ratio checks inside worker loops.
+const REBALANCE_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 /// Busy percentage below which new connections prefer shard 0 so idle traffic consolidates.
 const CONSOLIDATE_BUSY_PCT: u8 = 25;
 /// Maximum blocking threads per overflow shard (only used for deduplicated DNS lookups).
@@ -166,7 +170,7 @@ impl IoRuntime {
     ) -> Result<Self, Error> {
         let config = config.normalized();
         let mut shards = Vec::with_capacity(config.max_shards);
-        shards.push(Shard::from_primary(primary, handle));
+        shards.push(Shard::from_primary(primary, handle, config));
         for index in 1..config.min_shards {
             shards.push(Shard::spawn(index, config)?);
         }
@@ -280,6 +284,84 @@ impl IoRuntime {
         (shard, lease)
     }
 
+    /// Checks whether a connection on `current` should migrate to a less-loaded shard
+    /// (on saturation) or reconsolidate back onto shard 0 (when load cools down).
+    pub(crate) fn select_rebalance_target(
+        &self,
+        current: &Arc<Shard>,
+    ) -> Option<(Arc<Shard>, ShardLease)> {
+        if self.config.max_shards <= 1 || self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let window_ns = self.window_ns();
+        let busy = current.busy_pct(window_ns);
+        let now = current.metrics.now_ns();
+        let cooldown_ns = u64::try_from(REBALANCE_COOLDOWN.as_nanos()).unwrap_or(u64::MAX);
+        let prev = current.metrics.last_migrate_ns.load(Ordering::Acquire);
+        if now.saturating_sub(prev) < cooldown_ns {
+            return None;
+        }
+
+        // When load cools down on an overflow shard and shard 0 is also cool, migrate
+        // existing warm connections (including the final one) back onto shard 0.
+        let consolidate_pct = self.consolidate_busy_pct();
+        if self.config.min_shards == 1
+            && current.index > 0
+            && consolidate_pct > 0
+            && busy < consolidate_pct
+        {
+            let primary = self
+                .shards
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .first()
+                .cloned()?;
+            if primary.busy_pct(window_ns) < consolidate_pct
+                && current
+                    .metrics
+                    .last_migrate_ns
+                    .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_ok()
+            {
+                let lease = primary.acquire_lease();
+                return Some((primary, lease));
+            }
+            return None;
+        }
+
+        let current_conns = current.connections();
+        if current_conns <= 1 || busy < self.config.scale_up_busy_pct {
+            return None;
+        }
+
+        let shards = self
+            .shards
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut target = shards
+            .iter()
+            .filter(|s| s.index != current.index && s.connections() + 1 < current_conns)
+            .min_by_key(|s| (s.connections(), s.busy_pct(window_ns), s.index))
+            .cloned();
+
+        if target.is_none() && shards.len() < self.config.max_shards {
+            target = self.try_grow(shards.len());
+        }
+
+        let target = target?;
+        if current
+            .metrics
+            .last_migrate_ns
+            .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return None;
+        }
+        let lease = target.acquire_lease();
+        Some((target, lease))
+    }
+
     const fn consolidate_busy_pct(&self) -> u8 {
         let half_scale = self.config.scale_up_busy_pct / 2;
         if CONSOLIDATE_BUSY_PCT < half_scale {
@@ -287,6 +369,10 @@ impl IoRuntime {
         } else {
             half_scale
         }
+    }
+
+    pub(crate) fn record_migration(&self) {
+        self.migrations.fetch_add(1, Ordering::Relaxed);
     }
 
     fn try_grow(&self, observed_len: usize) -> Option<Arc<Shard>> {
@@ -351,6 +437,7 @@ pub(crate) struct Shard {
     index: usize,
     primary: bool,
     handle: Handle,
+    adaptive: bool,
     metrics: Arc<ShardMetrics>,
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
     #[cfg(test)]
@@ -360,11 +447,12 @@ pub(crate) struct Shard {
 }
 
 impl Shard {
-    fn from_primary(primary: &PrimaryHooks, handle: Handle) -> Arc<Self> {
+    fn from_primary(primary: &PrimaryHooks, handle: Handle, config: IoRuntimeConfig) -> Arc<Self> {
         Arc::new(Self {
             index: 0,
             primary: true,
             handle,
+            adaptive: config.max_shards > 1,
             metrics: Arc::clone(&primary.metrics),
             shutdown: Mutex::new(None),
             #[cfg(test)]
@@ -429,6 +517,7 @@ impl Shard {
             index,
             primary: false,
             handle,
+            adaptive: config.max_shards > 1,
             metrics,
             shutdown: Mutex::new(Some(shutdown_tx)),
             #[cfg(test)]
@@ -444,6 +533,10 @@ impl Shard {
 
     pub(crate) const fn handle(&self) -> &Handle {
         &self.handle
+    }
+
+    pub(crate) const fn is_adaptive(&self) -> bool {
+        self.adaptive
     }
 
     pub(crate) fn connections(&self) -> usize {
@@ -496,20 +589,39 @@ impl Drop for ShardLease {
     }
 }
 
-/// Per-worker shard handle passed into [`crate::pool::run`]. Holds the shard lease so
-/// the shard's connection count stays up for the worker's lifetime; live migration
-/// between shards is a later phase (#1042).
+/// Per-worker shard handle passed into [`crate::pool::run`] for adaptive rebalancing.
 pub(crate) struct ShardContext {
+    pub(crate) runtime: Weak<IoRuntime>,
     pub(crate) shard: Arc<Shard>,
-    _lease: ShardLease,
+    pub(crate) lease: ShardLease,
+    last_check: Instant,
 }
 
 impl ShardContext {
-    pub(crate) fn new(shard: Arc<Shard>, lease: ShardLease) -> Self {
+    pub(crate) fn new(runtime: &Arc<IoRuntime>, shard: Arc<Shard>, lease: ShardLease) -> Self {
         Self {
+            runtime: Arc::downgrade(runtime),
             shard,
-            _lease: lease,
+            lease,
+            last_check: Instant::now(),
         }
+    }
+
+    /// Checks (rate-limited) whether this connection should migrate to a less-loaded shard.
+    pub(crate) fn maybe_rebalance(&mut self) -> Option<(Arc<Shard>, ShardLease)> {
+        if !self.shard.is_adaptive() || self.last_check.elapsed() < REBALANCE_CHECK_INTERVAL {
+            return None;
+        }
+        self.last_check = Instant::now();
+        let runtime = self.runtime.upgrade()?;
+        runtime.select_rebalance_target(&self.shard)
+    }
+
+    /// Replaces the current shard/lease after a migration handoff is committed.
+    pub(crate) fn swap(&mut self, shard: Arc<Shard>, lease: ShardLease) {
+        self.shard = shard;
+        self.lease = lease;
+        self.last_check = Instant::now();
     }
 }
 
@@ -528,6 +640,7 @@ struct ShardMetrics {
     unparked_at_ns: AtomicU64,
     parked: AtomicBool,
     connections: AtomicUsize,
+    last_migrate_ns: AtomicU64,
 }
 
 impl ShardMetrics {
@@ -542,6 +655,7 @@ impl ShardMetrics {
             unparked_at_ns: AtomicU64::new(0),
             parked: AtomicBool::new(true),
             connections: AtomicUsize::new(0),
+            last_migrate_ns: AtomicU64::new(0),
         }
     }
 
@@ -876,5 +990,41 @@ mod tests {
             pct >= 90,
             "expected wake after long park to report >= 90% after one busy window, got {pct}%"
         );
+    }
+
+    #[tokio::test]
+    async fn cool_overflow_shard_reconsolidates_final_connection_to_shard_zero() {
+        let io = Arc::new(
+            IoRuntime::new(IoRuntimeConfig {
+                min_shards: 1,
+                max_shards: 2,
+                scale_up_busy_pct: 50,
+                scale_up_window: Duration::from_millis(40),
+            })
+            .expect("start io runtime"),
+        );
+        let (shard0, _lease0) = io.pick_shard();
+        let done = shard0.handle().spawn(async {
+            let until = Instant::now() + Duration::from_millis(80);
+            while Instant::now() < until {
+                std::hint::spin_loop();
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), done)
+            .await
+            .expect("burn task timed out")
+            .expect("burn task panicked");
+
+        let (shard1, _lease1) = io.pick_shard();
+        assert_eq!(shard1.index, 1);
+        assert_eq!(shard1.connections(), 1);
+
+        // Wait past both the 40 ms busy window and 50 ms rebalance cooldown while both shards sit idle.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let (target, _target_lease) = io
+            .select_rebalance_target(&shard1)
+            .expect("cool overflow shard should consolidate its final connection back to shard 0");
+        assert_eq!(target.index, 0);
+        io.shutdown_and_join();
     }
 }
