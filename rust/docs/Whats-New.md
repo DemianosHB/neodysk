@@ -11,6 +11,7 @@ Every release on the [`rust` branch](https://github.com/DemianosHB/neodysk/tree/
 ## Inside the app
 
 - The **System page** in the neodysk UI shows the running version (image tag) and serves the release notes via `/api/v1/release-notes`.
+- The release notes render their issue and commit references as links; a release-please `, closes [#N](…)` tail joins those links instead of showing up as raw Markdown (#1039).
 - The **Performance** page is refreshed once per release with measured figures vs the 1.x baselines: [Performance](Performance).
 
 ## Versioning
